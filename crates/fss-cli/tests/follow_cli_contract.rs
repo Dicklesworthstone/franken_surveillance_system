@@ -1360,6 +1360,18 @@ fn quiet_wait_fixture(directory: &OwnedDirectory) -> TestResult<(String, String)
     Ok((import_id, token))
 }
 
+#[test]
+fn ordinary_follow_projects_the_same_metadata_without_an_original_recording_chunk() -> TestResult {
+    let directory = OwnedDirectory::new("follow-metadata-only")?;
+    let root = directory.root();
+    let (_, token) = quiet_wait_fixture(&directory)?;
+    let (before, _) = follow_ok(&root, &token, &["--view", "brief"], "AVIEW-002")?;
+    fs::remove_file(retained_wait_source_chunk(&root)?)?;
+    let (after, _) = follow_ok(&root, &token, &["--view", "brief"], "AVIEW-002")?;
+    assert_eq!(before, after);
+    Ok(())
+}
+
 fn mcp_follow(root: &Path, since: &str, wait_ms: u64) -> TestResult<(String, Json)> {
     let quote = |value: &str| format!("\"{}\"", fss_cli::escape_json_str(value));
     let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"follow-wait-contract","version":"1"}}}"#;

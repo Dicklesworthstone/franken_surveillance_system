@@ -652,7 +652,7 @@ pub(crate) fn execute_follow_with_time(
         return wait::execute(args);
     }
     let limits = OrientLimits::default();
-    let history = match DeploymentHistory::read(&args.root, &limits) {
+    let history = match DeploymentHistory::read_metadata_bounded(&args.root, &limits) {
         Ok(history) => history,
         Err(error) => return read_refusal("follow", &args.root, &error),
     };
