@@ -5,7 +5,7 @@
 // Set FSS_SITE_SCREENSHOTS to a directory to keep a screenshot of each width.
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdir } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
@@ -187,6 +187,49 @@ try {
   else assert.equal(measured, 0, "no measured panel without native output");
   pass(measured ? `${measured} measured panels are shown.` : "No measured output is published, and no measured panel is shown.");
 
+  if (measured) {
+    const raw = await (await page.request.get(absolute("/watch/intrusion/native.json"))).json();
+    const pairs = raw.associations.filter(p => p.separate_devices?.candidates?.length);
+    const retainedRow = (candidate) => {
+      const time = Array.isArray(candidate.t) ? Math.min(...candidate.t) : candidate.t;
+      const distance = candidate.nearest_scripted_person?.distance_m;
+      return distance == null ? "no scripted-person comparison" :
+        distance.toFixed(2) + " m from the nearest staged person at " + time + " s";
+    };
+    if (pairs.length) await page.getByText("Retained comparisons at the earlier camera frame", { exact: true }).click();
+    for (const pair of pairs) {
+      const maxima = [];
+      for (const c of pair.separate_devices.candidates) {
+        const row = page.locator('[data-match-event="' + c.event_id + '"]');
+        assert.ok(await row.isVisible());
+        assert.ok((await row.innerText()).includes(retainedRow(c)), c.event_id);
+        const times = Array.isArray(c.t) ? c.t : [c.t];
+        const frames = times.map(t => Math.round(t * scene.clock.fps));
+        const distances = Object.values(scene.tracks).flatMap(track => {
+          const observed = [];
+          for (let f = Math.min(...frames); f <= Math.max(...frames); f++)
+            if (track.x[f] != null && track.z[f] != null && c.ground)
+              observed.push(Math.hypot(track.x[f] - c.ground[0], track.z[f] - c.ground[1]));
+          return observed.length ? [Math.max(...observed)] : [];
+        });
+        const closest = Math.min(...distances);
+        if (closest <= raw.fss.settings.distance_gate_m) maxima.push(closest);
+      }
+      if (maxima.length) {
+        const text = await page.locator('[data-camera-pair="' + pair.cameras.join("+") + '"]').innerText();
+        const bound = Number(text.match(/never more than ([\d.]+) m/)?.[1]);
+        const exact = Math.max(...maxima);
+        assert.ok(bound >= exact && bound - exact < 0.01, pair.cameras + " interval upper bound");
+      }
+    }
+    const alerted = raw.events.find(e => e.id === raw.agent?.facts?.alert?.event_id);
+    if (alerted?.ground) {
+      const detail = page.locator('[data-alert-event="' + alerted.id + '"]');
+      assert.ok((await detail.innerText()).includes(retainedRow(alerted)), alerted.id);
+    }
+    pass("Visible pair and alert comparisons use retained metres and observation times; interval bounds round upwards.");
+  }
+
   // The interactive figures respond.
   const plan = page.locator(".bench__plan");
   await plan.scrollIntoViewIfNeeded();
@@ -249,6 +292,95 @@ try {
     await faultPage.close();
   }
   pass("A film swapped for another camera and a film that fails to load both hide their outlines while the other four play, and loading again restores the right film.");
+
+  for (const fault of ["missing recorded digest", "WebCrypto unavailable"]) {
+    const faultPage = await browser.newPage();
+    if (fault === "missing recorded digest") {
+      // The initial Next document carries the camera summary consumed by both players.
+      await faultPage.route(absolute("/"), async (route) => {
+        const response = await route.fetch();
+        const html = await response.text();
+        assert.ok(html.includes(recordedGate.video_sha256), "document contains the retained gate digest");
+        await route.fulfill({ response, body: html.replaceAll(recordedGate.video_sha256, "") });
+      });
+    } else {
+      await faultPage.addInitScript(() => Object.defineProperty(globalThis.crypto, "subtle", { value: undefined }));
+    }
+    await faultPage.goto(absolute("/"));
+    await faultPage.locator("#minute").scrollIntoViewIfNeeded();
+    await faultPage.getByRole("button", { name: "Show the gate camera" }).click();
+    await faultPage.evaluate((t) => window.dispatchEvent(new CustomEvent("fss:seek", { detail: t })), 34 / scene.clock.fps);
+    const affected = faultPage.locator(fault === "missing recorded digest" ? ".feed--large" : ".console .feed");
+    const count = fault === "missing recorded digest" ? 1 : scene.cameras.length;
+    await affected.locator(".film-error").nth(count - 1).waitFor();
+    assert.equal(await affected.locator("video[src], .feed__marks, .feed__label").count(), 0, fault);
+    const still = faultPage.locator(".frames--wall .frame").filter({ hasText: /Gate/i }).first();
+    await still.scrollIntoViewIfNeeded();
+    await still.getByRole("button", { name: "Load this film again" }).waitFor();
+    assert.equal(await still.locator("video[src], video.is-shown").count(), 0, fault + " obscures the gate still");
+    await faultPage.close();
+  }
+  pass("A missing capture digest or unavailable WebCrypto keeps unverified frames, outlines and labels hidden.");
+
+  const nativePath = join(take, "native.json");
+  const nativeReport = existsSync(nativePath) ? JSON.parse(await readFile(nativePath, "utf8")) : null;
+  const boxesFile = nativeReport?.detector_boxes ?? "native-boxes.json";
+  const boxesPath = join(take, boxesFile);
+  const measuredBoxes = existsSync(boxesPath) ? JSON.parse(await readFile(boxesPath, "utf8")) : null;
+  const occupied = 34, substitute = 100;
+  const seekFrame = (tab, frame) => tab.evaluate(
+    (seconds) => window.dispatchEvent(new CustomEvent("fss:seek", { detail: seconds })), frame / scene.clock.fps,
+  );
+  const dimensions = (boxes) => boxes.map(([x, y, right, bottom]) => [x, y, right - x, bottom - y]);
+  const rectangles = (feed, style) => feed.locator(style).evaluateAll((nodes) =>
+    nodes.map((node) => ["x", "y", "width", "height"].map((name) => Number(node.getAttribute(name)))),
+  );
+  for (const file of measuredBoxes ? ["scene.json", boxesFile] : ["scene.json"]) {
+    const verifyingScene = file === "scene.json";
+    const altered = structuredClone(verifyingScene ? scene : measuredBoxes);
+    const rows = verifyingScene ? altered.boxes.gate.a : altered.cameras.gate.person;
+    assert.notDeepEqual(rows[occupied], rows[substitute], file + " substitution changes the retained gate box");
+    rows[occupied] = rows[substitute];
+    const tab = await browser.newPage();
+    let recover = false;
+    await tab.route(absolute("/watch/intrusion/" + file), (route) =>
+      recover ? route.continue() : route.fulfill({ json: altered }),
+    );
+    await tab.goto(absolute("/"));
+    await tab.locator("#minute").scrollIntoViewIfNeeded();
+    await tab.getByRole("button", { name: "Show the gate camera" }).click();
+    await seekFrame(tab, occupied);
+    const feed = tab.locator(".feed--large");
+    const retry = tab.getByRole("button", { name: verifyingScene ? "Retry positions" : "Retry detector results" });
+    await retry.waitFor();
+    await tab.waitForFunction(() => document.querySelector(".feed--large video")?.readyState >= 2);
+    assert.equal(await feed.locator(verifyingScene ? ".feed__staged,.feed__label" : ".feed__measured").count(), 0, file);
+    if (verifyingScene) {
+      assert.ok(await tab.getByText("Unavailable", { exact: true }).first().isVisible());
+      if (measuredBoxes) await feed.locator(".feed__measured").first().waitFor();
+    } else {
+      assert.equal(await tab.locator(".console__detector-status").innerText(), "Detector results unavailable.");
+      await feed.locator(".feed__staged").first().waitFor();
+    }
+    recover = true;
+    await retry.click();
+    await feed.locator(".feed__staged").first().waitFor();
+    const expectedStaged = Object.values(scene.boxes.gate).map((track) => track[occupied])
+      .filter((box) => box && box[4] >= 0.25 && box[3] - box[1] >= 0.05);
+    assert.deepEqual(await rectangles(feed, ".feed__staged"), dimensions(expectedStaged));
+    if (measuredBoxes) {
+      const gateRun = measuredBoxes.cameras.gate;
+      await feed.locator(".feed__measured").first().waitFor();
+      assert.deepEqual(await rectangles(feed, ".feed__measured"), dimensions(gateRun.person[occupied]));
+      const empty = gateRun.inferred.find((frame) => !gateRun.person[frame]?.length);
+      assert.ok(Number.isInteger(empty), "retained gate report includes an inferred frame with zero person boxes");
+      await seekFrame(tab, empty);
+      await tab.getByText("The detector returned 0 person boxes in this frame.").waitFor();
+      assert.equal(await feed.locator(".feed__measured").count(), 0);
+    }
+    await tab.close();
+  }
+  pass("The console rejects substituted overlay files. Retry restores the retained coordinates over verified footage.");
 
   // Reduced motion: the still stays and no loop is started.
   const calm = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });

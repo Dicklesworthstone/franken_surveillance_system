@@ -56,6 +56,8 @@ function candidates(side) {
       t: Array.isArray(c.t) ? (c.t[0] + c.t[1]) / 2 : c.t,
       // When each of the two cameras made its observation.
       times: Array.isArray(c.t) ? c.t : [c.t],
+      eventId: c.event_id,
+      retainedDistance: c.nearest_scripted_person?.distance_m ?? null,
       ground: c.ground,
       residual: c.residual_m,
       lag: c.time_difference_s,
@@ -199,6 +201,7 @@ export function distill(native) {
       ground: e.ground ?? null,
       // An event from two cameras carries the earlier observation time and the gap to the later one.
       times: e.time_difference_s != null ? [e.t, e.t + e.time_difference_s] : [e.t],
+      retainedDistance: e.nearest_scripted_person?.distance_m ?? null,
       state: e.state,
       action: e.policy_action,
       evidence: e.evidence_class,

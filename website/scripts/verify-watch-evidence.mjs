@@ -1,0 +1,161 @@
+// Check the exported bytes that supply the five-camera replay and its detector overlays.
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { basename, join } from "node:path";
+
+const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
+const json = (path) => JSON.parse(readFileSync(path, "utf8"));
+const objectPath = /^native\/objects\/([0-9a-f]{64})\.(?:json|txt)$/;
+
+function objectReader(directory, retained) {
+  const cache = new Map();
+  return (path) => {
+    const match = objectPath.exec(path);
+    assert.ok(match, `Invalid evidence object path: ${path}`);
+    if (retained) assert.ok(retained.has(path), "Object outside this generation: " + path);
+    if (!cache.has(path)) {
+      const bytes = readFileSync(join(directory, path));
+      assert.equal(hash(bytes), match[1], `Evidence object digest: ${path}`);
+      cache.set(path, bytes);
+    }
+    return cache.get(path);
+  };
+}
+
+function checkReferences(value, read) {
+  if (typeof value === "string" && value.startsWith("native/")) read(value);
+  else if (value && typeof value === "object")
+    for (const child of Object.values(value)) checkReferences(child, read);
+}
+
+// The authoring code rounds coordinates twice: to five decimals in the native
+// summary and to three in the small browser file. Check each rounding boundary.
+function rounded(actual, source, digits, context) {
+  assert.ok(Number.isFinite(actual) && Number.isFinite(source) &&
+    actual === Number(actual.toFixed(digits)) &&
+    Math.abs(actual - source) <= 0.5 * 10 ** -digits + Number.EPSILON, context);
+}
+
+function verifyDetections(camera, clock, native, overlay, read) {
+  const detection = native.detections;
+  const summaries = new Map((detection?.frames ?? []).map(row => [row.segment, row]));
+  assert.equal(summaries.size, detection?.frames?.length ?? 0, "Duplicate detector segment");
+  const seen = new Set();
+  const positiveFrames = [];
+  const epoch = BigInt(Date.parse(clock.start)) * 1_000_000n;
+  for (const range of detection?.reports ?? []) {
+    const outer = JSON.parse(read(range.report));
+    for (const child of outer.reports ?? outer.bursts ?? [outer]) {
+      const report = child.report ?? child;
+      assert.equal(report.source_import, native.custody.import_id, camera.id + " detector source");
+      assert.equal(report.box_subpixels, 256);
+      for (const frame of report.frames) {
+        assert.equal(frame.sensor_id, "sensor:" + camera.id);
+        assert.deepEqual(frame.dimensions, [camera.width, camera.height]);
+        const summary = summaries.get(frame.segment);
+        assert.ok(summary && !seen.has(summary.frame), "Repeated or unlisted detector frame");
+        const { earliest_ns, latest_ns } = frame.capture;
+        const time = Number(BigInt(earliest_ns) + BigInt(latest_ns) - 2n * epoch) / 2e9;
+        rounded(summary.t, time, 4, "Detector capture time");
+        assert.equal(summary.frame, Math.round(time * clock.fps), "Detector overlay frame");
+        assert.ok(summary.frame >= 0 && summary.frame < clock.frames);
+        assert.equal(summary.capsule, frame.capsule_digest);
+        seen.add(summary.frame);
+        assert.equal(summary.detections.length, frame.detections.length);
+        const people = [];
+        for (const [i, raw] of frame.detections.entries()) {
+          const row = summary.detections[i];
+          assert.equal(row.label, raw.label);
+          rounded(row.score, raw.score, 4, "Detector score");
+          assert.equal(row.box.length, 4);
+          for (const [axis, coordinate] of row.box.entries()) {
+            const pixels = frame.dimensions[axis % 2];
+            rounded(coordinate, raw.bounds_subpixel[axis] / (pixels * 256), 5, "Detector box");
+          }
+          if (row.label === "person") people.push(row);
+        }
+        if (people.length && overlay) {
+          positiveFrames.push(String(summary.frame));
+          const boxes = overlay.person[summary.frame];
+          assert.equal(boxes?.length, people.length, "Missing person box");
+          for (const [i, row] of people.entries()) {
+            assert.equal(boxes[i].length, 5);
+            row.box.forEach((v, axis) => rounded(boxes[i][axis], v, 3, "Browser box"));
+            rounded(boxes[i][4], row.score, 2, "Browser score");
+          }
+        }
+      }
+    }
+  }
+  assert.equal(seen.size, summaries.size, "Missing native detector frames");
+  if (detection?.frames_inferred !== undefined) assert.equal(detection.frames_inferred, seen.size);
+  if (overlay) {
+    assert.deepEqual(overlay.inferred, [...seen].sort((a, b) => a - b));
+    assert.deepEqual(Object.keys(overlay.person).sort(), positiveFrames.sort());
+  }
+  return seen.size;
+}
+
+export function verifyWatchTake(directory) {
+  const sceneBytes = readFileSync(join(directory, "scene.json"));
+  const scene = JSON.parse(sceneBytes);
+  const name = basename(directory);
+  assert.equal(scene.take, name);
+  const nativeFile = join(directory, "native.json");
+  const boxesFile = join(directory, "native-boxes.json");
+  const native = existsSync(nativeFile) ? json(nativeFile) : null;
+  const retained = native?.retained_objects ? new Set(native.retained_objects) : null;
+  const read = objectReader(directory, retained);
+  if (retained) assert.equal(retained.size, native.retained_objects.length, "Duplicate retained object");
+  const boxes = native?.detector_boxes ? JSON.parse(read(native.detector_boxes))
+    : existsSync(boxesFile) ? json(boxesFile) : null;
+  const ids = scene.cameras.map(c => c.id).sort();
+  assert.equal(new Set(ids).size, ids.length);
+  if (native) {
+    assert.equal(native.schema, "fss.website.watch_native.v1");
+    assert.equal(native.take, name);
+    if (native.scene_sha256 !== undefined) assert.equal(native.scene_sha256, "sha256:" + hash(sceneBytes));
+    assert.deepEqual(Object.keys(native.cameras).sort(), ids);
+    checkReferences(native, read);
+  }
+  if (boxes) {
+    assert.ok(native, "Detector overlays require native evidence");
+    assert.equal(boxes.schema, "fss.website.watch_native_boxes.v1");
+    assert.equal(boxes.take, name);
+    assert.equal(boxes.fps, scene.clock.fps);
+    assert.equal(boxes.frames, scene.clock.frames);
+    assert.deepEqual(Object.keys(boxes.cameras).sort(), ids);
+  }
+  let frames = 0;
+  for (const camera of scene.cameras) {
+    assert.match(camera.id, /^[a-z0-9_-]+$/);
+    if (camera.video) {
+      assert.equal(camera.video, `/watch/${name}/${camera.id}.mp4`);
+      const film = readFileSync(join(directory, camera.id + ".mp4"));
+      assert.equal(hash(film), camera.video_sha256, camera.id + " film digest");
+      assert.equal(film.length, camera.video_bytes);
+    }
+    if (!native) continue;
+    const record = native.cameras[camera.id];
+    const custody = record.custody;
+    if (custody?.outcome === "ok") {
+      assert.equal(record.film, camera.video);
+      assert.equal(custody.sha256, "sha256:" + camera.video_sha256);
+      assert.equal(custody.bytes, camera.video_bytes);
+      const fields = Object.fromEntries(read(custody.receipt).toString().trim().split("\n").map(line => {
+        const pos = line.indexOf("=");
+        return [line.slice(0, pos), line.slice(pos + 1)];
+      }));
+      assert.equal(fields.verified_source_sha256, custody.sha256);
+      assert.equal(fields.input_sha256, custody.sha256);
+      assert.equal(fields.input_bytes, String(custody.bytes));
+      assert.equal(fields.import_identity, custody.import_id);
+      assert.equal(fields.import_root, custody.import_root);
+    } else {
+      assert.equal(record.detections?.reports?.length ?? 0, 0, "Detector report without an import");
+    }
+    frames += verifyDetections(camera, scene.clock, record, boxes?.cameras[camera.id], read);
+  }
+  return { cameras: ids.length, frames, retainedObjects: retained, detectorBoxes: native?.detector_boxes };
+}

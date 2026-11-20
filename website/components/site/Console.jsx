@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { adapt, boxAt, estimate, stamp } from "../../lib/watch/take";
+import { matchesDigest } from "../../lib/night/digest";
 import { createClock, useFrame } from "./clock";
 import Feed from "./Feed";
 import SiteTwin from "./SiteTwin";
@@ -54,7 +55,41 @@ function Readout({ actor, at, summary, status }) {
   );
 }
 
-export default function Console({ summary, story, spans, sceneUrl, boxesUrl }) {
+function useVerifiedJson(url, digest, wanted, project) {
+  const [attempt, setAttempt] = useState(0);
+  const [result, setResult] = useState(null);
+  const request = useMemo(() => ({ url, digest, wanted, attempt }), [url, digest, wanted, attempt]);
+  useEffect(() => {
+    if (!request.url || !request.wanted) return;
+    const controller = new AbortController();
+    async function load() {
+      if (!/^sha256:[a-f0-9]{64}$/.test(request.digest)) throw Error("Its recorded fingerprint is missing.");
+      if (!globalThis.crypto?.subtle) throw Error("This browser cannot verify the file here.");
+      const response = await fetch(request.url, { signal: controller.signal, cache: request.attempt ? "reload" : "default" });
+      if (!response.ok) throw Error("The file could not be fetched.");
+      const bytes = await response.blob();
+      if (!(await matchesDigest(bytes, request.digest))) throw Error("The file differs from its recorded fingerprint.");
+      return project(JSON.parse(await bytes.text()));
+    }
+    load().then(
+      (value) => { if (!controller.signal.aborted) setResult({ request, value }); },
+      (error) => { if (!controller.signal.aborted) setResult({ request, error: error.message }); },
+    );
+    return () => controller.abort();
+  }, [request, project]);
+  return {
+    ...(result?.request === request ? result : {}),
+    retry: () => setAttempt((n) => n + 1),
+  };
+}
+
+function detectorCameras(file) {
+  return Object.fromEntries(Object.entries(file.cameras).map(([id, camera]) => [
+    id, { inferred: new Set(camera.inferred), person: camera.person },
+  ]));
+}
+
+export default function Console({ summary, story, spans, sceneUrl, sceneDigest, boxesUrl, boxesDigest }) {
   const clock = useMemo(() => createClock(summary.duration, summary.fps), [summary.duration, summary.fps]);
   useEffect(() => () => clock.stop(), [clock]);
   useEffect(() => {
@@ -70,21 +105,8 @@ export default function Console({ summary, story, spans, sceneUrl, boxesUrl }) {
   const t = frame / summary.fps;
 
   // Per-frame positions and boxes are fetched once the page is interactive.
-  const [take, setTake] = useState(null);
-  const [failed, setFailed] = useState(false);
-  useEffect(() => {
-    let live = true;
-    fetch(sceneUrl)
-      .then((r) => {
-        if (!r.ok) throw Error("Scene unavailable");
-        return r.json();
-      })
-      .then((scene) => live && setTake(adapt(scene)))
-      .catch(() => live && setFailed(true));
-    return () => {
-      live = false;
-    };
-  }, [sceneUrl]);
+  const positions = useVerifiedJson(sceneUrl, sceneDigest, true, adapt);
+  const take = positions.value;
 
   // Films are only fetched once the console is close to the viewport.
   const root = useRef(null);
@@ -99,18 +121,7 @@ export default function Console({ summary, story, spans, sceneUrl, boxesUrl }) {
   }, []);
 
   // Detector boxes from the project's binaries, when the take has been analysed.
-  const [detections, setDetections] = useState(null);
-  useEffect(() => {
-    if (!boxesUrl || !near) return;
-    let live = true;
-    fetch(boxesUrl)
-      .then((r) => r.json())
-      .then((file) => live && setDetections(Object.fromEntries(Object.entries(file.cameras).map(([id, c]) => [id, c.person]))))
-      .catch(() => {});
-    return () => {
-      live = false;
-    };
-  }, [boxesUrl, near]);
+  const detector = useVerifiedJson(boxesUrl, boxesDigest, near, detectorCameras);
 
   const [selected, setSelected] = useState(summary.cameras[1]?.id ?? summary.cameras[0].id);
   const [follow, setFollow] = useState(true);
@@ -131,6 +142,16 @@ export default function Console({ summary, story, spans, sceneUrl, boxesUrl }) {
   }, [frame, follow, take, summary, selected]);
 
   const camera = summary.cameras.find((c) => c.id === selected);
+  const cameraRun = detector.value?.[selected];
+  let detectorStatus = "Loading detector results.";
+  if (!boxesUrl) detectorStatus = "Detector results were not published.";
+  else if (detector.error) detectorStatus = "Detector results unavailable.";
+  else if (detector.value) {
+    const count = cameraRun?.person[frame]?.length ?? 0;
+    detectorStatus = cameraRun?.inferred.has(frame)
+      ? `The detector returned ${count} person ${count === 1 ? "box" : "boxes"} in this frame.`
+      : "No detector run was recorded for this frame.";
+  }
   const people = summary.actors.map((actor) => ({ actor, at: take ? estimate(take, actor.id, frame) : null }));
   const pick = (id) => {
     setFollow(false);
@@ -140,10 +161,14 @@ export default function Console({ summary, story, spans, sceneUrl, boxesUrl }) {
 
   return (
     <div className="console" id="console" ref={root}>
-      {failed && (
+      {positions.error && (
         <p className="console__error" role="alert">
-          The positions for this recording did not load, so no tracks or outlines are shown. Reload the page to try
-          again.
+          Staged positions unavailable. {positions.error} <button type="button" onClick={positions.retry}>Retry positions</button>
+        </p>
+      )}
+      {detector.error && (
+        <p className="console__error" role="alert">
+          Detector results unavailable. {detector.error} <button type="button" onClick={detector.retry}>Retry detector results</button>
         </p>
       )}
       <div className="console__stage">
@@ -156,7 +181,7 @@ export default function Console({ summary, story, spans, sceneUrl, boxesUrl }) {
               summary={summary}
               clock={clock}
               frame={frame}
-              detections={detections?.[cam.id]}
+              detections={detector.value?.[cam.id]?.person}
               wanted={near}
               large={cam.id === selected}
               style={cam.id === selected ? { gridColumn: "1 / -1", gridRow: 1 } : { gridColumn: i + 1, gridRow: 3 }}
@@ -166,6 +191,7 @@ export default function Console({ summary, story, spans, sceneUrl, boxesUrl }) {
             <span>
               <strong>{camera.name}.</strong> {camera.product}, {camera.mode === "infrared" ? "infrared night mode" : "colour night mode"}. Its clock
               reads <span className="data">{stamp(summary, t, camera.offset)}</span>, {skew}.
+              {" "}<span className="console__detector-status">{detectorStatus}</span>
             </span>
             <label className="console__follow">
               <input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} />
@@ -197,7 +223,7 @@ export default function Console({ summary, story, spans, sceneUrl, boxesUrl }) {
         </div>
         <div className="console__readouts">
           {people.map((p) => (
-            <Readout key={p.actor.id} {...p} summary={summary} status={take ? "ready" : failed ? "failed" : "loading"} />
+            <Readout key={p.actor.id} {...p} summary={summary} status={take ? "ready" : positions.error ? "failed" : "loading"} />
           ))}
         </div>
         <div className="console__site">

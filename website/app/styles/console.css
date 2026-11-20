@@ -25,6 +25,10 @@
   background: var(--night-raised);
   font-size: 0.92rem;
 }
+.console__error button {
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
+}
 /* Films on the left; the plan runs the full height on the right. */
 .console__stage {
   display: grid;

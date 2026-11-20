@@ -41,7 +41,7 @@ const STEPS = [
 ];
 
 export default function Home() {
-  const { summary, story, spans, sceneUrl, native, boxesUrl, hero, plate, films } = loadTake();
+  const { summary, story, spans, sceneUrl, sceneDigest, native, boxesUrl, boxesDigest, hero, plate, films } = loadTake();
   const names = Object.fromEntries(summary.cameras.map((cam) => [cam.id, cam.name]));
   return (
     <>
@@ -127,7 +127,15 @@ export default function Home() {
                 </p>
               </div>
             </div>
-            <Console summary={summary} story={story} spans={spans} sceneUrl={sceneUrl} boxesUrl={boxesUrl} />
+            <Console
+              summary={summary}
+              story={story}
+              spans={spans}
+              sceneUrl={sceneUrl}
+              sceneDigest={sceneDigest}
+              boxesUrl={boxesUrl}
+              boxesDigest={boxesDigest}
+            />
           </div>
         </section>
 

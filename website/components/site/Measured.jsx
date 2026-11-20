@@ -24,7 +24,10 @@ const span = (pair, digits = 2) =>
   pair[0] === pair[1] ? pair[0].toFixed(digits) : `${pair[0].toFixed(digits)} to ${pair[1].toFixed(digits)}`;
 const count = (n, one, many = one + "s") => `${n} ${n === 1 ? one : many}`;
 // An upper bound printed to two places must not round below the value it bounds.
-const upTo = (value) => (Math.ceil(value * 100 - 1e-9) / 100).toFixed(2);
+const upTo = (value) => {
+  const nearest = value.toFixed(2);
+  return Number(nearest) < value ? (Number(nearest) + 0.01).toFixed(2) : nearest;
+};
 const listed = (items) =>
   items.length < 3 ? items.join(" and ") : items.slice(0, -1).join(", ") + " and " + items.at(-1);
 const sum = (list, pick) => list.reduce((n, item) => n + (pick(item) ?? 0), 0);
@@ -83,6 +86,13 @@ function Kinds({ kinds }) {
   ));
 }
 
+function RetainedDistance({ match }) {
+  if (!Number.isFinite(match.retainedDistance))
+    return <>The retained report has no scripted-person comparison for this match.</>;
+  const first = Math.min(...match.times);
+  return <>{match.retainedDistance.toFixed(2)} m from the nearest staged person at {first} s from the start of the film.</>;
+}
+
 /** Cross-camera matches, and how the declared independence of the sources changes the result. */
 export function Matches({ native, names, staged = [] }) {
   const pairName = (p) => `${names[p.cameras[0]].toLowerCase()} and ${names[p.cameras[1]].toLowerCase()}`;
@@ -124,8 +134,9 @@ export function Matches({ native, names, staged = [] }) {
     <Panel>
       {hits.map((p) => {
         const people = p.separate.list.filter((m) => m.onPerson);
-        const empty = p.separate.list.filter((m) => !m.onPerson);
-        const far = empty.map((m) => m.near?.distance).filter((d) => d != null);
+        const empty = p.separate.list.filter((m) => m.near && !m.onPerson);
+        const far = empty.map((m) => m.near.distance);
+        const unplaced = p.separate.list.length - people.length - empty.length;
         const nobody =
           empty.length < p.separate.count
             ? `${empty.length} had nobody there`
@@ -135,7 +146,7 @@ export function Matches({ native, names, staged = [] }) {
                 ? "Nobody was at either spot"
                 : "Nobody was at any of those spots";
         return (
-          <p key={p.cameras.join()}>
+          <p key={p.cameras.join()} data-camera-pair={p.cameras.join("+")}>
             <strong>
               {names[p.cameras[0]]} and {names[p.cameras[1]]}:
             </strong>{" "}
@@ -149,38 +160,50 @@ export function Matches({ native, names, staged = [] }) {
                 : `at most ${upTo(p.separate.lag[1])} s apart in time`}
             .{" "}
             {people.length > 0 &&
-              `${people.length === p.separate.count ? (people.length === 1 ? "It is" : "Each is") : `${people.length} ${people.length === 1 ? "is" : "are"}`} on a staged person, never more than ${Math.max(...people.map((m) => m.near.distance)).toFixed(1)} m from the scripted position between the two cameras' frames (${people.map((m) => m.clock).join(", ")}). `}
+              `${people.length === p.separate.count ? (people.length === 1 ? "It is" : "Each is") : `${people.length} ${people.length === 1 ? "is" : "are"}`} on a staged person, never more than ${upTo(Math.max(...people.map((m) => m.near.distance)))} m from the scripted position in the sampled frames spanning the two observations (${people.map((m) => m.clock).join(", ")}). `}
             {empty.length > 0 &&
-              `${nobody}: the nearest staged person was ${far.length ? Math.min(...far).toFixed(1) + " m" : "out of the scene"} away.`}
+              `${nobody}. The nearest staged person was about ${Math.min(...far).toFixed(1)} m away.`}
+            {unplaced > 0 && ` The scripted position was unavailable for ${count(unplaced, "match", "matches")}.`}
           </p>
         );
       })}
+      <details className="measured__calls">
+        <summary>Retained comparisons at the earlier camera frame</summary>
+        <ul>
+          {hits.flatMap((p) => p.separate.list.map((m) => (
+            <li key={m.eventId} data-match-event={m.eventId}>
+              {names[p.cameras[0]]} and {names[p.cameras[1]]}. <RetainedDistance match={m} />
+            </li>
+          )))}
+        </ul>
+      </details>
       {lit.length > 0 && (
         <p className="measured__flag">
-          {lit.length === all.length ? (all.length === 1 ? "This match is" : `All ${all.length} matches are`) : `${lit.length} of the ${all.length} matches are`}{" "}
-          the floodlights. {lit.length === 1 ? "It falls" : "They fall"} within a second and a half of the lights
-          coming on at {native.lightsClock}, on ground where nobody stood. The pictures changed in both cameras at
-          once and the tools paired those changes as one thing on the ground. It is a false corroboration with a
-          common cause.
+          {count(lit.length, "match", "matches")} outside the staged positions {lit.length === 1 ? "has its" : "have their"} midpoint within
+          1.5 s after the floodlights switched on at {native.lightsClock}. The timing is consistent with a shared
+          lighting change. The matching report does not identify a cause.
         </p>
       )}
       {coarse.map((p) => {
         const on = p.coarser.list.filter((m) => m.onPerson).length;
         const lights = p.coarser.list.filter((m) => m.afterLights).length;
+        const away = p.coarser.list.filter((m) => m.near && !m.onPerson && !m.afterLights).length;
+        const unplaced = p.coarser.list.length - on - lights - away;
         const fine = p.separate.list.filter((m) => m.onPerson).length;
         return (
           <p key={p.cameras.join()} className="measured__flag">
             The grid matters. On {p.coarser.cell} m cells the {pairName(p)} films gave{" "}
-            {count(p.coarser.count, "match", "matches")}: {on || "none"} on a staged person and {lights || "none"} on
-            the floodlights
-            {p.coarser.count - on - lights > 0 ? `, ${p.coarser.count - on - lights} on nothing the script put there` : ""}.
+            {count(p.coarser.count, "match", "matches")}: {on || "none"} on a staged person and {lights || "none"} away
+            from the staged people shortly after the floodlights switched on
+            {away > 0 && `, ${away} away from staged people at other times`}.
+            {unplaced > 0 && ` The scripted position was unavailable for ${count(unplaced, "match", "matches")}.`}
             {on === 0 && fine > 0 && ` The ${fine === 1 ? "match" : "matches"} on a person above ${fine === 1 ? "appears" : "appear"} only on the ${p.cell} m grid.`}
           </p>
         );
       })}
       <p className="measured__aside">
         Whether a match is on a person is not something the tools know. This page works it out: it takes each matched
-        point, finds how far the scripted person gets from it between the two cameras' frames, and applies the tools'
+        point, finds how far the scripted person gets from it in the sampled frames spanning the two observations, and applies the tools'
         own {native.gate} m distance gate. Those distances are this page's arithmetic. They are not tool output.
       </p>
       {tried}
@@ -212,7 +235,7 @@ export function Matches({ native, names, staged = [] }) {
         Sources that share a cause cannot corroborate each other.
         {held && " Told the truth about these films, the software holds the alert."}
         {lit.length > 0 &&
-          " One light switch changing two pictures is a shared cause of the same kind, and nothing told the software about it."}
+          " A lighting change visible in two pictures is one possible shared cause."}
       </p>
     </Panel>
   );
@@ -535,14 +558,19 @@ export function AlertRun({ native }) {
       {cause && cause.onPerson && (
         <p className="measured__aside">
           The event behind this alert was the two-camera match at {cause.clock}. By this page's arithmetic it is never
-          more than {cause.near.distance.toFixed(1)} m from the scripted position of {cause.near.track} between the two
-          cameras' frames.
+          more than {upTo(cause.near.distance)} m from the scripted position of {cause.near.track} in the sampled
+          frames spanning the two observations.
         </p>
       )}
       {cause && cause.near && !cause.onPerson && (
         <p className="measured__flag">
-          The event behind this alert was {cause.afterLights ? "the floodlight match described above" : "a match with nobody at that spot"}, {cause.near.distance.toFixed(1)} m from the nearest staged person. The steps
+          The event behind this alert was {cause.afterLights ? "a match shortly after the floodlights switched on" : "a match with nobody at that spot"}, about {cause.near.distance.toFixed(1)} m from the nearest staged person. The steps
           ran as designed. The alert itself was a false one.
+        </p>
+      )}
+      {cause?.ground && (
+        <p className="measured__aside" data-alert-event={cause.id}>
+          The retained comparison uses the earlier camera frame. <RetainedDistance match={cause} />
         </p>
       )}
       <p className="measured__aside">
@@ -615,7 +643,8 @@ export function MeasuredSummary({ native, names }) {
   const matched = sum(native.cameras, (c) => c.matched);
   const hits = native.pairs.filter((p) => p.separate.count > 0);
   const matches = hits.flatMap((p) => p.separate.list);
-  const stray = matches.filter((m) => !m.onPerson && !m.afterLights).length;
+  const stray = matches.filter((m) => m.near && !m.onPerson && !m.afterLights).length;
+  const unplaced = matches.filter((m) => !m.near).length;
   const alerted = native.alert && native.events.find((e) => e.id === native.alert.event_id);
   // Seconds inside coverage witnesses, for each film that has any.
   const covered = native.cameras.filter((c) => c.coverage?.records && c.coverage.seconds != null).map((c) => c.coverage.seconds);
@@ -632,8 +661,9 @@ export function MeasuredSummary({ native, names }) {
       </li>
       <li>
         {matches.length
-          ? `${count(matches.length, "cross-camera match", "cross-camera matches")} from ${count(hits.length, "pair")} of cameras. ${matches.filter((m) => m.onPerson).length} on a staged person, ${matches.filter((m) => m.afterLights).length} on the floodlights coming on${stray ? `, ${stray} on nothing the script put there` : ""}.`
+          ? `${count(matches.length, "cross-camera match", "cross-camera matches")} from ${count(hits.length, "pair")} of cameras. ${matches.filter((m) => m.onPerson).length} on a staged person, ${matches.filter((m) => m.afterLights).length} away from the staged people shortly after the floodlights switched on${stray ? `, ${stray} on nothing the script put there` : ""}.`
           : "No cross-camera match."}
+        {unplaced > 0 && ` The scripted position was unavailable for ${count(unplaced, "match", "matches")}.`}
       </li>
       <li>
         {count(native.events.length, "event")} published to the ledger
@@ -648,7 +678,7 @@ export function MeasuredSummary({ native, names }) {
             alerted.near &&
             !alerted.onPerson &&
             (alerted.afterLights
-              ? " The event behind it was the floodlights, so the alert was a false one."
+              ? " The alert concerned an empty spot shortly after the floodlights switched on."
               : " The event behind it had nobody at that spot, so the alert was a false one.")}
         </li>
       )}

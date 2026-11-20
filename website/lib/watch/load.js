@@ -14,8 +14,8 @@ const sha256 = (text) => createHash("sha256").update(text).digest("hex");
  * Compares each measured cross-camera match with where the script put the
  * people at that moment. A match is the tool agreeing that two cameras saw
  * something on the same ground; only this comparison says whether a person was
- * there. Matches that land on nobody just after the lights come on are the two
- * cameras agreeing on the lighting change.
+ * there. The timing of a match can be compared with the scripted floodlights,
+ * while its cause remains unknown.
  */
 function checkMatches(native, take) {
   const lights = take.effects.find((e) => e.kind === "lights_on" || e.kind === "lights")?.t ?? null;
@@ -31,7 +31,7 @@ function checkMatches(native, take) {
       const track = take.tracks[actor.id];
       let distance = null;
       for (let f = from; f <= to; f++) {
-        if (track?.x[f] == null) continue;
+        if (track?.x[f] == null || track.z[f] == null) continue;
         distance = Math.max(distance ?? 0, Math.hypot(track.x[f] - ground[0], track.z[f] - ground[1]));
       }
       if (distance != null && (!best || distance < best.distance)) best = { track: actor.track, distance };
@@ -46,7 +46,7 @@ function checkMatches(native, take) {
       clock: stamp(take, item.t),
       near,
       onPerson,
-      afterLights: !onPerson && lights != null && item.t >= lights && item.t - lights < 1.5,
+      afterLights: !!near && !onPerson && lights != null && item.t >= lights && item.t - lights < 1.5,
     };
   };
   for (const pair of native.pairs) {
@@ -67,11 +67,12 @@ function checkMatches(native, take) {
  */
 function fromReports(raw, dir) {
   const read = (link) => {
-    try {
-      return json(join(dir, link));
-    } catch {
-      return null;
-    }
+    if (!link) return null;
+    const match = /^native\/objects\/([a-f0-9]{64})\.json$/.exec(link);
+    if (!match) throw Error("Invalid retained report path");
+    const bytes = readFileSync(join(dir, link));
+    if (sha256(bytes) !== match[1]) throw Error("Retained report digest mismatch: " + link);
+    return JSON.parse(bytes);
   };
   for (const camera of Object.values(raw.cameras)) {
     const coverage = camera.coverage;
@@ -90,7 +91,8 @@ function fromReports(raw, dir) {
 
 export function loadTake() {
   const id = "intrusion";
-  const take = adapt(json(join(root, id, "scene.json")));
+  const sceneBytes = readFileSync(join(root, id, "scene.json"));
+  const take = adapt(JSON.parse(sceneBytes.toString("utf8")));
   // Site views rendered after the scene file was written are listed beside the pictures.
   const views = join(root, id, "twin", "twin.json");
   if (existsSync(views)) take.twin = { ...take.twin, ...json(views) };
@@ -101,6 +103,7 @@ export function loadTake() {
     digest: sha256(JSON.stringify([row.seq, row.clock, row.kind, row.subject])),
   }));
   const nativePath = join(root, id, "native.json");
+  const nativeReport = existsSync(nativePath) ? json(nativePath) : null;
   // The picture behind the headline: the take's own loop and still when they exist.
   const has = (name) => existsSync(join(root, id, name));
   const stills = has("stills") ? readdirSync(join(root, id, "stills")).filter((n) => n.endsWith(".jpg")).sort() : [];
@@ -112,6 +115,17 @@ export function loadTake() {
     staged: Boolean(still),
   };
   const { tracks, boxes, ...summary } = take;
+  let boxesFile = "native-boxes.json";
+  let boxesDigest = null;
+  if (nativeReport && Object.hasOwn(nativeReport, "detector_boxes")) {
+    boxesFile = nativeReport.detector_boxes;
+    const object = typeof boxesFile === "string" && /^native\/objects\/([a-f0-9]{64})\.json$/.exec(boxesFile);
+    if (!object) throw Error("Invalid detector box object path");
+    boxesDigest = sha256(readFileSync(join(root, id, boxesFile)));
+    if (boxesDigest !== object[1]) throw Error("Detector boxes differ from the object named by the native report");
+  } else if (has(boxesFile)) {
+    boxesDigest = sha256(readFileSync(join(root, id, boxesFile)));
+  }
   const span = (list) => list.reduce((n, [from, to]) => n + to - from + 1, 0);
   return {
     id,
@@ -127,8 +141,10 @@ export function loadTake() {
     summary,
     story,
     spans: sightings(take),
-    native: existsSync(nativePath) ? checkMatches(distill(fromReports(json(nativePath), join(root, id))), take) : null,
-    boxesUrl: existsSync(join(root, id, "native-boxes.json")) ? `/watch/${id}/native-boxes.json` : null,
+    native: nativeReport ? checkMatches(distill(fromReports(nativeReport, join(root, id))), take) : null,
+    boxesUrl: boxesDigest ? `/watch/${id}/${boxesFile}` : null,
+    boxesDigest: boxesDigest ? "sha256:" + boxesDigest : null,
     sceneUrl: `/watch/${id}/scene.json`,
+    sceneDigest: "sha256:" + sha256(sceneBytes),
   };
 }

@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { sha256Of } from "../../lib/watch/digest";
+import { matchesDigest } from "../../lib/night/digest";
 import { boxAt, stamp } from "../../lib/watch/take";
 
 // Each film is fetched whole, once, and played from memory. A static host that
@@ -15,12 +15,12 @@ function film(url, digest, again) {
   const key = url + " " + digest;
   if (!films.has(key)) {
     const load = async () => {
+      if (!/^[a-f0-9]{64}$/.test(digest)) throw Error("This film has no recorded fingerprint.");
+      if (!globalThis.crypto?.subtle) throw Error("This browser cannot check the film here. Open the site over HTTPS.");
       const response = await fetch(url, { cache: again ? "reload" : "default" });
       if (!response.ok) throw Error("This film did not load.");
       const blob = await response.blob();
-      // null where the browser cannot hash (a page on plain HTTP): the film then plays unchecked.
-      const found = await sha256Of(blob);
-      if (found && digest && found !== digest) throw Error("This film is not the one the outlines were made for.");
+      if (!(await matchesDigest(blob, "sha256:" + digest))) throw Error("This film is not the one the outlines were made for.");
       return blob;
     };
     const request = load();

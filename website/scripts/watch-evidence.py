@@ -38,7 +38,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
-from tempfile import mkdtemp
+from tempfile import TemporaryDirectory, mkdtemp
 import threading
 import time
 
@@ -82,7 +82,8 @@ def pick(source, *names, default=...):
 
 
 def load_scene(take: Path):
-    raw = json.loads((take / "scene.json").read_text())
+    data = (take / "scene.json").read_bytes()
+    raw = json.loads(data)
     clock = pick(raw, "clock")
     fps = pick(clock, "fps")
     frames = pick(clock, "frames", "frame_count", "frameCount")
@@ -93,7 +94,7 @@ def load_scene(take: Path):
     actors = pick(raw, "actors", default=[])
     if isinstance(actors, dict):
         actors = [dict(value, id=key) for key, value in actors.items()]
-    return dict(raw=raw, fps=fps, frames=frames, start=start, cameras=cameras, actors=actors)
+    return dict(raw=raw, source_digest=digest(data), fps=fps, frames=frames, start=start, cameras=cameras, actors=actors)
 
 
 def per_frame(series, frame):
@@ -1070,6 +1071,33 @@ def browser_boxes(name, scene, cameras):
 # ---------------------------------------------------------------- main
 
 
+def publish_take(take, stage, native, boxes):
+    """Publish immutable objects first and replace the summary only after its inputs exist."""
+    name = sha256(boxes).hexdigest() + ".json"
+    (stage / name).write_bytes(boxes)
+    native["detector_boxes"] = "native/objects/" + name
+    files = sorted(stage.iterdir())
+    native["retained_objects"] = ["native/objects/" + file.name for file in files]
+    target = take / "native" / "objects"
+    target.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=take, prefix=".native-publish-") as scratch:
+        pending = Path(scratch)
+        # Keep the preceding generation readable if any later copy or rename fails.
+        # A verified file with the same content address can be shared by concurrent runs.
+        for source in files:
+            copy = pending / source.name
+            shutil.copyfile(source, copy)
+            if sha256(copy.read_bytes()).hexdigest() != source.stem:
+                raise ValueError(f"Object bytes disagree with their name: {source.name}")
+            copy.replace(target / source.name)
+        summary = pending / "native.json"
+        summary.write_text(json.dumps(native, indent=1) + "\n")
+        alias = pending / "native-boxes.json"
+        alias.write_bytes(boxes)
+        alias.replace(take / alias.name)
+        summary.replace(take / summary.name)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("take", type=Path)
@@ -1475,17 +1503,12 @@ def main():
         film = WEB / "public" / cameras[cid]["film"].lstrip("/") if cameras[cid]["film"].startswith("/") else take / cameras[cid]["film"]
         if digest(film.read_bytes()) != custody["sha256"]:
             raise SystemExit(f"{cid}: the film changed during analysis; rerun on the finished take")
-    out = take / "native"
-    target = out / "objects"
-    target.mkdir(parents=True, exist_ok=True)
-    for old in target.iterdir():
-        old.unlink()
-    for path in stage.iterdir():
-        shutil.copyfile(path, target / path.name)
-    (take / "native.json").write_text(json.dumps(native, indent=1) + "\n")
-    (take / "native-boxes.json").write_text(
-        json.dumps(browser_boxes(name, scene, cameras), separators=(",", ":")) + "\n")
-    print(f"wrote {take / 'native.json'} and {len(list(target.iterdir()))} objects in {native['seconds']} s", flush=True)
+    native["scene_sha256"] = scene["source_digest"]
+    if digest((take / "scene.json").read_bytes()) != native["scene_sha256"]:
+        raise SystemExit("The scene changed during analysis; rerun on the finished take")
+    boxes = (json.dumps(browser_boxes(name, scene, cameras), separators=(",", ":")) + "\n").encode()
+    publish_take(take, stage, native, boxes)
+    print(f"wrote {take / 'native.json'} and {len(native['retained_objects'])} objects in {native['seconds']} s", flush=True)
     print("working deployment kept at", work, flush=True)
 
 
