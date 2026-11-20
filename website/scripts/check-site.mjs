@@ -10,6 +10,7 @@ import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
+import { checkDeliveryDropout } from "./check-delivery-dropout-browser.mjs";
 
 const origin = process.argv[2];
 if (!origin) throw Error("Pass the URL of a running copy of the site.");
@@ -614,6 +615,8 @@ try {
   }
   await probe.close();
   pass(`${RETIRED.length} retired addresses return 404.`);
+  await checkDeliveryDropout(browser, origin);
+  pass("The courier recording loses and regains its picture at the measured gap boundaries. Swapped previews are rejected and retry restores both.");
 
   console.log(done.map((line) => "ok  " + line).join("\n"));
 } finally {

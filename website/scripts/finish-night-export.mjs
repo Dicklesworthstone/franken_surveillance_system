@@ -4,12 +4,19 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { verifyWatchTake } from "./verify-watch-evidence.mjs";
 import { verifyRenderedTake } from "../lib/watch/retained.mjs";
+import { readDeliveryDropout } from "../lib/watch/delivery-dropout.mjs";
+import assert from "node:assert/strict";
 const web = fileURLToPath(new URL("../", import.meta.url));
 const live = new Set(["watch"]);
 const out = join(web, "out");
 const take = join(out, "watch", "intrusion");
 const verified = verifyWatchTake(take);
-verifyRenderedTake(await readFile(join(out, "index.html"), "utf8"), verified.renderDigest);
+const html = await readFile(join(out, "index.html"), "utf8");
+verifyRenderedTake(html, verified.renderDigest);
+const dropout = readDeliveryDropout(join(out, "watch/delivery-dropout"), join(take, "scene.json"));
+const panels = (html.match(/<section\b[^>]*>/g) ?? []).filter(tag => tag.includes(' id="delivery-dropout"'));
+assert.ok(panels.length === 1 && panels[0].includes(` data-dropout-digest="${dropout.digest}"`),
+  "Rendered delivery replay and exported recording belong to different generations");
 console.log("Verified", verified.cameras, "replay cameras and", verified.frames, "native frames in the export.");
 const retired = (await readdir(join(web, "public"))).filter(
   (name) => !live.has(name),

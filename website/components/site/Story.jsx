@@ -1,6 +1,9 @@
 import { stamp } from "../../lib/watch/take";
 import { BeliefSum, ByteCheck, ClockStrip, FusionBench, SeekLink } from "./Benches";
 import FilmFrame from "./FilmFrame";
+import DeliveryDropout from "./DeliveryDropout";
+import { readDeliveryDropout } from "../../lib/watch/delivery-dropout.mjs";
+import { join } from "node:path";
 import { AlertRun, Briefing, CoverageRuns, Custody, Detector, FusionRuns, Matches } from "./Measured";
 
 const STATES = [
@@ -217,6 +220,8 @@ export default function Story({ summary, story, native }) {
               ))}
             </dl>
             {native && <CoverageRuns native={native} names={names} />}
+            <DeliveryDropout replay={readDeliveryDropout(join(process.cwd(), "public/watch/delivery-dropout"),
+              join(process.cwd(), "public/watch/intrusion/scene.json"))} />
           </>
         }
       >

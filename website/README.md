@@ -18,7 +18,7 @@ Every figure on the page carries one of three marks. Staged figures come from th
 
 ## Build and check
 
-Run from this directory with Bun and Node.js.
+Run from this directory with Bun, Node.js and FFmpeg's `ffprobe` on PATH. The static export checks each imported camera film’s stream, frame count and duration against its displayed measurements.
 
 ```sh
 bun install --frozen-lockfile
@@ -28,6 +28,8 @@ bun run check:site http://127.0.0.1:8000
 ```
 
 `bun run build` exports static HTML to `out/` and keeps only `public/watch` from the public folder. The check loads the page at four widths, plays and scrubs the five films, uses each interactive figure and confirms that retired addresses return 404. Set `CHROME_BIN` if Google Chrome is not at `/usr/bin/google-chrome`.
+
+The delivery replay at `/#delivery-dropout` plays a complete porch recording beside a copy missing two seconds. Both use the night film’s fictional house. Pick the last frame before the gap or the first frame after it to inspect where the native reader can place a picture. The receipts below the player link to both recordings, their presentation times and the intervals covered by a watch. Run `node scripts/check-delivery-dropout-browser.mjs http://127.0.0.1:8000` to exercise the controls and media recovery.
 
 ## Regenerate the films and the measured output
 
