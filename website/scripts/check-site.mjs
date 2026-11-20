@@ -123,13 +123,13 @@ try {
     const list = [...document.querySelectorAll(".console video")];
     return list.length === 5 && list.every((v) => v.readyState >= 2 && v.src.startsWith("blob:"));
   });
-  await page.getByRole("button", { name: "Play" }).click();
+  await page.getByRole("button", { name: "Play", exact: true }).click();
   await page.waitForTimeout(3500);
   let state = await films(page);
   assert.ok(state.every((v) => !v.paused && v.t > 1), "all five films are playing");
   assert.ok(Math.max(...state.map((v) => v.t)) - Math.min(...state.map((v) => v.t)) < 0.35, "films within 0.35 s of each other while playing");
   await page
-    .getByRole("button", { name: "Pause" })
+    .getByRole("button", { name: "Pause", exact: true })
     .click({ timeout: 5000 })
     .catch(async (error) => {
       const seen = await page.evaluate(() => ({
