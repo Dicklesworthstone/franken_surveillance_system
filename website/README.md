@@ -39,7 +39,7 @@ After the films change, run the project's binaries over them. `FSS_BIN_DIR` is t
 FSS_BIN_DIR=/path/to/target/release python3 -B scripts/watch-evidence.py public/watch/intrusion
 ```
 
-The script imports the published film bytes into a private deployment, runs custody, motion watch, detection, tracking, two-camera corroboration, fusion and an agent session that sends one owner alert to a loopback relay, and records refusals and failures as they occurred. The page prints what that file says. If the file is absent the measured panels are left out.
+The script imports the film bytes into a private deployment and runs custody, motion watch, detection, tracking, two-camera corroboration and fusion. For a corroborated event it exercises the alert workflow against its own loopback relay. New recordings count relay requests separately for dispatch and retry. The original take retained one aggregate request count. The page shows refusals and missing observations alongside successful results.
 
 ## Reproduce the edited two-camera fusion excerpt
 
