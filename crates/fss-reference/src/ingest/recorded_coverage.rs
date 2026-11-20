@@ -157,6 +157,7 @@ const RECORD_VERSION_POSE_UNCERTAINTY: u32 = 5;
 const RECORD_VERSION_CALIBRATION_GUARD: u32 = 6;
 /// Version 7 embeds bounded visual health receipts with optional pose fields.
 const RECORD_VERSION_SENSOR_HEALTH: u32 = 7;
+const RECORD_VERSION_CONTAINER_PRESENTATION: u32 = 8;
 /// Pose-uncertainty digest domain (bound into the corroborate camera analysis identity).
 pub const POSE_UNCERTAINTY_DOMAIN: &str = "fss.coverage_pose_uncertainty.v1";
 /// Canonical record domain.
@@ -562,6 +563,8 @@ pub enum UncoveredReason {
     },
     /// Segments inside the range yielded no decoded frame (for example skipped RASL pictures).
     SegmentNotDecoded,
+    /// The retained presentations on either side do not establish a continuous interval.
+    PresentationContinuityUnproven,
     /// The import's capture time is unknown.
     CaptureTimeUnknown,
     /// A source gap precedes the frame in the import, so its index no longer predicts capture.
@@ -608,6 +611,7 @@ impl UncoveredReason {
             Self::ConfirmationLatency => "confirmation_latency",
             Self::ZoneEntry { .. } => "zone_entry",
             Self::SegmentNotDecoded => "segment_not_decoded",
+            Self::PresentationContinuityUnproven => "presentation_continuity_unproven",
             Self::CaptureTimeUnknown => "capture_time_unknown",
             Self::CaptureTimeUnreliableAfterGap => "capture_time_unreliable_after_gap",
             Self::ZoneOutsideFrame => "zone_outside_frame",
@@ -680,6 +684,9 @@ pub struct ZoneCoverage {
 /// Everything one analysed recording retains about coverage.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CoverageRecord {
+    /// The producer checked container sample continuity before constructing its negative domains.
+    /// Versions 1 through 7 do not attest to this check.
+    pub presentation_timing_checked: bool,
     /// Producing pipeline.
     pub source: CoverageSource,
     /// Exact import.
@@ -779,6 +786,10 @@ pub struct CoverageInput<'a> {
 /// Optional inputs of [`build_coverage_with`]; the default is exactly [`build_coverage`].
 #[derive(Clone, Debug, Default)]
 pub struct CoverageExtras {
+    /// Operator-timed container with the retained sample timing check applied.
+    pub presentation_timing_checked: bool,
+    /// Incoming segment indices at which authenticated media timing cannot support a bridge.
+    pub presentation_breaks: Vec<usize>,
     /// Geometric visibility per zone, in [`CoverageInput::zones`] order (empty: none).
     pub visibility: Vec<Option<ZoneVisibility>>,
     /// Refused segment runs of a tolerant decode, in segment order.
@@ -889,6 +900,7 @@ fn hull(a: CaptureInterval, b: CaptureInterval) -> Result<CaptureInterval, Contr
 /// One step of the per-zone walk: a decoded frame or a run of undecoded segments.
 enum Unit {
     Frame(CoverageFrame, Option<UncoveredReason>),
+    PresentationBreak(CoverageFrame, CoverageFrame),
     Missing {
         first: usize,
         last: usize,
@@ -919,7 +931,10 @@ impl ZoneBuilder<'_> {
         if let Some(previous) = self.uncovered.last_mut()
             && previous.reason == reason
             && previous.last_segment + 1 == first as u64
-            && !matches!(reason, UncoveredReason::ZoneEntry { .. })
+            && !matches!(
+                reason,
+                UncoveredReason::ZoneEntry { .. } | UncoveredReason::PresentationContinuityUnproven
+            )
         {
             previous.last_segment = last as u64;
             previous.capture = match (previous.capture, capture) {
@@ -1043,11 +1058,41 @@ pub fn build_coverage_with(
         return Err(ContractError::InvalidIdentifier);
     }
     if input.zones.len() > MAX_COVERAGE_ZONES
+        || extras.presentation_breaks.len() > MAX_COVERAGE_INTERVALS
         || input.frames.is_empty()
         || input.first_segment > input.last_segment
     {
         return Err(ContractError::InvalidIdentifier);
     }
+    let timed_input;
+    if !extras.presentation_timing_checked && !extras.presentation_breaks.is_empty() {
+        return Err(ContractError::InvalidIdentifier);
+    }
+    let input = if !extras.presentation_timing_checked {
+        input
+    } else {
+        if extras.presentation_breaks.windows(2).any(|w| w[0] >= w[1])
+            || extras
+                .presentation_breaks
+                .iter()
+                .any(|&s| s <= input.first_segment || s > input.last_segment)
+        {
+            return Err(ContractError::InvalidIdentifier);
+        }
+        // A corrected record must not reuse the retention slot of a historical bridged record.
+        let mut key = CanonicalEncoder::new();
+        key.text("fss.recorded_coverage.presentation_breaks.v1");
+        key.digest(input.analysis_digest);
+        key.u64(extras.presentation_breaks.len() as u64);
+        for &segment in &extras.presentation_breaks {
+            key.u64(segment as u64);
+        }
+        timed_input = CoverageInput {
+            analysis_digest: ContentDigest::sha256(&key.finish()),
+            ..input.clone()
+        };
+        &timed_input
+    };
     if let Some(summary) = &extras.sensor_health {
         summary.validate()?;
         if summary.observations().len() != input.frames.len()
@@ -1141,6 +1186,15 @@ pub fn build_coverage_with(
             if frame.segment < expected {
                 return Err(ContractError::NonCanonicalOrdering);
             }
+            if let Some(before) = previous
+                && frame.segment == expected
+                && extras
+                    .presentation_breaks
+                    .binary_search(&frame.segment)
+                    .is_ok()
+            {
+                units.push(Unit::PresentationBreak(before, *frame));
+            }
             if frame.segment > expected {
                 let capture = match previous {
                     Some(before) => Some(hull(before.capture, frame.capture)?),
@@ -1156,7 +1210,7 @@ pub fn build_coverage_with(
             previous = Some(*frame);
             let entry = zone.entries.iter().find(|e| e.segment == frame.segment);
             let screened = extras.sensor_health.as_ref();
-            let epoch_start = if screened.is_some() {
+            let epoch_start = if screened.is_some() || !extras.presentation_breaks.is_empty() {
                 input.frames[..=position]
                     .iter()
                     .rposition(|frame| extras.restarts.contains(&frame.segment))
@@ -1222,6 +1276,15 @@ pub fn build_coverage_with(
         }
         for unit in units {
             match unit {
+                Unit::PresentationBreak(before, after) => {
+                    builder.close_run()?;
+                    builder.push_uncovered(
+                        before.segment,
+                        after.segment,
+                        Some(hull(before.capture, after.capture)?),
+                        UncoveredReason::PresentationContinuityUnproven,
+                    )?;
+                }
                 Unit::Frame(frame, None) => builder.run.push(frame),
                 Unit::Frame(frame, Some(reason)) => {
                     builder.close_run()?;
@@ -1272,6 +1335,7 @@ pub fn build_coverage_with(
         });
     }
     let record = CoverageRecord {
+        presentation_timing_checked: extras.presentation_timing_checked,
         source: input.source,
         import_identity: input.import_identity,
         import_root: input.import_root,
@@ -1329,6 +1393,9 @@ impl CoverageRecord {
             || self.zones.iter().any(|zone| zone.visibility.is_some());
         let masked_samples = self.masked_samples();
         e.bytes(RECORD_MAGIC);
+        if self.presentation_timing_checked {
+            e.u32(RECORD_VERSION_CONTAINER_PRESENTATION);
+        }
         e.u32(if self.sensor_health.is_some() {
             RECORD_VERSION_SENSOR_HEALTH
         } else if self
@@ -1458,7 +1525,13 @@ impl CoverageRecord {
         if d.bytes()? != RECORD_MAGIC {
             return Err(ContractError::InvalidIdentifier);
         }
-        let version = d.u32()?;
+        let header = d.u32()?;
+        let presentation_timing_checked = header == RECORD_VERSION_CONTAINER_PRESENTATION;
+        let version = if presentation_timing_checked {
+            d.u32()?
+        } else {
+            header
+        };
         let (versioned, mut masked_samples) = match version {
             RECORD_VERSION => (false, false),
             RECORD_VERSION_VISIBILITY
@@ -1576,6 +1649,9 @@ impl CoverageRecord {
                         }
                     }
                     "segment_not_decoded" => UncoveredReason::SegmentNotDecoded,
+                    "presentation_continuity_unproven" => {
+                        UncoveredReason::PresentationContinuityUnproven
+                    }
                     "capture_time_unknown" => UncoveredReason::CaptureTimeUnknown,
                     "capture_time_unreliable_after_gap" => {
                         UncoveredReason::CaptureTimeUnreliableAfterGap
@@ -1623,6 +1699,7 @@ impl CoverageRecord {
         }
         d.ensure_finished()?;
         let record = Self {
+            presentation_timing_checked,
             source,
             import_identity,
             import_root,
@@ -1650,6 +1727,7 @@ impl CoverageRecord {
     /// anchor; certain bounds inside the outer hull; and a known capture time.
     pub fn validate(&self) -> Result<(), ContractError> {
         if self.sensor_id.is_empty()
+            || (self.presentation_timing_checked && self.capture_time_label != OPERATOR_TIME_LABEL)
             || self.first_segment > self.last_segment
             || self.zones.len() > MAX_COVERAGE_ZONES
         {
@@ -1743,6 +1821,22 @@ impl CoverageRecord {
                 }
             }
             for interval in &zone.uncovered {
+                if interval.reason == UncoveredReason::PresentationContinuityUnproven
+                    && (!self.presentation_timing_checked
+                        || interval.first_segment.checked_add(1) != Some(interval.last_segment)
+                        || interval.first_segment < self.first_segment
+                        || interval.last_segment > self.last_segment
+                        || interval.capture.is_none_or(|span| {
+                            span.earliest < self.analysed.earliest
+                                || span.latest > self.analysed.latest
+                        })
+                        || zone.witnesses.iter().any(|w| {
+                            w.first_segment <= interval.first_segment
+                                && interval.last_segment <= w.last_segment
+                        }))
+                {
+                    return Err(ContractError::CoverageUncertified);
+                }
                 if interval.reason == UncoveredReason::SensorHealthDependentTrack
                     && health_summary.is_none_or(|summary| {
                         interval.first_segment > interval.last_segment

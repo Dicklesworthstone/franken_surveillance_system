@@ -148,6 +148,8 @@ fn fixture() -> Result<(CoverageRecord, CalibrationCoverageAssessment), Box<dyn 
             zones,
         },
         &CoverageExtras {
+            presentation_timing_checked: false,
+            presentation_breaks: Vec::new(),
             sensor_health: None,
             visibility: vec![Some(visibility.clone()), Some(visibility)],
             refusals: Vec::new(),
@@ -562,6 +564,8 @@ fn recorded_health_composes_with_full_camera_guard_and_roundtrips_version_seven(
             zones,
         },
         &CoverageExtras {
+            presentation_timing_checked: false,
+            presentation_breaks: Vec::new(),
             visibility: nominal
                 .zones
                 .iter()

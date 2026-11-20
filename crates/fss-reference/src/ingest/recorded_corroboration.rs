@@ -667,6 +667,7 @@ pub struct CameraSummary {
     sensor_digest: ContentDigest,
     coverage_frames: Vec<CoverageFrame>,
     segment_gaps: Vec<bool>,
+    presentation_breaks: Vec<usize>,
     dimensions: [u32; 2],
     media_format: String,
     privacy: MaskBinding,
@@ -1083,6 +1084,7 @@ fn analyze_camera(
             sensor_digest,
             coverage_frames,
             segment_gaps,
+            presentation_breaks: report.presentation_breaks().to_vec(),
             dimensions: report.dimensions(),
             media_format: report.media_format().to_owned(),
             privacy: report.privacy_mask().clone(),
@@ -2087,6 +2089,11 @@ fn camera_coverage(
         .checked_sub(1)
         .ok_or(CorroborationError::Limit)?;
     let extras = CoverageExtras {
+        presentation_timing_checked: matches!(
+            camera.media_format.as_str(),
+            "mp4avc" | "mp4hevc" | "mkvavc" | "mkvhevc"
+        ),
+        presentation_breaks: camera.presentation_breaks.clone(),
         visibility: visibilities,
         refusals: camera.decode_refusals.clone(),
         restarts: camera.tracking_restarts.clone(),

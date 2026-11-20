@@ -62,6 +62,83 @@ fn reasons(zone: &ZoneCoverage) -> Vec<(&'static str, u64, u64)> {
 }
 
 #[test]
+fn unproven_presentation_boundary_splits_negative_domains_and_retention_identity() -> TestResult {
+    let decoded = frames(0..24)?;
+    let gaps = vec![false; decoded.len()];
+    let input = input(
+        &decoded,
+        &gaps,
+        OPERATOR_TIME_LABEL,
+        vec![zone(Vec::new(), true)],
+    );
+    let uninterrupted = build_coverage(&input)?;
+    let checked = build_coverage_with(
+        &input,
+        &CoverageExtras {
+            presentation_timing_checked: true,
+            ..CoverageExtras::default()
+        },
+    )?;
+    assert!(!uninterrupted.presentation_timing_checked);
+    assert!(checked.presentation_timing_checked);
+    assert_ne!(checked.identity(), uninterrupted.identity());
+    assert_eq!(checked.zones, uninterrupted.zones);
+    assert_eq!(
+        checked,
+        CoverageRecord::from_bytes(&checked.to_bytes(), checked.digest())?
+    );
+    let cut = build_coverage_with(
+        &input,
+        &CoverageExtras {
+            presentation_timing_checked: true,
+            presentation_breaks: vec![12],
+            ..CoverageExtras::default()
+        },
+    )?;
+    assert_ne!(cut.identity(), uninterrupted.identity());
+    let zone = &cut.zones[0];
+    assert_eq!(zone.witnesses.len(), 2);
+    assert_eq!(zone.witnesses[0].last_segment, 11);
+    assert_eq!(zone.witnesses[1].first_segment, 12);
+    let boundary = zone
+        .uncovered
+        .iter()
+        .find(|u| u.reason == UncoveredReason::PresentationContinuityUnproven)
+        .ok_or("missing presentation boundary")?;
+    assert_eq!((boundary.first_segment, boundary.last_segment), (11, 12));
+    assert_eq!(
+        boundary.capture,
+        Some(hull(decoded[11].capture, decoded[12].capture)?)
+    );
+    assert_eq!(
+        cut,
+        CoverageRecord::from_bytes(&cut.to_bytes(), cut.digest())?
+    );
+    for bad in [vec![0], vec![24], vec![12, 12], vec![12, 9]] {
+        assert!(
+            build_coverage_with(
+                &input,
+                &CoverageExtras {
+                    presentation_timing_checked: true,
+                    presentation_breaks: bad,
+                    ..CoverageExtras::default()
+                }
+            )
+            .is_err()
+        );
+    }
+    let mut unbound = cut.clone();
+    unbound.zones[0]
+        .uncovered
+        .iter_mut()
+        .find(|u| u.reason == UncoveredReason::PresentationContinuityUnproven)
+        .ok_or("missing presentation boundary")?
+        .capture = None;
+    assert!(unbound.validate().is_err());
+    Ok(())
+}
+
+#[test]
 fn quiet_run_excludes_warmup_and_latency_and_certifies_the_rest() -> TestResult {
     let frames = frames(0..14)?;
     let gaps = vec![false; 14];

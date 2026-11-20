@@ -1305,6 +1305,7 @@ fn prepare_camera(
         // These private compatibility fields are not used to construct streaming coverage.
         coverage_frames: Vec::new(),
         segment_gaps: Vec::new(),
+        presentation_breaks: Vec::new(),
         dimensions: consumer.dimensions,
         media_format: scan.media_format,
         privacy: scan.privacy,

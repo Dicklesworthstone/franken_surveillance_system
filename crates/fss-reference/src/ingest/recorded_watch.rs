@@ -656,6 +656,7 @@ pub struct WatchReport {
     cascade: Option<WatchCascade>,
     decode_refusals: Vec<DecodeRefusal>,
     tracking_restarts: Vec<usize>,
+    presentation_breaks: Vec<usize>,
     decode_restarts: Vec<usize>,
     sensor_health: Option<RecordedHealthSummary>,
     privacy: MaskBinding,
@@ -822,6 +823,17 @@ impl WatchReport {
         let import_root = retained.import_root();
         let capture_time_label = retained.manifest().capture_time_label.clone();
         let segment_gaps: Vec<bool> = spans.iter().map(|s| s.gap_before).collect();
+        let (presentation_breaks, presentation_holes) =
+            if capture_time_label == super::recorded_coverage::OPERATOR_TIME_LABEL {
+                retained.coverage_presentation_breaks(
+                    deployment,
+                    plan.first_segment..end,
+                    limits.read_limits,
+                    cx,
+                )?
+            } else {
+                (Vec::new(), Vec::new())
+            };
         let basis = deployment.current_anchor().clone();
         // The sensor's current privacy mask, resolved once; every decode path applies it.
         let (first_capsule, first_capsule_digest) =
@@ -1001,6 +1013,11 @@ impl WatchReport {
                 (None, None) => return Err(RecordedDecodeError::UnsupportedMedia.into()),
             };
             checkpoint(cx, "recorded_watch:frame")?;
+            if presentation_holes.binary_search(&frame.segment).is_ok() {
+                restart_pending = true;
+                screening_gap_pending = true;
+                background = None;
+            }
             if sensor.is_none() {
                 sensor = Some(frame.capsule.sensor_id.clone());
                 dimensions = frame.dimensions;
@@ -1310,6 +1327,7 @@ impl WatchReport {
             basis,
             capture_time_label: &capture_time_label,
             segment_gaps: &segment_gaps,
+            presentation_breaks: &presentation_breaks,
             media_format: &media_format,
             dimensions,
             frames: &frames,
@@ -1378,6 +1396,7 @@ impl WatchReport {
             cascade,
             decode_refusals,
             tracking_restarts: restarts,
+            presentation_breaks,
             decode_restarts,
             sensor_health,
             privacy,
@@ -1397,6 +1416,10 @@ impl WatchReport {
     #[must_use]
     pub fn tracking_restarts(&self) -> &[usize] {
         &self.tracking_restarts
+    }
+
+    pub(super) fn presentation_breaks(&self) -> &[usize] {
+        &self.presentation_breaks
     }
 
     /// Actual decoder recovery boundaries; health-only tracking resets are excluded because
@@ -1869,6 +1892,7 @@ struct WatchCoverageContext<'a> {
     basis: fss_core::LedgerAnchor,
     capture_time_label: &'a str,
     segment_gaps: &'a [bool],
+    presentation_breaks: &'a [usize],
     media_format: &'a str,
     dimensions: [u32; 2],
     frames: &'a [WatchFrame],
@@ -1968,6 +1992,13 @@ fn watch_coverage(context: &WatchCoverageContext<'_>) -> Result<CoverageRecord> 
             .collect(),
     };
     let extras = CoverageExtras {
+        presentation_timing_checked: context.capture_time_label
+            == super::recorded_coverage::OPERATOR_TIME_LABEL
+            && matches!(
+                context.media_format,
+                "mp4avc" | "mp4hevc" | "mkvavc" | "mkvhevc"
+            ),
+        presentation_breaks: context.presentation_breaks.to_vec(),
         visibility: Vec::new(),
         refusals: context.refusals.to_vec(),
         restarts: context.restarts.to_vec(),

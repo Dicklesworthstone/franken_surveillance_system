@@ -313,6 +313,9 @@ fn record(value: &CoverageRecord) -> String {
         ("last_segment", value.last_segment.to_string()),
         ("analysed_ns", interval(value.analysed)),
     ];
+    if value.presentation_timing_checked {
+        fields.push(("presentation_timing_checked", "true".to_owned()));
+    }
     if let Some(provenance) = pose_provenance(value) {
         fields.push(("pose_provenance", provenance));
     }

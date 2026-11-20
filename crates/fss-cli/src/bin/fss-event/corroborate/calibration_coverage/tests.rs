@@ -151,6 +151,8 @@ fn fixture(
                 .collect(),
         },
         &CoverageExtras {
+            presentation_timing_checked: false,
+            presentation_breaks: Vec::new(),
             visibility: vec![Some(visibility.clone()), Some(visibility)],
             refusals: Vec::new(),
             restarts: vec![9],

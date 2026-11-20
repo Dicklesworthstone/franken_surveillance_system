@@ -206,6 +206,7 @@ mod tests {
             sensor_digest: digest(b"sensor:east"),
             coverage_frames: frames,
             segment_gaps: gaps,
+            presentation_breaks: Vec::new(),
             dimensions: [64, 48],
             media_format: "mjpeg".to_owned(),
             privacy: MaskBinding::NoPolicy,

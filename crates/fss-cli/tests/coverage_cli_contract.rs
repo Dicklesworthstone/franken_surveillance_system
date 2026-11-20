@@ -395,7 +395,18 @@ fn import(
     sensor: &str,
     capture_start_ns: Option<&str>,
 ) -> TestResult<String> {
-    let input = directory.0.join(format!("{name}.mjpeg"));
+    import_media(directory, name, bytes, sensor, capture_start_ns, "mjpeg")
+}
+
+fn import_media(
+    directory: &OwnedDirectory,
+    name: &str,
+    bytes: &[u8],
+    sensor: &str,
+    capture_start_ns: Option<&str>,
+    format: &str,
+) -> TestResult<String> {
+    let input = directory.0.join(format!("{name}.{format}"));
     fs::write(&input, bytes)?;
     let mut command = Command::new(env!("CARGO_BIN_EXE_fss-file"));
     command
@@ -407,7 +418,7 @@ fn import(
         .args(["--sensor", sensor, "--stream", &format!("stream:{name}")])
         .args([
             "--media-format",
-            "mjpeg",
+            format,
             "--receive-time-ns",
             "10000000000000",
         ]);
@@ -453,6 +464,109 @@ fn watch(root: &Path, import_id: &str, extra: &[&str]) -> TestResult<Output> {
 fn report(output: &Output) -> TestResult<Json> {
     success(output);
     Json::parse(String::from_utf8(output.stdout.clone())?.trim_end())
+}
+
+#[test]
+fn negative_witnesses_follow_retained_matroska_presentations_across_packet_loss() -> TestResult {
+    // Both are the same 8 fps, 8 s, all-intra 96x48 grey clip. The second was
+    // stream-copied with FFmpeg's noise bitstream filter dropping packets 24..39.
+    // The normal binaries below use only the first-party parser and decoder.
+    let complete = include_bytes!("fixtures/quiet-complete.mkv").as_slice();
+    let dropped = include_bytes!("fixtures/quiet-gap.mkv").as_slice();
+    for (name, bytes, length, gap) in [
+        ("complete", complete, "64", false),
+        ("dropout", dropped, "48", true),
+    ] {
+        let directory = OwnedDirectory::new(name)?;
+        let root = directory.root();
+        let id = import_media(
+            &directory,
+            name,
+            bytes,
+            "sensor:movie",
+            Some("1000000000"),
+            "mkvavc",
+        )?;
+        let movie = Command::new(env!("CARGO_BIN_EXE_fss-file"))
+            .arg("select-movie")
+            .arg("--root")
+            .arg(&root)
+            .args([
+                "--site",
+                SITE,
+                "--import-id",
+                &id,
+                "--start-movie-tick",
+                "0",
+                "--end-movie-tick",
+                "8000000000",
+            ])
+            .output()?;
+        success(&movie);
+        let selection = String::from_utf8(movie.stdout)?;
+        assert!(
+            selection
+                .lines()
+                .any(|line| line == format!("movie_gap_count={}", u8::from(gap)))
+        );
+        if gap {
+            assert!(selection.contains("kind=unrepresented movie_interval=3000000000000000000/1000000000,5000000000000000000/1000000000"));
+        }
+        let args = [
+            "--import-id",
+            &id,
+            "--interpretation",
+            "ycbcr",
+            "--zone",
+            DOOR,
+            "--segment-count",
+            length,
+        ];
+        let preview = report(&event(&root, "watch", &args)?)?;
+        let mut approved = args.to_vec();
+        approved.extend([
+            "--retain-coverage",
+            preview.path(&["coverage", "approval_digest"])?.text()?,
+        ]);
+        let retained = report(&event(&root, "watch", &approved)?)?;
+        let coverage = retained.get("coverage")?;
+        assert_eq!(coverage.get("coverage_status")?.text()?, "retained");
+        let record = &coverage.get("records")?.items()?[0];
+        assert_eq!(
+            record.get("presentation_timing_checked")?,
+            &Json::Bool(true)
+        );
+        let zone = &record.get("zones")?.items()?[0];
+        let mut bounds = Vec::new();
+        for witness in zone.get("witnesses")?.items()? {
+            let times = witness.get("covered_ns")?.items()?;
+            bounds.push((times[0].number()?, times[1].number()?));
+        }
+        let start = 4_000_000_000;
+        let end = 6_000_000_000;
+        if gap {
+            assert!(
+                bounds.iter().all(|&(a, b)| b <= start || a >= end),
+                "{bounds:?}"
+            );
+            assert!(
+                bounds.iter().any(|&(a, b)| a < b && b <= start),
+                "{bounds:?}"
+            );
+            assert!(bounds.iter().any(|&(a, b)| end <= a && a < b), "{bounds:?}");
+            assert!(uncovered(zone)?.contains(&(
+                "presentation_continuity_unproven".into(),
+                23,
+                24
+            )));
+        } else {
+            assert!(
+                bounds.iter().any(|&(a, b)| a < start && b > end),
+                "{bounds:?}"
+            );
+        }
+    }
+    Ok(())
 }
 
 fn uncovered(zone: &Json) -> TestResult<Vec<(String, u64, u64)>> {
