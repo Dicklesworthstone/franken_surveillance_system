@@ -6,11 +6,13 @@
 Files land under assets/ (git-ignored). A file whose SHA-256 differs from the lock stops the
 run: delete it to fetch it again, or pass --update if the new bytes are the ones to pin.
 """
+from contextlib import nullcontext
 import hashlib
 import json
 import pathlib
 import sys
 import urllib.request
+import render_files
 
 HERE = pathlib.Path(__file__).resolve().parent
 ASSETS = HERE / "assets"
@@ -41,8 +43,9 @@ def inputs():
         folder = who.capitalize()
         rows.append(dict(path=f"scans/{who}/{fbx}", url=f"{PACKT}/{folder}/{fbx}", licence=RENDERPEOPLE, work=title, source=page, used=True))
         for kind in ("dif", "gloss", "mask01", "mask02", "norm"):
+            # scans.py tints the lookout through mask01 only; his second mask is fetched and not read.
             rows.append(dict(path=f"scans/{who}/{stem}_{kind}.jpg", url=f"{PACKT}/{folder}/tex/{stem}_{kind}.jpg",
-                             licence=RENDERPEOPLE, work=title, source=page, used=True))
+                             licence=RENDERPEOPLE, work=title, source=page, used=(who, kind) != ("nathan", "mask02")))
     for clip in USED + AUDITIONED:
         subject = int(clip.split("_")[0])
         rows.append(dict(path=f"mocap/{clip}.bvh", url=f"{CMU}/data/{subject:03d}/{clip}.bvh", licence=CMU_TERMS, used=clip in USED))
@@ -58,28 +61,26 @@ def main():
     locked = []
     for row in inputs():
         target = ASSETS / row["path"]
-        if not target.exists():
+        missing = not target.exists()
+        if missing:
             target.parent.mkdir(parents=True, exist_ok=True)
-            print("fetch", row["url"])
-            request = urllib.request.Request(row["url"], headers={"User-Agent": "estate-asset-fetch"})
-            # Written beside the target and moved into place, so an interrupted download is never kept.
-            part = target.with_name(target.name + ".part")
-            with urllib.request.urlopen(request, timeout=300) as response:
-                part.write_bytes(response.read())
-            part.replace(target)
-        data = target.read_bytes()
-        digest = hashlib.sha256(data).hexdigest()
-        want = pinned.get(row["path"])
-        if want and want != digest and not update:
-            raise SystemExit(f"{row['path']} is not the pinned file: SHA-256 {digest}, people.lock.json has {want}. "
-                             "Delete it to fetch it again, or pass --update to pin these bytes.")
-        if not want and pinned and not update:
-            raise SystemExit(f"{row['path']} is not in people.lock.json. Pass --update to pin it.")
+        destination = render_files.output_file(target) if missing else nullcontext(target)
+        with destination as path:
+            if missing:
+                print("fetch", row["url"])
+                request = urllib.request.Request(row["url"], headers={"User-Agent": "estate-asset-fetch"})
+                with urllib.request.urlopen(request, timeout=300) as response:
+                    path.write_bytes(response.read())
+            data = path.read_bytes()
+            digest = hashlib.sha256(data).hexdigest()
+            want = pinned.get(row["path"])
+            if want and want != digest and not update:
+                raise SystemExit(f"{row['path']} is not the pinned file: SHA-256 {digest}, people.lock.json has {want}.")
+            if not want and pinned and not update:
+                raise SystemExit(f"{row['path']} is not in people.lock.json. Pass --update to pin it.")
         locked.append(dict(row, bytes=len(data), sha256=digest))
     if update or not pinned:
-        part = out.with_name(out.name + ".part")
-        part.write_text(json.dumps(dict(schema="fss.website.estate_people_lock.v1", files=locked), indent=1) + "\n")
-        part.replace(out)
+        render_files.write_text(out, json.dumps(dict(schema="fss.website.estate_people_lock.v1", files=locked), indent=1) + "\n")
         print("wrote", out, len(locked), "files,", sum(r["bytes"] for r in locked) // 1_000_000, "MB")
     else:
         print("verified", len(locked), "files against", out.name)

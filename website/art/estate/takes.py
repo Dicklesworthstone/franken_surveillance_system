@@ -24,9 +24,31 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import mocap  # noqa: E402
 import plan  # noqa: E402
+import render_files  # noqa: E402
 
 RATE = mocap.RATE  # scene frames per second
 FILM_FPS = 12  # every second scene frame is filmed
+# Revision of the staging itself, written into the truth file. A truth file without it is
+# revision 1, in which the torch beam faded from torch_on to torch_off. From 2 the beam holds
+# full power until it is switched off. camera_looks.py words the torch effects accordingly.
+STAGING = 2
+
+
+def staged_truth(scene):
+    """Read one generation once and verify that Blender actually opened its paired scene."""
+    take = scene["take"]
+    data = (HERE / "build" / "takes" / f"{take}.truth.json").read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    bound = scene.get("truth_sha256")
+    if bound != digest:
+        legacy = (bound is None and digest == render_files.LEGACY_TRUTH
+                  and render_files.file_digest(bpy.data.filepath) ==
+                  "611262545d576b6a1870d33c160899494b8626e8a19b65d8035787aebebebd49")
+        if not legacy:
+            raise SystemExit(f"The open Blender scene and {take}.truth.json are from different or unknown stagings.")
+    return json.loads(data), digest
+
+
 NORTH = math.pi  # heading of a figure facing the house from the street
 
 CAMERAS = {
@@ -427,7 +449,6 @@ def add_response(collection, lights_frame, window_frame):
     used.append(pendant.name)
     # One upstairs room: dark until the household wakes.
     house = bpy.data.objects["main"]
-    slots = {slot.material.name: i for i, slot in enumerate(house.material_slots) if slot.material}
     backdrop = bpy.data.materials["interior_cabin_195_dim"]
     socket = emission_socket(backdrop)
     for value, frame in ((0.0, 1), (0.0, window_frame - 1), (26.0, window_frame)):
@@ -600,10 +621,22 @@ def boxes_for(model, joints, frames, depsgraph, scene):
     return out
 
 
+def contiguous(steps):
+    """The seen steps of a full-circle sweep, in order round the fan.
+
+    The sweep starts at east. A fan that straddles east is seen at both ends of the list
+    with a gap in the middle, so the list is turned to start just after that gap.
+    """
+    if steps and steps[0] is not None and steps[-1] is not None and None in steps:
+        start = max(i for i, step in enumerate(steps) if step is None) + 1
+        steps = steps[start:] + steps[:start]
+    return [step for step in steps if step is not None]
+
+
 def footprint(model, reach=30.0):
     """Ground polygon (plan x, z) the lens can see within `reach` metres, clipped to the lot and street."""
     origin = model["world"][:3, 3]
-    near, far = [], []
+    steps = []  # per azimuth, in sweep order: the nearest and farthest seen point, or None
     for azimuth in np.radians(np.arange(0.0, 360.0, 2.0)):
         direction = np.array([math.cos(azimuth), math.sin(azimuth)])
         ranges = np.arange(0.4, reach + 0.01, 0.2)
@@ -612,12 +645,13 @@ def footprint(model, reach=30.0):
         seen = valid & (u >= 0) & (u <= 1) & (v >= 0) & (v <= 1)
         if seen.any():
             first, last = np.argmax(seen), len(seen) - 1 - np.argmax(seen[::-1])
-            near.append(points[first, :2])
-            far.append(points[last, :2])
-    if not near:
+            steps.append((points[first, :2], points[last, :2]))
+        else:
+            steps.append(None)
+    fan = contiguous(steps)
+    if not fan:
         return []
-    ring = near + far[::-1]
-    # Azimuth sweep starts at east; rotate the ring so it is contiguous when the fan crosses 0 degrees.
+    ring = [near for near, _ in fan] + [far for _, far in fan][::-1]
     polygon = [(float(x), float(-y)) for x, y in ring]
     lot_x, lot_z = plan.LOT["x"], (plan.LOT["z"][0], plan.STREET["z"][1])
     return [[round(v, 2) for v in p] for p in clip_polygon(polygon, lot_x[0], lot_x[1], lot_z[0], lot_z[1])]
@@ -674,7 +708,7 @@ def stage(take):
     run_at = lights_on + 0.9
     plan_b, arrive_b = lookout(target_b, run_at)
     motion_b, labels_b, marks_b = plan_b.build()
-    # Hold the bolt until just after the lights: trim or pad the peering so the pivot starts on cue.
+    # When he turns to run. The lights are timed from this mark (see lights_on above), not the other way round.
     turn_at = marks_a["bolt"]
     print(f"MARKS intruder { {k: round(v, 2) for k, v in marks_a.items()} } lookout { {k: round(v, 2) for k, v in marks_b.items()} }")
 
@@ -719,7 +753,7 @@ def stage(take):
     beam.energy = 0.0
     beam.keyframe_insert("energy", frame=take_frame(turn_at + 1.2))
     leaves = split_gate(extras, take_frame(beats["gate_starts_closing"]), take_frame(beats["gate_closed"]))
-    doorbell = add_doorbell(extras)
+    add_doorbell(extras)
     move_mounts()
     add_infrared(extras)
 
@@ -798,8 +832,10 @@ def stage(take):
                 dict(id="b", description="Lookout: man in a dark T-shirt, jeans and trainers")],
         tracks=tracks, boxes=boxes, effects=sorted(effects, key=lambda e: e["t"]),
         paths=dict(approach=APPROACH, doorway=DOORWAY, escape=escape_points, lookout_in=TRAIL, lookout_out=BOLT),
+        staging=STAGING,
     )
-    (out_dir / f"{take}.truth.json").write_text(json.dumps(truth) + "\n")
+    truth_text = json.dumps(truth) + "\n"
+    scene["truth_sha256"] = hashlib.sha256(truth_text.encode()).hexdigest()
 
     scene.render.use_motion_blur = True
     scene.render.motion_blur_shutter = 1.0
@@ -808,7 +844,10 @@ def stage(take):
     scene["take"] = take
     scene["lights_frame"], scene["window_frame"] = lights_frame, window_frame
     target = out_dir / f"{take}.blend"
-    bpy.ops.wm.save_as_mainfile(filepath=str(target), compress=False, copy=True)
+    with render_files.publication_lock(out_dir / f".{take}.staging.lock"):
+        if "FINISHED" not in bpy.ops.wm.save_as_mainfile(filepath=str(target), compress=False, copy=True):
+            raise RuntimeError(f"Blender did not finish saving {target}")
+        render_files.write_text(out_dir / f"{take}.truth.json", truth_text)
     print("STAGED", target, "frames", frames, "scene frames", scene.frame_end)
 
 

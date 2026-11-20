@@ -6,7 +6,6 @@ Each still names a moment in the take and a viewpoint placed relative to the
 intruder's position at that moment. Output: public/watch/<take>/stills/<name>.jpg
 """
 import argparse
-import json
 import pathlib
 import sys
 
@@ -14,6 +13,9 @@ import bpy
 from mathutils import Vector
 
 HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import takes  # noqa: E402
+import render_files  # noqa: E402
 
 # name: seconds after a beat, camera offset from the intruder in plan metres (east, up, south),
 # aim height on the intruder, focal length, exposure.
@@ -35,7 +37,7 @@ def main():
     args = parser.parse_args(sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else [])
     scene = bpy.context.scene
     take = scene["take"]
-    truth = json.loads((HERE / "build" / "takes" / f"{take}.truth.json").read_text())
+    truth, _ = takes.staged_truth(scene)
     out = pathlib.Path(args.out) if args.out else HERE.parent.parent / "public" / "watch" / take / "stills"
     out.mkdir(parents=True, exist_ok=True)
     prefs = bpy.context.preferences.addons["cycles"].preferences
@@ -88,9 +90,9 @@ def main():
         scene.camera = cam
         scene.view_settings.exposure = still["exposure"]
         scene.frame_set(1 + 2 * f)
-        scene.render.filepath = str(out / f"{name}.jpg")
-        bpy.ops.render.render(write_still=True)
-        print("STILL", name, "at", round(seconds, 2), "s", scene.render.filepath, flush=True)
+        target = out / f"{name}.jpg"
+        render_files.render_still(scene, target, bpy.ops.render.render)
+        print("STILL", name, "at", round(seconds, 2), "s", target, flush=True)
 
 
 main()

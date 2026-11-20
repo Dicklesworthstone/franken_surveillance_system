@@ -5,7 +5,9 @@
 
 `--frames` is `auto`, or film-frame ranges such as `0-23,400-430`. Frames already on
 disk are skipped, so a second process started with `--reverse` on another GPU
-shares the work. With `auto`
+shares the work. The frames folder records which staging it was rendered from and
+the script stops if the take has been staged again since. Needs an NVIDIA card:
+the device and the denoiser are OptiX. With `auto`
 the script renders every film frame in which a person is in view or something
 in view is changing, plus one empty plate per lighting state; held frames
 reuse the plate. It writes manifest.json naming the EXR behind every film
@@ -22,6 +24,7 @@ import bpy
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import takes  # noqa: E402
+import render_files  # noqa: E402
 
 PAD = 6  # film frames rendered either side of a person's time in view
 SEES_GATE = {"gate", "driveway"}
@@ -80,12 +83,16 @@ def wanted_frames(truth, camera):
             if box and box[4] > 0:
                 needed.update(range(max(0, f - PAD), min(frames, f + PAD + 1)))
     if camera in SEES_GATE:
-        needed.update(range(int(beats["gate_starts_closing"] * fps) - 1, min(frames, int(beats["gate_closed"] * fps) + 3)))
-    for key in ("lights_on", "window_on"):
-        at = int(beats[key] * fps)
-        needed.update(range(max(0, at - 1), min(frames, at + 2)))
+        needed.update(range(max(0, int(beats["gate_starts_closing"] * fps) - 1), min(frames, int(beats["gate_closed"] * fps) + 3)))
     edges = [beats["lights_on"], beats["window_on"], beats["gate_closed"]]
     states = [sum(1 for edge in edges if f / fps >= edge + 0.09) for f in range(frames)]
+    # A lighting change is rendered from the frame before it through the first frame that
+    # takes the next plate. Stopping one frame after the change left, for some beat times,
+    # a held frame between the change and its plate: lit, dark, lit.
+    for key in ("lights_on", "window_on"):
+        at = int(beats[key] * fps)
+        flip = next((f for f in range(frames) if f / fps >= beats[key] + 0.09), frames - 1)
+        needed.update(range(max(0, at - 1), min(frames, flip + 1)))
     return sorted(needed), states
 
 
@@ -93,10 +100,12 @@ def main():
     args = arguments()
     scene = bpy.context.scene
     take = scene["take"]
-    truth = json.loads((HERE / "build" / "takes" / f"{take}.truth.json").read_text())
+    truth, staging = takes.staged_truth(scene)
     spec = takes.CAMERAS[args.camera]
     out = pathlib.Path(args.out) if args.out else HERE / "build" / "takes" / take / "frames" / args.camera
     out.mkdir(parents=True, exist_ok=True)
+    profile = {"camera": args.camera, "samples": args.samples, "scale": args.scale, "texture_limit": args.texture_limit}
+    render_files.claim_frames(out, "*.exr", staging, profile)
     use_gpu(args.gpu)
     scene.camera = bpy.data.objects[spec["source"] or f"cam_{args.camera}"]
     scene.render.resolution_x = int(spec["size"][0] * args.scale)
@@ -130,9 +139,8 @@ def main():
 
     def render(scene_frame, path):
         scene.frame_set(scene_frame)
-        scene.render.filepath = str(path)
         started = time.time()
-        bpy.ops.render.render(write_still=True)
+        render_files.render_still(scene, path, bpy.ops.render.render)
         return time.time() - started
 
     frames = truth["clock"]["frames"]
@@ -165,10 +173,13 @@ def main():
         people.hide_render = False
         chosen = set(needed)
         manifest = dict(camera=args.camera, samples=args.samples, rendered=sorted(chosen),
-                        files=[f"f{f:04d}.exr" if f in chosen else plates[states[f]] for f in range(frames)])
-        (out / "manifest.json").write_text(json.dumps(manifest) + "\n")
+                        files=[f"f{f:04d}.exr" if f in chosen else plates[states[f]] for f in range(frames)],
+                        truth_sha256=staging, profile=profile)
+        manifest["file_sha256"] = {name: render_files.file_digest(out / name) for name in sorted(set(manifest["files"]))}
+        render_files.write_text(out / "manifest.json", json.dumps(manifest) + "\n")
     if times:
         print(f"DONE {args.camera} {len(times)} renders, mean {sum(times) / len(times):.1f}s, total {sum(times) / 60:.1f} min", flush=True)
 
 
-main()
+if __name__ == "__main__":
+    main()

@@ -21,6 +21,9 @@ import bpy
 from mathutils import Vector
 
 HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import takes  # noqa: E402
+import render_files  # noqa: E402
 EXTENT = dict(x=(-38.0, 33.0), z=(-54.0, 48.0))  # plan metres covered by both views
 WIDTH = 2560
 PUBLISHED = 1600  # width of the copies the site serves
@@ -45,6 +48,8 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     full = HERE / "build" / "takes" / take / "twin"
     full.mkdir(parents=True, exist_ok=True)
+    _, staging = takes.staged_truth(scene)
+    render_files.claim_frames(full, "*.jpg", staging, {"camera": "twin", "samples": args.samples})
     prefs = bpy.context.preferences.addons["cycles"].preferences
     prefs.compute_device_type = "OPTIX"
     prefs.get_devices()
@@ -162,17 +167,17 @@ def main():
                 scene.render.resolution_x, scene.render.resolution_y = view["size"]
                 scene.render.resolution_percentage = 100
                 scene.frame_set(frame)
-                scene.render.filepath = str(source)
-                bpy.ops.render.render(write_still=True)
-            subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(source), "-vf", f"scale={small[0]}:{small[1]}:flags=lanczos",
-                            "-q:v", "4", str(out / f"{label}.jpg")], check=True)
+                render_files.render_still(scene, source, bpy.ops.render.render)
+            with render_files.output_file(out / f"{label}.jpg") as target:
+                subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(source), "-vf", f"scale={small[0]}:{small[1]}:flags=lanczos",
+                                "-q:v", "4", str(target)], check=True)
             print("TWIN", out / f"{label}.jpg", flush=True)
         twin[name] = entry
+    if args.only:
+        return
     twin["extent"] = EXTENT
-    (HERE / "build" / "takes" / f"{take}.twin.json").write_text(json.dumps(twin, indent=1) + "\n")
-    part = out / "twin.json.part"
-    part.write_text(json.dumps(twin, separators=(",", ":")) + "\n")
-    part.replace(out / "twin.json")
+    render_files.write_text(HERE / "build" / "takes" / f"{take}.twin.json", json.dumps(twin, indent=1) + "\n")
+    render_files.write_text(out / "twin.json", json.dumps(twin, separators=(",", ":")) + "\n")
     print("TWIN json written")
 
 

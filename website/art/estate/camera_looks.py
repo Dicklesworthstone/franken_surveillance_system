@@ -18,14 +18,20 @@ worker processes; exposure, tone, glow, noise, sharpening and the clock are
 applied in order in the main process. Needs numpy, Pillow and ffmpeg.
 """
 import argparse
+from collections import deque
+from concurrent.futures import ProcessPoolExecutor
+from contextlib import contextmanager, nullcontext
 import datetime
 import functools
 import hashlib
 import json
-import multiprocessing
+from itertools import islice
 import os
 import pathlib
 import subprocess
+import tempfile
+
+import render_files
 
 # One thread per process: frames are spread over worker processes, and threaded BLAS stalls on a busy machine.
 for _name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
@@ -69,6 +75,14 @@ CREDITS = [
          url="http://mocap.cs.cmu.edu", changes="BVH conversion by Bruce Hahne; clips looped along site paths, joined and retargeted."),
 ]
 
+# Takes staged before takes.STAGING existed keyed the torch to fade from torch_on to torch_off,
+# and their truth file words it as a switch. Films rendered from them show the fade, so the
+# scene file says what the films show. A truth file with a `staging` entry is used as written.
+FADING_TORCH = {
+    "torch_on": "The intruder switches on a hand torch at the door. In these films the beam then fades, reaching dark at torch_off",
+    "torch_off": "The torch beam, fading since torch_on, reaches dark as the intruder runs",
+}
+
 LUMA = np.array([0.2126, 0.7152, 0.0722], dtype=np.float32)
 INFRARED = np.array([0.42, 0.42, 0.16], dtype=np.float32)
 # The sensor signal travels from workers as 16-bit codes of log2(signal) over this range.
@@ -78,7 +92,7 @@ CODES = 65535.0 / (LOG_HIGH - LOG_LOW)
 
 def read_exr(path, width, height):
     """Linear RGB float32 (H, W, 3) through ffmpeg's EXR decoder."""
-    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-f", "rawvideo", "-pix_fmt", "gbrpf32le", "-"],
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-threads", "1", "-i", str(path), "-threads", "1", "-f", "rawvideo", "-pix_fmt", "gbrpf32le", "-"],
                          check=True, stdout=subprocess.PIPE).stdout
     planes = np.frombuffer(raw, dtype="<f4").reshape(3, height, width)
     return np.stack([planes[2], planes[0], planes[1]], axis=-1)
@@ -232,10 +246,36 @@ def frames_for(take, camera, root=None):
     return folder, manifest
 
 
+def read_truth(take):
+    """The scripted truth and the SHA-256 of its file, which names one staging of the take."""
+    raw = (HERE / "build" / "takes" / f"{take}.truth.json").read_bytes()
+    return json.loads(raw), hashlib.sha256(raw).hexdigest()
+
+
+@contextmanager
+def prepared_frames(tasks, workers):
+    """Deliver frames in order; cancel queued work and drain active FFmpeg readers on failure."""
+    source = iter(tasks)
+    with ProcessPoolExecutor(max_workers=workers) as pool:
+        pending = deque(pool.submit(prepare, job) for job in islice(source, workers))
+
+        def ordered():
+            while pending:
+                yield pending.popleft().result()
+                job = next(source, None)
+                if job is not None:
+                    pending.append(pool.submit(prepare, job))
+        try:
+            yield ordered()
+        finally:
+            for handle in pending:
+                handle.cancel()
+
+
 def run(take, cameras, frames, preview, root=None, out=None, crf=33, workers=6):
     """Develop the named cameras (all when empty). Encoding a film also leaves a
     report and a contact sheet under build/takes/<take>/looks/ for the scene step."""
-    truth = json.loads((HERE / "build" / "takes" / f"{take}.truth.json").read_text())
+    truth, digest = read_truth(take)
     clock = truth["clock"]
     out = pathlib.Path(out) if out else PUBLIC / take
     out.mkdir(parents=True, exist_ok=True)
@@ -247,52 +287,65 @@ def run(take, cameras, frames, preview, root=None, out=None, crf=33, workers=6):
             continue
         folder, manifest = frames_for(take, name, root)
         if not folder.exists():
+            print("SKIPPED", name, "has no frames at", folder, flush=True)
             continue
+        if not frames and not preview:
+            # A film is about to be published; review JPEGs may be developed from anything.
+            record = folder / "staging.json"
+            bound = json.loads(record.read_bytes()) if record.exists() else {}
+            render_files.check_record(bound, digest, name)
+            if (bound.get("profile") or {}).get("camera") != name:
+                raise SystemExit(f"{name}: frame directory belongs to a different or unknown camera.")
+            if manifest is not None:
+                render_files.check_record(manifest, digest, name)
+                if manifest.get("profile") != bound["profile"]:
+                    raise SystemExit(f"{name}: manifest and frames use different render settings.")
         sensor = Sensor(name, spec, clock)
         wanted = frames or list(range(clock["frames"]))
         tasks = [sensor.task(folder, manifest["files"][f] if manifest else f"f{f:04d}.exr", f) for f in wanted]
-        encoder = None
-        if not frames and not preview:
-            encoder = subprocess.Popen(
-                ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{sensor.width}x{sensor.height}",
-                 "-r", str(clock["fps"]), "-i", "-", "-an", "-c:v", "libx264", "-preset", "slow", "-crf", str(crf),
-                 "-g", "48", "-keyint_min", "48", "-sc_threshold", "0", "-bf", "0", "-pix_fmt", "yuv420p",
-                 "-movflags", "+faststart", str(out / f"{name}.part.mp4")], stdin=subprocess.PIPE)
-        sheet = []
-        poster, image = None, None
-        with multiprocessing.Pool(min(workers, len(tasks))) as pool:
-            for f, prepared in zip(wanted, pool.imap(prepare, tasks, chunksize=1)):
-                image = sensor.develop(prepared, f)
-                if encoder:
-                    encoder.stdin.write(image.tobytes())
-                    # The poster is the film's first frame: the page shows it before the film loads,
-                    # with the clock at the start, so it must be the picture for that moment.
-                    if poster is None:
-                        poster = image.copy()
-                    if f % (2 * clock["fps"]) == 0:
-                        sheet.append(image.resize((480, round(480 * sensor.height / sensor.width))))
-                else:
-                    target = pathlib.Path(preview or folder) / f"{name}-{f:04d}.jpg"
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    image.save(target, quality=90)
-                    print("PREVIEW", target, "gain", round(sensor.gain, 2), flush=True)
-        if encoder:
-            encoder.stdin.close()
-            if encoder.wait() != 0:
-                raise RuntimeError(f"ffmpeg failed for {name}")
-            # The film is encoded beside its published name and moved into place whole.
-            (out / f"{name}.part.mp4").replace(out / f"{name}.mp4")
-            (poster or image).save(out / f"{name}.jpg", quality=86)
-            columns = 6
-            rows = (len(sheet) + columns - 1) // columns
-            w, h = sheet[0].size
-            tiled = Image.new("RGB", (w * columns, h * rows))
-            for i, tile in enumerate(sheet):
-                tiled.paste(tile, ((i % columns) * w, (i // columns) * h))
-            tiled.save(looks / f"{name}-sheet.jpg", quality=84)
-            report = dict(osd=sensor.rects, rendered=manifest["rendered"] if manifest else wanted, crf=crf)
-            (looks / f"{name}.json").write_text(json.dumps(report) + "\n")
-            print("FILM", out / f"{name}.mp4", (out / f"{name}.mp4").stat().st_size, "bytes", flush=True)
+        encoding = not frames and not preview
+        with tempfile.TemporaryDirectory(dir=out, prefix=".fss-render-") as tmp:
+            stage = pathlib.Path(tmp)
+            film, poster_file = stage / f"{name}.mp4", stage / f"{name}.jpg"
+            command = ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{sensor.width}x{sensor.height}",
+                       "-r", str(clock["fps"]), "-i", "-", "-an", "-c:v", "libx264", "-preset", "slow", "-crf", str(crf),
+                       "-g", "48", "-keyint_min", "48", "-sc_threshold", "0", "-bf", "0", "-pix_fmt", "yuv420p", "-movflags", "+faststart"]
+            sheet = []
+            poster = None
+            encoder = render_files.encode_raw(film, command) if encoding else nullcontext()
+            with encoder as pipe, prepared_frames(tasks, min(workers, len(tasks))) as prepared:
+                for f, pixels in zip(wanted, prepared):
+                    image = sensor.develop(pixels, f)
+                    if pipe:
+                        pipe.write(image.tobytes())
+                        if poster is None:
+                            poster = image.copy()
+                        if f % (2 * clock["fps"]) == 0:
+                            sheet.append(image.resize((480, round(480 * sensor.height / sensor.width))))
+                    else:
+                        target = pathlib.Path(preview or folder) / f"{name}-{f:04d}.jpg"
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        with render_files.output_file(target) as scratch:
+                            image.save(scratch, quality=90)
+                        print("PREVIEW", target, "gain", round(sensor.gain, 2), flush=True)
+            if encoding:
+                poster.save(poster_file, quality=86)
+                columns = 6
+                rows = (len(sheet) + columns - 1) // columns
+                w, h = sheet[0].size
+                tiled = Image.new("RGB", (w * columns, h * rows))
+                for i, tile in enumerate(sheet):
+                    tiled.paste(tile, ((i % columns) * w, (i // columns) * h))
+                report = dict(osd=sensor.rects, rendered=manifest["rendered"] if manifest else wanted, crf=crf,
+                              samples=(manifest or {}).get("samples"), truth_sha256=digest,
+                              video_sha256=render_files.file_digest(film), poster_sha256=render_files.file_digest(poster_file))
+                with render_files.publication_lock(looks / f".{name}.publish.lock"):
+                    with render_files.output_file(looks / f"{name}-sheet.jpg") as scratch:
+                        tiled.save(scratch, quality=84)
+                    film.replace(out / film.name)
+                    poster_file.replace(out / poster_file.name)
+                    render_files.write_text(looks / f"{name}.json", json.dumps(report) + "\n")
+                print("FILM", out / film.name, (out / film.name).stat().st_size, "bytes", flush=True)
     return truth, out
 
 
@@ -309,27 +362,59 @@ def spans(frames):
 
 def write_scene(take, out=None):
     """Merge the scripted truth with the published films into scene.json."""
-    truth = json.loads((HERE / "build" / "takes" / f"{take}.truth.json").read_text())
+    truth, digest = read_truth(take)
     out = pathlib.Path(out) if out else PUBLIC / take
     looks = HERE / "build" / "takes" / take / "looks"
     frames = set(range(truth["clock"]["frames"]))
+    samples = set()
+    archived = None
+    historic_cameras = 0
     for camera in truth["cameras"]:
         name = camera["id"]
         report = json.loads((looks / f"{name}.json").read_text())
+        samples.add(report.get("samples"))
         data = (out / f"{name}.mp4").read_bytes()
+        film_digest = hashlib.sha256(data).hexdigest()
+        if report.get("video_sha256") is not None:
+            render_files.check_record(report, digest, name)
+            if (report["video_sha256"] != film_digest
+                    or report.get("poster_sha256") != render_files.file_digest(out / f"{name}.jpg")):
+                raise SystemExit(f"{name}: the film or poster differs from the developer's report.")
+        else:
+            # The historical five films predate developer bindings. Only their exact published
+            # camera imports and original display geometry can use the known legacy truth.
+            if take != "intrusion" or digest != render_files.LEGACY_TRUTH:
+                raise SystemExit(f"{name}: no verified film and staging in the developer's report.")
+            if archived is None:
+                archived = (json.loads((PUBLIC / take / "native.json").read_bytes()),
+                            json.loads((PUBLIC / take / "scene.json").read_bytes()))
+            imports, old_scene = archived
+            old = next(c for c in old_scene["cameras"] if c["id"] == name)
+            if (imports["cameras"][name]["custody"].get("sha256") != "sha256:" + film_digest
+                    or old["video_sha256"] != film_digest or old["osd"] != report["osd"]
+                    or old["rendered_spans"] != spans(report["rendered"])
+                    or report.get("truth_sha256", digest) != digest):
+                raise SystemExit(f"{name}: film or developer report differs from the archived take.")
+            historic_cameras += 1
         camera.update(video=f"/watch/{take}/{name}.mp4", poster=f"/watch/{take}/{name}.jpg",
-                      video_bytes=len(data), video_sha256=hashlib.sha256(data).hexdigest(),
+                      video_bytes=len(data), video_sha256=film_digest,
                       osd=report["osd"], rendered_spans=spans(report["rendered"]),
                       held_spans=spans(sorted(frames - set(report["rendered"]))))
+    if "staging" not in truth:
+        for effect in truth["effects"]:
+            effect["detail"] = FADING_TORCH.get(effect["kind"], effect["detail"])
     truth["credits"] = CREDITS
-    truth["renderer"] = "Blender 5.3 Cycles, 48 samples with OptiX denoising, half-frame motion blur; developed by camera_looks.py"
+    # The sample count is the cap the frames were rendered with; sampling is adaptive below it.
+    counts = sorted(n for n in samples if n)
+    sampling = f", {' and '.join(map(str, counts))} samples" if counts and None not in samples else ""
+    truth["renderer"] = f"Blender 5.3 Cycles{sampling} with OptiX denoising, half-frame motion blur; developed by camera_looks.py"
+    if historic_cameras == len(truth["cameras"]) and archived:
+        truth["renderer"] = archived[1]["renderer"]
     extra = HERE / "build" / "takes" / f"{take}.twin.json"
     if extra.exists():
         truth["twin"] = json.loads(extra.read_text())
     scene_path = out / "scene.json"
-    part = out / "scene.json.part"
-    part.write_text(json.dumps(truth, separators=(",", ":")) + "\n")
-    part.replace(scene_path)
+    render_files.write_text(scene_path, json.dumps(truth, separators=(",", ":")) + "\n")
     print("SCENE", scene_path, scene_path.stat().st_size, "bytes")
 
 

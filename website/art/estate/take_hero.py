@@ -18,6 +18,9 @@ import bpy
 from mathutils import Vector
 
 HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import takes  # noqa: E402
+import render_files  # noqa: E402
 EYE = (-9.6, 2.9, 15.2)  # plan x, height, plan z: on the lawn south-west of the portico
 LOOK = (-1.2, 1.9, 2.0)
 LENS = 30.0
@@ -36,7 +39,12 @@ def main():
     scene = bpy.context.scene
     take = scene["take"]
     frames_dir = HERE / "build" / "takes" / take / "hero"
+    _, staging = takes.staged_truth(scene)
+    if args.test:
+        frames_dir = frames_dir / "preview"
     frames_dir.mkdir(parents=True, exist_ok=True)
+    if not args.test:
+        render_files.claim_frames(frames_dir, "h*.png", staging, {"camera": "hero", "samples": args.samples})
     public = HERE.parent.parent / "public" / "watch" / take
     prefs = bpy.context.preferences.addons["cycles"].preferences
     prefs.compute_device_type = "OPTIX"
@@ -78,14 +86,17 @@ def main():
         if path.exists() and not args.test:
             continue
         scene.frame_set(first + i)
-        scene.render.filepath = str(path)
-        bpy.ops.render.render(write_still=True)
+        render_files.render_still(scene, path, bpy.ops.render.render)
         print("HERO", i, flush=True)
     if args.test or args.part:
         return
-    subprocess.run(["ffmpeg", "-v", "error", "-y", "-framerate", "24", "-i", str(frames_dir / "h%04d.png"), "-an", "-c:v", "libx264",
-                    "-preset", "slow", "-crf", "23", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(public / "hero.mp4")], check=True)
-    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(frames_dir / "h0000.png"), "-q:v", "3", str(public / "hero.jpg")], check=True)
+    # Each file is written beside its published name and moved into place whole.
+    with render_files.output_file(public / "hero.mp4") as film, render_files.output_file(public / "hero.jpg") as poster:
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-framerate", "24", "-i", str(frames_dir / "h%04d.png"), "-an",
+                        "-frames:v", str(count), "-c:v", "libx264", "-preset", "slow", "-crf", "23",
+                        "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(film)], check=True)
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(frames_dir / "h0000.png"),
+                        "-q:v", "3", str(poster)], check=True)
     print("HERO film", public / "hero.mp4")
 
 

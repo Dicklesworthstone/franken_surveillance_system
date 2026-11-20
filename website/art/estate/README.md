@@ -31,7 +31,7 @@ Every exhibit uses this fictional property. The scripts in this folder generate 
 
 ## Rebuild
 
-Blender 5.3 with Cycles. An NVIDIA GPU with OptiX is assumed; rendering on CPU works and is slow.
+Blender 5.3 with Cycles. An NVIDIA GPU with OptiX is assumed. The take scripts under Films set the OptiX device and denoiser themselves and have not been run without such a card.
 
 ```sh
 python3 -B website/art/estate/fetch_assets.py          # about 1.7 GB, once
@@ -71,13 +71,17 @@ blender -b website/art/estate/build/takes/intrusion.blend -P website/art/estate/
 blender -b website/art/estate/build/takes/intrusion.blend -P website/art/estate/take_hero.py
 ```
 
-`camera_looks.py` needs numpy, Pillow and ffmpeg. The outputs land in `public/watch/intrusion/`: one H.264 film per camera with its first frame as the poster, `scene.json`, `twin/`, `stills/`, `hero.mp4` and `hero.jpg`.
+`camera_looks.py` needs numpy, Pillow and ffmpeg, and draws the on-screen clocks with the DejaVu and Liberation fonts in `/usr/share/fonts/truetype/`, which are not pinned. The outputs land in `public/watch/intrusion/`: one H.264 film per camera with its first frame as the poster, `scene.json`, `twin/`, `stills/`, `hero.mp4` and `hero.jpg`.
 
-Three published files have no script. `hero-still.jpg` is frame 112 of the hero loop, taken with ffmpeg. `plates/floods-1280.jpg` and `plates/floods-2560.jpg` are a 21:9 band cut from `stills/floods.jpg`. `CREDITS.txt` is written by hand and has to agree with Sources and licences below.
+The camera, hero and twin frame directories record their truth-file digest and render settings in `staging.json`. Forward and reverse jobs using the same settings may safely share a directory. Only completed pictures are published to their reusable names. Hero test pictures go in `hero/preview/`. A twin run with `--only` publishes the selected picture. Run without `--only` to publish the complete mapping.
+
+Keep the previous directory when changing the staging, camera or render settings. An existing raw frame set can be adopted without its marker only if its saved manifest already identifies the same staging and settings and has a matching prior SHA-256 for each existing frame in its `file_sha256` map. Use an empty directory for raw frames with unknown provenance. The legacy five-camera films can still be used with `camera_looks.py intrusion --scene`: the developer checks their native custody hashes, published frame spans and clock regions against the original truth. Staged Blender files from current builds carry their truth digest; the original archived scene is recognised by the digests of both files. The 4k texture copies beside the scans have a separate lifecycle and must be refreshed when those scans change.
+
+Some published files have no script. `hero-still.jpg` is frame 112 of the hero loop, and `plates/floods-1280.jpg` and `plates/floods-2560.jpg` are a 21:9 band cut from `stills/floods.jpg`; all three were made by hand. The five posters now published are frame 0 of each film, extracted with ffmpeg after the films were encoded; `camera_looks.py` writes the same frame when it encodes a film. `CREDITS.txt` is written by hand and has to agree with Sources and licences below.
 
 Blender writes the path of the scene file into a JPEG's metadata. `take_stills.py` turns that off; check any picture rendered another way before publishing it.
 
-**Known difference in the published take.** The films in `public/watch/intrusion/` were rendered before `takes.py` held the torch at full power until it goes dark. In them the beam fades from 02:14:34.6 to 02:14:39.7. `scene.json` says so in its `torch_on` and `torch_off` entries. A new render will show a torch that stays lit and then cuts out.
+**Known difference in the published take.** Everything in `public/watch/intrusion/` (films, hero loop, stills) was rendered from a staging made before `takes.py` held the torch at full power until it goes dark. In those pictures the beam fades from 02:14:34.6 to 02:14:39.7. `camera_looks.py` writes that into the `torch_on` and `torch_off` entries of `scene.json` whenever the truth file comes from that staging, which it recognises by the missing `staging` entry. A new staging holds the torch and then cuts it, and its frames have to be rendered afresh.
 
 **People.** The two men are photogrammetry scans of real people, rigged by their publisher. `scans.py` darkens the intruder's shirt and tie and the lookout's T-shirt through the garment masks that ship with the scans, darkens each whole colour map (by 20% for the intruder and 10% for the lookout), smooths each mesh with one level of subdivision and fits a knit cap to the intruder. `takes.py` adds his backpack and hand torch. For the two infrared cameras `render_take.py` lifts the colour maps with a gamma of 0.74 and sets the garment tints to mid grey, because dyed cloth reads pale in near infrared. No face or body shape is altered.
 
@@ -87,7 +91,9 @@ Blender writes the path of the scene file into a JPEG's metadata. `take_stills.p
 
 **Camera looks.** `camera_looks.py` gives each camera a small sensor model: auto exposure with a time constant, a clipping tone curve, colour or infrared monochrome, noise regenerated on every frame, lens softness with in-camera sharpening, vignetting, and a burned-in clock in that product's style. The clocks disagree on purpose: each camera shows its own time, offset from the take clock by the `clock_offset_s` recorded in `scene.json`. The two infrared cameras are rendered with a lens-mounted illuminator that no other camera sees, and with cloth lifted toward the pale grey that dyed fabric shows in near infrared.
 
-**Ground truth.** `scene.json` (schema `fss.website.watch.v1`) holds what was scripted: the clock, each camera's pose, optics, footprint and on-screen-text rectangles, each person's ground track, heading, speed and action per frame, each person's box and visible fraction per camera per frame, the lighting and gate events, and named beats. Boxes come from the solved joint positions; the visible fraction is the share of body sample points with a clear line to the lens. All of it is marked `"source": "scripted"`. None of it is output of the surveillance software.
+**Ground truth.** `scene.json` (schema `fss.website.watch.v1`) holds what was scripted: the clock, each camera's pose, optics, footprint and on-screen-text rectangles, each person's ground track, heading, speed and action per frame, each person's box and visible fraction per camera per frame, the lighting and gate events, and named beats. Boxes come from the solved joint positions; the visible fraction is the share of body sample points with a clear line to the lens past the house and grounds. The people are left out of that test, so neither blocks the other and a person's own body and props block nothing, and a point outside the frame counts as hidden. All of it is marked `"source": "scripted"`. None of it is output of the surveillance software.
+
+Two things to know when reading it. The named beats are the midpoints of cross-fades between motion clips, so an action is under way a little after its beat: the hand is on the door knob from about 0.7 s after `a_tries_door`, and the lookout is still slowing at `b_stops_at_pier`. The lit site backdrops are rendered after the upstairs room lights up, and the page shows them from `lights_on`, so for 1.7 s the site model shows that window lit before the films do.
 
 ## Frame
 
@@ -95,7 +101,7 @@ Metres, right-handed. The plan and `estate.json` use +x east, +y up, +z south to
 
 ## Lighting
 
-The scene is lit for night. The sky is a CC0 panorama at 5% strength with a cool moon. The picture is carried by the practical lamps: wall lanterns, the portico pendant, path lights, gate lanterns, facade and tree uplights, pool lights, lit rooms and three street lamps. Four motion floodlights (`flood_driveway`, `flood_terrace`, `flood_service`, `flood_side`) are present and dark. Each carries its intended power in the custom property `flood_watts`, so a take can switch one on. The intrusion take adds two floods under the front eave.
+The scene is lit for night. The sky is a CC0 panorama at 5% strength with a cool moon. The picture is carried by the practical lamps: wall lanterns, the portico pendant, path lights, gate lanterns, facade and tree uplights, pool lights, lit rooms and three street lamps. Four motion floodlights (`flood_driveway`, `flood_terrace`, `flood_service`, `flood_side`) are present and dark. Each carries its intended power in the custom property `flood_watts`, so a take can switch one on. The intrusion take drives `flood_driveway` at twice that figure and adds two floods under the front eave.
 
 The scene stores exposure +2.6 with the AgX Medium High Contrast look, and adds lens bloom in the compositor. Films bypass both: they are developed from linear frames by `camera_looks.py`.
 
