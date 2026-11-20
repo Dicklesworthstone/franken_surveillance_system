@@ -755,6 +755,79 @@ fn serial() -> std::sync::MutexGuard<'static, ()> {
 }
 
 #[test]
+fn orientation_reads_event_metadata_without_requiring_the_original_recording() -> TestResult {
+    use fss_reference::agent_orient::{OrientLimits, read_deployment};
+
+    let _serial = serial();
+    let (directory, root, event_id) = published_deployment("media-scope")?;
+    let opened = Command::new(env!("CARGO_BIN_EXE_fss"))
+        .args(["session", "open", "--json", "--root"])
+        .arg(&root)
+        .args([
+            "--mission",
+            "Review the retained event",
+            "--objective",
+            "Inspect its status",
+        ])
+        .output()?;
+    success(&opened);
+    let opened = Json::parse(std::str::from_utf8(&opened.stdout)?.trim())?;
+    let session = opened.get("sessionId")?.text()?;
+    let alias = orient_args(&root, &[]);
+    let mut canonical = alias.clone();
+    canonical.insert(0, OsString::from("session"));
+    let mut bound = canonical.clone();
+    bound.extend(["--session", session].map(OsString::from));
+
+    let snapshot = read_deployment(&root, &OrientLimits::default())?;
+    let objects = root.join("objects/spool/objects");
+    let object =
+        |digest: ContentDigest| objects.join(digest.to_text().trim_start_matches("sha256:"));
+    let manifest = object(
+        snapshot
+            .events
+            .first()
+            .ok_or("no published event")?
+            .event_root,
+    );
+    let movie = object(ContentDigest::sha256(&moving_scene()?));
+    let (code, initial, stderr) = run_fss(&alias)?;
+    assert_eq!(code, Some(0), "{stderr}");
+    fs::rename(movie, directory.0.join("original-unavailable"))?;
+    for args in [&alias, &canonical, &bound] {
+        let (code, stdout, stderr) = run_fss(args)?;
+        assert_eq!(code, Some(0), "{stderr}");
+        assert!(stdout.contains(&event_id));
+        assert!(stdout.contains("The full spool doctor was not run"));
+        if args != &bound {
+            assert_eq!(stdout, initial, "media availability cannot change metadata");
+        }
+    }
+
+    // The same read must refuse if *required*, committed event metadata is unavailable or
+    // its actual bytes no longer match the retained digest. Refusals never echo the object.
+    fs::rename(&manifest, directory.0.join("original-event-manifest"))?;
+    for damaged in [false, true] {
+        if damaged {
+            fs::write(&manifest, b"private-corrupt-manifest-sentinel")?;
+        }
+        for args in [&alias, &canonical, &bound] {
+            let (code, stdout, stderr) = run_fss(args)?;
+            assert_eq!(code, Some(1), "{stdout} {stderr}");
+            let diagnostic = Json::parse(stdout.trim())?;
+            assert_eq!(
+                diagnostic.get("error_id")?.text()?,
+                "ERR-CLI-RUNTIME-FAILURE-001"
+            );
+            assert!(!stdout.contains("private-corrupt-manifest-sentinel"));
+            assert!(!stderr.contains("private-corrupt-manifest-sentinel"));
+            assert!(!stdout.contains(&event_id));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn empty_deployment_orients_to_a_valid_capsule_without_invented_facts() -> TestResult {
     let _serial = serial();
     let (_directory, root) = empty_deployment("empty")?;

@@ -1522,7 +1522,13 @@ pub(crate) fn refuse_typed_with_boundary(
     exit: ExitIdentity,
     boundary: Option<fss_core::ExecutionBoundary>,
 ) -> (String, ExitIdentity) {
-    let snapshot = match read_deployment(&operation.root, &OrientLimits::default()) {
+    // A refusal is still subject to the operation's original read authority.
+    let read = if operation.name == "session.orient" {
+        crate::orient_cmd::read_orientation_snapshot
+    } else {
+        read_deployment
+    };
+    let snapshot = match read(&operation.root, &OrientLimits::default()) {
         Ok(snapshot) => snapshot,
         Err(error @ DeploymentReadError::NotADeployment { .. }) => {
             return read_refusal(operation.command, &operation.root, &error);

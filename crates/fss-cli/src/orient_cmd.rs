@@ -41,7 +41,7 @@ use fss_reference::agent_orient::{
     AFFORDANCE_REORIENT, CAPABILITY_EXPLAIN, CAPABILITY_SITUATION_READ, DeploymentOrientation,
     DeploymentReadError, DeploymentSnapshot, EventExplanation, ORIENT_DATA_CLASSES, OrientError,
     OrientLimits, OrientRequest, ZoneCoverageState, explain_event, orient_deployment,
-    orient_deployment_with_advisories, read_deployment,
+    orient_deployment_with_advisories,
 };
 
 use crate::agent_json;
@@ -1853,6 +1853,15 @@ pub fn execute_orient(args: &OrientArgs) -> (String, ExitIdentity) {
     execute_orient_with_time(args, None)
 }
 
+pub(crate) fn read_orientation_snapshot(
+    root: &std::path::Path,
+    limits: &OrientLimits,
+) -> Result<DeploymentSnapshot, DeploymentReadError> {
+    let history =
+        fss_reference::agent_orient::DeploymentHistory::read_metadata_bounded(root, limits)?;
+    history.snapshot_at(history.head())
+}
+
 pub(crate) fn execute_orient_with_time(
     args: &OrientArgs,
     clock: crate::session_time::Clock<'_>,
@@ -1861,7 +1870,7 @@ pub(crate) fn execute_orient_with_time(
         return execute_session_orient(args, session_id, clock);
     }
     let limits = OrientLimits::default();
-    let snapshot = match read_deployment(&args.root, &limits) {
+    let snapshot = match read_orientation_snapshot(&args.root, &limits) {
         Ok(snapshot) => snapshot,
         Err(error) => return read_refusal("orient", &args.root, &error),
     };

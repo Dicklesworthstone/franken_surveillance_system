@@ -69,10 +69,15 @@ pub fn orient_session(
         .into());
     }
 
-    let (oriented, _, _) =
-        with_admitted_session_read(root, &request.principal, &request.session_id, |read| {
-            project_session_read(read, request)
-        })?;
+    let (oriented, _, _) = with_admitted_session_history(
+        root,
+        &request.principal,
+        &request.session_id,
+        DeploymentHistory::read_metadata_bounded,
+        &|| false,
+        |_| {},
+        |read| project_session_read(read, request),
+    )?;
     Ok(oriented)
 }
 

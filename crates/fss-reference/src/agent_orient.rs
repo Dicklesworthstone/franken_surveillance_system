@@ -437,6 +437,12 @@ pub(crate) struct MetadataReadBudget {
     max_objects: u64,
 }
 
+impl Default for MetadataReadBudget {
+    fn default() -> Self {
+        Self::new(256 * 1024 * 1024, 65_536)
+    }
+}
+
 impl MetadataReadBudget {
     pub(crate) fn new(max_bytes: usize, max_objects: usize) -> Self {
         Self {
@@ -652,6 +658,15 @@ impl DeploymentHistory {
             DoctorVerdict::Healthy | DoctorVerdict::AttentionRequired => {}
         }
         Self::read_inner(root, limits, doctor_verdict, None, None)
+    }
+
+    /// Read committed metadata without opening original media or inspecting full spool health.
+    /// This history and all snapshots derived from it share one cumulative payload allowance.
+    pub fn read_metadata_bounded(
+        root: &Path,
+        limits: &OrientLimits,
+    ) -> Result<Self, DeploymentReadError> {
+        Self::read_metadata(root, limits, &MetadataReadBudget::default())
     }
 
     /// Bounded metadata-only history. Skips the global spool doctor (which hydrates media).
