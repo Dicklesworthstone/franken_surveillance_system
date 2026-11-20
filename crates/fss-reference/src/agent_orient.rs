@@ -2776,8 +2776,9 @@ fn compile_capsule(
                     .to_owned(),
             );
         } else {
-            at_risk
-                .push("Deployment health is not inspected by this metadata-only read.".to_owned());
+            // Record the inspection scope in both the frame and the envelope. Reserve
+            // mandatory risk entries for diagnosed hazards.
+            why.push("Only committed metadata was inspected. Spool health is unverified.".to_owned());
             degradation.push(
                 "The full spool doctor was not run; the attention verdict is conservative. Only committed metadata was verified."
                     .to_owned(),
