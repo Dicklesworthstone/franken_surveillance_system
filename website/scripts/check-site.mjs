@@ -187,6 +187,33 @@ try {
   else assert.equal(measured, 0, "no measured panel without native output");
   pass(measured ? `${measured} measured panels are shown.` : "No measured output is published, and no measured panel is shown.");
 
+  if (existsSync(join(take, "fusion-replay.json"))) {
+    const excerpt = page.getByRole("region", {name: "Two views of the same person"});
+    await excerpt.scrollIntoViewIfNeeded();
+    const proofUrl = await excerpt.getByRole("link", {name: /source frames/}).getAttribute("href");
+    const proof = await (await page.request.get(absolute(proofUrl))).json();
+    const reportUrl = await excerpt.getByRole("link", {name: /native fusion report/}).getAttribute("href");
+    const report = await (await page.request.get(absolute(reportUrl))).json();
+    const [advice] = report.calibrated_class_advice.candidates;
+    for (const [index, source] of proof.cameras.entries()) {
+      const score = advice.scores.find((s) => s.sensor === "sensor:" + source.camera);
+      const figure = excerpt.locator("figure").nth(index);
+      assert.ok((await figure.textContent()).includes((score.score_ppm_outward[0] / 1e6).toFixed(3)));
+      const video = figure.locator("video.is-shown");
+      await video.waitFor();
+      assert.equal(await video.evaluate((v, fps) => Math.floor(v.currentTime * fps), scene.clock.fps), source.source_frame);
+      const filmHash = await video.evaluate(async (v) => {
+        const bytes = await (await fetch(v.currentSrc)).arrayBuffer();
+        const digest = await crypto.subtle.digest("SHA-256", bytes);
+        return "sha256:" + Array.from(new Uint8Array(digest), (n) => n.toString(16).padStart(2, "0")).join("");
+      });
+      assert.equal(filmHash, source.source_film_sha256);
+    }
+    assert.equal(advice.outcome.supporting_clusters, 1);
+    assert.deepEqual(advice.outcome.counterfactuals[0].posterior_log_odds_millibans, advice.query.prior);
+    pass("The two calibration stills, their detector scores and the group-removal result match the native replay.");
+  }
+
   if (measured) {
     const raw = await (await page.request.get(absolute("/watch/intrusion/native.json"))).json();
     const pairs = raw.associations.filter(p => p.separate_devices?.candidates?.length);
@@ -381,6 +408,93 @@ try {
     await tab.close();
   }
   pass("The console rejects substituted overlay files. Retry restores the retained coordinates over verified footage.");
+
+  const stalled = await browser.newPage();
+  await stalled.goto(absolute("/"));
+  await stalled.locator("#minute").scrollIntoViewIfNeeded();
+  await stalled.getByRole("button", { name: "Show the gate camera" }).click();
+  const gateFeed = stalled.locator(".feed--large");
+  await seekFrame(stalled, occupied);
+  await gateFeed.locator(".feed__staged").first().waitFor();
+  const occupiedClock = await stalled.locator(".console__caption .data").innerText();
+  // Seek the actual decoder independently while the site clock holds at frame 34.
+  // Then prevent this camera from advancing while the console plays normally.
+  const samples = await gateFeed.locator("video").evaluate(async (v, { fps, target }) => {
+    let submitted, since;
+    let callback;
+    const observe = (now, { mediaTime }) => {
+      submitted = Math.round(mediaTime * fps);
+      since = now;
+      callback = v.requestVideoFrameCallback(observe);
+    };
+    callback = v.requestVideoFrameCallback(observe);
+    v.currentTime = target / fps;
+    const tick = () => new Promise((resolve) => requestAnimationFrame(resolve));
+    const deadline = performance.now() + 5000;
+    while ((submitted !== target || v.seeking) && performance.now() < deadline) await tick();
+    if (submitted !== target || v.seeking) throw Error("The gate decoder did not present the independent seek");
+    await tick();
+    await tick();
+    const capture = () => ({
+      frame: submitted,
+      staged: [...v.closest(".feed").querySelectorAll(".feed__staged")].map((r) => Number(r.getAttribute("x"))),
+      measured: [...v.closest(".feed").querySelectorAll(".feed__measured")].map((r) => Number(r.getAttribute("x"))),
+      caption: document.querySelector(".console__detector-status").textContent,
+      cameraTime: document.querySelector(".console__caption .data")?.textContent,
+    });
+    const observations = [capture()];
+    v.playbackRate = 0;
+    document.querySelector(".timeline__play").click();
+    const end = performance.now() + 600;
+    while (performance.now() < end) {
+      const now = await tick();
+      if (!v.seeking && now - since > 50) observations.push(capture());
+    }
+    v.playbackRate = 1;
+    const moving = performance.now() + 800;
+    while (performance.now() < moving) {
+      await tick();
+      if (!v.seeking && v.closest(".feed").querySelector(".feed__marks")) observations.push(capture());
+    }
+    document.querySelector(".timeline__play").click();
+    v.cancelVideoFrameCallback(callback);
+    return observations;
+  }, { fps: scene.clock.fps, target: substitute });
+  assert.equal(samples[0].frame, substitute);
+  assert.ok(samples[0].cameraTime && samples[0].cameraTime !== occupiedClock, "camera clock follows the independently presented frame");
+  assert.ok(samples.length >= 3 && samples.some((s) => s.frame !== substitute), "observed stable stalled frames while the console played");
+  assert.ok(new Set(samples.map((s) => s.frame)).size >= 5, "sampled the browser paints across multiple advancing decoder frames");
+  for (const sample of samples) {
+    const projected = Object.values(scene.boxes.gate).map((track) => track[sample.frame])
+      .filter((box) => box && box[4] >= 0.25 && box[3] - box[1] >= 0.05);
+    assert.deepEqual(sample.staged, projected.map((box) => box[0]), "staged boxes at presented frame " + sample.frame);
+    if (measuredBoxes) {
+      const native = measuredBoxes.cameras.gate.person[sample.frame] ?? [];
+      assert.deepEqual(sample.measured, native.map((box) => box[0]), "measured boxes at presented frame " + sample.frame);
+      assert.ok(sample.caption.includes(`returned ${native.length} person`), "caption uses the presented frame");
+    }
+  }
+  // A real media decoding failure clears the boxes. Retry creates a fresh element with the verified bytes.
+  await gateFeed.locator("video").evaluate((v) => { v.src = "data:video/mp4;base64,AA=="; v.load(); });
+  const reloadFilm = gateFeed.getByRole("button", { name: "Load this film again" });
+  await reloadFilm.waitFor();
+  assert.equal(await gateFeed.locator(".feed__marks,.feed__label").count(), 0);
+  await reloadFilm.click();
+  await seekFrame(stalled, occupied);
+  await gateFeed.locator(".feed__staged").first().waitFor();
+  assert.equal(await gateFeed.locator(".feed__staged").first().getAttribute("x"), String(scene.boxes.gate.a[occupied][0]));
+  await stalled.close();
+  const untimed = await browser.newPage();
+  await untimed.addInitScript(() => Object.defineProperty(HTMLVideoElement.prototype, "requestVideoFrameCallback", { value: undefined }));
+  await untimed.goto(absolute("/"));
+  await untimed.locator("#minute").scrollIntoViewIfNeeded();
+  await untimed.getByRole("button", { name: "Show the gate camera" }).click();
+  await seekFrame(untimed, occupied);
+  await untimed.waitForFunction(() => document.querySelector(".feed--large video")?.readyState >= 2);
+  if (measuredBoxes) await untimed.getByText("Frame timing is unavailable in this browser.").waitFor();
+  assert.equal(await untimed.locator(".console .feed__marks,.console .feed__label").count(), 0);
+  await untimed.close();
+  pass("Native and staged outlines follow the decoder through independent seeks, stalled playback and decoder recovery.");
 
   // Reduced motion: the still stays and no loop is started.
   const calm = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });

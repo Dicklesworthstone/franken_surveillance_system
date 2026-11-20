@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
+import { readFusionExcerpt } from "../lib/watch/fusion-excerpt.mjs";
 
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const json = (path) => JSON.parse(readFileSync(path, "utf8"));
@@ -100,6 +101,7 @@ function verifyDetections(camera, clock, native, overlay, read) {
 export function verifyWatchTake(directory) {
   const sceneBytes = readFileSync(join(directory, "scene.json"));
   const scene = JSON.parse(sceneBytes);
+  readFusionExcerpt(directory, sceneBytes);
   const name = basename(directory);
   assert.equal(scene.take, name);
   const nativeFile = join(directory, "native.json");
@@ -126,6 +128,11 @@ export function verifyWatchTake(directory) {
     assert.equal(boxes.fps, scene.clock.fps);
     assert.equal(boxes.frames, scene.clock.frames);
     assert.deepEqual(Object.keys(boxes.cameras).sort(), ids);
+    for (const id of ids) {
+      const row = boxes.cameras[id];
+      assert.ok(row && Array.isArray(row.inferred) && row.person &&
+        typeof row.person === "object" && !Array.isArray(row.person), "Invalid detector overlay for " + id);
+    }
   }
   let frames = 0;
   for (const camera of scene.cameras) {

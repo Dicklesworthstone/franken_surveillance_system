@@ -41,6 +41,18 @@ FSS_BIN_DIR=/path/to/target/release python3 -B scripts/watch-evidence.py public/
 
 The script imports the published film bytes into a private deployment, runs custody, motion watch, detection, tracking, two-camera corroboration, fusion and an agent session that sends one owner alert to a loopback relay, and records refusals and failures as they occurred. The page prints what that file says. If the file is absent the measured panels are left out.
 
+## Reproduce the edited two-camera fusion excerpt
+
+From the repository root, run the following with the release binaries and FFmpeg installed. The work directory must be new.
+
+```sh
+python3 scripts/check_residential_class_fusion.py --bins target/release --work /tmp/fss-residential-replay
+cmp /tmp/fss-residential-replay/fusion-replay.json website/public/watch/intrusion/fusion-replay.json
+diff -qr /tmp/fss-residential-replay/fusion-replay website/public/watch/intrusion/fusion-replay
+```
+
+The replay holds frame 240 seven times and then uses frames 343 through 347 from both films. The script checks the model scores, the held-out calibration bins, the common-cause group and the result of removing the group. If you publish a new qualified excerpt, update its digest in `lib/watch/fusion-excerpt.mjs` together with both generated files.
+
 ## Credits
 
 The house is fictional and modelled for this project. The two people are Renderpeople scans published under CC BY 4.0, moved by clips from the CMU motion capture database. `public/watch/intrusion/CREDITS.txt` lists every third-party asset, its licence and what was changed, and ships with the site.

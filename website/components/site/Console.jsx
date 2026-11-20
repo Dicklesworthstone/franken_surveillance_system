@@ -124,6 +124,7 @@ export default function Console({ summary, story, spans, sceneUrl, sceneDigest, 
   const detector = useVerifiedJson(boxesUrl, boxesDigest, near, detectorCameras);
 
   const [selected, setSelected] = useState(summary.cameras[1]?.id ?? summary.cameras[0].id);
+  const [presentation, setPresentation] = useState(null);
   const [follow, setFollow] = useState(true);
   const [view, setView] = useState("model");
   const pending = useRef({ id: null, frames: 0 });
@@ -143,12 +144,17 @@ export default function Console({ summary, story, spans, sceneUrl, sceneDigest, 
 
   const camera = summary.cameras.find((c) => c.id === selected);
   const cameraRun = detector.value?.[selected];
+  const picture = presentation?.camera === camera ? presentation.frame : null;
   let detectorStatus = "Loading detector results.";
   if (!boxesUrl) detectorStatus = "Detector results were not published.";
   else if (detector.error) detectorStatus = "Detector results unavailable.";
-  else if (detector.value) {
-    const count = cameraRun?.person[frame]?.length ?? 0;
-    detectorStatus = cameraRun?.inferred.has(frame)
+  else if (detector.value && picture == null) {
+    detectorStatus = presentation?.camera === camera && !presentation.timingAvailable
+      ? "Frame timing is unavailable in this browser."
+      : "Waiting for a verified camera frame.";
+  } else if (detector.value) {
+    const count = cameraRun?.person[picture]?.length ?? 0;
+    detectorStatus = cameraRun?.inferred.has(picture)
       ? `The detector returned ${count} person ${count === 1 ? "box" : "boxes"} in this frame.`
       : "No detector run was recorded for this frame.";
   }
@@ -184,13 +190,16 @@ export default function Console({ summary, story, spans, sceneUrl, sceneDigest, 
               detections={detector.value?.[cam.id]?.person}
               wanted={near}
               large={cam.id === selected}
+              setPresentation={cam.id === selected ? setPresentation : undefined}
               style={cam.id === selected ? { gridColumn: "1 / -1", gridRow: 1 } : { gridColumn: i + 1, gridRow: 3 }}
             />
           ))}
           <p className="console__caption">
             <span>
-              <strong>{camera.name}.</strong> {camera.product}, {camera.mode === "infrared" ? "infrared night mode" : "colour night mode"}. Its clock
-              reads <span className="data">{stamp(summary, t, camera.offset)}</span>, {skew}.
+              <strong>{camera.name}.</strong> {camera.product}, {camera.mode === "infrared" ? "infrared night mode" : "colour night mode"}.{" "}
+              {picture == null ? <>Its clock is {skew}.</> : <>
+                Its clock reads <span className="data">{stamp(summary, picture / summary.fps, camera.offset)}</span>, {skew}.
+              </>}
               {" "}<span className="console__detector-status">{detectorStatus}</span>
             </span>
             <label className="console__follow">

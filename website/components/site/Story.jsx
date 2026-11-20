@@ -54,6 +54,32 @@ function Standing({ rows }) {
   );
 }
 
+function CalibratedExcerpt({ replay, summary }) {
+  const { cluster } = replay;
+  return (
+    <section className="measured__excerpt" aria-labelledby="calibrated-excerpt">
+      <h4 id="calibrated-excerpt">Two views of the same person</h4>
+      <p>The front lawn and porch cameras caught the same staged performer. These are the original frames used in an edited {replay.source_frames.length}-frame replay.</p>
+      <div className="frames frames--pair">
+        {replay.cameras.map((source) => {
+          const camera = summary.cameras.find((c) => c.id === source.camera);
+          const score = (source.score_ppm_outward[0] / 1_000_000).toFixed(3);
+          return (
+            <FilmFrame key={camera.id} camera={camera} t={(source.source_frame + 0.5) / summary.fps}
+              caption={`${camera.name} · frame ${source.source_frame} · person score ${score}`} />
+          );
+        })}
+      </div>
+      <p>Both detections use the same model. The fusion engine counts one supporting group and asks for operator confirmation. Remove that group and the estimate returns to its prior of {cluster.without_cluster_millibans[0]} millibans. The resulting advice is to retain the event silently.</p>
+      <p>The calibration uses other frames from this staged take. Its intervals describe this replay. The event policy held and the run issued no alert.</p>
+      <p className="measured__links">
+        <a href={`/watch/intrusion/${replay.report.path}`}>Read the native fusion report</a>
+        {" · "}<a href="/watch/intrusion/fusion-replay.json">Inspect the source frames and calibration counts</a>
+      </p>
+    </section>
+  );
+}
+
 function Beat({ id, summary, t, moment, title, children, standing, show, wide }) {
   return (
     <section className={"beat" + (wide ? " beat--wide" : "")} id={id} aria-labelledby={id + "-title"}>
@@ -218,7 +244,9 @@ export default function Story({ summary, story, native }) {
         show={
           <>
             <BeliefSum />
-            {native && <FusionRuns native={native} />}
+            {native && <FusionRuns native={native}>
+              {native.fusionReplay && <CalibratedExcerpt replay={native.fusionReplay} summary={summary} />}
+            </FusionRuns>}
             {native && <Detector native={native} names={names} />}
           </>
         }

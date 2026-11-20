@@ -384,9 +384,10 @@ const VARIANT = {
 };
 
 /** What the fusion tool returned under each declaration. */
-export function FusionRuns({ native }) {
+export function FusionRuns({ native, children }) {
   return (
     <Panel title="Measured: the fusion tool on these films">
+      {children}
       <p>
         Hypothesis: <q>{native.fusion.hypothesis}</q>
       </p>
@@ -514,7 +515,7 @@ export function Briefing({ native }) {
           <tbody>
             {native.calls.map((c, i) => (
               <tr key={i}>
-                <td>{c.call}</td>
+                <td>{callLabels[c.call] ?? c.call}</td>
                 <td>
                   <span className="data">{c.outcome}</span>
                   {(c.reason ?? c.error) && <small>{c.reason ?? c.error}</small>}
@@ -529,43 +530,119 @@ export function Briefing({ native }) {
   );
 }
 
-/** The owner alert, step by step, as the binaries carried it out. */
+// The historical call log used role names for approvals supplied by the evidence script.
+const callLabels = {
+  "plan alert (owner approves the plan)": "plan alert (script approves the plan)",
+  "commit (owner approves dispatch)": "commit (script approves dispatch)",
+  "commit reconcile (owner attests)": "commit reconcile (script attests to loopback receipt)",
+  "commit again (must not resend)": "commit again",
+};
+
+const knownCount = (n) => Number.isSafeInteger(n) && n >= 0;
+const outcomeText = (action, outcome, reason) => outcome
+  ? `${action} returned ${outcome}${reason ? ` (${reason})` : ""}.`
+  : `${action} has no recorded outcome.`;
+
+function relayText(alert, retried) {
+  const total = alert.requests_received;
+  const first = alert.dispatch_requests_received;
+  const retry = alert.retry_requests_received;
+  const lines = [];
+  if (knownCount(first)) lines.push(`On the first dispatch attempt the loopback relay received ${count(first, "request")}.`);
+  else if (knownCount(total)) lines.push(`The loopback relay recorded ${count(total, "request")} in total.`);
+  else lines.push("The relay request count is unknown.");
+  // Older runs retained the total and a flag derived from total > 1. The flag cannot
+  // distinguish two first-attempt requests from a first request that arrived on retry.
+  if (knownCount(retry)) lines.push(`During the retry the relay received ${count(retry, "request")}.`);
+  else if (retried || typeof alert.resend_on_retry === "boolean")
+    lines.push("The recording has no separate request count for the retry.");
+  return lines.join(" ");
+}
+
+function alertDetails(native) {
+  const a = native.alert;
+  const call = (prefix) => native.calls?.find((c) => c.call.startsWith(prefix));
+  const preview = call("plan alert (preview)");
+  const prepare = call("plan alert (owner") ?? call("plan alert (script");
+  const dispatch = call("commit (");
+  const retry = call("commit again");
+  const stageCall = dispatch ?? prepare ?? preview;
+  const stage = dispatch ? "dispatch" : prepare ? "preparation" : "preview";
+  const status = stageCall ? outcomeText(`Agent alert ${stage}`, stageCall.outcome, stageCall.error)
+    : a.stage === "proposed" ? outcomeText("Agent alert preview", a.outcome, a.error)
+    : a.stage ? `The recorded agent alert stage was ${a.stage.replaceAll("_", " ")}.`
+    : outcomeText("The agent alert", a.outcome, a.error);
+  const operator = a.operator_fallback;
+  const receipt = relayText(a, retry);
+  const effect = a.effect_state && `The native effect state was ${a.effect_state.replaceAll("_", " ")}.`;
+  const reconciliation = call("commit reconcile (script") ?? call("commit reconcile (owner");
+  let reconciled;
+  if (a.reconciled_state && (!reconciliation || reconciliation.outcome === "ok")) {
+    const scripted = a.attestation_source === "evidence_script_loopback_receipt" ||
+      (a.relay === "loopback, owned by this script" && reconciliation?.outcome === "ok");
+    reconciled = scripted ? `The script attested to its own relay receipt. Reconciliation recorded ${a.reconciled_state}.`
+                          : `The recorded reconciliation state was ${a.reconciled_state}.`;
+  } else if (reconciliation) {
+    reconciled = outcomeText("Reconciliation", reconciliation.outcome, reconciliation.error);
+  }
+  const operatorLines = [];
+  if (operator) {
+    const phase = ["dispatch", "prepare", "preview"].find((p) => operator[p + "_outcome"]);
+    operatorLines.push(phase
+      ? outcomeText(`Operator alert ${phase}`, operator[phase + "_outcome"], operator[phase + "_reason"])
+      : operator.stage ? `The operator command reported the stage ${operator.stage}.`
+                       : outcomeText("The operator command", operator.outcome, operator.reason));
+    operatorLines.push(relayText(operator, operator.retry_stage || operator.retry_outcome));
+    if (operator.delivery_claim) operatorLines.push(`The operator command recorded ${operator.delivery_claim.replaceAll("_", " ")}.`);
+    if (operator.retry_outcome) operatorLines.push(outcomeText("The operator retry", operator.retry_outcome));
+  }
+  const lines = [status, receipt, effect, reconciled, ...operatorLines].filter(Boolean);
+  const waited = call("wait");
+  const closedEarly = call("plan close (before");
+  const bodyBytes = a.request_headers?.["Content-Length"];
+  const retainedBody = a.request && /^\d+$/.test(bodyBytes) &&
+    `The retained request had a ${bodyBytes}-byte body${a.request_headers["Idempotency-Key"] ? " and an idempotency key" : ""}.`;
+  const steps = [
+    preview && prepare && outcomeText("The two-camera alert preview", preview.outcome),
+    prepare && dispatch && outcomeText("The script’s plan approval", prepare.outcome),
+    status, effect,
+    retry && outcomeText("The agent retry", retry.outcome, retry.error),
+    receipt, retainedBody,
+    waited && outcomeText("Waiting for the operation", waited.outcome, waited.reason ?? waited.error),
+    closedEarly && outcomeText("Closing the plan before reconciliation", closedEarly.outcome, closedEarly.reason ?? closedEarly.error),
+    reconciled,
+    a.episode_recorded === true && "The session recorded an execution episode.",
+    ...operatorLines,
+  ].filter(Boolean);
+  return { lines, steps };
+}
+
+/** The native results and the evidence script's local relay observations. */
 export function AlertRun({ native }) {
   const a = native.alert;
-  if (!a) return null;
-  const call = (text) => native.calls.find((c) => c.call.startsWith(text));
-  const closedEarly = call("plan close (before");
-  const waited = call("wait");
-  const cause = native.events.find((e) => e.id === a.event_id);
+  if (!a && !native.single) return null;
+  const cause = a?.event_id && native.events.find((e) => e.id === a.event_id);
   const steps = [
-    native.single && `The session asked to alert on an event that only one camera saw. That was ${native.single.outcome}.`,
-    call("plan alert (preview)") && "An alert for the corroborated event was planned and shown as a preview. Nothing was sent.",
-    call("commit (owner") &&
-      `The owner approved the plan and then the dispatch. The relay received ${count(a.requests_received, "request")} of ${a.request_headers?.["Content-Length"] ?? "?"} bytes${a.request_headers?.["Idempotency-Key"] ? ", carrying an idempotency key" : ""}.`,
-    call("commit again") && (a.resend_on_retry ? "The same commit repeated did send a second request." : "The same commit repeated sent nothing more."),
-    waited &&
-      `Waiting for delivery ${waited.outcome === "partial" ? "timed out" : "returned " + waited.outcome}. The relay accepting a request is recorded as ${(a.effect_state ?? "not stated").replaceAll("_", " ")}, which is not delivery.`,
-    closedEarly && `Closing the plan was ${closedEarly.outcome}: ${closedEarly.reason ?? closedEarly.error}.`,
-    a.reconciled_state && `The owner attested that the alert arrived. The outcome was reconciled as ${a.reconciled_state}${a.episode_recorded ? " and the episode was recorded" : ""}.`,
+    native.single && outcomeText("The single-camera alert preview", native.single.outcome, native.single.error),
+    ...(a ? alertDetails(native).steps : []),
   ].filter(Boolean);
   return (
     <Panel title="Measured: the owner alert on these films">
       <ol className="measured__steps">
-        {steps.map((step) => (
-          <li key={step}>{step}</li>
+        {steps.map((step, index) => (
+          <li key={index}>{step}</li>
         ))}
       </ol>
       {cause && cause.onPerson && (
         <p className="measured__aside">
-          The event behind this alert was the two-camera match at {cause.clock}. By this page's arithmetic it is never
+          The alert plan concerned the two-camera match at {cause.clock}. By this page's arithmetic it is never
           more than {upTo(cause.near.distance)} m from the scripted position of {cause.near.track} in the sampled
           frames spanning the two observations.
         </p>
       )}
       {cause && cause.near && !cause.onPerson && (
         <p className="measured__flag">
-          The event behind this alert was {cause.afterLights ? "a match shortly after the floodlights switched on" : "a match with nobody at that spot"}, about {cause.near.distance.toFixed(1)} m from the nearest staged person. The steps
-          ran as designed. The alert itself was a false one.
+          The alert plan concerned {cause.afterLights ? "a match shortly after the floodlights switched on" : "a match with nobody at that spot"}, about {cause.near.distance.toFixed(1)} m from the nearest staged person.
         </p>
       )}
       {cause?.ground && (
@@ -574,8 +651,7 @@ export function AlertRun({ native }) {
         </p>
       )}
       <p className="measured__aside">
-        The relay was a stand-in on the same machine, and the script that drove the run played the owner. No message
-        left the machine.
+        The evidence script targeted a relay on the same machine. No person was notified.
       </p>
     </Panel>
   );
@@ -645,7 +721,6 @@ export function MeasuredSummary({ native, names }) {
   const matches = hits.flatMap((p) => p.separate.list);
   const stray = matches.filter((m) => m.near && !m.onPerson && !m.afterLights).length;
   const unplaced = matches.filter((m) => !m.near).length;
-  const alerted = native.alert && native.events.find((e) => e.id === native.alert.event_id);
   // Seconds inside coverage witnesses, for each film that has any.
   const covered = native.cameras.filter((c) => c.coverage?.records && c.coverage.seconds != null).map((c) => c.coverage.seconds);
   const certified = native.cameras.some((c) => c.coverage?.certified);
@@ -669,17 +744,9 @@ export function MeasuredSummary({ native, names }) {
         {count(native.events.length, "event")} published to the ledger
         {native.ledger.final ? `, which ended the run at sequence ${native.ledger.final.sequence}` : ""}.
       </li>
-      {native.alert && (
+      {(native.alert || native.single) && (
         <li>
-          One owner alert sent to a local stand-in relay: {count(native.alert.requests_received, "request")},{" "}
-          {native.alert.resend_on_retry ? "a second request sent on retry" : "nothing resent on retry"}
-          {native.alert.reconciled_state ? `, reconciled as ${native.alert.reconciled_state}` : ""}.
-          {alerted &&
-            alerted.near &&
-            !alerted.onPerson &&
-            (alerted.afterLights
-              ? " The alert concerned an empty spot shortly after the floodlights switched on."
-              : " The event behind it had nobody at that spot, so the alert was a false one.")}
+          {native.alert ? alertDetails(native).lines.join(" ") : outcomeText("The single-camera alert preview", native.single.outcome, native.single.error)} No person was notified.
         </li>
       )}
       <li>

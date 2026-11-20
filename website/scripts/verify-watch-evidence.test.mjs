@@ -22,6 +22,19 @@ test("export binds camera footage, raw imports, detector samples and browser box
   assert.equal(baseline.cameras, cameras.length);
   assert.equal(baseline.frames, frames);
 
+  const excerptFile = join(take, "fusion-replay.json");
+  const excerptBytes = await readFile(excerptFile);
+  const excerpt = JSON.parse(excerptBytes);
+  excerpt.cameras[0].source_frame += 1;
+  await writeFile(excerptFile, JSON.stringify(excerpt));
+  assert.throws(() => verifyWatchTake(take), /differs from qualified output/);
+  await writeFile(excerptFile, excerptBytes);
+  const report = join(take, excerpt.report.path);
+  const reportBytes = await readFile(report);
+  await writeFile(report, "{}");
+  assert.throws(() => verifyWatchTake(take), /Native fusion report differs/);
+  await writeFile(report, reportBytes);
+
   async function refuseSwap(swap, error) {
     const native = JSON.parse(source);
     swap(native.cameras.gate, native.cameras.porch);
@@ -36,6 +49,10 @@ test("export binds camera footage, raw imports, detector samples and browser box
   firstDetection[0][0] += 0.1;
   await writeFile(boxesPath, JSON.stringify(wrong));
   assert.throws(() => verifyWatchTake(take), /Browser box/);
+  const missingCamera = JSON.parse(compact);
+  missingCamera.cameras.gate = null;
+  await writeFile(boxesPath, JSON.stringify(missingCamera));
+  assert.throws(() => verifyWatchTake(take), /Invalid detector overlay for gate/);
 
   // In a new generation, the immutable object wins over an out-of-date compatibility alias.
   const native = JSON.parse(source);

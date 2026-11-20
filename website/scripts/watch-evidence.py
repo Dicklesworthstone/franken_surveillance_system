@@ -15,8 +15,8 @@ film bytes into a new, private FSS deployment and calls the project's own binari
     fss-event corroborate    whole-recording two-camera corroboration on the ground plane
     fss-fuse                 fusion queries and source-loss ablations
     fss-custody audit        custody audit of each published event
-    fss session/plan/commit  an agent session that prepares and sends one owner alert
-                             to a loopback relay started by this script
+    fss session/plan/commit  an agent session that attempts an alert to a loopback relay
+                             started by this script when a corroborated event is available
 
 What is written to native.json is a summary of tool outputs saved under native/objects/,
 each named by its SHA-256, with one exception: the comparisons against scene.json's
@@ -260,7 +260,7 @@ class Run:
 
     def failure(self, what, result):
         lines = [line for line in result.stderr.splitlines() if line.strip()]
-        refusal = next((l.split("=", 1)[1] for l in lines if l.startswith("refusal_id=")), None)
+        refusal = next((line.split("=", 1)[1] for line in lines if line.startswith("refusal_id=")), None)
         reason = lines[0] if lines else (result.stdout.strip()[:300] or "no output")
         try:  # agent operations answer with an envelope on stdout, also when they refuse
             envelope = json.loads(result.stdout)
@@ -739,10 +739,30 @@ class Relay:
 
         self.server = HTTPServer(("127.0.0.1", 0), Handler)
         self.address = "127.0.0.1:%d" % self.server.server_address[1]
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.thread = threading.Thread(target=self.server.serve_forever)
+        self.thread.start()
 
     def close(self):
         self.server.shutdown()
+        self.thread.join()
+        self.server.server_close()
+
+
+def observe_relay_call(run, relay, alert, phase, command, *args):
+    """Count requests over this invocation, including when the native command refuses."""
+    before = len(relay.requests)
+    result = command(*args)
+    received = relay.requests[before:]
+    alert[f"{phase}_requests_received"] = len(received)
+    alert["requests_received"] = alert.get("requests_received", 0) + len(received)
+    if phase == "retry":
+        alert["resend_on_retry"] = bool(received)
+    if received and "request" not in alert:
+        first = received[0]
+        alert["request"] = run.save(first["body"], "json")
+        alert["request_headers"] = {key: value for key, value in first["headers"].items()
+                                    if key.lower() in ("content-type", "idempotency-key", "content-length")}
+    return result
 
 
 def agent_session(run: Run, take, single_event, joint_event, relay: Relay):
@@ -784,35 +804,30 @@ def agent_session(run: Run, take, single_event, joint_event, relay: Relay):
     if single_event:
         step("explain single-camera event", ["explain", *run.agent, "--event-id", single_event, "--view", "decision_diff"])
         step("explain single-camera event (forensic)", ["explain", *run.agent, "--event-id", single_event, "--view", "forensic"])
-        refused = step("plan alert for the single-camera event", plan(single_event))
+        step("plan alert for the single-camera event", plan(single_event))
         facts["single_camera_alert"] = dict(
-            event_id=single_event, outcome=(refused or {}).get("outcome"), error=(refused or {}).get("errorId"))
+            event_id=single_event, outcome=calls[-1]["outcome"], error=calls[-1].get("error"))
     if joint_event:
         step("explain corroborated event", ["explain", *run.agent, "--event-id", joint_event, "--view", "decision_diff"])
         step("explain corroborated event (forensic)", ["explain", *run.agent, "--event-id", joint_event, "--view", "forensic", "--custody", "yes"])
         proposed = step("plan alert (preview)", plan(joint_event))
         alert = dict(event_id=joint_event, relay="loopback, owned by this script", stage="proposed",
-                     outcome=(proposed or {}).get("outcome"), error=(proposed or {}).get("errorId"))
+                     outcome=calls[-1]["outcome"], error=calls[-1].get("error"))
         if proposed and proposed.get("outcome") == "ok":
             plan_id = proposed["payload"]["planId"]
-            prepared = step("plan alert (owner approves the plan)", plan(joint_event, ["--approve", proposed["proofPointers"][2]]))
+            prepared = step("plan alert (script approves the plan)", plan(joint_event, ["--approve", proposed["proofPointers"][2]]))
+            alert.update(stage="preparation_attempted", outcome=calls[-1]["outcome"], error=calls[-1].get("error"))
             if prepared and prepared.get("outcome") == "ok":
-                alert["stage"] = "prepared"
                 before = len(relay.requests)
-                committed = step("commit (owner approves dispatch)", ["commit", *run.agent, "--plan", plan_id,
-                                                                      "--approve", prepared["proofPointers"][-1]])
+                dispatch = ["commit", *run.agent, "--plan", plan_id, "--approve", prepared["proofPointers"][-1]]
+                committed = observe_relay_call(run, relay, alert, "dispatch", step, "commit (script approves dispatch)", dispatch)
+                receipt = (committed or {}).get("payload") or {}
+                alert.update(stage="dispatch_attempted", outcome=calls[-1]["outcome"], error=calls[-1].get("error"),
+                             effect_state=receipt.get("state"), operation=receipt.get("operationId"))
                 if committed and committed.get("outcome") == "ok":
-                    alert.update(stage="dispatched", effect_state=committed["payload"].get("state"),
-                                 operation=committed["payload"].get("operationId"))
-                    again = step("commit again (must not resend)", ["commit", *run.agent, "--plan", plan_id,
-                                                                    "--approve", prepared["proofPointers"][-1]])
-                    alert["requests_received"] = len(relay.requests) - before
-                    alert["resend_on_retry"] = len(relay.requests) - before > 1
-                    if relay.requests[before:]:
-                        request = relay.requests[before]
-                        alert["request"] = run.save(request["body"], "json")
-                        alert["request_headers"] = {k: v for k, v in request["headers"].items()
-                                                    if k.lower() in ("content-type", "idempotency-key", "content-length")}
+                    alert["stage"] = "dispatched"
+                    observe_relay_call(run, relay, alert, "retry", step, "commit again", dispatch)
+                    alert["retry_outcome"] = calls[-1]["outcome"]
                     if alert.get("operation"):
                         step("wait", ["wait", *run.agent, "--operation", alert["operation"], "--deadline-ms", 150])
                         step("plan close (before reconciliation)", ["plan", *run.agent, "--session", session, "--close", plan_id])
@@ -825,17 +840,62 @@ def agent_session(run: Run, take, single_event, joint_event, relay: Relay):
                                          "The loopback relay run by the evidence script holds this request. No person was notified."]
                             preview = step("commit reconcile (preview)", reconcile)
                             if preview and preview.get("outcome") == "ok" and preview.get("proofPointers"):
-                                done = step("commit reconcile (owner attests)", [*reconcile, "--approve", preview["proofPointers"][0]])
-                                alert["reconciled_state"] = ((done or {}).get("payload") or {}).get("state")
+                                done = step("commit reconcile (script attests to loopback receipt)",
+                                            [*reconcile, "--approve", preview["proofPointers"][0]])
+                                if done and done.get("outcome") == "ok":
+                                    alert["reconciled_state"] = (done.get("payload") or {}).get("state")
+                                    alert["attestation_source"] = "evidence_script_loopback_receipt"
                         closed = step("plan close", ["plan", *run.agent, "--session", session, "--close", plan_id])
                         alert["episode_recorded"] = bool(closed and closed.get("outcome") == "ok")
         facts["alert"] = alert
     handed = step("handoff", ["handoff", *run.agent, "--session", session, "--note",
-                              "Night review of the " + take + " take. One owner alert was the only effect requested."])
+                              "Night review of the " + take + " take. Alert commands target only the script's loopback relay."])
     if handed and handed.get("outcome") == "ok":
         step("session.resume", ["session", "resume", *run.agent, "--handoff", handed["payload"]["handoffId"]])
         step("session.orient brief (after resume)", ["session", "orient", *run.agent, "--session", session, "--view", "brief"])
     return dict(calls=calls, facts=facts)
+
+
+def operator_alert(run, event_id, relay):
+    """Exercise the operator path on this script's relay and retain each native report."""
+    # Dispatch inspects the durable operation under the exact absolute deployment root.
+    base = ["alert", "--root", str(run.work / "deployment"), "--site", run.site,
+            "--event-id", event_id, "--relay", relay.address, "--path", "/fss/alert",
+            "--plaintext-approval", digest(APPROVAL_TEXT), "--deadline-ms", 5000]
+    operator = dict(path="fss-event alert (operator command)", reports=[])
+
+    def step(phase, args):
+        report, link, result = run.json("fss-event", args)
+        operator["reports"].append(link)
+        native_report = isinstance(report, dict) and report.get("format") == "fss.alert_operation_report.v1"
+        if phase != "retry":
+            # A failed dispatch without a receipt makes the final effect unknown, even
+            # when the previous preparation returned a successful "not_dispatched" report.
+            receipt = report if native_report else {}
+            operator.update(stage=receipt.get("stage"), effect_state=receipt.get("effect_state"),
+                            outcome=(receipt.get("evidence") or {}).get("outcome"),
+                            delivery_claim=receipt.get("delivery_claim"))
+        if not native_report or result.returncode:
+            failure = run.failure("operator alert " + phase, result)
+            operator[phase + "_outcome"] = failure["outcome"]
+            operator[phase + "_reason"] = failure["reason"]
+        else:
+            operator[phase + "_outcome"] = "ok"
+        return report if isinstance(report, dict) else {}
+
+    proposed = step("preview", base)
+    if operator["preview_outcome"] != "ok" or proposed.get("stage") != "proposed" or not proposed.get("plan_digest"):
+        return operator
+    approved = [*base, "--approve", proposed["plan_digest"]]
+    prepared = step("prepare", approved)
+    if operator["prepare_outcome"] != "ok" or prepared.get("stage") != "prepared" or not prepared.get("dispatch_digest"):
+        return operator
+    dispatch = [*approved, "--dispatch", prepared["dispatch_digest"]]
+    sent = observe_relay_call(run, relay, operator, "dispatch", step, "dispatch", dispatch)
+    if operator["dispatch_outcome"] == "ok" and sent.get("stage") == "dispatched":
+        again = observe_relay_call(run, relay, operator, "retry", step, "retry", dispatch)
+        operator["retry_stage"] = again.get("stage")
+    return operator
 
 
 def fusion(run: Run, cameras, positives, blind):
@@ -1045,8 +1105,10 @@ def summarise(cameras, associations, events, ledger, agent, seconds):
         corroboration=pairs,
         events_published=kinds,
         ledger=dict(root=ledger.get("root"), sequence=ledger.get("sequence")),
-        alert=dict(stage=alert.get("stage"), requests_received=alert.get("requests_received"),
-                   resend_on_retry=alert.get("resend_on_retry"), reconciled_state=alert.get("reconciled_state")),
+        alert={field: alert[field] for field in
+               ("stage", "outcome", "error", "effect_state", "dispatch_requests_received", "retry_requests_received",
+                "requests_received", "retry_outcome", "resend_on_retry", "reconciled_state", "attestation_source",
+                "operator_fallback") if field in alert},
         agent_calls=outcomes,
         seconds=seconds,
     )
@@ -1094,8 +1156,11 @@ def publish_take(take, stage, native, boxes):
         summary.write_text(json.dumps(native, indent=1) + "\n")
         alias = pending / "native-boxes.json"
         alias.write_bytes(boxes)
-        alias.replace(take / alias.name)
+        # Until this rename, a legacy summary still points at the mutable alias.
+        # New summaries name an immutable object, so an interrupted alias refresh
+        # leaves the committed root readable. A retry or export refreshes the alias.
         summary.replace(take / summary.name)
+        alias.replace(take / alias.name)
 
 
 def main():
@@ -1369,39 +1434,8 @@ def main():
     try:
         agent = agent_session(run, name, single_event, joint_event[1] if joint_event else None, relay)
         alert = agent["facts"].get("alert")
-        if joint_event and alert and alert.get("stage") == "proposed" and alert.get("outcome") != "ok":
-            # The agent plane refused to plan. The same effect has an operator command; use it
-            # and say so.
-            base = ["alert", *run.root, "--event-id", joint_event[1], "--relay", relay.address, "--path", "/fss/alert",
-                    "--plaintext-approval", digest(APPROVAL_TEXT), "--deadline-ms", 5000]
-            proposed, link, result = run.json("fss-event", base)
-            operator = dict(path="fss-event alert (operator command), used because the agent plan was refused: "
-                                 + str(alert.get("error")), reports=[link])
-            if proposed is None:
-                operator.update(run.failure("operator alert preview", result))
-            else:
-                prepared, link, result = run.json("fss-event", [*base, "--approve", proposed["plan_digest"]])
-                operator["reports"].append(link)
-                if prepared is None:
-                    operator.update(run.failure("operator alert preparation", result))
-                else:
-                    before = len(relay.requests)
-                    sent, link, result = run.json("fss-event", [*base, "--approve", proposed["plan_digest"],
-                                                                 "--dispatch", prepared["dispatch_digest"]])
-                    operator["reports"].append(link)
-                    if sent is None:
-                        operator.update(run.failure("operator alert dispatch", result))
-                    else:
-                        again, link, _ = run.json("fss-event", [*base, "--approve", proposed["plan_digest"],
-                                                                 "--dispatch", prepared["dispatch_digest"]])
-                        operator.update(stage=sent.get("stage"), effect_state=sent.get("effect_state"),
-                                        outcome=sent.get("outcome"), delivery_claim=sent.get("delivery_claim"),
-                                        requests_received=len(relay.requests) - before,
-                                        resend_on_retry=len(relay.requests) - before > 1,
-                                        retry_stage=(again or {}).get("stage"))
-                        if relay.requests[before:]:
-                            operator["request"] = run.save(relay.requests[before]["body"], "json")
-            alert["operator_fallback"] = operator
+        if joint_event and alert and alert.get("stage") == "proposed" and alert.get("outcome") == "refused":
+            alert["operator_fallback"] = operator_alert(run, joint_event[1], relay)
     finally:
         relay.close()
 

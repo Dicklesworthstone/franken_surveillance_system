@@ -1,5 +1,6 @@
 "use client";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { matchesDigest } from "../../lib/night/digest";
 import { boxAt, stamp } from "../../lib/watch/take";
 
@@ -83,17 +84,55 @@ export function FilmFailure({ message, retry }) {
  * The console keeps one element per camera and moves the selected one into the
  * large slot, so a cut between cameras never reloads a film.
  */
-export default function Feed({ camera, take, summary, clock, frame, detections, large, wanted = true, style }) {
+export default function Feed({ camera, take, summary, clock, frame, detections, large, wanted = true, style, setPresentation }) {
   const video = useRef(null);
   const { source, failure, retry } = useFilm(camera, wanted);
-  // Outlines are drawn only while the element is showing a frame of this checked film: not
-  // before it loads, not while it is finding a frame after a seek, and not after a failure.
+  // mediaTime is the PTS of the picture sent to the compositor. currentTime can already be
+  // at a seek destination and the console clock keeps moving if the browser stalls this film.
+  const lastPicture = useRef(null);
   const [displayed, setDisplayed] = useState(null);
-  const ready = Boolean(source && displayed === source);
-  const confirm = (event) => {
+  const [decodeFailure, setDecodeFailure] = useState(null);
+  const decodingFailed = Boolean(source && decodeFailure === source);
+  const picture = source && !decodingFailed && displayed?.source === source ? displayed.frame : null;
+  const reportPicture = useEffectEvent((frame) => {
+    const timingAvailable = Boolean(video.current?.requestVideoFrameCallback);
+    setPresentation?.((previous) =>
+      previous?.camera === camera && previous.frame === frame && previous.timingAvailable === timingAvailable
+        ? previous : { camera, frame, timingAvailable },
+    );
+  });
+  useEffect(() => {
+    const v = video.current;
+    if (!source || !v?.requestVideoFrameCallback) return;
+    let callback;
+    const present = (_, metadata) => {
+      const frame = Math.round(metadata.mediaTime * summary.fps);
+      const sample = Number.isFinite(frame) && frame >= 0 && frame < summary.frames ? { source, frame } : null;
+      lastPicture.current = sample;
+      if (!v.seeking && !v.error && v.currentSrc === source) {
+        // Commit the SVG during the compositor callback. A deferred React update can
+        // otherwise leave the previous frame's outline in the next browser paint.
+        flushSync(() => {
+          setDisplayed(sample);
+          reportPicture(sample?.frame ?? null);
+        });
+      }
+      callback = v.requestVideoFrameCallback(present);
+    };
+    callback = v.requestVideoFrameCallback(present);
+    return () => v.cancelVideoFrameCallback(callback);
+  }, [source, summary.fps, summary.frames]);
+  const finishSeek = (event) => {
     const v = event.currentTarget;
-    setDisplayed(!v.seeking && v.readyState >= 2 ? source : null);
+    // The presentation callback may have run during this seek. Reuse only a picture
+    // observed at its destination. Otherwise wait for the compositor's next callback.
+    const sample = lastPicture.current;
+    const target = Math.floor(v.currentTime * summary.fps + 0.0001);
+    if (!v.seeking && !v.error && v.currentSrc === source && sample?.source === source && sample.frame === target) setDisplayed(sample);
   };
+  useEffect(() => {
+    reportPicture(picture);
+  }, [camera, picture, setPresentation]);
   useEffect(() => {
     const v = video.current;
     const sync = () => {
@@ -117,23 +156,23 @@ export default function Feed({ camera, take, summary, clock, frame, detections, 
   }, [clock, source]);
 
   const t = frame / summary.fps;
-  const people = take
+  const people = take && picture != null
     ? summary.actors
-        .map((a) => ({ actor: a, box: boxAt(take, camera.id, a.id, frame) }))
+        .map((a) => ({ actor: a, box: boxAt(take, camera.id, a.id, picture) }))
         .filter((p) => p.box)
     : [];
-  const live = detections?.[frame] ?? [];
+  const live = detections?.[picture] ?? [];
   return (
-    <div className={"feed" + (large ? " feed--large" : "") + (!ready ? " is-finding" : "")} style={style}>
+    <div className={"feed" + (large ? " feed--large" : "") + (picture == null ? " is-finding" : "")} style={style}>
       <span className="feed__picture" style={{ aspectRatio: `${camera.width} / ${camera.height}` }}>
         {camera.video ? (
           <video
             key={source ?? "waiting"}
             ref={video}
-            onLoadedData={confirm}
-            onCanPlay={confirm}
-            onSeeked={confirm}
+            onSeeked={finishSeek}
             onSeeking={() => setDisplayed(null)}
+            onEmptied={() => { lastPicture.current = null; setDisplayed(null); }}
+            onError={() => { if (source) setDecodeFailure(source); }}
             src={source ?? undefined}
             poster={camera.poster}
             muted
@@ -148,8 +187,8 @@ export default function Feed({ camera, take, summary, clock, frame, detections, 
             <span className="feed__osd data">{stamp(summary, t, camera.offset)}</span>
           </>
         )}
-        <FilmFailure message={failure} retry={retry} />
-        {ready && <svg className="feed__marks" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true">
+        <FilmFailure message={failure || (decodingFailed && "This browser could not decode the camera recording.")} retry={retry} />
+        {picture != null && <svg className="feed__marks" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true">
           {people.map(({ actor, box }) => (
             <rect
               key={actor.id}
@@ -165,7 +204,7 @@ export default function Feed({ camera, take, summary, clock, frame, detections, 
             <rect key={i} className="feed__measured" x={d[0]} y={d[1]} width={d[2] - d[0]} height={d[3] - d[1]} />
           ))}
         </svg>}
-        {ready && large &&
+        {picture != null && large &&
           people.map(({ actor, box }) => (
             <span
               key={actor.id}

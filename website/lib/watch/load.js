@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { distill } from "./native.js";
+import { readFusionExcerpt } from "./fusion-excerpt.mjs";
 import { adapt, frameAt, sightings, stamp } from "./take.js";
 import { buildStory } from "./story.js";
 
@@ -141,7 +142,10 @@ export function loadTake() {
     summary,
     story,
     spans: sightings(take),
-    native: nativeReport ? checkMatches(distill(fromReports(nativeReport, join(root, id))), take) : null,
+    native: nativeReport ? {
+      ...checkMatches(distill(fromReports(nativeReport, join(root, id))), take),
+      fusionReplay: readFusionExcerpt(join(root, id), sceneBytes),
+    } : null,
     boxesUrl: boxesDigest ? `/watch/${id}/${boxesFile}` : null,
     boxesDigest: boxesDigest ? "sha256:" + boxesDigest : null,
     sceneUrl: `/watch/${id}/scene.json`,
