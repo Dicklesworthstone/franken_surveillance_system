@@ -140,7 +140,8 @@ export default function Feed({ camera, take, summary, clock, frame, detections, 
       const t = Math.min(clock.time(), (v.duration || clock.duration) - 0.05);
       if (clock.playing()) {
         if (v.paused) v.play().catch(() => {});
-        if (Math.abs(v.currentTime - t) > 0.3) v.currentTime = t;
+        // Let the decoder finish its current seek before requesting another.
+        if (!v.seeking && Math.abs(v.currentTime - t) > 0.3) v.currentTime = t;
       } else {
         if (!v.paused) v.pause();
         if (Math.abs(v.currentTime - t) > 0.03) v.currentTime = t;

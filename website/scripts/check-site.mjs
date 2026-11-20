@@ -474,6 +474,7 @@ try {
   const gateFeed = stalled.locator(".feed--large");
   await seekFrame(stalled, occupied);
   await gateFeed.locator(".feed__staged").first().waitFor();
+  if (measuredBoxes) await gateFeed.locator(".feed__measured").first().waitFor();
   const occupiedClock = await stalled.locator(".console__caption .data").innerText();
   // Seek the actual decoder independently while the site clock holds at frame 34.
   // Then prevent this camera from advancing while the console plays normally.
@@ -538,6 +539,21 @@ try {
       assert.ok(sample.caption.includes(`returned ${native.length} person`), "caption uses the presented frame");
     }
   }
+  // Play while a real decoder seek is pending. A user scrub can still supersede it.
+  const pending = await gateFeed.locator("video").evaluate((v) => {
+    const target = document.querySelector(".timeline__slider").valueAsNumber < 4 ? 8 : 1;
+    v.currentTime = target;
+    const seeking = v.seeking;
+    document.querySelector(".timeline__play").click();
+    const afterPlay = v.currentTime;
+    const playing = !v.paused;
+    window.dispatchEvent(new CustomEvent("fss:seek", { detail: 3 }));
+    return { seeking, playing, target, afterPlay, afterScrub: v.currentTime };
+  });
+  assert.ok(pending.seeking && pending.playing, "an actual pending camera seek as playback starts");
+  assert.equal(pending.afterPlay, pending.target, "playback preserves the decoder's in-flight seek");
+  assert.equal(pending.afterScrub, 3, "an explicit user seek takes precedence");
+
   // A real media decoding failure clears the boxes. Retry creates a fresh element with the verified bytes.
   await gateFeed.locator("video").evaluate((v) => { v.src = "data:video/mp4;base64,AA=="; v.load(); });
   const reloadFilm = gateFeed.getByRole("button", { name: "Load this film again" });
