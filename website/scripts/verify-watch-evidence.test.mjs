@@ -79,6 +79,11 @@ test("export binds camera footage, raw imports, detector samples and browser box
     gate.coverage.reports[0] = porch.coverage.reports[0];
   }, /coverage source/);
   await refuseSwap((gate) => { gate.coverage.absence_certified_for_witness_domains = false; }, /coverage certification/);
+  await refuseSwap((gate) => { gate.coverage.outcome = "refused"; }, /coverage outcome/);
+  const overlap = JSON.parse(source);
+  overlap.cameras.doorbell.coverage.windows_failed[0].first_segment = 0;
+  await writeFile(nativePath, JSON.stringify(overlap));
+  assert.throws(() => verifyWatchTake(take), /overlapping or invalid coverage window/);
   await refuseSwap((gate) => { gate.coverage.witnesses[0].t1 += 1; }, /coverage interval/);
   const stale = JSON.parse(source);
   stale.ledger.final = { sequence: stale.ledger.sequence, root: stale.ledger.root };

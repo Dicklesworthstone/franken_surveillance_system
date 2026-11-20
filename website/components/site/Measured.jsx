@@ -339,7 +339,7 @@ export function CoverageRuns({ native, names }) {
             <th scope="col">Camera</th>
             <th scope="col">Witnesses kept</th>
             <th scope="col">Seconds covered</th>
-            <th scope="col">Absence certified inside them</th>
+            <th scope="col">No confirmed zone entry inside witnesses</th>
           </tr>
         </thead>
         <tbody>
@@ -358,7 +358,10 @@ export function CoverageRuns({ native, names }) {
                     {c.coverage.seconds != null ? c.coverage.seconds.toFixed(1) : "n/a"}
                     {c.coverage.seconds != null && c.seconds != null && ` of ${c.seconds.toFixed(0)}`}
                   </td>
-                  <td>{c.coverage.certified == null ? "not stated" : c.coverage.certified ? "yes" : "no"}</td>
+                  <td>
+                    {c.coverage.certified == null ? "not stated" : c.coverage.certified ? "yes" : "no"}
+                    {c.coverage.report && <small><a href={c.coverage.report} aria-label={`First retained coverage report for ${names[c.id]}`}>First report</a></small>}
+                  </td>
                 </>
               )}
             </tr>
@@ -376,8 +379,8 @@ export function CoverageRuns({ native, names }) {
       <p className="measured__aside">
         A witness says one camera decoded its zone without a gap over one stretch of time.{" "}
         {certified
-          ? "A “yes” applies only inside the zone and time covered by that camera’s witnesses. Time outside them remains unobserved."
-          : "No report in this run certifies absence, and time outside a witness counts as unobserved."}
+          ? "A “yes” means this watch recorded no confirmed foreground-track entry into that zone during the witnessed interval. Outside it, the watch makes no such claim."
+          : "No report in this run certifies an interval free of confirmed foreground-track entries."}
       </p>
     </Panel>
   );
@@ -831,7 +834,7 @@ export function MeasuredSummary({ native, names }) {
       <li>
         Not established: detector scores are uncalibrated;{" "}
         {covered.length
-          ? `${certified ? "nothing is certified outside the coverage witnesses, which hold" : "no absence is certified, and the coverage witnesses hold"} ${span([Math.min(...covered), Math.max(...covered)], 0)} s per covered film;`
+          ? `${certified ? "the watch certifies intervals without a confirmed zone entry only within its witnesses, which hold" : "no interval is certified free of confirmed zone entries, and the witnesses hold"} ${span([Math.min(...covered), Math.max(...covered)], 0)} s per covered film;`
           : "no coverage witness was kept, so absence is never certified;"}{" "}
         tracks are not joined across cameras.
       </li>

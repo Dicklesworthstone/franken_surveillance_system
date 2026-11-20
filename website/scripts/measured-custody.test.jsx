@@ -1,11 +1,26 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { renderToStaticMarkup } from "react-dom/server";
 import { CoverageRuns, Custody, MeasuredSummary } from "../components/site/Measured.jsx";
 import { distill } from "../lib/watch/native.js";
+import { fromReports, objectReader } from "../lib/watch/retained.mjs";
 
 const source = readFileSync(new URL("../public/watch/intrusion/native.json", import.meta.url));
+
+test("coverage links to its native zone-entry predicate", () => {
+  const dir = fileURLToPath(new URL("../public/watch/intrusion/", import.meta.url));
+  const read = objectReader(dir);
+  const raw = fromReports(JSON.parse(source), read);
+  const first = raw.cameras.gate.coverage.reports[0];
+  const [{ zones }] = JSON.parse(read(first)).coverage.records;
+  assert.match(zones[0].witnesses[0].witness.negativePredicate, /no confirmed foreground-track entry/);
+  const html = renderToStaticMarkup(<CoverageRuns native={distill(raw)} names={{ gate: "Gate" }} />);
+  assert.ok(html.includes("/watch/intrusion/" + first));
+  assert.match(html, /no confirmed foreground-track entry/);
+  assert.doesNotMatch(html, /Time outside them remains unobserved/);
+});
 
 function partialImport(count) {
   const raw = JSON.parse(source);

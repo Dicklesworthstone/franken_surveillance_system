@@ -41,7 +41,7 @@ FSS_BIN_DIR=/path/to/target/release python3 -B scripts/watch-evidence.py public/
 
 The script imports the film bytes into a private deployment and runs custody, motion watch, detection, tracking, two-camera corroboration and fusion. For a corroborated event it exercises the alert workflow against its own loopback relay. New recordings count relay requests separately for dispatch and retry. The original take retained one aggregate request count. The page shows refusals and missing observations alongside successful results.
 
-The original `native.json` includes an author’s note that understates coverage. Each retained watch report states whether its own witnessed zone and time can certify absence. The page reads those reports directly. A failed window or a gap between witnesses supplies no such evidence.
+The original `native.json` includes an author’s note that understates coverage. Each retained watch report states whether its pipeline recorded an interval without a confirmed foreground-track entry into the watched zone. The page reads those reports directly. A gap between witnesses can contain a recorded entry.
 
 ## Reproduce the edited two-camera fusion excerpt
 

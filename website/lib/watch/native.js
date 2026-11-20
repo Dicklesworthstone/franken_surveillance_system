@@ -106,6 +106,7 @@ export function distill(native) {
     coverage: c.coverage
       ? {
           outcome: c.coverage.outcome,
+          report: c.coverage.reports?.[0] ? `/watch/${native.take}/${c.coverage.reports[0]}` : null,
           records: c.coverage.witness_count ?? null,
           seconds: c.coverage.covered_seconds ?? null,
           // The tool's own flag from its retained coverage reports: whether absence is certified

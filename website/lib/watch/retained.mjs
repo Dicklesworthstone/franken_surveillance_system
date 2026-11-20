@@ -44,16 +44,17 @@ export function fromReports(raw, read) {
     if (!cv) continue;
     const flags = [];
     const intervals = [];
-    const starts = new Set();
+    const reports = cv.reports ?? [];
+    const failures = cv.windows_failed ?? [];
+    const windows = [];
     let newlyRetained = 0;
-    for (const link of cv.reports ?? []) {
+    for (const link of reports) {
       const report = JSON.parse(read(link));
       assert.equal(report.format, "fss.recorded_watch_report.v1");
       assert.equal(camera.custody.outcome, "ok", id + " coverage without custody");
       assert.equal(report.import_identity, camera.custody.import_id, id + " coverage source");
       assert.equal(report.import_root, camera.custody.import_root, id + " coverage root");
-      assert.ok(!starts.has(report.first_segment), id + " repeated coverage window");
-      starts.add(report.first_segment);
+      windows.push([report.first_segment, report.segment_count]);
       const coverage = report.coverage;
       assert.equal(coverage.format, "fss.recorded_watch_coverage.v1");
       assert.ok(["retained", "already_retained"].includes(coverage.coverage_status), id + " unretained coverage");
@@ -72,6 +73,18 @@ export function fromReports(raw, read) {
       }
       assert.equal(coverage.witness_count, intervals.length - before, id + " native witness count");
     }
+    for (const failure of failures) windows.push([failure.first_segment, failure.frames]);
+    windows.sort((a, b) => a[0] - b[0]);
+    let end = 0;
+    for (const [start, length] of windows) {
+      assert.ok(Number.isSafeInteger(start) && start >= end && Number.isSafeInteger(length) &&
+        length > 0 && start + length <= camera.custody.segments, id + " overlapping or invalid coverage window");
+      end = start + length;
+    }
+    if (cv.reports || cv.windows_failed) {
+      const outcome = failures.length ? (reports.length ? "partial" : "refused") : "ok";
+      assert.equal(cv.outcome, outcome, id + " coverage outcome");
+    }
     intervals.sort((a, b) => a.t0 - b.t0);
     if (cv.witnesses) {
       assert.equal(cv.witnesses.length, intervals.length, id + " coverage intervals");
@@ -88,8 +101,8 @@ export function fromReports(raw, read) {
     }
     if (cv.witness_count != null) assert.equal(cv.witness_count, intervals.length, id + " witness count");
     // Early drivers counted only windows newly appended in this invocation.
-    if (cv.windows_retained != null) assert.ok([starts.size, newlyRetained].includes(cv.windows_retained), id + " retained windows");
-    if (cv.windows != null) assert.equal(cv.windows, starts.size + (cv.windows_failed?.length ?? 0), id + " coverage windows");
+    if (cv.windows_retained != null) assert.ok([reports.length, newlyRetained].includes(cv.windows_retained), id + " retained windows");
+    if (cv.windows != null) assert.equal(cv.windows, windows.length, id + " coverage windows");
     const flag = flags.length && typeof flags[0] === "boolean" && flags.every(f => f === flags[0]) ? flags[0] : null;
     if (Object.hasOwn(cv, "absence_certified_for_witness_domains")) {
       assert.equal(cv.absence_certified_for_witness_domains, flag, id + " coverage certification");
