@@ -182,6 +182,74 @@ fn tree(root: &Path) -> TestResult<BTreeMap<PathBuf, ContentDigest>> {
 }
 
 #[test]
+fn watch_explanation_treats_an_explicit_allowance_as_a_ceiling() -> TestResult {
+    let (_directory, root, id) = published("compact")?;
+    let run = |extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_fss"))
+            .args(["explain", "--json", "--root"])
+            .arg(&root)
+            .args(["--event-id", &id])
+            .args(extra)
+            .output()
+    };
+    let compact = run(&[])?;
+    success(&compact);
+    let forensic = explain(&root, &id)?;
+    success(&forensic);
+    let compact = parse(std::str::from_utf8(&compact.stdout)?)?;
+    let forensic = parse(std::str::from_utf8(&forensic.stdout)?)?;
+    assert_eq!(text(get(&compact, "effectiveViewId")?)?, "AVIEW-007");
+    let payload = get(&compact, "payload")?;
+    let expanded = get(&forensic, "payload")?;
+    for key in ["epistemic", "evidenceHandles"] {
+        assert_eq!(get(payload, key)?, get(expanded, key)?, "{key}");
+    }
+    assert_eq!(
+        get(&compact, "decisionFingerprint")?,
+        get(&forensic, "decisionFingerprint")?
+    );
+    let budget = get(&compact, "budgets")?;
+    let limit = get(get(budget, "requested")?, "tokens")?
+        .integer()
+        .ok_or("missing limit")?;
+    let consumed = get(get(budget, "consumed")?, "tokens")?
+        .integer()
+        .ok_or("missing consumption")?;
+    assert_eq!(limit, i128::from(AgentView::DecisionDiff.maximum_tokens()));
+    assert!(consumed > 0 && consumed <= limit);
+    for allowance in [limit, consumed] {
+        let explicit = run(&["--budget-tokens", &allowance.to_string()])?;
+        success(&explicit);
+        let explicit = parse(std::str::from_utf8(&explicit.stdout)?)?;
+        let budget = get(&explicit, "budgets")?;
+        assert_eq!(
+            get(get(budget, "requested")?, "tokens")?.integer(),
+            Some(allowance)
+        );
+        assert_eq!(
+            get(get(budget, "consumed")?, "tokens")?.integer(),
+            Some(consumed)
+        );
+        for key in ["epistemic", "evidenceHandles"] {
+            assert_eq!(get(get(&explicit, "payload")?, key)?, get(payload, key)?);
+        }
+        assert_eq!(
+            get(&explicit, "decisionFingerprint")?,
+            get(&compact, "decisionFingerprint")?
+        );
+    }
+    let refused = run(&["--budget-tokens", &(consumed - 1).to_string()])?;
+    assert!(!refused.status.success());
+    let refused = parse(std::str::from_utf8(&refused.stdout)?)?;
+    assert_eq!(
+        text(get(&refused, "errorId")?)?,
+        "ERR-AGENT-CONTEXT-INCOMPLETE-001"
+    );
+    assert_eq!(get(&refused, "payload")?, &Value::Null);
+    Ok(())
+}
+
+#[test]
 fn real_standard_explain_preserves_original_cells_worlds_and_read_only_custody() -> TestResult {
     let (_directory, root, id) = published("standard")?;
     let limits = OrientLimits::default();

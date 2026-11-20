@@ -2606,16 +2606,29 @@ pub(crate) fn execute_explain_with_time(
             encoder.text(policy);
         }
     });
-    let request = OrientRequest {
-        view: AgentView::Brief,
-        principal: args.principal.clone(),
-        // An explicit total allowance also caps the prerequisite orientation. The rest is
-        // charged cumulatively by the support and optional custody projections.
-        budget_tokens: args
-            .budget_tokens
-            .map(|tokens| tokens.min(u64::from(AgentView::Brief.maximum_tokens()))),
+    let view = AgentView::Brief;
+    let orient = |budget_tokens| {
+        let request = OrientRequest {
+            view,
+            principal: args.principal.clone(),
+            budget_tokens,
+        };
+        orient_deployment(&snapshot, &request, &limits)
     };
-    let orientation = match orient_deployment(&snapshot, &request, &limits) {
+    // The caller caps the complete explanation. Use the brief's normal target-first
+    // selection so an explicit ceiling does not expand unrelated site context.
+    let projection = if token_limit < u64::from(view.maximum_tokens()) {
+        let target = token_limit.min(u64::from(view.target_tokens()));
+        match orient(Some(target)) {
+            Err(OrientError::ContextBudgetExceeded { .. }) if target < token_limit => {
+                orient(Some(token_limit))
+            }
+            result => result,
+        }
+    } else {
+        orient(None)
+    };
+    let orientation = match projection {
         Ok(orientation) => orientation,
         Err(
             error @ (OrientError::ContextBudgetExceeded { .. } | OrientError::TooManyEvents { .. }),
