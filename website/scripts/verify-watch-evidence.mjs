@@ -1,10 +1,29 @@
 // Check the exported bytes that supply the five-camera replay and its detector overlays.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { fromReports, objectReader, renderIdentity, sha256 as hash } from "../lib/watch/retained.mjs";
 import { readRelayReplay } from "../lib/watch/relay-replay.mjs";
 import { existsSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { readFusionExcerpt } from "../lib/watch/fusion-excerpt.mjs";
+
+function verifyMovie(path, custody, format, id) {
+  const { streams: [stream] } = JSON.parse(execFileSync("ffprobe", [
+    "-v", "error", "-protocol_whitelist", "file", "-select_streams", "v:0", "-count_packets", "-show_entries",
+    "stream=codec_name,profile,width,height,r_frame_rate,nb_read_packets,duration", "-of", "json", path,
+  ], { encoding: "utf8" }));
+  assert.ok(stream, id + " missing video stream");
+  const [num, den] = stream.r_frame_rate.split("/").map(Number);
+  assert.ok(num > 0 && den > 0 && Number.isFinite(num / den), id + " movie time base");
+  assert.equal(custody.fps, num / den, id + " film frame rate");
+  assert.equal(custody.codec, stream.codec_name + " " + (stream.profile ?? "None"), id + " film codec");
+  assert.ok((format === "mp4avc" && stream.codec_name === "h264") ||
+    (format === "mp4hevc" && stream.codec_name === "hevc"), id + " retained movie format");
+  assert.equal(custody.frames, Number(stream.nb_read_packets), id + " film frames");
+  assert.deepEqual([custody.width, custody.height], [stream.width, stream.height], id + " encoded dimensions");
+  const displayedSeconds = custody.duration_seconds ?? custody.frames / custody.fps;
+  assert.ok(Math.abs(displayedSeconds - Number(stream.duration)) <= 0.000001, id + " film duration");
+}
 
 function checkReferences(value, read) {
   if (typeof value === "string" && value.startsWith("native/")) read(value);
@@ -150,8 +169,8 @@ export function verifyWatchTake(directory) {
       assert.equal(fields.capture_time_class, custody.capture_time_class);
       // Each retained MP4 video sample is one segment. The author counts that
       // film's video packets even when another camera has a different duration.
-      if (fields.media_format === "mp4avc" || fields.media_format === "mp4hevc")
-        assert.equal(custody.frames, custody.segments, camera.id + " film frames");
+      assert.equal(custody.frames, custody.segments, camera.id + " film frames");
+      verifyMovie(join(directory, camera.id + ".mp4"), custody, fields.media_format, camera.id);
       assert.deepEqual([custody.width, custody.height], [camera.width, camera.height], camera.id + " film dimensions");
     } else {
       assert.equal(record.detections?.reports?.length ?? 0, 0, "Detector report without an import");

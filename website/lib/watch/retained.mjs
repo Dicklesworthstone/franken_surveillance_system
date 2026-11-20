@@ -39,6 +39,18 @@ export function verifyRenderedTake(html, identity) {
 // Derive the camera and ledger claims from the linked native records. Older
 // summaries omit the derived fields; newer ones must agree with those records.
 export function fromReports(raw, read) {
+  for (const variant of raw.fusion?.variants ?? []) {
+    if (variant.outcome !== "ok") {
+      assert.ok(variant.report == null && variant.probability_ppm == null && variant.decision == null,
+        "Unsuccessful fusion query with a decision or probability");
+      continue;
+    }
+    const report = JSON.parse(read(variant.report));
+    assert.equal(report.schema, "fss.fusion_outcome.v1", "Fusion report schema");
+    assert.equal(variant.decision, report.decision.kind, "Fusion decision");
+    for (const key of ["probability_ppm", "knowledge_state", "posterior_log_odds_millibans", "supporting_clusters", "reasons"])
+      assert.deepEqual(variant[key], report[key], "Fusion " + key);
+  }
   for (const [id, camera] of Object.entries(raw.cameras)) {
     const cv = camera.coverage;
     if (!cv) continue;

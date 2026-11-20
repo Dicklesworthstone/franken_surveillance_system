@@ -186,7 +186,6 @@ export default function Console({ summary, story, spans, sceneUrl, sceneDigest, 
               take={take}
               summary={summary}
               clock={clock}
-              frame={frame}
               detections={detector.value?.[cam.id]?.person}
               wanted={near}
               large={cam.id === selected}

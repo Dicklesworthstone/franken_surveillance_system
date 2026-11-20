@@ -73,6 +73,9 @@ test("export binds camera footage, raw imports, detector samples and browser box
   }
   await refuseSwap((gate, porch) => { gate.custody.receipt = porch.custody.receipt; }, assert.AssertionError);
   await refuseSwap((gate) => { gate.custody.frames--; }, /film frames/);
+  await refuseSwap((gate) => { gate.custody.fps = 1; }, /film frame rate/);
+  await refuseSwap((gate) => { gate.custody.codec = "hevc Main"; }, /film codec/);
+  await refuseSwap((gate) => { gate.custody.duration_seconds = 732; }, /film duration/);
   await refuseSwap((gate, porch) => { gate.detections.reports[0] = porch.detections.reports[0]; }, /detector source/);
   await refuseSwap((gate, porch) => {
     gate.coverage.absence_certified_for_witness_domains = true;
@@ -86,6 +89,10 @@ test("export binds camera footage, raw imports, detector samples and browser box
   assert.throws(() => verifyWatchTake(take), /overlapping or invalid coverage window/);
   await refuseSwap((gate) => { gate.coverage.witnesses[0].t1 += 1; }, /coverage interval/);
   const stale = JSON.parse(source);
+  const changedFusion = JSON.parse(source);
+  changedFusion.fusion.variants[0].probability_ppm = [1000000, 1000000];
+  await writeFile(nativePath, JSON.stringify(changedFusion));
+  assert.throws(() => verifyWatchTake(take), /Fusion probability_ppm/);
   stale.ledger.final = { sequence: stale.ledger.sequence, root: stale.ledger.root };
   await writeFile(nativePath, JSON.stringify(stale));
   assert.throws(() => verifyWatchTake(take), /Final ledger anchor/);

@@ -4,11 +4,8 @@
 // comparing the tool's ground point with the scripted positions.
 
 const pct = (n) => Math.round(n * 100) + "%";
-// A probability in parts per million as a percentage, without rounding 99.96 up to 100.
-const chance = (ppm) => {
-  const p = ppm / 10000;
-  return p >= 99.95 ? "over 99.9" : p >= 99 ? p.toFixed(1) : String(Math.round(p));
-};
+// Integer parts per million need at most four decimal places as a percentage.
+const chance = (ppm) => ppm / 10000;
 const tallyOf = (calls) => {
   const t = calls.reduce((sum, c) => ({ ...sum, [c.outcome]: (sum[c.outcome] ?? 0) + 1 }), {});
   return [
@@ -394,11 +391,21 @@ const VARIANT = {
 
 /** What the fusion tool returned under each declaration. */
 export function FusionRuns({ native, children }) {
+  const fusion = native.fusion;
+  if (!fusion.variants.length) {
+    return (
+      <Panel title="Fusion on these films">
+        {children}
+        <p>{fusion.outcome === "not_run" ? "Fusion did not run." : "No fusion result was recorded."}
+          {fusion.reason && ` Reason: ${fusion.reason}.`}</p>
+      </Panel>
+    );
+  }
   return (
     <Panel title="Measured: the fusion tool on these films">
       {children}
       <p>
-        Hypothesis: <q>{native.fusion.hypothesis}</q>
+        Hypothesis: <q>{fusion.hypothesis}</q>
       </p>
       <table className="measured__table">
         <thead>
@@ -409,22 +416,23 @@ export function FusionRuns({ native, children }) {
           </tr>
         </thead>
         <tbody>
-          {native.fusion.variants.map((v) => (
+          {fusion.variants.map((v) => (
             <tr key={v.id}>
               <td>{VARIANT[v.id] ?? v.id}</td>
               <td className="num">
-                {chance(v.ppm[0])} to {chance(v.ppm[1])}%
+                {v.outcome === "ok" && v.ppm
+                  ? `${chance(v.ppm[0])} to ${chance(v.ppm[1])}%` : "Unavailable"}
               </td>
               <td>
-                <Code>{v.decision}</Code>
+                <Code>{v.outcome === "ok" ? v.decision : v.outcome}</Code>
+                {v.reason && <small>{v.reason}</small>}
               </td>
             </tr>
           ))}
         </tbody>
       </table>
       <p className="measured__aside">
-        With an honest declaration the tool ignores the uncalibrated scores and stays near its prior. The higher rows
-        rest on an assumed weight per camera and are marked illustrative in the output.
+        The measured scores have no calibration for this site. The illustrative runs assign each camera an assumed evidence weight.
       </p>
     </Panel>
   );

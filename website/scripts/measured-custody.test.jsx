@@ -3,11 +3,44 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { renderToStaticMarkup } from "react-dom/server";
-import { CoverageRuns, Custody, MeasuredSummary } from "../components/site/Measured.jsx";
+import { CoverageRuns, Custody, FusionRuns, MeasuredSummary } from "../components/site/Measured.jsx";
+import Feed from "../components/site/Feed.jsx";
+import FilmFrame from "../components/site/FilmFrame.jsx";
 import { distill } from "../lib/watch/native.js";
 import { fromReports, objectReader } from "../lib/watch/retained.mjs";
 
 const source = readFileSync(new URL("../public/watch/intrusion/native.json", import.meta.url));
+
+test("fusion preserves a skipped run and a refused query beside a measured interval", () => {
+  const raw = JSON.parse(source);
+  const render = () => renderToStaticMarkup(<FusionRuns native={distill(raw)} />);
+  assert.match(render(), /16\.6337 to 20\.0761%/);
+  raw.fusion.variants[1] = { id: "illustrative_separate_devices", outcome: "refused", reason: "Missing calibration" };
+  const mixed = render();
+  assert.match(mixed, /Missing calibration/);
+  assert.match(mixed, /Unavailable/);
+  assert.match(mixed, /16\.6337 to 20\.0761%/);
+  assert.doesNotMatch(mixed, /99\.5013|undefined|NaN/);
+  raw.fusion = { outcome: "not_run", reason: "no detector-positive frame" };
+  const skipped = render();
+  assert.match(skipped, /no detector-positive frame/);
+  assert.doesNotMatch(skipped, /%|<table/);
+});
+
+test("a poster cannot stand in for a missing or unverified camera frame", () => {
+  const camera = { id: "gate", width: 1280, height: 720, poster: "/swapped-camera.jpg" };
+  for (const video of [undefined, "/gate.mp4"]) {
+    const input = { ...camera, video };
+    const feed = renderToStaticMarkup(<Feed camera={input} summary={{ actors: [] }} />);
+    const still = renderToStaticMarkup(<FilmFrame camera={input} t={23.5} caption="Gate at 23.5 s" />);
+    assert.doesNotMatch(feed + still, /swapped-camera|feed__osd|<img|feed__marks/);
+    if (!video) {
+      assert.match(feed, /No recording is available/);
+      assert.match(still, /No recording is available/);
+      assert.doesNotMatch(feed + still, /Load this film again/);
+    }
+  }
+});
 
 test("coverage links to its native zone-entry predicate", () => {
   const dir = fileURLToPath(new URL("../public/watch/intrusion/", import.meta.url));

@@ -64,7 +64,7 @@ export default function FilmFrame({ camera, t, caption }) {
             tabIndex={-1}
           />
         ) : (
-          <img src={camera.poster} alt="" />
+          <FilmFailure message="No recording is available for this moment." />
         )}
         <FilmFailure message={failure || (decodingFailed && "This browser could not decode the camera recording.")} retry={retry} />
       </span>

@@ -2,7 +2,7 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { matchesDigest } from "../../lib/night/digest";
-import { boxAt, stamp } from "../../lib/watch/take";
+import { boxAt } from "../../lib/watch/take";
 
 // Each film is fetched whole, once, and played from memory. A static host that
 // ignores byte ranges cannot seek a streamed MP4, and the console seeks constantly.
@@ -69,9 +69,9 @@ export function FilmFailure({ message, retry }) {
   return (
     <span className="film-error" role="status">
       <span>{message}</span>
-      <button type="button" onClick={retry}>
+      {retry && <button type="button" onClick={retry}>
         Load this film again
-      </button>
+      </button>}
     </span>
   );
 }
@@ -84,7 +84,7 @@ export function FilmFailure({ message, retry }) {
  * The console keeps one element per camera and moves the selected one into the
  * large slot, so a cut between cameras never reloads a film.
  */
-export default function Feed({ camera, take, summary, clock, frame, detections, large, wanted = true, style, setPresentation }) {
+export default function Feed({ camera, take, summary, clock, detections, large, wanted = true, style, setPresentation }) {
   const video = useRef(null);
   const { source, failure, retry } = useFilm(camera, wanted);
   // mediaTime is the PTS of the picture sent to the compositor. currentTime can already be
@@ -156,7 +156,6 @@ export default function Feed({ camera, take, summary, clock, frame, detections, 
     };
   }, [clock, source]);
 
-  const t = frame / summary.fps;
   const people = take && picture != null
     ? summary.actors
         .map((a) => ({ actor: a, box: boxAt(take, camera.id, a.id, picture) }))
@@ -175,7 +174,6 @@ export default function Feed({ camera, take, summary, clock, frame, detections, 
             onEmptied={() => { lastPicture.current = null; setDisplayed(null); }}
             onError={() => { if (source) setDecodeFailure(source); }}
             src={source ?? undefined}
-            poster={camera.poster}
             muted
             playsInline
             preload="auto"
@@ -183,10 +181,7 @@ export default function Feed({ camera, take, summary, clock, frame, detections, 
             aria-hidden="true"
           />
         ) : (
-          <>
-            <img src={camera.poster} alt="" className={camera.mode === "infrared" ? "is-infrared" : ""} />
-            <span className="feed__osd data">{stamp(summary, t, camera.offset)}</span>
-          </>
+          <FilmFailure message="No recording is available for this camera." />
         )}
         <FilmFailure message={failure || (decodingFailed && "This browser could not decode the camera recording.")} retry={retry} />
         {picture != null && <svg className="feed__marks" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true">

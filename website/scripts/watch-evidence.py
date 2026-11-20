@@ -278,7 +278,7 @@ class Run:
 def probe(film: Path):
     out = subprocess.run(
         ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-         "stream=codec_name,profile,width,height,r_frame_rate,pix_fmt:packet=flags", "-of", "json", film],
+         "stream=codec_name,profile,width,height,r_frame_rate,pix_fmt,duration:packet=flags", "-of", "json", film],
         check=True, capture_output=True, text=True,
     ).stdout
     info = json.loads(out)
@@ -288,16 +288,16 @@ def probe(film: Path):
     return dict(
         codec=stream["codec_name"], profile=stream.get("profile"), pix_fmt=stream.get("pix_fmt"),
         width=stream["width"], height=stream["height"], fps=num / den,
-        frames=len(info["packets"]), key_segments=keys,
+        frames=len(info["packets"]), key_segments=keys, duration_seconds=float(stream["duration"]),
     )
 
 
 def import_film(run: Run, take, cam, film, meta, epoch_ns):
     fps = meta["fps"]
-    duration_ns = round(meta["frames"] / fps * 1e9)
+    duration_ns = round(meta["duration_seconds"] * 1e9)
     result = run.call("fss-file", [
         "import", *run.root, "--input", film, "--sensor", "sensor:" + cam,
-        "--stream", f"stream:{take}-{cam}", "--media-format", "mp4avc",
+        "--stream", f"stream:{take}-{cam}", "--media-format", "auto",
         "--receive-time-ns", epoch_ns + duration_ns + 1_000_000_000,
         "--capture-start-ns", epoch_ns, "--capture-uncertainty-ns", 1_000_000,
         "--assumed-fps", int(fps) if float(fps).is_integer() else fps,
@@ -310,7 +310,7 @@ def import_film(run: Run, take, cam, film, meta, epoch_ns):
         raise ValueError(f"{cam}: retained source differs from the published film")
     return dict(
         outcome="ok", sha256=digest(data), bytes=len(data), codec=f"{meta['codec']} {meta['profile']}",
-        frames=meta["frames"], segments=int(fields["segment_count"]), fps=fps,
+        frames=meta["frames"], segments=int(fields["segment_count"]), fps=fps, duration_seconds=meta["duration_seconds"],
         width=meta["width"], height=meta["height"], import_id=fields["import_identity"],
         import_root=fields["import_root"], capture_time_class=fields.get("capture_time_class"),
         absence_certifiable=fields.get("absence_certifiable") == "true",

@@ -95,7 +95,7 @@ export function distill(native) {
     sha256: c.custody.outcome === "ok" ? c.custody.sha256.replace(/^sha256:/, "") : null,
     bytes: c.custody.bytes ?? null,
     frames: c.custody.frames ?? null,
-    seconds: c.custody.frames != null && c.custody.fps > 0 ? c.custody.frames / c.custody.fps : null,
+    seconds: c.custody.duration_seconds ?? (c.custody.frames != null && c.custody.fps > 0 ? c.custody.frames / c.custody.fps : null),
     custodyReason: c.custody.reason ?? c.custody.refusal ?? null,
     codec: c.custody.codec,
     custody: c.custody.outcome,
@@ -209,11 +209,15 @@ export function distill(native) {
       objects: e.custody?.objects ?? null,
     })),
     fusion: {
+      outcome: native.fusion.outcome ?? null,
+      reason: native.fusion.reason ?? null,
       hypothesis: native.fusion.hypothesis,
       assumptions: native.fusion.assumptions,
       notObservable: native.fusion.not_observable,
-      variants: native.fusion.variants.map((v) => ({
+      variants: (native.fusion.variants ?? []).map((v) => ({
         id: v.id,
+        outcome: v.outcome,
+        reason: v.reason ?? v.refusal ?? null,
         declaration: v.declaration,
         calibrated: v.calibrated_inputs,
         decision: v.decision,

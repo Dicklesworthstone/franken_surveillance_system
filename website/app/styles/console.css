@@ -198,25 +198,10 @@
   translate: -50% 0;
   display: block;
 }
-.feed__picture video,
-.feed__picture img {
+.feed__picture video {
   width: 100%;
   height: 100%;
   object-fit: cover;
-}
-.feed__picture .is-infrared {
-  filter: grayscale(1) contrast(1.12) brightness(1.08);
-}
-.feed__osd {
-  position: absolute;
-  left: 3%;
-  bottom: 4%;
-  font-size: 0.72rem;
-  color: #fff;
-  text-shadow: 0 0 3px #000, 0 0 1px #000;
-}
-.feed:not(.feed--large) .feed__osd {
-  display: none;
 }
 .feed__marks {
   position: absolute;
@@ -737,7 +722,7 @@
 .feed:has(.film-error) {
   z-index: 1;
 }
-.feed:not(.feed--large) .film-error > span {
+.feed:not(.feed--large) .film-error:has(button) > span {
   display: none;
 }
 .feed:not(.feed--large) .film-error button {
