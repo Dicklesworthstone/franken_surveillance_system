@@ -297,6 +297,10 @@ fn test_h264_annexb_generation_and_structure() -> Result<(), Box<dyn Error>> {
         "Annex-B fixture must include 4-byte start code"
     );
 
+    // The generator deliberately injects five zeroes then 01, 00 00 02 and 00 00 03.
+    // A fixture without this probe could vacuously pass all the forbidden-triple checks.
+    let escaped_probe = [0, 0, 3, 0, 0, 3, 0, 1, 0, 0, 3, 2, 0, 0, 3, 3];
+    let mut saw_escaped_probe = false;
     for span in &stream.nal_spans {
         let nal_wire = &stream.bytes[span.offset..span.offset + span.len];
         assert!(
@@ -304,6 +308,9 @@ fn test_h264_annexb_generation_and_structure() -> Result<(), Box<dyn Error>> {
             "NAL wire length must be at least 2 bytes"
         );
         let payload = &nal_wire[1..];
+        saw_escaped_probe |= payload
+            .windows(escaped_probe.len())
+            .any(|w| w == escaped_probe);
         for window in payload.windows(3) {
             assert!(
                 !(window[0] == 0 && window[1] == 0 && window[2] <= 2),
@@ -312,6 +319,10 @@ fn test_h264_annexb_generation_and_structure() -> Result<(), Box<dyn Error>> {
             );
         }
     }
+    assert!(
+        saw_escaped_probe,
+        "forced emulation-prevention probe missing"
+    );
     Ok(())
 }
 
@@ -426,14 +437,21 @@ fn test_rtpdump_format_and_variants() -> Result<(), Box<dyn Error>> {
         ExpectedSequenceClass::Advanced
     );
 
-    let mut tracker = TestSequenceTracker::new();
-    for pkt in &clean.packets {
-        let observed = tracker.step(pkt.sequence);
-        assert_eq!(
-            observed, pkt.expected_sequence_class,
-            "packet seq {} classification mismatch",
-            pkt.sequence
-        );
+    for fix in all_fixtures {
+        let mut sources = std::collections::BTreeMap::new();
+        for pkt in &fix.packets {
+            let tracker = sources
+                .entry(pkt.ssrc)
+                .or_insert_with(TestSequenceTracker::new);
+            assert_eq!(
+                tracker.step(pkt.sequence),
+                pkt.expected_sequence_class,
+                "{} record {} sequence {}",
+                fix.variant_name,
+                pkt.index,
+                pkt.sequence
+            );
+        }
     }
 
     assert_eq!(loss.missing_sequences, vec![1]);

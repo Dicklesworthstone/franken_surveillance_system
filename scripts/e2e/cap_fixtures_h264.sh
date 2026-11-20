@@ -87,9 +87,17 @@ if not os.path.isfile(man_path):
     sys.stderr.write(f"Error: manifest file not found: {rel_man}\n")
     sys.exit(1)
 
+def unique_keys(pairs):
+    fields = {}
+    for key, value in pairs:
+        if key in fields:
+            raise ValueError(f"duplicate manifest key {key}")
+        fields[key] = value
+    return fields
+
 try:
     with open(man_path, "r", encoding="utf-8") as f:
-        man = json.load(f)
+        man = json.load(f, object_pairs_hook=unique_keys)
 except Exception as e:
     sys.stderr.write(f"Error: failed to parse manifest {rel_man}: {e}\n")
     sys.exit(1)
@@ -109,12 +117,12 @@ for fix_entry in fixtures:
         sys.exit(1)
 
 # Find entry for this fixture
-entry = next((item for item in fixtures if item.get("name") == fname), None)
-if entry is None:
-    sys.stderr.write(f"Error: fixture {fname} missing from manifest {rel_man}\n")
+entries = [item for item in fixtures if item.get("name") == fname]
+if len(entries) != 1:
+    sys.stderr.write(f"Error: expected one entry for {fname} in manifest {rel_man}, found {len(entries)}\n")
     sys.exit(1)
 
-expected_sha = entry.get("sha256")
+expected_sha = entries[0].get("sha256")
 if not expected_sha:
     sys.stderr.write(f"Error: missing sha256 for {fname} in manifest\n")
     sys.exit(1)
@@ -152,7 +160,39 @@ run_ffprobe() {
         echo "Error: fixture file not found: $rel_path" >&2
         return 1
     fi
-    ffprobe -v error -count_packets -show_packets -show_format -show_streams "$full_path"
+    python3 -B - "$full_path" <<'PY'
+import json
+import subprocess
+import sys
+
+# Keep ffprobe's decoder diagnostics on stderr. The corpus promises NAL syntax only.
+probe = subprocess.run([
+    "ffprobe", "-v", "error", "-show_packets", "-show_data",
+    "-show_entries", "format=format_name:packet=size,data", "-of", "json", sys.argv[1],
+], stdout=subprocess.PIPE)
+if probe.returncode:
+    print(json.dumps(dict(status="ffprobe_rejected_input", packet_count=None,
+                          nal_count=None, ffprobe_exit=probe.returncode)))
+    sys.exit(probe.returncode)
+
+report = json.loads(probe.stdout)
+packets = report.get("packets", [])
+fmt = report["format"]["format_name"]
+nal_count = None
+if fmt == "h264":
+    # A three-byte delimiter occurs exactly once in either Annex-B prefix.
+    # Count in ffprobe's packet payloads, independent of the fixture manifest.
+    nal_count = 0
+    for packet in packets:
+        rows = packet["data"].splitlines()
+        payload = bytes.fromhex(" ".join(row.split(": ", 1)[1].split("  ", 1)[0]
+                                         for row in rows if row))
+        if len(payload) != int(packet["size"]):
+            sys.exit("ffprobe packet data length differs from reported size")
+        nal_count += payload.count(b"\x00\x00\x01")
+print(json.dumps(dict(status="observed", format=fmt, packet_count=len(packets),
+                      nal_count=nal_count, ffprobe_exit=probe.returncode)))
+PY
 }
 
 # CLI Argument parsing
@@ -242,7 +282,7 @@ if [[ -f "${SCRIPT_DIR}/lib.sh" ]]; then
         fi
     done
 
-    if type e2e_cargo_test >/dev/null 2>&1; then
+    if [[ -z "$ONLY" || "$ONLY" == "media_fixture_h264_contract" ]]; then
         e2e_cargo_test "fss-reference" "media_fixture_h264_contract"
     fi
 

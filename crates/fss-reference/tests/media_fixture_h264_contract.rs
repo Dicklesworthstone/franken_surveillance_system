@@ -218,6 +218,124 @@ fn test_media_fixture_h264_manifest_integrity() -> Result<(), Box<dyn Error>> {
 }
 
 #[test]
+fn committed_rtp_headers_match_manifest_rows() -> Result<(), Box<dyn Error>> {
+    use fss_core::json_input::{Value, parse};
+    use std::collections::BTreeMap;
+
+    let dir = repo_root()?.join("tests/fixtures/media/rtp");
+    let manifest = parse(&fs::read_to_string(dir.join("fixture_manifest.json"))?)?;
+    let fixtures = manifest.object().ok_or("manifest object")?["fixtures"]
+        .array()
+        .ok_or("fixture list")?;
+    let mut sequences = BTreeMap::new();
+    let mut missing = Vec::new();
+    for fixture in fixtures {
+        let f = fixture.object().ok_or("fixture object")?;
+        let name = f["name"].text().ok_or("fixture name")?;
+        let bytes = fs::read(dir.join(name))?;
+        let records = f["expected_packets"].array().ok_or("packet list")?;
+        let mut tail = bytes
+            .strip_prefix(b"#!rtpplay1.0 0.0.0.0/0\n")
+            .and_then(|rest| rest.strip_prefix(&[0_u8; 16]))
+            .ok_or("rtpdump header")?;
+        let mut observed = Vec::new();
+        for (index, expected) in records.iter().enumerate() {
+            let p = expected.object().ok_or("packet object")?;
+            let header = tail.get(..8).ok_or("short record header")?;
+            let len = usize::from(u16::from_be_bytes(header[..2].try_into()?));
+            let plen = usize::from(u16::from_be_bytes(header[2..4].try_into()?));
+            assert_eq!(len, 8 + plen, "{name} record {index} length");
+            let rtp = tail.get(8..len).ok_or("short RTP record")?;
+            assert!(rtp.len() >= 12, "{name} record {index} short RTP header");
+            assert_eq!(rtp[0] >> 6, 2, "{name} record {index} RTP version");
+            assert_eq!(rtp[1] & 0x7f, 96, "{name} record {index} payload type");
+            let sequence = u16::from_be_bytes(rtp[2..4].try_into()?);
+            for (field, value) in [
+                ("index", index as u64),
+                (
+                    "offset_ms",
+                    u32::from_be_bytes(header[4..8].try_into()?).into(),
+                ),
+                ("packet_len", plen as u64),
+                ("payload_type", (rtp[1] & 0x7f).into()),
+                ("sequence", sequence.into()),
+                (
+                    "timestamp",
+                    u32::from_be_bytes(rtp[4..8].try_into()?).into(),
+                ),
+                ("ssrc", u32::from_be_bytes(rtp[8..12].try_into()?).into()),
+            ] {
+                assert_eq!(
+                    p[field],
+                    Value::Number(value.to_string()),
+                    "{name} record {index} {field}"
+                );
+            }
+            assert_eq!(
+                p["marker"],
+                Value::Bool(rtp[1] & 0x80 != 0),
+                "{name} record {index} marker"
+            );
+            tail = &tail[len..];
+            observed.push(sequence);
+        }
+        if name == "truncated_last_record.rtp" {
+            assert_eq!(f.get("is_truncated"), Some(&Value::Bool(true)));
+            // This fixture retains the last record's two length fields, but no clock or RTP bytes.
+            assert_eq!(tail.len(), 4, "{name} partial header");
+            let len = usize::from(u16::from_be_bytes(tail[..2].try_into()?));
+            let plen = usize::from(u16::from_be_bytes(tail[2..].try_into()?));
+            assert!(
+                plen >= 12 && len == 8 + plen,
+                "{name} partial record lengths"
+            );
+        } else {
+            assert!(tail.is_empty(), "{name} bytes after declared records");
+        }
+        if name == "loss.rtp" {
+            for value in f["missing_sequences"]
+                .array()
+                .ok_or("missing sequence list")?
+            {
+                missing.push(u16::try_from(
+                    value.integer().ok_or("missing sequence number")?,
+                )?);
+            }
+        }
+        assert_eq!(
+            f["expected_packet_count"],
+            Value::Number(observed.len().to_string()),
+            "{name} packet count"
+        );
+        Record::new(&format!("fixture_wire_{}", name.replace('.', "_")))
+            .check("records", records.len(), observed.len())
+            .emit_checked(0, true);
+        sequences.insert(name, observed);
+    }
+    let clean = &sequences["clean.rtp"];
+    let loss = &sequences["loss.rtp"];
+    let absent: Vec<_> = clean
+        .iter()
+        .copied()
+        .filter(|s| !loss.contains(s))
+        .collect();
+    assert_eq!(
+        absent, missing,
+        "loss manifest must list every absent clean sequence"
+    );
+    let retained: Vec<_> = clean
+        .iter()
+        .copied()
+        .filter(|s| !missing.contains(s))
+        .collect();
+    assert_eq!(
+        loss, &retained,
+        "loss must otherwise preserve clean packet order and multiplicity"
+    );
+    Ok(())
+}
+
+#[test]
 fn test_media_fixture_h264_fua_contiguity_and_markers() -> Result<(), Box<dyn Error>> {
     let h264_params = H264FixtureParams::default();
     let annexb = generate_h264_annexb(&h264_params)?;
@@ -549,5 +667,32 @@ fn nal_list_matches_independent_start_code_scan_across_configs() -> Result<(), B
             );
         }
     }
+    Ok(())
+}
+
+#[test]
+fn verify_manifest_binds_the_digest_to_one_named_row() -> Result<(), Box<dyn Error>> {
+    let hash = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    let row = format!(r#"{{"sha256":"{hash}","name":"clip"}}"#);
+    verify_fixture_manifest(&format!(r#"{{"fixtures":[{row}]}}"#), "clip", b"")?;
+    let invalid_manifests = [
+        format!(r#"{{"fixtures":[{row},{row}]}}"#),
+        format!(r#"{{"fixtures":[{{"name":"clip","metadata":{{"sha256":"{hash}"}}}}]}}"#),
+        format!(r#"{{"fixtures":[],"metadata":{row}}}"#),
+        format!(r#"{{"fixtures":[{{"name":"clip","sha256":"other","sha256":"{hash}"}}]}}"#),
+    ];
+    for invalid in &invalid_manifests {
+        assert!(matches!(
+            verify_fixture_manifest(invalid, "clip", b""),
+            Err(MediaFixtureError::InvalidParam(_))
+        ));
+    }
+    Record::new("media_fixture_h264_named_manifest_row")
+        .check(
+            "ambiguous_manifests_refused",
+            4_usize,
+            invalid_manifests.len(),
+        )
+        .emit_checked(0, true);
     Ok(())
 }
