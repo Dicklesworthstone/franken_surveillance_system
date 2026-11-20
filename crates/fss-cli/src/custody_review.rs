@@ -19,7 +19,7 @@ use fss_publication::custody_audit::{
     MAX_AUDIT_OBJECTS, audit_authority_roots,
 };
 use fss_reference::agent_orient::{
-    DeploymentReadError, DeploymentSnapshot, HistoryPosition, OrientLimits, read_deployment,
+    DeploymentReadError, DeploymentSnapshot, HistoryPosition, OrientLimits,
 };
 use fss_reference::reference_deployment::RELATIVE_PATH_OBJECTS;
 
@@ -167,7 +167,7 @@ fn checkpoint(cancelled: &(impl Fn() -> bool + Sync)) -> Result<(), CustodyRevie
     if cancelled() { Err(CustodyReviewError::Cancelled) } else { Ok(()) }
 }
 
-/// Check one event from an already verified and authorized `read_deployment` snapshot.
+/// Check one event from an already verified and authorized deployment snapshot.
 ///
 /// `before` is the caller's same-request snapshot, not an authentication credential. Callers
 /// must apply their local metadata authorization before entering this adapter. The principal
@@ -183,7 +183,7 @@ pub fn check_event(
     cancelled: &(impl Fn() -> bool + Sync),
 ) -> Result<CustodyReview, CustodyReviewError> {
     check_with(root, before, event_id, limits, &HostSpoolIo,
-        || read_deployment(root, &OrientLimits::default()), cancelled)
+        || crate::orient_cmd::read_orientation_snapshot(root, &OrientLimits::default()), cancelled)
 }
 
 /// Check the currently observed bytes of one explicitly selected historical event revision.

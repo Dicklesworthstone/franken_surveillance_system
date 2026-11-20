@@ -3,7 +3,7 @@
 //!
 //! Historical reads never restore old source permissions. `snapshot_at` applies deletion
 //! records from the entire current history, and callers expose only the existing metadata
-//! projections. Ordinary head reads retain their original behavior and identities.
+//! projections. Both head and historical reads admit committed metadata only.
 
 use std::path::Path;
 
@@ -13,7 +13,7 @@ use fss_core::{
 };
 use fss_reference::agent_follow::{AnchorToken, history_anchor_token, resolve_anchor};
 use fss_reference::agent_orient::{
-    DeploymentHistory, DeploymentReadError, DeploymentSnapshot, OrientLimits, read_deployment,
+    DeploymentHistory, DeploymentReadError, DeploymentSnapshot, OrientLimits,
 };
 
 use crate::error::{CliError, ExitIdentity};
@@ -119,7 +119,7 @@ impl HistoricalScope {
         let unavailable = || DeploymentReadError::Unreadable {
             reason: "historical custody authority changed during the check".to_owned(),
         };
-        let history = DeploymentHistory::read(root, &OrientLimits::default())?;
+        let history = DeploymentHistory::read_metadata_bounded(root, &OrientLimits::default())?;
         if history_anchor_token(&history, history.head()).as_ref() != Some(&self.head) {
             return Err(unavailable());
         }
@@ -153,13 +153,14 @@ pub(crate) fn read(
     limits: &OrientLimits,
     at: Option<&AnchorToken>,
 ) -> Result<(DeploymentSnapshot, Option<HistoricalScope>), (String, ExitIdentity)> {
+    let history = DeploymentHistory::read_metadata_bounded(root, limits)
+        .map_err(|error| read_refusal(command, root, &error))?;
     let Some(at) = at else {
-        return read_deployment(root, limits)
+        return history
+            .snapshot_at(history.head())
             .map(|snapshot| (snapshot, None))
             .map_err(|error| read_refusal(command, root, &error));
     };
-    let history = DeploymentHistory::read(root, limits)
-        .map_err(|error| read_refusal(command, root, &error))?;
     // Refuse foreign, unknown, forged and future tokens before selecting any source object.
     let unavailable = || {
         (

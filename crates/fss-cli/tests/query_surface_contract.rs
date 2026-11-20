@@ -522,6 +522,39 @@ fn published_recordings_query_exactly_and_paginate_without_changing_custody() ->
 }
 
 #[test]
+fn event_metadata_at_head_and_history_survives_an_unavailable_recording() -> TestResult {
+    let fixture = Fixture::new("offline-recording")?;
+    let event = fixture.publish("sensor:offline")?;
+    let anchor = snapshot_anchor_token(&read_deployment(&fixture.root, &OrientLimits::default())?);
+    let answers = || -> TestResult<Vec<String>> {
+        let mut answers = Vec::new();
+        for operation in ["query", "explain"] {
+            for historical in [false, true] {
+                let mut args = vec!["--event-id", event.as_str()];
+                if operation == "explain" {
+                    args.extend(["--view", "forensic"]);
+                }
+                if historical {
+                    args.extend(["--at", anchor.as_str()]);
+                }
+                let (output, exit) = native_command(&fixture.root, operation, &args)?;
+                assert_eq!(exit, ExitIdentity::SUCCESS, "{operation}: {output}");
+                assert!(output.contains(event.as_str()));
+                answers.push(output);
+            }
+        }
+        Ok(answers)
+    };
+    let before = answers()?;
+    let bytes = fs::read(fixture.directory.join("sensor-offline.mjpeg"))?;
+    let digest = ContentDigest::sha256(&bytes).to_text();
+    let chunk = fixture.root.join("objects/spool/objects").join(digest.trim_start_matches("sha256:"));
+    fs::rename(chunk, fixture.directory.join("offline-chunk"))?;
+    assert_eq!(answers()?, before);
+    Ok(())
+}
+
+#[test]
 fn large_native_catalogue_paginates_across_cli_library_and_mcp_without_mutation() -> TestResult {
     let fixture = Fixture::new("large-catalogue")?;
     let ids = fixture.publish_hypotheses(257)?;
