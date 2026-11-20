@@ -20,4 +20,4 @@ Architecture, grounds and details are authored for this project. Textures, the n
 https://polyhaven.com
 https://www.blender.org/download/demo-files/
 
-Every input file is pinned by URL, size and SHA-256 in website/art/estate/assets.lock.json and website/art/estate/people.lock.json.
+The Poly Haven files are pinned by URL, size and SHA-256 in website/art/estate/assets.lock.json, and the scans and motion clips in website/art/estate/people.lock.json. The car archive is pinned by URL and SHA-256 in website/art/estate/fetch_assets.py. The clocks burned into the films are set in the DejaVu and Liberation fonts installed on the render machine, which are not pinned.
