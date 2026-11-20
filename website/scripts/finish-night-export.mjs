@@ -1,13 +1,15 @@
 // Next copies the entire historical public fixture archive. Only the media the home page plays belongs in the deployed site.
-import { copyFile, mkdir, mkdtemp, readdir, rename, stat } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rename, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { verifyWatchTake } from "./verify-watch-evidence.mjs";
+import { verifyRenderedTake } from "../lib/watch/retained.mjs";
 const web = fileURLToPath(new URL("../", import.meta.url));
 const live = new Set(["watch"]);
 const out = join(web, "out");
 const take = join(out, "watch", "intrusion");
 const verified = verifyWatchTake(take);
+verifyRenderedTake(await readFile(join(out, "index.html"), "utf8"), verified.renderDigest);
 console.log("Verified", verified.cameras, "replay cameras and", verified.frames, "native frames in the export.");
 const retired = (await readdir(join(web, "public"))).filter(
   (name) => !live.has(name),

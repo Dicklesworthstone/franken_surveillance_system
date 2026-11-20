@@ -4,6 +4,7 @@
 //
 // Set FSS_SITE_SCREENSHOTS to a directory to keep a screenshot of each width.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -214,6 +215,63 @@ try {
     pass("The two calibration stills, their detector scores and the group-removal result match the native replay.");
   }
 
+  const relayRoot = join(take, "relay-replay.json");
+  const relayPanel = page.getByRole("region", { name: "Follow a notification to its receiver" });
+  if (existsSync(relayRoot)) {
+    const indexLink = await relayPanel.getByRole("link", { name: "Replay inputs and results" }).getAttribute("href");
+    const indexResponse = await page.request.get(absolute(indexLink));
+    assert.equal(indexResponse.status(), 200, "published relay comparison");
+    assert.deepEqual(await indexResponse.body(), await readFile(relayRoot), "served relay generation matches the local capture");
+    const proof = await indexResponse.json();
+    const object = async (link, reference) => {
+      const address = await link.getAttribute("href");
+      assert.equal(address, "/watch/intrusion/" + reference.path);
+      const response = await page.request.get(absolute(address));
+      assert.equal(response.status(), 200, "open relay receipt");
+      const bytes = await response.body();
+      assert.equal("sha256:" + createHash("sha256").update(bytes).digest("hex"), reference.sha256);
+      return JSON.parse(bytes);
+    };
+    for (const [row, branchId, phase] of [
+      ["accepted", "accepted", "dispatch"], ["repeat", "accepted", "repeat"],
+      ["lost-ack", "lost-ack", "dispatch"], ["held", "held", "plan"],
+    ]) {
+      const field = relayPanel.locator(`[data-relay-case="${row}"]`);
+      const branch = proof.branches.find((record) => record.id === branchId);
+      const step = branch.steps.find((entry) => entry.phase === phase);
+      const native = await object(field.getByRole("link", { name: /native result/ }), step.native);
+      const receiver = await object(field.getByRole("link", { name: /receiver log/ }), branch.listener);
+      const observed = receiver.observations.find((entry) => entry.phase === phase);
+      const received = observed.received.length;
+      assert.equal(observed.native_sha256, step.native.sha256);
+      assert.equal(received, row === "accepted" || row === "lost-ack" ? 1 : 0, branchId + " listener");
+      const text = await field.innerText();
+      assert.ok(text.includes(`${received} ${received === 1 ? "POST" : "POSTs"} received during this call.`));
+      assert.ok(text.includes(native.payload?.state ?? native.outcome), row + " native state");
+      if (received) {
+        const wire = observed.received[0];
+        const request = await object(field.getByRole("link", { name: /POST body/ }), wire.body);
+        assert.equal("sha256:" + request.event_revision_sha256, branch.event.revision_digest);
+        assert.equal("sha256:" + request.precondition_sha256, native.payload.preconditionDigest);
+        assert.equal(wire.idempotency_key, createHash("sha256").update(native.payload.idempotencyKey).digest("hex"));
+      }
+      if (row === "accepted") assert.ok(text.includes(`HTTP ${observed.received[0].response_status}`));
+      if (row === "lost-ack") {
+        assert.equal(native.outcome, "indeterminate");
+        assert.equal(observed.received[0].response_disposition, "connection_closed_without_response");
+        assert.ok(text.includes("without replying") && text.includes("0 additional POSTs"));
+        const inspection = branch.steps.find((entry) => entry.phase === "inspect");
+        const readBack = await object(field.getByRole("link", { name: "fresh process" }), inspection.native);
+        assert.equal(readBack.payload.state, "indeterminate");
+      }
+      if (row === "held") assert.equal(native.outcome, "refused");
+    }
+    pass("The four relay comparisons match the linked native calls and the receiver’s observed HTTP requests.");
+  } else if (measured) {
+    assert.equal(await relayPanel.count(), 0);
+    assert.ok(await page.getByText("No separate retry and acknowledgement comparison was published for this take.").isVisible());
+  }
+
   if (measured) {
     const raw = await (await page.request.get(absolute("/watch/intrusion/native.json"))).json();
     const pairs = raw.associations.filter(p => p.separate_devices?.candidates?.length);
@@ -419,7 +477,7 @@ try {
   const occupiedClock = await stalled.locator(".console__caption .data").innerText();
   // Seek the actual decoder independently while the site clock holds at frame 34.
   // Then prevent this camera from advancing while the console plays normally.
-  const samples = await gateFeed.locator("video").evaluate(async (v, { fps, target }) => {
+  const observed = await gateFeed.locator("video").evaluate(async (v, { fps, target }) => {
     let submitted, since;
     let callback;
     const observe = (now, { mediaTime }) => {
@@ -442,29 +500,35 @@ try {
       caption: document.querySelector(".console__detector-status").textContent,
       cameraTime: document.querySelector(".console__caption .data")?.textContent,
     });
-    const observations = [capture()];
+    const independent = capture();
+    const stopped = [];
     v.playbackRate = 0;
     document.querySelector(".timeline__play").click();
-    const end = performance.now() + 600;
-    while (performance.now() < end) {
+    const stopDeadline = performance.now() + 10000;
+    while (stopped.length < 3 && performance.now() < stopDeadline) {
       const now = await tick();
-      if (!v.seeking && now - since > 50) observations.push(capture());
+      if (submitted !== target && !v.seeking && now - since > 50) stopped.push(capture());
     }
     v.playbackRate = 1;
-    const moving = performance.now() + 800;
-    while (performance.now() < moving) {
+    const advancing = [];
+    const frameNumbers = new Set();
+    const playDeadline = performance.now() + 10000;
+    while (frameNumbers.size < 5 && performance.now() < playDeadline) {
       await tick();
-      if (!v.seeking && v.closest(".feed").querySelector(".feed__marks")) observations.push(capture());
+      if (!v.seeking && v.closest(".feed").querySelector(".feed__marks")) {
+        advancing.push(capture());
+        frameNumbers.add(submitted);
+      }
     }
     document.querySelector(".timeline__play").click();
     v.cancelVideoFrameCallback(callback);
-    return observations;
+    return { independent, stopped, advancing };
   }, { fps: scene.clock.fps, target: substitute });
-  assert.equal(samples[0].frame, substitute);
-  assert.ok(samples[0].cameraTime && samples[0].cameraTime !== occupiedClock, "camera clock follows the independently presented frame");
-  assert.ok(samples.length >= 3 && samples.some((s) => s.frame !== substitute), "observed stable stalled frames while the console played");
-  assert.ok(new Set(samples.map((s) => s.frame)).size >= 5, "sampled the browser paints across multiple advancing decoder frames");
-  for (const sample of samples) {
+  assert.equal(observed.independent.frame, substitute);
+  assert.ok(observed.independent.cameraTime && observed.independent.cameraTime !== occupiedClock, "camera clock follows the independently presented frame");
+  assert.ok(observed.stopped.length >= 3, `observed ${observed.stopped.length} stable samples while only the console played`);
+  assert.ok(new Set(observed.advancing.map((s) => s.frame)).size >= 5, "sampled at least five advancing decoder frames");
+  for (const sample of [observed.independent, ...observed.stopped, ...observed.advancing]) {
     const projected = Object.values(scene.boxes.gate).map((track) => track[sample.frame])
       .filter((box) => box && box[4] >= 0.25 && box[3] - box[1] >= 0.05);
     assert.deepEqual(sample.staged, projected.map((box) => box[0]), "staged boxes at presented frame " + sample.frame);
@@ -483,6 +547,27 @@ try {
   await seekFrame(stalled, occupied);
   await gateFeed.locator(".feed__staged").first().waitFor();
   assert.equal(await gateFeed.locator(".feed__staged").first().getAttribute("x"), String(scene.boxes.gate.a[occupied][0]));
+  const gateStill = stalled.locator(".frames--wall .frame").filter({ hasText: /Gate/i }).first();
+  await gateStill.scrollIntoViewIfNeeded();
+  const picture = gateStill.locator("video.is-shown");
+  await picture.waitFor();
+  const captured = await picture.evaluate((v) => ({ time: v.currentTime, source: v.currentSrc }));
+  await picture.evaluate((v) => { v.src = "data:video/mp4;base64,AA=="; v.load(); });
+  const retryStill = gateStill.getByRole("button", { name: "Load this film again" });
+  await retryStill.waitFor();
+  assert.ok(await gateStill.locator("video").evaluate((v) => v.error != null), "real still decoder failure");
+  assert.equal(await picture.count(), 0, "failed still is hidden");
+  await retryStill.click();
+  await picture.waitFor();
+  const restored = await picture.evaluate(async (v) => {
+    const bytes = await (await fetch(v.currentSrc)).arrayBuffer();
+    return { hash: [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))].map((n) => n.toString(16).padStart(2, "0")).join(""),
+      time: v.currentTime, source: v.currentSrc, paused: v.paused };
+  });
+  assert.equal(restored.hash, recordedGate.video_sha256);
+  assert.notEqual(restored.source, captured.source);
+  assert.ok(restored.paused && Math.abs(restored.time - captured.time) < 0.001, "still recovers the retained recording at the caption time");
+  pass("A story still reports a decoder failure and its retry restores the verified film at its original caption time.");
   await stalled.close();
   const untimed = await browser.newPage();
   await untimed.addInitScript(() => Object.defineProperty(HTMLVideoElement.prototype, "requestVideoFrameCallback", { value: undefined }));

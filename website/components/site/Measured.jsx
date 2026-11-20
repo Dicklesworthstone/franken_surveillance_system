@@ -105,6 +105,9 @@ export function Matches({ native, names, staged = [] }) {
   const fisheye = native.cameras.filter((c) => c.rectilinear === false).map((c) => names[c.id].toLowerCase());
   // The staged story has two cameras agreeing first. The tools may not have been able to compare that pair at all.
   const stagedSkipped = staged.length > 1 && skipped.find((p) => staged.slice(0, 2).every((id) => p.cameras.includes(id)));
+  // The driver (scripts/watch-evidence.py, zones_for) widens the ground cells until a pair's shared ground fits in 16.
+  const cellSizes = [...new Set(native.pairs.filter((p) => p.ran && p.cell).map((p) => p.cell))];
+  const finest = native.settings?.zone_cell_m ?? Math.min(...cellSizes);
   const tried = (
     <p className={stagedSkipped ? "measured__flag" : "measured__aside"}>
       The tools were given {count(native.pairs.length, "pair")} of cameras.
@@ -112,6 +115,8 @@ export function Matches({ native, names, staged = [] }) {
         ` ${count(skipped.length, "pair shares", "pairs share")} no ground within range and could not be compared: ${skipped.map(pairName).join("; ")}.`}
       {stagedSkipped && ` The staged story has the ${pairName(stagedSkipped)} cameras agreeing first. The tools could not compare that pair.`}
       {quiet.length > 0 && ` ${count(quiet.length, "pair")} shared ground and matched nothing: ${quiet.map(pairName).join("; ")}.`}
+      {cellSizes.length > 1 &&
+        ` Cell sizes differ between pairs because the driver starts at ${finest} m and widens the cells a metre at a time until the ground a pair shares fits in 16 of them.`}
       {failed.length > 0 &&
         ` ${count(failed.length, "pair")} did not complete: ${failed.map((p) => `${pairName(p)} (${p.separate.outcome ?? "no outcome"}${p.separate.reason ? ", " + p.separate.reason : ""})`).join("; ")}.`}
       {fisheye.length > 0 &&
@@ -350,7 +355,8 @@ export function CoverageRuns({ native, names }) {
                 <>
                   <td className="num">{c.coverage.records ?? "n/a"}</td>
                   <td className="num">
-                    {c.coverage.seconds != null ? `${c.coverage.seconds.toFixed(1)} of ${native.duration.toFixed(0)}` : "n/a"}
+                    {c.coverage.seconds != null ? c.coverage.seconds.toFixed(1) : "n/a"}
+                    {c.coverage.seconds != null && c.seconds != null && ` of ${c.seconds.toFixed(0)}`}
                   </td>
                   <td>{c.coverage.certified == null ? "not stated" : c.coverage.certified ? "yes" : "no"}</td>
                 </>
@@ -370,7 +376,7 @@ export function CoverageRuns({ native, names }) {
       <p className="measured__aside">
         A witness says one camera decoded its zone without a gap over one stretch of time.{" "}
         {certified
-          ? "Inside a witness's zone and time the tool will certify a finding that nobody was there. It certifies nothing outside them, and that time counts as unobserved."
+          ? "A “yes” applies only inside the zone and time covered by that camera’s witnesses. Time outside them remains unobserved."
           : "No report in this run certifies absence, and time outside a witness counts as unobserved."}
       </p>
     </Panel>
@@ -618,21 +624,85 @@ function alertDetails(native) {
 }
 
 /** The native results and the evidence script's local relay observations. */
+function RelayComparison({ replay }) {
+  if (!replay) return <p className="measured__aside">No separate retry and acknowledgement comparison was published for this take.</p>;
+  const step = (branch, phase) => branch?.steps?.find((entry) => entry.phase === phase);
+  const branch = (id) => replay.branches.find((entry) => entry.id === id);
+  const accepted = branch("accepted");
+  const lost = branch("lost-ack");
+  const held = branch("held");
+  const frames = [...new Set(replay.source.cameras.map((camera) => camera.source_frame))];
+  const attempts = [
+    { key: "accepted", label: "Approved dispatch", branch: accepted, call: step(accepted, "dispatch") },
+    { key: "repeat", label: "Same approval again", branch: accepted, call: step(accepted, "repeat") },
+    { key: "lost-ack", label: "Acknowledgement lost", branch: lost, call: step(lost, "dispatch") },
+    { key: "held", label: "Shared camera source", branch: held, call: step(held, "plan") },
+  ];
+  return (
+    <section className="measured__excerpt" aria-labelledby="relay-receipts">
+      <h4 id="relay-receipts">Follow a notification to its receiver</h4>
+      <p>The camera views{frames.length === 1 && ` at frame ${frames[0]}`} share one renderer. To exercise
+        dispatch, the lab declared them independent and ran two separate copies of the eligible event against an approved local HTTP receiver.{" "}
+        {knownCount(accepted?.receivedBytes) && accepted.receivedBody?.sha256 === lost?.receivedBody?.sha256 &&
+          `Both send tests used the same ${accepted.receivedBytes}-byte POST. `}
+        No person was notified.{" "}
+        <a href="/watch/intrusion/relay-replay.json">Replay inputs and results</a>.</p>
+      <dl className="relay-outcomes">
+        {attempts.map(({ key, label, branch, call }) => (
+          <div key={key} data-relay-case={key}>
+            <dt>{label}</dt>
+            <dd>
+              {knownCount(call?.requests_received)
+                ? <><strong>{count(call.requests_received, "POST")}</strong> received during this call.</>
+                : "The request count is unavailable."}{" "}
+              {key === "accepted" && (Number.isInteger(branch?.relay?.response_status)
+                ? `The receiver replied HTTP ${branch.relay.response_status}. ` : "The receiver’s HTTP status is unavailable. ")}
+              {key === "lost-ack" && (branch?.relay?.response_disposition === "connection_closed_without_response"
+                ? "The receiver closed the connection without replying. " : "The receiver’s response is unrecorded. ")}
+              {key === "held" && branch?.event?.policy_action === "hold" && "The event policy held the alert. "}
+              {call?.effect_state
+                ? <>FSS recorded <Code>{call.effect_state}</Code>. </>
+                : call?.outcome ? <>FSS returned <Code>{call.outcome}</Code>. </> : "The native outcome is unavailable. "}
+              {key === "lost-ack" && knownCount(step(branch, "repeat")?.requests_received) &&
+                `The repeat produced ${count(step(branch, "repeat").requests_received, "additional POST")}. `}
+              {key === "lost-ack" && step(branch, "inspect")?.effect_state && <>A{" "}
+                <a href={`/watch/intrusion/${step(branch, "inspect").native.path}`}>fresh process</a> read back{" "}
+                <Code>{step(branch, "inspect").effect_state}</Code>. </>}
+              <span className="relay-outcomes__links">
+                {call?.native && <a aria-label={`${label} native result`} href={`/watch/intrusion/${call.native.path}`}>Native result</a>}
+                {branch?.listener && <a aria-label={`${label} receiver log`} href={`/watch/intrusion/${branch.listener.path}`}>Receiver log</a>}
+                {call?.phase === "dispatch" && branch?.receivedBody &&
+                  <a aria-label={`${label} POST body`} href={`/watch/intrusion/${branch.receivedBody.path}`}>POST body</a>}
+              </span>
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </section>
+  );
+}
+
 export function AlertRun({ native }) {
   const a = native.alert;
-  if (!a && !native.single) return null;
+  if (!a && !native.single && !native.relayReplay) return null;
   const cause = a?.event_id && native.events.find((e) => e.id === a.event_id);
   const steps = [
     native.single && outcomeText("The single-camera alert preview", native.single.outcome, native.single.error),
     ...(a ? alertDetails(native).steps : []),
   ].filter(Boolean);
   return (
-    <Panel title="Measured: the owner alert on these films">
-      <ol className="measured__steps">
-        {steps.map((step, index) => (
-          <li key={index}>{step}</li>
-        ))}
-      </ol>
+    <Panel title="Measured alert delivery">
+      <RelayComparison replay={native.relayReplay} />
+      {steps.length > 0 && (
+        <details className="measured__calls">
+          <summary>Alert calls in the original five-camera run</summary>
+          <ol className="measured__steps">
+            {steps.map((step, index) => (
+              <li key={index}>{step}</li>
+            ))}
+          </ol>
+        </details>
+      )}
       {cause && cause.onPerson && (
         <p className="measured__aside">
           The alert plan concerned the two-camera match at {cause.clock}. By this page's arithmetic it is never
@@ -675,8 +745,9 @@ export function Custody({ native, names }) {
           {native.cameras.map((c) => (
             <tr key={c.id}>
               <th scope="row">{names[c.id]}</th>
-              <td className="num">{c.frames}</td>
-              <td className="data">{c.sha256.slice(0, 24)}</td>
+              <td className="num">{c.frames ?? "—"}</td>
+              <td>{c.custody === "ok" ? <span className="data" title={c.sha256}>{c.sha256.slice(0, 24)}</span>
+                : <>Import {c.custody}{c.custodyReason && <small>{c.custodyReason}</small>}</>}</td>
             </tr>
           ))}
         </tbody>
@@ -713,7 +784,8 @@ export function Custody({ native, names }) {
 
 /** One list of everything measured, for the status section. */
 export function MeasuredSummary({ native, names }) {
-  const frames = sum(native.cameras, (c) => c.frames);
+  const imported = native.cameras.filter((c) => c.custody === "ok");
+  const frames = sum(imported, (c) => c.frames);
   const inferred = sum(native.cameras, (c) => c.inferred);
   const compared = sum(native.cameras, (c) => c.compared);
   const matched = sum(native.cameras, (c) => c.matched);
@@ -727,17 +799,21 @@ export function MeasuredSummary({ native, names }) {
   return (
     <ul>
       <li>
-        {count(native.cameras.length, "film")}, {frames.toLocaleString("en")} frames, imported under SHA-256 custody.
+        {imported.length
+          ? `${count(imported.length, "film")}, ${frames.toLocaleString("en")} frames, imported under SHA-256 custody.`
+          : "No film entered SHA-256 custody."}
+        {imported.length < native.cameras.length && ` See the custody table for ${count(native.cameras.length - imported.length, "unsuccessful import")}.`}
       </li>
       <li>
-        Person detector run on {inferred.toLocaleString("en")} frames. Counting each person in each frame, a staged
-        person was in view {compared.toLocaleString("en")} times and the detector found them{" "}
-        {matched.toLocaleString("en")} times{compared ? ` (${pct(matched / compared)})` : ""}.
+        {native.cameras.some((c) => c.inferred != null)
+          ? `Person detector run on ${inferred.toLocaleString("en")} frames.` : "No detector run was recorded."}
+        {native.cameras.some((c) => c.compared != null) &&
+          ` Counting each person in each compared frame, a staged person was in view ${compared.toLocaleString("en")} times and the detector found them ${matched.toLocaleString("en")} times${compared ? ` (${pct(matched / compared)})` : ""}.`}
       </li>
       <li>
         {matches.length
           ? `${count(matches.length, "cross-camera match", "cross-camera matches")} from ${count(hits.length, "pair")} of cameras. ${matches.filter((m) => m.onPerson).length} on a staged person, ${matches.filter((m) => m.afterLights).length} away from the staged people shortly after the floodlights switched on${stray ? `, ${stray} on nothing the script put there` : ""}.`
-          : "No cross-camera match."}
+          : native.pairs.some((p) => p.ran) ? "No cross-camera match in the pairs tested." : "No pair was tested."}
         {unplaced > 0 && ` The scripted position was unavailable for ${count(unplaced, "match", "matches")}.`}
       </li>
       <li>
@@ -755,7 +831,7 @@ export function MeasuredSummary({ native, names }) {
       <li>
         Not established: detector scores are uncalibrated;{" "}
         {covered.length
-          ? `${certified ? "nothing is certified outside the coverage witnesses, which hold" : "no absence is certified, and the coverage witnesses hold"} ${span([Math.min(...covered), Math.max(...covered)], 0)} of each film's ${native.duration.toFixed(0)} s;`
+          ? `${certified ? "nothing is certified outside the coverage witnesses, which hold" : "no absence is certified, and the coverage witnesses hold"} ${span([Math.min(...covered), Math.max(...covered)], 0)} s per covered film;`
           : "no coverage witness was kept, so absence is never certified;"}{" "}
         tracks are not joined across cameras.
       </li>

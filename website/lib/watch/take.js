@@ -1,6 +1,6 @@
 // Turns a rendered take's scene.json into the shape the page components use.
 // Runs on the server at build time and in the browser.
-import { information, ellipse, lens } from "./geometry.js";
+import { ellipse, information, lens } from "./geometry.js";
 
 const NAMES = {
   gate: "Gate",
@@ -27,7 +27,6 @@ export function adapt(scene) {
     height: c.height,
     offset: c.clock_offset_s ?? 0,
     position: c.position,
-    lookAt: c.look_at,
     // A fisheye is treated as a 120 degree lens when estimating position bounds.
     vfov: c.lens?.vfov ?? 120,
     fisheye: c.lens?.model !== "rectilinear",

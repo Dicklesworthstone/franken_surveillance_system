@@ -25,7 +25,9 @@ TAKE = ROOT / "website/public/watch/intrusion"
 CAMERAS = ("entry", "porch")
 MODEL = ROOT / "models/yolox-nano/yolox_nano.fmpk"
 SITE = ["--root", "deployment", "--site", "site:class-fixture"]
-SOURCE_FRAMES = [240] * 7 + list(range(343, 348))
+REFERENCE_FRAME, HELD_FRAMES = 240, 7
+MOVING_FRAMES = range(343, 348)
+SOURCE_FRAMES = [REFERENCE_FRAME] * HELD_FRAMES + list(MOVING_FRAMES)
 SCENE_SHA = "094e0ccabd9bc09b67876e15d3f6191a0a0b32f5c6d4d1f804bb3a2a14a4c35d"
 
 
@@ -98,7 +100,7 @@ def fixture(camera, source_digest, work):
     source = TAKE / (camera + ".mp4")
     assert sha(source.read_bytes()) == source_digest
 
-    def frames(select):
+    def frames(select, count):
         return subprocess.run(
             [
                 "ffmpeg",
@@ -109,6 +111,8 @@ def fixture(camera, source_digest, work):
                 source,
                 "-vf",
                 select,
+                "-frames:v",
+                str(count),
                 "-fps_mode",
                 "passthrough",
                 "-threads",
@@ -123,7 +127,9 @@ def fixture(camera, source_digest, work):
             stdout=subprocess.PIPE,
         ).stdout
 
-    jpeg = frames("select='eq(n,240)'") * 7 + frames("select='between(n,343,347)'")
+    reference = frames(f"select='eq(n,{REFERENCE_FRAME})'", 1)
+    moving = frames(f"select='between(n,{MOVING_FRAMES[0]},{MOVING_FRAMES[-1]})'", len(MOVING_FRAMES))
+    jpeg = reference * HELD_FRAMES + moving
     out = work / (camera + ".mp4")
     subprocess.run(
         [
@@ -156,21 +162,13 @@ def fixture(camera, source_digest, work):
     return out
 
 
-def qualify(bins, work):
+def prepare_camera_replay(bins, work):
+    """Import the two edited clips and return the native shared-render corroboration command."""
     scene = checked_json(TAKE / "scene.json", "sha256:" + SCENE_SHA)
     native = json.loads((TAKE / "native.json").read_bytes())
     model = native["fss"]["model"]["digest"]
     assert sha(MODEL.read_bytes()) == model
     shutil.copyfile(MODEL, work / "model.fmpk")
-
-    def run(tool, args, *, data=None):
-        return subprocess.run(
-            [bins / tool, *args], cwd=work, input=data, stdout=subprocess.PIPE, check=True
-        ).stdout
-
-    def capture(name, data):
-        (work / name).write_bytes(data)
-        return json.loads(data)
 
     args = [
         "corroborate",
@@ -191,15 +189,14 @@ def qualify(bins, work):
         "--failure-domain",
         "replay:render=entry,porch",
     ]
-    bindings = []
     for camera in CAMERAS:
         row = native["cameras"][camera]
         spec = next(c for c in scene["cameras"] if c["id"] == camera)
         assert "sha256:" + spec["video_sha256"] == row["custody"]["sha256"]
         film = fixture(camera, row["custody"]["sha256"], work)
-        imported = run(
-            "fss-file",
+        imported = subprocess.check_output(
             [
+                bins / "fss-file",
                 "import",
                 *SITE,
                 "--input",
@@ -219,6 +216,7 @@ def qualify(bins, work):
                 "--assumed-fps",
                 "12",
             ],
+            cwd=work,
         )
         receipt = dict(line.split("=", 1) for line in imported.decode().splitlines() if "=" in line)
         assert receipt["verified_source_sha256"] == sha(film.read_bytes()) and int(
@@ -226,7 +224,6 @@ def qualify(bins, work):
         ) == len(SOURCE_FRAMES)
         matrix = ",".join(str(v) for axis in row["ground_projection"]["image_to_ground"] for v in axis)
         args.extend(["--camera", camera + ":" + receipt["import_identity"], "--ground", camera + ":" + matrix])
-        bindings.append(calibration(camera, row, scene, model))
     args += [
         "--zone",
         "approach:-6,4,8,8",
@@ -241,6 +238,21 @@ def qualify(bins, work):
         "--stream-pixel-budget",
         "2147483648",
     ]
+    return scene, native, model, args
+
+
+def qualify(bins, work):
+    scene, native, model, args = prepare_camera_replay(bins, work)
+    bindings = [calibration(c, native["cameras"][c], scene, model) for c in CAMERAS]
+
+    def run(tool, args, *, data=None):
+        return subprocess.run(
+            [bins / tool, *args], cwd=work, input=data, stdout=subprocess.PIPE, check=True
+        ).stdout
+
+    def capture(name, data):
+        (work / name).write_bytes(data)
+        return json.loads(data)
 
     def journals():
         return tuple(
@@ -354,7 +366,7 @@ def verify_positive(scene, model, base, advice, event, derived, native, work):
         (record,) = entry["class_evidence"]
         assert (record["outcome"], record["label"], record["supports"]) == ("associated", "person", True)
         frame = SOURCE_FRAMES[record["segment"]]
-        assert 343 <= frame <= 347
+        assert frame in MOVING_FRAMES
         box = normalized(record["bounds_subpixel"], [1280, 720])
         assert iou(box, scene["boxes"][camera]["a"][frame]) >= 0.3
         binding = scores["sensor:" + camera]

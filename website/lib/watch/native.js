@@ -26,7 +26,6 @@ const BANDS = [
   ["over_20_percent", "More than 20%"],
   ["8_to_20_percent", "8% to 20%"],
   ["5_to_8_percent", "5% to 8%"],
-  ["under_8_percent", "Less than 8%"],
 ];
 // The comparison rule the page describes in words. If the driver's rule changes, the page prints it verbatim.
 const KNOWN_RULE = /visibility >= 0\.25 and box height >= 0\.05 of the frame; a person detection matches at IoU >= 0\.3/;
@@ -93,9 +92,11 @@ export function distill(native) {
   const cameras = Object.entries(native.cameras).map(([id, c]) => ({
     id,
     rectilinear: c.rectilinear,
-    sha256: c.custody.sha256.replace(/^sha256:/, ""),
-    bytes: c.custody.bytes,
-    frames: c.custody.frames,
+    sha256: c.custody.outcome === "ok" ? c.custody.sha256.replace(/^sha256:/, "") : null,
+    bytes: c.custody.bytes ?? null,
+    frames: c.custody.frames ?? null,
+    seconds: c.custody.frames != null && c.custody.fps > 0 ? c.custody.frames / c.custody.fps : null,
+    custodyReason: c.custody.reason ?? c.custody.refusal ?? null,
     codec: c.custody.codec,
     custody: c.custody.outcome,
     captureTime: c.custody.capture_time_class,
@@ -187,8 +188,6 @@ export function distill(native) {
       const rules = [...new Set(Object.values(native.cameras).map((c) => c.comparison?.rule).filter(Boolean))];
       return rules.length === 1 && KNOWN_RULE.test(rules[0]) ? null : rules.join(" ") || null;
     })(),
-    // Length of the films in seconds, from the custody records.
-    duration: Math.max(...Object.values(native.cameras).map((c) => c.custody.frames / (c.custody.fps || 12))),
     cameras,
     sizes,
     pairs,
@@ -243,6 +242,7 @@ export function distill(native) {
       control: s.control ?? {},
       compression: s.compression ?? null,
     },
-    notes: native.notes ?? [],
+    // The driver's free-text notes are left out on purpose. In the published run one of them
+    // says no absence is certified, which the tool's own reports contradict (see load.js).
   };
 }

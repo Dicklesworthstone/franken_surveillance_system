@@ -1,28 +1,10 @@
 // Check the exported bytes that supply the five-camera replay and its detector overlays.
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { fromReports, objectReader, renderIdentity, sha256 as hash } from "../lib/watch/retained.mjs";
+import { readRelayReplay } from "../lib/watch/relay-replay.mjs";
 import { existsSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { readFusionExcerpt } from "../lib/watch/fusion-excerpt.mjs";
-
-const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
-const json = (path) => JSON.parse(readFileSync(path, "utf8"));
-const objectPath = /^native\/objects\/([0-9a-f]{64})\.(?:json|txt)$/;
-
-function objectReader(directory, retained) {
-  const cache = new Map();
-  return (path) => {
-    const match = objectPath.exec(path);
-    assert.ok(match, `Invalid evidence object path: ${path}`);
-    if (retained) assert.ok(retained.has(path), "Object outside this generation: " + path);
-    if (!cache.has(path)) {
-      const bytes = readFileSync(join(directory, path));
-      assert.equal(hash(bytes), match[1], `Evidence object digest: ${path}`);
-      cache.set(path, bytes);
-    }
-    return cache.get(path);
-  };
-}
 
 function checkReferences(value, read) {
   if (typeof value === "string" && value.startsWith("native/")) read(value);
@@ -101,17 +83,20 @@ function verifyDetections(camera, clock, native, overlay, read) {
 export function verifyWatchTake(directory) {
   const sceneBytes = readFileSync(join(directory, "scene.json"));
   const scene = JSON.parse(sceneBytes);
-  readFusionExcerpt(directory, sceneBytes);
+  const fusion = readFusionExcerpt(directory, sceneBytes);
+  const relay = readRelayReplay(directory, sceneBytes);
   const name = basename(directory);
   assert.equal(scene.take, name);
   const nativeFile = join(directory, "native.json");
   const boxesFile = join(directory, "native-boxes.json");
-  const native = existsSync(nativeFile) ? json(nativeFile) : null;
+  const nativeBytes = existsSync(nativeFile) ? readFileSync(nativeFile) : null;
+  const native = nativeBytes ? JSON.parse(nativeBytes) : null;
   const retained = native?.retained_objects ? new Set(native.retained_objects) : null;
   const read = objectReader(directory, retained);
   if (retained) assert.equal(retained.size, native.retained_objects.length, "Duplicate retained object");
-  const boxes = native?.detector_boxes ? JSON.parse(read(native.detector_boxes))
-    : existsSync(boxesFile) ? json(boxesFile) : null;
+  const boxesBytes = native && Object.hasOwn(native, "detector_boxes") ? read(native.detector_boxes)
+    : existsSync(boxesFile) ? readFileSync(boxesFile) : null;
+  const boxes = boxesBytes ? JSON.parse(boxesBytes) : null;
   const ids = scene.cameras.map(c => c.id).sort();
   assert.equal(new Set(ids).size, ids.length);
   if (native) {
@@ -120,6 +105,7 @@ export function verifyWatchTake(directory) {
     if (native.scene_sha256 !== undefined) assert.equal(native.scene_sha256, "sha256:" + hash(sceneBytes));
     assert.deepEqual(Object.keys(native.cameras).sort(), ids);
     checkReferences(native, read);
+    fromReports(native, read);
   }
   if (boxes) {
     assert.ok(native, "Detector overlays require native evidence");
@@ -159,10 +145,21 @@ export function verifyWatchTake(directory) {
       assert.equal(fields.input_bytes, String(custody.bytes));
       assert.equal(fields.import_identity, custody.import_id);
       assert.equal(fields.import_root, custody.import_root);
+      assert.equal(fields.segment_count, String(custody.segments), camera.id + " import segment count");
+      assert.equal(fields.omission_count, "0", camera.id + " source omissions");
+      assert.equal(fields.capture_time_class, custody.capture_time_class);
+      // Each retained MP4 video sample is one segment. The author counts that
+      // film's video packets even when another camera has a different duration.
+      if (fields.media_format === "mp4avc" || fields.media_format === "mp4hevc")
+        assert.equal(custody.frames, custody.segments, camera.id + " film frames");
+      assert.deepEqual([custody.width, custody.height], [camera.width, camera.height], camera.id + " film dimensions");
     } else {
       assert.equal(record.detections?.reports?.length ?? 0, 0, "Detector report without an import");
     }
     frames += verifyDetections(camera, scene.clock, record, boxes?.cameras[camera.id], read);
   }
-  return { cameras: ids.length, frames, retainedObjects: retained, detectorBoxes: native?.detector_boxes };
+  const twinFile = join(directory, "twin/twin.json");
+  const twinBytes = existsSync(twinFile) ? readFileSync(twinFile) : null;
+  const renderDigest = renderIdentity(sceneBytes, nativeBytes, boxesBytes && hash(boxesBytes), twinBytes, fusion, relay);
+  return { cameras: ids.length, frames, renderDigest, retainedObjects: retained, detectorBoxes: native?.detector_boxes };
 }

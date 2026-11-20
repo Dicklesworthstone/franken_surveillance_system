@@ -8,10 +8,22 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-publish_take = run_path(str(Path(__file__).with_name("watch-evidence.py")))["publish_take"]
+module = run_path(str(Path(__file__).with_name("watch-evidence.py")))
+publish_take = module["publish_take"]
 
 
 class NativePublication(unittest.TestCase):
+    def test_copied_take_imports_its_own_film_under_the_same_public_url(self):
+        with TemporaryDirectory() as directory:
+            take = Path(directory) / "intrusion"
+            take.mkdir()
+            film = take / "gate.mp4"
+            film.write_bytes(b"independent recording")
+            for location in ("/watch/intrusion/gate.mp4", "gate.mp4", None):
+                source, url = module["camera_film"](take, {"id": "gate", "video": location})
+                self.assertEqual(source, film)
+                self.assertEqual(url, "/watch/intrusion/gate.mp4")
+
     def test_first_migration_interrupted_at_either_rename(self):
         for failed_file in ("native.json", "native-boxes.json"):
             with self.subTest(failed_file=failed_file), TemporaryDirectory() as directory:

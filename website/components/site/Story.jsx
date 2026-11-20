@@ -66,11 +66,11 @@ function CalibratedExcerpt({ replay, summary }) {
           const score = (source.score_ppm_outward[0] / 1_000_000).toFixed(3);
           return (
             <FilmFrame key={camera.id} camera={camera} t={(source.source_frame + 0.5) / summary.fps}
-              caption={`${camera.name} · frame ${source.source_frame} · person score ${score}`} />
+              caption={`${camera.name}, frame ${source.source_frame}. Person score ${score}.`} />
           );
         })}
       </div>
-      <p>Both detections use the same model. The fusion engine counts one supporting group and asks for operator confirmation. Remove that group and the estimate returns to its prior of {cluster.without_cluster_millibans[0]} millibans. The resulting advice is to retain the event silently.</p>
+      <p>Both detections use the same model. The fusion engine counts one supporting group and asks for operator confirmation. Remove that group and the estimate returns to its prior of {String(cluster.without_cluster_millibans[0]).replace("-", "−")} millibans. The resulting advice is to retain the event silently.</p>
       <p>The calibration uses other frames from this staged take. Its intervals describe this replay. The event policy held and the run issued no alert.</p>
       <p className="measured__links">
         <a href={`/watch/intrusion/${replay.report.path}`}>Read the native fusion report</a>
@@ -156,9 +156,9 @@ export default function Story({ summary, story, native }) {
       >
         <p className="prose">
           A cheap camera is built to work with its maker's app and nothing else. This scene uses five kinds of consumer
-          product: a bullet camera in infrared mode, a floodlight camera, a fisheye doorbell, a turret camera and a
-          battery camera. Their clocks disagree by up to {skew.toFixed(1)} seconds, which is ordinary for devices that
-          set the time over Wi-Fi.
+          product: a bullet camera, a floodlight camera, a fisheye doorbell, a turret camera and a battery camera. The
+          bullet and battery cameras film in infrared. Their clocks disagree by up to {skew.toFixed(1)} seconds, which
+          is ordinary for devices that set the time over Wi-Fi.
         </p>
         <p className="prose">
           Franken Surveillance pulls each stream itself and stores the original bytes under a SHA-256 digest before
@@ -199,8 +199,8 @@ export default function Story({ summary, story, native }) {
       <Beat
         id="coverage"
         summary={summary}
-        t={story.gap ? story.gap.from + 0.5 : b.a_leaves_drive}
-        moment={story.gap ? "No camera can see the person" : "The person leaves the drive"}
+        t={story.unseen?.t ?? b.a_leaves_drive}
+        moment={story.unseen?.moment ?? "The person leaves the drive"}
         title="It says what it cannot see."
         standing={[
           ["runs", "The nine knowledge states as a typed contract, not_observable accounting in evaluation, and a screen for frozen, dark or washed-out cameras."],

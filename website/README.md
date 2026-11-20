@@ -41,6 +41,8 @@ FSS_BIN_DIR=/path/to/target/release python3 -B scripts/watch-evidence.py public/
 
 The script imports the film bytes into a private deployment and runs custody, motion watch, detection, tracking, two-camera corroboration and fusion. For a corroborated event it exercises the alert workflow against its own loopback relay. New recordings count relay requests separately for dispatch and retry. The original take retained one aggregate request count. The page shows refusals and missing observations alongside successful results.
 
+The original `native.json` includes an author’s note that understates coverage. Each retained watch report states whether its own witnessed zone and time can certify absence. The page reads those reports directly. A failed window or a gap between witnesses supplies no such evidence.
+
 ## Reproduce the edited two-camera fusion excerpt
 
 From the repository root, run the following with the release binaries and FFmpeg installed. The work directory must be new.
@@ -52,6 +54,16 @@ diff -qr /tmp/fss-residential-replay/fusion-replay website/public/watch/intrusio
 ```
 
 The replay holds frame 240 seven times and then uses frames 343 through 347 from both films. The script checks the model scores, the held-out calibration bins, the common-cause group and the result of removing the group. If you publish a new qualified excerpt, update its digest in `lib/watch/fusion-excerpt.mjs` together with both generated files.
+
+## Reproduce the notification comparison
+
+From the repository root, run the same camera excerpt through a private loopback HTTP receiver. Choose a new directory for the run.
+
+```sh
+python3 -B scripts/check_residential_relay.py --bins /path/to/target/release --work /tmp/fss-relay-example
+```
+
+The receiver counts every POST and retains its body. One branch returns HTTP 200. A second reads the same request and closes the connection before acknowledging it. Inspect `relay-replay.json` in the run directory for the native outcome of each approval, retry and inspection. The held event exercises the earlier policy decision. The website displays one pinned run. A fresh run can have different timestamps and a different loopback port.
 
 ## Credits
 

@@ -41,12 +41,12 @@ const STEPS = [
 ];
 
 export default function Home() {
-  const { summary, story, spans, sceneUrl, sceneDigest, native, boxesUrl, boxesDigest, hero, plate, films } = loadTake();
+  const { summary, story, spans, sceneUrl, sceneDigest, renderDigest, native, boxesUrl, boxesDigest, hero, plate, films } = loadTake();
   const names = Object.fromEntries(summary.cameras.map((cam) => [cam.id, cam.name]));
   return (
     <>
       <TopBar />
-      <main id="top">
+      <main id="top" data-take-digest={renderDigest}>
         <section className="hero night">
           <HeroMedia
             video={hero.video}

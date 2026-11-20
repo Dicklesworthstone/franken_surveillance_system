@@ -1,16 +1,14 @@
 // Server side: reads the published take at build time.
-import { createHash } from "node:crypto";
+import { fromReports, objectReader, renderIdentity, sha256 } from "./retained.mjs";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { distill } from "./native.js";
 import { readFusionExcerpt } from "./fusion-excerpt.mjs";
+import { readRelayReplay } from "./relay-replay.mjs";
 import { adapt, frameAt, sightings, stamp } from "./take.js";
 import { buildStory } from "./story.js";
 
 const root = join(process.cwd(), "public", "watch");
-const json = (path) => JSON.parse(readFileSync(path, "utf8"));
-const sha256 = (text) => createHash("sha256").update(text).digest("hex");
-
 /**
  * Compares each measured cross-camera match with where the script put the
  * people at that moment. A match is the tool agreeing that two cameras saw
@@ -18,7 +16,7 @@ const sha256 = (text) => createHash("sha256").update(text).digest("hex");
  * there. The timing of a match can be compared with the scripted floodlights,
  * while its cause remains unknown.
  */
-function checkMatches(native, take) {
+export function checkMatches(native, take) {
   const lights = take.effects.find((e) => e.kind === "lights_on" || e.kind === "lights")?.t ?? null;
   // The two cameras of a match observe at slightly different times and a running
   // person covers ground between them, so each person is measured at their
@@ -28,16 +26,23 @@ function checkMatches(native, take) {
     const from = frameAt(take, Math.min(...times));
     const to = frameAt(take, Math.max(...times));
     let best = null;
+    let incomplete = false;
     for (const actor of take.actors) {
       const track = take.tracks[actor.id];
-      let distance = null;
+      let distance = 0;
       for (let f = from; f <= to; f++) {
-        if (track?.x[f] == null || track.z[f] == null) continue;
-        distance = Math.max(distance ?? 0, Math.hypot(track.x[f] - ground[0], track.z[f] - ground[1]));
+        if (!Number.isFinite(track?.x?.[f]) || !Number.isFinite(track?.z?.[f])) {
+          incomplete = true;
+          distance = null;
+          break;
+        }
+        distance = Math.max(distance, Math.hypot(track.x[f] - ground[0], track.z[f] - ground[1]));
       }
       if (distance != null && (!best || distance < best.distance)) best = { track: actor.track, distance };
     }
-    return best;
+    // A complete track inside the gate establishes a match even if another
+    // track has gaps. A negative verdict needs positions for every actor.
+    return incomplete && (!best || best.distance > native.gate) ? null : best;
   };
   const judge = (item) => {
     const near = nearest(item.times ?? [item.t], item.ground);
@@ -60,43 +65,14 @@ function checkMatches(native, take) {
   return native;
 }
 
-/**
- * Two facts are taken from the tool's own saved reports, not from the driver's
- * summary of them: whether absence is certified inside the coverage records,
- * and where the ledger stood when the run ended. A summary written by a newer
- * driver already carries both and is left alone.
- */
-function fromReports(raw, dir) {
-  const read = (link) => {
-    if (!link) return null;
-    const match = /^native\/objects\/([a-f0-9]{64})\.json$/.exec(link);
-    if (!match) throw Error("Invalid retained report path");
-    const bytes = readFileSync(join(dir, link));
-    if (sha256(bytes) !== match[1]) throw Error("Retained report digest mismatch: " + link);
-    return JSON.parse(bytes);
-  };
-  for (const camera of Object.values(raw.cameras)) {
-    const coverage = camera.coverage;
-    if (!coverage || coverage.absence_certified_for_witness_domains !== undefined) continue;
-    const flags = (coverage.reports ?? []).map((link) => read(link)?.coverage?.absence_certified_for_witness_domains);
-    // One answer only when every retained report gives the same one.
-    coverage.absence_certified_for_witness_domains =
-      flags.length > 0 && flags.every((flag) => flag === flags[0]) && typeof flags[0] === "boolean" ? flags[0] : null;
-  }
-  if (raw.ledger && !raw.ledger.final && raw.ledger.status) {
-    const anchor = read(raw.ledger.status)?.anchor;
-    if (anchor?.commit_sequence != null) raw.ledger.final = { sequence: anchor.commit_sequence, root: anchor.ledger_root ?? null };
-  }
-  return raw;
-}
-
 export function loadTake() {
   const id = "intrusion";
   const sceneBytes = readFileSync(join(root, id, "scene.json"));
   const take = adapt(JSON.parse(sceneBytes.toString("utf8")));
   // Site views rendered after the scene file was written are listed beside the pictures.
   const views = join(root, id, "twin", "twin.json");
-  if (existsSync(views)) take.twin = { ...take.twin, ...json(views) };
+  const twinBytes = existsSync(views) ? readFileSync(views) : null;
+  if (twinBytes) take.twin = { ...take.twin, ...JSON.parse(twinBytes) };
   const story = buildStory(take);
   // Each row's digest is the SHA-256 of the row exactly as it is displayed.
   story.ledger = story.ledger.map((row) => ({
@@ -104,7 +80,12 @@ export function loadTake() {
     digest: sha256(JSON.stringify([row.seq, row.clock, row.kind, row.subject])),
   }));
   const nativePath = join(root, id, "native.json");
-  const nativeReport = existsSync(nativePath) ? json(nativePath) : null;
+  const nativeBytes = existsSync(nativePath) ? readFileSync(nativePath) : null;
+  const nativeReport = nativeBytes ? JSON.parse(nativeBytes) : null;
+  const dir = join(root, id);
+  const read = objectReader(dir, nativeReport?.retained_objects && new Set(nativeReport.retained_objects));
+  const fusionReplay = readFusionExcerpt(dir, sceneBytes);
+  const relayReplay = readRelayReplay(dir, sceneBytes);
   // The picture behind the headline: the take's own loop and still when they exist.
   const has = (name) => existsSync(join(root, id, name));
   const stills = has("stills") ? readdirSync(join(root, id, "stills")).filter((n) => n.endsWith(".jpg")).sort() : [];
@@ -130,6 +111,7 @@ export function loadTake() {
   const span = (list) => list.reduce((n, [from, to]) => n + to - from + 1, 0);
   return {
     id,
+    renderDigest: renderIdentity(sceneBytes, nativeBytes, boxesDigest, twinBytes, fusionReplay, relayReplay),
     hero,
     // How much of the films is one held picture: spans the renderer did not re-render because nobody was in view.
     films: {
@@ -143,8 +125,9 @@ export function loadTake() {
     story,
     spans: sightings(take),
     native: nativeReport ? {
-      ...checkMatches(distill(fromReports(nativeReport, join(root, id))), take),
-      fusionReplay: readFusionExcerpt(join(root, id), sceneBytes),
+      ...checkMatches(distill(fromReports(nativeReport, read)), take),
+      fusionReplay,
+      relayReplay,
     } : null,
     boxesUrl: boxesDigest ? `/watch/${id}/${boxesFile}` : null,
     boxesDigest: boxesDigest ? "sha256:" + boxesDigest : null,

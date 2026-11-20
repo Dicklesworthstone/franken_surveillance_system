@@ -372,7 +372,7 @@ def retain_coverage(run: Run, cam, custody, meta, zone, epoch_ns):
             continue
         reports.append(link)
         cover = kept["coverage"]
-        retained += cover["coverage_status"] == "retained"
+        retained += cover["coverage_status"] in ("retained", "already_retained")
         certified.append(cover.get("absence_certified_for_witness_domains"))
         for record in cover["records"]:
             for z in record["zones"]:
@@ -1133,6 +1133,18 @@ def browser_boxes(name, scene, cameras):
 # ---------------------------------------------------------------- main
 
 
+def camera_film(take, camera):
+    """Resolve the take's public URL against the directory selected for this run."""
+    fallback = camera["id"] + ".mp4"
+    video = pick(camera, "video", "film", "path", default=None) or fallback
+    prefix = f"/watch/{take.name}/"
+    if video.startswith(prefix):
+        return take / video[len(prefix):], video
+    if video.startswith("/"):
+        return WEB / "public" / video.lstrip("/"), video
+    return take / video, prefix + video
+
+
 def publish_take(take, stage, native, boxes):
     """Publish immutable objects first and replace the summary only after its inputs exist."""
     name = sha256(boxes).hexdigest() + ".json"
@@ -1198,17 +1210,16 @@ def main():
         epoch_ns = 1_700_000_000_000_000_000
 
     cameras, views, customs, metas, pending_masks = {}, {}, {}, {}, {}
+    films = {}
     for cam in scene["cameras"]:
         cid = cam["id"]
-        video = pick(cam, "video", "film", "path", default=None)
-        film = (WEB / "public" / video.lstrip("/")) if video and video.startswith("/") else take / (video or cid + ".mp4")
-        if not film.exists():
-            film = take / (cid + ".mp4")
+        film, film_url = camera_film(take, cam)
+        films[cid] = film
         meta = probe(film)
         lens = pick(cam, "lens", default={})
         model = str(pick(lens, "model", "type", "kind", default=pick(cam, "lens_model", "model", default="rectilinear"))).lower()
         rectilinear = model in RECTILINEAR
-        entry = dict(lens_model=model, rectilinear=rectilinear, film="/" + str(film.relative_to(WEB / "public")) if film.is_relative_to(WEB / "public") else film.name)
+        entry = dict(lens_model=model, rectilinear=rectilinear, film=film_url)
         entry["custody"] = import_film(run, name, cid, film, meta, epoch_ns)
         declared = pick(cam, "video_sha256", default=None)
         if declared and entry["custody"].get("outcome") == "ok":
@@ -1534,8 +1545,7 @@ def main():
     native = dict(list(native.items())[:3] + [("summary", summarise(
         cameras, associations, events, ledger, agent, native["seconds"]))] + list(native.items())[3:])
     for cid, custody in customs.items():
-        film = WEB / "public" / cameras[cid]["film"].lstrip("/") if cameras[cid]["film"].startswith("/") else take / cameras[cid]["film"]
-        if digest(film.read_bytes()) != custody["sha256"]:
+        if digest(films[cid].read_bytes()) != custody["sha256"]:
             raise SystemExit(f"{cid}: the film changed during analysis; rerun on the finished take")
     native["scene_sha256"] = scene["source_digest"]
     if digest((take / "scene.json").read_bytes()) != native["scene_sha256"]:

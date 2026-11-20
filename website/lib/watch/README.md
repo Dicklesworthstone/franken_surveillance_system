@@ -7,11 +7,12 @@ The home page plays one staged take on a single clock: the camera films, a model
 | File | Purpose |
 |---|---|
 | `take.js` | Turns a take's `scene.json` into the shape the components use, and derives sightings, per-frame estimates and trails. Runs at build time and in the browser. |
-| `geometry.js` | Lens projection, ground footprints, and the position bound a set of cameras supports. |
+| `geometry.js` | The position bound a set of cameras supports: one camera's information about a ground point, and the ellipse several add up to. |
 | `story.js` | The staged account: agent calls, ledger rows, timeline markers and the running assessment, timed from the take's own beats. |
 | `evidence.js` | The weights behind the staged assessment. |
 | `native.js` | Reduces `native.json` to the figures the measured panels print. |
 | `load.js` | Server side. Reads the published take at build time. |
+| `fusion-excerpt.mjs` | Server side. Reads the edited two-camera fusion replay and refuses it unless it matches the scene file, the films and its own recorded digests. |
 
 Components are in `components/site/`, styles in `app/styles/`.
 
@@ -27,7 +28,7 @@ Everything for the take is in `public/watch/intrusion/`.
 
 Two facts are read from the tools' reports directly, because the published `native.json` was written by an earlier driver that got them wrong: whether absence is certified inside the coverage witnesses, and the ledger's position at the end of the run. The driver has since been corrected and a new run carries both itself.
 
-The tools do not know where the staged people were. `load.js` compares every cross-camera match with the scripted positions, using the tools' own distance gate, and the page says for each match whether it landed on a person. A match on nobody within a second and a half of the floodlights coming on is reported as the lights.
+The tools do not know where the staged people were. `load.js` compares every cross-camera match with the scripted positions, using the tools' own distance gate, and the page says for each match whether it landed on a person. A match on nobody within a second and a half after the floodlights come on is flagged as coinciding with them. The page states the timing and does not claim a cause.
 
 `hero.mp4` is the loop behind the headline and `hero-still.jpg` the frame shown before it plays and when the visitor asks for reduced motion. `plates/` holds the wide still between the console and the walk-through, cut from `stills/floods.jpg`. `CREDITS.txt` lists every third-party asset, its licence and what was changed.
 
@@ -37,4 +38,6 @@ The page uses three marks. Staged: positions, agent calls, ledger rows and effec
 
 ## Playback
 
-Each film is fetched whole and played from an object URL, because the static host does not serve byte ranges and the console seeks constantly. Before a film is shown its bytes are hashed and compared with the `video_sha256` that `scene.json` records, so a stale or swapped film cannot sit under outlines made for another one. A film that fails the check or does not load shows a message and a button that fetches it again, and its outlines stay hidden. A browser that cannot hash, which is the case for a page served over plain HTTP, plays the film unchecked. One `<video>` exists per camera; the selected camera's element is moved into the large slot, so a cut never reloads a film.
+Each film is fetched whole and played from an object URL, because the static host does not serve byte ranges and the console seeks constantly. Before a film is shown its bytes are hashed and compared with the `video_sha256` that `scene.json` records, so a stale or swapped film cannot sit under outlines made for another one. `scene.json` and the detector's box file are checked the same way, against digests computed at build time. A file that fails its check or does not load is not used: the page shows a message and a button that fetches it again, and the film or outlines that depend on it stay hidden. A browser that cannot hash, which is the case for a page served over plain HTTP from another machine, gets that message for every film.
+
+Outlines are drawn for the frame the browser reports it has put on screen, through `requestVideoFrameCallback`, so they do not lead or trail the picture. A browser without that call plays the films without outlines and says so under the main screen. One `<video>` exists per camera; the selected camera's element is moved into the large slot, so a cut never reloads a film.

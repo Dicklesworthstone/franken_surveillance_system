@@ -60,6 +60,9 @@ export function ClockStrip({ summary, t }) {
           );
         })}
       </ol>
+      <p className="source source--staged">
+        Staged offsets, written into each film's on-screen clock. Aligning clocks from shared events is planned.
+      </p>
     </div>
   );
 }

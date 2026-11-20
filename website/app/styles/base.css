@@ -106,12 +106,6 @@ button {
   line-height: 1.2;
   letter-spacing: -0.008em;
 }
-.lede {
-  font-size: var(--step-1);
-  line-height: 1.45;
-  max-width: 44ch;
-  text-wrap: pretty;
-}
 .prose {
   max-width: var(--measure);
   text-wrap: pretty;

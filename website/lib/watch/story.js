@@ -3,7 +3,7 @@
 // the account follows the film. Nothing here is output of the FSS binaries;
 // the page marks it as staged.
 import { EVIDENCE, beliefAt, chance } from "./evidence.js";
-import { CLOSE_AFTER, seenBy, sightings, stamp } from "./take.js";
+import { CLOSE_AFTER, frameAt, seenBy, sightings, stamp } from "./take.js";
 
 const OPS = {
   open: ["AOP-001", "session.open"],
@@ -37,7 +37,9 @@ export function buildStory(take) {
   const b = take.beats;
   const spans = sightings(take);
   const name = (id) => take.cameras.find((c) => c.id === id)?.name ?? id;
-  const first = spans.reduce((a, s) => (s.from < a.from ? s : a), spans[0]);
+  // T1 is the first actor, so the lines about T1's first sighting use that actor's own spans.
+  const own = spans.filter((span) => span.actor === "a");
+  const first = (own.length ? own : spans).reduce((a, s) => (s.from < a.from ? s : a));
   // The first moment two cameras hold the same person for half a second. A single
   // frame of overlap is not counted: the console would not show it either.
   let corroborated = null;
@@ -56,6 +58,15 @@ export function buildStory(take) {
   const gap = longestGap(take, "a");
   const pair = corroborated.cameras.slice(0, 2).map(name).join(" and ");
   const at = (t) => Math.max(0, Math.min(take.duration - 0.1, t));
+  // Whether any camera still has the second person when the agent reports both of them running.
+  const flight = at(b.a_turns_to_run + 1.6);
+  const lookoutInView = seenBy(take, "b", frameAt(take, flight)).length > 0;
+  // A moment at which a tracked person is in no camera's view, for the walk-through step on coverage.
+  const unseen = gap
+    ? { t: gap.from + 0.5, moment: "No camera can see the person" }
+    : goneB > 0 && goneB + 1 < take.duration
+      ? { t: goneB + 1, moment: "The second person leaves every camera's view" }
+      : null;
 
   const agent = [
     {
@@ -118,9 +129,12 @@ export function buildStory(take) {
       line: "Checked against the cameras: brightness rose on the driveway, porch and lawn views within half a second. Effect outcome: verified.",
     },
     {
-      t: at(b.a_turns_to_run + 1.6),
+      t: flight,
       op: "follow",
-      line: "T1 is running away from the house. T2 has left the gate pier and is moving off along the street.",
+      // Nothing is said about where a person is once no camera has them.
+      line: lookoutInView
+        ? "T1 is running away from the house. T2 has left the gate pier and is running along the street."
+        : "T1 is running away from the house. T2 ran from the gate pier and out of the gate camera's view. Where T2 went is not observable.",
     },
     {
       t: at(goneA + 0.4),
@@ -141,7 +155,8 @@ export function buildStory(take) {
     {
       t: at(take.duration - 2.5),
       op: "handoff",
-      line: "Handoff written for whoever picks this up next: what happened, what is still unknown (who they were, where they went) and one open obligation, the alert's unread state.",
+      // The owner answered the alert when they approved the gate, so its read state is no longer open.
+      line: "Handoff written for whoever picks this up next: what happened, what is still unknown (who they were, where they went) and one open obligation: send the owner the outcome.",
     },
   ]
     // The lists that follow the clock rely on rows being in time order, whatever the take's beats are.
@@ -215,5 +230,5 @@ export function buildStory(take) {
     if (score > together.score) together = { t: f / take.fps, score };
   }
 
-  return { agent, ledger, markers, gap, corroborated, first, evidence, belief, together: together.t };
+  return { agent, ledger, markers, gap, unseen, corroborated, first, evidence, belief, together: together.t };
 }

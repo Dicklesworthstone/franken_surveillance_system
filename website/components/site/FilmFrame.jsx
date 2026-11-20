@@ -21,13 +21,16 @@ export default function FilmFrame({ camera, t, caption }) {
   const { source, failure, retry } = useFilm(camera, near);
   // The picture stays dark until this film has reached the moment named in the caption.
   const [displayed, setDisplayed] = useState(null);
-  const shown = source && displayed?.source === source && displayed.t === t;
+  const [decodeFailure, setDecodeFailure] = useState(null);
+  const decodingFailed = Boolean(source && decodeFailure === source);
+  const shown = source && !decodingFailed && displayed?.source === source && displayed.t === t;
   useEffect(() => {
     const v = video.current;
     if (!v || !source) return;
     const arrived = () => {
       // Half a frame of tolerance: some browsers report the frame's own time after a seek.
-      if (!v.seeking && v.readyState >= 2 && Math.abs(v.currentTime - t) < 0.04) setDisplayed({ source, t });
+      if (!v.error && !v.seeking && v.currentSrc === source && v.readyState >= 2 && Math.abs(v.currentTime - t) < 0.04)
+        setDisplayed({ source, t });
     };
     const seek = () => {
       if (v.readyState >= 1 && Math.abs(v.currentTime - t) >= 0.001) v.currentTime = t;
@@ -47,11 +50,23 @@ export default function FilmFrame({ camera, t, caption }) {
     <figure className="frame" ref={box}>
       <span className="frame__picture" style={{ "--shape": `${camera.width} / ${camera.height}` }}>
         {camera.video ? (
-          <video key={source ?? "waiting"} ref={video} src={source ?? undefined} className={shown ? "is-shown" : ""} muted playsInline preload="auto" tabIndex={-1} />
+          <video
+            key={source ?? "waiting"}
+            ref={video}
+            src={source ?? undefined}
+            className={shown ? "is-shown" : ""}
+            onEmptied={() => setDisplayed(null)}
+            onSeeking={() => setDisplayed(null)}
+            onError={() => { if (source) setDecodeFailure(source); }}
+            muted
+            playsInline
+            preload="auto"
+            tabIndex={-1}
+          />
         ) : (
           <img src={camera.poster} alt="" />
         )}
-        <FilmFailure message={failure} retry={retry} />
+        <FilmFailure message={failure || (decodingFailed && "This browser could not decode the camera recording.")} retry={retry} />
       </span>
       <figcaption>{caption}</figcaption>
     </figure>

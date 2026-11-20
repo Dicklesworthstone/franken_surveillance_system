@@ -238,6 +238,9 @@
 .clocks__read {
   text-align: right;
 }
+.clocks > .source {
+  margin-top: 6px;
+}
 
 /* Fusion bench */
 .bench {
@@ -558,6 +561,35 @@
 .measured__excerpt a {
   text-decoration: underline;
   text-underline-offset: 0.18em;
+}
+.relay-outcomes {
+  margin-top: 0.85rem;
+}
+.relay-outcomes > div {
+  display: grid;
+  grid-template-columns: minmax(8rem, 30%) minmax(0, 1fr);
+  gap: 0.25rem 1rem;
+  padding: 0.65rem 0;
+  border-top: 1px solid var(--night-line);
+}
+.relay-outcomes dt {
+  font-weight: 640;
+}
+.relay-outcomes dd {
+  margin: 0;
+}
+.relay-outcomes__links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.2rem 1rem;
+  margin-top: 0.25rem;
+  color: var(--night-soft);
+  font-size: 0.82rem;
+}
+@media (max-width: 480px) {
+  .relay-outcomes > div {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 .measured__table {
   width: 100%;
