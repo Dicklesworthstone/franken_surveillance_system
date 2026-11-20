@@ -1,3 +1,8 @@
-import { exhibitPage, exhibitMetadata } from "../lib/exhibit-page";
-export const metadata = exhibitMetadata("home");
-export default exhibitPage("home");
+import "@fontsource-variable/archivo/standard.css";
+import "@fontsource-variable/martian-mono/standard.css";
+import "./styles/index.css";
+import Home from "../components/site/Home";
+
+export default function Page() {
+  return <Home />;
+}

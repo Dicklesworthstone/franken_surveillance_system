@@ -1,0 +1,672 @@
+// Panels that print what the project's own binaries returned when run on this
+// take's film files. Nothing here is scripted, with one exception that every
+// panel names: whether a match landed on a staged person is worked out by
+// comparing the tool's ground point with the scripted positions.
+
+const pct = (n) => Math.round(n * 100) + "%";
+// A probability in parts per million as a percentage, without rounding 99.96 up to 100.
+const chance = (ppm) => {
+  const p = ppm / 10000;
+  return p >= 99.95 ? "over 99.9" : p >= 99 ? p.toFixed(1) : String(Math.round(p));
+};
+const tallyOf = (calls) => {
+  const t = calls.reduce((sum, c) => ({ ...sum, [c.outcome]: (sum[c.outcome] ?? 0) + 1 }), {});
+  return [
+    `${t.ok ?? 0} answered`,
+    `${t.partial ?? 0} partial`,
+    `${t.refused ?? 0} refused`,
+    t.error ? `${t.error} failed` : null,
+  ]
+    .filter(Boolean)
+    .join(", ");
+};
+const span = (pair, digits = 2) =>
+  pair[0] === pair[1] ? pair[0].toFixed(digits) : `${pair[0].toFixed(digits)} to ${pair[1].toFixed(digits)}`;
+const count = (n, one, many = one + "s") => `${n} ${n === 1 ? one : many}`;
+// An upper bound printed to two places must not round below the value it bounds.
+const upTo = (value) => (Math.ceil(value * 100 - 1e-9) / 100).toFixed(2);
+const listed = (items) =>
+  items.length < 3 ? items.join(" and ") : items.slice(0, -1).join(", ") + " and " + items.at(-1);
+const sum = (list, pick) => list.reduce((n, item) => n + (pick(item) ?? 0), 0);
+const short = (text) =>
+  text
+    .replace(/^affordance:/, "")
+    .replace(/[0-9a-f]{16,}/g, (hash) => hash.slice(0, 8))
+    .replace(/:event:long-/, " ");
+
+/** A machine value, allowed to wrap after each underscore. */
+function Code({ children }) {
+  const parts = String(children).split("_");
+  return (
+    <span className="data">
+      {parts.map((part, i) => (
+        <span key={i}>
+          {part}
+          {i < parts.length - 1 && (
+            <>
+              _<wbr />
+            </>
+          )}
+        </span>
+      ))}
+    </span>
+  );
+}
+
+function Panel({ title = "Measured on these films", children, className = "" }) {
+  return (
+    <aside className={"measured " + className}>
+      <p className="source source--measured">{title}</p>
+      {children}
+    </aside>
+  );
+}
+
+/** Every distinct state and action a set of matches was given, across pairs. */
+function kindsOf(pairs, side) {
+  const kinds = new Map();
+  for (const p of pairs)
+    for (const o of p[side].outcomes) {
+      const key = o.state + "|" + o.action;
+      kinds.set(key, { ...o, count: (kinds.get(key)?.count ?? 0) + o.count });
+    }
+  return [...kinds.values()];
+}
+
+function Kinds({ kinds }) {
+  return kinds.map((kind, i) => (
+    <span key={kind.state + kind.action}>
+      {i > 0 && "; "}
+      <Code>{kind.state}</Code>, <Code>{kind.action}</Code>
+      {kinds.length > 1 && ` (${kind.count})`}
+    </span>
+  ));
+}
+
+/** Cross-camera matches, and how the declared independence of the sources changes the result. */
+export function Matches({ native, names, staged = [] }) {
+  const pairName = (p) => `${names[p.cameras[0]].toLowerCase()} and ${names[p.cameras[1]].toLowerCase()}`;
+  const hits = native.pairs.filter((p) => p.separate.count > 0);
+  const all = hits.flatMap((p) => p.separate.list);
+  const lit = all.filter((m) => m.afterLights);
+  const skipped = native.pairs.filter((p) => !p.ran);
+  const failed = native.pairs.filter((p) => p.ran && p.separate.outcome !== "ok");
+  const quiet = native.pairs.filter((p) => p.ran && p.separate.outcome === "ok" && p.separate.count === 0);
+  const fisheye = native.cameras.filter((c) => c.rectilinear === false).map((c) => names[c.id].toLowerCase());
+  // The staged story has two cameras agreeing first. The tools may not have been able to compare that pair at all.
+  const stagedSkipped = staged.length > 1 && skipped.find((p) => staged.slice(0, 2).every((id) => p.cameras.includes(id)));
+  const tried = (
+    <p className={stagedSkipped ? "measured__flag" : "measured__aside"}>
+      The tools were given {count(native.pairs.length, "pair")} of cameras.
+      {skipped.length > 0 &&
+        ` ${count(skipped.length, "pair shares", "pairs share")} no ground within range and could not be compared: ${skipped.map(pairName).join("; ")}.`}
+      {stagedSkipped && ` The staged story has the ${pairName(stagedSkipped)} cameras agreeing first. The tools could not compare that pair.`}
+      {quiet.length > 0 && ` ${count(quiet.length, "pair")} shared ground and matched nothing: ${quiet.map(pairName).join("; ")}.`}
+      {failed.length > 0 &&
+        ` ${count(failed.length, "pair")} did not complete: ${failed.map((p) => `${pairName(p)} (${p.separate.outcome ?? "no outcome"}${p.separate.reason ? ", " + p.separate.reason : ""})`).join("; ")}.`}
+      {fisheye.length > 0 &&
+        ` The ${listed(fisheye)} ${fisheye.length === 1 ? "camera has a fisheye lens" : "cameras have fisheye lenses"}, which the matching tool cannot place on the ground, so ${fisheye.length === 1 ? "it takes" : "they take"} no part.`}
+    </p>
+  );
+  if (!hits.length)
+    return (
+      <Panel>
+        <p>No pair of cameras produced a match on these films.</p>
+        {tried}
+      </Panel>
+    );
+  // Pairs the driver also matched on a coarser grid, as a preview.
+  const coarse = native.pairs.filter((p) => p.coarser && p.coarser.outcome === "ok" && p.coarser.cell);
+  const separate = kindsOf(hits, "separate");
+  const shared = kindsOf(hits, "shared");
+  const held = shared.length > 0 && shared.every((kind) => kind.action === "hold");
+  return (
+    <Panel>
+      {hits.map((p) => {
+        const people = p.separate.list.filter((m) => m.onPerson);
+        const empty = p.separate.list.filter((m) => !m.onPerson);
+        const far = empty.map((m) => m.near?.distance).filter((d) => d != null);
+        const nobody =
+          empty.length < p.separate.count
+            ? `${empty.length} had nobody there`
+            : empty.length === 1
+              ? "Nobody was there"
+              : empty.length === 2
+                ? "Nobody was at either spot"
+                : "Nobody was at any of those spots";
+        return (
+          <p key={p.cameras.join()}>
+            <strong>
+              {names[p.cameras[0]]} and {names[p.cameras[1]]}:
+            </strong>{" "}
+            {count(p.separate.count, "match", "matches")}
+            {p.cell ? ` on ${p.cell} m ground cells` : ""},{" "}
+            {p.separate.residual ? `${span(p.separate.residual)} m apart on the ground` : "distance on the ground not stated"} and{" "}
+            {!p.separate.lag
+              ? "time apart not stated"
+              : p.separate.lag[1] < 0.005
+                ? "in the same frame"
+                : `at most ${upTo(p.separate.lag[1])} s apart in time`}
+            .{" "}
+            {people.length > 0 &&
+              `${people.length === p.separate.count ? (people.length === 1 ? "It is" : "Each is") : `${people.length} ${people.length === 1 ? "is" : "are"}`} on a staged person, never more than ${Math.max(...people.map((m) => m.near.distance)).toFixed(1)} m from the scripted position between the two cameras' frames (${people.map((m) => m.clock).join(", ")}). `}
+            {empty.length > 0 &&
+              `${nobody}: the nearest staged person was ${far.length ? Math.min(...far).toFixed(1) + " m" : "out of the scene"} away.`}
+          </p>
+        );
+      })}
+      {lit.length > 0 && (
+        <p className="measured__flag">
+          {lit.length === all.length ? (all.length === 1 ? "This match is" : `All ${all.length} matches are`) : `${lit.length} of the ${all.length} matches are`}{" "}
+          the floodlights. {lit.length === 1 ? "It falls" : "They fall"} within a second and a half of the lights
+          coming on at {native.lightsClock}, on ground where nobody stood. The pictures changed in both cameras at
+          once and the tools paired those changes as one thing on the ground. It is a false corroboration with a
+          common cause.
+        </p>
+      )}
+      {coarse.map((p) => {
+        const on = p.coarser.list.filter((m) => m.onPerson).length;
+        const lights = p.coarser.list.filter((m) => m.afterLights).length;
+        const fine = p.separate.list.filter((m) => m.onPerson).length;
+        return (
+          <p key={p.cameras.join()} className="measured__flag">
+            The grid matters. On {p.coarser.cell} m cells the {pairName(p)} films gave{" "}
+            {count(p.coarser.count, "match", "matches")}: {on || "none"} on a staged person and {lights || "none"} on
+            the floodlights
+            {p.coarser.count - on - lights > 0 ? `, ${p.coarser.count - on - lights} on nothing the script put there` : ""}.
+            {on === 0 && fine > 0 && ` The ${fine === 1 ? "match" : "matches"} on a person above ${fine === 1 ? "appears" : "appear"} only on the ${p.cell} m grid.`}
+          </p>
+        );
+      })}
+      <p className="measured__aside">
+        Whether a match is on a person is not something the tools know. This page works it out: it takes each matched
+        point, finds how far the scripted person gets from it between the two cameras' frames, and applies the tools'
+        own {native.gate} m distance gate. Those distances are this page's arithmetic. They are not tool output.
+      </p>
+      {tried}
+      <table className="measured__table">
+        <thead>
+          <tr>
+            <th scope="col">Sources declared as</th>
+            <th scope="col">Each match becomes</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Separate devices, as in the story</td>
+            <td>
+              <Kinds kinds={separate} />
+            </td>
+          </tr>
+          {shared.length > 0 && (
+            <tr>
+              <td>Views from one renderer, which is what they are</td>
+              <td>
+                <Kinds kinds={shared} />
+              </td>
+            </tr>
+          )}
+        </tbody>
+      </table>
+      <p className="measured__aside">
+        Sources that share a cause cannot corroborate each other.
+        {held && " Told the truth about these films, the software holds the alert."}
+        {lit.length > 0 &&
+          " One light switch changing two pictures is a shared cause of the same kind, and nothing told the software about it."}
+      </p>
+    </Panel>
+  );
+}
+
+/** How the detector did against the staged positions, per camera. */
+export function Detector({ native, names }) {
+  const extra = sum(native.cameras, (c) => c.extra);
+  const stuck = native.cameras.filter((c) => c.fixed.length > 0);
+  const stuckBoxes = sum(stuck, (c) => sum(c.fixed, (spot) => spot.boxes));
+  return (
+    <Panel title="Measured: the detector on these frames">
+      <table className="measured__table">
+        <thead>
+          <tr>
+            <th scope="col">Camera</th>
+            <th scope="col">Frames run</th>
+            <th scope="col">Staged person found</th>
+            <th scope="col">Box overlap</th>
+            <th scope="col">Extra boxes</th>
+          </tr>
+        </thead>
+        <tbody>
+          {native.cameras.map((c) => (
+            <tr key={c.id}>
+              <th scope="row">{names[c.id]}</th>
+              <td className="num">{c.inferred ?? "not run"}</td>
+              <td className="num">
+                {c.compared == null
+                  ? "n/a"
+                  : c.compared
+                    ? `${c.matched} of ${c.compared} (${pct(c.matched / c.compared)})`
+                    : "none in view"}
+              </td>
+              <td className="num">{c.overlap != null && c.compared ? c.overlap.toFixed(2) : "n/a"}</td>
+              <td className="num">{c.extra ?? "n/a"}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p className="measured__aside">
+        {native.rule ??
+          "Found counts each staged person in each frame. A person is in view when at least a quarter of them is unobstructed and they stand at least 5% of the frame tall. A detector box finds them when the two boxes overlap by 0.3 or more, as intersection over union."}
+      </p>
+      {native.sizes.length > 0 && (
+        <table className="measured__table">
+          <thead>
+            <tr>
+              <th scope="col">Person's height in the frame</th>
+              <th scope="col">Found</th>
+            </tr>
+          </thead>
+          <tbody>
+            {native.sizes.map((band) => (
+              <tr key={band.key}>
+                <td>{band.label}</td>
+                <td className="num">
+                  {band.matched} of {band.compared} ({pct(band.matched / band.compared)})
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {stuckBoxes > 0 && (
+        <p className="measured__aside">
+          {stuckBoxes} of the {extra} extra boxes are the detector calling something that does not move a person:{" "}
+          {listed(
+            stuck.map(
+              (c) =>
+                `${count(c.fixed.length, "spot")} on the ${names[c.id].toLowerCase()} camera (${listed(c.fixed.map((spot) => String(spot.boxes)))} boxes)`,
+            ),
+          )}
+          . They are the solid boxes with nobody in them in the films above.
+        </p>
+      )}
+      <p className="measured__aside">
+        {native.model.name}, the one detector the project ships. Its scores are not calibrated, and rendered frames say
+        nothing about its accuracy on real footage.
+      </p>
+    </Panel>
+  );
+}
+
+/** Coverage witnesses the watch kept for each film, and whether absence is certified inside them. */
+export function CoverageRuns({ native, names }) {
+  const rows = native.cameras.filter((c) => c.coverage);
+  if (!rows.length) return null;
+  const certified = rows.some((c) => c.coverage.certified);
+  const broken = rows.filter((c) => c.coverage.failed.length > 0);
+  return (
+    <Panel title="Measured: coverage witnesses for these films">
+      <table className="measured__table">
+        <thead>
+          <tr>
+            <th scope="col">Camera</th>
+            <th scope="col">Witnesses kept</th>
+            <th scope="col">Seconds covered</th>
+            <th scope="col">Absence certified inside them</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((c) => (
+            <tr key={c.id}>
+              <th scope="row">{names[c.id]}</th>
+              {c.coverage.refusal ? (
+                <td colSpan={3}>
+                  <span className="data">refused</span>
+                  <small>{c.coverage.refusal}</small>
+                </td>
+              ) : (
+                <>
+                  <td className="num">{c.coverage.records ?? "n/a"}</td>
+                  <td className="num">
+                    {c.coverage.seconds != null ? `${c.coverage.seconds.toFixed(1)} of ${native.duration.toFixed(0)}` : "n/a"}
+                  </td>
+                  <td>{c.coverage.certified == null ? "not stated" : c.coverage.certified ? "yes" : "no"}</td>
+                </>
+              )}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {broken.map((c) => (
+        <p key={c.id}>
+          <strong>{names[c.id]}:</strong> the watch refused {c.coverage.failed.length} of its{" "}
+          {count(c.coverage.windows ?? c.coverage.failed.length, "window")}, {sum(c.coverage.failed, (w) => w.frames)}{" "}
+          frames in all, because {listed([...new Set(c.coverage.failed.map((w) => w.reason))])}. Those frames have no
+          witness.
+        </p>
+      ))}
+      <p className="measured__aside">
+        A witness says one camera decoded its zone without a gap over one stretch of time.{" "}
+        {certified
+          ? "Inside a witness's zone and time the tool will certify a finding that nobody was there. It certifies nothing outside them, and that time counts as unobserved."
+          : "No report in this run certifies absence, and time outside a witness counts as unobserved."}
+      </p>
+    </Panel>
+  );
+}
+
+const VARIANT = {
+  measured_scores_uncalibrated: "Scores declared uncalibrated, which they are",
+  illustrative_separate_devices: "Assume each camera that saw a person is worth 600 to 800 mB. Separate devices",
+  illustrative_shared_render: "Same assumption. One shared renderer",
+};
+
+/** What the fusion tool returned under each declaration. */
+export function FusionRuns({ native }) {
+  return (
+    <Panel title="Measured: the fusion tool on these films">
+      <p>
+        Hypothesis: <q>{native.fusion.hypothesis}</q>
+      </p>
+      <table className="measured__table">
+        <thead>
+          <tr>
+            <th scope="col">Told that</th>
+            <th scope="col">Probability</th>
+            <th scope="col">Decision</th>
+          </tr>
+        </thead>
+        <tbody>
+          {native.fusion.variants.map((v) => (
+            <tr key={v.id}>
+              <td>{VARIANT[v.id] ?? v.id}</td>
+              <td className="num">
+                {chance(v.ppm[0])} to {chance(v.ppm[1])}%
+              </td>
+              <td>
+                <Code>{v.decision}</Code>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p className="measured__aside">
+        With an honest declaration the tool ignores the uncalibrated scores and stays near its prior. The higher rows
+        rest on an assumed weight per camera and are marked illustrative in the output.
+      </p>
+    </Panel>
+  );
+}
+
+/** The situation the agent session actually received, in plain words. */
+export function Briefing({ native }) {
+  const b = native.briefing;
+  if (!b) return null;
+  const refusedPulse = native.calls.find((c) => c.view === "pulse" && c.outcome === "refused");
+  // The driver asks for the briefing again once coverage witnesses are stored.
+  const later = native.calls.filter((c) => /after coverage/.test(c.call));
+  const laterFailed = later.filter((c) => c.outcome === "error");
+  const saysNone = [...b.attention.map((a) => a.reason), ...b.notObservable, ...b.unknowns].some((line) =>
+    /No CoverageWitness is retained/.test(line),
+  );
+  const lists = [
+    ["Warnings", b.warnings],
+    ["Stands out", b.salient.map((s) => s.summary)],
+    ["Unknown", b.unknowns],
+    ["Not observable", b.notObservable],
+    ["Needs attention", b.attention.map((a) => a.reason)],
+  ];
+  const control = [
+    ["Safe in every reading", b.control.robust],
+    ["Allowed under conditions", b.control.conditional],
+    ["Would find something out", b.control.information_gathering],
+    ["Wait and watch", b.control.wait],
+    ["Blocked", b.control.blocked],
+  ].filter(([, list]) => list?.length);
+  return (
+    <Panel title="Measured: what the agent session was told" className="measured--briefing">
+      <p>
+        <strong>
+          The {b.view} view, {b.tokens.toLocaleString("en")} of {b.target.toLocaleString("en")} tokens.
+        </strong>{" "}
+        {refusedPulse && `The smaller pulse view was refused: ${refusedPulse.reason ?? refusedPulse.error}.`}
+      </p>
+      {laterFailed.length > 0 && (
+        <p className="measured__flag">
+          This briefing was taken before the coverage witnesses were stored
+          {saysNone && ", which is why it says none is retained"}. Asked again afterwards, {laterFailed.length === later.length ? (later.length === 1 ? "the call" : later.length === 2 ? "both briefing calls" : `all ${later.length} briefing calls`) : `${laterFailed.length} of ${later.length} briefing calls`}{" "}
+          failed with a runtime error and gave no reason. {later.length === 1 ? "The same call" : "The same calls"} had
+          succeeded before.
+        </p>
+      )}
+      <dl className="measured__brief">
+        {lists.map(
+          ([label, rows]) =>
+            rows.length > 0 && (
+              <div key={label}>
+                <dt>{label}</dt>
+                <dd>
+                  <ul>
+                    {rows.map((row) => (
+                      <li key={row}>{row}</li>
+                    ))}
+                  </ul>
+                </dd>
+              </div>
+            ),
+        )}
+        <div>
+          <dt>What it may do next</dt>
+          <dd>
+            <ul>
+              {control.map(([label, list]) => (
+                <li key={label}>
+                  {label}: <span className="data">{list.map(short).join(", ")}</span>
+                </li>
+              ))}
+            </ul>
+          </dd>
+        </div>
+        {b.compression && (
+          <div>
+            <dt>Left out</dt>
+            <dd>
+              {b.compression.omitted_classes.map((c) => c.replaceAll("_", " ")).join(", ")}. Critical items omitted:{" "}
+              {b.compression.critical.omittedCriticalItems} of {b.compression.critical.knownCriticalItems}.
+            </dd>
+          </div>
+        )}
+      </dl>
+      <details className="measured__calls">
+        <summary>
+          All {native.calls.length} calls in the session: {tallyOf(native.calls)}
+        </summary>
+        <table className="measured__table">
+          <thead className="visually-hidden">
+            <tr>
+              <th scope="col">Call</th>
+              <th scope="col">Outcome</th>
+              <th scope="col">Tokens returned</th>
+            </tr>
+          </thead>
+          <tbody>
+            {native.calls.map((c, i) => (
+              <tr key={i}>
+                <td>{c.call}</td>
+                <td>
+                  <span className="data">{c.outcome}</span>
+                  {(c.reason ?? c.error) && <small>{c.reason ?? c.error}</small>}
+                </td>
+                <td className="num">{c.tokens ? c.tokens.toLocaleString("en") : ""}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </details>
+    </Panel>
+  );
+}
+
+/** The owner alert, step by step, as the binaries carried it out. */
+export function AlertRun({ native }) {
+  const a = native.alert;
+  if (!a) return null;
+  const call = (text) => native.calls.find((c) => c.call.startsWith(text));
+  const closedEarly = call("plan close (before");
+  const waited = call("wait");
+  const cause = native.events.find((e) => e.id === a.event_id);
+  const steps = [
+    native.single && `The session asked to alert on an event that only one camera saw. That was ${native.single.outcome}.`,
+    call("plan alert (preview)") && "An alert for the corroborated event was planned and shown as a preview. Nothing was sent.",
+    call("commit (owner") &&
+      `The owner approved the plan and then the dispatch. The relay received ${count(a.requests_received, "request")} of ${a.request_headers?.["Content-Length"] ?? "?"} bytes${a.request_headers?.["Idempotency-Key"] ? ", carrying an idempotency key" : ""}.`,
+    call("commit again") && (a.resend_on_retry ? "The same commit repeated did send a second request." : "The same commit repeated sent nothing more."),
+    waited &&
+      `Waiting for delivery ${waited.outcome === "partial" ? "timed out" : "returned " + waited.outcome}. The relay accepting a request is recorded as ${(a.effect_state ?? "not stated").replaceAll("_", " ")}, which is not delivery.`,
+    closedEarly && `Closing the plan was ${closedEarly.outcome}: ${closedEarly.reason ?? closedEarly.error}.`,
+    a.reconciled_state && `The owner attested that the alert arrived. The outcome was reconciled as ${a.reconciled_state}${a.episode_recorded ? " and the episode was recorded" : ""}.`,
+  ].filter(Boolean);
+  return (
+    <Panel title="Measured: the owner alert on these films">
+      <ol className="measured__steps">
+        {steps.map((step) => (
+          <li key={step}>{step}</li>
+        ))}
+      </ol>
+      {cause && cause.onPerson && (
+        <p className="measured__aside">
+          The event behind this alert was the two-camera match at {cause.clock}. By this page's arithmetic it is never
+          more than {cause.near.distance.toFixed(1)} m from the scripted position of {cause.near.track} between the two
+          cameras' frames.
+        </p>
+      )}
+      {cause && cause.near && !cause.onPerson && (
+        <p className="measured__flag">
+          The event behind this alert was {cause.afterLights ? "the floodlight match described above" : "a match with nobody at that spot"}, {cause.near.distance.toFixed(1)} m from the nearest staged person. The steps
+          ran as designed. The alert itself was a false one.
+        </p>
+      )}
+      <p className="measured__aside">
+        The relay was a stand-in on the same machine, and the script that drove the run played the owner. No message
+        left the machine.
+      </p>
+    </Panel>
+  );
+}
+
+/** Source custody and the ledger after the run. */
+export function Custody({ native, names }) {
+  const published = (native.ledger.entries ?? []).map((entry) => entry.seq).filter((seq) => seq != null);
+  const final = native.ledger.final;
+  return (
+    <Panel title="Measured: custody and ledger for these films">
+      <table className="measured__table">
+        <thead>
+          <tr>
+            <th scope="col">Film</th>
+            <th scope="col">Frames</th>
+            <th scope="col">SHA-256 of the file</th>
+          </tr>
+        </thead>
+        <tbody>
+          {native.cameras.map((c) => (
+            <tr key={c.id}>
+              <th scope="row">{names[c.id]}</th>
+              <td className="num">{c.frames}</td>
+              <td className="data">{c.sha256.slice(0, 24)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p>
+        {count(native.events.length, "event")} published
+        {published.length > 0 && `, at ledger ${published.length === 1 ? "sequence" : "sequences"} ${listed(published)}`}
+        {native.events.length > 0 && native.events.every((e) => e.verified)
+          ? ", every object behind them verified against its digest."
+          : "."}{" "}
+        {final ? (
+          <>
+            The run ended with the ledger at sequence {final.sequence}
+            {final.root && (
+              <>
+                , root <span className="data">{final.root.replace("sha256:", "").slice(0, 24)}</span>
+              </>
+            )}
+            .
+          </>
+        ) : (
+          native.ledger.root && (
+            <>
+              At the last custody audit the ledger root was{" "}
+              <span className="data">{native.ledger.root.replace("sha256:", "").slice(0, 24)}</span>, sequence{" "}
+              {native.ledger.sequence}.
+            </>
+          )
+        )}
+      </p>
+    </Panel>
+  );
+}
+
+/** One list of everything measured, for the status section. */
+export function MeasuredSummary({ native, names }) {
+  const frames = sum(native.cameras, (c) => c.frames);
+  const inferred = sum(native.cameras, (c) => c.inferred);
+  const compared = sum(native.cameras, (c) => c.compared);
+  const matched = sum(native.cameras, (c) => c.matched);
+  const hits = native.pairs.filter((p) => p.separate.count > 0);
+  const matches = hits.flatMap((p) => p.separate.list);
+  const stray = matches.filter((m) => !m.onPerson && !m.afterLights).length;
+  const alerted = native.alert && native.events.find((e) => e.id === native.alert.event_id);
+  // Seconds inside coverage witnesses, for each film that has any.
+  const covered = native.cameras.filter((c) => c.coverage?.records && c.coverage.seconds != null).map((c) => c.coverage.seconds);
+  const certified = native.cameras.some((c) => c.coverage?.certified);
+  return (
+    <ul>
+      <li>
+        {count(native.cameras.length, "film")}, {frames.toLocaleString("en")} frames, imported under SHA-256 custody.
+      </li>
+      <li>
+        Person detector run on {inferred.toLocaleString("en")} frames. Counting each person in each frame, a staged
+        person was in view {compared.toLocaleString("en")} times and the detector found them{" "}
+        {matched.toLocaleString("en")} times{compared ? ` (${pct(matched / compared)})` : ""}.
+      </li>
+      <li>
+        {matches.length
+          ? `${count(matches.length, "cross-camera match", "cross-camera matches")} from ${count(hits.length, "pair")} of cameras. ${matches.filter((m) => m.onPerson).length} on a staged person, ${matches.filter((m) => m.afterLights).length} on the floodlights coming on${stray ? `, ${stray} on nothing the script put there` : ""}.`
+          : "No cross-camera match."}
+      </li>
+      <li>
+        {count(native.events.length, "event")} published to the ledger
+        {native.ledger.final ? `, which ended the run at sequence ${native.ledger.final.sequence}` : ""}.
+      </li>
+      {native.alert && (
+        <li>
+          One owner alert sent to a local stand-in relay: {count(native.alert.requests_received, "request")},{" "}
+          {native.alert.resend_on_retry ? "a second request sent on retry" : "nothing resent on retry"}
+          {native.alert.reconciled_state ? `, reconciled as ${native.alert.reconciled_state}` : ""}.
+          {alerted &&
+            alerted.near &&
+            !alerted.onPerson &&
+            (alerted.afterLights
+              ? " The event behind it was the floodlights, so the alert was a false one."
+              : " The event behind it had nobody at that spot, so the alert was a false one.")}
+        </li>
+      )}
+      <li>
+        Agent session of {native.calls.length} calls: {tallyOf(native.calls)}.
+      </li>
+      <li>
+        Not established: detector scores are uncalibrated;{" "}
+        {covered.length
+          ? `${certified ? "nothing is certified outside the coverage witnesses, which hold" : "no absence is certified, and the coverage witnesses hold"} ${span([Math.min(...covered), Math.max(...covered)], 0)} of each film's ${native.duration.toFixed(0)} s;`
+          : "no coverage witness was kept, so absence is never certified;"}{" "}
+        tracks are not joined across cameras.
+      </li>
+      <li>
+        {native.commands} commands, {Math.round(native.seconds / 60) || 1} min, run with the repository at commit{" "}
+        <span className="data">{native.commit.slice(0, 10)}</span> by{" "}
+        <span className="data">website/scripts/watch-evidence.py</span>.
+      </li>
+    </ul>
+  );
+}

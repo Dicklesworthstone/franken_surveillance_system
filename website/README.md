@@ -1,55 +1,53 @@
-# Franken Surveillance demo
+# Franken Surveillance website
 
-The Franken Surveillance site follows three residential security incidents through one fictional property. A resident reports someone outside after hours, a courier approaches the entrance, and a raccoon crosses the grounds. The site keeps the scene script, rendered camera views and native FSS observations distinct. [Open the observatory](https://franken-surveillance.com/)
+One page at [franken-surveillance.com](https://franken-surveillance.com/). It plays a staged one-minute intrusion at a fictional house as five camera films on one clock, beside a model of the site with the tracked people, a chart of which camera saw whom, the agent's calls and the ledger rows. Seven sections under it explain each capability and state what runs today, what is built but unproven and what is planned.
 
-The Three.js viewer loads the same estate geometry, rigged characters and calibrated camera plan used to record the films. Switch to a mounted viewpoint, scrub the take or change the person's stature and walking pace. Changing a parameter makes a new reconstruction. The native reports remain attached to the original camera film.
+Every figure on the page carries one of three marks. Staged figures come from the scene script. Measured figures are output of the repository's own binaries run over the five film files. Browser figures are computed on the page from the scene's camera geometry.
 
-The lead case begins with a fictional resident's report at 02:14. The scene clock gives the local story time. The frame counter and native reports give the time since the recording began. The authored stop near the entrance and the tracker’s sampled time inside an image zone are separate measurements.
+## Layout
 
-Each case links its FFmpeg film, sampled MJPEG import, native import receipt, watch report and detector inspections. Cross-camera candidates are conditional on the authored calibration and shared clock. A published local event includes the original approval, idempotent retry, custody audit and addressed object bytes. The agent desk exposes the native orientation, handoff, resumed workspace and any notification-plan refusal. These replays authorize no physical actions.
+| Path | Holds |
+|---|---|
+| `app/page.jsx`, `app/layout.jsx`, `app/styles/` | The route, its metadata and its styles. |
+| `components/site/` | The page: hero, console, walk-through, status. |
+| `lib/watch/` | Reading the take, the geometry, the staged account and the reducer for measured output. See its README. |
+| `public/watch/intrusion/` | The films, `scene.json`, site backdrops, hero loop, stills and credits. |
+| `art/estate/` | The Blender source for the house, the people and the films. See its README. |
+| `scripts/watch-evidence.py` | Runs the FSS binaries over the films and writes `native.json` and `native-boxes.json`. |
+| `scripts/check-site.mjs` | Browser check of a running copy of the site. |
 
-## Build and preview
+## Build and check
 
-Run the following from this directory with Bun, Node.js and the committed assets. The production build verifies the model, film, JPEG and evidence digests before exporting static HTML and section-specific share images.
+Run from this directory with Bun and Node.js.
 
 ```sh
 bun install --frozen-lockfile
 bun run build
 bun run preview
-```
-
-With the local Cloudflare preview running, exercise the camera controls, WebGL, evidence links and mobile layout in Chromium.
-
-```sh
 bun run check:site http://127.0.0.1:8000
 ```
 
-## Regenerate the recordings and native evidence
+`bun run build` exports static HTML to `out/` and keeps only `public/watch` from the public folder. The check loads the page at four widths, plays and scrubs the five films, uses each interactive figure and confirms that retired addresses return 404. Set `CHROME_BIN` if Google Chrome is not at `/usr/bin/google-chrome`.
 
-The architectural source is in `art/estate/`. Its asset lock identifies the input materials, vegetation and furnishings. For a different generation of the property, build and freeze the Blender scene and use that same frozen file for the hero, calibrated photographs and interactive mesh. Given its path in `ALDER_BLEND`, the following commands produce the camera plates and compressed scene. Mesh packing requires Pillow and the pinned gltfpack installation.
+## Regenerate the films and the measured output
 
-```sh
-stage_dir=$(mktemp -d)
-blender -b "$ALDER_BLEND" -P lib/night-scene/export-estate.py -- "$stage_dir/estate.glb"
-python3 scripts/pack-estate.py "$stage_dir/estate.glb" public/estate
-blender -b "$ALDER_BLEND" -P lib/night-scene/build-plates.py -- public/estate/estate.json "$stage_dir/plates" --preview
-python3 lib/night-scene/bind-plates.py "$stage_dir/plates" public
-blender -b "$ALDER_BLEND" -P art/estate/render_stills.py -- --views hero --size 2560x1440 --samples 192 --out "$PWD/public/estate"
-mkdir -p public/estate/stills
-blender -b "$ALDER_BLEND" -P art/estate/render_stills.py -- --views hero_east,terrace_view,pool --size 1920x1080 --samples 112 --out "$PWD/public/estate/stills"
-python3 -B art/estate/stills_receipt.py "${ALDER_BLEND%.blend}.json"
-```
+The films are path-traced in Blender from a frozen copy of the estate, with scanned people driven by motion capture. The steps and the asset licences are in `art/estate/README.md`, under Films. `camera_looks.py` grades and encodes each camera and writes `scene.json`.
 
-Set `CHROME_BIN` if Google Chrome is installed outside `/usr/bin/google-chrome`. The capture script requires FFmpeg. Set `FSS_BIN_DIR` to the directory containing the repository's native CLI binaries. The detector package lives under the repository's `models/` directory.
+After the films change, run the project's binaries over them. `FSS_BIN_DIR` is the directory holding the release binaries.
 
 ```sh
-bun run films
-python3 -B scripts/render-estate-briefing.py
-python3 -B scripts/estate-evidence.py
-bun run build
+FSS_BIN_DIR=/path/to/target/release python3 -B scripts/watch-evidence.py public/watch/intrusion
 ```
 
-The fictional estate and actors are lab assets. The FSS media and inference crates perform the native analysis. The pinned Cloudflare CLI deploys `out/` as static assets. Both CLIs read the same custom domain and Worker name from `wrangler.jsonc`.
+The script imports the published film bytes into a private deployment, runs custody, motion watch, detection, tracking, two-camera corroboration, fusion and an agent session that sends one owner alert to a loopback relay, and records refusals and failures as they occurred. The page prints what that file says. If the file is absent the measured panels are left out.
+
+## Credits
+
+The house is fictional and modelled for this project. The two people are Renderpeople scans published under CC BY 4.0, moved by clips from the CMU motion capture database. `public/watch/intrusion/CREDITS.txt` lists every third-party asset, its licence and what was changed, and ships with the site.
+
+## Deploy
+
+The pinned Cloudflare CLI deploys `out/` as static assets. It reads the custom domain and Worker name from `wrangler.jsonc`.
 
 ```sh
 bun run deploy

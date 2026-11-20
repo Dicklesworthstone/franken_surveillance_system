@@ -1,9 +1,9 @@
-// Next copies the entire historical public fixture archive. Only the current estate belongs in the deployed site.
+// Next copies the entire historical public fixture archive. Only the media the home page plays belongs in the deployed site.
 import { mkdir, mkdtemp, readdir, rename, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 const web = fileURLToPath(new URL("../", import.meta.url));
-const live = new Set(["estate", "night-evidence", "night-media"]);
+const live = new Set(["watch"]);
 const out = join(web, "out");
 const retired = (await readdir(join(web, "public"))).filter(
   (name) => !live.has(name),

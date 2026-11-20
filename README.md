@@ -27,12 +27,12 @@
 > real footage, cloud archiving, and release qualification. See
 > [`IMPLEMENTATION_STATUS.md`](IMPLEMENTATION_STATUS.md) and `fss capabilities --json`.
 
-The **Franken Surveillance demo** places virtual cameras around a fictional home. Follow an
-after-hours report, an evening delivery or a wildlife encounter through synchronized recordings
-and the native Rust analysis of their sampled frames. The property viewer uses the same house,
-camera rig and animated subjects as the films. Compare camera measurements, verify source
-bytes, and inspect the local event and agent-session records for each case.
-[Explore the demo](https://franken-surveillance.com/) · [Review the after-hours incident](https://franken-surveillance.com/incidents/after-hours/)
+The **Franken Surveillance demo** plays one staged minute at a fictional house: two people arrive
+at 02:14 and five rendered security-camera films follow them on a single clock, beside a model of
+the site, the agent's calls and the ledger rows. The scene is staged and says so. Next to it the
+page prints what the native Rust binaries returned when run on those five film files, including
+where they failed or disagreed with the script.
+[Watch the demo](https://franken-surveillance.com/) · [What runs today](https://franken-surveillance.com/#status)
 
 ## The thesis
 
