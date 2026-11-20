@@ -15,12 +15,28 @@ export async function checkDeliveryDropout(browser, url) {
   const before = view.getByRole("button", { name: /Last frame before gap/ });
   const inside = view.getByRole("button", { name: /Inside gap/ });
   const resume = view.getByRole("button", { name: /First frame after gap/ });
+  async function checkCourierDuringGap() {
+    await inside.click();
+    assert.equal(await original.getAttribute("data-segment"), "32");
+    const frame = original.getByRole("img", { name: "Complete recording, porch camera at 4 s", exact: true });
+    // The courier is visible in cell (0, 4) of the digest-checked, eight-column source sheet.
+    const crop = await frame.evaluate(async img => {
+      await img.decode();
+      const sheet = img.getBoundingClientRect();
+      const screen = img.parentElement.getBoundingClientRect();
+      return [Math.round((screen.left - sheet.left) / screen.width), Math.round((screen.top - sheet.top) / screen.height)];
+    });
+    assert.deepEqual(crop, [0, 4]);
+    assert.ok(await original.getByText("Tracker recorded no confirmed entry", { exact: true }).isVisible());
+    assert.ok(await view.getByText("No confirmed track entry", { exact: true }).isVisible());
+    assert.equal(await damaged.locator("img").count(), 0);
+    assert.ok(await damaged.getByText("No source picture at this time", { exact: true }).isVisible());
+    assert.ok(await damaged.getByText("No absence claim", { exact: true }).isVisible());
+  }
   await before.click();
   await damaged.locator("img").waitFor();
   assert.equal(await damaged.getAttribute("data-segment"), "23");
-  await inside.click();
-  assert.equal(await damaged.locator("img").count(), 0);
-  assert.equal(await original.getAttribute("data-segment"), "32");
+  await checkCourierDuringGap();
   await resume.click();
   assert.equal(await damaged.getAttribute("data-segment"), "24");
   await page.waitForFunction(() => document.querySelector('[data-recording="dropout"] img')?.naturalWidth === 4096);
@@ -50,7 +66,7 @@ export async function checkDeliveryDropout(browser, url) {
     document.querySelector('[data-recording="dropout"] img')?.naturalHeight === 1728 &&
     document.querySelector('[data-recording="complete"] img')?.naturalHeight === 2304);
   await page.setViewportSize({ width: 390, height: 844 });
-  await inside.click();
+  await checkCourierDuringGap();
   assert.ok(await damaged.getByText("Observation unknown").isVisible());
   assert.ok(await view.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
   assert.deepEqual(errors, []);

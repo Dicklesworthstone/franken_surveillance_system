@@ -95,44 +95,55 @@ export function readDeliveryDropout(directory, sceneFile) {
     assert.deepEqual(gaps, name === "complete" ? [] : [[3 * NS, 5 * NS]], "Native dropout bounds");
     for (const [i, frame] of frames.entries())
       assert.equal(frame === null, gaps.some(([a,b]) => a <= i * tick && i * tick < b));
-    const runs = [];
-    for (const [segment, frame] of segments.entries()) {
-      if (segment === 0 || frame !== segments[segment - 1] + 1) runs.push({ start: segment, count: 0 });
-      runs.at(-1).count++;
-    }
+    const breaks = segments.flatMap((frame, i) => i && frame !== segments[i - 1] + 1 ? [i] : []);
+    const starts = [0, ...breaks];
     const witnesses = [];
-    const reports = [];
-    for (const run of runs) {
-      const file = name + "-watch-" + run.start + ".json";
+    for (const start of starts) {
+      const file = name + "-watch-" + start + ".json";
       const r = JSON.parse(checked(file));
       assert.equal(r.format, "fss.recorded_watch_report.v1");
       assert.deepEqual([r.import_identity, r.import_root], [imp.import_identity, imp.import_root]);
-      assert.deepEqual([r.first_segment, r.segment_count, r.frames_decoded], [run.start, run.count, run.count]);
+      const sampleCount = segments.length - start;
+      assert.deepEqual([r.first_segment, r.segment_count, r.frames_decoded], [start, sampleCount, sampleCount]);
       assert.ok(["retained","already_retained"].includes(r.coverage.coverage_status));
       assert.equal(r.coverage.absence_certified_for_witness_domains, true);
-      const startCount = witnesses.length;
+      assert.equal(r.coverage.records.length, 1);
       for (const record of r.coverage.records) {
-        assert.deepEqual([record.sensor_id, record.import_identity], ["sensor:porch", imp.import_identity]);
+        assert.deepEqual([record.sensor_id, record.import_identity, record.first_segment, record.last_segment],
+          ["sensor:porch", imp.import_identity, start, segments.length - 1]);
+        assert.equal(record.presentation_timing_checked, true, "Watch did not verify movie presentation timing");
+        assert.deepEqual(record.zones.map(zone => zone.zone_id), ["porch"]);
         for (const zone of record.zones) {
+          const cuts = zone.uncovered.filter(gap => gap.reason === "presentation_continuity_unproven");
+          assert.deepEqual(cuts.map(cut => [cut.first_segment, cut.last_segment]),
+            breaks.filter(i => i > start).map(i => [i - 1, i]), "Watch continuity gaps differ from the recorded movie");
+          for (const cut of cuts) {
+            const firstMissing = (segments[cut.first_segment] + 1) * tick;
+            const nextPicture = segments[cut.last_segment] * tick;
+            const [begin, end] = cut.capture_ns;
+            assert.ok(Number.isSafeInteger(begin) && Number.isSafeInteger(end)
+              && begin <= manifest.epochNs + firstMissing && end >= manifest.epochNs + nextPicture,
+              "Watch gap does not cover the missing pictures");
+          }
+          assert.equal(zone.witnesses.length, r.coverage.witness_count);
           for (const w of zone.witnesses) {
-            assert.ok(w.first_segment >= run.start && w.last_segment < run.start + run.count);
+            assert.ok(Number.isInteger(w.first_segment) && Number.isInteger(w.last_segment)
+              && start <= w.first_segment && w.first_segment <= w.last_segment && w.last_segment < segments.length);
             const [a, b] = w.covered_ns.map(n => n - manifest.epochNs);
             assert.ok(Number.isSafeInteger(a) && Number.isSafeInteger(b) && a < b);
             // Core CaptureInterval includes both endpoints; the movie's missing interval excludes its end.
             assert.ok(!gaps.some(([lo, hi]) => a < hi && b >= lo), "Negative witness crosses source dropout");
-            assert.ok(a >= segments[run.start] * tick && b <= (segments[run.start + run.count - 1] + 1) * tick);
+            assert.ok(a >= segments[w.first_segment] * tick && b <= (segments[w.last_segment] + 1) * tick);
             assert.match(w.witness.negativePredicate, /no confirmed foreground-track entry into zone:porch/);
             assert.match(w.witness.witnessDigest, /^sha256:[0-9a-f]{64}$/);
-            witnesses.push([a / NS, b / NS]);
+            if (start === 0) witnesses.push([a / NS, b / NS]);
           }
         }
       }
-      assert.equal(witnesses.length - startCount, r.coverage.witness_count);
-      reports.push(file);
     }
     assert.ok(witnesses.length > 0);
     checked(name + ".webp");
-    data[name] = { frames, gaps: gaps.map(pair => pair.map(n => n / NS)), witnesses, reports,
+    data[name] = { frames, gaps: gaps.map(pair => pair.map(n => n / NS)), witnesses, reports: [name + "-watch-0.json"],
       samples: segments.length, sheetDigest: manifest.files[name + ".webp"] };
   }
   assert.notEqual(manifest.files["complete.mkv"], manifest.files["dropout.mkv"]);

@@ -33,7 +33,7 @@ function Recording({ name, side, index, fps, seconds, visible }) {
         <span className={styles.stamp}>PORCH &nbsp; +{time(sourceTime)}</span>
       </div>
       <div className={styles.readout}>{segment === null ? "Recording gap" : "Recorded frame " + segment}
-        <small>{segment === null ? "No absence claim" : witness ? "No-entry witness at this instant" : "No absence claim at this instant"}</small>
+        <small>{segment === null ? "No absence claim" : witness ? "Tracker recorded no confirmed entry" : "No absence claim at this instant"}</small>
       </div>
       <div className={styles.band} aria-hidden="true">
         {side.gaps.map(([a, b]) => <i key={a} className={styles.gap} style={{ left: a/seconds*100+"%", width: (b-a)/seconds*100+"%" }} />)}
@@ -87,7 +87,7 @@ export default function DeliveryDropout({ replay }) {
       <div className={styles.pair}>
         {["complete","dropout"].map(name => <Recording key={name} name={name} side={replay[name]} index={index} fps={replay.fps} seconds={replay.seconds} visible={visible} />)}
       </div>
-      <div className={styles.legend}><span>Source frame</span><span>Missing input</span><span>No-entry witness</span></div>
+      <div className={styles.legend}><span>Source frame</span><span>Missing input</span><span>No confirmed track entry</span></div>
       <div className={styles.controls}>
         <button type="button" aria-label={playing ? "Pause delivery replay" : "Play delivery replay"} onClick={() => {
           if (!playing) {
@@ -108,7 +108,7 @@ export default function DeliveryDropout({ replay }) {
       <details>
         <summary>Inspect both native receipts</summary>
         <p>The camera archive samples the <a href={base+"source.mp4"}>staged delivery</a> eight times per second. The native movie reader verified each retained packet. Every surviving packet in the interrupted recording matches the complete recording byte for byte.</p>
-        <p>The watch ran separately over each uninterrupted stretch. Its <a href="https://github.com/Dicklesworthstone/franken_surveillance_system/blob/main/crates/fss-reference/src/ingest/recorded_coverage.rs">coverage witnesses</a> cover only intervals when this pipeline recorded no confirmed foreground-track entry into its porch zone. A picture can return before a new witness is available.</p>
+        <p>The watch checked frame presentation times across each whole recording and found the two-second gap in the interrupted take. Its <a href="https://github.com/Dicklesworthstone/franken_surveillance_system/blob/main/crates/fss-reference/src/ingest/recorded_coverage.rs">coverage witnesses</a> mark intervals when the tracker recorded no confirmed entry into the porch zone. A picture can return before a new witness is available.</p>
         <ul>{["complete","dropout"].map(name => <li key={name}><strong>{label[name]}</strong>{" · "}
           <a href={base+name+"-import.txt"}>Import receipt</a>{" · "}<a href={base+name+"-movie.txt"}>Frame intervals</a>{" · "}
           {replay[name].reports.map((file, i) => <span key={file}>{i > 0 && " / "}<a href={base+file}>Watch {i+1}</a></span>)}{" · "}

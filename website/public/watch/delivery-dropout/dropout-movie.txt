@@ -143,5 +143,5 @@ selection_media_exported=false
 selection_absence_certifiable=false
 selection_complete=true
 deployment_mutated=false
-payload_read_bytes=3986926
+payload_read_bytes=3986930
 payload_read_attempts=45

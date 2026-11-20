@@ -59,7 +59,7 @@ def build(out, work, bins):
         "-c:v", "copy", "-bsf:v", "noise=drop='between(n,24,39)'", "-fflags", "+bitexact",
         "-map_metadata", "-1", out / "dropout.mkv")
 
-    for name, windows in [("complete", [(0, 64)]), ("dropout", [(0, 24), (24, 24)])]:
+    for name in ("complete", "dropout"):
         movie = out / (name + ".mkv")
         # Stable input name in each native command and result, independent of the output location.
         shutil.copyfile(movie, work / movie.name)
@@ -74,13 +74,18 @@ def build(out, work, bins):
         imported_id = fields["import_identity"]
         receipt(name + "-movie.txt", "fss-file", "select-movie", *SCOPE, "--import-id", imported_id,
                 "--start-movie-tick", "0", "--end-movie-tick", "8000000000")
+        frames = int(fields["segment_count"])
+        # The first receipt covers the whole movie in a single watch. Keep the existing
+        # recovery-only receipt addressable for readers of the original exhibit.
+        windows = [(0, frames)]
+        if name == "dropout":
+            windows.append((24, frames - 24))
         for start, count in windows:
             args = ["watch", *SCOPE, "--import-id", imported_id, "--interpretation", "ycbcr",
                     "--zone", "porch:0,0,640,360", "--first-segment", str(start), "--segment-count", str(count)]
             preview = json.loads(run(bins / "fss-event", *args))
             receipt(f"{name}-watch-{start}.json", "fss-event", *args, "--retain-coverage",
                     preview["coverage"]["approval_digest"])
-        frames = sum(length for _, length in windows)
         run("ffmpeg", "-v", "error", "-n", "-i", movie, "-vf",
             f"scale=512:288,tile=8x{frames // 8}:nb_frames={frames}", "-frames:v", "1",
             "-threads", "1", "-c:v", "libwebp", "-quality", "88", out / (name + ".webp"))
