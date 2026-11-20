@@ -1160,6 +1160,7 @@ impl DeploymentHistory {
 
         let mut family_counts: BTreeMap<String, usize> = BTreeMap::new();
         let mut completed_imports = Vec::new();
+        let mut legacy_timing = coverage::LegacyImportTiming::default();
         let mut latest_evidence_time = TimestampNs::ZERO;
         // object id -> (generation -> (payload root, witnessed revision digest, commit sequence))
         let mut event_deltas: BTreeMap<String, BTreeMap<u64, (ContentDigest, ContentDigest, u64)>> =
@@ -1195,6 +1196,7 @@ impl DeploymentHistory {
                 .any(|delta| delta.family == FAMILY_FILE_IMPORT_MANIFEST)
             {
                 import_ledger_root = Some(record_root);
+                legacy_timing.index(batch);
             }
             for delta in &batch.deltas {
                 if delta.family == FAMILY_COVERAGE_WITNESS {
@@ -1352,7 +1354,18 @@ impl DeploymentHistory {
                     .map_err(|error| {
                         corrupt(format!("coverage record {digest} privacy basis: {error}"))
                     })?;
+            let movie_timing_unverified =
+                legacy_timing.unverified(&record, &deletions, |metadata| {
+                    reader.read_object(
+                        objects,
+                        metadata,
+                        limits
+                            .max_object_bytes
+                            .min(crate::ingest::retained::MAX_RETAINED_MANIFEST_BYTES),
+                    )
+                })?;
             coverage.push(RetainedCoverage {
+                movie_timing_unverified,
                 calibration_invalidation: invalidated_calibrations.for_record(&record),
                 record,
                 payload_digest: digest,
@@ -2469,6 +2482,7 @@ fn compile_capsule(
     cells.extend(mission_context.cells);
     if let Some(assessment) = &coverage {
         for zone in &assessment.zones {
+            proof_roots.extend(zone.calibration_invalidations.iter().copied());
             cells.push(zone_coverage_cell(zone, &anchor)?);
             if zone.state != ZoneCoverageState::Covered {
                 unknown.push(format!(

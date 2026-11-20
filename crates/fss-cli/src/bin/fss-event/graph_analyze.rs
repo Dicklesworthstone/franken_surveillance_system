@@ -39,7 +39,7 @@ use fss_graph_algorithms::zset::{
 };
 use fss_reference::agent_follow::snapshot_anchor_token;
 use fss_reference::agent_orient::{DeploymentSnapshot, OrientLimits, read_deployment};
-use fss_reference::coverage_graph::weighted_historical_coverage;
+use fss_reference::coverage_graph::{read_coverage_head, weighted_historical_coverage};
 use fss_reference::evidence_claim_graph::retained_evidence_projection;
 
 /// Digest domain for `fss-event graph analyze` (`SCHEMA-DOMAIN-DEPLOYMENT-GRAPH-ANALYSIS-001`).
@@ -249,7 +249,14 @@ pub(super) fn main(args: &[OsString]) -> ExitCode {
     if !terminals.is_empty() && algorithm_kind != AlgorithmKind::Steiner {
         return usage_error("--terminal applies only to ALG-STEINER-001");
     }
-    let snapshot = match read_deployment(&root, &OrientLimits::default()) {
+    let limits = OrientLimits::default();
+    let opened = match projection_kind {
+        ProjectionKind::SensorCoverageGraph | ProjectionKind::DeviceFailureGraph => {
+            read_coverage_head(&root, &limits)
+        }
+        _ => read_deployment(&root, &limits),
+    };
+    let snapshot = match opened {
         Ok(snapshot) => snapshot,
         Err(error) => {
             return fail_message(
@@ -415,7 +422,7 @@ fn compile_projection(
                 for zone in &cov.record.zones {
                     let zone_id = zone.scope.as_str();
                     nodes.insert(zone_id.to_owned());
-                    if cov.calibration_invalidation.is_none() && !zone.witnesses.is_empty() {
+                    if cov.supports_coverage_decisions() && !zone.witnesses.is_empty() {
                         add_arc(sensor, zone_id, zone.witnesses.len() as u64)?;
                     }
                 }

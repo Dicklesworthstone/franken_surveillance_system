@@ -3,7 +3,7 @@
 //! `SensorCoverageGraph` projection).
 //!
 //! The projection is compiled read-only from one committed deployment snapshot
-//! ([`read_deployment`]): every retained coverage record (`coverage_witness` deltas, decoded and
+//! ([`read_coverage_head`]): every retained coverage record (`coverage_witness` deltas, decoded and
 //! rehashed from the spool) contributes, per zone it names, one (sensor, zone scope, retained
 //! witness count) fact. The snapshot's authority anchor pins the whole execution
 //! (`GRAPH-INV-001`); the witness names that anchor, the projection digest, the policy, the
@@ -16,7 +16,8 @@
 //! authorized.
 //! Verified calibration withdrawals at the snapshot remove affected witness edges while
 //! retaining their sensor and zone rows. Historical prefixes before withdrawal keep their own
-//! verified interpretation; immutable coverage records are never rewritten.
+//! verified interpretation. Legacy movie witnesses without verified presentation timing likewise
+//! retain their inventory rows and contribute no coverage edges, including in a historical query.
 //!
 //! [`coverage_single_points_during`] restricts every sensor--zone edge to witnesses whose
 //! certain `covered` bounds contain one caller-declared capture window in its entirety. Merely
@@ -39,7 +40,7 @@ use fss_graph_algorithms::{
 
 use fss_graph_algorithms::weighted::{WeightedGraph, WeightedGraphBuilder};
 
-use crate::agent_orient::{DeploymentReadError, DeploymentSnapshot, OrientLimits, read_deployment};
+use crate::agent_orient::{DeploymentHistory, DeploymentReadError, DeploymentSnapshot, OrientLimits};
 use crate::ingest::recorded_coverage::CoverageRecord;
 
 /// One certified single-points answer with its witness.
@@ -122,10 +123,10 @@ pub fn coverage_observations(snapshot: &DeploymentSnapshot) -> Vec<CoverageObser
                 .map(|zone| CoverageObservation {
                     sensor_id: retained.record.sensor_id.clone(),
                     zone_scope: zone.scope.clone(),
-                    witnesses: if retained.calibration_invalidation.is_some() {
-                        0
-                    } else {
+                    witnesses: if retained.supports_coverage_decisions() {
                         zone.witnesses.len() as u64
+                    } else {
+                        0
                     },
                 })
         })
@@ -203,12 +204,10 @@ fn project_snapshot(
 ) -> Result<SensorCoverageProjection, GraphError> {
     project_records(
         &snapshot.site_lineage,
-        snapshot.coverage.iter().map(|retained| {
-            (
-                &retained.record,
-                retained.calibration_invalidation.is_some(),
-            )
-        }),
+        snapshot
+            .coverage
+            .iter()
+            .map(|retained| (&retained.record, !retained.supports_coverage_decisions())),
         window,
         limits,
     )
@@ -221,9 +220,9 @@ fn project_records<'a>(
     limits: CoverageBuildLimits,
 ) -> Result<SensorCoverageProjection, GraphError> {
     let mut builder = CoverageProjectionBuilder::new(site, limits)?;
-    for (record, invalidated) in records {
+    for (record, excluded) in records {
         for zone in &record.zones {
-            let witnesses = match (invalidated, window) {
+            let witnesses = match (excluded, window) {
                 (true, _) => 0,
                 (false, None) => zone.witnesses.len(),
                 (false, Some(window)) => zone
@@ -268,6 +267,18 @@ fn analyze_projection(
     })
 }
 
+/// Verify a coverage graph's committed head using its metadata allowance.
+///
+/// # Errors
+/// Every [`DeploymentHistory::read_metadata_bounded`] error and any snapshot integrity failure.
+pub fn read_coverage_head(
+    root: &Path,
+    limits: &OrientLimits,
+) -> Result<DeploymentSnapshot, DeploymentReadError> {
+    let history = DeploymentHistory::read_metadata_bounded(root, limits)?;
+    history.snapshot_at(history.head())
+}
+
 /// Reads `root` at its committed head without writing anything and answers for `site`.
 ///
 /// # Errors
@@ -280,7 +291,7 @@ pub fn read_coverage_single_points(
     site: &str,
 ) -> Result<CoverageGraphReport, CoverageGraphError> {
     let snapshot =
-        read_deployment(root, &OrientLimits::default()).map_err(CoverageGraphError::Read)?;
+        read_coverage_head(root, &OrientLimits::default()).map_err(CoverageGraphError::Read)?;
     if snapshot.site_lineage != site {
         return Err(CoverageGraphError::SiteMismatch {
             expected: site.to_owned(),
@@ -316,14 +327,14 @@ fn observations_in_window<'a>(
     window: CaptureInterval,
 ) -> Vec<CoverageObservation> {
     records
-        .flat_map(|(record, invalidated)| {
+        .flat_map(|(record, excluded)| {
             record.zones.iter().map(move |zone| CoverageObservation {
                 sensor_id: record.sensor_id.clone(),
                 zone_scope: zone.scope.clone(),
                 witnesses: zone
                     .witnesses
                     .iter()
-                    .filter(|witness| !invalidated && contains_window(witness.covered, window))
+                    .filter(|witness| !excluded && contains_window(witness.covered, window))
                     .count() as u64,
             })
         })
@@ -345,12 +356,10 @@ pub fn coverage_observations_during(
 ) -> Result<Vec<CoverageObservation>, CoverageGraphError> {
     let window = validate_window(window)?;
     Ok(observations_in_window(
-        snapshot.coverage.iter().map(|retained| {
-            (
-                &retained.record,
-                retained.calibration_invalidation.is_some(),
-            )
-        }),
+        snapshot
+            .coverage
+            .iter()
+            .map(|retained| (&retained.record, !retained.supports_coverage_decisions())),
         window,
     ))
 }
@@ -385,7 +394,7 @@ pub fn read_coverage_single_points_during(
 ) -> Result<CoverageGraphReport, CoverageGraphError> {
     let window = validate_window(window)?;
     let snapshot =
-        read_deployment(root, &OrientLimits::default()).map_err(CoverageGraphError::Read)?;
+        read_coverage_head(root, &OrientLimits::default()).map_err(CoverageGraphError::Read)?;
     if snapshot.site_lineage != site {
         return Err(CoverageGraphError::SiteMismatch {
             expected: site.to_owned(),

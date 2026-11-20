@@ -322,6 +322,9 @@ pub(super) fn verify(
     let mut verified = BTreeMap::new();
     for retained in &snapshot.coverage {
         audit.checkpoint()?;
+        if !retained.supports_coverage_decisions() {
+            continue;
+        }
         let witnesses: BTreeSet<_> = retained
             .record
             .zones

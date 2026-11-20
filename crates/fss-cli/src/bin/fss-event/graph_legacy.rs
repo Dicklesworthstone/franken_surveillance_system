@@ -34,7 +34,8 @@ const FORMAT: &str = "fss.coverage_single_points.v1";
 const HELP: &str = "fss-event graph single-points --root DIR --site SITE [--during START_NS:END_NS]\n\
   For changes within a window: fss-event graph timeline --help.\n\
   Reads one committed snapshot without writing or granting authority.\n\
-  Without --during: structural single points over all retained witness history.\n\
+  Without --during: structural single points over eligible retained witness history.\n\
+  Withdrawn calibration and unverified legacy movie timing exclude a record from coverage edges.\n\
   --during: signed integer capture nanoseconds, inclusive, START_NS <= END_NS.\n\
   START_NS == END_NS queries one instant. Each sensor--zone edge requires one witness\n\
   whose certain covered bounds contain the WHOLE window. Uncertainty hulls and unions\n\
@@ -208,11 +209,13 @@ fn projection(value: &CoverageGraphReport, window: Option<CaptureInterval>) -> S
             string(match window {
                 None => {
                     "plane--sensor for every sensor with retained coverage; sensor--zone iff the \
-                     sensor holds at least one retained coverage witness for the zone scope"
+                     sensor holds an eligible witness for the zone scope (withdrawn calibration \
+                     and unverified legacy movie timing are excluded)"
                 }
                 Some(_) => {
                     "plane--sensor for every sensor with retained coverage; sensor--zone iff \
-                        at least one witness covers the entire capture window with certain bounds"
+                        an eligible witness covers the entire capture window with certain bounds \
+                        (withdrawn calibration and unverified legacy movie timing are excluded)"
                 }
             }),
         ),

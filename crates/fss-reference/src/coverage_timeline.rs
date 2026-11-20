@@ -7,6 +7,7 @@
 //! excluded analysis and must not be promoted to sensor failure, quietness or physical absence.
 //! Withdrawn calibration bases retain explicit sensor/zone rows but contribute no intervals at
 //! the requested committed prefix, including after a replacement calibration is adopted.
+//! Legacy movie records with unverified presentation timing also contribute no intervals.
 
 use std::path::Path;
 
@@ -19,8 +20,8 @@ use fss_graph_algorithms::coverage_timeline::{
 };
 use fss_graph_algorithms::{GraphBudget, GraphError};
 
-use crate::agent_orient::{DeploymentSnapshot, OrientLimits, read_deployment};
-use crate::coverage_graph::{CoverageGraphError, CoverageGraphReport};
+use crate::agent_orient::{DeploymentSnapshot, OrientLimits};
+use crate::coverage_graph::{CoverageGraphError, CoverageGraphReport, read_coverage_head};
 use crate::ingest::recorded_coverage::CoverageRecord;
 
 /// One fully witnessed, inclusive segment of the requested timeline.
@@ -104,7 +105,7 @@ fn analyse_records<'a>(
     let mut record_count = 0;
     let mut witness_count = 0_usize;
     let mut source_operations = 0;
-    for (record, invalidated) in records {
+    for (record, excluded) in records {
         charge_source(&mut source_operations, 1, budget.max_operations)?;
         record_count += 1;
         if record_count > MAX_TIMELINE_FACTS {
@@ -132,7 +133,7 @@ fn analyse_records<'a>(
                 covered: zone
                     .witnesses
                     .iter()
-                    .filter(|_| !invalidated)
+                    .filter(|_| !excluded)
                     .map(|witness| witness.covered)
                     .collect(),
             });
@@ -194,12 +195,10 @@ pub fn coverage_timeline(
     analyse_records(
         &snapshot.site_lineage,
         &snapshot.anchor,
-        snapshot.coverage.iter().map(|retained| {
-            (
-                &retained.record,
-                retained.calibration_invalidation.is_some(),
-            )
-        }),
+        snapshot
+            .coverage
+            .iter()
+            .map(|retained| (&retained.record, !retained.supports_coverage_decisions())),
         window,
         budget,
     )
@@ -219,7 +218,7 @@ pub fn read_coverage_timeline(
     let window = CaptureInterval::new(window.earliest, window.latest)
         .map_err(CoverageGraphError::Contract)?;
     let snapshot =
-        read_deployment(root, &OrientLimits::default()).map_err(CoverageGraphError::Read)?;
+        read_coverage_head(root, &OrientLimits::default()).map_err(CoverageGraphError::Read)?;
     if snapshot.site_lineage != site {
         return Err(CoverageGraphError::SiteMismatch {
             expected: site.to_owned(),

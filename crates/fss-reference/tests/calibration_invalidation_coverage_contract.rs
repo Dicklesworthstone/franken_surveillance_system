@@ -165,15 +165,28 @@ fn record(
 }
 
 fn setup(name: &str, owner_asserted: bool) -> TestResult<(Fixture, [ContentDigest; 2])> {
+    setup_with_east(
+        name,
+        owner_asserted,
+        &JPEG.repeat(20),
+        FileFormatHint::JpegStream,
+    )
+}
+
+fn setup_with_east(
+    name: &str,
+    owner_asserted: bool,
+    east_bytes: &[u8],
+    east_format: FileFormatHint,
+) -> TestResult<(Fixture, [ContentDigest; 2])> {
     let mut fixture = Fixture::new(name)?;
+    let west_bytes = JPEG.repeat(20);
     let mut imports = Vec::new();
-    for sensor in [EAST, WEST] {
-        imports.push(fixture.ingest(
-            sensor,
-            &JPEG.repeat(20),
-            FileFormatHint::JpegStream,
-            Some(1_000_000_000),
-        )?);
+    for (sensor, bytes, format) in [
+        (EAST, east_bytes, east_format),
+        (WEST, west_bytes.as_slice(), FileFormatHint::JpegStream),
+    ] {
+        imports.push(fixture.ingest(sensor, bytes, format, Some(1_000_000_000))?);
     }
     let calibration = subject("withdraw-coverage-v1", 1);
     let binding = bindings()?;
@@ -458,5 +471,73 @@ fn corrupt_withdrawal_or_approval_fails_closed_but_does_not_poison_earlier_prefi
         assert!(complete(&history.snapshot_at(before.position)?)?);
         assert!(history.snapshot_at(history.head()).is_err());
     }
+    Ok(())
+}
+
+#[test]
+fn historical_movie_witness_is_inspectable_but_cannot_certify_coverage() -> TestResult {
+    let bytes = include_bytes!("../../fss-cli/tests/fixtures/quiet-gap.mkv");
+    let (fixture, _) = setup_with_east(
+        "legacy-movie-coverage",
+        false,
+        bytes,
+        FileFormatHint::MkvAvc,
+    )?;
+    let current = read(&fixture)?;
+    let old = current
+        .coverage
+        .iter()
+        .find(|item| item.record.sensor_id == EAST)
+        .ok_or("legacy movie")?;
+    assert!(!old.record.presentation_timing_checked && old.movie_timing_unverified);
+    // The original v1–7 bytes and their unsafe witness are still available for inspection.
+    let gap_start = fss_core::TimestampNs(4_000_000_000);
+    let gap_end = fss_core::TimestampNs(6_000_000_000);
+    assert!(
+        old.record.zones[0]
+            .witnesses
+            .iter()
+            .any(|w| w.covered.earliest <= gap_start && w.covered.latest >= gap_end)
+    );
+    assert_eq!(
+        ContentDigest::sha256(&old.record.to_bytes()),
+        old.payload_digest
+    );
+    let orientation = orient_deployment(&current, &request()?, &OrientLimits::default())?;
+    let assessed = orientation.coverage.ok_or("assessments")?;
+    let east = assessed
+        .zones
+        .iter()
+        .find(|z| z.sensor_id.as_deref() == Some(EAST))
+        .ok_or("east zone")?;
+    assert_eq!(east.state, ZoneCoverageState::NotObservable);
+    assert!(east.witnesses.is_empty() && east.window.is_none());
+    assert!(
+        east.gaps
+            .iter()
+            .any(|gap| gap.contains("presentation timing"))
+    );
+    let west = assessed
+        .zones
+        .iter()
+        .find(|z| z.sensor_id.as_deref() == Some(WEST))
+        .ok_or("west zone")?;
+    assert_eq!(west.state, ZoneCoverageState::Covered);
+    let window = west.window.ok_or("independent JPEG witness")?;
+    let metadata = fss_reference::coverage_graph::read_coverage_head(
+        fixture.deployment.root(),
+        &OrientLimits::default(),
+    )?;
+    assert!(!metadata.doctor_inspected);
+    let graph = coverage_single_points_during(&metadata, window)?;
+    assert_eq!(graph.answer.zones[0].observers, vec![WEST]);
+    let during_gap = fss_core::CaptureInterval::new(gap_start, gap_end)?;
+    assert!(
+        coverage_single_points_during(&metadata, during_gap)?
+            .answer
+            .zones[0]
+            .observers
+            .is_empty()
+    );
     Ok(())
 }

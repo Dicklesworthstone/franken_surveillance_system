@@ -109,6 +109,84 @@ pub struct RetainedCoverage {
     /// Verified owner withdrawal of this record's exact calibration basis at the requested
     /// committed prefix. Historical record bytes and provenance remain unchanged.
     pub calibration_invalidation: Option<ContentDigest>,
+    /// This legacy interval lacks a movie timing check or cannot establish a non-movie origin.
+    pub movie_timing_unverified: bool,
+}
+
+impl RetainedCoverage {
+    /// Whether a positive witness from this record can enter a decision-bearing projection.
+    #[must_use]
+    pub const fn supports_coverage_decisions(&self) -> bool {
+        self.calibration_invalidation.is_none() && !self.movie_timing_unverified
+    }
+}
+
+/// Bound legacy records to authenticated file metadata at their analysis basis. Cache only
+/// the classification. Source packets, movie sample tables and original file bytes stay sealed.
+#[derive(Default)]
+pub(super) struct LegacyImportTiming<'a> {
+    completions: BTreeMap<&'a str, &'a fss_core::EvidenceDeltaBatch>,
+    movies: BTreeMap<ContentDigest, bool>,
+}
+
+impl<'a> LegacyImportTiming<'a> {
+    pub(super) fn index(&mut self, batch: &'a fss_core::EvidenceDeltaBatch) {
+        self.completions.insert(batch.batch_id.as_str(), batch);
+    }
+
+    pub(super) fn unverified(
+        &mut self,
+        record: &CoverageRecord,
+        deletions: &crate::deletion::DeletionIndex,
+        mut read_metadata: impl FnMut(ContentDigest) -> Result<Vec<u8>, super::DeploymentReadError>,
+    ) -> Result<bool, super::DeploymentReadError> {
+        use crate::ingest::retained::{
+            MAX_RETAINED_PAYLOAD_BYTES, RetainedReadLimits, completion_digests,
+        };
+        if record.presentation_timing_checked
+            || record.zones.iter().all(|zone| zone.witnesses.is_empty())
+        {
+            return Ok(false);
+        }
+        let identity = record.import_identity.to_text();
+        let Some(hex) = identity.strip_prefix("sha256:") else {
+            return Ok(true);
+        };
+        let id = format!("batch:file-import:{hex}:manifest");
+        let Some(batch) = self.completions.get(id.as_str()) else {
+            return Ok(true);
+        };
+        if batch.new_anchor.commit_sequence > record.basis.commit_sequence
+            || deletions.import(record.import_identity).is_some()
+        {
+            return Ok(true);
+        }
+        let (root, metadata) = completion_digests(batch, hex)
+            .map_err(|e| super::corrupt(format!("coverage import {identity} completion: {e}")))?;
+        if root != record.import_root
+            || deletions.object(root).is_some()
+            || deletions.object(metadata).is_some()
+        {
+            return Ok(true);
+        }
+        if let Some(movie) = self.movies.get(&metadata) {
+            return Ok(*movie);
+        }
+        let manifest = crate::ingest::FileImportManifest::decode_metadata(
+            &read_metadata(metadata)?,
+            metadata,
+            RetainedReadLimits {
+                max_source_bytes: u64::MAX,
+                max_chunk_bytes: MAX_RETAINED_PAYLOAD_BYTES,
+                max_segment_bytes: MAX_RETAINED_PAYLOAD_BYTES,
+            },
+        )
+        .map_err(|e| super::corrupt(format!("coverage import {identity} metadata: {e}")))?;
+        // Only the admitted elementary streams and JPEG have no movie presentation clock.
+        let requires_check = !matches!(manifest.format.as_str(), "annexb" | "hevc" | "mjpeg");
+        self.movies.insert(metadata, requires_check);
+        Ok(requires_check)
+    }
 }
 
 /// Index every withdrawn historical generation, including ones followed by a new adoption.
@@ -565,6 +643,9 @@ pub(super) fn assess(
         }
         let mut calibration_invalidations = BTreeSet::new();
         for index in &current {
+            if records[*index].movie_timing_unverified {
+                gaps.push(format!("{label}: coverage record {} lacks verified movie presentation timing. Reanalyse the retained source before using this interval.", records[*index].payload_digest));
+            }
             if let Some(invalidation) = records[*index].calibration_invalidation {
                 calibration_invalidations.insert(invalidation);
                 gaps.push(format!(
@@ -582,7 +663,7 @@ pub(super) fn assess(
             .iter()
             .copied()
             .filter(|index| {
-                records[*index].calibration_invalidation.is_none()
+                records[*index].supports_coverage_decisions()
                     && !evidence_unattributed
                     && newest.is_none_or(|newest| records[*index].record.analysed.latest >= newest)
             })
@@ -607,7 +688,7 @@ pub(super) fn assess(
         let Some(freshest) = fresh.last().copied() else {
             let analysed = current
                 .iter()
-                .filter(|index| records[**index].calibration_invalidation.is_none())
+                .filter(|index| records[**index].supports_coverage_decisions())
                 .map(|index| records[*index].record.analysed.latest.0)
                 .max()
                 .unwrap_or_default();
@@ -619,6 +700,9 @@ pub(super) fn assess(
                     "{label}: stale: every retained coverage record of this pipeline generation \
                      uses an invalidated calibration."
                 )
+            } else if current.iter().all(|index| !records[*index].supports_coverage_decisions()) {
+                assessment.state = ZoneCoverageState::NotObservable;
+                format!("{label}: not observable: no eligible witness establishes this interval.")
             } else if evidence_unattributed {
                 format!(
                     "{label}: stale: newer retained evidence could not be attributed to sensors \
@@ -642,7 +726,8 @@ pub(super) fn assess(
             }
         }
         let freshest_zone = zone_of(freshest, &scope);
-        if records[latest].calibration_invalidation.is_some() {
+        if !records[latest].supports_coverage_decisions() {
+            assessment.basis = Some(records[freshest].record.basis.clone());
             // When an independent valid record preserves this window, describe that record's
             // geometry, never the withdrawn record's formerly current pose.
             assessment.pose_provenance = records[freshest].record.pose_provenance;
@@ -663,7 +748,7 @@ pub(super) fn assess(
         // Every current witness, ordered by its certain window.
         let mut witnesses: Vec<(usize, &ZoneCoverage, &ZoneWitness)> = Vec::new();
         for index in &current {
-            if records[*index].calibration_invalidation.is_some() {
+            if !records[*index].supports_coverage_decisions() {
                 continue;
             }
             if let Some(zone) = zone_of(*index, &scope) {
