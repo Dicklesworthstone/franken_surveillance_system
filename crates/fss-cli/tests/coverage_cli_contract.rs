@@ -1225,8 +1225,8 @@ fn stream_capacity_uses_cold_custody_and_reports_routing_failures_without_changi
     let preview = report(&watch(&root, &id, &[])?)?;
     let approval = preview.get("coverage")?.get("approval_digest")?.text()?;
     success(&watch(&root, &id, &["--retain-coverage", approval])?);
-    // Cold queries must use retained custody after the original import path disappears.
-    fs::remove_file(directory.0.join("capacity.mjpeg"))?;
+    // The import helper has already removed the source. All planning reads use retained custody.
+    assert!(!directory.0.join("capacity.mjpeg").try_exists()?);
     let original = tree_digest(&root)?;
     let run = |during: &str, extra: &[&str]| -> TestResult<Output> {
         Ok(Command::new(env!("CARGO_BIN_EXE_fss-event"))
