@@ -2802,8 +2802,7 @@ fn compile_capsule(
             affordance_id: AFFORDANCE_REORIENT.to_owned(),
             operation: "session.orient",
             target: deployment_handle.clone(),
-            rationale: "Re-orient once the ledger head advances past this capsule's anchor."
-                .to_owned(),
+            rationale: "Re-orient after the next ledger commit.".to_owned(),
             class: AffordanceClass::Wait,
             supported_worlds: all_worlds.clone(),
             required_capability: CAPABILITY_SITUATION_READ,
