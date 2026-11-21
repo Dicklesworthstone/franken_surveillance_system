@@ -90,11 +90,9 @@ fn warning(label: &str) -> TestResult<AntiPatternWarning> {
 fn unavailable_memory_is_not_an_observed_empty_history() -> TestResult {
     let unavailable = project(None)?;
     let empty = project(Some(&[]))?;
-    assert!(
-        unavailable
-            .unknown
-            .iter()
-            .any(|value| value.contains("no absence of harmful history"))
+    assert_eq!(
+        unavailable.unknown,
+        ["Advisory memory unavailable. Prior harm unknown."]
     );
     assert!(unavailable.cells.is_empty());
     assert!(unavailable.proof_roots.is_empty());
