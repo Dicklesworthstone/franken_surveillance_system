@@ -610,5 +610,5 @@ fn incorrect_reader_length_and_hash_cannot_bypass_canonical_object_verification(
     Ok(())
 }
 
-#[path = "jpeg_tests.rs"]
+#[path = "tests/jpeg.rs"]
 mod jpeg;

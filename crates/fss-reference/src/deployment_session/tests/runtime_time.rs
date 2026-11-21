@@ -153,12 +153,28 @@ fn refusal_after_live_admission_preserves_the_watermark_across_a_cold_owner() ->
 }
 
 #[test]
-fn later_open_retries_retain_the_original_lease_workspace_mission_and_narrowed_grants() -> TestResult
-{
+fn later_open_retries_preserve_the_opening_and_refuse_a_wider_workspace() -> TestResult {
     let fixture = Fixture::new("runtime-opening-retry", SITE)?;
+    let authority = fixture.authority_digests()?;
     let clock = Clock::new(&fixture.root, START);
     let request = open_request()?;
     let opened = open_session(clock.context(), &request)?;
+    let before = retained(&fixture.root)?;
+    let retry_time = TimestampNs(START + 50_000);
+    clock.set(retry_time.0);
+    let retry = open_session(clock.context(), &request)?;
+    assert_eq!(retry.session, opened.session);
+    assert_eq!(retry.mission, opened.mission);
+    assert_eq!(retry.mission_root, opened.mission_root);
+    assert_eq!(retry.revision, opened.revision);
+    assert_eq!(
+        retained(&fixture.root)?,
+        RetainedSessionState {
+            last_observed_at: retry_time,
+            ..before.clone()
+        }
+    );
+
     let mut capabilities = opened.session.capabilities.clone();
     assert!(capabilities.remove("CAP-AGENT-FEEDBACK-001"));
     let mut journal = SessionJournal::open(&fixture.root)?;
@@ -171,27 +187,37 @@ fn later_open_retries_retain_the_original_lease_workspace_mission_and_narrowed_g
             capabilities,
             privacy_scope: opened.session.privacy_scope.clone(),
         },
-        TimestampNs(START),
+        retry_time,
     )?;
     journal.commit_pin()?;
     drop(journal);
-    let before = retained(&fixture.root)?;
-    clock.set(START + 50_000);
-    let retry = open_session(clock.context(), &request)?;
-    assert_eq!(retry.session, narrowed);
-    assert_eq!(retry.mission, opened.mission);
-    assert_eq!(retry.mission_root, opened.mission_root);
-    assert_eq!(retry.revision, opened.revision);
-    assert_eq!(retry.session.created_at_ns, START);
-    assert_eq!(retry.session.expires_at_ns, opened.session.expires_at_ns);
-    let after = retained(&fixture.root)?;
-    assert_eq!(after.opening_digest, before.opening_digest);
-    assert_eq!(after.spent_tokens, before.spent_tokens);
-    assert_eq!(after.last_observed_at, TimestampNs(START + 50_000));
-    relative_opening_retries_keep_deadlines_and_progress()?;
+
+    let refusal_time = TimestampNs(START + 60_000);
+    clock.set(refusal_time.0);
+    let refused = open_session(clock.context(), &request);
+    assert!(
+        matches!(&refused, Err(DeploymentSessionError::SessionStale(reason)) if reason == "workspace unavailable"),
+        "{refused:?}"
+    );
+    let recovered = inspect_session_bytes(
+        &journal_bytes(&fixture.root)?,
+        DurableSessionLimits::default(),
+        WorkClaimLimits::default(),
+    )?;
+    assert_eq!(
+        recovered.sessions,
+        [RetainedSessionState {
+            session: narrowed,
+            last_observed_at: refusal_time,
+            ..before
+        }]
+    );
+    assert_eq!(recovered.workspace_revisions, [opened.revision]);
+    assert_eq!(fixture.authority_digests()?, authority);
     Ok(())
 }
 
+#[test]
 fn relative_opening_retries_keep_deadlines_and_progress() -> TestResult {
     use crate::agent_session::checkpoint::journal::coordination::investigations::{
         InvestigationChange, InvestigationError,

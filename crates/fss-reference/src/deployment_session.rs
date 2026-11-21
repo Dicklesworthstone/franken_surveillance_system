@@ -1892,8 +1892,9 @@ fn validate_open(request: &OpenSessionRequest) -> Result<(), DeploymentSessionEr
 ///
 /// The mission record is published root-last first, then the session and its revision-zero
 /// workspace are committed to the session journal and the journal root is pinned. An identical
-/// request at the same head is an exact retry: the existing session and revision are returned and
-/// nothing new is committed.
+/// request at the same head can return the existing session and opening revision when the current
+/// grants still permit that workspace. Admission may advance the persisted clock or mark expiry.
+/// An exact retry preserves the opening lease, workspace history and cumulative budget.
 pub fn open_session(
     root: impl SessionRoot,
     request: &OpenSessionRequest,

@@ -6454,17 +6454,21 @@ fn revalidation_refusal_before_the_anchor_moved_is_refused_typed_by_the_guard()
     let mut journal = EffectJournal::new();
     let plan = prepare(&decision, &receipt, &harness.authority, &mut journal, name)?;
     let mut provider = crate::ReferenceAlertProvider::with_provider_id("provider:thzlz:unmoved");
-    // Step 7 of revalidation refuses a prepare-time head outside the ledger's history; the plan
-    // still names the prepared anchor and the ledger has not moved.
+    // Revalidation refuses a prepare-time head outside the ledger's history. The plan still
+    // names the prepared anchor and the ledger has not moved.
     let mut rewritten = plan.clone();
     rewritten.prepared_head_digest =
         fss_core::ContentDigest::sha256(b"thzlz:rewritten-prepared-head");
+    let prepared_at = journal
+        .operation(&plan.intent.operation_id)
+        .ok_or(fss_core::ContractError::NotFound)?
+        .prepared_at;
     let refused = crate::dispatch_reference_alert(
         &rewritten,
         &harness.authority,
         &harness.objects,
         crate::ReferenceProviderBehavior::Deliver,
-        AlertDispatchTimes::new(TimestampNs(50), TimestampNs(60)),
+        AlertDispatchTimes::new(TimestampNs(prepared_at.0 + 1), TimestampNs(prepared_at.0 + 2)),
         &mut journal,
         &mut provider,
     );
