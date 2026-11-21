@@ -109,15 +109,15 @@ pub struct RetainedCoverage {
     /// Verified owner withdrawal of this record's exact calibration basis at the requested
     /// committed prefix. Historical record bytes and provenance remain unchanged.
     pub calibration_invalidation: Option<ContentDigest>,
-    /// This legacy interval lacks a movie timing or confirmation check, or has uncertain origin.
-    pub movie_timing_unverified: bool,
+    /// This legacy interval lacks a recorded timing or confirmation check, or has uncertain origin.
+    pub recorded_timing_unverified: bool,
 }
 
 impl RetainedCoverage {
     /// Whether a positive witness from this record can enter a decision-bearing projection.
     #[must_use]
     pub const fn supports_coverage_decisions(&self) -> bool {
-        self.calibration_invalidation.is_none() && !self.movie_timing_unverified
+        self.calibration_invalidation.is_none() && !self.recorded_timing_unverified
     }
 }
 
@@ -143,7 +143,9 @@ impl<'a> LegacyImportTiming<'a> {
         use crate::ingest::retained::{
             MAX_RETAINED_PAYLOAD_BYTES, RetainedReadLimits, completion_digests,
         };
-        if record.legacy_movie_confirmation_unproven() {
+        if record.legacy_movie_confirmation_unproven()
+            || record.legacy_source_gap_confirmation_unproven()
+        {
             return Ok(true);
         }
         if record.presentation_timing_checked
@@ -646,8 +648,8 @@ pub(super) fn assess(
         }
         let mut calibration_invalidations = BTreeSet::new();
         for index in &current {
-            if records[*index].movie_timing_unverified {
-                gaps.push(format!("{label}: coverage record {} lacks verified movie presentation timing or confirmation across a cut. Reanalyse the retained source before using this interval.", records[*index].payload_digest));
+            if records[*index].recorded_timing_unverified {
+                gaps.push(format!("{label}: coverage record {} lacks verified presentation timing or same-run confirmation at a recorded gap. Reanalyse the retained source before using this interval.", records[*index].payload_digest));
             }
             if let Some(invalidation) = records[*index].calibration_invalidation {
                 calibration_invalidations.insert(invalidation);

@@ -265,14 +265,45 @@ fn a_source_gap_makes_later_capture_time_unreliable() -> TestResult {
             door.witnesses[0].first_segment,
             door.witnesses[0].last_segment
         ),
-        (4, 7)
+        (4, 5)
     );
     assert_eq!(
         reasons(door),
         vec![
             ("background_warmup", 0, 3),
+            ("confirmation_latency", 6, 7),
             ("capture_time_unreliable_after_gap", 8, 15)
         ]
+    );
+    assert_eq!(
+        record.source_gap_confirmation,
+        Some(SourceGapConfirmation {
+            first_unreliable_segment: 8,
+            lookahead_frames: 2,
+        })
+    );
+    assert!(!record.legacy_source_gap_confirmation_unproven());
+    assert_eq!(
+        CoverageRecord::from_bytes(&record.to_bytes(), record.digest())?,
+        record
+    );
+    let mut historic = record.clone();
+    historic.source_gap_confirmation = None;
+    historic.analysis_digest = ContentDigest::sha256(b"analysis");
+    assert!(historic.legacy_source_gap_confirmation_unproven());
+    assert_ne!(historic.identity(), record.identity());
+    assert_eq!(
+        CoverageRecord::from_bytes(&historic.to_bytes(), historic.digest())?,
+        historic
+    );
+    let mut overstated = record;
+    overstated.source_gap_confirmation = Some(SourceGapConfirmation {
+        first_unreliable_segment: 7,
+        lookahead_frames: 2,
+    });
+    assert_eq!(
+        overstated.validate(),
+        Err(ContractError::CoverageUncertified)
     );
     Ok(())
 }

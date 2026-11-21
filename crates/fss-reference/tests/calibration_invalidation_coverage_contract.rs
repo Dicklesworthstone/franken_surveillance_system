@@ -42,7 +42,8 @@ use fss_reference::ingest::recorded_coverage::{
 };
 use fss_reference::ingest::recorded_decode::{ComponentInterpretation, retained_source_capsule};
 use fss_reference::ingest::recorded_watch::{
-    WatchDetectorConfig, WatchLimits, WatchPlan, WatchReport, WatchTrackerConfig, WatchZone,
+    WatchDetectorConfig, WatchLimits, WatchOptions, WatchPlan, WatchReport, WatchTrackerConfig,
+    WatchZone,
 };
 use fss_reference::ingest::{FileFormatHint, RetainedFileImport, RetainedReadLimits};
 use support::{Fixture, TestResult};
@@ -492,7 +493,7 @@ fn historical_movie_witness_is_inspectable_but_cannot_certify_coverage() -> Test
         .iter()
         .find(|item| item.record.sensor_id == EAST)
         .ok_or("legacy movie")?;
-    assert!(!old.record.presentation_timing_checked && old.movie_timing_unverified);
+    assert!(!old.record.presentation_timing_checked && old.recorded_timing_unverified);
     // The original v1–7 bytes and their unsafe witness are still available for inspection.
     let gap_start = fss_core::TimestampNs(4_000_000_000);
     let gap_end = fss_core::TimestampNs(6_000_000_000);
@@ -546,6 +547,111 @@ fn historical_movie_witness_is_inspectable_but_cannot_certify_coverage() -> Test
 }
 
 #[test]
+fn source_gap_confirmation_cannot_borrow_post_gap_frames_and_reopens_correctly() -> TestResult {
+    let mut fixture = Fixture::new("explicit-source-gap-confirmation")?;
+    let mut stream = JPEG.repeat(8);
+    stream.extend_from_slice(b"missing camera data");
+    stream.extend_from_slice(&JPEG.repeat(8));
+    let id = fixture.ingest(
+        EAST,
+        &stream,
+        FileFormatHint::JpegStream,
+        Some(1_000_000_000),
+    )?;
+    let plan = WatchPlan {
+        import_identity: id,
+        interpretation: ComponentInterpretation::Grayscale,
+        first_segment: 0,
+        segment_count: 16,
+        zones: vec![WatchZone {
+            zone_id: "door".to_owned(),
+            x: 0,
+            y: 0,
+            width: 1,
+            height: 1,
+        }],
+        detector: WatchDetectorConfig::default(),
+        tracker: WatchTrackerConfig::default(),
+    };
+    let limits = WatchLimits::default();
+    assert!(WatchReport::analyze(&fixture.deployment, &plan, &limits, &fixture.cx).is_err());
+    let analyze = |f: &Fixture| {
+        WatchReport::analyze_with_health(
+            &f.deployment,
+            &plan,
+            &limits,
+            None,
+            WatchOptions {
+                tolerate_decode_refusals: true,
+            },
+            None,
+            &f.cx,
+        )
+    };
+    let report = analyze(&fixture)?;
+    assert_eq!(report.frames().len(), 16);
+    let corrected = report.coverage();
+    let gap = corrected
+        .source_gap_confirmation
+        .ok_or("missing gap receipt")?;
+    assert_eq!((gap.first_unreliable_segment, gap.lookahead_frames), (8, 2));
+    let [witness] = corrected.zones[0].witnesses.as_slice() else {
+        return Err("expected one pre-gap witness".into());
+    };
+    assert_eq!((witness.first_segment, witness.last_segment), (4, 5));
+    let window = witness.covered;
+
+    // A historical version can name the gap without proving its lookahead.
+    let mut historic = corrected.clone();
+    historic.source_gap_confirmation = None;
+    historic.analysis_digest = ContentDigest::sha256(b"historical-explicit-gap-receipt");
+    let historic_bytes = historic.to_bytes();
+    let old_approval = approval_digest(&[&historic]);
+    retain_coverage(
+        &mut fixture.deployment,
+        &[&historic],
+        old_approval,
+        &fixture.cx,
+    )?;
+    let old = read(&fixture)?;
+    assert_eq!(old.coverage[0].record.to_bytes(), historic_bytes);
+    assert!(old.coverage[0].recorded_timing_unverified);
+    assert!(
+        coverage_single_points_during(&old, window)?.answer.zones[0]
+            .observers
+            .is_empty()
+    );
+
+    let report = analyze(&fixture)?;
+    let fresh = report.coverage();
+    assert!(retain_coverage(&mut fixture.deployment, &[fresh], old_approval, &fixture.cx).is_err());
+    retain_coverage(
+        &mut fixture.deployment,
+        &[fresh],
+        approval_digest(&[fresh]),
+        &fixture.cx,
+    )?;
+    let current = read(&fixture)?;
+    assert_eq!(
+        coverage_single_points_during(&current, window)?
+            .answer
+            .zones[0]
+            .observers,
+        [EAST]
+    );
+    let later = fss_core::CaptureInterval::new(
+        fss_core::TimestampNs(window.latest.0 + 1),
+        fss_core::TimestampNs(window.latest.0 + 1),
+    )?;
+    assert!(
+        coverage_single_points_during(&current, later)?.answer.zones[0]
+            .observers
+            .is_empty()
+    );
+    Ok(())
+}
+
+#[test]
 fn older_gap_receipt_stays_readable_and_reanalysis_restores_only_supported_windows() -> TestResult {
     let mut fixture = Fixture::new("legacy-timed-movie-coverage")?;
     let import = fixture.ingest(
@@ -592,7 +698,7 @@ fn older_gap_receipt_stays_readable_and_reanalysis_restores_only_supported_windo
     let old = read(&fixture)?;
     assert_eq!(old.coverage[0].payload_digest, legacy_digest);
     assert_eq!(old.coverage[0].record.to_bytes(), legacy.to_bytes());
-    assert!(old.coverage[0].movie_timing_unverified);
+    assert!(old.coverage[0].recorded_timing_unverified);
     assert!(
         coverage_single_points_during(&old, before_gap)?
             .answer

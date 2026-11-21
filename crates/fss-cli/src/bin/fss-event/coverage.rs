@@ -319,6 +319,18 @@ fn record(value: &CoverageRecord) -> String {
     if value.presentation_confirmation_checked {
         fields.push(("presentation_confirmation_checked", "true".to_owned()));
     }
+    if let Some(gap) = value.source_gap_confirmation {
+        fields.push((
+            "source_gap_confirmation",
+            object(&[
+                (
+                    "first_unreliable_segment",
+                    gap.first_unreliable_segment.to_string(),
+                ),
+                ("lookahead_frames", gap.lookahead_frames.to_string()),
+            ]),
+        ));
+    }
     if let Some(provenance) = pose_provenance(value) {
         fields.push(("pose_provenance", provenance));
     }

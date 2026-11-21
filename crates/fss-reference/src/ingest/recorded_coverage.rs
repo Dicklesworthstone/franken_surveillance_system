@@ -159,6 +159,7 @@ const RECORD_VERSION_CALIBRATION_GUARD: u32 = 6;
 const RECORD_VERSION_SENSOR_HEALTH: u32 = 7;
 const RECORD_VERSION_CONTAINER_PRESENTATION: u32 = 8;
 const RECORD_VERSION_PRESENTATION_CONFIRMATION: u32 = 9;
+const RECORD_VERSION_SOURCE_GAP_CONFIRMATION: u32 = 10;
 /// Pose-uncertainty digest domain (bound into the corroborate camera analysis identity).
 pub const POSE_UNCERTAINTY_DOMAIN: &str = "fss.coverage_pose_uncertainty.v1";
 /// Canonical record domain.
@@ -682,6 +683,15 @@ pub struct ZoneCoverage {
     pub pose_robustness: Option<PoseRobustness>,
 }
 
+/// The first explicit gap within a timed analysis and its admitted confirmation lookahead.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SourceGapConfirmation {
+    /// Incoming segment whose capture time and continuity are no longer established.
+    pub first_unreliable_segment: u64,
+    /// Number of later frames required to confirm a new track.
+    pub lookahead_frames: u32,
+}
+
 /// Everything one analysed recording retains about coverage.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CoverageRecord {
@@ -691,6 +701,8 @@ pub struct CoverageRecord {
     /// Confirmation for a movie witness was bounded by the same continuous presentation run.
     /// Version 8 checked adjacency but could use later frames to confirm across an uncertain cut.
     pub presentation_confirmation_checked: bool,
+    /// The receipt certifies that no witness used confirmation across this source gap.
+    pub source_gap_confirmation: Option<SourceGapConfirmation>,
     /// Producing pipeline.
     pub source: CoverageSource,
     /// Exact import.
@@ -1057,13 +1069,28 @@ pub fn build_coverage_with(
     {
         return Err(ContractError::InvalidIdentifier);
     }
-    let timed_input;
+    // Once an explicit source gap occurs, later indices cannot predict capture time.
+    let time_known = input.capture_time_label == OPERATOR_TIME_LABEL;
+    let first_gap = input
+        .segment_gaps
+        .iter()
+        .enumerate()
+        .skip(1)
+        .find(|(_, gap)| **gap)
+        .map(|(index, _)| index);
+    let lookahead_frames = input.confirmation_hits.saturating_sub(1);
+    let latency = lookahead_frames as usize;
+    let source_gap_confirmation = first_gap
+        .filter(|&gap| time_known && input.first_segment < gap && gap <= input.last_segment)
+        .map(|gap| SourceGapConfirmation {
+            first_unreliable_segment: gap as u64,
+            lookahead_frames,
+        });
     if !extras.presentation_timing_checked && !extras.presentation_breaks.is_empty() {
         return Err(ContractError::InvalidIdentifier);
     }
-    let input = if !extras.presentation_timing_checked {
-        input
-    } else {
+    let mut analysis_digest = input.analysis_digest;
+    if extras.presentation_timing_checked {
         if extras.presentation_breaks.windows(2).any(|w| w[0] >= w[1])
             || extras
                 .presentation_breaks
@@ -1075,16 +1102,30 @@ pub fn build_coverage_with(
         // A corrected record must not reuse the retention slot of a historical bridged record.
         let mut key = CanonicalEncoder::new();
         key.text("fss.recorded_coverage.presentation_breaks.v2");
-        key.digest(input.analysis_digest);
+        key.digest(analysis_digest);
         key.u64(extras.presentation_breaks.len() as u64);
         for &segment in &extras.presentation_breaks {
             key.u64(segment as u64);
         }
+        analysis_digest = ContentDigest::sha256(&key.finish());
+    }
+    if let Some(gap) = source_gap_confirmation {
+        let mut key = CanonicalEncoder::new();
+        key.text("fss.recorded_coverage.source_gap_confirmation.v1");
+        key.digest(analysis_digest);
+        key.u64(gap.first_unreliable_segment);
+        key.u32(gap.lookahead_frames);
+        analysis_digest = ContentDigest::sha256(&key.finish());
+    }
+    let timed_input;
+    let input = if extras.presentation_timing_checked || source_gap_confirmation.is_some() {
         timed_input = CoverageInput {
-            analysis_digest: ContentDigest::sha256(&key.finish()),
+            analysis_digest,
             ..input.clone()
         };
         &timed_input
+    } else {
+        input
     };
     if let Some(summary) = &extras.sensor_health {
         summary.validate()?;
@@ -1131,18 +1172,6 @@ pub fn build_coverage_with(
     for frame in input.frames {
         analysed = hull(analysed, frame.capture)?;
     }
-    // Capture time is trustworthy only for operator-hinted imports, and only up to the first
-    // source gap after segment 0: a gap means frames were lost, so later indices no longer
-    // predict capture time.
-    let time_known = input.capture_time_label == OPERATOR_TIME_LABEL;
-    let first_gap = input
-        .segment_gaps
-        .iter()
-        .enumerate()
-        .skip(1)
-        .find(|(_, gap)| **gap)
-        .map(|(index, _)| index);
-    let latency = (input.confirmation_hits.max(1) - 1) as usize;
     let count = input.frames.len();
     let mut zones = Vec::with_capacity(input.zones.len());
     for (zone_index, zone) in input.zones.iter().enumerate() {
@@ -1256,6 +1285,7 @@ pub fn build_coverage_with(
             } else if position - epoch_start < BACKGROUND_WARMUP_FRAMES {
                 Some(UncoveredReason::BackgroundWarmup)
             } else if confirmation_end >= count
+                || first_gap.is_some_and(|gap| input.frames[confirmation_end].segment >= gap)
                 || crosses_presentation_cut()
                 || input.frames[position + 1..=confirmation_end]
                     .iter()
@@ -1341,6 +1371,7 @@ pub fn build_coverage_with(
     let record = CoverageRecord {
         presentation_timing_checked: extras.presentation_timing_checked,
         presentation_confirmation_checked: extras.presentation_timing_checked,
+        source_gap_confirmation,
         source: input.source,
         import_identity: input.import_identity,
         import_root: input.import_root,
@@ -1364,6 +1395,19 @@ pub fn build_coverage_with(
 }
 
 impl CoverageRecord {
+    /// Older receipts can expose pre-gap witnesses without proving their confirmation was in time.
+    #[must_use]
+    pub fn legacy_source_gap_confirmation_unproven(&self) -> bool {
+        self.source_gap_confirmation.is_none()
+            && self.zones.iter().any(|zone| {
+                !zone.witnesses.is_empty()
+                    && zone
+                        .uncovered
+                        .iter()
+                        .any(|gap| gap.reason == UncoveredReason::CaptureTimeUnreliableAfterGap)
+            })
+    }
+
     /// Whether a historical movie receipt could have relied on confirmation beyond a cut.
     #[must_use]
     pub fn legacy_movie_confirmation_unproven(&self) -> bool {
@@ -1416,6 +1460,11 @@ impl CoverageRecord {
             || self.zones.iter().any(|zone| zone.visibility.is_some());
         let masked_samples = self.masked_samples();
         e.bytes(RECORD_MAGIC);
+        if let Some(gap) = self.source_gap_confirmation {
+            e.u32(RECORD_VERSION_SOURCE_GAP_CONFIRMATION);
+            e.u64(gap.first_unreliable_segment);
+            e.u32(gap.lookahead_frames);
+        }
         if self.presentation_confirmation_checked {
             e.u32(RECORD_VERSION_PRESENTATION_CONFIRMATION);
         } else if self.presentation_timing_checked {
@@ -1551,6 +1600,16 @@ impl CoverageRecord {
             return Err(ContractError::InvalidIdentifier);
         }
         let header = d.u32()?;
+        let (source_gap_confirmation, header) = if header == RECORD_VERSION_SOURCE_GAP_CONFIRMATION
+        {
+            let gap = SourceGapConfirmation {
+                first_unreliable_segment: d.u64()?,
+                lookahead_frames: d.u32()?,
+            };
+            (Some(gap), d.u32()?)
+        } else {
+            (None, header)
+        };
         let presentation_confirmation_checked = header == RECORD_VERSION_PRESENTATION_CONFIRMATION;
         let presentation_timing_checked =
             header == RECORD_VERSION_CONTAINER_PRESENTATION || presentation_confirmation_checked;
@@ -1728,6 +1787,7 @@ impl CoverageRecord {
         let record = Self {
             presentation_timing_checked,
             presentation_confirmation_checked,
+            source_gap_confirmation,
             source,
             import_identity,
             import_root,
@@ -1757,6 +1817,11 @@ impl CoverageRecord {
         if self.sensor_id.is_empty()
             || (self.presentation_confirmation_checked && !self.presentation_timing_checked)
             || (self.presentation_timing_checked && self.capture_time_label != OPERATOR_TIME_LABEL)
+            || self.source_gap_confirmation.is_some_and(|gap| {
+                self.capture_time_label != OPERATOR_TIME_LABEL
+                    || gap.first_unreliable_segment <= self.first_segment
+                    || gap.first_unreliable_segment > self.last_segment
+            })
             || self.first_segment > self.last_segment
             || self.zones.len() > MAX_COVERAGE_ZONES
         {
@@ -1922,6 +1987,14 @@ impl CoverageRecord {
                 }
             }
             for witness in &zone.witnesses {
+                if self.source_gap_confirmation.is_some_and(|gap| {
+                    witness
+                        .last_segment
+                        .checked_add(u64::from(gap.lookahead_frames))
+                        .is_none_or(|last| last >= gap.first_unreliable_segment)
+                }) {
+                    return Err(ContractError::CoverageUncertified);
+                }
                 if let Some(summary) = health_summary {
                     let frames: Vec<_> = summary
                         .observations()

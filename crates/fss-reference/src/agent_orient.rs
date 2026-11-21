@@ -1354,7 +1354,7 @@ impl DeploymentHistory {
                     .map_err(|error| {
                         corrupt(format!("coverage record {digest} privacy basis: {error}"))
                     })?;
-            let movie_timing_unverified =
+            let recorded_timing_unverified =
                 legacy_timing.unverified(&record, &deletions, |metadata| {
                     reader.read_object(
                         objects,
@@ -1365,7 +1365,7 @@ impl DeploymentHistory {
                     )
                 })?;
             coverage.push(RetainedCoverage {
-                movie_timing_unverified,
+                recorded_timing_unverified,
                 calibration_invalidation: invalidated_calibrations.for_record(&record),
                 record,
                 payload_digest: digest,
@@ -2778,7 +2778,9 @@ fn compile_capsule(
         } else {
             // Record the inspection scope in both the frame and the envelope. Reserve
             // mandatory risk entries for diagnosed hazards.
-            why.push("Only committed metadata was inspected. Spool health is unverified.".to_owned());
+            why.push(
+                "Only committed metadata was inspected. Spool health is unverified.".to_owned(),
+            );
             degradation.push(
                 "The full spool doctor was not run; the attention verdict is conservative. Only committed metadata was verified."
                     .to_owned(),

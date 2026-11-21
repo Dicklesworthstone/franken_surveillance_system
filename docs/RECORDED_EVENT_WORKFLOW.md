@@ -381,6 +381,13 @@ Earlier movie receipts lacking this check and carrying gaps or undecoded frames 
 inspectable. They cannot support agent or graph coverage decisions until the original watch
 or corroboration is rerun and its new coverage digest is approved.
 
+When an operator-timed recording declares a source gap inside the selected range, the
+`source_gap_confirmation` receipt names the first unreliable segment and the confirmation
+lookahead. The final frame needed to confirm any pre-gap witness must precede that segment.
+Older receipts that expose witnesses and identify unreliable capture after a source gap
+remain readable. Reanalysis and a new approval are required before those receipts can
+support a coverage decision.
+
 ### Geometric ground-zone visibility (fss-2h5zq.53)
 
 Being inside the image is a 2D statement; a ground zone behind a wall, or beyond the camera's
