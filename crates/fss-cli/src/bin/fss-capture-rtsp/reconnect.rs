@@ -186,7 +186,9 @@ Repeated native source checks share one original --source-work allowance per att
 Optional durable campaign history: --history-root NEW_DIRECTORY explicitly retains bounded\n\
 campaign metadata in a separate root-last immutable object store. Its path and whole-run\n\
 storage, record, metadata and work ceilings change the outer approval. Nothing is retained\n\
-there by default. Every start is durable BEFORE camera admission; every native observation\n\
+there by default. With explicit owner consent, preview reads only the history parent's\n\
+path metadata. The frozen destination is rechecked before opening the history writer.\n\
+Every start is durable BEFORE camera admission; every native observation\n\
 and controller decision is durable BEFORE a successor. A separate record seals completion.\n\
 History failure stops capture. Existing history is never adopted implicitly or repaired.\n\
 Only the separately approved exact --continue-history-* mode may reopen the selected prefix.\n\
@@ -493,6 +495,9 @@ impl ReconnectPlan {
             .sum();
         if let Some(minimum) = &out.minimum_sources {
             minimum.validate(&out)?;
+        }
+        if let Some(history) = &mut out.history {
+            history.prepare_root(&base)?;
         }
         if let Some(history) = &out.history {
             history.validate(&out)?;

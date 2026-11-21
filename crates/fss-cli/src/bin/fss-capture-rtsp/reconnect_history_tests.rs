@@ -212,6 +212,120 @@ fn history_parser_refuses_partial_overflow_duplicate_and_overlapping_grants() {
     );
 }
 
+#[test]
+fn history_parent_read_requires_valid_owner_consent_and_a_directory() {
+    let directory = Directory::new();
+    let root = &directory.0;
+    let missing = root.join("missing/history");
+    let mut values = BTreeMap::from([(
+        "--history-root".into(),
+        missing.to_str().expect("fixture path").into(),
+    )]);
+    let lexical = history::Config::take(&mut values).unwrap().unwrap();
+    assert_eq!(lexical.root, missing);
+    assert!(values.is_empty());
+
+    let mut input = history_args(root);
+    set(&mut input, "--history-root", missing);
+    let index = input
+        .iter()
+        .position(|part| part == "--owner-authorized")
+        .unwrap();
+    input.drain(index..index + 2);
+    assert_eq!(
+        ReconnectPlan::parse(&input).err(),
+        Some("required option missing")
+    );
+    set(&mut input, "--owner-authorized", "no");
+    assert_eq!(
+        ReconnectPlan::parse(&input).err(),
+        Some("explicit owner, plaintext and original-retention approval required")
+    );
+    set(&mut input, "--owner-authorized", "yes");
+    assert_eq!(
+        ReconnectPlan::parse(&input).err(),
+        Some("ERR-CAPTURE-RTSP-ROOT-001")
+    );
+    let file = root.join("file");
+    std::fs::write(&file, b"not a history parent").unwrap();
+    set(&mut input, "--history-root", file.join("history"));
+    assert_eq!(
+        ReconnectPlan::parse(&input).err(),
+        Some("ERR-CAPTURE-RTSP-ROOT-001")
+    );
+    assert!(!root.join("missing").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn aliased_history_path_preserves_approval_and_publishes_to_the_frozen_root() {
+    use std::os::unix::fs::symlink;
+
+    let directory = Directory::new();
+    let root = &directory.0;
+    let destination = root.join("destination");
+    let alias = root.join("alias");
+    std::fs::create_dir(&destination).unwrap();
+    symlink(&destination, &alias).unwrap();
+    let canonical = destination.join("history");
+    let mut input = history_args(root);
+    set(&mut input, "--history-root", &canonical);
+    let direct = ReconnectPlan::parse(&input).unwrap();
+    set(&mut input, "--history-root", alias.join("history"));
+    let mut aliased = ReconnectPlan::parse(&input).unwrap();
+    assert_eq!(aliased.digest().unwrap(), direct.digest().unwrap());
+    assert_eq!(aliased.preview().unwrap(), direct.preview().unwrap());
+    assert!(!canonical.exists());
+    let approval = direct.digest().unwrap();
+    aliased.approve = Some(approval);
+    let config = aliased.history.as_ref().unwrap();
+    let mut recorder = history::Recorder::new(config, &aliased).unwrap();
+    let first = recorder.start(1).unwrap();
+    assert_eq!(first.records, 1);
+    assert_eq!(first.approval, approval);
+    assert_eq!(
+        first.plan,
+        config.campaign(&aliased).unwrap().digest().unwrap()
+    );
+    assert!(canonical.is_dir());
+}
+
+#[cfg(unix)]
+#[test]
+fn retargeted_history_parent_refuses_new_and_continued_execution_before_writes() {
+    use std::os::unix::fs::symlink;
+
+    let directory = Directory::new();
+    let root = &directory.0;
+    let original = root.join("original");
+    let other = root.join("other");
+    let alias = root.join("alias");
+    for parent in [&original, &other] {
+        std::fs::create_dir(parent).unwrap();
+    }
+    symlink(&original, &alias).unwrap();
+    let mut input = history_args(root);
+    set(&mut input, "--history-root", alias.join("history"));
+    let mut fresh = ReconnectPlan::parse(&input).unwrap();
+    let approval = fresh.approval_digest().unwrap();
+    fresh.approve = Some(approval);
+    let mut resumed = ReconnectPlan::parse(&continuation_args_from(input.clone())).unwrap();
+    resumed.approve = Some(resumed.approval_digest().unwrap());
+
+    std::fs::remove_file(&alias).unwrap();
+    symlink(&other, &alias).unwrap();
+    for prepared in [&mut fresh, &mut resumed] {
+        assert_eq!(execute(prepared), Err("ERR-CAPTURE-RTSP-ROOT-001"));
+    }
+    let mut changed = ReconnectPlan::parse(&input).unwrap();
+    assert_ne!(changed.approval_digest().unwrap(), approval);
+    changed.approve = Some(approval);
+    assert_eq!(execute(&mut changed), Err("ERR-CAPTURE-RTSP-APPROVAL-001"));
+    assert!(!original.join("history").exists());
+    assert!(!other.join("history").exists());
+    assert!(!root.join("archive.attempt-0001").exists());
+}
+
 #[derive(Default)]
 struct Ordered {
     events: Vec<String>,

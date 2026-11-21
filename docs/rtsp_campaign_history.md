@@ -41,17 +41,20 @@ publications. A new camera session replenishes neither work nor retained
 capacity. The record ceiling must admit two records per planned attempt plus one
 terminal record. The maximum campaign is still 16 attempts.
 
-The destination must be a new absolute directory with an existing canonical
-parent path, separate from every archive, pin journal, source store and credential
-file. A symlinked parent that changes the approved path refuses before directory
-creation. The native camera owners retain their existing path, custody, secret,
-deadline, publication and resource checks.
+The destination must be a new absolute directory with an existing directory as
+its parent, separate from every archive, pin journal, source store and credential
+file. A parent alias such as macOS's `/var` is accepted when it resolves to the
+approved canonical destination. The recorder checks the submitted path and the
+canonical destination before creating or reopening the history store. A changed
+resolution refuses before the writer opens.
 
-First run the complete command without `--approve`. Planning does not create the
-history directory, read credentials or connect to the camera. The preview's
-`campaign_history` object reports the frozen history plan digest and every
-ceiling. Its `approval` binds the history destination and limits as well as the
-unchanged child capture plans. Repeat the exact command with that outer approval.
+First run the complete command without `--approve`. After validating
+`--owner-authorized yes` and the capture options, the planner reads metadata for
+the submitted history path's parent to resolve it. Preview creates no directory,
+reads no credential or media bytes, and opens no camera connection. Its
+`campaign_history` object reports the canonical history path, frozen plan digest
+and ceilings. The outer `approval` binds that canonical destination, the history
+limits and the child capture plans. Repeat the command with that outer approval.
 An old reconnect approval or an individual child's approval cannot enable
 history retention.
 

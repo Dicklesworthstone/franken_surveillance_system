@@ -22,11 +22,13 @@ use fss_reference::rtsp::campaign_history::{
     NativeAttemptObservation, VerifiedCampaignHistory,
 };
 
+use super::super::plan::Options;
 use super::{ReconnectPlan, positive};
 
 const ERROR: &str = "ERR-CAPTURE-RTSP-HISTORY-001";
 const ROOT: &str = "ERR-CAPTURE-RTSP-ROOT-001";
 const AUTHORITY: &str = "ERR-CAPTURE-RTSP-AUTHORITY-001";
+const READ_MEDIA: &str = "CAP-READ-MEDIA-001";
 const OUTPUT: &str = "ERR-CAPTURE-RTSP-OUTPUT-001";
 const FORMAT: &str = "fss.rtsp_campaign_history_cli.v1";
 const POLICY: &str = "fss.rtsp_campaign_history_cli.v1:explicit-metadata-retention:\
@@ -64,6 +66,7 @@ Native catalog, journal and source coordinates are retained observations, not cu
 #[derive(Clone, Debug)]
 pub(super) struct Config {
     pub(super) root: PathBuf,
+    requested_root: PathBuf,
     limits: CampaignHistoryLimits,
     storage_bytes: u64,
     work: u64,
@@ -100,12 +103,6 @@ impl Config {
                 .remove("--history-root")
                 .ok_or("--history-root required")?,
         )?;
-        // Resolve the parent once. Every later stage records, compares and publishes this path, and on
-        // macOS the temp root is itself a symlink (`/var` -> `/private/var`), so leaving it lexical makes
-        // the recorded path disagree with the resolved one and the first write is refused as Denied.
-        let parent = std::fs::canonicalize(root.parent().ok_or("--history-root parent")?)
-            .map_err(|_| "--history-root parent must exist")?;
-        let root = parent.join(root.file_name().ok_or("--history-root name")?);
         let defaults = CampaignHistoryLimits::default();
         let mut bounded = |key: &str, default: u64, maximum: u64| {
             values
@@ -131,6 +128,7 @@ impl Config {
             )?,
         };
         let result = Self {
+            requested_root: root.clone(),
             root,
             limits,
             storage_bytes: bounded("--history-storage-bytes", MAX_STORAGE, MAX_STORAGE)?,
@@ -145,6 +143,29 @@ impl Config {
             .validate()
             .map_err(|_| "history storage limits refused")?;
         Ok(Some(result))
+    }
+
+    /// A parsed native plan proves the operator supplied the affirmative owner
+    /// declaration. Pair that declaration with the exact requested history path
+    /// for a read-only parent lookup. Publication requires the outer approval.
+    pub(super) fn prepare_root(&mut self, capture: &Options) -> Result<(), &'static str> {
+        let context = ContextAuthority::new_root(RootAuthoritySpec {
+            trace_id: "trace:rtsp-campaign-history".into(),
+            operation_id: OperationId::parse("operation:rtsp-campaign-history")
+                .map_err(|_| AUTHORITY)?,
+            principal: capture.principal.clone(),
+            capabilities: vec![READ_MEDIA.into()],
+            deadline: None,
+            priority: 10,
+            budgets: BudgetVector::default(),
+            privacy_scope: "privacy:owner-rtsp-campaign-metadata".into(),
+            retention_scope: "retention:explicit-rtsp-campaign-history".into(),
+            anchor_universe: capture.digest()?,
+            generation: capture.recording_config().scope.generation,
+        })
+        .map_err(|_| AUTHORITY)?;
+        self.root = resolve_parent(&self.requested_root, || check_read(&context))?;
+        Ok(())
     }
 
     fn storage(&self) -> LocalPublicationLimits {
@@ -241,7 +262,7 @@ impl Config {
             duration_limited: plan.capture_duration_ns.is_some(),
             attempts,
         };
-        campaign.validate().map_err(|e| { eprintln!("DBG validate {e:?}"); ERROR })?;
+        campaign.validate().map_err(|_| ERROR)?;
         Ok(campaign)
     }
 
@@ -273,6 +294,32 @@ impl Config {
             ("save_each_pin_independently", "true".into()),
         ]))
     }
+    fn revalidate_destination(
+        &self,
+        plan: &ReconnectPlan,
+        authority: &Authority,
+    ) -> Result<(), &'static str> {
+        let resolve = |path: &Path| resolve_parent(path, || authority.check());
+        for output in plan.output_paths()? {
+            if output != self.root && !separate(&self.root, &resolve(output)?) {
+                return Err(ROOT);
+            }
+        }
+        for attempt in &plan.attempts {
+            if let Some(auth) = &attempt.authentication
+                && !separate(&self.root, &resolve(&auth.credential_file)?)
+            {
+                return Err(ROOT);
+            }
+        }
+        // An approved alias is fine while it still names the frozen write path.
+        if resolve(&self.requested_root)? != self.root
+            || (self.requested_root != self.root && resolve(&self.root)? != self.root)
+        {
+            return Err(ROOT);
+        }
+        Ok(())
+    }
 }
 
 struct Authority {
@@ -294,7 +341,7 @@ impl Authority {
         expected: Option<CampaignPin>,
         retain: bool,
     ) -> Result<Self, &'static str> {
-        let mut capabilities = vec!["ADP-REPLAY-001".into(), "CAP-READ-MEDIA-001".into()];
+        let mut capabilities = vec!["ADP-REPLAY-001".into(), READ_MEDIA.into()];
         if retain {
             capabilities.extend([
                 "CAP-OBJECT-STAGE-001".into(),
@@ -327,17 +374,15 @@ impl Authority {
     }
 
     fn check(&self) -> Result<(), &'static str> {
-        self.context.validate().map_err(|_| AUTHORITY)?;
-        if self.context.cancellation_reason.is_some()
-            || !self.context.has_capability("CAP-READ-MEDIA-001")
-            || (self.retain
-                && ![
-                    "CAP-OBJECT-STAGE-001",
-                    "CAP-OBJECT-PUBLISH-001",
-                    "CAP-RETENTION-COMMIT-001",
-                ]
-                .iter()
-                .all(|cap| self.context.has_capability(cap)))
+        check_read(&self.context)?;
+        if self.retain
+            && ![
+                "CAP-OBJECT-STAGE-001",
+                "CAP-OBJECT-PUBLISH-001",
+                "CAP-RETENTION-COMMIT-001",
+            ]
+            .iter()
+            .all(|cap| self.context.has_capability(cap))
         {
             return Err(AUTHORITY);
         }
@@ -365,13 +410,25 @@ impl CampaignAuthority for Authority {
     }
 }
 
-fn resolved(path: &Path, authority: &Authority) -> Result<PathBuf, &'static str> {
-    authority.check()?;
+fn check_read(context: &ContextAuthority) -> Result<(), &'static str> {
+    context.validate().map_err(|_| AUTHORITY)?;
+    if context.cancellation_reason.is_some() || !context.has_capability(READ_MEDIA) {
+        return Err(AUTHORITY);
+    }
+    Ok(())
+}
+
+fn resolve_parent(
+    path: &Path,
+    check: impl Fn() -> Result<(), &'static str>,
+) -> Result<PathBuf, &'static str> {
+    check()?;
     let parent = fs::canonicalize(path.parent().ok_or(ROOT)?).map_err(|_| ROOT)?;
-    authority.check()?;
+    check()?;
     if !fs::metadata(&parent).map_err(|_| ROOT)?.is_dir() {
         return Err(ROOT);
     }
+    check()?;
     Ok(parent.join(path.file_name().ok_or(ROOT)?))
 }
 
@@ -393,13 +450,10 @@ pub(super) struct ContinuationSeed {
 
 impl Recorder {
     pub(super) fn new(config: &Config, plan: &ReconnectPlan) -> Result<Self, &'static str> {
-        eprintln!("DBG Recorder::new");
-        config.validate(plan).map_err(|e| { eprintln!("DBG config.validate {e}"); e })?;
-        let campaign = config.campaign(plan).map_err(|e| { eprintln!("DBG campaign {e}"); e })?;
-        eprintln!("DBG A");
-        let writer = CampaignWriter::new(campaign.clone(), config.limits).map_err(|e| { eprintln!("DBG writer {e:?}"); ERROR })?;
-        eprintln!("DBG B");
-        let mut authority = Authority::new(
+        config.validate(plan)?;
+        let campaign = config.campaign(plan)?;
+        let writer = CampaignWriter::new(campaign.clone(), config.limits).map_err(|_| ERROR)?;
+        let authority = Authority::new(
             &campaign.principal,
             campaign.approval,
             campaign.digest().map_err(|_| ERROR)?,
@@ -408,26 +462,8 @@ impl Recorder {
             None,
             true,
         )?;
-        eprintln!("DBG C");
-        let root = resolved(&config.root, &authority)?;
-        // The canonical history graph binds the resolved path from here on. Do not compare it back to
-        // the configured text: on macOS the temp root is itself a symlink (`/var` -> `/private/var`), so
-        // an ordinary path never compares equal and every campaign run refused with ROOT.
-        for output in plan.output_paths()? {
-            eprintln!("DBG out {output:?}");
-            if output != config.root && !separate(&root, &resolved(output, &authority)?) {
-                eprintln!("DBG notseparate {output:?}");
-                return Err(ROOT);
-            }
-        }
-        for attempt in &plan.attempts {
-            if let Some(auth) = &attempt.authentication
-                && !separate(&root, &resolved(&auth.credential_file, &authority)?)
-            {
-                return Err(ROOT);
-            }
-        }
-        authority.root = root.clone();
+        config.revalidate_destination(plan, &authority)?;
+        let root = &config.root;
         authority.check()?;
         let mut directory = fs::DirBuilder::new();
         #[cfg(unix)]
@@ -436,17 +472,15 @@ impl Recorder {
             directory.mode(0o700);
         }
         // Exclusive new directory; no adoption, reuse, recovery or mutable resume pointer.
-        directory.create(&root).map_err(|_| ROOT)?;
+        directory.create(root).map_err(|_| ROOT)?;
         authority.check()?;
         fs::File::open(root.parent().ok_or(ROOT)?)
             .and_then(|parent| parent.sync_all())
             .map_err(|_| ROOT)?;
         authority.check()?;
         let cx =
-            ReplayCx::from_context_authority(&authority.context, &root).map_err(|_| AUTHORITY)?;
-        eprintln!("DBG D {root:?}");
-        let publisher = LocalRootPublisher::open(&root, config.storage()).map_err(|e| { eprintln!("DBG publisher {e:?}"); ERROR })?;
-        eprintln!("DBG E");
+            ReplayCx::from_context_authority(&authority.context, root).map_err(|_| AUTHORITY)?;
+        let publisher = LocalRootPublisher::open(root, config.storage()).map_err(|_| ERROR)?;
         authority.check()?;
         Ok(Self {
             writer,
@@ -466,12 +500,11 @@ impl Recorder {
         expected: CampaignPin,
     ) -> Result<(Self, ContinuationSeed), &'static str> {
         config.validate(plan)?;
-        let campaign = config.campaign(plan).map_err(|e| { eprintln!("DBG campaign {e}"); e })?;
+        let campaign = config.campaign(plan)?;
         if !campaign.continue_after_success && !plan.continue_retry_history {
             return Err(ERROR);
         }
-        eprintln!("DBG B");
-        let mut authority = Authority::new(
+        let authority = Authority::new(
             &campaign.principal,
             campaign.approval,
             campaign.digest().map_err(|_| ERROR)?,
@@ -480,32 +513,12 @@ impl Recorder {
             Some(expected),
             true,
         )?;
-        eprintln!("DBG C");
-        let root = resolved(&config.root, &authority)?;
-        if root != config.root {
-            return Err(ROOT);
-        }
-        for output in plan.output_paths()? {
-            eprintln!("DBG out {output:?}");
-            if output != config.root && !separate(&root, &resolved(output, &authority)?) {
-                eprintln!("DBG notseparate {output:?}");
-                return Err(ROOT);
-            }
-        }
-        for attempt in &plan.attempts {
-            if let Some(auth) = &attempt.authentication
-                && !separate(&root, &resolved(&auth.credential_file, &authority)?)
-            {
-                return Err(ROOT);
-            }
-        }
-        authority.root = root.clone();
+        config.revalidate_destination(plan, &authority)?;
+        let root = &config.root;
         authority.check()?;
         let cx =
-            ReplayCx::from_context_authority(&authority.context, &root).map_err(|_| AUTHORITY)?;
-        eprintln!("DBG D {root:?}");
-        let publisher = LocalRootPublisher::open(&root, config.storage()).map_err(|e| { eprintln!("DBG publisher {e:?}"); ERROR })?;
-        eprintln!("DBG E");
+            ReplayCx::from_context_authority(&authority.context, root).map_err(|_| AUTHORITY)?;
+        let publisher = LocalRootPublisher::open(root, config.storage()).map_err(|_| ERROR)?;
         authority.check()?;
         let mut work = WorkBudget::new(config.work);
         let writer = CampaignWriter::resume_from_prefix(
@@ -557,7 +570,7 @@ impl Recorder {
                 &self.cx,
                 &mut self.work,
             )
-            .map_err(|e| { eprintln!("DBG start_attempt {e:?}"); ERROR })
+            .map_err(|_| ERROR)
     }
 
     pub(super) fn finish(
