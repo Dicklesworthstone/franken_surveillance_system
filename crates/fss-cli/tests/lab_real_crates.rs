@@ -5,6 +5,8 @@
 
 use fss_core::region::{ContextAuthority, RootAuthoritySpec};
 use fss_core::{AgentView, BudgetVector, ContentDigest, KnowledgeState, OperationId, PrincipalId};
+use fss_object::SpoolLimits;
+use fss_publication::LocalPublicationLimits;
 use fss_reference::agent_orient::{
     CLAIM_COVERAGE, OrientLimits, OrientRequest, orient_deployment, read_deployment,
 };
@@ -75,18 +77,40 @@ fn reopen(root: &Path) -> TestResult<ReferenceDeployment> {
     Ok(ReferenceDeployment::reopen(root, "site:lab", &cx)?)
 }
 
-/// (scenario, envelope, event disposition, absence certified, transient indeterminate)
-const EXPECTED: [(&str, &str, &str, &str, &str); 6] = [
+/// (scenario, envelope, event disposition, absence certified, transient indeterminate,
+///  knowledge absence JSON snippet, knowledge corroboration label, expects non-empty coverage gaps)
+const EXPECTED: [(&str, &str, &str, &str, &str, &str, &str, bool); 6] = [
     // Quiet's complete witness is retained in a committed source coverage record and certified
     // by both readers (fss-tch7u; see `durable_reader_agrees_with_every_report`).
-    ("quiet", "certified_quiet", "quiet", "true", "false"),
-    ("raccoon", "benign_activity", "benign", "false", "false"),
+    (
+        "quiet",
+        "certified_quiet",
+        "quiet",
+        "true",
+        "false",
+        r#""absence":"certified""#,
+        r#""corroboration":"not_applicable""#,
+        false,
+    ),
+    (
+        "raccoon",
+        "benign_activity",
+        "benign",
+        "false",
+        "false",
+        r#""absence":{"not_certifiable":"activity_present"}"#,
+        r#""corroboration":"not_applicable""#,
+        false,
+    ),
     (
         "intrusion",
         "corroborated_threat",
         "corroborated_threat",
         "false",
         "false",
+        r#""absence":{"not_certifiable":"threat_present"}"#,
+        r#""corroboration":"corroborated""#,
+        false,
     ),
     (
         "sneaky",
@@ -94,6 +118,9 @@ const EXPECTED: [(&str, &str, &str, &str, &str); 6] = [
         "protected_residual",
         "false",
         "false",
+        r#""absence":{"not_certifiable":"coverage_gap"}"#,
+        r#""corroboration":"single_source""#,
+        true,
     ),
     (
         "lost-ack",
@@ -101,6 +128,9 @@ const EXPECTED: [(&str, &str, &str, &str, &str); 6] = [
         "corroborated_threat",
         "false",
         "true",
+        r#""absence":{"not_certifiable":"threat_present"}"#,
+        r#""corroboration":"corroborated""#,
+        false,
     ),
     (
         "corrupt-source",
@@ -108,13 +138,26 @@ const EXPECTED: [(&str, &str, &str, &str, &str); 6] = [
         "protected_residual",
         "false",
         "false",
+        r#""absence":{"not_certifiable":"source_corrupt"}"#,
+        r#""corroboration":"not_applicable""#,
+        true,
     ),
 ];
 
 #[test]
 fn every_report_matches_the_deployment_it_left_on_disk() -> TestResult {
     let directory = Directory::new("disk")?;
-    for (scenario, envelope, disposition, absence, transient) in EXPECTED {
+    for (
+        scenario,
+        envelope,
+        disposition,
+        absence,
+        transient,
+        knowledge_absence,
+        knowledge_corroboration,
+        expects_gaps,
+    ) in EXPECTED
+    {
         let root = directory.0.join(scenario);
         let output = lab(&["run", scenario], &root)?;
         assert!(
@@ -137,6 +180,56 @@ fn every_report_matches_the_deployment_it_left_on_disk() -> TestResult {
             transient,
             "{scenario}"
         );
+        assert!(
+            report.contains(knowledge_absence),
+            "{scenario}: missing expected knowledge absence {knowledge_absence} in {report}"
+        );
+        assert!(
+            report.contains(knowledge_corroboration),
+            "{scenario}: missing expected knowledge corroboration {knowledge_corroboration} in {report}"
+        );
+        if expects_gaps {
+            assert!(
+                !report.contains(r#""coverage_gaps":[]"#),
+                "{scenario}: expected non-empty coverage_gaps in {report}"
+            );
+        } else {
+            assert!(
+                report.contains(r#""coverage_gaps":[]"#),
+                "{scenario}: expected empty coverage_gaps in {report}"
+            );
+        }
+
+        // Independently inspect the raw ledger journal and publication store before reopening the
+        // full ReferenceDeployment, proving the report reflects the real crates on disk.
+        let report_seq: u64 = field(&report, "ledger_sequence")?.parse()?;
+        let publication = field(&report, "publication_root")?;
+        let journal = fss_ledger::inspect(root.join("ledger").join("journal.fssj"))?;
+        assert!(
+            journal.incomplete_tail().is_none(),
+            "{scenario}: unexpected incomplete ledger tail"
+        );
+        assert_eq!(
+            journal.records().last().map(|rec| rec.sequence()),
+            Some(report_seq),
+            "{scenario}: raw ledger journal sequence differs from report"
+        );
+        {
+            let limits = LocalPublicationLimits::new(
+                1024,
+                1024,
+                1024,
+                2048,
+                SpoolLimits::new(4096, 64 * 1024 * 1024, 16 * 1024 * 1024, 4096),
+            );
+            let inspection = fss_publication::inspect(root.join("objects"), limits)?;
+            assert!(
+                inspection
+                    .visible_roots()
+                    .any(|visible| visible.root.to_string() == publication),
+                "{scenario}: LocalPublication inspection does not expose publication root {publication}"
+            );
+        }
 
         // The report's identities are what the real stores hold.
         let deployment = reopen(&root)?;
@@ -151,7 +244,6 @@ fn every_report_matches_the_deployment_it_left_on_disk() -> TestResult {
             anchor.state_root.to_string(),
             "{scenario}"
         );
-        let publication = field(&report, "publication_root")?;
         assert!(
             deployment
                 .publisher()
@@ -252,5 +344,55 @@ fn a_missing_root_and_an_unknown_scenario_are_refused() -> TestResult {
     assert_eq!(unknown.status.code(), Some(2));
     assert!(unknown.stdout.is_empty());
     assert!(String::from_utf8(unknown.stderr)?.contains("ERR-CLI-MALFORMED-VALUE-001"));
+    Ok(())
+}
+
+#[test]
+fn non_empty_root_is_refused_without_modifying_existing_files() -> TestResult {
+    let directory = Directory::new("non-empty")?;
+    let sentinel = directory.0.join("operator-keep.txt");
+    std::fs::write(&sentinel, b"do-not-touch")?;
+
+    for args in [&["run", "quiet"][..], &["matrix"][..]] {
+        let output = lab(args, &directory.0)?;
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        let stderr = String::from_utf8(output.stderr)?;
+        assert!(
+            stderr.contains("ERR-LAB-ROOT-NOT-EMPTY-001"),
+            "{args:?}: {stderr}"
+        );
+        assert!(stderr.contains("root_not_empty"), "{args:?}: {stderr}");
+    }
+
+    assert_eq!(std::fs::read_dir(&directory.0)?.count(), 1);
+    assert_eq!(std::fs::read(&sentinel)?, b"do-not-touch");
+    Ok(())
+}
+
+#[test]
+fn matrix_is_byte_identical_across_fresh_roots_and_covers_all_six_scenarios() -> TestResult {
+    let directory = Directory::new("matrix-det")?;
+    let first = lab(&["matrix"], &directory.0.join("matrix-a"))?;
+    let second = lab(&["matrix"], &directory.0.join("matrix-b"))?;
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    assert!(
+        second.status.success(),
+        "{}",
+        String::from_utf8_lossy(&second.stderr)
+    );
+    assert_eq!(first.stdout, second.stdout);
+    let body = String::from_utf8(first.stdout)?;
+    assert!(body.starts_with(r#"{"schema":"fss.lab.matrix.v1","reports":["#));
+    for (scenario, ..) in EXPECTED {
+        assert!(
+            body.contains(&format!(r#""scenario":"{scenario}""#)),
+            "matrix output missing scenario {scenario}"
+        );
+    }
     Ok(())
 }
