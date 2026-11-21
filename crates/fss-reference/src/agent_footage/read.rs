@@ -10,7 +10,7 @@ use crate::ingest::file_publication::FilePublicationPlan;
 use crate::ingest::retained::RetainedReadLimits;
 use crate::ingest::{ADP_FILE_ROW_ID, FileImportManifest};
 use fss_core::{CanonicalDecode, EvidenceDelta, EvidenceDeltaBatch, Plane};
-use fss_object::ObjectManifest;
+use fss_object::{CorruptionKind, ObjectManifest, SpoolError};
 use fss_publication::{
     ROOT_REACHABILITY_DELTA_PREFIX, ROOT_REACHABILITY_FAMILY, SlotName, root_reachability_batch_id,
     root_reachability_object_id, root_record_bytes,
@@ -111,13 +111,15 @@ impl ReadAuthority<'_> {
         let bytes = self
             .history
             .wait_read_object(digest, max)
-            .map_err(|error| {
-                if max < self.limits.snapshot.max_object_bytes {
-                    FootageQueryError::OverBudget
-                } else {
-                    let _ = error;
-                    FootageQueryError::InvalidRecord
-                }
+            .map_err(|error| match error {
+                fss_publication::LocalPublicationError::Spool(
+                    SpoolError::Corrupt {
+                        kind: CorruptionKind::DeclaredLengthExceedsLimit { .. },
+                        ..
+                    }
+                    | SpoolError::ObjectTooLarge { .. },
+                ) if max < self.limits.snapshot.max_object_bytes => FootageQueryError::OverBudget,
+                _ => FootageQueryError::InvalidRecord,
             })?;
         self.budget
             .charge(bytes.len())

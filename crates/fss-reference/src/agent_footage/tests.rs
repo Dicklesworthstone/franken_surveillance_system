@@ -455,18 +455,20 @@ fn final_verification_spends_the_original_allowance_without_refilling() -> TestR
         max_metadata_bytes: measured.metadata_bytes_read as usize - 1,
         ..FootageQueryLimits::default()
     };
-    assert!(matches!(
-        query_footage(&root, &request, &limits, &mut |_| true),
-        Err(FootageQueryError::OverBudget)
-    ));
+    let result = query_footage(&root, &request, &limits, &mut |_| true);
+    assert!(
+        matches!(result, Err(FootageQueryError::OverBudget)),
+        "{result:?}"
+    );
     let limits = FootageQueryLimits {
         max_metadata_objects: measured.metadata_objects_read as usize - 1,
         ..FootageQueryLimits::default()
     };
-    assert!(matches!(
-        query_footage(&root, &request, &limits, &mut |_| true),
-        Err(FootageQueryError::OverBudget)
-    ));
+    let result = query_footage(&root, &request, &limits, &mut |_| true);
+    assert!(
+        matches!(result, Err(FootageQueryError::OverBudget)),
+        "{result:?}"
+    );
     Ok(())
 }
 
@@ -524,7 +526,14 @@ fn committed_deletion_during_final_replay_cannot_release_the_old_page() -> TestR
 fn last_admission_cannot_hide_changed_metadata_publication_or_tombstone() -> TestResult {
     for kind in ["metadata", "publication", "tombstone"] {
         let (root, _) = fixture(&format!("late-{kind}"))?;
-        let row = query(&root, &request()?)?.rows.remove(0);
+        let request = request()?;
+        let measured = query(&root, &request)?;
+        let limits = FootageQueryLimits {
+            max_metadata_bytes: measured.metadata_bytes_read as usize,
+            max_metadata_objects: measured.metadata_objects_read as usize,
+            ..FootageQueryLimits::default()
+        };
+        let row = &measured.rows[0];
         let identity = row.import_identity.to_text();
         let (_, identity) = identity.split_once(':').ok_or("import identity")?;
         let path = match kind {
@@ -553,26 +562,25 @@ fn last_admission_cannot_hide_changed_metadata_publication_or_tombstone() -> Tes
         );
         let mut changed = false;
         let mut failure = None;
-        let result = query_footage(
-            &root,
-            &request()?,
-            &FootageQueryLimits::default(),
-            &mut |stage| {
-                if stage == "footage:complete" && !changed {
-                    failure = fs::write(&path, replacement).err();
-                    changed = true;
-                }
-                true
-            },
-        );
+        let result = query_footage(&root, &request, &limits, &mut |stage| {
+            if stage == "footage:complete" && !changed {
+                failure = fs::write(&path, replacement).err();
+                changed = true;
+            }
+            true
+        });
         if let Some(error) = failure {
             return Err(error.into());
         }
         assert!(changed, "{kind} mutation was exercised");
-        assert!(
-            result.is_err(),
-            "{kind} changed after the earlier verification"
-        );
+        if kind == "tombstone" {
+            assert!(result.is_err(), "late tombstone must refuse the page");
+        } else {
+            assert!(
+                matches!(result, Err(FootageQueryError::InvalidRecord)),
+                "{kind} changed after the earlier verification: {result:?}"
+            );
+        }
         assert_eq!(bytes(&root)?, expected, "query must not repair {kind}");
     }
     Ok(())

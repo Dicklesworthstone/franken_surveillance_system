@@ -1008,7 +1008,7 @@ impl DeploymentHistory {
             cancelled: Some(cancelled),
         }
         .read_file(&directory.join(name), maximum)
-        .map_err(|_| corrupt(format!("source custody publication {slot} cannot be read")))?
+        .map_err(|error| corrupt(format!("source custody publication {slot} cannot be read: {error}")))?
         .ok_or_else(|| corrupt(format!("source custody publication {slot} is missing")))
     }
 
