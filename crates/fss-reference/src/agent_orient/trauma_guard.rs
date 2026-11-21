@@ -26,10 +26,9 @@ pub(super) fn project(
 ) -> Result<Projection, ContractError> {
     let mut result = Projection::default();
     let Some(warnings) = warnings else {
-        result.unknown.push(
-            "Advisory memory unavailable: no absence of harmful history established."
-                .to_owned(),
-        );
+        result
+            .unknown
+            .push("Advisory memory unavailable. Prior harm unknown.".to_owned());
         return Ok(result);
     };
     if warnings.len() > MAX_TRAUMA_WARNINGS {

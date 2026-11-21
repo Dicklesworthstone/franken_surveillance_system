@@ -2563,7 +2563,7 @@ fn compile_capsule(
     let mut alternatives = Vec::new();
     let mut residuals = vec![PossibleWorld {
         world_id: WORLD_UNOBSERVED_ACTIVITY.to_owned(),
-        description: "Activity outside retained evidence remains possible.".to_owned(),
+        description: "Unobserved activity is possible.".to_owned(),
         claim_ids: BTreeSet::from([CLAIM_COVERAGE.to_owned()]),
         evidence: vec![residual_evidence],
         consequence_severity: 4,
@@ -2802,7 +2802,7 @@ fn compile_capsule(
             affordance_id: AFFORDANCE_REORIENT.to_owned(),
             operation: "session.orient",
             target: deployment_handle.clone(),
-            rationale: "Re-orient after the next ledger commit.".to_owned(),
+            rationale: "On next commit.".to_owned(),
             class: AffordanceClass::Wait,
             supported_worlds: all_worlds.clone(),
             required_capability: CAPABILITY_SITUATION_READ,
@@ -3132,8 +3132,7 @@ fn site_coverage_cell(
     let Some(assessment) = coverage else {
         return cell(KnowledgeCellParams {
             claim_id: CLAIM_COVERAGE.to_owned(),
-            statement: "No CoverageWitness is retained: site activity is not observable, and a \
-                        missing event is not absence."
+            statement: "No CoverageWitness. Activity unobservable. Absence uncertified."
                 .to_owned(),
             knowledge_state: KnowledgeState::NotObservable,
             provenance: ProvenanceClass::Derived,

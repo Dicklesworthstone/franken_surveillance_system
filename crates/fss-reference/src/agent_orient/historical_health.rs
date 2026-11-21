@@ -481,10 +481,9 @@ pub(super) fn project(
     ));
     if suspected > 0 || incomplete > 0 || unavailable > 0 {
         let risk = format!(
-            "Historical heuristic diagnostics: {suspected} suspected_degradation; {incomplete} \
-             incomplete screens; {unavailable} deleted metadata/source. Current sensor health, \
-             outage, tamper, continuous coverage and certified absence are unproved; \
-             no_findings clears no earlier finding."
+            "Health history: {suspected} suspected_degradation, {incomplete} \
+             incomplete, {unavailable} deleted metadata/source. Current health, outage, \
+             tamper, continuous coverage and certified absence unproved. no_findings clears nothing."
         );
         projection.at_risk.push(risk.clone());
         projection.attention = attention_handle.map(|handle| AttentionItem {

@@ -312,24 +312,39 @@ fn cold_health_projection_and_follow_keep_old_suspicion_after_no_findings() -> T
 
     let pulse = orient_deployment(&current, &request(AgentView::Pulse)?, &limits)?;
     pulse.publication.verify()?;
+    for record in [&suspect, &clean] {
+        let handle = format!("fss://proof/{}", record.digest());
+        assert!(
+            pulse
+                .publication
+                .compression_receipt
+                .expansion_handles
+                .iter()
+                .any(|entry| entry.handle == handle
+                    && entry.purpose.contains("fss-event health read"))
+        );
+    }
     assert!(
         pulse.publication.context_pack.token_count <= u64::from(AgentView::Pulse.maximum_tokens())
     );
     assert!(pulse.publication.context_pack.items.iter().any(|item| {
         item.content
-            .contains("Historical heuristic diagnostics: 1 suspected_degradation")
+            .contains("Health history: 1 suspected_degradation")
     }));
+    assert!(
+        pulse
+            .publication
+            .context_pack
+            .items
+            .iter()
+            .any(|item| { item.content.contains("no_findings clears nothing") })
+    );
     assert!(pulse.publication.context_pack.items.iter().any(|item| {
-        item.content
-            .contains("no_findings clears no earlier finding")
-    }));
-    assert!(pulse.publication.context_pack.items.iter().any(|item| {
-        item.content
-            .contains("Current sensor health, outage, tamper")
+        item.content.contains("Current health, outage, tamper")
             && item
                 .content
-                .contains("continuous coverage and certified absence are unproved")
-            && item.content.contains("0 incomplete screens")
+                .contains("continuous coverage and certified absence unproved")
+            && item.content.contains("0 incomplete")
             && item.content.contains("0 deleted metadata/source")
     }));
     assert!(matches!(
@@ -410,7 +425,7 @@ fn metadata_reader_never_reads_native_trace_and_refuses_missing_or_overbounded_i
             .statement()
             .contains("reports incomplete")
     );
-    assert!(projection.at_risk[0].contains("1 incomplete screens"));
+    assert!(projection.at_risk[0].contains("1 incomplete"));
 
     let missing = read_inventory(
         deployment.ledger().batches(),
