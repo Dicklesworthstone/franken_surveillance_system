@@ -164,6 +164,7 @@ fn fixture_with_privacy(
         },
         &CoverageExtras {
             presentation_timing_checked: false,
+            presentation_confirmation_checked: false,
             presentation_breaks: Vec::new(),
             sensor_health: None,
             visibility: vec![Some(visibility.clone()), Some(visibility)],

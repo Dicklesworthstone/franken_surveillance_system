@@ -536,6 +536,10 @@ fn negative_witnesses_follow_retained_matroska_presentations_across_packet_loss(
             record.get("presentation_timing_checked")?,
             &Json::Bool(true)
         );
+        assert_eq!(
+            record.get("presentation_confirmation_checked")?,
+            &Json::Bool(true)
+        );
         let zone = &record.get("zones")?.items()?[0];
         let mut bounds = Vec::new();
         for witness in zone.get("witnesses")?.items()? {

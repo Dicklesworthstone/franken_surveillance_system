@@ -81,6 +81,7 @@ fn unproven_presentation_boundary_splits_negative_domains_and_retention_identity
     )?;
     assert!(!uninterrupted.presentation_timing_checked);
     assert!(checked.presentation_timing_checked);
+    assert!(checked.presentation_confirmation_checked);
     assert_ne!(checked.identity(), uninterrupted.identity());
     assert_eq!(checked.zones, uninterrupted.zones);
     assert_eq!(
@@ -98,8 +99,9 @@ fn unproven_presentation_boundary_splits_negative_domains_and_retention_identity
     assert_ne!(cut.identity(), uninterrupted.identity());
     let zone = &cut.zones[0];
     assert_eq!(zone.witnesses.len(), 2);
-    assert_eq!(zone.witnesses[0].last_segment, 11);
+    assert_eq!(zone.witnesses[0].last_segment, 9);
     assert_eq!(zone.witnesses[1].first_segment, 12);
+    assert!(reasons(zone).contains(&("confirmation_latency", 10, 11)));
     let boundary = zone
         .uncovered
         .iter()
@@ -114,6 +116,16 @@ fn unproven_presentation_boundary_splits_negative_domains_and_retention_identity
         cut,
         CoverageRecord::from_bytes(&cut.to_bytes(), cut.digest())?
     );
+    let mut legacy = cut.clone();
+    legacy.presentation_confirmation_checked = false;
+    let legacy_bytes = legacy.to_bytes();
+    let legacy = CoverageRecord::from_bytes(&legacy_bytes, legacy.digest())?;
+    assert_eq!(legacy_bytes, legacy.to_bytes());
+    assert!(legacy.legacy_movie_confirmation_unproven());
+    assert!(!cut.legacy_movie_confirmation_unproven());
+    let mut continuous_legacy = checked;
+    continuous_legacy.presentation_confirmation_checked = false;
+    assert!(!continuous_legacy.legacy_movie_confirmation_unproven());
     for bad in [vec![0], vec![24], vec![12, 12], vec![12, 9]] {
         assert!(
             build_coverage_with(
@@ -135,6 +147,33 @@ fn unproven_presentation_boundary_splits_negative_domains_and_retention_identity
         .ok_or("missing presentation boundary")?
         .capture = None;
     assert!(unbound.validate().is_err());
+    Ok(())
+}
+
+#[test]
+fn timed_movie_does_not_confirm_across_an_undecoded_segment() -> TestResult {
+    let decoded = frames((0..24).filter(|&index| index != 12))?;
+    let gaps = vec![false; 24];
+    let legacy = input(
+        &decoded,
+        &gaps,
+        OPERATOR_TIME_LABEL,
+        vec![zone(Vec::new(), true)],
+    );
+    let checked = build_coverage_with(
+        &legacy,
+        &CoverageExtras {
+            presentation_timing_checked: true,
+            ..CoverageExtras::default()
+        },
+    )?;
+    let zone = &checked.zones[0];
+    assert!(reasons(zone).contains(&("confirmation_latency", 10, 11)));
+    assert!(reasons(zone).contains(&("segment_not_decoded", 12, 12)));
+    assert_eq!(zone.witnesses[0].last_segment, 9);
+    assert_eq!(zone.witnesses[1].first_segment, 13);
+    let outside_movie = build_coverage(&legacy)?;
+    assert_eq!(outside_movie.zones[0].witnesses[0].last_segment, 11);
     Ok(())
 }
 

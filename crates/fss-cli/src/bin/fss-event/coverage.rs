@@ -316,6 +316,9 @@ fn record(value: &CoverageRecord) -> String {
     if value.presentation_timing_checked {
         fields.push(("presentation_timing_checked", "true".to_owned()));
     }
+    if value.presentation_confirmation_checked {
+        fields.push(("presentation_confirmation_checked", "true".to_owned()));
+    }
     if let Some(provenance) = pose_provenance(value) {
         fields.push(("pose_provenance", provenance));
     }

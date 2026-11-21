@@ -375,10 +375,11 @@ capsules. Media timestamps supply no new capture-clock authority. A known forwar
 ordered recording restarts foreground tracking, so confirmations cannot bridge missing input.
 An unsupported duration, including a Matroska block with no applicable declared duration,
 does not erase positive detections but cannot support an absence witness across that boundary.
-New checks on operator-timed movies carry `presentation_timing_checked: true` and a distinct
-analysis identity even when every sample is continuous. To obtain that check for an earlier
-movie, rerun the original watch or corroboration and approve its new coverage digest.
-The earlier receipt stays in the ledger.
+New receipts also carry `presentation_confirmation_checked: true`. Each negative witness
+uses its full confirmation window within the same continuous run of decoded presentations.
+Earlier movie receipts lacking this check and carrying gaps or undecoded frames stay
+inspectable. They cannot support agent or graph coverage decisions until the original watch
+or corroboration is rerun and its new coverage digest is approved.
 
 ### Geometric ground-zone visibility (fss-2h5zq.53)
 
