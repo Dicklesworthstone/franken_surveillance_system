@@ -175,6 +175,10 @@ fn committed_import_deletion_refuses_metadata_before_any_bytes_are_unlinked() ->
     let read_cx = context(f.deployment.root())?;
     let encoded = f.run.receipt_bytes()?;
     let record_digest = ContentDigest::sha256(&encoded);
+    let spool = f.deployment.publisher().spool();
+    assert_eq!(spool.read(record_digest)?, encoded);
+    let object_path = spool.object_path(record_digest);
+    let stored_bytes = fs::read(&object_path)?;
     let plan = plan_deletion(&f.deployment, f.request.import_identity, &f.cx)?;
     assert!(plan.blockers.is_empty());
     f.cx.set_cancel_at_checkpoint(STAGE_DELETION_RECORD_APPENDED);
@@ -190,10 +194,7 @@ fn committed_import_deletion_refuses_metadata_before_any_bytes_are_unlinked() ->
     );
     // The metadata bytes still exist: refusal follows committed deletion authority, not a
     // missing-file accident or opportunistic repair/recovery during the read.
-    assert_eq!(
-        fs::read(f.deployment.publisher().spool().object_path(record_digest))?,
-        encoded
-    );
+    assert_eq!(fs::read(object_path)?, stored_bytes);
     let before = snapshot(f.deployment.root())?;
     let limits = ReportCatalogLimits::default();
     let source = ImmutableRetainedSource::open(f.deployment.root(), limits.read, &read_cx)?;

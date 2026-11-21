@@ -2830,13 +2830,21 @@ fn metadata_query_skips_untyped_model_receipts_and_keeps_absence_unknown() -> Te
         assert_eq!(result.snapshot.source_coverage.len(), 1);
         assert!(result.snapshot.source_coverage[0].verdict.is_err());
         assert!(result.snapshot.retained_absences.is_empty());
+        let epistemic = result.epistemic();
+        let observability = epistemic
+            .propositions
+            .iter()
+            .find(|p| p.id == "claim:footage:physical-observability")
+            .ok_or("missing physical observability proposition")?;
+        assert_eq!(observability.state, KnowledgeState::Unknown);
+        assert!(observability.evidence.is_empty());
+        assert!(observability.statement.contains(
+            "Zero matches or gap_before=false cannot establish physical absence or continuous recording."
+        ));
         assert!(
-            result
-                .epistemic()
-                .propositions
-                .iter()
-                .any(|p| p.state == KnowledgeState::Unknown
-                    && p.statement.contains("No source-media bytes were read"))
+            observability
+                .statement
+                .contains("No source-media or adapter-origin proof bytes were read.")
         );
     }
     aliased.cleanup();

@@ -100,9 +100,8 @@ fn final_revalidation_shares_the_exact_original_byte_and_object_allowance() -> T
     measured.revalidate()?;
     let used = measured.usage();
     let exact = ImmutableRetainedReadLimits {
-        // The native budget conservatively requires a remaining byte to probe the final
-        // empty effects journal, even though that probe returns no payload bytes.
-        max_read_bytes: usize::try_from(used.read_bytes)? + 1,
+        // The empty final effects journal spends a read attempt at the exact byte cap.
+        max_read_bytes: usize::try_from(used.read_bytes)?,
         max_read_objects: usize::try_from(used.read_objects)?,
         ..limits()
     };

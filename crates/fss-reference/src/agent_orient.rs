@@ -58,7 +58,7 @@ use fss_core::{
     SensorTamperStatus, SessionId, SituationCapsule, SituationFrame, StaleBasis, TimestampNs,
     WorldEnvelope, orient_projection,
 };
-use fss_object::ObjectManifest;
+use fss_object::{CorruptionKind, ObjectManifest, SpoolError};
 
 use crate::doctor::{DoctorVerdict, inspect_deployment};
 use crate::ingest::calibration_adoption::{AdoptionError, retained_adoptions_from_batches};
@@ -510,6 +510,19 @@ impl MetadataReadBudget {
     }
 }
 
+/// Identifies a typed refusal to read a payload beyond the supplied size limit.
+pub(crate) fn spool_read_bound_exceeded(error: &fss_publication::LocalPublicationError) -> bool {
+    matches!(
+        error,
+        fss_publication::LocalPublicationError::Spool(
+            SpoolError::Corrupt {
+                kind: CorruptionKind::DeclaredLengthExceedsLimit { .. },
+                ..
+            } | SpoolError::ObjectTooLarge { .. }
+        )
+    )
+}
+
 struct Reader<'a> {
     files_read: u64,
     bytes_read: u64,
@@ -569,20 +582,24 @@ impl Reader<'_> {
     ) -> Result<Vec<u8>, DeploymentReadError> {
         self.admit()
             .map_err(|_| corrupt("retained read authority cancelled"))?;
-        let max = match &self.budget {
+        let admitted_max = match &self.budget {
             Some(budget) => budget
                 .allowance(max)
                 .map_err(|_| corrupt("metadata read budget exhausted"))?,
             None => max,
         };
-        let bytes = fss_publication::read_verified(objects, digest, max).map_err(|error| {
-            if let Some(budget) = &self.budget {
-                budget.fail();
-            }
-            DeploymentReadError::Corrupt {
-                reason: format!("spool object {digest} is unavailable or corrupt: {error}"),
-            }
-        })?;
+        let bytes =
+            fss_publication::read_verified(objects, digest, admitted_max).map_err(|error| {
+                if let Some(budget) = &self.budget {
+                    budget.fail();
+                }
+                if admitted_max < max && spool_read_bound_exceeded(&error) {
+                    return corrupt("metadata read budget exhausted");
+                }
+                DeploymentReadError::Corrupt {
+                    reason: format!("spool object {digest} is unavailable or corrupt: {error}"),
+                }
+            })?;
         if let Some(budget) = &self.budget {
             budget
                 .charge(bytes.len())

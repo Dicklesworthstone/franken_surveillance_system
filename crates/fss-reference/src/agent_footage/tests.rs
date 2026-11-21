@@ -473,6 +473,64 @@ fn final_verification_spends_the_original_allowance_without_refilling() -> TestR
 }
 
 #[test]
+fn snapshot_spool_read_preserves_the_shared_budget_refusal() -> TestResult {
+    use crate::agent_orient::{DeploymentHistory, MetadataReadBudget};
+    use crate::ingest::source_coverage::{
+        SourceCoverageInput, build_source_coverage, retain_source_coverage,
+    };
+
+    let (root, _) = fixture("snapshot-allowance")?;
+    let context = cx(&root)?;
+    let mut deployment = ReferenceDeployment::open(&root, SITE, &context)?;
+    let coverage = build_source_coverage(&SourceCoverageInput {
+        basis: deployment.current_anchor().clone(),
+        interval: fss_core::CaptureInterval::new(TimestampNs(1), TimestampNs(2))?,
+        negative_predicate: "no_test_entry",
+        authorized_domain: ["test-domain".to_owned()].into(),
+        sources: Vec::new(),
+    })?;
+    retain_source_coverage(
+        &mut deployment,
+        &coverage,
+        coverage.approval_digest(),
+        &context,
+    )?;
+    drop(deployment);
+
+    let request = request()?;
+    let before = bytes(&root)?;
+    assert_eq!(query(&root, &request)?.snapshot.source_coverage.len(), 1);
+    let defaults = FootageQueryLimits::default();
+    let opening = MetadataReadBudget::default();
+    DeploymentHistory::read_metadata(&root, &defaults.snapshot, &opening)?;
+    let record_bytes = coverage.to_bytes().len();
+    let exact = usize::try_from(opening.consumed().0)? + record_bytes;
+    let short = FootageQueryLimits {
+        max_metadata_bytes: exact - 1,
+        ..defaults
+    };
+    let result = query_footage(&root, &request, &short, &mut |_| true);
+    assert!(
+        matches!(result, Err(FootageQueryError::OverBudget)),
+        "{result:?}"
+    );
+    let hard_bound = FootageQueryLimits {
+        snapshot: crate::agent_orient::OrientLimits {
+            max_object_bytes: record_bytes - 1,
+            ..defaults.snapshot
+        },
+        ..defaults
+    };
+    let result = query_footage(&root, &request, &hard_bound, &mut |_| true);
+    assert!(
+        matches!(result, Err(FootageQueryError::Read(StatusError::Corrupt))),
+        "{result:?}"
+    );
+    assert_eq!(bytes(&root)?, before);
+    Ok(())
+}
+
+#[test]
 fn committed_deletion_during_final_replay_cannot_release_the_old_page() -> TestResult {
     for (index, target) in [
         "footage:final_head",
