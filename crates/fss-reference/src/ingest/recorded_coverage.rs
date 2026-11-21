@@ -11,8 +11,8 @@
 //! * an image zone lies inside the decoded frame; a ground zone with geometric visibility is at
 //!   or above its visibility threshold (see below);
 //! * the background model is past its warm-up ([`BACKGROUND_WARMUP_FRAMES`]) and the tracker could
-//!   still confirm a track before the run ended (the last `confirmation_hits - 1` frames are
-//!   confirmation latency);
+//!   still confirm a track before the run ended or a declared source gap began (the last
+//!   `confirmation_hits - 1` frames of a run are confirmation latency);
 //! * no zone entry was emitted (an entry frame is recorded as its own interval, naming the
 //!   candidate and the event it would publish);
 //! * capture time is an operator assumption bound to the import (`operator_assumption`) and no
@@ -1041,6 +1041,27 @@ pub fn build_coverage_with(
     input: &CoverageInput<'_>,
     extras: &CoverageExtras,
 ) -> Result<CoverageRecord, ContractError> {
+    let (record, fenced) = build_coverage_once(input, extras)?;
+    if !fenced {
+        return Ok(record);
+    }
+
+    // Preserve existing approvals when the declared restart already fenced the gap.
+    // A changed result needs a new retention identity, including in its health receipt.
+    let mut key = CanonicalEncoder::new();
+    key.text("fss.recorded_coverage.source_gap_confirmation.v1");
+    key.digest(input.analysis_digest);
+    let corrected = CoverageInput {
+        analysis_digest: ContentDigest::sha256(&key.finish()),
+        ..input.clone()
+    };
+    build_coverage_once(&corrected, extras).map(|(record, _)| record)
+}
+
+fn build_coverage_once(
+    input: &CoverageInput<'_>,
+    extras: &CoverageExtras,
+) -> Result<(CoverageRecord, bool), ContractError> {
     if (!extras.visibility.is_empty() && extras.visibility.len() != input.zones.len())
         || (!extras.pose_robustness.is_empty() && extras.pose_robustness.len() != input.zones.len())
         || extras
@@ -1144,6 +1165,7 @@ pub fn build_coverage_with(
         .map(|(index, _)| index);
     let latency = (input.confirmation_hits.max(1) - 1) as usize;
     let count = input.frames.len();
+    let mut source_gap_changed_coverage = false;
     let mut zones = Vec::with_capacity(input.zones.len());
     for (zone_index, zone) in input.zones.iter().enumerate() {
         let scope = format!("{}{}", input.source.scope_prefix(), zone.zone_id);
@@ -1266,6 +1288,11 @@ pub fn build_coverage_with(
                     })
             {
                 Some(UncoveredReason::ConfirmationLatency)
+            } else if first_gap.is_some_and(|gap| input.frames[confirmation_end].segment >= gap) {
+                // The current frame has known capture time, but its track would need a
+                // confirmation at or beyond the first gap.
+                source_gap_changed_coverage = true;
+                Some(UncoveredReason::ConfirmationLatency)
             } else {
                 None
             };
@@ -1360,7 +1387,7 @@ pub fn build_coverage_with(
         sensor_health,
     };
     record.validate()?;
-    Ok(record)
+    Ok((record, source_gap_changed_coverage))
 }
 
 impl CoverageRecord {

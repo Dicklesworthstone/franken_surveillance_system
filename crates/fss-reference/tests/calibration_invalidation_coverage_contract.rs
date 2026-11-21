@@ -26,6 +26,7 @@ use fss_reference::coverage_graph::{
     coverage_observations, coverage_observations_during, coverage_single_points_during,
 };
 use fss_reference::coverage_timeline::coverage_timeline;
+use fss_reference::deletion::{CommitOutcome, commit_deletion, plan_deletion};
 use fss_reference::ingest::calibration_adoption::{
     CalibrationSubject, RetainedAdoption, adopt, preview_adoption, retained_adoptions,
 };
@@ -545,16 +546,14 @@ fn historical_movie_witness_is_inspectable_but_cannot_certify_coverage() -> Test
     Ok(())
 }
 
-#[test]
-fn older_gap_receipt_stays_readable_and_reanalysis_restores_only_supported_windows() -> TestResult {
-    let mut fixture = Fixture::new("legacy-timed-movie-coverage")?;
+fn movie_watch(fixture: &mut Fixture) -> TestResult<WatchPlan> {
     let import = fixture.ingest(
         EAST,
         include_bytes!("../../fss-cli/tests/fixtures/quiet-gap.mkv"),
         FileFormatHint::MkvAvc,
         Some(1_000_000_000),
     )?;
-    let plan = WatchPlan {
+    Ok(WatchPlan {
         import_identity: import,
         interpretation: ComponentInterpretation::YCbCr,
         first_segment: 0,
@@ -568,7 +567,13 @@ fn older_gap_receipt_stays_readable_and_reanalysis_restores_only_supported_windo
         }],
         detector: WatchDetectorConfig::default(),
         tracker: WatchTrackerConfig::default(),
-    };
+    })
+}
+
+#[test]
+fn older_gap_receipt_stays_readable_and_reanalysis_restores_only_supported_windows() -> TestResult {
+    let mut fixture = Fixture::new("legacy-timed-movie-coverage")?;
+    let plan = movie_watch(&mut fixture)?;
     let report = WatchReport::analyze(
         &fixture.deployment,
         &plan,
@@ -641,5 +646,60 @@ fn older_gap_receipt_stays_readable_and_reanalysis_restores_only_supported_windo
             .observers
             .is_empty()
     );
+    Ok(())
+}
+
+#[test]
+fn checked_movie_coverage_withholds_deleted_source_at_current_and_earlier_prefixes() -> TestResult {
+    let mut fixture = Fixture::new("deleted-movie-coverage")?;
+    let plan = movie_watch(&mut fixture)?;
+    let report = WatchReport::analyze(
+        &fixture.deployment,
+        &plan,
+        &WatchLimits::default(),
+        &fixture.cx,
+    )?;
+    let record = report.coverage();
+    assert!(record.presentation_confirmation_checked);
+    let window = record.zones[0].witnesses[0].covered;
+    retain_coverage(
+        &mut fixture.deployment,
+        &[record],
+        approval_digest(&[record]),
+        &fixture.cx,
+    )?;
+    let before = read(&fixture)?;
+    assert_eq!(
+        coverage_single_points_during(&before, window)?.answer.zones[0].observers,
+        [EAST]
+    );
+
+    let deletion = plan_deletion(&fixture.deployment, plan.import_identity, &fixture.cx)?;
+    assert!(deletion.blockers.is_empty(), "{:?}", deletion.blockers);
+    let principal = "principal:cascade";
+    let committed = commit_deletion(
+        &mut fixture.deployment,
+        deletion.digest()?,
+        deletion.approval_digest(principal)?,
+        principal,
+        &fixture.cx,
+    )?;
+    assert_eq!(committed.outcome, CommitOutcome::Completed);
+
+    let history = DeploymentHistory::read_metadata_bounded(
+        fixture.deployment.root(),
+        &OrientLimits::default(),
+    )?;
+    for position in [history.head(), before.position] {
+        let snapshot = history.snapshot_at(position)?;
+        assert!(
+            coverage_single_points_during(&snapshot, window)?
+                .answer
+                .zones
+                .iter()
+                .all(|zone| !zone.observers.iter().any(|observer| observer == EAST)),
+            "deleted source still certifies coverage at {position:?}"
+        );
+    }
     Ok(())
 }

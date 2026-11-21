@@ -252,12 +252,13 @@ fn a_source_gap_makes_later_capture_time_unreliable() -> TestResult {
     let frames = frames(0..16)?;
     let mut gaps = vec![false; 16];
     gaps[8] = true;
-    let record = build_coverage(&input(
+    let request = input(
         &frames,
         &gaps,
         OPERATOR_TIME_LABEL,
         vec![zone(Vec::new(), true)],
-    ))?;
+    );
+    let record = build_coverage(&request)?;
     let door = &record.zones[0];
     assert_eq!(door.witnesses.len(), 1);
     assert_eq!(
@@ -265,10 +266,40 @@ fn a_source_gap_makes_later_capture_time_unreliable() -> TestResult {
             door.witnesses[0].first_segment,
             door.witnesses[0].last_segment
         ),
-        (4, 7)
+        (4, 5)
     );
     assert_eq!(
         reasons(door),
+        vec![
+            ("background_warmup", 0, 3),
+            ("confirmation_latency", 6, 7),
+            ("capture_time_unreliable_after_gap", 8, 15)
+        ]
+    );
+    let restart = build_coverage_with(
+        &request,
+        &CoverageExtras {
+            restarts: vec![8],
+            ..CoverageExtras::default()
+        },
+    )?;
+    assert_eq!(restart.analysis_digest, request.analysis_digest);
+    assert_eq!(restart.zones, record.zones);
+    assert_ne!(restart.identity(), record.identity());
+    assert_ne!(approval_digest(&[&restart]), approval_digest(&[&record]));
+    assert_eq!(
+        record,
+        CoverageRecord::from_bytes(&record.to_bytes(), record.digest())?
+    );
+
+    let immediate = build_coverage(&CoverageInput {
+        confirmation_hits: 1,
+        ..request.clone()
+    })?;
+    assert_eq!(immediate.analysis_digest, request.analysis_digest);
+    assert_eq!(immediate.zones[0].witnesses[0].last_segment, 7);
+    assert_eq!(
+        reasons(&immediate.zones[0]),
         vec![
             ("background_warmup", 0, 3),
             ("capture_time_unreliable_after_gap", 8, 15)

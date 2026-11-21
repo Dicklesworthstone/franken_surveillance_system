@@ -350,11 +350,11 @@ carries a `coverage` member (`fss.recorded_watch_coverage.v1`; library
   see `--tolerate-decode-refusals` below), the zone lies inside the decoded frame (an image zone)
   or is geometrically visible (a ground zone, see below), the background model is past its warm-up
   (`BACKGROUND_WARMUP_FRAMES` = 4: the first frame initializes the mean, the next three the
-  variance), the tracker could still confirm a track before the run ends (the last
-  `confirmation_hits - 1` frames are confirmation latency), no zone entry was emitted, capture
-  time is an operator hint (`operator_assumption`), and no source gap precedes the frame in the
-  import (after a gap the frame index no longer predicts capture time). Unknown capture time
-  means no witness, never an assumed clock.
+  variance), and the tracker could still confirm a track before the run ends or a declared source
+  gap begins. The last `confirmation_hits - 1` frames of a run are confirmation latency. A witness
+  also requires no emitted zone entry, an operator capture hint (`operator_assumption`), and no
+  earlier source gap in the import. After a gap the frame index no longer predicts capture time.
+  Unknown capture time yields no witness.
 - the witness's certain bounds run from the latest possible capture of its first frame to the
   earliest possible capture of its last frame; a run whose bounds invert is `interval_too_short`.
 - the witness binds the basis authority anchor the analysis read, its domain
@@ -448,8 +448,17 @@ command), a refusal in the middle of a recording becomes a gap instead
   refusal; the detector cascade is refused over a gapped range. A tolerant run that meets no
   refusal is byte-identical to the default run.
 
-Orient then sees two witness windows around the gap: the zone is `not_observable between` them,
-and follow certifies no silence over it.
+For a decode refusal with independently usable capture timing on both sides, orient can see two
+witness windows with an uncovered interval between them. After a retained source gap, the
+index-based capture hint is unreliable for the rest of the import. Follow certifies no silence
+over either kind of gap.
+
+The library coverage builder applies the declared source gap to confirmation lookahead even
+when a direct caller has supplied no tracking restart. When that check changes the record,
+the correction has a distinct analysis identity and requires its own approval. Older coverage
+records produced without health screening stored the resulting intervals without the exact
+tracker confirmation count or restart list. For a direct library analysis from that format,
+reproduce the original inputs before relying on a witness that ends near a source gap.
 
 ### Pose provenance and owner-asserted camera generations (fss-x8j0v follow-up)
 
