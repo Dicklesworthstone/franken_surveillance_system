@@ -396,3 +396,112 @@ fn matrix_is_byte_identical_across_fresh_roots_and_covers_all_six_scenarios() ->
     }
     Ok(())
 }
+
+/// Forbidden private-stack filenames inside `crates/fss-cli/src/bin/fss-lab` (fss-2h5zq.14).
+const FORBIDDEN_LAB_FILES: [&str; 4] = ["digest.rs", "ledger.rs", "spool.rs", "effects.rs"];
+
+/// Forbidden private-stack implementation tokens inside `crates/fss-cli/src/bin/fss-lab`
+/// (fss-2h5zq.14 refinement round 1).
+const FORBIDDEN_LAB_PATTERNS: [&str; 9] = [
+    "0x428a2f98",
+    "fn compress",
+    "mod digest",
+    "mod ledger",
+    "mod spool",
+    "mod effects",
+    "struct EvidenceLedger",
+    "struct SourceSpool",
+    "struct EffectCoordinator",
+];
+
+fn scan_lab_dir_for_private_stack(root: &Path) -> Result<Vec<String>, std::io::Error> {
+    fn walk(base: &Path, dir: &Path, findings: &mut Vec<String>) -> Result<(), std::io::Error> {
+        let mut entries: Vec<_> = std::fs::read_dir(dir)?.collect::<Result<_, _>>()?;
+        entries.sort_by_key(std::fs::DirEntry::file_name);
+        for entry in entries {
+            let path = entry.path();
+            let file_type = entry.file_type()?;
+            if file_type.is_dir() {
+                walk(base, &path, findings)?;
+                continue;
+            }
+            let rel = path
+                .strip_prefix(base)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            if let Some(name) = path.file_name().and_then(|n| n.to_str())
+                && FORBIDDEN_LAB_FILES.contains(&name)
+            {
+                findings.push(format!("forbidden-file:{rel}"));
+            }
+            if path.extension().and_then(|ext| ext.to_str()) == Some("rs") {
+                let text = std::fs::read_to_string(&path)?;
+                for pattern in FORBIDDEN_LAB_PATTERNS {
+                    if text.contains(pattern) {
+                        findings.push(format!("forbidden-pattern:{rel}:{pattern}"));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    let mut findings = Vec::new();
+    walk(root, root, &mut findings)?;
+    Ok(findings)
+}
+
+#[test]
+fn fss_lab_contains_no_private_crypto_ledger_spool_or_effects_stack() -> TestResult {
+    let lab_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/bin/fss-lab");
+    assert!(
+        lab_dir.is_dir(),
+        "expected fss-lab source directory at {}",
+        lab_dir.display()
+    );
+    let findings = scan_lab_dir_for_private_stack(&lab_dir)?;
+    assert!(
+        findings.is_empty(),
+        "private stack crept back into {}: {findings:?}",
+        lab_dir.display()
+    );
+    Ok(())
+}
+
+#[test]
+fn private_stack_guard_catches_every_forbidden_file_and_pattern() -> TestResult {
+    let clean_dir = Directory::new("guard-clean")?;
+    std::fs::write(
+        clean_dir.0.join("main.rs"),
+        "fn main() { let _ = \"real crates only\"; }\n",
+    )?;
+    assert!(scan_lab_dir_for_private_stack(&clean_dir.0)?.is_empty());
+
+    for filename in FORBIDDEN_LAB_FILES {
+        let dir = Directory::new("guard-file")?;
+        std::fs::write(dir.0.join(filename), "// empty\n")?;
+        let findings = scan_lab_dir_for_private_stack(&dir.0)?;
+        assert_eq!(
+            findings,
+            vec![format!("forbidden-file:{filename}")],
+            "guard failed to catch forbidden file {filename}"
+        );
+    }
+
+    for pattern in FORBIDDEN_LAB_PATTERNS {
+        let dir = Directory::new("guard-pattern")?;
+        std::fs::write(
+            dir.0.join("planted.rs"),
+            format!("// planted test\nlet _ = \"{pattern}\";\n"),
+        )?;
+        let findings = scan_lab_dir_for_private_stack(&dir.0)?;
+        assert_eq!(
+            findings,
+            vec![format!("forbidden-pattern:planted.rs:{pattern}")],
+            "guard failed to catch forbidden pattern {pattern}"
+        );
+    }
+
+    Ok(())
+}
