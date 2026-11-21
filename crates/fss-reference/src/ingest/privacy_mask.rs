@@ -67,6 +67,9 @@ pub mod coverage;
 /// The sensor's current mask on live, recording and replay decode paths.
 pub mod live;
 
+/// Scoped admission of current retained masks for RTSP JPEG derivatives.
+pub mod jpeg_authority;
+
 fn hex(digest: ContentDigest) -> String {
     digest.bytes().iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -540,7 +543,16 @@ fn read_policy(
             super::FileIngestError::Spool(error) => PrivacyMaskError::Spool(error),
             _ => PrivacyMaskError::InvalidRecord,
         })?;
-    let policy = PrivacyMaskPolicy::from_bytes(&bytes, digest)?;
+    decode_retained_policy(&bytes, sensor, generation, digest)
+}
+
+fn decode_retained_policy(
+    bytes: &[u8],
+    sensor: &SensorId,
+    generation: u64,
+    digest: ContentDigest,
+) -> Result<RetainedMaskPolicy, PrivacyMaskError> {
+    let policy = PrivacyMaskPolicy::from_bytes(bytes, digest)?;
     if policy.sensor_id() != sensor {
         return Err(PrivacyMaskError::InvalidRecord);
     }

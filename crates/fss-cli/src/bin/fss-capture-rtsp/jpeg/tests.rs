@@ -12,10 +12,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use fss_codec_mjpeg::{ComponentInterpretation, DecodeBudget, DecodeLimits, decode_luma};
-use fss_core::ContentDigest;
+use fss_core::{
+    BudgetVector, ContentDigest, ContextAuthority, OperationId, RootAuthoritySpec, SensorId,
+};
 use fss_geometry::WorkBudget;
 use fss_publication::{LocalRootPublisher, NeverCancel};
+use fss_reference::ingest::privacy_mask::{
+    MASK_FILL_LUMA, PrivacyMaskPolicy, binding_digest, declare_mask, preview_mask,
+};
 use fss_reference::rtsp::datagram_archive::{DatagramArchive, DatagramPin};
+use fss_reference::{ADP_REPLAY_ROW_ID, ReferenceDeployment, ReplayCx, ReplayIoAuthority};
 
 use super::operation::{self, Effect, Owner, Report};
 use super::plan::Options;
@@ -30,18 +36,27 @@ const ORACLE: &[u8] = include_bytes!(concat!(
     "/../fss-codec-mjpeg/tests/fixtures/rtp_jpeg/422_32x24_q50_rst0.ffmpeg.luma"
 ));
 static NEXT: AtomicU64 = AtomicU64::new(0);
+const PRIVACY_SITE: &str = "site:jpeg-fixture";
+const SENSOR: &str = "sensor:jpeg-camera";
 
 struct Directory(PathBuf);
 impl Directory {
     fn new() -> Test<Self> {
+        let temporary = std::env::temp_dir().canonicalize()?;
         for _ in 0..256 {
-            let path = std::env::temp_dir().join(format!(
+            let path = temporary.join(format!(
                 "fss-jpeg-cli-{}-{}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));
             match std::fs::create_dir(&path) {
-                Ok(()) => return Ok(Self(path)),
+                Ok(()) => {
+                    let directory = Self(path);
+                    let cx = privacy_context(&directory.privacy())?;
+                    ReferenceDeployment::open(&directory.privacy(), PRIVACY_SITE, &cx)?;
+                    cx.drain_and_finalize();
+                    return Ok(directory);
+                }
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(error) => return Err(error.into()),
             }
@@ -51,11 +66,44 @@ impl Directory {
     fn source(&self) -> PathBuf {
         self.0.join("source")
     }
+    fn privacy(&self) -> PathBuf {
+        self.0.join("privacy")
+    }
 }
 impl Drop for Directory {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+fn privacy_context(root: &Path) -> Test<ReplayCx> {
+    let authority = ContextAuthority::new_root(RootAuthoritySpec {
+        trace_id: "trace:jpeg-privacy-fixture".into(),
+        operation_id: OperationId::parse("operation:jpeg-privacy-fixture")?,
+        principal: "principal:local-operator".into(),
+        capabilities: vec![ADP_REPLAY_ROW_ID.to_owned()],
+        deadline: None,
+        priority: 10,
+        budgets: BudgetVector::default(),
+        privacy_scope: "privacy:internal".into(),
+        retention_scope: "retention:ephemeral".into(),
+        anchor_universe: ContentDigest::sha256(PRIVACY_SITE.as_bytes()),
+        generation: 1,
+    })?;
+    Ok(ReplayCx::new(ReplayIoAuthority::from_context_authority(
+        &authority, root,
+    )?))
+}
+
+fn retain_mask(root: &Path, rectangle: [u32; 4]) -> Test<ContentDigest> {
+    let cx = privacy_context(root)?;
+    let mut deployment = ReferenceDeployment::open(root, PRIVACY_SITE, &cx)?;
+    let policy = PrivacyMaskPolicy::new(SensorId::parse(SENSOR)?, [32, 24], &[rectangle])?;
+    let approval = preview_mask(&deployment, &policy)?.approval;
+    let result = declare_mask(&mut deployment, &policy, approval, &cx)?;
+    drop(deployment);
+    cx.drain_and_finalize();
+    Ok(result.policy_digest)
 }
 
 struct FixtureOwner {
@@ -102,6 +150,10 @@ impl Owner for FixtureOwner {
 }
 
 fn arguments(root: &Path, peer: SocketAddr) -> Test<Vec<OsString>> {
+    let privacy = root
+        .parent()
+        .ok_or("fixture source has no parent")?
+        .join("privacy");
     let mut args: Vec<OsString> = [
         "--root",
         root.to_str().ok_or("non-UTF8 fixture path")?,
@@ -114,7 +166,7 @@ fn arguments(root: &Path, peer: SocketAddr) -> Test<Vec<OsString>> {
         "--control-root",
         "/live",
         "--sensor-id",
-        "sensor:jpeg-camera",
+        SENSOR,
         "--stream-id",
         "stream:jpeg",
         "--generation",
@@ -129,6 +181,12 @@ fn arguments(root: &Path, peer: SocketAddr) -> Test<Vec<OsString>> {
         "yes",
         "--retain-originals",
         "yes",
+        "--privacy-root",
+        privacy.to_str().ok_or("non-UTF8 fixture path")?,
+        "--privacy-site",
+        PRIVACY_SITE,
+        "--privacy-policy",
+        "none",
         "--media-index",
         "1",
         "--read-bytes",
@@ -239,8 +297,15 @@ fn jpeg_plan_is_pure_exact_approval_is_required_and_every_cli_setting_is_bound()
 
     let different = ContentDigest::sha256(b"another fixture identity").to_text();
     let alternate_root = directory.0.join("other-source");
+    let alternate_privacy = directory.0.join("other-privacy");
     for (key, value) in [
         ("--root", alternate_root.to_str().ok_or("fixture path")?),
+        (
+            "--privacy-root",
+            alternate_privacy.to_str().ok_or("fixture path")?,
+        ),
+        ("--privacy-site", "site:other-owner"),
+        ("--privacy-policy", different.as_str()),
         ("--peer", "127.0.0.2:8555"),
         ("--authority", "another-camera.test"),
         ("--presentation", "/live/other/"),
@@ -433,6 +498,76 @@ fn jpeg_invalid_routes_permissions_limits_and_option_forms_refuse_before_effects
     odd.push("--timeout-ms".into());
     assert!(Options::parse(&odd).is_err());
     assert!(!directory.source().exists());
+    Ok(())
+}
+
+#[test]
+fn jpeg_privacy_authority_refusals_precede_source_and_network_effects() -> Test {
+    use super::plan::PRIVACY_REQUIRED;
+
+    let directory = Directory::new()?;
+    let args = arguments(&directory.source(), "127.0.0.1:8554".parse()?)?;
+    let unbound: Vec<_> = args
+        .chunks_exact(2)
+        .filter(|pair| !pair[0].to_string_lossy().starts_with("--privacy-"))
+        .flatten()
+        .cloned()
+        .collect();
+    let mut no_privacy = Options::parse(&unbound)?;
+    no_privacy.approval = Some(no_privacy.digest()?);
+    contains_field(&no_privacy.preview()?, "privacy", "null");
+    let owner = FixtureOwner::new(true);
+    let mut output = Vec::new();
+    assert_eq!(
+        operation::run(&no_privacy, &owner, &mut output).result,
+        Err(PRIVACY_REQUIRED)
+    );
+    assert!(owner.effects.borrow().is_empty());
+    assert!(output.is_empty());
+
+    let retained = retain_mask(&directory.privacy(), [0, 0, 8, 6])?;
+    let mut bound = args.clone();
+    set(&mut bound, "--privacy-policy", &retained.to_text());
+    let mut missing = bound.clone();
+    set(
+        &mut missing,
+        "--privacy-root",
+        directory.0.join("missing").to_str().ok_or("fixture path")?,
+    );
+    let mut wrong_site = bound.clone();
+    set(&mut wrong_site, "--privacy-site", "site:foreign");
+    let verify = |args: &[OsString], code| -> Test {
+        let owner = FixtureOwner::new(true);
+        let mut bytes = Vec::new();
+        let result = operation::run(&approved(args)?, &owner, &mut bytes);
+        assert_eq!(result.result, Err(code));
+        assert!(
+            owner
+                .effects
+                .borrow()
+                .iter()
+                .all(|effect| matches!(effect, Effect::Output | Effect::PrivacyRead))
+        );
+        assert!(!directory.source().exists());
+        assert!(!std::str::from_utf8(&bytes)?.contains("picture_validated"));
+        Ok(())
+    };
+    verify(&args, PRIVACY_REQUIRED)?;
+    verify(&missing, "ERR-PRIVACY-MASK-001")?;
+    verify(&wrong_site, "ERR-PRIVACY-MASK-001")?;
+
+    let cx = privacy_context(&directory.privacy())?;
+    let writer = ReferenceDeployment::open(&directory.privacy(), PRIVACY_SITE, &cx)?;
+    let policy_path = writer.publisher().spool().object_path(retained);
+    verify(&bound, "ERR-PRIVACY-MASK-001")?;
+    drop(writer);
+    cx.drain_and_finalize();
+    std::fs::write(&policy_path, b"corrupt retained privacy policy fixture")?;
+    verify(&bound, "ERR-PRIVACY-MASK-001")?;
+    assert_eq!(
+        std::fs::read(policy_path)?,
+        b"corrupt retained privacy policy fixture"
+    );
     Ok(())
 }
 
@@ -661,7 +796,9 @@ fn jpeg_live_probation_duplicates_rtcp_and_fragmented_picture_survive_disk_and_e
 -> Test {
     let directory = Directory::new()?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-    let args = arguments(&directory.source(), listener.local_addr()?)?;
+    let policy = retain_mask(&directory.privacy(), [0, 0, 8, 6])?;
+    let mut args = arguments(&directory.source(), listener.local_addr()?)?;
+    set(&mut args, "--privacy-policy", &policy.to_text());
     let options = approved(&args)?;
     let originals = originals()?;
     let owner = FixtureOwner::new(true);
@@ -730,10 +867,21 @@ fn jpeg_live_probation_duplicates_rtcp_and_fragmented_picture_survive_disk_and_e
             .zip(ORACLE)
             .all(|(&actual, &reference)| actual.abs_diff(reference) <= 1)
     );
+    let mut masked = expected.pixels().to_vec();
+    for row in masked.chunks_exact_mut(32).take(6) {
+        row[..8].fill(MASK_FILL_LUMA);
+    }
+    assert_ne!(masked.as_slice(), expected.pixels());
     assert_eq!(
         quoted(picture, "luma_digest")?,
-        ContentDigest::sha256(expected.pixels()).to_text()
+        ContentDigest::sha256(&masked).to_text()
     );
+    assert_eq!(quoted(picture, "privacy_policy")?, policy.to_text());
+    assert_eq!(
+        quoted(picture, "privacy_binding")?,
+        binding_digest(Some(policy)).to_text()
+    );
+    contains_field(picture, "privacy_generation", "1");
 
     // Reopen through the real publisher and archive after the live socket and
     // write owner are gone. Every admitted/dropped datagram remains exact.
@@ -755,7 +903,7 @@ fn jpeg_live_probation_duplicates_rtcp_and_fragmented_picture_survive_disk_and_e
         }
         publisher.spool().object_path(pin.head)
     };
-    let replay_args = replay_arguments(&args, pin, configuration);
+    let mut replay_args = replay_arguments(&args, pin, configuration);
     let replay_options = approved(&replay_args)?;
     let cold = FixtureOwner::new(false);
     let mut replay_output = Vec::new();
@@ -764,7 +912,14 @@ fn jpeg_live_probation_duplicates_rtcp_and_fragmented_picture_survive_disk_and_e
     assert_eq!(replay.pin, Some(pin));
     let replayed = finished(&mut replay, &mut replay_output)?;
     let replay_picture = row(&replayed, "picture_validated")?;
-    for key in ["encoded_digest", "luma_digest", "decoder"] {
+    for key in [
+        "encoded_digest",
+        "luma_digest",
+        "decoder",
+        "privacy_binding",
+        "privacy_policy",
+        "privacy_ledger_root",
+    ] {
         assert_eq!(quoted(picture, key)?, quoted(replay_picture, key)?);
     }
     assert!(!replay_picture.contains("\"source_provenance\":null"));
@@ -811,6 +966,59 @@ fn jpeg_live_probation_duplicates_rtcp_and_fragmented_picture_survive_disk_and_e
     assert!(terminal.contains(&pin.head.to_text()));
     assert!(!terminal.contains("\"task_receipt\":null"));
     assert!(!terminal.contains("\"quiescence_proof\":null"));
+
+    // Change the actual policy after preflight and archive recovery, just before the first
+    // image can cross the derivative boundary. The approved old policy cannot publish pixels.
+    let privacy_root = directory.privacy();
+    let mut changed = ReplaceMaskAfterRecovery {
+        bytes: Vec::new(),
+        root: &privacy_root,
+        replacement: None,
+    };
+    assert!(super::runtime::execute_with_output(&replay_options, &mut changed).is_err());
+    let replacement = changed
+        .replacement
+        .ok_or("replacement mask was not retained")?;
+    let changed_output = std::str::from_utf8(&changed.bytes)?;
+    assert!(!changed_output.contains("picture_validated"));
+    let terminal = row(changed_output, "operation_finished")?;
+    assert!(terminal.contains(&pin.head.to_text()));
+    contains_field(
+        terminal,
+        "error",
+        "\"ERR-PRIVACY-UNMASKED-ACCESS-REFUSED-001\"",
+    );
+    set(&mut replay_args, "--privacy-policy", &replacement.to_text());
+    let replay_options = approved(&replay_args)?;
+    let mut current = CheckPrivacyLockDuringOutput {
+        bytes: Vec::new(),
+        root: &privacy_root,
+        checked: false,
+    };
+    super::runtime::execute_with_output(&replay_options, &mut current)?;
+    assert!(
+        current.checked,
+        "the derivative did not exercise the writer guard"
+    );
+    let current_output = std::str::from_utf8(&current.bytes)?;
+    let current_picture = row(current_output, "picture_validated")?;
+    let mut new_masked = expected.pixels().to_vec();
+    for row in new_masked.chunks_exact_mut(32).skip(6).take(6) {
+        row[8..16].fill(MASK_FILL_LUMA);
+    }
+    assert_eq!(
+        quoted(current_picture, "luma_digest")?,
+        ContentDigest::sha256(&new_masked).to_text()
+    );
+    assert_eq!(
+        quoted(current_picture, "privacy_policy")?,
+        replacement.to_text()
+    );
+    contains_field(current_picture, "privacy_generation", "2");
+    assert_eq!(
+        quoted(current_picture, "encoded_digest")?,
+        quoted(picture, "encoded_digest")?
+    );
 
     // Independently changed pin metadata cannot be repaired from storage aliases.
     let mut wrong = replay_args.clone();
@@ -860,6 +1068,67 @@ fn jpeg_live_probation_duplicates_rtcp_and_fragmented_picture_survive_disk_and_e
     assert!(corrupted.result.is_err());
     assert!(!std::str::from_utf8(&corrupted_output)?.contains("\"kind\":\"picture_validated\""));
     Ok(())
+}
+
+struct ReplaceMaskAfterRecovery<'a> {
+    bytes: Vec<u8>,
+    root: &'a Path,
+    replacement: Option<ContentDigest>,
+}
+
+struct CheckPrivacyLockDuringOutput<'a> {
+    bytes: Vec<u8>,
+    root: &'a Path,
+    checked: bool,
+}
+
+impl Write for CheckPrivacyLockDuringOutput<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.bytes.extend_from_slice(bytes);
+        let marker = b"\"kind\":\"picture_validated\"";
+        if !self.checked && self.bytes.windows(marker.len()).any(|word| word == marker) {
+            let cx =
+                privacy_context(self.root).map_err(|error| io::Error::other(error.to_string()))?;
+            let refused = ReferenceDeployment::open(self.root, PRIVACY_SITE, &cx);
+            if !matches!(
+                refused,
+                Err(fss_reference::ReferenceError::DeploymentLocked { .. })
+            ) {
+                return Err(io::Error::other(
+                    "privacy writer was not excluded during reporting",
+                ));
+            }
+            cx.drain_and_finalize();
+            self.checked = true;
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Write for ReplaceMaskAfterRecovery<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.bytes.extend_from_slice(bytes);
+        if self.replacement.is_none()
+            && self
+                .bytes
+                .windows(b"\"kind\":\"source_recovered\"".len())
+                .any(|word| word == b"\"kind\":\"source_recovered\"")
+        {
+            self.replacement = Some(
+                retain_mask(self.root, [8, 6, 8, 6])
+                    .map_err(|error| io::Error::other(error.to_string()))?,
+            );
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 #[test]

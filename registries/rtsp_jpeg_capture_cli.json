@@ -8,12 +8,14 @@
   ],
   "presentation": "explicit_local_operator",
   "report_schema": "fss.rtsp_jpeg_capture_cli.v1",
-  "approval_domain": "fss.rtsp_jpeg_capture_plan.v1",
+  "approval_domain": "fss.rtsp_jpeg_capture_plan.v2",
+  "retired_approval_domains": ["fss.rtsp_jpeg_capture_plan.v1"],
   "semantic_owners": [
     "crates/fss-reference/src/rtsp/live_jpeg.rs",
     "crates/fss-reference/src/rtsp/datagram_archive/source.rs",
     "crates/fss-reference/src/rtsp/datagram_reconstruction/jpeg.rs",
-    "crates/fss-reference/src/rtsp/jpeg_client/pictures.rs",
+    "crates/fss-reference/src/ingest/rtsp_jpeg_picture.rs",
+    "crates/fss-reference/src/ingest/privacy_mask/jpeg_authority.rs",
     "crates/fss-codec-mjpeg/src/lib.rs"
   ],
   "approval_binds": [
@@ -23,13 +25,23 @@
     "every_effective_transport_packet_reorder_image_decoder_storage_work_deadline_report_bound",
     "credential_locator_exact_realm_and_explicit_digest_policy_without_secrets",
     "exact_replay_head_count_bytes_configuration_evidence_rtcp_mode",
-    "fixed_original_retention_recovery_and_no_reconnect_policy"
+    "fixed_original_retention_recovery_and_no_reconnect_policy",
+    "privacy_deployment_path_site_expected_sensor_mask_binding_and_read_ceilings"
   ],
   "required_acknowledgements": [
     "owner_authorized",
     "plaintext",
     "retain_originals"
   ],
+  "privacy": {
+    "execution_requires": ["--privacy-root", "--privacy-site", "--privacy-policy"],
+    "policy": "exact_retained_policy_digest_or_explicit_none",
+    "preview_without_binding": "pure_plan_only",
+    "validation": "bounded_shared_deployment_lock_through_derivative_output",
+    "reported": ["privacy_binding", "privacy_policy", "privacy_generation", "privacy_ledger_root"],
+    "max_payload_bytes": 268435456,
+    "max_payload_reads": 65536
+  },
   "capture": {
     "root": "new_exclusive_private_directory",
     "transport": "one_native_literal_IP_TCP_connection",

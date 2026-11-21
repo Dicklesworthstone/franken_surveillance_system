@@ -137,6 +137,7 @@ pub(super) fn run(
     report: &mut Report,
     work: &mut WorkBudget<'_>,
     decode: &mut DecodeBudget<'_>,
+    privacy: &JpegMaskReader<'_>,
 ) -> Result<(), &'static str> {
     let mut publisher = storage::open(options, owner)?;
     let mut archive =
@@ -304,7 +305,7 @@ pub(super) fn run(
                             )?;
                         }
                         JpegClientPoll::Jpeg(event) => {
-                            media(event, None, options, owner, out, report, decode)?
+                            media(event, None, options, owner, out, report, decode, work, privacy)?
                         }
                         JpegClientPoll::AuthenticationRequired { .. } => {
                             request(&mut connection, None, &authority, &mut entropy, report)?
@@ -346,7 +347,7 @@ pub(super) fn run(
                                 protocol_retired(report, &retirement);
                             }
                             if let Some(event) = final_media {
-                                media(event, None, options, owner, out, report, decode)?;
+                                media(event, None, options, owner, out, report, decode, work, privacy)?;
                             }
                             return if report.pictures >= options.frames {
                                 Ok(())

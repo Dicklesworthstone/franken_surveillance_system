@@ -24,6 +24,8 @@ fss-capture-rtsp jpeg \
   --peer 192.168.1.40:554 --authority 192.168.1.40:554 \
   --presentation /stream/jpeg --control-root /stream \
   --sensor-id sensor:porch --stream-id stream:porch-jpeg \
+  --privacy-root /owner/property --privacy-site site:home \
+  --privacy-policy "$EXPECTED_MASK_POLICY" \
   --generation 1 --ingress 41 --ssrc 7 \
   --anchor "$SOURCE_ANCHOR" --receive-clock "$RECEIVE_CLOCK" \
   --retention-evidence "$RTP_RTCP_RETENTION" \
@@ -34,6 +36,13 @@ fss-capture-rtsp jpeg \
 The command first prints a pure plan. It performs no filesystem, network,
 secret or clock access without `--approve`. Review the exact settings and repeat
 the same command with `--approve` followed by its printed `approval` digest.
+The privacy root must be a separate existing deployment. Supply the current
+policy digest returned by `fss-file privacy-mask declare`, or explicitly use
+`none` for a sensor with no retained mask. The native reader verifies the
+binding before opening source custody or connecting, then holds the deployment's
+shared lock while validating and reporting each picture. A writer can publish
+a replacement between pictures. Preview and approve the new binding before
+retrying after a replacement. Version 1 approvals must be regenerated.
 Argument order does not change the digest; every effective route, identity,
 bound, authentication option and replay selection does. Dynamic JPEG payloads
 96–127 require the selected SDP offer to match `JPEG/90000`; static payload 26
@@ -74,7 +83,7 @@ rows independently from the source directory. The key observations are:
 | `configuration_accepted` | Hash of the actual accepted DESCRIBE response, selected payload and reduced-RTCP mode; original control bytes are not stored |
 | `source_published` | Durable original prefix pin, payload digest/length, channel and original receive timestamp |
 | `rtp_admitted` / `rtcp_validated` | Independent native transport interpretation of that original |
-| `picture_validated` | Complete encoded/luma/decoder digests, dimensions, RTP sequence interval and decoder counts |
+| `picture_validated` | Encoded reconstruction digest, masked luma digest, native decoder identity, dimensions, RTP sequence interval, and exact privacy binding, policy generation and ledger root |
 | `reconstruction_refused` / `decode_refused` | An explicit refusal, without partial pixels or a fabricated complete frame |
 | `operation_finished` | Final result, latest durable pin, any uncertain candidate, remaining-source accounting and actual runtime closure |
 
@@ -111,6 +120,8 @@ fss-capture-rtsp jpeg replay \
   --peer 192.168.1.40:554 --authority 192.168.1.40:554 \
   --presentation /stream/jpeg --control-root /stream \
   --sensor-id sensor:porch --stream-id stream:porch-jpeg \
+  --privacy-root /owner/property --privacy-site site:home \
+  --privacy-policy "$EXPECTED_MASK_POLICY" \
   --generation 1 --ingress 41 --ssrc 7 \
   --anchor "$SOURCE_ANCHOR" --receive-clock "$RECEIVE_CLOCK" \
   --retention-evidence "$RTP_RTCP_RETENTION" --payload-type 26 \
@@ -125,6 +136,8 @@ and repeat it with its own approval digest. Route fields now identify historical
 source scope; the replay runtime has no network or secret grant. A missing source
 root is an error and is never created. The saved source root and all source bytes
 are verified using the original custody format and current finite allowances.
+Privacy admission uses the current retained policy. Its payload reads share a
+256 MiB and 65,536-read allowance for the whole operation.
 
 Replay begins at ordinal one. Earlier cached quantization-table definitions
 cannot be skipped. Each complete replay picture includes an opaque provenance
