@@ -440,9 +440,11 @@ def verify_upstream_dsr_pin(
     upstream_dir: Path | None,
     pinned: dict[str, str] = PINNED_DSR_UPSTREAM,
 ) -> dict[str, Any]:
-    """Verifies the pinned upstream `doodlestein_self_releaser` source commit,
-    tree, LICENSE, and README digests in read-only mode. When `upstream_dir` is
-    absent, reports typed `unavailable` honestly rather than fabricating a pass."""
+    """Verifies the pinned upstream `doodlestein_self_releaser` immutable commit,
+    tree, LICENSE, and README digests in read-only mode (isolated from live
+    developer checkout mutations on `HEAD`, matching DSR §3.2 clean-snapshot
+    custody). When `upstream_dir` is absent, reports typed `unavailable`
+    honestly rather than fabricating a pass."""
     if upstream_dir is None or not upstream_dir.is_dir() or not (upstream_dir / ".git").exists():
         return {
             "state": "unavailable",
@@ -454,59 +456,75 @@ def verify_upstream_dsr_pin(
             "findings": [],
         }
 
-    def _git(*args: str) -> str:
-        return subprocess.check_output(
+    def _git_bytes(*args: str) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.run(
             ["git", "-C", str(upstream_dir), *args],
-            text=True,
-            stderr=subprocess.PIPE,
+            capture_output=True,
             timeout=30,
-        ).strip()
+        )
 
     findings: list[str] = []
     error_code: str | None = None
-    try:
-        commit = _git("rev-parse", "HEAD")
-        tree = _git("rev-parse", "HEAD^{tree}")
-        tracked_dirty = subprocess.run(
-            ["git", "-C", str(upstream_dir), "diff", "--quiet"],
-            timeout=30,
-        ).returncode != 0
-    except (OSError, subprocess.SubprocessError) as exc:
-        return {
-            "state": "error",
-            "ok": False,
-            "verified": False,
-            "errorCode": "upstream_git_error",
-            "findings": [f"failed inspecting upstream DSR git repo: {exc}"],
-        }
+    live_head_proc = _git_bytes("rev-parse", "HEAD")
+    live_head = live_head_proc.stdout.decode("utf-8", errors="replace").strip() if live_head_proc.returncode == 0 else "unknown"
 
-    if commit != pinned["commit"] or tree != pinned["tree"]:
+    pin_commit = pinned["commit"]
+    pin_tree_proc = _git_bytes("rev-parse", "--verify", f"{pin_commit}^{{tree}}")
+    if pin_tree_proc.returncode != 0:
+        # Pinned commit is not present in this repo at all -> inspect HEAD to report exact drift.
+        head_tree_proc = _git_bytes("rev-parse", "HEAD^{tree}")
+        head_tree = head_tree_proc.stdout.decode("utf-8", errors="replace").strip() if head_tree_proc.returncode == 0 else "unknown"
         error_code = "upstream_revision_drift"
         findings.append(
-            f"upstream DSR revision drift: expected ({pinned['commit']}, {pinned['tree']}), got ({commit}, {tree})"
+            f"upstream DSR pinned commit {pin_commit} absent (HEAD={live_head}, tree={head_tree})"
         )
-    if tracked_dirty:
-        error_code = error_code or "upstream_tracked_dirty"
-        findings.append("upstream DSR checkout has dirty tracked modifications")
+        lic_path = upstream_dir / "LICENSE"
+        readme_path = upstream_dir / "README.md"
+        lic_sha = sha256_bytes(lic_path.read_bytes()) if lic_path.is_file() else None
+        readme_sha = sha256_bytes(readme_path.read_bytes()) if readme_path.is_file() else None
+        if lic_sha != pinned["licenseSha256"]:
+            findings.append(f"upstream DSR LICENSE digest drift: expected {pinned['licenseSha256']}, got {lic_sha}")
+        if readme_sha != pinned["readmeSha256"]:
+            findings.append(f"upstream DSR README digest drift: expected {pinned['readmeSha256']}, got {readme_sha}")
+        return {
+            "state": "drifted",
+            "ok": False,
+            "verified": False,
+            "errorCode": error_code,
+            "observedCommit": live_head,
+            "observedTree": head_tree,
+            "liveCheckoutHead": live_head,
+            "liveCheckoutMatchesPin": False,
+            "licenseSha256": lic_sha,
+            "readmeSha256": readme_sha,
+            "findings": findings,
+        }
 
-    lic_path = upstream_dir / "LICENSE"
-    readme_path = upstream_dir / "README.md"
-    lic_sha = sha256_bytes(lic_path.read_bytes()) if lic_path.is_file() else None
-    readme_sha = sha256_bytes(readme_path.read_bytes()) if readme_path.is_file() else None
+    observed_tree = pin_tree_proc.stdout.decode("utf-8", errors="replace").strip()
+    if observed_tree != pinned["tree"]:
+        error_code = "upstream_revision_drift"
+        findings.append(f"upstream DSR tree drift at {pin_commit}: expected {pinned['tree']}, got {observed_tree}")
+
+    lic_proc = _git_bytes("show", f"{pin_commit}:LICENSE")
+    readme_proc = _git_bytes("show", f"{pin_commit}:README.md")
+    lic_sha = sha256_bytes(lic_proc.stdout) if lic_proc.returncode == 0 else None
+    readme_sha = sha256_bytes(readme_proc.stdout) if readme_proc.returncode == 0 else None
     if lic_sha != pinned["licenseSha256"]:
         error_code = error_code or "upstream_license_drift"
-        findings.append(f"upstream DSR LICENSE digest drift: expected {pinned['licenseSha256']}, got {lic_sha}")
+        findings.append(f"upstream DSR LICENSE digest drift at {pin_commit}: expected {pinned['licenseSha256']}, got {lic_sha}")
     if readme_sha != pinned["readmeSha256"]:
         error_code = error_code or "upstream_readme_drift"
-        findings.append(f"upstream DSR README digest drift: expected {pinned['readmeSha256']}, got {readme_sha}")
+        findings.append(f"upstream DSR README digest drift at {pin_commit}: expected {pinned['readmeSha256']}, got {readme_sha}")
 
     return {
         "state": "verified" if not findings else "drifted",
         "ok": not findings,
         "verified": not findings,
         "errorCode": error_code,
-        "observedCommit": commit,
-        "observedTree": tree,
+        "observedCommit": pin_commit,
+        "observedTree": observed_tree,
+        "liveCheckoutHead": live_head,
+        "liveCheckoutMatchesPin": live_head == pin_commit,
         "licenseSha256": lic_sha,
         "readmeSha256": readme_sha,
         "findings": findings,
@@ -1288,11 +1306,265 @@ def run_int_dsr_003(
     return receipt
 
 
+GATE_SPECS: dict[str, dict[str, Any]] = {
+    "INT-DSR-001": {
+        "beadId": "fss-x4a.27.56.3",
+        "members": ("IMP-DSR-001",),
+        "rootFilename": "INT_DSR_001_GATE_ROOT.json",
+    },
+    "INT-DSR-003": {
+        "beadId": "fss-x4a.27.56.5",
+        "members": ("IMP-DSR-CUSTODY-001",),
+        "rootFilename": "INT_DSR_003_GATE_ROOT.json",
+    },
+}
+
+
+def verify_exact_gate_membership(
+    imports_doc: dict[str, Any],
+    gate_id: str,
+    expected_members: tuple[str, ...],
+) -> tuple[bool, list[str], list[str]]:
+    """Checks that `gate_id` maps to the exact expected member set with zero
+    duplicates, zero missing rows, and zero unlisted extra members."""
+    found: list[str] = []
+    for row in imports_doc.get("imports", []):
+        if isinstance(row, dict) and row.get("gate") == gate_id:
+            found.append(str(row.get("id", "")))
+    errs: list[str] = []
+    if len(found) != len(set(found)):
+        errs.append(f"duplicate member IDs under {gate_id}: {found}")
+    missing = sorted(set(expected_members) - set(found))
+    extra = sorted(set(found) - set(expected_members))
+    if missing:
+        errs.append(f"missing expected member(s) for {gate_id}: {missing}")
+    if extra:
+        errs.append(f"unlisted extra member(s) under {gate_id}: {extra}")
+    return (not errs), sorted(set(found)), errs
+
+
+def _freeze_qualification_fence(repo_root: Path, upstream_dsr_dir: Path | None) -> dict[str, Any]:
+    def _git_out(*args: str) -> str:
+        proc = subprocess.run(["git", "-C", str(repo_root), *args], capture_output=True, text=True, timeout=30)
+        return proc.stdout.strip() if proc.returncode == 0 else "unavailable"
+
+    def _file_sha(rel: str) -> str:
+        p = repo_root / rel
+        return sha256_bytes(p.read_bytes()) if p.is_file() else "missing"
+
+    sib_digest = sibling_closure.compute_sibling_digest(repo_root) if all(
+        (repo_root / rel).is_file() for rel in sibling_closure.SIBLING_INPUTS
+    ) else "unavailable"
+    up = verify_upstream_dsr_pin(upstream_dsr_dir)
+    fence: dict[str, Any] = {
+        "fssCommit": _git_out("rev-parse", "HEAD"),
+        "fssTree": _git_out("rev-parse", "HEAD^{tree}"),
+        "rustToolchainSha256": _file_sha("rust-toolchain.toml"),
+        "localQualificationTomlSha256": _file_sha("architecture/local_qualification.toml"),
+        "cargoLockSha256": _file_sha("Cargo.lock"),
+        "frankenImportsSha256": _file_sha("architecture/franken_imports.json"),
+        "operationCostRegistrySha256": _file_sha("architecture/operation_cost_registry.toml"),
+        "siblingClosureDigest": sib_digest,
+        "upstreamDsrCommit": up.get("observedCommit") or up.get("pinnedCommit"),
+        "upstreamDsrState": up.get("state"),
+    }
+    fence["fenceDigest"] = sha256_bytes(canonical_json_bytes(fence))
+    return fence
+
+
+def qualify_integration_gate(
+    repo_root: Path,
+    work_dir: Path,
+    *,
+    gate_id: str,
+    upstream_dsr_dir: Path | None = DEFAULT_UPSTREAM_DSR_DIR,
+    seed: int = 20260831,
+    cancel_before_root: bool = False,
+    inject_stale_member_fence: bool = False,
+) -> dict[str, Any]:
+    """Full root-last integration gate qualifier for `INT-DSR-001` or `INT-DSR-003`."""
+    if gate_id not in GATE_SPECS:
+        raise ValueError(f"unsupported DSR integration gate: {gate_id!r}")
+    spec = GATE_SPECS[gate_id]
+    expected_members: tuple[str, ...] = spec["members"]
+    started_ns = time.time_ns()
+    work_dir.mkdir(parents=True, exist_ok=True)
+    findings: list[str] = []
+    scenarios: list[dict[str, Any]] = []
+    write_trace: list[str] = []
+
+    # 1. Freeze one immutable source/sibling/toolchain/config fence.
+    fence = _freeze_qualification_fence(repo_root, upstream_dsr_dir)
+    fence_ok = (
+        fence["siblingClosureDigest"].startswith("sha256:")
+        and fence["cargoLockSha256"].startswith("sha256:")
+        and fence["frankenImportsSha256"].startswith("sha256:")
+    )
+    if not fence_ok:
+        findings.append(f"immutable qualification fence incomplete: {fence}")
+    scenarios.append({"scenario": "immutable_source_sibling_toolchain_fence_frozen", "verdict": "pass" if fence_ok else "fail", "fenceDigest": fence["fenceDigest"]})
+
+    # 2. Verify exact member set in architecture/franken_imports.json + adversarial membership refusal.
+    imports_path = repo_root / "architecture" / "franken_imports.json"
+    imports_doc = json.loads(imports_path.read_text(encoding="utf-8")) if imports_path.is_file() else {}
+    mem_ok, observed_members, mem_errs = verify_exact_gate_membership(imports_doc, gate_id, expected_members)
+    findings.extend(mem_errs)
+    scenarios.append({"scenario": "exact_gate_member_set_verified", "verdict": "pass" if mem_ok else "fail", "members": observed_members})
+
+    adv_dup_ok, _, _ = verify_exact_gate_membership(
+        {"imports": [{"id": expected_members[0], "gate": gate_id}, {"id": expected_members[0], "gate": gate_id}]},
+        gate_id,
+        expected_members,
+    )
+    adv_extra_ok, _, _ = verify_exact_gate_membership(
+        {"imports": [{"id": expected_members[0], "gate": gate_id}, {"id": "IMP-UNLISTED-999", "gate": gate_id}]},
+        gate_id,
+        expected_members,
+    )
+    adv_miss_ok, _, _ = verify_exact_gate_membership({"imports": []}, gate_id, expected_members)
+    s_adv_mem = (not adv_dup_ok) and (not adv_extra_ok) and (not adv_miss_ok)
+    if not s_adv_mem:
+        findings.append("adversarial duplicate/extra/missing gate membership was not refused")
+    scenarios.append({"scenario": "adversarial_duplicate_extra_missing_membership_refused", "verdict": "pass" if s_adv_mem else "fail"})
+
+    # 3. Production closure constraint (Rust 2024, pinned nightly, zero DSR runtime leakage).
+    prod_abs = verify_production_absence(repo_root)
+    cargo_toml = repo_root / "Cargo.toml"
+    edition_2024 = cargo_toml.is_file() and 'edition = "2024"' in cargo_toml.read_text(encoding="utf-8")
+    r004 = rel_inv_checker.check_rel_inv_004(repo_root, work_dir / "rel-inv-004")
+    closure_ok = prod_abs["ok"] and edition_2024 and r004["ok"]
+    if not closure_ok:
+        findings.append(f"production closure check failed: prod_abs={prod_abs['ok']} edition_2024={edition_2024} rel004={r004['ok']}")
+    scenarios.append({"scenario": "production_closure_rust2024_pinned_nightly_and_dsr_absence", "verdict": "pass" if closure_ok else "fail"})
+
+    # 4. Execute & persist EVERY member receipt FIRST (before any aggregate root).
+    member_dispatch = {
+        "IMP-DSR-001": run_int_dsr_001,
+        "IMP-DSR-CUSTODY-001": run_int_dsr_003,
+    }
+    member_receipts: dict[str, dict[str, Any]] = {}
+    members_ok = True
+    for member_id in expected_members:
+        m_dir = work_dir / "members" / member_id.lower()
+        m_res = member_dispatch[member_id](repo_root, m_dir, upstream_dsr_dir=upstream_dsr_dir, seed=seed)
+        member_fence_digest = sha256_bytes(b"stale-injected-fence") if inject_stale_member_fence else fence["fenceDigest"]
+        m_record = {
+            "memberId": member_id,
+            "ok": bool(m_res["ok"]),
+            "verdict": m_res["verdict"],
+            "proofDigest": m_res["proofDigest"],
+            "receiptPath": m_res["receiptPath"],
+            "fenceDigest": member_fence_digest,
+            "scenariosPassed": m_res["scenariosPassed"],
+            "scenarioCount": m_res["scenarioCount"],
+        }
+        m_summary_path = m_dir / f"{member_id}_member_receipt.json"
+        qualification_receipt.write_json_atomic(m_summary_path, m_record, sort_keys=True)
+        write_trace.append(f"member:{member_id}")
+        member_receipts[member_id] = m_record
+        if not m_res["ok"]:
+            members_ok = False
+            findings.append(f"member {member_id} failed qualification: {m_res['findings']}")
+    scenarios.append({"scenario": "all_member_receipts_executed_and_persisted_first", "verdict": "pass" if members_ok else "fail", "memberCount": len(member_receipts)})
+
+    # 5. Cross-member fence compatibility verification.
+    fence_match_ok = all(rec["fenceDigest"] == fence["fenceDigest"] for rec in member_receipts.values())
+    if not fence_match_ok:
+        findings.append("member receipt fenceDigest disagrees with aggregate qualification fence")
+    scenarios.append({"scenario": "member_fence_compatibility_verified", "verdict": "pass" if fence_match_ok else "fail"})
+
+    # 6. Cancellation/drain check before root publication.
+    root_path = work_dir / spec["rootFilename"]
+    if cancel_before_root:
+        findings.append("qualification cancelled before aggregate gate root publication; all work drained cleanly")
+        publication_state = "withheld_cancelled"
+    elif not fence_match_ok:
+        publication_state = "withheld_fence_mismatch"
+    elif findings:
+        publication_state = "withheld_failed_prerequisite"
+    else:
+        publication_state = "root_published_last"
+
+    scenarios.append(
+        {
+            "scenario": "root_last_publication_gate_and_cancel_drain",
+            "verdict": "pass" if publication_state == "root_published_last" else "fail",
+            "publicationState": publication_state,
+        }
+    )
+
+    finished_ns = time.time_ns()
+    ok = (not findings) and publication_state == "root_published_last"
+    aggregate_doc: dict[str, Any] = {
+        "schema": "fss.integration_gate_root.v1",
+        "gateId": gate_id,
+        "beadId": spec["beadId"],
+        "verdict": "passed" if ok else "failed",
+        "ok": ok,
+        "publicationState": publication_state,
+        "exactMemberSet": list(expected_members),
+        "fence": fence,
+        "memberReceipts": member_receipts,
+        "scenarioCount": len(scenarios),
+        "scenariosPassed": sum(1 for s in scenarios if s["verdict"] == "pass"),
+        "scenarios": scenarios,
+        "findings": findings,
+        "claimBoundary": (
+            f"Admits ONLY exact member set {list(expected_members)} for owner fss-release at fence "
+            f"{fence['fenceDigest']}; does not establish all of doodlestein_self_releaser, "
+            "untested host platforms, or deployment readiness."
+        ),
+        "cost": {
+            "wallDurationMs": max(0, (finished_ns - started_ns) // 1_000_000),
+            "scenariosExecuted": len(scenarios),
+        },
+        "excludedDimensions": [
+            "live_darwin_arm64_and_windows_msvc_native_host_execution",
+            "live_github_hosted_actions_and_hardware_hsm_ceremony",
+        ],
+        "recoveryGuidance": (
+            f"{gate_id} aggregate root published last after all member receipts verified at one immutable fence"
+            if ok
+            else f"{gate_id} aggregate root withheld ({publication_state}); resolve findings, retain member evidence, and requalify"
+        ),
+    }
+
+    secret_leaks = scan_for_secret_leaks(aggregate_doc)
+    if secret_leaks:
+        aggregate_doc["ok"] = False
+        aggregate_doc["verdict"] = "failed"
+        aggregate_doc["publicationState"] = "withheld_secret_leak"
+        aggregate_doc["findings"].append(f"secret tokens leaked into gate receipt: {secret_leaks}")
+        ok = False
+
+    aggregate_doc["proofDigest"] = sha256_bytes(canonical_json_bytes(aggregate_doc))
+
+    # Persist aggregate root ONLY on pass (root-last guarantee!).
+    root_after_members = False
+    if ok:
+        all_members_on_disk = all(Path(rec["receiptPath"]).is_file() for rec in member_receipts.values())
+        if all_members_on_disk and len(write_trace) == len(expected_members):
+            qualification_receipt.write_json_atomic(root_path, aggregate_doc, sort_keys=True)
+            write_trace.append(f"root:{gate_id}")
+            root_after_members = write_trace[-1] == f"root:{gate_id}" and all(
+                entry.startswith("member:") for entry in write_trace[:-1]
+            )
+    aggregate_doc["writeTrace"] = write_trace
+    aggregate_doc["rootPublishedAfterAllMembers"] = root_after_members
+    aggregate_doc["aggregateRootPath"] = str(root_path) if root_path.is_file() else None
+    return aggregate_doc
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="FSS DSR import admission gate harness")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    for cmd_name in ("check-imp-dsr-001", "check-imp-dsr-custody-001"):
+    for cmd_name in (
+        "check-imp-dsr-001",
+        "check-imp-dsr-custody-001",
+        "qualify-int-dsr-001",
+        "qualify-int-dsr-003",
+    ):
         p = sub.add_parser(cmd_name)
         p.add_argument("--repo-root", type=Path, default=REPO_ROOT)
         p.add_argument("--work-dir", type=Path, default=None)
@@ -1301,15 +1573,17 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
     dispatch = {
-        "check-imp-dsr-001": (run_int_dsr_001, "int-dsr-001-"),
-        "check-imp-dsr-custody-001": (run_int_dsr_003, "int-dsr-003-"),
+        "check-imp-dsr-001": (lambda r, w: run_int_dsr_001(r, w, upstream_dsr_dir=args.upstream_dsr_dir, seed=args.seed), "int-dsr-001-"),
+        "check-imp-dsr-custody-001": (lambda r, w: run_int_dsr_003(r, w, upstream_dsr_dir=args.upstream_dsr_dir, seed=args.seed), "int-dsr-003-"),
+        "qualify-int-dsr-001": (lambda r, w: qualify_integration_gate(r, w, gate_id="INT-DSR-001", upstream_dsr_dir=args.upstream_dsr_dir, seed=args.seed), "qual-int-dsr-001-"),
+        "qualify-int-dsr-003": (lambda r, w: qualify_integration_gate(r, w, gate_id="INT-DSR-003", upstream_dsr_dir=args.upstream_dsr_dir, seed=args.seed), "qual-int-dsr-003-"),
     }
     fn, prefix = dispatch[args.cmd]
     if args.work_dir is not None:
-        res = fn(args.repo_root, args.work_dir, upstream_dsr_dir=args.upstream_dsr_dir, seed=args.seed)
+        res = fn(args.repo_root, args.work_dir)
     else:
         with tempfile.TemporaryDirectory(prefix=prefix) as td:
-            res = fn(args.repo_root, Path(td), upstream_dsr_dir=args.upstream_dsr_dir, seed=args.seed)
+            res = fn(args.repo_root, Path(td))
     print(json.dumps(res, sort_keys=True))
     return 0 if res["ok"] else 1
 
