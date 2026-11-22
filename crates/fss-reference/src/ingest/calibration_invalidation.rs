@@ -24,6 +24,8 @@ use crate::reference_deployment::{FAMILY_CALIBRATION_INVALIDATION, FAMILY_SENSOR
 use crate::{ReferenceDeployment, ReferenceError, ReplayCx};
 
 mod codec;
+/// Runtime calibration invalidators, cascading extrinsics withdrawal, and authorized rollback (FSS-091).
+pub use crate::calibration::rollback;
 pub use codec::{
     INVALIDATION_APPROVAL_DOMAIN, INVALIDATION_CLAIM, INVALIDATION_OBJECT_PREFIX,
     INVALIDATION_RECEIPT_DOMAIN, InvalidationCodecError, InvalidationReason, InvalidationReceipt,

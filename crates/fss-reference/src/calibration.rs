@@ -16,6 +16,10 @@
 //! - Contradiction detection against active certificates triggering automatic invalidation
 //! - Rigorous bounds tested at bound and bound+1
 
+/// Calibration invalidators, cascading extrinsics withdrawal, and authorized rollback (FSS-091).
+#[path = "calibration_rollback.rs"]
+pub mod rollback;
+
 use std::collections::BTreeSet;
 use std::fmt;
 
