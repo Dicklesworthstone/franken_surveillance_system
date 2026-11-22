@@ -1655,17 +1655,242 @@ def check_rel_inv_007(repo_root: Path, work_dir: Path) -> dict[str, Any]:
     return receipt
 
 
+def _inspect_workflow_commands(wf_path: Path, required_prefix: str) -> tuple[bool, list[str], list[str]]:
+    """Checks that a core workflow file contains zero multiline `run:` blocks,
+    zero `secrets.` references, and every `run:` command delegates exclusively
+    to `required_prefix`."""
+    if not wf_path.is_file():
+        return False, [], [f"missing core workflow {wf_path}"]
+    text = wf_path.read_text(encoding="utf-8")
+    commands: list[str] = []
+    errs: list[str] = []
+    for lineno, raw in enumerate(text.splitlines(), 1):
+        stripped = raw.strip()
+        if "secrets." in stripped and not stripped.startswith("#"):
+            errs.append(f"{wf_path.name}:{lineno}: forbidden inline secrets reference")
+        if stripped.startswith("run:"):
+            rhs = stripped.split("run:", 1)[1].strip()
+            if rhs in ("|", ">", "|-", ">-", "|+", ">+"):
+                errs.append(f"{wf_path.name}:{lineno}: forbidden multiline run block")
+            elif not rhs.startswith(required_prefix):
+                errs.append(
+                    f"{wf_path.name}:{lineno}: run step {rhs!r} does not delegate to {required_prefix!r}"
+                )
+            else:
+                commands.append(rhs)
+    if not commands:
+        errs.append(f"{wf_path.name}: no run steps delegating to {required_prefix!r}")
+    return (not errs), commands, errs
+
+
+def check_rel_inv_001(repo_root: Path, work_dir: Path) -> dict[str, Any]:
+    """Executable conformance proof for `REL-INV-001 — one qualification contract`."""
+    work_dir.mkdir(parents=True, exist_ok=True)
+    findings: list[str] = []
+    scenarios: list[dict[str, Any]] = []
+
+    # 1. Normative doc & local_qualification.toml traceability.
+    doc_check = _check_doc_invariant(
+        repo_root,
+        "REL-INV-001",
+        "one qualification contract",
+        (
+            "local direct execution",
+            "same repository-owned qualification commands",
+            "separate shell logic or weaker profiles",
+        ),
+    )
+    if not doc_check["ok"]:
+        findings.extend(doc_check["findings"])
+
+    cfg, toml_sha, toml_errs = _load_local_qual_toml(repo_root)
+    findings.extend(toml_errs)
+    cfg_ok = True
+    declared_lanes: set[str] = set()
+    if cfg is not None:
+        if cfg.get("repository_entrypoint") != "scripts/qualify.sh":
+            cfg_ok = False
+            findings.append(f"repository_entrypoint must be 'scripts/qualify.sh', got {cfg.get('repository_entrypoint')!r}")
+        if cfg.get("workflow_yaml_role") != "portable_executable_specification_only":
+            cfg_ok = False
+            findings.append(f"workflow_yaml_role must be 'portable_executable_specification_only', got {cfg.get('workflow_yaml_role')!r}")
+        if cfg.get("authority") != "local_dsr_receipt":
+            cfg_ok = False
+            findings.append(f"authority must be 'local_dsr_receipt', got {cfg.get('authority')!r}")
+        for row in cfg.get("lane") or []:
+            if isinstance(row, dict) and isinstance(row.get("id"), str):
+                declared_lanes.add(row["id"])
+        for req_lane in ("QL-POLICY-001", "QL-RUST-001", "QL-RELEASE-001"):
+            if req_lane not in declared_lanes:
+                cfg_ok = False
+                findings.append(f"local_qualification.toml missing required lane {req_lane}")
+    else:
+        cfg_ok = False
+    scenarios.append({"scenario": "single_entrypoint_and_lane_registry_config", "verdict": "pass" if cfg_ok else "fail", "laneCount": len(declared_lanes)})
+
+    # 2. Core workflow portability & strict delegation (ci.yml -> qualify.sh, release.yml -> release_qualify.sh).
+    ci_ok, ci_cmds, ci_errs = _inspect_workflow_commands(
+        repo_root / ".github" / "workflows" / "ci.yml",
+        "bash scripts/qualify.sh ",
+    )
+    rel_ok, rel_cmds, rel_errs = _inspect_workflow_commands(
+        repo_root / ".github" / "workflows" / "release.yml",
+        "bash scripts/release_qualify.sh ",
+    )
+    findings.extend(ci_errs)
+    findings.extend(rel_errs)
+    scenarios.append(
+        {
+            "scenario": "core_workflows_delegate_only_to_repo_scripts",
+            "verdict": "pass" if (ci_ok and rel_ok) else "fail",
+            "ciCommands": ci_cmds,
+            "releaseCommands": rel_cmds,
+        }
+    )
+
+    # 3. Honest visibility of supplementary workflow portability drift (never hidden or suppressed).
+    wf_dir = repo_root / ".github" / "workflows"
+    supplementary_drift: list[dict[str, Any]] = []
+    secrets_in_any_workflow: list[str] = []
+    if wf_dir.is_dir():
+        for wf in sorted(wf_dir.glob("*.yml")):
+            if wf.name in ("ci.yml", "release.yml"):
+                continue
+            multiline_lines: list[int] = []
+            for lineno, raw in enumerate(wf.read_text(encoding="utf-8").splitlines(), 1):
+                st = raw.strip()
+                if "secrets." in st and not st.startswith("#"):
+                    secrets_in_any_workflow.append(f"{wf.name}:{lineno}")
+                if st.startswith("run:") and st.split("run:", 1)[1].strip() in ("|", ">", "|-", ">-", "|+", ">+"):
+                    multiline_lines.append(lineno)
+            if multiline_lines:
+                supplementary_drift.append({"workflow": wf.name, "multilineRunLines": multiline_lines})
+    if secrets_in_any_workflow:
+        findings.append(f"forbidden inline secrets reference in workflows: {secrets_in_any_workflow}")
+    scenarios.append(
+        {
+            "scenario": "supplementary_workflows_audited_honestly_and_secret_free",
+            "verdict": "pass" if not secrets_in_any_workflow else "fail",
+            "supplementaryDriftCount": len(supplementary_drift),
+        }
+    )
+
+    # 4. DSR transport parity (`docs/dsr/franken_surveillance_system.yaml` + `scripts/dsr-quality-check.sh`).
+    dsr_ok = True
+    dsr_yaml = repo_root / "docs" / "dsr" / "franken_surveillance_system.yaml"
+    dsr_check_sh = repo_root / "scripts" / "dsr-quality-check.sh"
+    if not dsr_yaml.is_file():
+        dsr_ok = False
+        findings.append(f"missing DSR config: {dsr_yaml}")
+    else:
+        dsr_text = dsr_yaml.read_text(encoding="utf-8")
+        for expected_cmd in (
+            "build_cmd: bash scripts/release_qualify.sh all",
+            "- bash scripts/qualify.sh --lane full",
+            "- bash scripts/release_qualify.sh release-preflight",
+        ):
+            if expected_cmd not in dsr_text:
+                dsr_ok = False
+                findings.append(f"DSR config missing canonical repo command: {expected_cmd!r}")
+    if not dsr_check_sh.is_file():
+        dsr_ok = False
+        findings.append(f"missing DSR quality check wrapper: {dsr_check_sh}")
+    else:
+        sh_text = dsr_check_sh.read_text(encoding="utf-8")
+        if "bash scripts/qualify.sh policy" not in sh_text:
+            dsr_ok = False
+            findings.append("scripts/dsr-quality-check.sh must invoke 'bash scripts/qualify.sh policy'")
+    scenarios.append({"scenario": "dsr_transport_invokes_exact_repo_entrypoints", "verdict": "pass" if dsr_ok else "fail"})
+
+    # 5. Live repo scripts (`qualify.sh`, `release_qualify.sh`) expose canonical CLI & refuse unknown lanes (exit 4).
+    live_cli_ok = True
+    qual_sh = repo_root / "scripts" / "qualify.sh"
+    rel_qual_sh = repo_root / "scripts" / "release_qualify.sh"
+    if qual_sh.is_file() and rel_qual_sh.is_file():
+        p_help_q = subprocess.run(["bash", str(qual_sh), "--help"], capture_output=True, text=True, timeout=30)
+        p_help_r = subprocess.run(["bash", str(rel_qual_sh), "--help"], capture_output=True, text=True, timeout=30)
+        p_bogus = subprocess.run(
+            ["bash", str(qual_sh), "--no-receipt", "weaker-nonexistent-lane"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        if p_help_q.returncode != 0 or p_help_r.returncode != 0 or p_bogus.returncode != 4:
+            live_cli_ok = False
+            findings.append(
+                f"qualification entrypoint CLI check failed: q_help={p_help_q.returncode} r_help={p_help_r.returncode} bogus_rc={p_bogus.returncode}"
+            )
+    else:
+        live_cli_ok = False
+        findings.append("missing scripts/qualify.sh or scripts/release_qualify.sh")
+    scenarios.append({"scenario": "repo_entrypoints_help_and_unknown_lane_refusal", "verdict": "pass" if live_cli_ok else "fail"})
+
+    # 6. Receipt lane-ID bijection: every lane in qualification_receipt.LANE_IDS exists in local_qualification.toml.
+    receipt_lanes_ok = True
+    if declared_lanes:
+        unmapped = sorted(set(qualification_receipt.LANE_IDS.values()) - declared_lanes)
+        if unmapped:
+            receipt_lanes_ok = False
+            findings.append(f"qualification_receipt.LANE_IDS references undeclared lanes: {unmapped}")
+    else:
+        receipt_lanes_ok = False
+    scenarios.append({"scenario": "receipt_lane_ids_match_local_qualification_toml", "verdict": "pass" if receipt_lanes_ok else "fail"})
+
+    # 7. Adversarial inline weaker workflow fails closed in `_inspect_workflow_commands`.
+    adv_wf = work_dir / "adversarial_weaker_ci.yml"
+    adv_wf.write_text(
+        "jobs:\n  fast:\n    runs-on: ubuntu-latest\n    steps:\n      - run: cargo test --no-fail-fast\n",
+        encoding="utf-8",
+    )
+    adv_ok, _, adv_errs = _inspect_workflow_commands(adv_wf, "bash scripts/qualify.sh ")
+    s_adv = (not adv_ok) and bool(adv_errs)
+    scenarios.append({"scenario": "adversarial_inline_weaker_profile_refused", "verdict": "pass" if s_adv else "fail"})
+    if not s_adv:
+        findings.append("adversarial inline weaker workflow was not rejected")
+
+    verdict = "passed" if not findings else "failed"
+    receipt: dict[str, Any] = {
+        "schema": SCHEMA,
+        "invariantId": "REL-INV-001",
+        "invariantTitle": "one qualification contract",
+        "beadId": "fss-x4a.29.16.1",
+        "verdict": verdict,
+        "ok": not findings,
+        "normativeSource": doc_check,
+        "localQualificationTomlSha256": toml_sha,
+        "supplementaryWorkflowDrift": supplementary_drift,
+        "scenarioCount": len(scenarios),
+        "scenariosPassed": sum(1 for s in scenarios if s["verdict"] == "pass"),
+        "scenarios": scenarios,
+        "findings": findings,
+        "excludedDimensions": [
+            "live_act_container_and_github_hosted_runner_replay",
+        ],
+        "recoveryGuidance": (
+            "REL-INV-001 verified: local direct, DSR, and core CI/release workflows invoke the exact repository qualification scripts"
+            if not findings
+            else "restore scripts/qualify.sh and scripts/release_qualify.sh as the sole commands in DSR and core workflow specs"
+        ),
+    }
+    receipt["proofDigest"] = sha256_bytes(canonical_json_bytes(receipt))
+    receipt_path = work_dir / "rel_inv_001_proof.json"
+    qualification_receipt.write_json_atomic(receipt_path, receipt, sort_keys=True)
+    receipt["receiptPath"] = str(receipt_path)
+    return receipt
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="FSS release constitution invariant conformance checker")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    for cmd_name in ("check-rel-inv-003", "check-rel-inv-004", "check-rel-inv-006", "check-rel-inv-007", "check-rel-inv-008", "check-rel-inv-010"):
+    for cmd_name in ("check-rel-inv-001", "check-rel-inv-003", "check-rel-inv-004", "check-rel-inv-006", "check-rel-inv-007", "check-rel-inv-008", "check-rel-inv-010"):
         p = sub.add_parser(cmd_name)
         p.add_argument("--repo-root", type=Path, default=REPO_ROOT)
         p.add_argument("--work-dir", type=Path, default=None)
 
     args = parser.parse_args(argv)
     dispatch = {
+        "check-rel-inv-001": (check_rel_inv_001, "rel-inv-001-"),
         "check-rel-inv-003": (check_rel_inv_003, "rel-inv-003-"),
         "check-rel-inv-004": (check_rel_inv_004, "rel-inv-004-"),
         "check-rel-inv-006": (check_rel_inv_006, "rel-inv-006-"),
