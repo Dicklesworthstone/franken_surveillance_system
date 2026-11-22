@@ -34,6 +34,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 import offline_release_harness  # noqa: E402
 import qualification_receipt  # noqa: E402
+import release_artifacts  # noqa: E402
 import release_publication  # noqa: E402
 import sibling_closure  # noqa: E402
 import toolchain_probe  # noqa: E402
@@ -1335,11 +1336,330 @@ def check_rel_inv_004(repo_root: Path, work_dir: Path) -> dict[str, Any]:
     return receipt
 
 
+def parse_dsr_asset_contract(yaml_path: Path) -> dict[str, Any]:
+    """Stdlib-only parser for `release_contract` exact assets in `docs/dsr/franken_surveillance_system.yaml`."""
+    lines = yaml_path.read_text(encoding="utf-8").splitlines()
+    target_triples: dict[str, str] = {}
+    primary_assets: dict[str, str] = {}
+    additional_assets: list[str] = []
+    section: str | None = None
+    for raw in lines:
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(raw) - len(raw.lstrip(" "))
+        if indent == 0 and stripped.endswith(":"):
+            section = stripped[:-1]
+            continue
+        if section == "target_triples" and indent == 2 and ":" in stripped:
+            k, v = stripped.split(":", 1)
+            target_triples[k.strip()] = v.strip()
+        elif section == "release_contract":
+            if indent == 2 and stripped.startswith("exact_primary_assets:"):
+                section = "exact_primary_assets"
+            elif indent == 2 and stripped.startswith("exact_additional_assets:"):
+                section = "exact_additional_assets"
+        elif section == "exact_primary_assets":
+            if indent <= 2:
+                section = "exact_additional_assets" if stripped.startswith("exact_additional_assets:") else None
+            elif ":" in stripped:
+                k, v = stripped.split(":", 1)
+                primary_assets[k.strip()] = v.strip()
+        elif section == "exact_additional_assets":
+            if indent <= 2:
+                section = None
+            elif stripped.startswith("- "):
+                additional_assets.append(stripped[2:].strip())
+    return {
+        "targetTriples": target_triples,
+        "exactPrimaryAssets": primary_assets,
+        "exactAdditionalAssets": additional_assets,
+    }
+
+
+def check_rel_inv_007(repo_root: Path, work_dir: Path) -> dict[str, Any]:
+    """Executable conformance proof for `REL-INV-007 — exact asset contract`."""
+    work_dir.mkdir(parents=True, exist_ok=True)
+    findings: list[str] = []
+    scenarios: list[dict[str, Any]] = []
+
+    # 1. Normative doc & local_qualification.toml traceability.
+    doc_check = _check_doc_invariant(
+        repo_root,
+        "REL-INV-007",
+        "exact asset contract",
+        (
+            "one exact primary asset name",
+            "discovery-based uploads are forbidden",
+            "sole common-asset publisher",
+            "any extra or missing basename remains a hard failure",
+        ),
+    )
+    if not doc_check["ok"]:
+        findings.extend(doc_check["findings"])
+
+    cfg, toml_sha, toml_errs = _load_local_qual_toml(repo_root)
+    findings.extend(toml_errs)
+    art_cfg: dict[str, Any] = cfg.get("artifact_contract", {}) if isinstance(cfg, dict) else {}
+    required_siblings = {"sha256", "signature", "sbom", "provenance", "source_manifest", "qualification_receipt", "license_inventory"}
+    cfg_ok = True
+    if art_cfg.get("exact_asset_enumeration") is not True:
+        cfg_ok = False
+        findings.append("local_qualification.toml [artifact_contract]: exact_asset_enumeration must be true")
+    if art_cfg.get("root_last") is not True:
+        cfg_ok = False
+        findings.append("local_qualification.toml [artifact_contract]: root_last must be true")
+    declared_siblings = set(art_cfg.get("required_siblings") or [])
+    missing_sibs = sorted(required_siblings - declared_siblings)
+    if missing_sibs:
+        cfg_ok = False
+        findings.append(f"local_qualification.toml [artifact_contract] missing required_siblings: {missing_sibs}")
+    scenarios.append({"scenario": "artifact_contract_config_flags", "verdict": "pass" if cfg_ok else "fail"})
+
+    # 2. DSR exact basename bijection, version-independence, zero wildcards, and single common-asset authority.
+    dsr_yaml = repo_root / "docs" / "dsr" / "franken_surveillance_system.yaml"
+    dsr_ok = True
+    contract: dict[str, Any] = {}
+    if not dsr_yaml.is_file():
+        dsr_ok = False
+        findings.append(f"missing DSR release contract file: {dsr_yaml}")
+    else:
+        contract = parse_dsr_asset_contract(dsr_yaml)
+        triples = contract["targetTriples"]
+        primaries = contract["exactPrimaryAssets"]
+        additionals = contract["exactAdditionalAssets"]
+        if not triples or set(triples.keys()) != set(primaries.keys()):
+            dsr_ok = False
+            findings.append(f"DSR target_triples keys {sorted(triples)} != exact_primary_assets keys {sorted(primaries)}")
+        all_names = list(primaries.values()) + list(additionals)
+        if len(all_names) != len(set(all_names)):
+            dsr_ok = False
+            findings.append("DSR release contract contains duplicate asset basenames across lanes")
+        for name in all_names:
+            if any(ch in name for ch in ("*", "?", "[", "]", "/")):
+                dsr_ok = False
+                findings.append(f"DSR asset basename uses forbidden glob/path syntax: {name!r}")
+        expected_support_suffixes = (
+            ".build.json",
+            ".verification.json",
+            ".stage-sha256.txt",
+            ".sbom.spdx.json",
+            ".license-inventory.json",
+            ".provenance.intoto.json",
+            ".qualification.json",
+            ".sha256sums.txt",
+        )
+        expected_additional_set: set[str] = {
+            "fss-source.tar.xz",
+            "fss-source.tar.xz.sha256",
+            "fss-source.manifest.json",
+        }
+        common_authorities = []
+        for platform_key, triple in triples.items():
+            ext = ".zip" if "windows" in triple else ".tar.xz"
+            expected_primary = f"fss-{triple}{ext}"
+            if primaries.get(platform_key) != expected_primary:
+                dsr_ok = False
+                findings.append(
+                    f"DSR primary asset mismatch for {platform_key}: expected {expected_primary!r}, got {primaries.get(platform_key)!r}"
+                )
+            for suf in expected_support_suffixes:
+                expected_additional_set.add(f"fss-{triple}{suf}")
+            ctx = release_artifacts.Context(
+                version="0.0.1",
+                target=triple,
+                stage=work_dir / "s",
+                artifacts=work_dir / "a",
+                receipts=work_dir / "r",
+                source_date_epoch=0,
+            )
+            if ctx.common_asset_authority:
+                common_authorities.append(triple)
+        if common_authorities != ["x86_64-unknown-linux-gnu"]:
+            dsr_ok = False
+            findings.append(f"sole common-asset authority violated: got {common_authorities}")
+        if set(additionals) != expected_additional_set:
+            dsr_ok = False
+            extra = sorted(set(additionals) - expected_additional_set)
+            missing = sorted(expected_additional_set - set(additionals))
+            findings.append(f"DSR exact_additional_assets drift: extra={extra} missing={missing}")
+    scenarios.append(
+        {
+            "scenario": "dsr_exact_basename_bijection_and_sole_common_authority",
+            "verdict": "pass" if dsr_ok else "fail",
+            "primaryCount": len(contract.get("exactPrimaryAssets", {})),
+            "additionalCount": len(contract.get("exactAdditionalAssets", [])),
+        }
+    )
+
+    # 3. Leftover atomic temp file and symlink refusal in release_artifacts.py.
+    temp_dir = work_dir / "leftover-temp-check"
+    temp_dir.mkdir(parents=True, exist_ok=True)
+    (temp_dir / "fss-x86_64-unknown-linux-gnu.tar.xz").write_bytes(b"clean")
+    (temp_dir / ".fss-x86_64-unknown-linux-gnu.qualification.json.tmp.abcd1234").write_bytes(b"crash-leftover")
+    leftover_refused = False
+    try:
+        release_artifacts.release_artifact_files(temp_dir)
+    except release_artifacts.LeftoverAtomicTempFileError:
+        leftover_refused = True
+    scenarios.append(
+        {
+            "scenario": "leftover_atomic_temp_file_refused_in_artifacts",
+            "verdict": "pass" if leftover_refused else "fail",
+        }
+    )
+    if not leftover_refused:
+        findings.append("release_artifacts.release_artifact_files failed to refuse leftover atomic temp file")
+
+    sym_dir = work_dir / "symlink-check"
+    sym_dir.mkdir(parents=True, exist_ok=True)
+    target_real = work_dir / "outside-target.bin"
+    target_real.write_bytes(b"external")
+    (sym_dir / "sneaky-link.tar.xz").symlink_to(target_real)
+    symlink_refused = False
+    try:
+        release_artifacts.release_artifact_files(sym_dir)
+    except ValueError as exc:
+        if "symlink" in str(exc).lower():
+            symlink_refused = True
+    scenarios.append(
+        {
+            "scenario": "symlink_input_refused_in_release_artifacts",
+            "verdict": "pass" if symlink_refused else "fail",
+        }
+    )
+    if not symlink_refused:
+        findings.append("release_artifacts.release_artifact_files failed to refuse symlink input")
+
+    # 4-8. Publication exact-asset enumeration matrix via release_publication.publish_release.
+    basis = sha256_bytes(b"contract_basis:fss.rel_inv_007.v1")
+    enumerated = (
+        "fss-x86_64-unknown-linux-gnu.tar.xz",
+        "fss-x86_64-unknown-linux-gnu.tar.xz.sha256",
+        "fss-x86_64-unknown-linux-gnu.qualification.json",
+    )
+
+    def _run_pub_case(name: str, files: dict[str, bytes], expected: tuple[str, ...]) -> tuple[dict[str, Any], bool]:
+        sub = work_dir / f"pub-{name}"
+        art = sub / "artifacts"
+        art.mkdir(parents=True, exist_ok=True)
+        for fname, content in files.items():
+            (art / fname).write_bytes(content)
+        pub_cfg = release_publication.PublishConfig(
+            release_id=f"rel:inv007:{name}",
+            version="0.7.0",
+            artifacts_dir=art,
+            remote_store_dir=sub / "remote",
+            state_dir=sub / "state",
+            principal="operator:rel-inv-007",
+            capability="release:publish",
+            lease_fence=1,
+            builder_identity="builder:native-01",
+            signer_identity="signer:hsm-01",
+            contract_basis_digest=basis,
+            toolchain_id="nightly-2026-08-31",
+            expected_assets=expected,
+        )
+        res = release_publication.publish_release(pub_cfg)
+        root_absent = not (sub / "remote" / "root" / release_publication.ROOT_MANIFEST_NAME).exists()
+        return res, root_absent
+
+    base_files = {
+        "fss-x86_64-unknown-linux-gnu.tar.xz": b"exact-primary-payload",
+        "fss-x86_64-unknown-linux-gnu.tar.xz.sha256": b"deadbeef  fss-x86_64-unknown-linux-gnu.tar.xz\n",
+        "fss-x86_64-unknown-linux-gnu.qualification.json": b'{"schema":"fss.qualification_root.v2"}\n',
+    }
+
+    exact_res, exact_root_absent = _run_pub_case("exact-match", base_files, enumerated)
+    s_exact = exact_res.get("state") == "published" and (not exact_root_absent)
+    scenarios.append({"scenario": "exact_enumerated_asset_set_publishes", "verdict": "pass" if s_exact else "fail", "state": exact_res.get("state")})
+    if not s_exact:
+        findings.append(f"exact enumerated asset publish failed: {exact_res}")
+
+    extra_files = dict(base_files)
+    extra_files["discovery-extra-junk.bin"] = b"unenumerated-upload"
+    extra_res, extra_root_absent = _run_pub_case("extra-asset", extra_files, enumerated)
+    s_extra = (
+        extra_res.get("state") != "published"
+        and extra_res.get("errorCode") == "asset_set_mismatch"
+        and "discovery-extra-junk.bin" in str(extra_res.get("detail", ""))
+        and extra_root_absent
+    )
+    scenarios.append({"scenario": "extra_unenumerated_asset_refused", "verdict": "pass" if s_extra else "fail", "errorCode": extra_res.get("errorCode")})
+    if not s_extra:
+        findings.append(f"extra asset refusal failed: {extra_res}")
+
+    missing_files = {k: v for k, v in base_files.items() if k != "fss-x86_64-unknown-linux-gnu.qualification.json"}
+    miss_res, miss_root_absent = _run_pub_case("missing-asset", missing_files, enumerated)
+    s_miss = (
+        miss_res.get("state") != "published"
+        and miss_res.get("errorCode") == "asset_set_mismatch"
+        and "fss-x86_64-unknown-linux-gnu.qualification.json" in str(miss_res.get("detail", ""))
+        and miss_root_absent
+    )
+    scenarios.append({"scenario": "missing_enumerated_asset_refused", "verdict": "pass" if s_miss else "fail", "errorCode": miss_res.get("errorCode")})
+    if not s_miss:
+        findings.append(f"missing asset refusal failed: {miss_res}")
+
+    secret_files = dict(base_files)
+    secret_files[".env"] = b"SECRET_TOKEN=must-never-publish\n"
+    secret_res, secret_root_absent = _run_pub_case("secret-asset", secret_files, enumerated + (".env",))
+    s_secret = (
+        secret_res.get("state") != "published"
+        and secret_res.get("errorCode") == "forbidden_secret_asset"
+        and secret_root_absent
+    )
+    scenarios.append({"scenario": "secret_like_asset_refused_even_if_enumerated", "verdict": "pass" if s_secret else "fail", "errorCode": secret_res.get("errorCode")})
+    if not s_secret:
+        findings.append(f"secret-like asset refusal failed: {secret_res}")
+
+    collision_files = dict(base_files)
+    collision_files[release_publication.ROOT_MANIFEST_NAME] = b'{"forged":true}\n'
+    coll_res, coll_root_absent = _run_pub_case("root-collision", collision_files, enumerated + (release_publication.ROOT_MANIFEST_NAME,))
+    s_coll = (
+        coll_res.get("state") != "published"
+        and coll_res.get("errorCode") == "reserved_root_name_in_payloads"
+        and coll_root_absent
+    )
+    scenarios.append({"scenario": "reserved_root_basename_collision_refused", "verdict": "pass" if s_coll else "fail", "errorCode": coll_res.get("errorCode")})
+    if not s_coll:
+        findings.append(f"reserved root collision refusal failed: {coll_res}")
+
+    verdict = "passed" if not findings else "failed"
+    receipt: dict[str, Any] = {
+        "schema": SCHEMA,
+        "invariantId": "REL-INV-007",
+        "invariantTitle": "exact asset contract",
+        "beadId": "fss-x4a.29.16.7",
+        "verdict": verdict,
+        "ok": not findings,
+        "normativeSource": doc_check,
+        "localQualificationTomlSha256": toml_sha,
+        "scenarioCount": len(scenarios),
+        "scenariosPassed": sum(1 for s in scenarios if s["verdict"] == "pass"),
+        "scenarios": scenarios,
+        "findings": findings,
+        "excludedDimensions": [
+            "live_github_releases_api_upload_collision_check",
+        ],
+        "recoveryGuidance": (
+            "REL-INV-007 verified: exact version-independent basenames, sole Linux common-asset authority, and extra/missing/temp/symlink/secret refusals hold"
+            if not findings
+            else "align docs/dsr/franken_surveillance_system.yaml, release_artifacts.py, and release_publication.py exact asset sets"
+        ),
+    }
+    receipt["proofDigest"] = sha256_bytes(canonical_json_bytes(receipt))
+    receipt_path = work_dir / "rel_inv_007_proof.json"
+    qualification_receipt.write_json_atomic(receipt_path, receipt, sort_keys=True)
+    receipt["receiptPath"] = str(receipt_path)
+    return receipt
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="FSS release constitution invariant conformance checker")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    for cmd_name in ("check-rel-inv-003", "check-rel-inv-004", "check-rel-inv-006", "check-rel-inv-008", "check-rel-inv-010"):
+    for cmd_name in ("check-rel-inv-003", "check-rel-inv-004", "check-rel-inv-006", "check-rel-inv-007", "check-rel-inv-008", "check-rel-inv-010"):
         p = sub.add_parser(cmd_name)
         p.add_argument("--repo-root", type=Path, default=REPO_ROOT)
         p.add_argument("--work-dir", type=Path, default=None)
@@ -1349,6 +1669,7 @@ def main(argv: list[str] | None = None) -> int:
         "check-rel-inv-003": (check_rel_inv_003, "rel-inv-003-"),
         "check-rel-inv-004": (check_rel_inv_004, "rel-inv-004-"),
         "check-rel-inv-006": (check_rel_inv_006, "rel-inv-006-"),
+        "check-rel-inv-007": (check_rel_inv_007, "rel-inv-007-"),
         "check-rel-inv-008": (check_rel_inv_008, "rel-inv-008-"),
         "check-rel-inv-010": (check_rel_inv_010, "rel-inv-010-"),
     }
