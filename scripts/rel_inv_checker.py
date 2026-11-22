@@ -31,6 +31,7 @@ SCRIPTS_DIR = REPO_ROOT / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+import offline_release_harness  # noqa: E402
 import qualification_receipt  # noqa: E402
 import release_publication  # noqa: E402
 
@@ -356,6 +357,217 @@ def check_rel_inv_008(repo_root: Path, work_dir: Path) -> dict[str, Any]:
     return receipt
 
 
+def evaluate_release_authority_decision(
+    *,
+    local_native_status: str,
+    hosted_ci_status: str,
+) -> dict[str, Any]:
+    """Deterministic REL-INV-010 authority evaluator.
+
+    Rules from `LOCAL_QUALIFICATION_AND_RELEASE.md` (REL-INV-010):
+      - Hosted CI success NEVER overrides a local/native failure or absent/indeterminate local proof.
+      - Hosted CI unavailability, throttling, or queue state is operational metadata and NEVER
+        blocks a locally qualified release.
+      - Hosted CI failure alongside a local pass surfaces an explicit `investigate_hosted_signal`
+        decision so discrepancies are investigated rather than silently ignored.
+    """
+    local_norm = local_native_status.strip().lower()
+    hosted_norm = hosted_ci_status.strip().lower()
+
+    if local_norm == "failed":
+        return {
+            "decision": "refuse_release",
+            "authority": "local_dsr_receipt",
+            "errorCode": (
+                "hosted_cannot_override_local_failure"
+                if hosted_norm == "passed"
+                else "local_qualification_failed"
+            ),
+            "hostedOverrodeLocal": False,
+            "requiresInvestigation": True,
+            "hostedOperationalStatus": hosted_norm,
+        }
+    if local_norm != "passed":
+        return {
+            "decision": "refuse_release",
+            "authority": "local_dsr_receipt",
+            "errorCode": "missing_local_dsr_authority",
+            "hostedOverrodeLocal": False,
+            "requiresInvestigation": hosted_norm == "failed",
+            "hostedOperationalStatus": hosted_norm,
+        }
+    if hosted_norm == "failed":
+        return {
+            "decision": "investigate_hosted_signal",
+            "authority": "local_dsr_receipt",
+            "errorCode": "hosted_failure_requires_investigation",
+            "hostedOverrodeLocal": False,
+            "requiresInvestigation": True,
+            "hostedOperationalStatus": hosted_norm,
+        }
+    return {
+        "decision": "admit_release",
+        "authority": "local_dsr_receipt",
+        "errorCode": None,
+        "hostedOverrodeLocal": False,
+        "requiresInvestigation": False,
+        "hostedOperationalStatus": hosted_norm,
+    }
+
+
+def check_rel_inv_010(repo_root: Path, work_dir: Path) -> dict[str, Any]:
+    """Executable conformance proof for `REL-INV-010 — hosted CI is supplementary`."""
+    work_dir.mkdir(parents=True, exist_ok=True)
+    findings: list[str] = []
+    scenarios: list[dict[str, Any]] = []
+
+    # 1. Normative source & config traceability.
+    doc_check = _check_doc_invariant(
+        repo_root,
+        "REL-INV-010",
+        "hosted CI is supplementary",
+        (
+            "hosted github failures may reveal a problem and must be investigated",
+            "hosted success is not required release evidence",
+            "cannot override a local/native failure",
+            "operational metadata, not product correctness",
+        ),
+    )
+    if not doc_check["ok"]:
+        findings.extend(doc_check["findings"])
+
+    cfg, toml_sha, toml_errs = _load_local_qual_toml(repo_root)
+    findings.extend(toml_errs)
+    if cfg is not None:
+        if cfg.get("authority") != "local_dsr_receipt":
+            findings.append(f"local_qualification.toml: authority must be 'local_dsr_receipt', got {cfg.get('authority')!r}")
+        if cfg.get("github_hosted_required") is not False:
+            findings.append("local_qualification.toml: github_hosted_required must be false")
+        if cfg.get("workflow_yaml_role") != "portable_executable_specification_only":
+            findings.append(
+                f"local_qualification.toml: workflow_yaml_role must be 'portable_executable_specification_only', got {cfg.get('workflow_yaml_role')!r}"
+            )
+
+    rel_qual_path = repo_root / "architecture" / "release_qualification.json"
+    rel_qual_sha = None
+    if not rel_qual_path.is_file():
+        findings.append(f"missing {rel_qual_path}")
+    else:
+        raw = rel_qual_path.read_bytes()
+        rel_qual_sha = sha256_bytes(raw)
+        try:
+            rq = json.loads(raw.decode("utf-8"))
+        except ValueError as exc:
+            findings.append(f"invalid release_qualification.json: {exc}")
+            rq = {}
+        if rq.get("releaseAuthority") != "local_dsr":
+            findings.append(f"release_qualification.json: releaseAuthority must be 'local_dsr', got {rq.get('releaseAuthority')!r}")
+        if rq.get("hostedActionsRole") != "portable_supplementary_specification":
+            findings.append(
+                f"release_qualification.json: hostedActionsRole must be 'portable_supplementary_specification', got {rq.get('hostedActionsRole')!r}"
+            )
+
+    # 2. Core workflows & local_qualification.toml portability (via FSS-194 checker).
+    wf_check = offline_release_harness.check_local_qualification_policy(repo_root)
+    scenarios.append(
+        {
+            "scenario": "core_workflows_self_hosted_and_portable",
+            "verdict": "pass" if wf_check["ok"] else "fail",
+            "coreWorkflowsVerified": wf_check.get("coreWorkflowsVerified", []),
+            "supplementaryDriftCount": len(wf_check.get("supplementaryWorkflowDrift", [])),
+        }
+    )
+    if not wf_check["ok"]:
+        findings.extend(wf_check.get("findings", []))
+
+    # 3. Decision-matrix enforcement: hosted success cannot override local failure; hosted unavailable/throttled does not block local pass; hosted failure triggers investigation.
+    for name, local_st, hosted_st, want_decision in (
+        ("local_pass_hosted_unavailable_admits", "passed", "unavailable", "admit_release"),
+        ("local_pass_hosted_throttled_admits", "passed", "throttled", "admit_release"),
+        ("local_pass_hosted_queued_admits", "passed", "queued", "admit_release"),
+        ("local_fail_hosted_green_refuses", "failed", "passed", "refuse_release"),
+        ("local_missing_hosted_green_refuses", "missing", "passed", "refuse_release"),
+        ("local_pass_hosted_fail_investigates", "passed", "failed", "investigate_hosted_signal"),
+    ):
+        dec = evaluate_release_authority_decision(local_native_status=local_st, hosted_ci_status=hosted_st)
+        ok = dec["decision"] == want_decision and dec["authority"] == "local_dsr_receipt" and not dec["hostedOverrodeLocal"]
+        scenarios.append(
+            {
+                "scenario": name,
+                "verdict": "pass" if ok else "fail",
+                "decision": dec["decision"],
+                "errorCode": dec["errorCode"],
+            }
+        )
+        if not ok:
+            findings.append(f"decision matrix scenario '{name}' failed: got {dec}")
+
+    # 4. Live end-to-end offline release rehearsal proving full release succeeds with GitHub-hosted runners unavailable (only when repo has full sibling inputs).
+    if wf_check["ok"] and (repo_root / "architecture" / "franken_imports.json").is_file():
+        rehearsal_work = work_dir / "offline-rehearsal"
+        req = offline_release_harness.OfflineRehearsalRequest(
+            repo_root=repo_root,
+            work_dir=rehearsal_work,
+            release_id="rel:inv010:offline",
+            version="0.10.0",
+            targets=["x86_64-unknown-linux-gnu", "aarch64-apple-darwin"],
+            principal="operator:rel-inv-010",
+            builder="builder:local-dsr-01",
+            signer="signer:airgapped-hsm-01",
+            contract_basis_digest=sha256_bytes(b"contract_basis:fss.rel_inv_010.v1"),
+            simulate_capacity_state="sufficient",
+        )
+        reh = offline_release_harness.OfflineReleaseRehearsalRunner(req).run()
+        reh_ok = (
+            reh.ok
+            and reh.state == "published_verified"
+            and reh.receipt["githubHostedStatus"] == "unavailable_by_construction"
+            and reh.receipt["details"]["ghUnavailableProbe"]["exitCode"] == 127
+        )
+        scenarios.append(
+            {
+                "scenario": "live_offline_release_succeeds_without_hosted_runners",
+                "verdict": "pass" if reh_ok else "fail",
+                "state": reh.state,
+                "receiptDigest": reh.receipt.get("receiptDigest"),
+            }
+        )
+        if not reh_ok:
+            findings.append(f"live offline release rehearsal failed: state={reh.state} error={reh.receipt.get('errorCode')}")
+
+    verdict = "passed" if not findings else "failed"
+    receipt: dict[str, Any] = {
+        "schema": SCHEMA,
+        "invariantId": "REL-INV-010",
+        "invariantTitle": "hosted CI is supplementary",
+        "beadId": "fss-x4a.29.16.10",
+        "verdict": verdict,
+        "ok": not findings,
+        "normativeSource": doc_check,
+        "localQualificationTomlSha256": toml_sha,
+        "releaseQualificationJsonSha256": rel_qual_sha,
+        "supplementaryWorkflowDrift": wf_check.get("supplementaryWorkflowDrift", []),
+        "scenarioCount": len(scenarios),
+        "scenariosPassed": sum(1 for s in scenarios if s["verdict"] == "pass"),
+        "scenarios": scenarios,
+        "findings": findings,
+        "excludedDimensions": [
+            "live_github_actions_runner_execution",
+            "remote_darwin_windows_hardware_execution",
+        ],
+        "recoveryGuidance": (
+            "REL-INV-010 verified: local DSR authority dominates and hosted CI remains strictly supplementary"
+            if not findings
+            else "restore local_dsr_receipt authority and self-hosted portable workflow contract"
+        ),
+    }
+    receipt["proofDigest"] = sha256_bytes(canonical_json_bytes(receipt))
+    receipt_path = work_dir / "rel_inv_010_proof.json"
+    qualification_receipt.write_json_atomic(receipt_path, receipt, sort_keys=True)
+    receipt["receiptPath"] = str(receipt_path)
+    return receipt
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="FSS release constitution invariant conformance checker")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -364,6 +576,10 @@ def main(argv: list[str] | None = None) -> int:
     p8.add_argument("--repo-root", type=Path, default=REPO_ROOT)
     p8.add_argument("--work-dir", type=Path, default=None)
 
+    p10 = sub.add_parser("check-rel-inv-010")
+    p10.add_argument("--repo-root", type=Path, default=REPO_ROOT)
+    p10.add_argument("--work-dir", type=Path, default=None)
+
     args = parser.parse_args(argv)
     if args.cmd == "check-rel-inv-008":
         if args.work_dir is not None:
@@ -371,6 +587,14 @@ def main(argv: list[str] | None = None) -> int:
         else:
             with tempfile.TemporaryDirectory(prefix="rel-inv-008-") as td:
                 res = check_rel_inv_008(args.repo_root, Path(td))
+        print(json.dumps(res, sort_keys=True))
+        return 0 if res["ok"] else 1
+    if args.cmd == "check-rel-inv-010":
+        if args.work_dir is not None:
+            res = check_rel_inv_010(args.repo_root, args.work_dir)
+        else:
+            with tempfile.TemporaryDirectory(prefix="rel-inv-010-") as td:
+                res = check_rel_inv_010(args.repo_root, Path(td))
         print(json.dumps(res, sort_keys=True))
         return 0 if res["ok"] else 1
     return 2
