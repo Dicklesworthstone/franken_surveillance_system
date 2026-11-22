@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import subprocess
 import sys
 import tempfile
 import tomllib
@@ -568,36 +569,180 @@ def check_rel_inv_010(repo_root: Path, work_dir: Path) -> dict[str, Any]:
     return receipt
 
 
+def check_rel_inv_006(repo_root: Path, work_dir: Path) -> dict[str, Any]:
+    """Executable conformance proof for `REL-INV-006 — partial matrices are never blessed`."""
+    work_dir.mkdir(parents=True, exist_ok=True)
+    findings: list[str] = []
+    scenarios: list[dict[str, Any]] = []
+
+    # 1. Normative traceability.
+    doc_check = _check_doc_invariant(
+        repo_root,
+        "REL-INV-006",
+        "partial matrices are never blessed",
+        (
+            "interrupted/resumed dsr run",
+            "withheld until every required lane",
+            "explicit staged evidence",
+        ),
+    )
+    if not doc_check["ok"]:
+        findings.extend(doc_check["findings"])
+
+    cfg, toml_sha, toml_errs = _load_local_qual_toml(repo_root)
+    findings.extend(toml_errs)
+    if cfg is not None and cfg.get("partial_target_matrix_may_publish") is not False:
+        findings.append("local_qualification.toml: partial_target_matrix_may_publish must be false")
+
+    tm_script = str(SCRIPTS_DIR / "target_matrix.py")
+    state_path = work_dir / "matrix_state.json"
+
+    def _run_tm(*args: str) -> tuple[int, dict[str, Any]]:
+        proc = subprocess.run(
+            [sys.executable, tm_script, *args],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        return proc.returncode, json.loads(proc.stdout)
+
+    targets = ["aarch64-apple-darwin", "x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"]
+    rc, init_out = _run_tm("init", "--state", str(state_path), "--targets", *targets)
+    rc0, c0 = _run_tm("complete", "--state", str(state_path))
+    s_empty_ok = rc == 0 and rc0 == 0 and c0.get("complete") is False and len(c0.get("missing", [])) == 3
+    scenarios.append({"scenario": "empty_matrix_is_incomplete", "verdict": "pass" if s_empty_ok else "fail", "missingCount": len(c0.get("missing", []))})
+    if not s_empty_ok:
+        findings.append(f"empty matrix check failed: init={init_out} complete={c0}")
+
+    # 2. Record 2 of 3 targets -> MUST remain incomplete, resume returns exact 3rd target.
+    d_linux = sha256_bytes(b"linux-asset-v1")
+    d_mac = sha256_bytes(b"mac-asset-v1")
+    d_win = sha256_bytes(b"win-asset-v1")
+    rc_l, _ = _run_tm("record", "--state", str(state_path), "--target", "x86_64-unknown-linux-gnu", "--digest", d_linux)
+    rc_m, _ = _run_tm("record", "--state", str(state_path), "--target", "aarch64-apple-darwin", "--digest", d_mac)
+    rc_c2, c2 = _run_tm("complete", "--state", str(state_path))
+    rc_r2, r2 = _run_tm("resume", "--state", str(state_path))
+    s_partial_ok = (
+        rc_l == 0
+        and rc_m == 0
+        and rc_c2 == 0
+        and rc_r2 == 0
+        and c2.get("complete") is False
+        and c2.get("missing") == ["x86_64-pc-windows-msvc"]
+        and r2.get("pending") == ["x86_64-pc-windows-msvc"]
+    )
+    scenarios.append({"scenario": "two_of_three_targets_never_blessed_and_resumes_exact_missing", "verdict": "pass" if s_partial_ok else "fail", "pending": r2.get("pending")})
+    if not s_partial_ok:
+        findings.append(f"partial matrix check failed: complete={c2} resume={r2}")
+
+    # 3. Idempotent duplicate record passes; conflicting digest on done target refuses (exit 1).
+    rc_dup, _ = _run_tm("record", "--state", str(state_path), "--target", "x86_64-unknown-linux-gnu", "--digest", d_linux)
+    rc_conf, conf = _run_tm("record", "--state", str(state_path), "--target", "x86_64-unknown-linux-gnu", "--digest", sha256_bytes(b"tampered"))
+    s_idem_ok = rc_dup == 0 and rc_conf == 1 and conf.get("state") == "digest-conflict"
+    scenarios.append({"scenario": "idempotent_record_and_digest_conflict_refusal", "verdict": "pass" if s_idem_ok else "fail", "conflictState": conf.get("state")})
+    if not s_idem_ok:
+        findings.append(f"idempotent/conflict matrix check failed: rc_dup={rc_dup} rc_conf={rc_conf} conf={conf}")
+
+    # 4. Undeclared target refuses (exit 1).
+    rc_und, und = _run_tm("record", "--state", str(state_path), "--target", "riscv64-unknown-none", "--digest", d_win)
+    s_und_ok = rc_und == 1 and und.get("state") == "undeclared-target"
+    scenarios.append({"scenario": "undeclared_target_refused", "verdict": "pass" if s_und_ok else "fail", "state": und.get("state")})
+    if not s_und_ok:
+        findings.append(f"undeclared target check failed: rc={rc_und} out={und}")
+
+    # 5. Completing final target transitions cleanly to complete == True.
+    rc_w, _ = _run_tm("record", "--state", str(state_path), "--target", "x86_64-pc-windows-msvc", "--digest", d_win)
+    rc_c3, c3 = _run_tm("complete", "--state", str(state_path))
+    s_full_ok = rc_w == 0 and rc_c3 == 0 and c3.get("complete") is True and c3.get("missing") == []
+    scenarios.append({"scenario": "resumed_full_matrix_blesses_only_at_100pct", "verdict": "pass" if s_full_ok else "fail", "state": c3.get("state")})
+    if not s_full_ok:
+        findings.append(f"full matrix completion failed: rc_w={rc_w} c3={c3}")
+
+    # 6. Corrupt / truncated matrix state fails closed (exit 2), never treated as complete.
+    corrupt_path = work_dir / "corrupt_matrix.json"
+    corrupt_path.write_text("{not-valid-json", encoding="utf-8")
+    rc_bad, bad_out = _run_tm("complete", "--state", str(corrupt_path))
+    s_corrupt_ok = rc_bad == 2 and bad_out.get("state") == "corrupt"
+    scenarios.append({"scenario": "corrupt_matrix_state_fails_closed", "verdict": "pass" if s_corrupt_ok else "fail", "state": bad_out.get("state")})
+    if not s_corrupt_ok:
+        findings.append(f"corrupt state check failed: rc={rc_bad} out={bad_out}")
+
+    # 7. End-to-end offline release rehearsal refuses partial matrix and leaves root unpublished.
+    if (repo_root / "architecture" / "franken_imports.json").is_file() and (repo_root / ".github" / "workflows" / "release.yml").is_file():
+        part_work = work_dir / "partial-release"
+        part_req = offline_release_harness.OfflineRehearsalRequest(
+            repo_root=repo_root,
+            work_dir=part_work,
+            release_id="rel:inv006:partial",
+            version="0.6.0",
+            targets=targets,
+            principal="operator:rel-inv-006",
+            builder="builder:local-dsr-01",
+            signer="signer:airgapped-hsm-01",
+            contract_basis_digest=sha256_bytes(b"contract_basis:fss.rel_inv_006.v1"),
+            simulate_capacity_state="sufficient",
+            simulate_matrix_resume=False,
+        )
+        part_res = offline_release_harness.OfflineReleaseRehearsalRunner(part_req).run()
+        root_absent = not (part_work / "remote-release-store" / "root" / release_publication.ROOT_MANIFEST_NAME).exists()
+        s_e2e_ok = (not part_res.ok) and part_res.state == "blocked_partial_matrix" and root_absent
+        scenarios.append({"scenario": "e2e_partial_matrix_blocks_release_root", "verdict": "pass" if s_e2e_ok else "fail", "state": part_res.state, "rootAbsent": root_absent})
+        if not s_e2e_ok:
+            findings.append(f"e2e partial matrix did not block publication: state={part_res.state} root_absent={root_absent}")
+
+    verdict = "passed" if not findings else "failed"
+    receipt: dict[str, Any] = {
+        "schema": SCHEMA,
+        "invariantId": "REL-INV-006",
+        "invariantTitle": "partial matrices are never blessed",
+        "beadId": "fss-x4a.29.16.6",
+        "verdict": verdict,
+        "ok": not findings,
+        "normativeSource": doc_check,
+        "localQualificationTomlSha256": toml_sha,
+        "scenarioCount": len(scenarios),
+        "scenariosPassed": sum(1 for s in scenarios if s["verdict"] == "pass"),
+        "scenarios": scenarios,
+        "findings": findings,
+        "excludedDimensions": [
+            "live_multi_host_darwin_windows_native_execution",
+        ],
+        "recoveryGuidance": (
+            "REL-INV-006 verified: interrupted matrices retain staged progress without blessing partial sets"
+            if not findings
+            else "restore partial_target_matrix_may_publish=false and target-matrix gating"
+        ),
+    }
+    receipt["proofDigest"] = sha256_bytes(canonical_json_bytes(receipt))
+    receipt_path = work_dir / "rel_inv_006_proof.json"
+    qualification_receipt.write_json_atomic(receipt_path, receipt, sort_keys=True)
+    receipt["receiptPath"] = str(receipt_path)
+    return receipt
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="FSS release constitution invariant conformance checker")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    p8 = sub.add_parser("check-rel-inv-008")
-    p8.add_argument("--repo-root", type=Path, default=REPO_ROOT)
-    p8.add_argument("--work-dir", type=Path, default=None)
-
-    p10 = sub.add_parser("check-rel-inv-010")
-    p10.add_argument("--repo-root", type=Path, default=REPO_ROOT)
-    p10.add_argument("--work-dir", type=Path, default=None)
+    for cmd_name in ("check-rel-inv-006", "check-rel-inv-008", "check-rel-inv-010"):
+        p = sub.add_parser(cmd_name)
+        p.add_argument("--repo-root", type=Path, default=REPO_ROOT)
+        p.add_argument("--work-dir", type=Path, default=None)
 
     args = parser.parse_args(argv)
-    if args.cmd == "check-rel-inv-008":
-        if args.work_dir is not None:
-            res = check_rel_inv_008(args.repo_root, args.work_dir)
-        else:
-            with tempfile.TemporaryDirectory(prefix="rel-inv-008-") as td:
-                res = check_rel_inv_008(args.repo_root, Path(td))
-        print(json.dumps(res, sort_keys=True))
-        return 0 if res["ok"] else 1
-    if args.cmd == "check-rel-inv-010":
-        if args.work_dir is not None:
-            res = check_rel_inv_010(args.repo_root, args.work_dir)
-        else:
-            with tempfile.TemporaryDirectory(prefix="rel-inv-010-") as td:
-                res = check_rel_inv_010(args.repo_root, Path(td))
-        print(json.dumps(res, sort_keys=True))
-        return 0 if res["ok"] else 1
-    return 2
+    dispatch = {
+        "check-rel-inv-006": (check_rel_inv_006, "rel-inv-006-"),
+        "check-rel-inv-008": (check_rel_inv_008, "rel-inv-008-"),
+        "check-rel-inv-010": (check_rel_inv_010, "rel-inv-010-"),
+    }
+    fn, prefix = dispatch[args.cmd]
+    if args.work_dir is not None:
+        res = fn(args.repo_root, args.work_dir)
+    else:
+        with tempfile.TemporaryDirectory(prefix=prefix) as td:
+            res = fn(args.repo_root, Path(td))
+    print(json.dumps(res, sort_keys=True))
+    return 0 if res["ok"] else 1
 
 
 if __name__ == "__main__":
