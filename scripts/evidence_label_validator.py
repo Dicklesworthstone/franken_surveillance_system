@@ -371,6 +371,8 @@ def run_evidence_label_e2e(
     verifies contradiction/expiry demotion + tombstone replay + 4-surface parity."""
     started_ns = time.time_ns()
     ts_now = (now_utc or dt.datetime(2026, 8, 31, 12, 0, 0, tzinfo=dt.timezone.utc)).replace(microsecond=0)
+    as_of_str = ts_now.date().isoformat()
+    exp_str = (ts_now + dt.timedelta(days=30)).isoformat().replace("+00:00", "Z")
     bundle_dir.mkdir(parents=True, exist_ok=True)
     findings: list[str] = []
 
@@ -430,9 +432,9 @@ def run_evidence_label_e2e(
             evidence_basis=bad_basis,
             proof_bundle_digest=exp_digest,
             checked_source="vendor-brochure",
-            as_of_date="2026-08-31",
+            as_of_date=as_of_str,
             reviewer="agent:swift-prairie",
-            expires_at_utc="2026-09-30T12:00:00Z",
+            expires_at_utc=exp_str,
         )
         if ok_bad:
             findings.append(f"forbidden promotion basis {bad_basis!r} was erroneously accepted")
@@ -444,9 +446,9 @@ def run_evidence_label_e2e(
         evidence_basis="retained_experiment_bundle",
         proof_bundle_digest=exp_digest,
         checked_source=str(exp_path.name),
-        as_of_date="2026-08-31",
+        as_of_date=as_of_str,
         reviewer="agent:swift-prairie",
-        expires_at_utc="2026-09-30T12:00:00Z",
+        expires_at_utc=exp_str,
     )
     if ok_cross:
         findings.append("cross-scope promotion erroneously mutated unsupported EV-TGT-002")
@@ -458,9 +460,9 @@ def run_evidence_label_e2e(
         evidence_basis="retained_experiment_bundle",
         proof_bundle_digest=exp_digest,
         checked_source=str(exp_path.name),
-        as_of_date="2026-08-31",
+        as_of_date=as_of_str,
         reviewer="agent:swift-prairie",
-        expires_at_utc="2026-09-30T12:00:00Z",
+        expires_at_utc=exp_str,
     )
     if not ok_prom:
         findings.append(f"supported scope promotion failed: {errs_prom}")
