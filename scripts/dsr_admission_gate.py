@@ -32,8 +32,11 @@ if str(SCRIPTS_DIR) not in sys.path:
 import offline_release_harness  # noqa: E402
 import qualification_receipt  # noqa: E402
 import rel_inv_checker  # noqa: E402
+import release_artifacts  # noqa: E402
 import release_publication  # noqa: E402
+import sbom_crosscheck  # noqa: E402
 import sibling_closure  # noqa: E402
+import signing_authority  # noqa: E402
 
 GATE_SCHEMA = "fss.import_admission_proof.v1"
 LEDGER_SCHEMA = "fss.import_admission_ledger.v1"
@@ -65,6 +68,24 @@ EXPECTED_IMP_DSR_001: dict[str, str] = {
     "failureBoundary": "Host/native platform behavior is qualified only on the machines named in receipts",
     "gate": "INT-DSR-001",
     "source": "doodlestein_self_releaser README and release contracts",
+}
+
+EXPECTED_IMP_DSR_CUSTODY_001: dict[str, str] = {
+    "id": "IMP-DSR-CUSTODY-001",
+    "project": "doodlestein_self_releaser",
+    "mechanism": (
+        "Exact asset enumeration, signing separation, SBOM/provenance/source closure, "
+        "upload, download, and byte-for-byte verification"
+    ),
+    "mode": "release tool and custody transplant",
+    "owner": "fss-release",
+    "substituteProhibition": (
+        "Discovery-based release assets, upload-success-as-publication, mutable tags, or unverified downloads"
+    ),
+    "referenceModel": "Local artifact manifest and remote round-trip verification oracle",
+    "failureBoundary": "Any asset mismatch or missing custody sibling withholds the aggregate release root",
+    "gate": "INT-DSR-003",
+    "source": "doodlestein_self_releaser release custody contract",
 }
 
 FORBIDDEN_SECRET_TOKENS = (
@@ -884,22 +905,411 @@ def run_int_dsr_001(
     return receipt
 
 
+def run_int_dsr_003(
+    repo_root: Path,
+    work_dir: Path,
+    *,
+    upstream_dsr_dir: Path | None = DEFAULT_UPSTREAM_DSR_DIR,
+    seed: int = 20260831,
+) -> dict[str, Any]:
+    """Executes the complete `INT-DSR-003` custody admission gate for `IMP-DSR-CUSTODY-001`."""
+    started_ns = time.time_ns()
+    work_dir.mkdir(parents=True, exist_ok=True)
+    findings: list[str] = []
+    scenarios: list[dict[str, Any]] = []
+    basis_digest = sha256_bytes(f"contract_basis:IMP-DSR-CUSTODY-001:INT-DSR-003:{seed}".encode("utf-8"))
+
+    # 1. Unique registry row & unchanged custody fields.
+    reg_res = verify_registry_row(repo_root, EXPECTED_IMP_DSR_CUSTODY_001)
+    if not reg_res["ok"]:
+        findings.extend(reg_res["findings"])
+    scenarios.append(
+        {
+            "scenario": "imp_dsr_custody_001_registry_uniqueness_and_fields",
+            "verdict": "pass" if reg_res["ok"] else "fail",
+            "rowDigest": reg_res.get("rowDigest"),
+        }
+    )
+
+    # 2. Pinned upstream DSR revision/tree/LICENSE/README check + production absence.
+    up_res = verify_upstream_dsr_pin(upstream_dsr_dir)
+    if not up_res["ok"]:
+        findings.extend(up_res["findings"])
+    prod_abs = verify_production_absence(repo_root)
+    if not prod_abs["ok"]:
+        findings.append(f"production absence violated: {prod_abs['leaks']}")
+    scenarios.append(
+        {
+            "scenario": "upstream_dsr_pin_and_production_absence_witness",
+            "verdict": "pass" if (up_res["ok"] and prod_abs["ok"]) else "fail",
+            "upstreamState": up_res["state"],
+        }
+    )
+
+    # 3. Live REL-INV-007 (exact asset contract) + REL-INV-008 (root-last upload/download verify).
+    r007 = rel_inv_checker.check_rel_inv_007(repo_root, work_dir / "rel-inv-007")
+    r008 = rel_inv_checker.check_rel_inv_008(repo_root, work_dir / "rel-inv-008")
+    invs_ok = bool(r007["ok"] and r008["ok"])
+    if not r007["ok"]:
+        findings.append(f"REL-INV-007 failed inside INT-DSR-003: {r007['findings']}")
+    if not r008["ok"]:
+        findings.append(f"REL-INV-008 failed inside INT-DSR-003: {r008['findings']}")
+    scenarios.append(
+        {
+            "scenario": "rel_inv_007_exact_assets_and_rel_inv_008_root_last_conformance",
+            "verdict": "pass" if invs_ok else "fail",
+            "rel007Scenarios": r007["scenariosPassed"],
+            "rel008Scenarios": r008["scenariosPassed"],
+        }
+    )
+
+    # 4. Separated signing authority (`signing_authority.py` + `release_publication.py`):
+    #    builder != signer passes (with live minisign roundtrip if installed);
+    #    builder == signer refused (`same_authority_refused`); mutable "latest" refused.
+    import shutil as _shutil
+    sign_ok = True
+    minisign_state = "unavailable"
+    sign_dir = work_dir / "signing-check"
+    sign_dir.mkdir(parents=True, exist_ok=True)
+    man_path = sign_dir / "manifest.json"
+    man_path.write_text(json.dumps({"builder": "builder:linux-01", "digest": "sha256:abc"}, sort_keys=True), encoding="utf-8")
+    if _shutil.which("minisign") is not None:
+        sec_path = sign_dir / "test.key"
+        pub_path = sign_dir / "test.pub"
+        subprocess.run(
+            ["minisign", "-G", "-W", "-s", str(sec_path), "-p", str(pub_path)],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=30,
+        )
+        sig_out = sign_dir / "manifest.minisig"
+        p_same = subprocess.run(
+            [sys.executable, str(SCRIPTS_DIR / "signing_authority.py"), "sign", "--manifest", str(man_path), "--signer", "builder:linux-01", "--key", str(sec_path), "--out", str(sig_out)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        p_sep = subprocess.run(
+            [sys.executable, str(SCRIPTS_DIR / "signing_authority.py"), "sign", "--manifest", str(man_path), "--signer", "signer:airgapped-hsm-01", "--key", str(sec_path), "--out", str(sig_out)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        pub_key_line = [ln.strip() for ln in pub_path.read_text(encoding="utf-8").splitlines() if ln.strip() and not ln.startswith("untrusted comment:")][0]
+        p_ver = subprocess.run(
+            [sys.executable, str(SCRIPTS_DIR / "signing_authority.py"), "verify", "--manifest", str(man_path), "--signer", "signer:airgapped-hsm-01", "--public-key", pub_key_line, "--signature", str(sig_out)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        same_doc = json.loads(p_same.stdout) if p_same.stdout.strip() else {}
+        sep_doc = json.loads(p_sep.stdout) if p_sep.stdout.strip() else {}
+        ver_doc = json.loads(p_ver.stdout) if p_ver.stdout.strip() else {}
+        if same_doc.get("state") != "same_authority_refused" or sep_doc.get("state") != "signed" or ver_doc.get("state") != "verified":
+            sign_ok = False
+            findings.append(f"signing_authority minisign check failed: same={same_doc} sep={sep_doc} ver={ver_doc}")
+        else:
+            minisign_state = "verified"
+
+    # Same-authority + mutable tag refusal inside release_publication.publish_release.
+    def _pub_custody_case(
+        case_name: str,
+        *,
+        version: str = "0.9.3",
+        builder: str = "builder:linux-01",
+        signer: str = "signer:airgapped-hsm-01",
+        drop_sibling: str | None = None,
+        corrupt_download_asset: str | None = None,
+        corrupt_sbom: bool = False,
+        cancel_at: str | None = None,
+        lease_fence: int = 1,
+    ) -> tuple[dict[str, Any], bool]:
+        sub = work_dir / f"custody-{case_name}"
+        art = sub / "artifacts"
+        art.mkdir(parents=True, exist_ok=True)
+        # Complete custody sibling set + real release_artifacts SBOM/license/lock/metadata/receipt closure.
+        lock_text = 'version = 3\n\n[[package]]\nname = "fss-core"\nversion = "0.0.1"\n'
+        meta_doc = {
+            "packages": [{"id": "path+file:///repo/crates/fss-core#0.0.1", "name": "fss-core", "version": "0.0.1", "license": "MIT"}],
+        }
+        ctx = release_artifacts.Context(
+            version=version,
+            target="x86_64-unknown-linux-gnu",
+            stage=sub / "stage",
+            artifacts=art,
+            receipts=sub / "receipts",
+            source_date_epoch=1788134400,
+        )
+        sbom_doc = release_artifacts.cargo_sbom(meta_doc, ctx)
+        if corrupt_sbom:
+            sbom_doc["packages"].append(
+                {
+                    "SPDXID": "SPDXRef-Package-99-undeclared-rogue-crate-9-9-9",
+                    "name": "undeclared-rogue-crate",
+                    "versionInfo": "9.9.9",
+                    "licenseConcluded": "GPL-3.0",
+                }
+            )
+        inv_doc = release_artifacts.license_inventory(meta_doc, ctx)
+        lock_path = sub / "Cargo.lock"
+        lock_path.write_text(lock_text, encoding="utf-8")
+        meta_path = sub / "cargo-metadata.json"
+        meta_path.write_text(json.dumps(meta_doc, sort_keys=True), encoding="utf-8")
+        qual_doc = {
+            "schema": "fss.release_qualification_receipt.v1",
+            "status": "passed",
+            "cargoLockDigest": "sha256:" + hashlib.sha256(lock_path.read_bytes()).hexdigest(),
+        }
+        qual_path = sub / "qualification-receipt.json"
+        qual_path.write_text(json.dumps(qual_doc, sort_keys=True), encoding="utf-8")
+
+        siblings: dict[str, bytes] = {
+            "fss-x86_64-unknown-linux-gnu.tar.xz": b"custody-primary-archive-bytes",
+            "fss-x86_64-unknown-linux-gnu.tar.xz.sha256": b"abc123  fss-x86_64-unknown-linux-gnu.tar.xz\n",
+            "fss-x86_64-unknown-linux-gnu.sbom.spdx.json": canonical_json_bytes(sbom_doc),
+            "fss-x86_64-unknown-linux-gnu.license-inventory.json": canonical_json_bytes(inv_doc),
+            "fss-x86_64-unknown-linux-gnu.provenance.intoto.json": b'{"predicateType":"https://slsa.dev/provenance/v1"}\n',
+            "fss-x86_64-unknown-linux-gnu.qualification.json": canonical_json_bytes(qual_doc),
+            "fss-source.manifest.json": b'{"schema":"fss.source_manifest.v1","files":[]}\n',
+        }
+        expected_set = tuple(sorted(siblings.keys()))
+        for name, data in siblings.items():
+            if name == drop_sibling:
+                continue
+            (art / name).write_bytes(data)
+
+        sbom_file = art / "fss-x86_64-unknown-linux-gnu.sbom.spdx.json"
+        inv_file = art / "fss-x86_64-unknown-linux-gnu.license-inventory.json"
+        faults = release_publication.FaultSchedule(
+            corrupt_download_asset=corrupt_download_asset,
+            cancel_at=cancel_at,
+        )
+        pub_cfg = release_publication.PublishConfig(
+            release_id=f"rel:int-dsr-003:{case_name}",
+            version=version,
+            artifacts_dir=art,
+            remote_store_dir=sub / "remote",
+            state_dir=sub / "state",
+            principal="operator:int-dsr-003",
+            capability="release:publish",
+            lease_fence=lease_fence,
+            builder_identity=builder,
+            signer_identity=signer,
+            contract_basis_digest=basis_digest,
+            toolchain_id="nightly-2026-08-31",
+            expected_assets=expected_set,
+            sbom_path=sbom_file if sbom_file.is_file() else None,
+            license_inventory_path=inv_file if inv_file.is_file() else None,
+            cargo_lock_path=lock_path if sbom_file.is_file() and inv_file.is_file() else None,
+            metadata_path=meta_path if sbom_file.is_file() and inv_file.is_file() else None,
+            qualification_receipt_path=qual_path if sbom_file.is_file() and inv_file.is_file() else None,
+            faults=faults,
+        )
+        res = release_publication.publish_release(pub_cfg)
+        root_absent = not (sub / "remote" / "root" / release_publication.ROOT_MANIFEST_NAME).exists()
+        return res, root_absent
+
+    same_pub, same_absent = _pub_custody_case("same-auth", builder="builder:same", signer="builder:same")
+    latest_pub, latest_absent = _pub_custody_case("mutable-latest", version="latest")
+    sign_ok = (
+        sign_ok
+        and same_pub.get("state") != "published"
+        and same_pub.get("errorCode") == "same_authority_refused"
+        and same_absent
+        and latest_pub.get("state") != "published"
+        and latest_pub.get("errorCode") == "forbidden_latest_alias"
+        and latest_absent
+    )
+    if not sign_ok:
+        findings.append(f"signing/mutable-tag refusal failed: same={same_pub} latest={latest_pub}")
+    scenarios.append(
+        {
+            "scenario": "signing_authority_separation_and_mutable_tag_refusal",
+            "verdict": "pass" if sign_ok else "fail",
+        }
+    )
+
+    # 5. Nominal 5-way SBOM/license/lock/metadata/receipt + upload + download byte-for-byte oracle match.
+    nom_res, nom_absent = _pub_custody_case("nominal-custody")
+    nom_verify = release_publication.verify_published_release(work_dir / "custody-nominal-custody" / "remote")
+    s_nom = (
+        nom_res.get("state") == "published"
+        and (not nom_absent)
+        and nom_verify.get("state") == "verified"
+        and nom_verify.get("assetCount") == 7
+    )
+    if not s_nom:
+        findings.append(f"nominal custody roundtrip failed: pub={nom_res} verify={nom_verify}")
+    scenarios.append(
+        {
+            "scenario": "nominal_custody_sbom_closure_and_roundtrip_oracle_match",
+            "verdict": "pass" if s_nom else "fail",
+            "rootDigest": nom_verify.get("rootDigest"),
+            "assetCount": nom_verify.get("assetCount"),
+        }
+    )
+
+    # 6. SBOM drift fails closed and withholds aggregate release root.
+    sbom_bad, sbom_absent = _pub_custody_case("sbom-drift", corrupt_sbom=True)
+    s_sbom = sbom_bad.get("state") != "published" and sbom_bad.get("errorCode") == "sbom_crosscheck_failed" and sbom_absent
+    if not s_sbom:
+        findings.append(f"SBOM drift did not withhold root: {sbom_bad}")
+    scenarios.append(
+        {
+            "scenario": "sbom_package_drift_withholds_release_root",
+            "verdict": "pass" if s_sbom else "fail",
+            "errorCode": sbom_bad.get("errorCode"),
+        }
+    )
+
+    # 7. Failure boundary: missing ANY custody sibling withholds the aggregate release root.
+    missing_sib_ok = True
+    tested_missing = (
+        "fss-x86_64-unknown-linux-gnu.tar.xz.sha256",
+        "fss-x86_64-unknown-linux-gnu.provenance.intoto.json",
+        "fss-source.manifest.json",
+    )
+    for drop_name in tested_missing:
+        res_m, abs_m = _pub_custody_case(f"drop-{drop_name.replace('.', '_')}", drop_sibling=drop_name)
+        if res_m.get("state") == "published" or res_m.get("errorCode") != "asset_set_mismatch" or not abs_m:
+            missing_sib_ok = False
+            findings.append(f"missing custody sibling {drop_name} did not withhold root: {res_m}")
+    scenarios.append(
+        {
+            "scenario": "missing_custody_sibling_withholds_aggregate_release_root",
+            "verdict": "pass" if missing_sib_ok else "fail",
+            "siblingsTested": len(tested_missing),
+        }
+    )
+
+    # 8. Download byte-for-byte corruption and boundary cancellation withhold release root.
+    corrupt_res, corrupt_absent = _pub_custody_case(
+        "download-corrupt",
+        corrupt_download_asset="fss-x86_64-unknown-linux-gnu.tar.xz",
+    )
+    cancel_res, cancel_absent = _pub_custody_case("cancel-verify", cancel_at="download_verify")
+    s_faults = (
+        corrupt_res.get("state") != "published"
+        and corrupt_res.get("errorCode") == "download_digest_mismatch"
+        and corrupt_absent
+        and cancel_res.get("state") == "cancelled"
+        and cancel_absent
+    )
+    if not s_faults:
+        findings.append(f"download corruption/cancel fault failed: corrupt={corrupt_res} cancel={cancel_res}")
+    scenarios.append(
+        {
+            "scenario": "download_corruption_and_verify_cancellation_withhold_root",
+            "verdict": "pass" if s_faults else "fail",
+        }
+    )
+
+    # 9. Lifecycle state machine for IMP-DSR-CUSTODY-001 (incompatibility block, activate,
+    #    rollback, deactivate, deterministic crash replay + tamper detection).
+    lifecycle_ok = True
+    try:
+        ledger = ImportAdmissionLedger("IMP-DSR-CUSTODY-001", basis_digest)
+        a1 = AdmissionAuthority("operator:custody-gov", "import:admit", 1)
+        a2 = AdmissionAuthority("operator:custody-gov", "import:admit", 2)
+        try:
+            ledger.prepare_activation("op:c-bad", "cgen:bad", {"importId": "IMP-DSR-CUSTODY-001", "ok": False, "verdict": "failed", "proofDigest": sha256_bytes(b"bad")}, a1)
+            lifecycle_ok = False
+        except AdmissionError as exc:
+            if exc.code != "gate_failed_activation_blocked" or ledger.state != "blocked_incompatible":
+                lifecycle_ok = False
+
+        g1 = {"importId": "IMP-DSR-CUSTODY-001", "ok": True, "verdict": "passed", "proofDigest": sha256_bytes(b"cg1")}
+        g2 = {"importId": "IMP-DSR-CUSTODY-001", "ok": True, "verdict": "passed", "proofDigest": sha256_bytes(b"cg2")}
+        ledger.prepare_activation("op:c-v1", "cgen:1", g1, a1)
+        ledger.commit_activation("op:c-v1", a1)
+        ledger.prepare_activation("op:c-v2", "cgen:2", g2, a2)
+        ledger.commit_activation("op:c-v2", a2)
+        rb = ledger.rollback("op:c-rb", "custody_drift", a2)
+        deact = ledger.deactivate("op:c-deact", "rotation_pause", a2)
+        replayed = ImportAdmissionLedger.replay_journal("IMP-DSR-CUSTODY-001", basis_digest, ledger.journal)
+        if rb["activeGeneration"] != "cgen:1" or deact["state"] != "deactivated" or replayed.snapshot() != ledger.snapshot():
+            lifecycle_ok = False
+    except Exception as exc:  # noqa: BLE001
+        lifecycle_ok = False
+        findings.append(f"custody admission lifecycle error: {exc}")
+    scenarios.append(
+        {
+            "scenario": "custody_admission_activation_rollback_deactivation_replay",
+            "verdict": "pass" if lifecycle_ok else "fail",
+        }
+    )
+
+    finished_ns = time.time_ns()
+    verdict = "passed" if not findings else "failed"
+    receipt: dict[str, Any] = {
+        "schema": GATE_SCHEMA,
+        "importId": "IMP-DSR-CUSTODY-001",
+        "gateId": "INT-DSR-003",
+        "beadId": "fss-x4a.27.37",
+        "owner": "fss-release",
+        "mode": "release tool and custody transplant",
+        "contractBasisDigest": basis_digest,
+        "seed": seed,
+        "verdict": verdict,
+        "ok": not findings,
+        "registryCheck": reg_res,
+        "upstreamPin": PINNED_DSR_UPSTREAM,
+        "upstreamCheck": up_res,
+        "productionAbsence": prod_abs,
+        "scenarioCount": len(scenarios),
+        "scenariosPassed": sum(1 for s in scenarios if s["verdict"] == "pass"),
+        "scenarios": scenarios,
+        "findings": findings,
+        "cost": {
+            "wallDurationMs": max(0, (finished_ns - started_ns) // 1_000_000),
+            "scenariosExecuted": len(scenarios),
+        },
+        "excludedDimensions": [
+            "live_hardware_hsm_yubikey_minisign_ceremony",
+            "live_github_releases_upload_download_roundtrip",
+        ],
+        "recoveryGuidance": (
+            "IMP-DSR-CUSTODY-001 / INT-DSR-003 passed: exact asset enumeration, separated signing, SBOM/source closure, root-last download verification, and lifecycle governance hold"
+            if not findings
+            else "withhold aggregate release root and keep IMP-DSR-CUSTODY-001 inactive until all INT-DSR-003 findings clear"
+        ),
+    }
+    secret_leaks = scan_for_secret_leaks(receipt)
+    if secret_leaks:
+        receipt["ok"] = False
+        receipt["verdict"] = "failed"
+        receipt["findings"].append(f"secret tokens leaked into receipt: {secret_leaks}")
+
+    receipt["proofDigest"] = sha256_bytes(canonical_json_bytes(receipt))
+    receipt_path = work_dir / "int_dsr_003_proof.json"
+    qualification_receipt.write_json_atomic(receipt_path, receipt, sort_keys=True)
+    receipt["receiptPath"] = str(receipt_path)
+    return receipt
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="FSS DSR import admission gate harness")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    p1 = sub.add_parser("check-imp-dsr-001")
-    p1.add_argument("--repo-root", type=Path, default=REPO_ROOT)
-    p1.add_argument("--work-dir", type=Path, default=None)
-    p1.add_argument("--upstream-dsr-dir", type=Path, default=DEFAULT_UPSTREAM_DSR_DIR)
-    p1.add_argument("--seed", type=int, default=20260831)
+    for cmd_name in ("check-imp-dsr-001", "check-imp-dsr-custody-001"):
+        p = sub.add_parser(cmd_name)
+        p.add_argument("--repo-root", type=Path, default=REPO_ROOT)
+        p.add_argument("--work-dir", type=Path, default=None)
+        p.add_argument("--upstream-dsr-dir", type=Path, default=DEFAULT_UPSTREAM_DSR_DIR)
+        p.add_argument("--seed", type=int, default=20260831)
 
     args = parser.parse_args(argv)
+    dispatch = {
+        "check-imp-dsr-001": (run_int_dsr_001, "int-dsr-001-"),
+        "check-imp-dsr-custody-001": (run_int_dsr_003, "int-dsr-003-"),
+    }
+    fn, prefix = dispatch[args.cmd]
     if args.work_dir is not None:
-        res = run_int_dsr_001(args.repo_root, args.work_dir, upstream_dsr_dir=args.upstream_dsr_dir, seed=args.seed)
+        res = fn(args.repo_root, args.work_dir, upstream_dsr_dir=args.upstream_dsr_dir, seed=args.seed)
     else:
-        with tempfile.TemporaryDirectory(prefix="int-dsr-001-") as td:
-            res = run_int_dsr_001(args.repo_root, Path(td), upstream_dsr_dir=args.upstream_dsr_dir, seed=args.seed)
+        with tempfile.TemporaryDirectory(prefix=prefix) as td:
+            res = fn(args.repo_root, Path(td), upstream_dsr_dir=args.upstream_dsr_dir, seed=args.seed)
     print(json.dumps(res, sort_keys=True))
     return 0 if res["ok"] else 1
 
