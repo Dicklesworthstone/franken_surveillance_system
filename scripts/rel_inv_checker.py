@@ -35,6 +35,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 import offline_release_harness  # noqa: E402
 import qualification_receipt  # noqa: E402
 import release_publication  # noqa: E402
+import sibling_closure  # noqa: E402
 
 SCHEMA = "fss.release_invariant_proof.v1"
 
@@ -720,17 +721,322 @@ def check_rel_inv_006(repo_root: Path, work_dir: Path) -> dict[str, Any]:
     return receipt
 
 
+def check_rel_inv_003(repo_root: Path, work_dir: Path) -> dict[str, Any]:
+    """Executable conformance proof for `REL-INV-003 — exact sibling closure`."""
+    work_dir.mkdir(parents=True, exist_ok=True)
+    findings: list[str] = []
+    scenarios: list[dict[str, Any]] = []
+
+    # 1. Normative source & local_qualification.toml traceability.
+    doc_check = _check_doc_invariant(
+        repo_root,
+        "REL-INV-003",
+        "exact sibling closure",
+        (
+            "every asupersync/franken path dependency",
+            "exact clean revision",
+            "locked/offline",
+            "main commit alone is not sufficient identity",
+        ),
+    )
+    if not doc_check["ok"]:
+        findings.extend(doc_check["findings"])
+
+    cfg, toml_sha, toml_errs = _load_local_qual_toml(repo_root)
+    findings.extend(toml_errs)
+    if cfg is not None:
+        if cfg.get("exact_sibling_revision_closure") is not True:
+            findings.append("local_qualification.toml: exact_sibling_revision_closure must be true")
+        if cfg.get("locked_resolution") is not True:
+            findings.append("local_qualification.toml: locked_resolution must be true")
+        if cfg.get("offline_after_provisioning") is not True:
+            findings.append("local_qualification.toml: offline_after_provisioning must be true")
+
+    # 2. Verify repository qualification scripts enforce sealed locked/offline sibling closure.
+    qualify_sh = repo_root / "scripts" / "qualify.sh"
+    rel_qualify_sh = repo_root / "scripts" / "release_qualify.sh"
+    scripts_ok = True
+    for script_path, required_tokens in (
+        (
+            qualify_sh,
+            ("CARGO_NET_OFFLINE=true", "RUSTUP_AUTO_INSTALL=0", "sibling_closure.py", "--locked --offline", "--sibling-digest"),
+        ),
+        (
+            rel_qualify_sh,
+            ("CARGO_NET_OFFLINE=true", "RUSTUP_AUTO_INSTALL=0", "--locked --offline"),
+        ),
+    ):
+        if not script_path.is_file():
+            scripts_ok = False
+            findings.append(f"missing qualification script: {script_path}")
+        else:
+            body = script_path.read_text(encoding="utf-8")
+            for tok in required_tokens:
+                if tok not in body:
+                    scripts_ok = False
+                    findings.append(f"{script_path.name} missing required offline/closure token: {tok!r}")
+    scenarios.append(
+        {
+            "scenario": "scripts_enforce_locked_offline_and_sibling_digest",
+            "verdict": "pass" if scripts_ok else "fail",
+        }
+    )
+
+    # 3. Verify live repo sibling inputs, franken_imports registry, Cargo.lock, and deterministic digest.
+    missing_live = [rel for rel in sibling_closure.SIBLING_INPUTS if not (repo_root / rel).is_file()]
+    cargo_lock_ok = (repo_root / "Cargo.lock").is_file()
+    live_digest_1: str | None = None
+    live_digest_2: str | None = None
+    cli_digest: str | None = None
+    imports_count = 0
+    if missing_live:
+        findings.append(f"missing pinned sibling closure inputs in repo_root: {missing_live}")
+    if not cargo_lock_ok:
+        findings.append("missing Cargo.lock for locked/offline resolution")
+    if not missing_live:
+        live_digest_1 = sibling_closure.compute_sibling_digest(repo_root)
+        live_digest_2 = sibling_closure.compute_sibling_digest(repo_root)
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPTS_DIR / "sibling_closure.py"), str(repo_root)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        if proc.returncode == 0:
+            cli_digest = proc.stdout.strip()
+        else:
+            findings.append(f"sibling_closure.py CLI failed on repo_root: rc={proc.returncode} err={proc.stderr.strip()}")
+        try:
+            fi_doc = json.loads((repo_root / "architecture" / "franken_imports.json").read_text(encoding="utf-8"))
+            imports = fi_doc.get("imports", [])
+            imports_count = len(imports) if isinstance(imports, list) else 0
+            projects = {row.get("project") for row in imports if isinstance(row, dict)}
+            if "asupersync" not in projects:
+                findings.append("architecture/franken_imports.json missing asupersync sibling record")
+        except (OSError, json.JSONDecodeError) as exc:
+            findings.append(f"architecture/franken_imports.json unreadable/invalid: {exc}")
+
+    det_ok = (
+        not missing_live
+        and cargo_lock_ok
+        and live_digest_1 is not None
+        and live_digest_1.startswith("sha256:")
+        and len(live_digest_1) == 71
+        and live_digest_1 == live_digest_2
+        and live_digest_1 == cli_digest
+        and imports_count > 0
+    )
+    scenarios.append(
+        {
+            "scenario": "live_sibling_closure_deterministic_and_cli_parity",
+            "verdict": "pass" if det_ok else "fail",
+            "digest": live_digest_1,
+            "importsCount": imports_count,
+        }
+    )
+    if not det_ok and not missing_live and cargo_lock_ok:
+        findings.append(
+            f"sibling closure determinism/CLI mismatch: d1={live_digest_1} d2={live_digest_2} cli={cli_digest}"
+        )
+
+    # 4. Adversarial 1-byte drift on EACH pinned input changes the digest.
+    synth_root = work_dir / "synth-closure"
+    for rel in sibling_closure.SIBLING_INPUTS:
+        dst = synth_root / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        src = repo_root / rel
+        if src.is_file():
+            dst.write_bytes(src.read_bytes())
+        else:
+            dst.write_bytes(f"synthetic-placeholder:{rel}\n".encode("utf-8"))
+    base_digest = sibling_closure.compute_sibling_digest(synth_root)
+    drift_digests: dict[str, str] = {}
+    all_drifts_detected = True
+    for rel in sibling_closure.SIBLING_INPUTS:
+        target = synth_root / rel
+        orig = target.read_bytes()
+        try:
+            target.write_bytes(orig + b"\n# sibling-drift-sentinel\n")
+            mutated = sibling_closure.compute_sibling_digest(synth_root)
+            drift_digests[rel] = mutated
+            if mutated == base_digest:
+                all_drifts_detected = False
+                findings.append(f"mutating {rel} did not alter siblingClosureDigest")
+        finally:
+            target.write_bytes(orig)
+    distinct_mutated = len(set(drift_digests.values())) == len(sibling_closure.SIBLING_INPUTS)
+    if not distinct_mutated:
+        all_drifts_detected = False
+        findings.append("distinct sibling input mutations collided to identical digest")
+    scenarios.append(
+        {
+            "scenario": "single_input_drift_changes_closure_digest",
+            "verdict": "pass" if all_drifts_detected else "fail",
+            "inputsTested": len(sibling_closure.SIBLING_INPUTS),
+            "baseDigest": base_digest,
+        }
+    )
+
+    # 5. Missing any pinned input fails closed (exit 1, zero stdout, no partial digest).
+    fail_closed_ok = True
+    for rel in sibling_closure.SIBLING_INPUTS:
+        partial_root = work_dir / ("missing-" + rel.replace("/", "_").replace(".", "_"))
+        for other in sibling_closure.SIBLING_INPUTS:
+            if other == rel:
+                continue
+            dst = partial_root / other
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes((synth_root / other).read_bytes())
+        proc_miss = subprocess.run(
+            [sys.executable, str(SCRIPTS_DIR / "sibling_closure.py"), str(partial_root)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        if proc_miss.returncode != 1 or proc_miss.stdout.strip() != "":
+            fail_closed_ok = False
+            findings.append(
+                f"missing {rel} did not fail closed: rc={proc_miss.returncode} stdout={proc_miss.stdout!r}"
+            )
+    scenarios.append(
+        {
+            "scenario": "missing_sibling_input_fails_closed_without_partial_digest",
+            "verdict": "pass" if fail_closed_ok else "fail",
+            "inputsTested": len(sibling_closure.SIBLING_INPUTS),
+        }
+    )
+
+    # 6. Receipt binding: identical sourceCommit + sourceTree with distinct siblingClosureDigest
+    #    yields distinct authoritative qualification receipts (main commit alone != identity).
+    receipt_dir_a = work_dir / "receipt-a"
+    receipt_dir_b = work_dir / "receipt-b"
+    receipt_dir_a.mkdir(parents=True, exist_ok=True)
+    receipt_dir_b.mkdir(parents=True, exist_ok=True)
+    rec_file = work_dir / "commands.jsonl"
+    rec_file.write_text(
+        json.dumps(
+            {
+                "id": "policy",
+                "status": "passed",
+                "outputDigest": sha256_bytes(b"rel-inv-003-step-ok"),
+                "argv": ["python3", "scripts/check-policy.py"],
+            },
+            separators=(",", ":"),
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    synth_lock = work_dir / "Cargo.lock"
+    synth_lock.write_bytes(b"# synthetic lock for rel-inv-003\n")
+    drifted_digest = next(iter(drift_digests.values()))
+    out_a = receipt_dir_a / "qualification-receipt.json"
+    out_b = receipt_dir_b / "qualification-receipt.json"
+    receipt_ok = True
+    for out_path, sib_dig in ((out_a, base_digest), (out_b, drifted_digest)):
+        proc_r = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPTS_DIR / "qualification_receipt.py"),
+                "finalize",
+                "--output",
+                str(out_path),
+                "--records",
+                str(rec_file),
+                "--lane",
+                "policy",
+                "--source-commit",
+                "git:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "--source-tree",
+                "git-tree:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "--sibling-digest",
+                sib_dig,
+                "--host-digest",
+                sha256_bytes(b"host:rel-inv-003"),
+                "--toolchain",
+                "nightly-2026-08-31",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--started-ns",
+                "1000",
+                "--finished-ns",
+                "2000",
+                "--status",
+                "passed",
+                "--manifest-root",
+                sha256_bytes(b"manifest:rel-inv-003"),
+                "--cargo-lock",
+                str(synth_lock),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        if proc_r.returncode != 0 or not out_path.is_file():
+            receipt_ok = False
+            findings.append(f"qualification_receipt finalize failed: rc={proc_r.returncode} err={proc_r.stderr.strip()}")
+    if receipt_ok:
+        doc_a = json.loads(out_a.read_text(encoding="utf-8"))
+        doc_b = json.loads(out_b.read_text(encoding="utf-8"))
+        if (
+            doc_a.get("sourceCommit") != doc_b.get("sourceCommit")
+            or doc_a.get("siblingClosureDigest") != base_digest
+            or doc_b.get("siblingClosureDigest") != drifted_digest
+            or doc_a.get("siblingClosureDigest") == doc_b.get("siblingClosureDigest")
+            or out_a.read_bytes() == out_b.read_bytes()
+        ):
+            receipt_ok = False
+            findings.append("qualification receipts failed to distinguish identical commits with different sibling closures")
+    scenarios.append(
+        {
+            "scenario": "receipt_distinguishes_same_commit_with_drifted_sibling_closure",
+            "verdict": "pass" if receipt_ok else "fail",
+        }
+    )
+
+    verdict = "passed" if not findings else "failed"
+    receipt: dict[str, Any] = {
+        "schema": SCHEMA,
+        "invariantId": "REL-INV-003",
+        "invariantTitle": "exact sibling closure",
+        "beadId": "fss-x4a.29.16.3",
+        "verdict": verdict,
+        "ok": not findings,
+        "normativeSource": doc_check,
+        "localQualificationTomlSha256": toml_sha,
+        "liveSiblingClosureDigest": live_digest_1,
+        "pinnedInputs": list(sibling_closure.SIBLING_INPUTS),
+        "scenarioCount": len(scenarios),
+        "scenariosPassed": sum(1 for s in scenarios if s["verdict"] == "pass"),
+        "scenarios": scenarios,
+        "findings": findings,
+        "excludedDimensions": [
+            "live_external_sibling_git_checkout_closure",
+        ],
+        "recoveryGuidance": (
+            "REL-INV-003 verified: exact sibling closure is deterministic, fail-closed on missing inputs, and bound into receipts"
+            if not findings
+            else "restore exact_sibling_revision_closure/locked_resolution/offline_after_provisioning and pinned sibling inputs"
+        ),
+    }
+    receipt["proofDigest"] = sha256_bytes(canonical_json_bytes(receipt))
+    receipt_path = work_dir / "rel_inv_003_proof.json"
+    qualification_receipt.write_json_atomic(receipt_path, receipt, sort_keys=True)
+    receipt["receiptPath"] = str(receipt_path)
+    return receipt
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="FSS release constitution invariant conformance checker")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    for cmd_name in ("check-rel-inv-006", "check-rel-inv-008", "check-rel-inv-010"):
+    for cmd_name in ("check-rel-inv-003", "check-rel-inv-006", "check-rel-inv-008", "check-rel-inv-010"):
         p = sub.add_parser(cmd_name)
         p.add_argument("--repo-root", type=Path, default=REPO_ROOT)
         p.add_argument("--work-dir", type=Path, default=None)
 
     args = parser.parse_args(argv)
     dispatch = {
+        "check-rel-inv-003": (check_rel_inv_003, "rel-inv-003-"),
         "check-rel-inv-006": (check_rel_inv_006, "rel-inv-006-"),
         "check-rel-inv-008": (check_rel_inv_008, "rel-inv-008-"),
         "check-rel-inv-010": (check_rel_inv_010, "rel-inv-010-"),
