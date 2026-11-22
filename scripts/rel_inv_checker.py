@@ -1879,11 +1879,239 @@ def check_rel_inv_001(repo_root: Path, work_dir: Path) -> dict[str, Any]:
     return receipt
 
 
+def evaluate_clean_source_snapshot(git_dir: Path) -> dict[str, Any]:
+    """Evaluates whether `git_dir` satisfies REL-INV-002 clean-source identity."""
+    def _git(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["git", *args],
+            cwd=git_dir,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+
+    head = _git("rev-parse", "HEAD")
+    tree = _git("rev-parse", "HEAD^{tree}")
+    if head.returncode != 0 or tree.returncode != 0:
+        return {"ok": False, "state": "invalid_git_repo", "findings": ["failed resolving HEAD/tree"]}
+
+    findings: list[str] = []
+    error_codes: list[str] = []
+    if _git("diff", "--quiet").returncode != 0:
+        error_codes.append("dirty_tracked_modification")
+        findings.append("uncommitted tracked working-tree modifications present")
+    if _git("diff", "--cached", "--quiet").returncode != 0:
+        error_codes.append("dirty_staged_change")
+        findings.append("staged uncommitted changes present")
+    untracked = _git("status", "--porcelain", "--untracked-files=all").stdout.strip()
+    if untracked:
+        for line in untracked.splitlines():
+            if line.startswith("??"):
+                error_codes.append("dirty_untracked_file")
+                findings.append(f"untracked file present: {line[3:]}")
+                break
+    ignored = _git("status", "--porcelain", "--ignored=matching").stdout.strip()
+    ignored_files = [line[3:] for line in ignored.splitlines() if line.startswith("!!")]
+    if ignored_files:
+        error_codes.append("ignored_local_artifact_present")
+        findings.append(f"ignored local developer artifact(s) present: {ignored_files}")
+    fsck = _git("fsck", "--full")
+    if fsck.returncode != 0:
+        error_codes.append("git_fsck_failed")
+        findings.append(f"git fsck --full failed: {fsck.stderr.strip()}")
+
+    return {
+        "ok": not findings,
+        "state": "clean" if not findings else "rejected_dirty_source",
+        "sourceCommit": head.stdout.strip(),
+        "sourceTree": tree.stdout.strip(),
+        "errorCodes": error_codes,
+        "findings": findings,
+    }
+
+
+def check_rel_inv_002(repo_root: Path, work_dir: Path) -> dict[str, Any]:
+    """Executable conformance proof for `REL-INV-002 — clean source identity`."""
+    work_dir.mkdir(parents=True, exist_ok=True)
+    findings: list[str] = []
+    scenarios: list[dict[str, Any]] = []
+
+    # 1. Normative doc & local_qualification.toml traceability.
+    doc_check = _check_doc_invariant(
+        repo_root,
+        "REL-INV-002",
+        "clean source identity",
+        (
+            "clean immutable source snapshot",
+            "exact commit/tag",
+            "uncommitted files",
+            "developer checkout state",
+        ),
+    )
+    if not doc_check["ok"]:
+        findings.extend(doc_check["findings"])
+
+    cfg, toml_sha, toml_errs = _load_local_qual_toml(repo_root)
+    findings.extend(toml_errs)
+    cfg_ok = cfg is not None and cfg.get("clean_snapshot_required") is True
+    if not cfg_ok:
+        findings.append("local_qualification.toml: clean_snapshot_required must be true")
+    scenarios.append({"scenario": "clean_snapshot_required_config_flag", "verdict": "pass" if cfg_ok else "fail"})
+
+    # 2. Verify repository scripts enforce clean-tree gates & tracked-only source archival.
+    scripts_ok = True
+    for rel, tokens in (
+        ("scripts/qualify.sh", ("clean_tree_lane()", "git status --porcelain --untracked-files=all", "git rev-parse HEAD", "HEAD^{tree}")),
+        ("scripts/release_qualify.sh", ("git diff --quiet", "git diff --cached --quiet", "git status --porcelain --untracked-files=normal", "git fsck --full", "scripts/manifest_audit.py")),
+        ("scripts/release_artifacts.py", ("git", "ls-files", "source_manifest")),
+        ("scripts/manifest_audit.py", ("MANIFEST.sha256", "MANIFEST.delta.sha256", "ManifestError")),
+    ):
+        p = repo_root / rel
+        if not p.is_file():
+            scripts_ok = False
+            findings.append(f"missing clean-source enforcement script: {rel}")
+        else:
+            body = p.read_text(encoding="utf-8")
+            for tok in tokens:
+                if tok not in body:
+                    scripts_ok = False
+                    findings.append(f"{rel} missing clean-source enforcement token: {tok!r}")
+    scenarios.append({"scenario": "repo_scripts_enforce_clean_tree_and_manifest_custody", "verdict": "pass" if scripts_ok else "fail"})
+
+    # 3-8. Live synthetic git repository clean-vs-dirty-vs-isolated-snapshot matrix.
+    synth_git = work_dir / "synth-repo"
+    synth_git.mkdir(parents=True, exist_ok=True)
+    git_env = {
+        "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        "GIT_AUTHOR_NAME": "FSS Conformance",
+        "GIT_AUTHOR_EMAIL": "conformance@fss.local",
+        "GIT_COMMITTER_NAME": "FSS Conformance",
+        "GIT_COMMITTER_EMAIL": "conformance@fss.local",
+        "GIT_AUTHOR_DATE": "1788134400 +0000",
+        "GIT_COMMITTER_DATE": "1788134400 +0000",
+    }
+
+    def _run_git(*args: str, cwd: Path = synth_git) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(["git", *args], cwd=cwd, env=git_env, capture_output=True, text=True, check=True, timeout=30)
+
+    _run_git("init", "-q")
+    (synth_git / ".gitignore").write_text("*.local\n", encoding="utf-8")
+    (synth_git / "README.md").write_text("# Synthetic FSS Snapshot\n", encoding="utf-8")
+    (synth_git / "Cargo.lock").write_text("# lock v1\n", encoding="utf-8")
+    _run_git("add", ".gitignore", "README.md", "Cargo.lock")
+    _run_git("commit", "-q", "-m", "chore: initial clean snapshot")
+
+    # 3. Clean commit passes with exact 40-hex commit & tree identity.
+    clean_eval = evaluate_clean_source_snapshot(synth_git)
+    s_clean = (
+        clean_eval["ok"]
+        and clean_eval["state"] == "clean"
+        and len(clean_eval["sourceCommit"]) == 40
+        and len(clean_eval["sourceTree"]) == 40
+    )
+    scenarios.append({"scenario": "clean_immutable_commit_accepted", "verdict": "pass" if s_clean else "fail", "sourceCommit": clean_eval.get("sourceCommit")})
+    if not s_clean:
+        findings.append(f"clean synthetic repo failed evaluation: {clean_eval}")
+
+    # 4. Uncommitted tracked modification fails closed.
+    readme_orig = (synth_git / "README.md").read_bytes()
+    (synth_git / "README.md").write_text("# Dirty developer edit\n", encoding="utf-8")
+    dirty_mod = evaluate_clean_source_snapshot(synth_git)
+    s_mod = (not dirty_mod["ok"]) and "dirty_tracked_modification" in dirty_mod["errorCodes"]
+    scenarios.append({"scenario": "uncommitted_tracked_modification_refused", "verdict": "pass" if s_mod else "fail"})
+    if not s_mod:
+        findings.append(f"uncommitted modification not refused: {dirty_mod}")
+
+    # 5. Staged uncommitted change fails closed.
+    _run_git("add", "README.md")
+    dirty_staged = evaluate_clean_source_snapshot(synth_git)
+    s_staged = (not dirty_staged["ok"]) and "dirty_staged_change" in dirty_staged["errorCodes"]
+    scenarios.append({"scenario": "staged_uncommitted_change_refused", "verdict": "pass" if s_staged else "fail"})
+    if not s_staged:
+        findings.append(f"staged uncommitted change not refused: {dirty_staged}")
+    _run_git("reset", "-q", "HEAD", "README.md")
+    (synth_git / "README.md").write_bytes(readme_orig)
+
+    # 6. Untracked file fails closed.
+    untracked_file = synth_git / "scratch_untracked.tmp"
+    untracked_file.write_text("must not enter release\n", encoding="utf-8")
+    dirty_untr = evaluate_clean_source_snapshot(synth_git)
+    s_untr = (not dirty_untr["ok"]) and "dirty_untracked_file" in dirty_untr["errorCodes"]
+    scenarios.append({"scenario": "untracked_file_refused", "verdict": "pass" if s_untr else "fail"})
+    if not s_untr:
+        findings.append(f"untracked file not refused: {dirty_untr}")
+
+    # 7. Ignored local developer artifact fails strict checkout cleanliness check.
+    ignored_file = synth_git / "developer_secret.local"
+    ignored_file.write_text("LOCAL_DEV_ONLY=1\n", encoding="utf-8")
+    dirty_ign = evaluate_clean_source_snapshot(synth_git)
+    s_ign = (not dirty_ign["ok"]) and "ignored_local_artifact_present" in dirty_ign["errorCodes"]
+    scenarios.append({"scenario": "ignored_local_artifact_detected_in_checkout", "verdict": "pass" if s_ign else "fail"})
+    if not s_ign:
+        findings.append(f"ignored local artifact not detected: {dirty_ign}")
+
+    # 8. Isolated clean snapshot via `git archive HEAD` excludes untracked, ignored, and dirty files.
+    snap_tar = work_dir / "isolated-snapshot.tar"
+    subprocess.run(
+        ["git", "archive", "--format=tar", f"--output={snap_tar}", "HEAD"],
+        cwd=synth_git,
+        env=git_env,
+        check=True,
+        timeout=30,
+    )
+    import tarfile as _tarfile
+    with _tarfile.open(snap_tar, "r") as tf:
+        archived_names = sorted(m.name for m in tf.getmembers() if m.isfile())
+    s_iso = (
+        archived_names == [".gitignore", "Cargo.lock", "README.md"]
+        and "scratch_untracked.tmp" not in archived_names
+        and "developer_secret.local" not in archived_names
+    )
+    scenarios.append(
+        {
+            "scenario": "isolated_snapshot_excludes_untracked_and_ignored_checkout_state",
+            "verdict": "pass" if s_iso else "fail",
+            "archivedFiles": archived_names,
+        }
+    )
+    if not s_iso:
+        findings.append(f"isolated snapshot leaked checkout state: {archived_names}")
+
+    verdict = "passed" if not findings else "failed"
+    receipt: dict[str, Any] = {
+        "schema": SCHEMA,
+        "invariantId": "REL-INV-002",
+        "invariantTitle": "clean source identity",
+        "beadId": "fss-x4a.29.16.2",
+        "verdict": verdict,
+        "ok": not findings,
+        "normativeSource": doc_check,
+        "localQualificationTomlSha256": toml_sha,
+        "scenarioCount": len(scenarios),
+        "scenariosPassed": sum(1 for s in scenarios if s["verdict"] == "pass"),
+        "scenarios": scenarios,
+        "findings": findings,
+        "excludedDimensions": [
+            "live_remote_dsr_host_clone_and_fsck_drill",
+        ],
+        "recoveryGuidance": (
+            "REL-INV-002 verified: clean immutable source snapshots are enforced and dirty/untracked/ignored checkout state is excluded"
+            if not findings
+            else "restore clean_snapshot_required=true and git/manifest clean-tree preflight gates"
+        ),
+    }
+    receipt["proofDigest"] = sha256_bytes(canonical_json_bytes(receipt))
+    receipt_path = work_dir / "rel_inv_002_proof.json"
+    qualification_receipt.write_json_atomic(receipt_path, receipt, sort_keys=True)
+    receipt["receiptPath"] = str(receipt_path)
+    return receipt
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="FSS release constitution invariant conformance checker")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    for cmd_name in ("check-rel-inv-001", "check-rel-inv-003", "check-rel-inv-004", "check-rel-inv-006", "check-rel-inv-007", "check-rel-inv-008", "check-rel-inv-010"):
+    for cmd_name in ("check-rel-inv-001", "check-rel-inv-002", "check-rel-inv-003", "check-rel-inv-004", "check-rel-inv-006", "check-rel-inv-007", "check-rel-inv-008", "check-rel-inv-010"):
         p = sub.add_parser(cmd_name)
         p.add_argument("--repo-root", type=Path, default=REPO_ROOT)
         p.add_argument("--work-dir", type=Path, default=None)
@@ -1891,6 +2119,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     dispatch = {
         "check-rel-inv-001": (check_rel_inv_001, "rel-inv-001-"),
+        "check-rel-inv-002": (check_rel_inv_002, "rel-inv-002-"),
         "check-rel-inv-003": (check_rel_inv_003, "rel-inv-003-"),
         "check-rel-inv-004": (check_rel_inv_004, "rel-inv-004-"),
         "check-rel-inv-006": (check_rel_inv_006, "rel-inv-006-"),
