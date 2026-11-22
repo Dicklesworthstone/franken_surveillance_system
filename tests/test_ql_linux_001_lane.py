@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+"""tests/test_ql_linux_001_lane.py — Reusable `QL-LINUX-001` (linux-x86_64)
+native_release lane unit, fault, expiry, tamper, direct-vs-DSR equivalence,
+and standalone bundle verification tests (`fss-x4a.29.12`).
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS_DIR = REPO_ROOT / "scripts"
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import ql_native_lane  # noqa: E402
+
+
+class TestQlLinux001Lane(unittest.TestCase):
+    def test_nominal_linux_x86_64_receipt_and_standalone_verification(self) -> None:
+        is_linux = ql_native_lane.detect_host_triple() == "x86_64-unknown-linux-gnu"
+        with tempfile.TemporaryDirectory(prefix="test-ql-linux-nom-") as td:
+            bdir = Path(td) / "bundle"
+            fixed_now = dt.datetime(2026, 8, 31, 12, 0, 0, tzinfo=dt.timezone.utc)
+            res = ql_native_lane.run_native_lane(
+                REPO_ROOT,
+                bdir,
+                lane_id="QL-LINUX-001",
+                host_id="linux-x86_64-builder-01",
+                target="x86_64-unknown-linux-gnu",
+                execution_mode="live_native" if is_linux else "harness_self_test",
+                simulated_host_triple=None if is_linux else "x86_64-unknown-linux-gnu",
+                seed=20260831,
+                expiry_hours=24,
+                now_utc=fixed_now,
+            )
+            self.assertTrue(res["ok"], res)
+            self.assertEqual(res["laneId"], "QL-LINUX-001")
+            self.assertEqual(res["scope"], "linux-x86_64")
+            self.assertEqual(res["dsrCommand"], "dsr build --target linux/amd64")
+            self.assertEqual(
+                res["requiredEvidence"],
+                "Clean snapshot native build, tests, package, SBOM, signatures, smoke, and receipt",
+            )
+            self.assertEqual(res["identity"]["liveNativeHostProven"], is_linux)
+
+            ver = ql_native_lane.verify_bundle(
+                bdir,
+                lane_id="QL-LINUX-001",
+                require_live_native_host=is_linux,
+                now_utc=fixed_now + dt.timedelta(hours=1),
+            )
+            self.assertTrue(ver["ok"], ver)
+
+            # Expiry & tamper fail closed.
+            self.assertFalse(
+                ql_native_lane.verify_bundle(bdir, lane_id="QL-LINUX-001", now_utc=fixed_now + dt.timedelta(hours=25))["ok"]
+            )
+            eq_rel = res["childArtifacts"]["direct_vs_dsr_native_equivalence"]["relativePath"]
+            (bdir / eq_rel).write_text('{"tampered":true}\n', encoding="utf-8")
+            self.assertFalse(
+                ql_native_lane.verify_bundle(bdir, lane_id="QL-LINUX-001", now_utc=fixed_now + dt.timedelta(hours=1))["ok"]
+            )
+
+    def test_rejects_foreign_target_and_all_fault_modes_and_resumes(self) -> None:
+        is_linux = ql_native_lane.detect_host_triple() == "x86_64-unknown-linux-gnu"
+        expected_states = {
+            "dirty_closure": "failed_dirty_closure",
+            "toolchain_drift": "failed_toolchain_drift",
+            "expired_prerequisite": "failed_expired_prerequisite",
+            "partial_matrix": "failed_partial_matrix",
+            "cross_compile_attempt": "failed_cross_compile_refused",
+            "unavailable_native_host": "unavailable_native_host",
+            "capacity_pressure": "quarantined_out_of_space",
+            "cancel": "cancelled",
+            "corrupt_receipt": "failed_corrupt_receipt",
+        }
+        with tempfile.TemporaryDirectory(prefix="test-ql-linux-faults-") as td:
+            base = Path(td)
+            # Non-linux target is refused as unsupported_tuple for QL-LINUX-001.
+            wrong = ql_native_lane.run_native_lane(
+                REPO_ROOT, base / "wrong-target", lane_id="QL-LINUX-001", target="aarch64-apple-darwin"
+            )
+            self.assertFalse(wrong["ok"])
+            self.assertEqual(wrong["state"], "unsupported_tuple")
+
+            for mode, want_state in expected_states.items():
+                bdir = base / f"fault-{mode}"
+                res = ql_native_lane.run_native_lane(
+                    REPO_ROOT,
+                    bdir,
+                    lane_id="QL-LINUX-001",
+                    execution_mode="live_native" if is_linux else "harness_self_test",
+                    simulated_host_triple=None if is_linux else "x86_64-unknown-linux-gnu",
+                    fault_mode=mode,
+                )
+                self.assertFalse(res["ok"], f"{mode} must fail closed")
+                self.assertEqual(res["state"], want_state)
+                self.assertFalse(ql_native_lane.verify_bundle(bdir, lane_id="QL-LINUX-001")["ok"])
+
+    def test_shell_entrypoint_on_linux_host(self) -> None:
+        if ql_native_lane.detect_host_triple() != "x86_64-unknown-linux-gnu":
+            return
+        proc = subprocess.run(
+            ["bash", str(SCRIPTS_DIR / "lanes" / "linux_native.sh")],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=120,
+        )
+        self.assertIn("QL-LINUX-001 verified", proc.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()
