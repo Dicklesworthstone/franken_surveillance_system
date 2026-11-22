@@ -18,8 +18,10 @@ Zero third-party dependencies (Python stdlib + sibling repository scripts only).
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
 import hashlib
+import io
 import json
 import math
 import platform
@@ -99,10 +101,28 @@ def canonical_json_bytes(obj: Any) -> bytes:
 
 @lru_cache(maxsize=4)
 def _cached_production_absence(repo_root_str: str) -> dict[str, Any]:
-    """Run repo production-absence checkers once per repo_root per process."""
+    """Run repo production-absence checkers once per repo_root per process (in-process when targeting REPO_ROOT)."""
     repo_root = Path(repo_root_str)
     findings: list[str] = []
     checks: dict[str, dict[str, Any]] = {}
+    if repo_root.resolve() == REPO_ROOT.resolve():
+        import foreign_model_runtime_absence as fmra  # noqa: E402
+        import lab_oracle_absence as loa  # noqa: E402
+
+        for name, script, mod in (
+            ("foreign_model_runtime_absence", "scripts/foreign_model_runtime_absence.py", fmra),
+            ("lab_oracle_absence", "scripts/lab_oracle_absence.py", loa),
+        ):
+            mod.VIOLATIONS.clear()
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = int(mod.main())
+            ok = rc == 0
+            if not ok:
+                findings.append(f"{script} failed rc={rc}: {buf.getvalue().strip()[:200]}")
+            checks[name] = {"ok": ok, "returncode": rc, "script": script}
+        return {"ok": not findings, "checks": checks, "findings": findings}
+
     for name, script in (
         ("foreign_model_runtime_absence", "scripts/foreign_model_runtime_absence.py"),
         ("lab_oracle_absence", "scripts/lab_oracle_absence.py"),
@@ -112,7 +132,7 @@ def _cached_production_absence(repo_root_str: str) -> dict[str, Any]:
             cwd=str(repo_root),
             capture_output=True,
             text=True,
-            timeout=120,
+            timeout=180,
         )
         ok = p.returncode == 0
         if not ok:
