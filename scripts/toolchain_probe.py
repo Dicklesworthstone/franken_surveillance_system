@@ -30,6 +30,13 @@ from pathlib import Path
 SCHEMA = "fss.toolchain_promotion.v1"
 PIN_FILE = "rust-toolchain.toml"
 NIGHTLY_RE = re.compile(r"^nightly-(\d{4})-(\d{2})-(\d{2})$")
+# `rustup toolchain list` prints `<channel>-<host-triple>` (e.g.
+# `nightly-2026-11-20-x86_64-unknown-linux-gnu`), whereas `rust-toolchain.toml`
+# pins bare `nightly-YYYY-MM-DD`. Match both forms for installed toolchains while
+# keeping `NIGHTLY_RE` strict for pin files and rejecting moving `nightly` channels.
+INSTALLED_NIGHTLY_RE = re.compile(
+    r"^(nightly-(\d{4})-(\d{2})-(\d{2}))(?:-[A-Za-z0-9_]+-[A-Za-z0-9_]+-[A-Za-z0-9_-]+)?$"
+)
 
 
 def read_accepted_pin(root: Path) -> str | None:
@@ -47,6 +54,14 @@ def _nightly_key(name: str) -> tuple[int, int, int] | None:
         return None
     y, m, d = (int(g) for g in match.groups())
     return (y, m, d)
+
+
+def _installed_nightly(name: str) -> tuple[tuple[int, int, int], str] | None:
+    match = INSTALLED_NIGHTLY_RE.match(name.strip())
+    if not match:
+        return None
+    channel, y, m, d = match.group(1), int(match.group(2)), int(match.group(3)), int(match.group(4))
+    return (y, m, d), channel
 
 
 def list_installed_toolchains() -> list[str] | None:
@@ -86,11 +101,15 @@ def probe(root: Path) -> dict:
         }
     accepted_key = _nightly_key(accepted)
     candidate: str | None = None
+    candidate_key: tuple[int, int, int] | None = None
     if accepted_key is not None:
         for name in installed:
-            key = _nightly_key(name)
-            if key is not None and key > accepted_key and (candidate is None or key > _nightly_key(candidate)):  # noqa: PLR2004 - tuple compare
-                candidate = name
+            parsed = _installed_nightly(name)
+            if parsed is not None:
+                key, channel = parsed
+                if key > accepted_key and (candidate_key is None or key > candidate_key):
+                    candidate = channel
+                    candidate_key = key
     report: dict = {
         "schema": SCHEMA,
         "acceptedPin": accepted,

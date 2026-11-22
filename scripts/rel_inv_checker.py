@@ -36,6 +36,7 @@ import offline_release_harness  # noqa: E402
 import qualification_receipt  # noqa: E402
 import release_publication  # noqa: E402
 import sibling_closure  # noqa: E402
+import toolchain_probe  # noqa: E402
 
 SCHEMA = "fss.release_invariant_proof.v1"
 
@@ -1025,11 +1026,320 @@ def check_rel_inv_003(repo_root: Path, work_dir: Path) -> dict[str, Any]:
     return receipt
 
 
+def parse_rustc_vv(text: str) -> dict[str, str]:
+    """Parses `rustc -Vv` key/value lines into a normalized dictionary."""
+    out: dict[str, str] = {}
+    for line in text.splitlines():
+        if ":" in line:
+            k, v = line.split(":", 1)
+            out[k.strip()] = v.strip()
+    return out
+
+
+def verify_rustc_identity(
+    vv_text: str,
+    *,
+    expected_release: str,
+    expected_commit_hash: str,
+    expected_commit_date: str,
+    accepted_host_triples: dict[str, str],
+) -> tuple[bool, dict[str, str], list[str]]:
+    """Verifies exact rustc -Vv identity against pinned local_qualification.toml values."""
+    parsed = parse_rustc_vv(vv_text)
+    errs: list[str] = []
+    if parsed.get("release") != expected_release:
+        errs.append(f"rustc release mismatch: expected {expected_release!r}, got {parsed.get('release')!r}")
+    if parsed.get("commit-hash") != expected_commit_hash:
+        errs.append(
+            f"rustc commit-hash mismatch: expected {expected_commit_hash!r}, got {parsed.get('commit-hash')!r}"
+        )
+    if parsed.get("commit-date") != expected_commit_date:
+        errs.append(
+            f"rustc commit-date mismatch: expected {expected_commit_date!r}, got {parsed.get('commit-date')!r}"
+        )
+    host = parsed.get("host", "")
+    if host not in accepted_host_triples:
+        errs.append(f"rustc host {host!r} not in accepted [toolchain.host_triples]")
+    return (not errs), parsed, errs
+
+
+def check_rel_inv_004(repo_root: Path, work_dir: Path) -> dict[str, Any]:
+    """Executable conformance proof for `REL-INV-004 — latest qualified nightly`."""
+    work_dir.mkdir(parents=True, exist_ok=True)
+    findings: list[str] = []
+    scenarios: list[dict[str, Any]] = []
+
+    # 1. Normative doc & config traceability.
+    doc_check = _check_doc_invariant(
+        repo_root,
+        "REL-INV-004",
+        "latest qualified nightly",
+        (
+            "pins a dated nightly",
+            "rustc -vv",
+            "new qualification generation",
+            "moving channel at release time",
+        ),
+    )
+    if not doc_check["ok"]:
+        findings.extend(doc_check["findings"])
+
+    cfg, toml_sha, toml_errs = _load_local_qual_toml(repo_root)
+    findings.extend(toml_errs)
+
+    tc_cfg: dict[str, Any] = cfg.get("toolchain", {}) if isinstance(cfg, dict) else {}
+    pin_channel_toml = tc_cfg.get("channel")
+    exp_release = tc_cfg.get("rustc_release")
+    exp_commit = tc_cfg.get("rustc_commit_hash")
+    exp_date = tc_cfg.get("rustc_commit_date")
+    exp_components = tc_cfg.get("components")
+    host_triples = tc_cfg.get("host_triples")
+
+    pin_file_path = repo_root / "rust-toolchain.toml"
+    pin_ok = True
+    pin_channel_file: str | None = None
+    pin_components_file: list[str] | None = None
+    if not pin_file_path.is_file():
+        pin_ok = False
+        findings.append(f"missing {pin_file_path}")
+    else:
+        try:
+            rt_doc = tomllib.loads(pin_file_path.read_text(encoding="utf-8"))
+            rt_tc = rt_doc.get("toolchain", {})
+            pin_channel_file = rt_tc.get("channel")
+            pin_components_file = rt_tc.get("components")
+        except (OSError, tomllib.TOMLDecodeError) as exc:
+            pin_ok = False
+            findings.append(f"failed parsing rust-toolchain.toml: {exc}")
+
+    if not isinstance(pin_channel_file, str) or toolchain_probe._nightly_key(pin_channel_file) is None:
+        pin_ok = False
+        findings.append(f"rust-toolchain.toml channel must be a dated nightly (nightly-YYYY-MM-DD), got {pin_channel_file!r}")
+    if pin_channel_file != pin_channel_toml:
+        pin_ok = False
+        findings.append(
+            f"toolchain channel drift: rust-toolchain.toml={pin_channel_file!r} vs local_qualification.toml={pin_channel_toml!r}"
+        )
+    if not isinstance(exp_components, list) or pin_components_file != exp_components:
+        pin_ok = False
+        findings.append(
+            f"toolchain components drift: rust-toolchain.toml={pin_components_file!r} vs local_qualification.toml={exp_components!r}"
+        )
+    if not isinstance(exp_release, str) or not isinstance(exp_commit, str) or len(exp_commit) != 40 or not isinstance(exp_date, str):
+        pin_ok = False
+        findings.append("local_qualification.toml [toolchain] missing exact rustc_release/rustc_commit_hash/rustc_commit_date")
+    if not isinstance(host_triples, dict) or not host_triples:
+        pin_ok = False
+        findings.append("local_qualification.toml missing [toolchain.host_triples]")
+    scenarios.append(
+        {
+            "scenario": "single_sourced_dated_nightly_pin_agreement",
+            "verdict": "pass" if pin_ok else "fail",
+            "channel": pin_channel_file,
+        }
+    )
+
+    # 2. Verify live host `rustup run <pin> rustc -Vv` + required installed components.
+    live_rustc_ok = False
+    live_vv_parsed: dict[str, str] = {}
+    installed_components: list[str] = []
+    if pin_ok and isinstance(pin_channel_file, str) and isinstance(exp_release, str) and isinstance(exp_commit, str) and isinstance(exp_date, str) and isinstance(host_triples, dict):
+        proc_vv = subprocess.run(
+            ["rustup", "run", pin_channel_file, "rustc", "-Vv"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        if proc_vv.returncode != 0:
+            findings.append(f"rustup run {pin_channel_file} rustc -Vv failed: rc={proc_vv.returncode} err={proc_vv.stderr.strip()}")
+        else:
+            vv_ok, live_vv_parsed, vv_errs = verify_rustc_identity(
+                proc_vv.stdout,
+                expected_release=exp_release,
+                expected_commit_hash=exp_commit,
+                expected_commit_date=exp_date,
+                accepted_host_triples=host_triples,
+            )
+            findings.extend(vv_errs)
+            proc_comp = subprocess.run(
+                ["rustup", "component", "list", "--toolchain", pin_channel_file, "--installed"],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            if proc_comp.returncode != 0:
+                findings.append(f"rustup component list failed: rc={proc_comp.returncode} err={proc_comp.stderr.strip()}")
+            else:
+                installed_components = [ln.strip() for ln in proc_comp.stdout.splitlines() if ln.strip()]
+                missing_comps = [
+                    comp for comp in (exp_components or [])
+                    if not any(inst == comp or inst.startswith(f"{comp}-") for inst in installed_components)
+                ]
+                if missing_comps:
+                    findings.append(f"pinned toolchain {pin_channel_file} missing installed components: {missing_comps}")
+                live_rustc_ok = vv_ok and not missing_comps
+    scenarios.append(
+        {
+            "scenario": "live_host_rustc_vv_and_components_match_exact_pin",
+            "verdict": "pass" if live_rustc_ok else "fail",
+            "host": live_vv_parsed.get("host"),
+            "commitHash": live_vv_parsed.get("commit-hash"),
+        }
+    )
+
+    # 3. Adversarial rustc -Vv drift (wrong commit-hash / release / unaccepted host) fails closed.
+    tampered_vv = (
+        "rustc 1.100.0-nightly (000000000 2026-08-30)\n"
+        "binary: rustc\n"
+        "commit-hash: 0000000000000000000000000000000000000000\n"
+        "commit-date: 2026-08-30\n"
+        "host: riscv64gc-unknown-none-elf\n"
+        "release: 1.99.0-nightly\n"
+    )
+    adv_ok_vv, _, adv_errs = verify_rustc_identity(
+        tampered_vv,
+        expected_release=str(exp_release or "1.100.0-nightly"),
+        expected_commit_hash=str(exp_commit or "90850177249efe0321573c569aec5d12b257f8d6"),
+        expected_commit_date=str(exp_date or "2026-08-30"),
+        accepted_host_triples=host_triples if isinstance(host_triples, dict) else {"x86_64-unknown-linux-gnu": "linux-x86_64"},
+    )
+    s_adv_vv = (not adv_ok_vv) and len(adv_errs) >= 3
+    scenarios.append(
+        {
+            "scenario": "adversarial_rustc_vv_mismatch_rejected",
+            "verdict": "pass" if s_adv_vv else "fail",
+            "rejectedReasons": len(adv_errs),
+        }
+    )
+    if not s_adv_vv:
+        findings.append("adversarial rustc -Vv mismatch was not rejected cleanly")
+
+    # 4. Moving channel ("nightly") is rejected by dated-pin validator.
+    moving_rejected = (
+        toolchain_probe._nightly_key("nightly") is None
+        and toolchain_probe._nightly_key("stable") is None
+        and toolchain_probe._nightly_key("nightly-2026-08-31") == (2026, 8, 31)
+    )
+    scenarios.append(
+        {
+            "scenario": "moving_nightly_channel_rejected",
+            "verdict": "pass" if moving_rejected else "fail",
+        }
+    )
+    if not moving_rejected:
+        findings.append("dated nightly parser failed to reject moving channels")
+
+    # 5. Candidate-nightly probe reports candidacy accurately and NEVER mutates rust-toolchain.toml.
+    live_probe = toolchain_probe.probe(repo_root) if pin_file_path.is_file() else {"state": "error"}
+    old_pin_root = work_dir / "old-pin-repo"
+    old_pin_root.mkdir(parents=True, exist_ok=True)
+    old_pin_bytes = b'[toolchain]\nchannel = "nightly-2025-01-01"\nprofile = "minimal"\n'
+    (old_pin_root / "rust-toolchain.toml").write_bytes(old_pin_bytes)
+    cand_probe = toolchain_probe.probe(old_pin_root)
+    unmodified = (old_pin_root / "rust-toolchain.toml").read_bytes() == old_pin_bytes
+    s_probe_ok = (
+        live_probe.get("state") in ("current", "candidate-available")
+        and cand_probe.get("state") == "candidate-available"
+        and isinstance(cand_probe.get("candidate"), str)
+        and "NOT promoted" in str(cand_probe.get("evidence", ""))
+        and unmodified
+    )
+    scenarios.append(
+        {
+            "scenario": "candidate_nightly_probe_never_auto_promotes",
+            "verdict": "pass" if s_probe_ok else "fail",
+            "liveProbeState": live_probe.get("state"),
+            "syntheticCandidate": cand_probe.get("candidate"),
+        }
+    )
+    if not s_probe_ok:
+        findings.append(f"toolchain_probe contract check failed: live={live_probe} cand={cand_probe} unmodified={unmodified}")
+
+    # 6. Updating the dated nightly pin creates a distinct qualification generation (new siblingClosureDigest).
+    gen_root = work_dir / "pin-generation"
+    for rel in sibling_closure.SIBLING_INPUTS:
+        dst = gen_root / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        src = repo_root / rel
+        dst.write_bytes(src.read_bytes() if src.is_file() else f"synthetic:{rel}\n".encode("utf-8"))
+    gen_a = sibling_closure.compute_sibling_digest(gen_root)
+    (gen_root / "rust-toolchain.toml").write_text(
+        '[toolchain]\nchannel = "nightly-2026-09-01"\nprofile = "minimal"\ncomponents = ["rustfmt", "clippy", "rust-src"]\n',
+        encoding="utf-8",
+    )
+    gen_b = sibling_closure.compute_sibling_digest(gen_root)
+    s_gen_ok = gen_a != gen_b
+    scenarios.append(
+        {
+            "scenario": "updating_nightly_pin_creates_new_qualification_generation",
+            "verdict": "pass" if s_gen_ok else "fail",
+            "genADigest": gen_a,
+            "genBDigest": gen_b,
+        }
+    )
+    if not s_gen_ok:
+        findings.append("updating rust-toolchain.toml did not create a new qualification generation digest")
+
+    # 7. Scripts enforce RUSTUP_AUTO_INSTALL=0 and record rustc -Vv.
+    scripts_ok = True
+    for script_name, tokens in (
+        ("qualify.sh", ("RUSTUP_AUTO_INSTALL=0", 'rustup run "$toolchain" rustc -Vv')),
+        ("release_qualify.sh", ("RUSTUP_AUTO_INSTALL=0", 'rustup run "$toolchain" rustc -Vv')),
+    ):
+        sp = repo_root / "scripts" / script_name
+        if not sp.is_file():
+            scripts_ok = False
+            findings.append(f"missing scripts/{script_name}")
+        else:
+            body = sp.read_text(encoding="utf-8")
+            for tok in tokens:
+                if tok not in body:
+                    scripts_ok = False
+                    findings.append(f"scripts/{script_name} missing toolchain seal token: {tok!r}")
+    scenarios.append(
+        {
+            "scenario": "qualification_scripts_seal_rustup_and_log_rustc_vv",
+            "verdict": "pass" if scripts_ok else "fail",
+        }
+    )
+
+    verdict = "passed" if not findings else "failed"
+    receipt: dict[str, Any] = {
+        "schema": SCHEMA,
+        "invariantId": "REL-INV-004",
+        "invariantTitle": "latest qualified nightly",
+        "beadId": "fss-x4a.29.16.4",
+        "verdict": verdict,
+        "ok": not findings,
+        "normativeSource": doc_check,
+        "localQualificationTomlSha256": toml_sha,
+        "acceptedChannel": pin_channel_file,
+        "liveRustcIdentity": live_vv_parsed,
+        "scenarioCount": len(scenarios),
+        "scenariosPassed": sum(1 for s in scenarios if s["verdict"] == "pass"),
+        "scenarios": scenarios,
+        "findings": findings,
+        "excludedDimensions": [
+            "live_darwin_arm64_and_windows_msvc_host_rustc_vv_checks",
+        ],
+        "recoveryGuidance": (
+            "REL-INV-004 verified: dated nightly pin, live rustc -Vv/components, non-auto-promotion probe, and generation isolation hold"
+            if not findings
+            else "align rust-toolchain.toml, architecture/local_qualification.toml, and installed host nightly components"
+        ),
+    }
+    receipt["proofDigest"] = sha256_bytes(canonical_json_bytes(receipt))
+    receipt_path = work_dir / "rel_inv_004_proof.json"
+    qualification_receipt.write_json_atomic(receipt_path, receipt, sort_keys=True)
+    receipt["receiptPath"] = str(receipt_path)
+    return receipt
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="FSS release constitution invariant conformance checker")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    for cmd_name in ("check-rel-inv-003", "check-rel-inv-006", "check-rel-inv-008", "check-rel-inv-010"):
+    for cmd_name in ("check-rel-inv-003", "check-rel-inv-004", "check-rel-inv-006", "check-rel-inv-008", "check-rel-inv-010"):
         p = sub.add_parser(cmd_name)
         p.add_argument("--repo-root", type=Path, default=REPO_ROOT)
         p.add_argument("--work-dir", type=Path, default=None)
@@ -1037,6 +1347,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     dispatch = {
         "check-rel-inv-003": (check_rel_inv_003, "rel-inv-003-"),
+        "check-rel-inv-004": (check_rel_inv_004, "rel-inv-004-"),
         "check-rel-inv-006": (check_rel_inv_006, "rel-inv-006-"),
         "check-rel-inv-008": (check_rel_inv_008, "rel-inv-008-"),
         "check-rel-inv-010": (check_rel_inv_010, "rel-inv-010-"),
