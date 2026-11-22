@@ -67,6 +67,9 @@ pub mod coverage;
 /// The sensor's current mask on live, recording and replay decode paths.
 pub mod live;
 
+/// Uncertainty-aware privacy-mask reprojection with conservative safety margins (FSS-092).
+pub mod reproject;
+
 fn hex(digest: ContentDigest) -> String {
     digest.bytes().iter().map(|b| format!("{b:02x}")).collect()
 }
