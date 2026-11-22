@@ -472,16 +472,13 @@ fn final_verification_spends_the_original_allowance_without_refilling() -> TestR
     Ok(())
 }
 
-#[test]
-fn snapshot_spool_read_preserves_the_shared_budget_refusal() -> TestResult {
-    use crate::agent_orient::{DeploymentHistory, MetadataReadBudget};
+fn retain_test_coverage(root: &Path) -> TestResult<usize> {
     use crate::ingest::source_coverage::{
         SourceCoverageInput, build_source_coverage, retain_source_coverage,
     };
 
-    let (root, _) = fixture("snapshot-allowance")?;
-    let context = cx(&root)?;
-    let mut deployment = ReferenceDeployment::open(&root, SITE, &context)?;
+    let context = cx(root)?;
+    let mut deployment = ReferenceDeployment::open(root, SITE, &context)?;
     let coverage = build_source_coverage(&SourceCoverageInput {
         basis: deployment.current_anchor().clone(),
         interval: fss_core::CaptureInterval::new(TimestampNs(1), TimestampNs(2))?,
@@ -495,15 +492,21 @@ fn snapshot_spool_read_preserves_the_shared_budget_refusal() -> TestResult {
         coverage.approval_digest(),
         &context,
     )?;
-    drop(deployment);
+    Ok(coverage.to_bytes().len())
+}
 
+#[test]
+fn snapshot_spool_read_preserves_the_shared_budget_refusal() -> TestResult {
+    use crate::agent_orient::{DeploymentHistory, MetadataReadBudget};
+
+    let (root, _) = fixture("snapshot-allowance")?;
+    let record_bytes = retain_test_coverage(&root)?;
     let request = request()?;
     let before = bytes(&root)?;
     assert_eq!(query(&root, &request)?.snapshot.source_coverage.len(), 1);
     let defaults = FootageQueryLimits::default();
     let opening = MetadataReadBudget::default();
     DeploymentHistory::read_metadata(&root, &defaults.snapshot, &opening)?;
-    let record_bytes = coverage.to_bytes().len();
     let exact = usize::try_from(opening.consumed().0)? + record_bytes;
     let short = FootageQueryLimits {
         max_metadata_bytes: exact - 1,
@@ -527,6 +530,41 @@ fn snapshot_spool_read_preserves_the_shared_budget_refusal() -> TestResult {
         "{result:?}"
     );
     assert_eq!(bytes(&root)?, before);
+    Ok(())
+}
+
+#[test]
+fn initial_history_and_snapshot_reads_honor_cancellation() -> TestResult {
+    let (root, _) = fixture("initial-cancel")?;
+    retain_test_coverage(&root)?;
+    let request = request()?;
+    let limits = FootageQueryLimits::default();
+    let before = bytes(&root)?;
+    let first = query(&root, &request)?;
+    assert_eq!(first.snapshot.source_coverage.len(), 1);
+    for (cancelled_at, read_number) in [("footage:history_read", 3), ("footage:snapshot_read", 1)] {
+        let mut calls = 0;
+        let mut stages = Vec::new();
+        let result = query_footage(&root, &request, &limits, &mut |stage| {
+            stages.push(stage);
+            if stage != cancelled_at {
+                return true;
+            }
+            calls += 1;
+            calls != read_number
+        });
+        assert!(
+            matches!(result, Err(FootageQueryError::Cancelled)),
+            "{cancelled_at}: {result:?}"
+        );
+        assert_eq!(calls, read_number);
+        assert_eq!(stages.last(), Some(&cancelled_at));
+        assert_eq!(bytes(&root)?, before);
+    }
+    let repeated = query(&root, &request)?;
+    assert_eq!(repeated.decision_digest, first.decision_digest);
+    assert_eq!(repeated.metadata_bytes_read, first.metadata_bytes_read);
+    assert_eq!(repeated.metadata_objects_read, first.metadata_objects_read);
     Ok(())
 }
 

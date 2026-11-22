@@ -345,7 +345,8 @@ fn checkpoint(
 
 /// Reads and verifies one native capsule-metadata page without recovery, writes or media reads.
 /// `checkpoint` returns true to continue; cancellation discards the entire pending result.
-/// Checkpoints are cooperative admissions, including the one named `footage:complete`.
+/// Checkpoints are cooperative admissions. The initial history and snapshot readers check
+/// before bounded payload reads. `footage:complete` is the last caller admission.
 /// The final bounded custody/history verification runs without caller callbacks and consumes
 /// the original allowance. Torn or foreign journal suffixes refuse without recovery or repair.
 pub fn query_footage(
