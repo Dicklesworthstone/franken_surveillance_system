@@ -1,0 +1,272 @@
+{
+  "caseCount": 24,
+  "cases": [
+    {
+      "attackClass": "nal_header_forbidden_zero_bit",
+      "bytes": 140,
+      "caseId": "h264_01_forbidden_zero_bit",
+      "codec": "h264",
+      "derivedFrom": "synthetic_handcrafted",
+      "expectedRefusal": "MalformedInput",
+      "relPath": "h264/h264_01_forbidden_zero_bit.h264",
+      "sha256": "sha256:2437f9c438412bf5a786d4f2a6b309d569c9873530207f85e021d34e9f28dd08"
+    },
+    {
+      "attackClass": "truncated_parameter_set",
+      "bytes": 114,
+      "caseId": "h264_02_truncated_sps_header",
+      "codec": "h264",
+      "derivedFrom": "synthetic_handcrafted",
+      "expectedRefusal": "MalformedInput",
+      "relPath": "h264/h264_02_truncated_sps_header.h264",
+      "sha256": "sha256:456f0459322f06ed593c2d2d40382ffb35711727359fe3cb133f960b509582e6"
+    },
+    {
+      "attackClass": "unsupported_profile_high422",
+      "bytes": 2004,
+      "caseId": "h264_03_unsupported_high422_profile",
+      "codec": "h264",
+      "derivedFrom": "crates/fss-codec-h264/tests/fixtures/decode/unsupported_high422.h264",
+      "expectedRefusal": "UnsupportedFeature",
+      "relPath": "h264/h264_03_unsupported_high422_profile.h264",
+      "sha256": "sha256:541d76873dc6bfe29068b02d01e56dd4eea6547ea0e8f3cbb2558536fce0c36f"
+    },
+    {
+      "attackClass": "missing_parameter_set",
+      "bytes": 172,
+      "caseId": "h264_04_slice_without_sps",
+      "codec": "h264",
+      "derivedFrom": "crates/fss-codec-h264/tests/fixtures/decode/i_qcif_qp28.h264",
+      "expectedRefusal": "MalformedInput",
+      "relPath": "h264/h264_04_slice_without_sps.h264",
+      "sha256": "sha256:86c543524ec253cc4b3e874a3b3b3e31d6d28d4a1f6f13756fec78ab90b59782"
+    },
+    {
+      "attackClass": "unsupported_data_partitioning",
+      "bytes": 118,
+      "caseId": "h264_05_data_partition_nal",
+      "codec": "h264",
+      "derivedFrom": "synthetic_handcrafted",
+      "expectedRefusal": "UnsupportedFeature",
+      "relPath": "h264/h264_05_data_partition_nal.h264",
+      "sha256": "sha256:91f20dbebddcac2430cbedd91b2fd688e66409f2e88d8be9e15dbd1a90e1acfc"
+    },
+    {
+      "attackClass": "invalid_emulation_prevention_byte",
+      "bytes": 121,
+      "caseId": "h264_06_corrupt_rbsp_epb",
+      "codec": "h264",
+      "derivedFrom": "synthetic_handcrafted",
+      "expectedRefusal": "MalformedInput",
+      "relPath": "h264/h264_06_corrupt_rbsp_epb.h264",
+      "sha256": "sha256:67b5e4c9df1550af9624810c3abfc1f69af7e080068b5a1c635585aa6fe39692"
+    },
+    {
+      "attackClass": "exp_golomb_overflow",
+      "bytes": 130,
+      "caseId": "h264_07_bogus_golomb_overflow",
+      "codec": "h264",
+      "derivedFrom": "synthetic_handcrafted",
+      "expectedRefusal": "MalformedInput",
+      "relPath": "h264/h264_07_bogus_golomb_overflow.h264",
+      "sha256": "sha256:4f4e1171870350b58c1f035c5a89f5edf442777b67f566fe85b7bf52e1e0c70f"
+    },
+    {
+      "attackClass": "truncated_idr_slice_incomplete_picture",
+      "bytes": 77,
+      "caseId": "h264_08_truncated_idr_incomplete_pic",
+      "codec": "h264",
+      "derivedFrom": "crates/fss-codec-h264/tests/fixtures/decode/i_qcif_qp28.h264",
+      "expectedRefusal": "MalformedOrIncomplete",
+      "relPath": "h264/h264_08_truncated_idr_incomplete_pic.h264",
+      "sha256": "sha256:08983017bfab6b5774a2e3b983aac3eccf03d4a92cb082892d626e05a6834fa9"
+    },
+    {
+      "attackClass": "nal_header_forbidden_zero_bit",
+      "bytes": 121,
+      "caseId": "h265_01_forbidden_zero_bit",
+      "codec": "h265",
+      "derivedFrom": "synthetic_handcrafted",
+      "expectedRefusal": "MalformedInput",
+      "relPath": "h265/h265_01_forbidden_zero_bit.h265",
+      "sha256": "sha256:97496fc51dcb8e1b5e307c7321de4f8152e076fa6ce4059d831d54881932af65"
+    },
+    {
+      "attackClass": "nal_header_zero_temporal_id",
+      "bytes": 120,
+      "caseId": "h265_02_zero_temporal_id",
+      "codec": "h265",
+      "derivedFrom": "synthetic_handcrafted",
+      "expectedRefusal": "MalformedInput",
+      "relPath": "h265/h265_02_zero_temporal_id.h265",
+      "sha256": "sha256:755d2b08e654b41923ab4c5b1a860ed3e3d34923357500110f60875433f1b5cd"
+    },
+    {
+      "attackClass": "unsupported_nonzero_layer_id",
+      "bytes": 120,
+      "caseId": "h265_03_nonzero_layer_id",
+      "codec": "h265",
+      "derivedFrom": "synthetic_handcrafted",
+      "expectedRefusal": "UnsupportedOrMalformed",
+      "relPath": "h265/h265_03_nonzero_layer_id.h265",
+      "sha256": "sha256:485895b309db8e09a7521ad9c1602c4789c131c4e001b685af184aa172425e5e"
+    },
+    {
+      "attackClass": "truncated_parameter_set",
+      "bytes": 119,
+      "caseId": "h265_04_truncated_sps",
+      "codec": "h265",
+      "derivedFrom": "synthetic_handcrafted",
+      "expectedRefusal": "MalformedInput",
+      "relPath": "h265/h265_04_truncated_sps.h265",
+      "sha256": "sha256:5dba418468fb9079706e5bdf222b0218e5f0cf8f8abed6fbae4ec9c020d76bdd"
+    },
+    {
+      "attackClass": "unsupported_profile_main10",
+      "bytes": 1285,
+      "caseId": "h265_05_unsupported_main10",
+      "codec": "h265",
+      "derivedFrom": "crates/fss-codec-h265/tests/fixtures/decode/unsupported_main10.h265",
+      "expectedRefusal": "UnsupportedFeature",
+      "relPath": "h265/h265_05_unsupported_main10.h265",
+      "sha256": "sha256:8ee81a7f34d448e45fc4a4bf19d0339f00466f94b6baf08c1e49f8a651db880a"
+    },
+    {
+      "attackClass": "unsupported_profile_422_rext",
+      "bytes": 1443,
+      "caseId": "h265_06_unsupported_422_rext",
+      "codec": "h265",
+      "derivedFrom": "crates/fss-codec-h265/tests/fixtures/decode/unsupported_422.h265",
+      "expectedRefusal": "UnsupportedFeature",
+      "relPath": "h265/h265_06_unsupported_422_rext.h265",
+      "sha256": "sha256:abbf8c4e3662c81dbdcc13d38667b2821dd05e4cf9b44e738c2e37e6f0e1b451"
+    },
+    {
+      "attackClass": "missing_parameter_set",
+      "bytes": 158,
+      "caseId": "h265_07_slice_missing_params",
+      "codec": "h265",
+      "derivedFrom": "crates/fss-codec-h265/tests/fixtures/decode/i_64x64_ctu32_qp30.h265",
+      "expectedRefusal": "MalformedInput",
+      "relPath": "h265/h265_07_slice_missing_params.h265",
+      "sha256": "sha256:a7066d65b9fb6c3044790fa8d00cf5a52ffce23cbc923ba207b6a508d304183c"
+    },
+    {
+      "attackClass": "truncated_idr_slice_incomplete_picture",
+      "bytes": 119,
+      "caseId": "h265_08_truncated_idr_slice",
+      "codec": "h265",
+      "derivedFrom": "crates/fss-codec-h265/tests/fixtures/decode/i_64x64_ctu32_qp30.h265",
+      "expectedRefusal": "MalformedOrIncomplete",
+      "relPath": "h265/h265_08_truncated_idr_slice.h265",
+      "sha256": "sha256:5bd30ea03ccd1af10a93ab2298fc9a7ca8eb6622116c13780e42db32f1bba26c"
+    },
+    {
+      "attackClass": "missing_soi_magic",
+      "bytes": 100,
+      "caseId": "mjpeg_01_missing_soi",
+      "codec": "mjpeg",
+      "derivedFrom": "synthetic_handcrafted",
+      "expectedRefusal": "MalformedInput",
+      "relPath": "mjpeg/mjpeg_01_missing_soi.jpg",
+      "sha256": "sha256:022d4be51883745bbe81a213240b45e0b6c1633b1d0006184b092e94d490f1d8"
+    },
+    {
+      "attackClass": "segment_length_underflow",
+      "bytes": 112,
+      "caseId": "mjpeg_02_zero_segment_length",
+      "codec": "mjpeg",
+      "derivedFrom": "synthetic_handcrafted",
+      "expectedRefusal": "MalformedInput",
+      "relPath": "mjpeg/mjpeg_02_zero_segment_length.jpg",
+      "sha256": "sha256:63ae1ccf2c3935ad2ed241ce9a4ac753ff9727cf94cfa27690035ae34d001740"
+    },
+    {
+      "attackClass": "zero_dimension_frame",
+      "bytes": 121,
+      "caseId": "mjpeg_03_zero_dimensions_sof0",
+      "codec": "mjpeg",
+      "derivedFrom": "synthetic_handcrafted",
+      "expectedRefusal": "MalformedInput",
+      "relPath": "mjpeg/mjpeg_03_zero_dimensions_sof0.jpg",
+      "sha256": "sha256:08f6e3b19b70c978bb6a701297ee6b487b436647c0d402f7f4227c1848740900"
+    },
+    {
+      "attackClass": "allocation_bomb_dimensions",
+      "bytes": 121,
+      "caseId": "mjpeg_04_oversized_dimensions_sof0",
+      "codec": "mjpeg",
+      "derivedFrom": "synthetic_handcrafted",
+      "expectedRefusal": "LimitExceeded",
+      "relPath": "mjpeg/mjpeg_04_oversized_dimensions_sof0.jpg",
+      "sha256": "sha256:9431a49fdf3d4fc297d5392b1e8f472b087208a6ab8334161940d51b7681a632"
+    },
+    {
+      "attackClass": "unsupported_arithmetic_sof9",
+      "bytes": 121,
+      "caseId": "mjpeg_05_arithmetic_coding_sof9",
+      "codec": "mjpeg",
+      "derivedFrom": "synthetic_handcrafted",
+      "expectedRefusal": "UnsupportedFeature",
+      "relPath": "mjpeg/mjpeg_05_arithmetic_coding_sof9.jpg",
+      "sha256": "sha256:c7adc878a08a65a96b7811966ae371ca4e5a37fc19324a536a70fa12ebfd3c46"
+    },
+    {
+      "attackClass": "truncated_entropy_scan_no_eoi",
+      "bytes": 323,
+      "caseId": "mjpeg_06_truncated_scan_no_eoi",
+      "codec": "mjpeg",
+      "derivedFrom": "crates/fss-codec-mjpeg/tests/fixtures/gray.jpg",
+      "expectedRefusal": "MalformedOrIncomplete",
+      "relPath": "mjpeg/mjpeg_06_truncated_scan_no_eoi.jpg",
+      "sha256": "sha256:d7d75e2bfa8734257423bcc7a0b3666c0e14e4203a36e5aa73623c213b8f7f65"
+    },
+    {
+      "attackClass": "huffman_table_oversubscribed",
+      "bytes": 93,
+      "caseId": "mjpeg_07_corrupt_huffman_overbooked",
+      "codec": "mjpeg",
+      "derivedFrom": "synthetic_handcrafted",
+      "expectedRefusal": "MalformedInput",
+      "relPath": "mjpeg/mjpeg_07_corrupt_huffman_overbooked.jpg",
+      "sha256": "sha256:a45c7b79c85390de2779421ca879de582abde11a6753e04518c34aa21be00249"
+    },
+    {
+      "attackClass": "restart_marker_sequence_mismatch",
+      "bytes": 542,
+      "caseId": "mjpeg_08_restart_marker_desync",
+      "codec": "mjpeg",
+      "derivedFrom": "crates/fss-codec-mjpeg/tests/fixtures/y420_restart.jpg",
+      "expectedRefusal": "MalformedInput",
+      "relPath": "mjpeg/mjpeg_08_restart_marker_desync.jpg",
+      "sha256": "sha256:bc9db5a66995f59d52a6010c6d75330dbbcfeff1590591431ee3a023685a6860"
+    }
+  ],
+  "codecs": [
+    "h264",
+    "h265",
+    "mjpeg"
+  ],
+  "containsPrivateMedia": false,
+  "contractBasis": {
+    "beadId": "fss-x4a.12.24",
+    "invariants": [
+      "INV-003",
+      "INV-010",
+      "INV-032",
+      "INV-040",
+      "INV-041",
+      "INV-043",
+      "INV-049"
+    ],
+    "qualificationLanes": [
+      "QL-MEDIA-001",
+      "TEST-MEDIA-MALFORMED-001",
+      "GATE-040"
+    ],
+    "requirementId": "FSS-125"
+  },
+  "generator": "fss-malformed-media-corpus-minimizer:v1",
+  "schema": "fss.malformed_media_corpus.v1",
+  "syntheticOnly": true
+}
