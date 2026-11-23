@@ -1,0 +1,1845 @@
+{
+  "schema": "fss.source_census_research_ledger.v1",
+  "requirementId": "DOC-040",
+  "beadId": "fss-x4a.5.40",
+  "asOf": "2026-08-31",
+  "externalSnapshotDate": "2026-08-30",
+  "canonicalNames": [
+    "source_census",
+    "research_ledger"
+  ],
+  "authorityRule": "Research provenance and rationale never grant production import authority, compatibility claims, or readiness upgrades.",
+  "sourceDocuments": [
+    "docs/SOURCE_CENSUS.md",
+    "docs/RESEARCH_LEDGER.md",
+    "docs/REFERENCES.md",
+    "docs/PRICING_REFERENCE_2026-08-30.md",
+    "docs/deep-dives/INDEX.md",
+    "docs/deep-dives/ADJACENT_FRANKEN_PROJECTS.md",
+    "architecture/franken_imports.json",
+    "architecture/dependency_allowlist.toml",
+    "MODEL_REGISTRY.md"
+  ],
+  "siblingProjects": [
+    {
+      "id": "SRC-SIB-ASUPERSYNC-001",
+      "project": "asupersync",
+      "repositoryOrUrl": "local-sibling://asupersync",
+      "revisionPin": "sibling-audit:2026-08-31",
+      "asOfDate": "2026-08-31",
+      "license": "MIT-OR-Apache-2.0",
+      "redistributionConstraints": "Owner-controlled sibling repository; release builds must record exact Cargo.lock revision and sibling closure.",
+      "deepDiveDoc": "docs/deep-dives/ASUPERSYNC.md",
+      "admissionDossier": null,
+      "inspectedArtifacts": [
+        "README.md",
+        "asupersync_plan_v4.md",
+        "asupersync_v4_formal_semantics.md",
+        "ATP_DOD_CHECKLIST.md",
+        "docs/atp_architecture.md",
+        "src/atp/diagnostics/mod.rs"
+      ],
+      "mechanismsLearned": [
+        "Region ownership and explicit Cx authority",
+        "Request->drain->finalize cancellation and four-valued outcomes",
+        "Deterministic LabRuntime virtual time and trace normalization",
+        "ATP immutable object-graph transfer, journals, and repair symbols",
+        "Semantic subject fabric with packet/authority/reasoning service classes"
+      ],
+      "limitationsAndUnknowns": [
+        "External devices and host clocks remain non-deterministic outside recorded lab adapters",
+        "ATP never grants external effect authority or exactly-once external side effects"
+      ],
+      "sharedFailureDomains": [
+        "Single async runtime substrate for FSS control plane"
+      ],
+      "securityPrivacyImplications": [
+        "Capability-scoped Cx prevents ambient authority;ATP object graphs must stay redaction-projected before egress"
+      ],
+      "provenanceClass": "owned_sibling_source",
+      "adoptionStatus": "production_admitted",
+      "owningGates": [
+        "INT-AS-001",
+        "GATE-115"
+      ],
+      "whyNotAdopted": null,
+      "evidenceToChangeDecision": null,
+      "linkStatus": "pinned_local_sibling",
+      "supersededBy": null,
+      "tombstoneReason": null
+    },
+    {
+      "id": "SRC-SIB-FRANKENSQLITE-001",
+      "project": "frankensqlite",
+      "repositoryOrUrl": "local-sibling://frankensqlite",
+      "revisionPin": "sibling-audit:2026-08-31",
+      "asOfDate": "2026-08-31",
+      "license": "MIT-OR-Apache-2.0",
+      "redistributionConstraints": "Owner-controlled sibling repository; direct crate admission gated by INT-FSQL-001 and exact revision closure.",
+      "deepDiveDoc": "docs/deep-dives/FRANKENSQLITE.md",
+      "admissionDossier": "docs/deep-dives/FRANKENSQLITE_ADMISSION.md",
+      "inspectedArtifacts": [
+        "README.md",
+        "begin_concurrent.rs",
+        "commit_combiner.rs",
+        "bocpd.rs"
+      ],
+      "mechanismsLearned": [
+        "Multi-version canonical ledger with semantic read/write witnesses and SSI",
+        "Deterministic commit combining at narrow publication points",
+        "Online BOCPD regime-change detection"
+      ],
+      "limitationsAndUnknowns": [
+        "Sibling source presence is not persistence qualification; ledger serializes observations rather than physical reality"
+      ],
+      "sharedFailureDomains": [
+        "Local disk durability and WAL recovery boundaries"
+      ],
+      "securityPrivacyImplications": [
+        "Retention and deletion must reach all MVCC historical versions and derived snapshots"
+      ],
+      "provenanceClass": "owned_sibling_source",
+      "adoptionStatus": "censused_not_yet_admitted",
+      "owningGates": [
+        "INT-FSQL-001",
+        "GATE-115"
+      ],
+      "whyNotAdopted": "Pending INT-FSQL-001 direct-crate admission, crash-recovery oracle parity, and witness conformance.",
+      "evidenceToChangeDecision": "Green INT-FSQL-001 admission bundle with pinned sibling revision and MVCC/SSI differential proof.",
+      "linkStatus": "pinned_local_sibling",
+      "supersededBy": null,
+      "tombstoneReason": null
+    },
+    {
+      "id": "SRC-SIB-FRANKENFS-001",
+      "project": "frankenfs",
+      "repositoryOrUrl": "local-sibling://frankenfs",
+      "revisionPin": "sibling-audit:2026-08-31",
+      "asOfDate": "2026-08-31",
+      "license": "MIT-OR-Apache-2.0",
+      "redistributionConstraints": "Owner-controlled sibling repository; direct crate admission gated by INT-FFS-001.",
+      "deepDiveDoc": "docs/deep-dives/FRANKENFS.md",
+      "admissionDossier": "docs/deep-dives/FRANKENFS_ADMISSION.md",
+      "inspectedArtifacts": [
+        "README.md",
+        "COMPREHENSIVE_SPEC_FOR_FRANKENFS_V1.md"
+      ],
+      "mechanismsLearned": [
+        "Staged->visible->durable->protected publication lattice and root-last activation",
+        "Doctor->sealed-repair-plan->revalidate->apply workflow",
+        "RaptorQ protection and retrievability decode drills"
+      ],
+      "limitationsAndUnknowns": [
+        "Underlying filesystem and object-store fsync guarantees remain host-specific"
+      ],
+      "sharedFailureDomains": [
+        "Storage device wear, corruption, and partial crash cuts"
+      ],
+      "securityPrivacyImplications": [
+        "Rooted path capabilities prevent path traversal; deletion must purge repair symbols and caches"
+      ],
+      "provenanceClass": "owned_sibling_source",
+      "adoptionStatus": "censused_not_yet_admitted",
+      "owningGates": [
+        "INT-FFS-001"
+      ],
+      "whyNotAdopted": "Pending INT-FFS-001 admission gate and crash-cut / RaptorQ decode proof on FSS publication primitives.",
+      "evidenceToChangeDecision": "Green INT-FFS-001 qualification bundle with pinned sibling revision and exhaustive crash-matrix receipts.",
+      "linkStatus": "pinned_local_sibling",
+      "supersededBy": null,
+      "tombstoneReason": null
+    },
+    {
+      "id": "SRC-SIB-FRANKENSEARCH-001",
+      "project": "frankensearch",
+      "repositoryOrUrl": "local-sibling://frankensearch",
+      "revisionPin": "sibling-audit:2026-08-31",
+      "asOfDate": "2026-08-31",
+      "license": "MIT-OR-Apache-2.0",
+      "redistributionConstraints": "Owner-controlled sibling repository; direct crate admission gated by INT-FSEARCH-001.",
+      "deepDiveDoc": "docs/deep-dives/FRANKENSEARCH.md",
+      "admissionDossier": null,
+      "inspectedArtifacts": [
+        "README.md",
+        "COMPREHENSIVE_PLAN_FOR_THE_QUILL_LEXICAL_ENGINE.md"
+      ],
+      "mechanismsLearned": [
+        "Progressive lexical/semantic retrieval over immutable generations",
+        "Quill searchable delta, durable seal, merge=concat, columnar ingest",
+        "Pinned-oracle divergence ledger and explainable score ledgers"
+      ],
+      "limitationsAndUnknowns": [
+        "Semantic recall is uncertified without explicit coverage witnesses; embeddings cannot mix across model generations"
+      ],
+      "sharedFailureDomains": [
+        "Index generation mismatch and model embedding drift"
+      ],
+      "securityPrivacyImplications": [
+        "Capability and redaction filters must execute before counting or ranking search candidates"
+      ],
+      "provenanceClass": "owned_sibling_source",
+      "adoptionStatus": "censused_not_yet_admitted",
+      "owningGates": [
+        "INT-FSEARCH-001",
+        "GATE-115"
+      ],
+      "whyNotAdopted": "Pending INT-FSEARCH-001 admission gate and generation-pinned progressive retrieval conformance.",
+      "evidenceToChangeDecision": "Green INT-FSEARCH-001 proof bundle with pinned sibling revision and deterministic top-k oracle parity.",
+      "linkStatus": "pinned_local_sibling",
+      "supersededBy": null,
+      "tombstoneReason": null
+    },
+    {
+      "id": "SRC-SIB-FRANKEN-MARKDOWN-001",
+      "project": "franken_markdown",
+      "repositoryOrUrl": "local-sibling://franken_markdown",
+      "revisionPin": "sibling-audit:2026-08-31",
+      "asOfDate": "2026-08-31",
+      "license": "MIT-OR-Apache-2.0",
+      "redistributionConstraints": "Owner-controlled sibling repository; direct crate admission gated by INT-FMD-001.",
+      "deepDiveDoc": "docs/deep-dives/FRANKEN_MARKDOWN.md",
+      "admissionDossier": "docs/deep-dives/FRANKEN_MARKDOWN_ADMISSION.md",
+      "inspectedArtifacts": [
+        "README.md"
+      ],
+      "mechanismsLearned": [
+        "Exact byte/span provenance and bounded explicit-stack parsing",
+        "Deterministic multi-output publication with sibling rollback"
+      ],
+      "limitationsAndUnknowns": [
+        "Host-supplied fonts/images remain separate artifact generations"
+      ],
+      "sharedFailureDomains": [
+        "Untrusted document/taint parsing depth exhaustion"
+      ],
+      "securityPrivacyImplications": [
+        "Rendered text preserves taint and never grants execution or effect capability"
+      ],
+      "provenanceClass": "owned_sibling_source",
+      "adoptionStatus": "censused_not_yet_admitted",
+      "owningGates": [
+        "INT-FMD-001",
+        "GATE-115"
+      ],
+      "whyNotAdopted": "Pending INT-FMD-001 admission gate and multi-output sibling rollback verification.",
+      "evidenceToChangeDecision": "Green INT-FMD-001 qualification bundle with pinned sibling revision and byte-span round-trip corpus.",
+      "linkStatus": "pinned_local_sibling",
+      "supersededBy": null,
+      "tombstoneReason": null
+    },
+    {
+      "id": "SRC-SIB-FRANKENGRAPHDB-001",
+      "project": "frankengraphdb",
+      "repositoryOrUrl": "local-sibling://frankengraphdb",
+      "revisionPin": "sibling-audit:2026-08-31",
+      "asOfDate": "2026-08-31",
+      "license": "MIT-OR-Apache-2.0",
+      "redistributionConstraints": "Owner-controlled sibling repository; direct crate admission gated by INT-FGDB-001.",
+      "deepDiveDoc": "docs/deep-dives/FRANKENGRAPHDB.md",
+      "admissionDossier": null,
+      "inspectedArtifacts": [
+        "README.md"
+      ],
+      "mechanismsLearned": [
+        "Chronicle one version universe, Strata tiered storage, Loom FreeJoin, Ripple Z-set views, O(1) counterfactual branches"
+      ],
+      "limitationsAndUnknowns": [
+        "Branch speculations are counterfactual and never canonical observations"
+      ],
+      "sharedFailureDomains": [
+        "Combinatorial join blowup under adversarial graphs if Loom/budget limits are bypassed"
+      ],
+      "securityPrivacyImplications": [
+        "Capability projection must occur before graph expansion"
+      ],
+      "provenanceClass": "owned_sibling_source",
+      "adoptionStatus": "censused_not_yet_admitted",
+      "owningGates": [
+        "INT-FGDB-001",
+        "GATE-115"
+      ],
+      "whyNotAdopted": "Pending INT-FGDB-001 admission gate and incremental view/branch semantic merge proofs.",
+      "evidenceToChangeDecision": "Green INT-FGDB-001 qualification bundle with pinned sibling revision and full-recompute equivalence oracle.",
+      "linkStatus": "pinned_local_sibling",
+      "supersededBy": null,
+      "tombstoneReason": null
+    },
+    {
+      "id": "SRC-SIB-FRANKEN-NETWORKX-001",
+      "project": "franken_networkx",
+      "repositoryOrUrl": "local-sibling://franken_networkx",
+      "revisionPin": "sibling-audit:2026-08-31",
+      "asOfDate": "2026-08-31",
+      "license": "MIT-OR-Apache-2.0",
+      "redistributionConstraints": "Owner-controlled sibling repository; direct crate admission gated by INT-FNX-001.",
+      "deepDiveDoc": "docs/deep-dives/FRANKEN_NETWORKX.md",
+      "admissionDossier": null,
+      "inspectedArtifacts": [
+        "README.md",
+        "AGENTS.md"
+      ],
+      "mechanismsLearned": [
+        "CGSE deterministic tie-breaks, ComplexityWitness ledgers, certified graph algorithm families"
+      ],
+      "limitationsAndUnknowns": [
+        "Approximate algorithms require separate IDs and explicit error bounds"
+      ],
+      "sharedFailureDomains": [
+        "Non-deterministic hash iteration would break replay parity if introduced"
+      ],
+      "securityPrivacyImplications": [
+        "Graph projections must exclude unauthorized or redacted nodes/edges before algorithm execution"
+      ],
+      "provenanceClass": "owned_sibling_source",
+      "adoptionStatus": "censused_not_yet_admitted",
+      "owningGates": [
+        "INT-FNX-001",
+        "GATE-115"
+      ],
+      "whyNotAdopted": "Pending INT-FNX-001 admission gate and CGSE tie-break/complexity-witness conformance.",
+      "evidenceToChangeDecision": "Green INT-FNX-001 qualification bundle with pinned sibling revision and differential fixture parity.",
+      "linkStatus": "pinned_local_sibling",
+      "supersededBy": null,
+      "tombstoneReason": null
+    },
+    {
+      "id": "SRC-SIB-FRANKENTORCH-001",
+      "project": "frankentorch",
+      "repositoryOrUrl": "local-sibling://frankentorch",
+      "revisionPin": "sibling-audit:2026-08-31",
+      "asOfDate": "2026-08-31",
+      "license": "MIT-OR-Apache-2.0",
+      "redistributionConstraints": "Owner-controlled sibling repository; direct crate admission gated by INT-FT-001..005.",
+      "deepDiveDoc": "docs/deep-dives/FRANKENTORCH.md",
+      "admissionDossier": "docs/deep-dives/FRANKENTORCH_ADMISSION.md",
+      "inspectedArtifacts": [
+        "README.md"
+      ],
+      "mechanismsLearned": [
+        "Typed tensor/model package identity, frozen operator IR, deterministic memory planning, scalar-vs-optimized kernel envelopes, execution receipts"
+      ],
+      "limitationsAndUnknowns": [
+        "Unknown operators, dynamic shapes, or missing numeric envelopes fail closed as unsupported"
+      ],
+      "sharedFailureDomains": [
+        "Numeric drift across quantization/lowering generations if receipts are mixed"
+      ],
+      "securityPrivacyImplications": [
+        "Pure-Rust execution isolates production from Python/ONNX/CUDA runtime vulnerabilities; model outputs never authorize effects"
+      ],
+      "provenanceClass": "owned_sibling_source",
+      "adoptionStatus": "censused_not_yet_admitted",
+      "owningGates": [
+        "INT-FT-001",
+        "INT-FT-002",
+        "INT-FT-003",
+        "INT-FT-004"
+      ],
+      "whyNotAdopted": "Pending INT-FT-001..004 sibling crate admission closure; FSS currently executes its own pure-Rust reference IR/executor.",
+      "evidenceToChangeDecision": "Green INT-FT-001..004 sibling crate admission receipts with exact revision pin and zero unsafe code.",
+      "linkStatus": "pinned_local_sibling",
+      "supersededBy": null,
+      "tombstoneReason": null
+    },
+    {
+      "id": "SRC-SIB-DFMCP-001",
+      "project": "dwarf_fortress_mcp",
+      "repositoryOrUrl": "local-sibling://dwarf_fortress_mcp",
+      "revisionPin": "sibling-audit:2026-08-31",
+      "asOfDate": "2026-08-31",
+      "license": "MIT-OR-Apache-2.0",
+      "redistributionConstraints": "Owner-controlled design transplant reference; no runtime crate dependency.",
+      "deepDiveDoc": "docs/deep-dives/DWARF_FORTRESS_MCP.md",
+      "admissionDossier": null,
+      "inspectedArtifacts": [
+        "FRANKENSTACK_DEEP_DIVE.md",
+        "COMPREHENSIVE_PLAN_FOR_DWARF_FORTRESS_MCP.md"
+      ],
+      "mechanismsLearned": [
+        "Canonical observation anchors, resumable deltas, negative-domain witnesses, delayed-effect Indeterminate truth, three-plane separation"
+      ],
+      "limitationsAndUnknowns": [
+        "Physical sensors are noisier and less observable than simulated game state"
+      ],
+      "sharedFailureDomains": [
+        "Delayed external effects can remain permanently indeterminate"
+      ],
+      "securityPrivacyImplications": [
+        "Capability-scoped projections prevent ambient world dumps"
+      ],
+      "provenanceClass": "owned_sibling_source",
+      "adoptionStatus": "censused_not_yet_admitted",
+      "owningGates": [
+        "INT-DFMCP-001",
+        "GATE-115"
+      ],
+      "whyNotAdopted": "Design-transplant governance model; pending INT-DFMCP-001 semantic verification closure.",
+      "evidenceToChangeDecision": "Green INT-DFMCP-001 conformance and delayed-effect reconciliation proof bundle.",
+      "linkStatus": "pinned_local_sibling",
+      "supersededBy": null,
+      "tombstoneReason": null
+    },
+    {
+      "id": "SRC-SIB-FASTMCP-RUST-001",
+      "project": "fastmcp_rust",
+      "repositoryOrUrl": "local-sibling://fastmcp_rust",
+      "revisionPin": "sibling-audit:2026-08-31",
+      "asOfDate": "2026-08-31",
+      "license": "MIT-OR-Apache-2.0",
+      "redistributionConstraints": "Owner-controlled sibling repository; direct transport crate admission gated by INT-FMCP-001/002.",
+      "deepDiveDoc": "docs/deep-dives/FASTMCP_RUST.md",
+      "admissionDossier": null,
+      "inspectedArtifacts": [
+        "README.md"
+      ],
+      "mechanismsLearned": [
+        "Request-owned regions, bounded capability-scoped MCP presentation, registry-derived schemas, four-valued outcomes"
+      ],
+      "limitationsAndUnknowns": [
+        "Live transport cancellation guarantees vary by transport profile and require per-profile qualification"
+      ],
+      "sharedFailureDomains": [
+        "Transport framing bugs or unbounded payload growth"
+      ],
+      "securityPrivacyImplications": [
+        "Prohibits generic shell/SQL/vendor/model/drone escape tools; MCP is presentation only"
+      ],
+      "provenanceClass": "owned_sibling_source",
+      "adoptionStatus": "censused_not_yet_admitted",
+      "owningGates": [
+        "INT-FMCP-001",
+        "INT-FMCP-002",
+        "GATE-115"
+      ],
+      "whyNotAdopted": "Pending INT-FMCP-001/002 transport cancellation and schema parity qualification.",
+      "evidenceToChangeDecision": "Green INT-FMCP-001/002 proof bundles with CLI/MCP transcript equivalence receipts.",
+      "linkStatus": "pinned_local_sibling",
+      "supersededBy": null,
+      "tombstoneReason": null
+    },
+    {
+      "id": "SRC-SIB-EIDETIC-ENGINE-001",
+      "project": "eidetic_engine_cli",
+      "repositoryOrUrl": "local-sibling://eidetic_engine_cli",
+      "revisionPin": "sibling-audit:2026-08-31",
+      "asOfDate": "2026-08-31",
+      "license": "MIT-OR-Apache-2.0",
+      "redistributionConstraints": "Owner-controlled sibling repository; direct memory admission gated by INT-EE-001/002.",
+      "deepDiveDoc": "docs/deep-dives/EIDETIC_ENGINE_CLI.md",
+      "admissionDossier": null,
+      "inspectedArtifacts": [
+        "README.md",
+        "COMPREHENSIVE_PLAN.md"
+      ],
+      "mechanismsLearned": [
+        "Evidence-linked advisory operational memory, deterministic context packs, confidence decay, trauma guard, anti-pattern inversion"
+      ],
+      "limitationsAndUnknowns": [
+        "Historical operational memory can become stale and must never override current physical observations"
+      ],
+      "sharedFailureDomains": [
+        "Feedback-loop poisoning if uncorroborated memory silently alters policy"
+      ],
+      "securityPrivacyImplications": [
+        "Memory entries must carry redaction/retention scopes and remain advisory only"
+      ],
+      "provenanceClass": "owned_sibling_source",
+      "adoptionStatus": "censused_not_yet_admitted",
+      "owningGates": [
+        "INT-EE-001",
+        "INT-EE-002",
+        "GATE-115"
+      ],
+      "whyNotAdopted": "Pending INT-EE-001/002 deterministic pack, trauma-guard, and immutable curation qualification.",
+      "evidenceToChangeDecision": "Green INT-EE-001/002 proof bundles with replayable curation and anti-pattern inversion tests.",
+      "linkStatus": "pinned_local_sibling",
+      "supersededBy": null,
+      "tombstoneReason": null
+    },
+    {
+      "id": "SRC-SIB-DSR-001",
+      "project": "doodlestein_self_releaser",
+      "repositoryOrUrl": "local-sibling://doodlestein_self_releaser",
+      "revisionPin": "sibling-audit:2026-08-31",
+      "asOfDate": "2026-08-31",
+      "license": "MIT-OR-Apache-2.0",
+      "redistributionConstraints": "Owner-controlled release tool; release authority requires clean snapshots and native host receipts.",
+      "deepDiveDoc": "docs/deep-dives/DOODLESTEIN_SELF_RELEASER.md",
+      "admissionDossier": "docs/deep-dives/DOODLESTEIN_SELF_RELEASER_ADMISSION.md",
+      "inspectedArtifacts": [
+        "README.md",
+        "AGENTS.md",
+        "docs/ARTIFACT_NAMING.md",
+        "docs/CLI_CONTRACT.md"
+      ],
+      "mechanismsLearned": [
+        "Local clean-snapshot qualification, exact sibling closure, resumable target matrix, exact asset enumeration, root-last publication, download verification"
+      ],
+      "limitationsAndUnknowns": [
+        "Native host qualification covers only the physical/controlled hosts named in retained receipts"
+      ],
+      "sharedFailureDomains": [
+        "Release host toolchain drift or incomplete target matrix publication"
+      ],
+      "securityPrivacyImplications": [
+        "Signing separation and post-upload download verification protect release custody; hosted CI is supplementary only"
+      ],
+      "provenanceClass": "owned_sibling_source",
+      "adoptionStatus": "censused_not_yet_admitted",
+      "owningGates": [
+        "INT-DSR-001",
+        "INT-DSR-002",
+        "INT-DSR-003"
+      ],
+      "whyNotAdopted": "Pending full INT-DSR-001..003 multi-host native release matrix qualification.",
+      "evidenceToChangeDecision": "Complete Linux/macOS/Windows native DSR qualification receipts bound to one source snapshot.",
+      "linkStatus": "pinned_local_sibling",
+      "supersededBy": null,
+      "tombstoneReason": null
+    }
+  ],
+  "adjacentCandidates": [
+    {
+      "id": "SRC-ADJ-FRANKENTUI-001",
+      "project": "frankentui",
+      "repositoryOrUrl": "local-sibling://frankentui",
+      "revisionPin": "sibling-audit:2026-08-31",
+      "asOfDate": "2026-08-31",
+      "license": "MIT-OR-Apache-2.0",
+      "redistributionConstraints": "Owner-controlled candidate; requires dedicated mechanism owner and admission gate.",
+      "deepDiveDoc": "docs/deep-dives/ADJACENT_FRANKEN_PROJECTS.md",
+      "admissionDossier": "docs/deep-dives/ADJACENT_FRANKEN_PROJECTS_ADMISSION.md",
+      "mechanismsLearned": [
+        "Diff-based terminal rendering, RAII terminal restore, deterministic widget snapshots"
+      ],
+      "limitationsAndUnknowns": [
+        "Local terminal surfaces must still consume bounded public projections without ambient authority"
+      ],
+      "sharedFailureDomains": [
+        "Terminal state corruption if RAII restoration is bypassed"
+      ],
+      "securityPrivacyImplications": [
+        "TUI cannot hold secret or effect authority merely because it runs locally"
+      ],
+      "provenanceClass": "owned_sibling_source",
+      "adoptionStatus": "candidate_not_admitted",
+      "owningContractOrGate": "DEEP-ADJACENT-001",
+      "whyNotAdopted": "Prospective TUI candidate not yet needed for core substrate and lacking FSS workload qualification.",
+      "evidenceToChangeDecision": "Declared semantic owner, dependency-direction review, and FSS ops-console qualification receipts.",
+      "linkStatus": "pinned_local_sibling",
+      "supersededBy": null,
+      "tombstoneReason": null
+    },
+    {
+      "id": "SRC-ADJ-FRANKENUI-001",
+      "project": "frankenui",
+      "repositoryOrUrl": "local-sibling://frankenui",
+      "revisionPin": "sibling-audit:2026-08-31",
+      "asOfDate": "2026-08-31",
+      "license": "MIT-OR-Apache-2.0",
+      "redistributionConstraints": "Owner-controlled candidate; pure-Rust desktop shell avoiding Electron/browser runtimes.",
+      "deepDiveDoc": "docs/deep-dives/ADJACENT_FRANKEN_PROJECTS.md",
+      "admissionDossier": "docs/deep-dives/ADJACENT_FRANKEN_PROJECTS_ADMISSION.md",
+      "mechanismsLearned": [
+        "Retained scene graph, diff rendering, typed state/update desktop shell"
+      ],
+      "limitationsAndUnknowns": [
+        "GPU/display platform surface qualification not yet conducted for FSS"
+      ],
+      "sharedFailureDomains": [
+        "Host graphics driver instability"
+      ],
+      "securityPrivacyImplications": [
+        "Media views must remain generation-pinned and privacy-mask-projected"
+      ],
+      "provenanceClass": "owned_sibling_source",
+      "adoptionStatus": "candidate_not_admitted",
+      "owningContractOrGate": "DEEP-ADJACENT-001",
+      "whyNotAdopted": "Desktop shell candidate deferred until headless/CLI/MCP substrate and privacy projections are qualified.",
+      "evidenceToChangeDecision": "Dedicated UI admission gate, zero-unsafe/pure-Rust review, and native-host receipts.",
+      "linkStatus": "pinned_local_sibling",
+      "supersededBy": null,
+      "tombstoneReason": null
+    },
+    {
+      "id": "SRC-ADJ-FRANKEN-WHISPER-001",
+      "project": "franken_whisper",
+      "repositoryOrUrl": "local-sibling://franken_whisper",
+      "revisionPin": "sibling-audit:2026-08-31",
+      "asOfDate": "2026-08-31",
+      "license": "MIT-OR-Apache-2.0",
+      "redistributionConstraints": "Owner-controlled candidate; audio remains strictly opt-in and privacy-restricted.",
+      "deepDiveDoc": "docs/deep-dives/ADJACENT_FRANKEN_PROJECTS.md",
+      "admissionDossier": "docs/deep-dives/ADJACENT_FRANKEN_PROJECTS_ADMISSION.md",
+      "mechanismsLearned": [
+        "Pure-Rust chunked streaming audio inference and timestamped acoustic cues"
+      ],
+      "limitationsAndUnknowns": [
+        "Audio capture has strict legal/jurisdiction consent boundaries"
+      ],
+      "sharedFailureDomains": [
+        "Microphone clock drift vs video timestamps"
+      ],
+      "securityPrivacyImplications": [
+        "Audio is default-disabled; zero audio artifacts may be produced unless explicitly authorized"
+      ],
+      "provenanceClass": "owned_sibling_source",
+      "adoptionStatus": "candidate_not_admitted",
+      "owningContractOrGate": "DEEP-ADJACENT-001",
+      "whyNotAdopted": "Audio inference is opt-in and awaits explicit audio privacy/model-package admission gates.",
+      "evidenceToChangeDecision": "Audio privacy capability gate, pure-Rust model package receipt, and opt-in zero-leak proof.",
+      "linkStatus": "pinned_local_sibling",
+      "supersededBy": null,
+      "tombstoneReason": null
+    },
+    {
+      "id": "SRC-ADJ-FRANKEN-OCR-001",
+      "project": "franken_ocr",
+      "repositoryOrUrl": "local-sibling://franken_ocr",
+      "revisionPin": "sibling-audit:2026-08-31",
+      "asOfDate": "2026-08-31",
+      "license": "MIT-OR-Apache-2.0",
+      "redistributionConstraints": "Owner-controlled candidate; OCR outputs remain tainted derived text.",
+      "deepDiveDoc": "docs/deep-dives/ADJACENT_FRANKEN_PROJECTS.md",
+      "admissionDossier": "docs/deep-dives/ADJACENT_FRANKEN_PROJECTS_ADMISSION.md",
+      "mechanismsLearned": [
+        "Pure-Rust OCR pipeline with geometric text spans and preprocessing receipts"
+      ],
+      "limitationsAndUnknowns": [
+        "Signage/plate OCR is sensitive to motion blur and low-light compression"
+      ],
+      "sharedFailureDomains": [
+        "Prompt-injection or adversarial text printed in physical scenes"
+      ],
+      "securityPrivacyImplications": [
+        "Extracted text is untrusted tainted data and never identity truth or control input"
+      ],
+      "provenanceClass": "owned_sibling_source",
+      "adoptionStatus": "candidate_not_admitted",
+      "owningContractOrGate": "DEEP-ADJACENT-001",
+      "whyNotAdopted": "Candidate OCR capability awaiting model-package admission and taint-isolation verification.",
+      "evidenceToChangeDecision": "Model package receipt, taint-boundary audit, and held-out accuracy/calibration proof.",
+      "linkStatus": "pinned_local_sibling",
+      "supersededBy": null,
+      "tombstoneReason": null
+    },
+    {
+      "id": "SRC-ADJ-FRANKENMERMAID-001",
+      "project": "frankenmermaid",
+      "repositoryOrUrl": "local-sibling://frankenmermaid",
+      "revisionPin": "sibling-audit:2026-08-31",
+      "asOfDate": "2026-08-31",
+      "license": "MIT-OR-Apache-2.0",
+      "redistributionConstraints": "Owner-controlled candidate; deterministic diagram rendering without JS/browser dependencies.",
+      "deepDiveDoc": "docs/deep-dives/ADJACENT_FRANKEN_PROJECTS.md",
+      "admissionDossier": "docs/deep-dives/ADJACENT_FRANKEN_PROJECTS_ADMISSION.md",
+      "mechanismsLearned": [
+        "Deterministic incident/architecture diagram rendering without browser engines"
+      ],
+      "limitationsAndUnknowns": [
+        "Layout determinism across versions requires golden snapshot contracts"
+      ],
+      "sharedFailureDomains": [
+        "Report rendering divergence if font/layout metrics drift"
+      ],
+      "securityPrivacyImplications": [
+        "Rendered diagrams must scrub secrets and unauthorized entity labels"
+      ],
+      "provenanceClass": "owned_sibling_source",
+      "adoptionStatus": "candidate_not_admitted",
+      "owningContractOrGate": "DEEP-ADJACENT-001",
+      "whyNotAdopted": "Prospective reporting enhancement deferred until fss-report core publication gate passes.",
+      "evidenceToChangeDecision": "Report publication admission gate and deterministic SVG/PDF golden proof.",
+      "linkStatus": "pinned_local_sibling",
+      "supersededBy": null,
+      "tombstoneReason": null
+    },
+    {
+      "id": "SRC-ADJ-FNX-FORGE-001",
+      "project": "franken_networkx_forge",
+      "repositoryOrUrl": "local-sibling://franken_networkx#forge",
+      "revisionPin": "sibling-audit:2026-08-31",
+      "asOfDate": "2026-08-31",
+      "license": "MIT-OR-Apache-2.0",
+      "redistributionConstraints": "Owner-controlled code-generation candidate; must retain generic scalar oracle.",
+      "deepDiveDoc": "docs/deep-dives/ADJACENT_FRANKEN_PROJECTS.md",
+      "admissionDossier": "docs/deep-dives/ADJACENT_FRANKEN_PROJECTS_ADMISSION.md",
+      "mechanismsLearned": [
+        "Shape-specialized graph kernel generation verified against generic scalar reference"
+      ],
+      "limitationsAndUnknowns": [
+        "Codegen optimization is forbidden until operation-cost rows and reference oracles exist"
+      ],
+      "sharedFailureDomains": [
+        "CGSE tie-break divergence between generated and generic graph kernels"
+      ],
+      "securityPrivacyImplications": [
+        "Generated code must remain safe Rust (#![forbid(unsafe_code)])"
+      ],
+      "provenanceClass": "owned_sibling_source",
+      "adoptionStatus": "candidate_not_admitted",
+      "owningContractOrGate": "DEEP-ADJACENT-001",
+      "whyNotAdopted": "Optimization candidate blocked until baseline graph algorithms and cost ledgers are qualified.",
+      "evidenceToChangeDecision": "Operation-cost baseline, CGSE differential parity proof, and safe-Rust codegen verification.",
+      "linkStatus": "pinned_local_sibling",
+      "supersededBy": null,
+      "tombstoneReason": null
+    },
+    {
+      "id": "SRC-ADJ-FRANKENSIM-001",
+      "project": "frankensim",
+      "repositoryOrUrl": "local-sibling://frankensim",
+      "revisionPin": "sibling-audit:2026-08-31",
+      "asOfDate": "2026-08-31",
+      "license": "MIT-OR-Apache-2.0",
+      "redistributionConstraints": "Owner-controlled simulation candidate; synthetic data never substitutes for observed deployment evidence.",
+      "deepDiveDoc": "docs/deep-dives/ADJACENT_FRANKEN_PROJECTS.md",
+      "admissionDossier": "docs/deep-dives/ADJACENT_FRANKEN_PROJECTS_ADMISSION.md",
+      "mechanismsLearned": [
+        "Deterministic physical/sensor simulation with typed validity-envelope refusal"
+      ],
+      "limitationsAndUnknowns": [
+        "Sim-to-real optical and lighting gaps require explicit provenance labeling"
+      ],
+      "sharedFailureDomains": [
+        "Overfitting calibration or detectors to synthetic fixtures"
+      ],
+      "securityPrivacyImplications": [
+        "Synthetic provenance must stay strictly separated from real sensor custody"
+      ],
+      "provenanceClass": "owned_sibling_source",
+      "adoptionStatus": "candidate_not_admitted",
+      "owningContractOrGate": "DEEP-ADJACENT-001",
+      "whyNotAdopted": "Lab/counterfactual simulation candidate not yet admitted into workspace dependencies.",
+      "evidenceToChangeDecision": "Dedicated lab-fixture admission gate and typed synthetic-provenance enforcement.",
+      "linkStatus": "pinned_local_sibling",
+      "supersededBy": null,
+      "tombstoneReason": null
+    }
+  ],
+  "externalReferences": [
+    {
+      "id": "SRC-EXT-WYZE-V4-001",
+      "title": "Wyze Cam v4 specifications and product documentation",
+      "category": "device_vendor",
+      "url": "https://www.wyze.com/products/wyze-cam-v4",
+      "revisionPin": "snapshot:2026-08-30",
+      "asOfDate": "2026-08-30",
+      "license": "Proprietary-Vendor-Documentation",
+      "redistributionConstraints": "Reference URL only; do not redistribute vendor firmware, SDKs, or cloud credentials.",
+      "inspectedSections": [
+        "Public hardware specifications and feature list"
+      ],
+      "mechanismOrClaim": "Vendor hardware capability claims for owner-owned Wyze Cam v4 lab unit.",
+      "limitationsAndUnknowns": [
+        "Vendor marketing pages omit local protocol details and firmware-version behavior"
+      ],
+      "sharedFailureDomains": [
+        "Proprietary firmware updates and cloud authentication changes"
+      ],
+      "securityPrivacyImplications": [
+        "Vendor cloud tokens remain isolated to owner-authorized lab adapters; never assumed stable"
+      ],
+      "provenanceClass": "vendor_claim",
+      "adoptionStatus": "reference_input_only",
+      "whyNotAdopted": "Vendor specification page is an unverified marketing claim, not a qualified adapter receipt.",
+      "evidenceToChangeDecision": "DOC-004 owner-authorized laboratory tuple qualification receipt on exact firmware revision.",
+      "owningContractOrGate": "DOC-004",
+      "linkStatus": "pinned_snapshot_offline",
+      "supersededBy": null,
+      "tombstoneReason": null
+    },
+    {
+      "id": "SRC-EXT-INSTA360-LINK-001",
+      "title": "Insta360 Link specifications",
+      "category": "device_vendor",
+      "url": "https://www.insta360.com/product/insta360-link",
+      "revisionPin": "snapshot:2026-08-30",
+      "asOfDate": "2026-08-30",
+      "license": "Proprietary-Vendor-Documentation",
+      "redistributionConstraints": "Reference URL only; hardware tuple verified locally via UVC/UAC descriptors.",
+      "inspectedSections": [
+        "Public UVC/UAC resolution and gimbal specifications"
+      ],
+      "mechanismOrClaim": "Reference native UVC/UAC camera specifications.",
+      "limitationsAndUnknowns": [
+        "Actual USB descriptors and audio-disabled behavior depend on host OS and firmware revision"
+      ],
+      "sharedFailureDomains": [
+        "USB host controller bandwidth and UVC firmware quirks"
+      ],
+      "securityPrivacyImplications": [
+        "Audio stream must remain disabled with zero artifacts unless explicitly enabled"
+      ],
+      "provenanceClass": "vendor_claim",
+      "adoptionStatus": "reference_input_only",
+      "whyNotAdopted": "Product page is research context; admission requires live USB descriptor and soak receipts.",
+      "evidenceToChangeDecision": "DOC-048 native Linux/macOS/Windows UVC/UAC tuple qualification receipts.",
+      "owningContractOrGate": "DOC-048",
+      "linkStatus": "pinned_snapshot_offline",
+      "supersededBy": null,
+      "tombstoneReason": null
+    },
+    {
+      "id": "SRC-EXT-AOSU-P1MAX-001",
+      "title": "AOSU P1 Max product documentation",
+      "category": "device_vendor",
+      "url": "https://www.aosulife.com/products/solar-security-cameras-wireless-outdoor-4k-p1-max",
+      "revisionPin": "snapshot:2026-08-30",
+      "asOfDate": "2026-08-30",
+      "license": "Proprietary-Vendor-Documentation",
+      "redistributionConstraints": "Reference URL only; no redistribution of vendor apps or proprietary binaries.",
+      "inspectedSections": [
+        "Public product overview and homebase architecture notes"
+      ],
+      "mechanismOrClaim": "Vendor claims for owner-owned AOSU P1 Max solar camera and homebase.",
+      "limitationsAndUnknowns": [
+        "No public local-streaming specification; battery duty cycle limits continuous capture"
+      ],
+      "sharedFailureDomains": [
+        "Homebase pairing keys and Tuya/OEM account protocol changes"
+      ],
+      "securityPrivacyImplications": [
+        "Owner-authorized lab testing only; no credential theft or third-party access"
+      ],
+      "provenanceClass": "vendor_claim",
+      "adoptionStatus": "reference_input_only",
+      "whyNotAdopted": "Vendor marketing page does not prove a stable local protocol.",
+      "evidenceToChangeDecision": "DOC-005 owner-authorized laboratory tuple qualification receipt.",
+      "owningContractOrGate": "DOC-005",
+      "linkStatus": "pinned_snapshot_offline",
+      "supersededBy": null,
+      "tombstoneReason": null
+    },
+    {
+      "id": "SRC-EXT-DJI-FLIP-SUPPORT-001",
+      "title": "DJI Flip support/FAQ, including DJI Fly live feed and transfer",
+      "category": "device_vendor",
+      "url": "https://www.dji.com/support/product/flip",
+      "revisionPin": "snapshot:2026-08-30",
+      "asOfDate": "2026-08-30",
+      "license": "Proprietary-Vendor-Documentation",
+      "redistributionConstraints": "Reference URL only; DJI proprietary SDKs/apps are excluded from production.",
+      "inspectedSections": [
+        "Support FAQ on live feed, recorded transfer, and DJI Fly app"
+      ],
+      "mechanismOrClaim": "Vendor support claims regarding DJI Flip transfer and manual flight workflow.",
+      "limitationsAndUnknowns": [
+        "No supportable low-latency official SDK live stream path established for DJI Flip"
+      ],
+      "sharedFailureDomains": [
+        "Mobile app/controller firmware coupling"
+      ],
+      "securityPrivacyImplications": [
+        "ADR-0003 enforces manual drone flight only; mobile screen capture is prohibited as a native integration"
+      ],
+      "provenanceClass": "vendor_claim",
+      "adoptionStatus": "reference_input_only",
+      "whyNotAdopted": "Support FAQ is not a native capture contract; RISK-002 keeps live SDK path gated.",
+      "evidenceToChangeDecision": "Documented official protocol/firmware support with lab receipt under RISK-002/OPEN-014.",
+      "owningContractOrGate": "RISK-002",
+      "linkStatus": "pinned_snapshot_offline",
+      "supersededBy": null,
+      "tombstoneReason": null
+    },
+    {
+      "id": "SRC-EXT-DJI-FLIP-DOWNLOADS-001",
+      "title": "DJI Flip download center",
+      "category": "device_vendor",
+      "url": "https://www.dji.com/global/downloads/products/flip",
+      "revisionPin": "snapshot:2026-08-30",
+      "asOfDate": "2026-08-30",
+      "license": "Proprietary-Vendor-Documentation",
+      "redistributionConstraints": "Reference URL only; vendor manuals and binaries are not bundled in FSS.",
+      "inspectedSections": [
+        "Release notes and user manual links"
+      ],
+      "mechanismOrClaim": "Recorded media format and manual transfer notes for DJI Flip.",
+      "limitationsAndUnknowns": [
+        "Firmware updates can change recorded container metadata layout"
+      ],
+      "sharedFailureDomains": [
+        "Recorded file telemetry format drift across firmware versions"
+      ],
+      "securityPrivacyImplications": [
+        "Imported drone footage requires privacy masking and manual-flight compliance"
+      ],
+      "provenanceClass": "vendor_claim",
+      "adoptionStatus": "reference_input_only",
+      "whyNotAdopted": "Documentation reference for recorded importer design, not a runtime dependency.",
+      "evidenceToChangeDecision": "Recorded fixture corpus verified against exact DJI Flip firmware revision (FSS-094).",
+      "owningContractOrGate": "FSS-094",
+      "linkStatus": "pinned_snapshot_offline",
+      "supersededBy": null,
+      "tombstoneReason": null
+    },
+    {
+      "id": "SRC-EXT-DJI-MSDK-001",
+      "title": "DJI Mobile SDK documentation and supported-product list",
+      "category": "device_vendor",
+      "url": "https://developer.dji.com/doc/mobile-sdk-tutorial/en/",
+      "revisionPin": "snapshot:2026-08-30",
+      "asOfDate": "2026-08-30",
+      "license": "Proprietary-DJI-SDK-Terms",
+      "redistributionConstraints": "Proprietary SDK excluded from production Pure-Rust closure (DEP-LAB-001).",
+      "inspectedSections": [
+        "Supported-product matrix and SDK license/platform constraints"
+      ],
+      "mechanismOrClaim": "Public evidence showing DJI Mobile SDK coverage gaps for DJI Flip.",
+      "limitationsAndUnknowns": [
+        "Proprietary SDK availability and terms change unilaterally"
+      ],
+      "sharedFailureDomains": [
+        "Vendor SDK deprecation and mobile OS lock-in"
+      ],
+      "securityPrivacyImplications": [
+        "In-process proprietary SDKs are constitutionally forbidden in production (DEPENDENCY_CONSTITUTION)"
+      ],
+      "provenanceClass": "vendor_claim",
+      "adoptionStatus": "rejected_forbidden_in_production",
+      "whyNotAdopted": "Proprietary binary SDK violates ADR-0005 pure-Rust production constitution and lacks DJI Flip support.",
+      "evidenceToChangeDecision": "Documented open local wire protocol implemented in safe pure Rust with owner ADR approval.",
+      "owningContractOrGate": "RISK-002",
+      "linkStatus": "pinned_snapshot_offline",
+      "supersededBy": null,
+      "tombstoneReason": null
+    },
+    {
+      "id": "SRC-EXT-ONVIF-T-001",
+      "title": "ONVIF Profile T specification",
+      "category": "open_standard",
+      "url": "https://www.onvif.org/profiles/profile-t/",
+      "revisionPin": "ONVIF-Profile-T-v1.0.2:snapshot-2026-08-30",
+      "asOfDate": "2026-08-30",
+      "license": "ONVIF-Open-Specification",
+      "redistributionConstraints": "Public standards specification; implement cleanly in first-party pure Rust without copying proprietary SDK code.",
+      "inspectedSections": [
+        "Advanced video streaming (H.264/H.265), Media2 service, imaging/metadata capabilities"
+      ],
+      "mechanismOrClaim": "Open standards profile for camera capability negotiation and RTSP streaming.",
+      "limitationsAndUnknowns": [
+        "Field cameras frequently deviate from strict ONVIF XML/SOAP schemas"
+      ],
+      "sharedFailureDomains": [
+        "Camera firmware ONVIF non-conformance and digest-auth quirks"
+      ],
+      "securityPrivacyImplications": [
+        "Read-only scoped discovery and explicit capability leases; credentials never logged"
+      ],
+      "provenanceClass": "primary_standard",
+      "adoptionStatus": "standard_specification_reference",
+      "whyNotAdopted": "Normative protocol reference implemented via first-party Rust crates (FSS-043..045), not an external code dependency.",
+      "evidenceToChangeDecision": "Already governs first-party ONVIF client crates; version updates require explicit fixture/schema revision.",
+      "owningContractOrGate": "FSS-045",
+      "linkStatus": "pinned_snapshot_offline",
+      "supersededBy": null,
+      "tombstoneReason": null
+    },
+    {
+      "id": "SRC-EXT-ONVIF-M-001",
+      "title": "ONVIF Profile M specification",
+      "category": "open_standard",
+      "url": "https://www.onvif.org/profiles/profile-m/",
+      "revisionPin": "ONVIF-Profile-M-v1.0:snapshot-2026-08-30",
+      "asOfDate": "2026-08-30",
+      "license": "ONVIF-Open-Specification",
+      "redistributionConstraints": "Public standards specification; camera analytics remain unverified derived hints.",
+      "inspectedSections": [
+        "Metadata streaming, analytics events, object classification payloads"
+      ],
+      "mechanismOrClaim": "Standard metadata/analytics signaling from conformant cameras.",
+      "limitationsAndUnknowns": [
+        "Camera-side analytics accuracy and calibration are vendor-opaque (OPEN-009)"
+      ],
+      "sharedFailureDomains": [
+        "Vendor firmware false-positive/false-negative shifts"
+      ],
+      "securityPrivacyImplications": [
+        "Profile M analytics are tainted vendor claims and never corroborated evidence on their own"
+      ],
+      "provenanceClass": "primary_standard",
+      "adoptionStatus": "standard_specification_reference",
+      "whyNotAdopted": "Normative protocol reference implemented via FSS-046; analytics value remains open hypothesis OPEN-009.",
+      "evidenceToChangeDecision": "Measured recall/cost evaluation on owner-consented corpus under OPEN-009.",
+      "owningContractOrGate": "FSS-046",
+      "linkStatus": "pinned_snapshot_offline",
+      "supersededBy": null,
+      "tombstoneReason": null
+    },
+    {
+      "id": "SRC-EXT-ONVIF-DB-001",
+      "title": "ONVIF conformant products database",
+      "category": "open_standard",
+      "url": "https://www.onvif.org/conformant-products/",
+      "revisionPin": "snapshot:2026-08-30",
+      "asOfDate": "2026-08-30",
+      "license": "ONVIF-Public-Directory",
+      "redistributionConstraints": "Directory lookup reference only; database listing is not an FSS qualification receipt.",
+      "inspectedSections": [
+        "Conformant profile listing methodology"
+      ],
+      "mechanismOrClaim": "External vendor self-declaration index of ONVIF profile claims.",
+      "limitationsAndUnknowns": [
+        "Conformant listing does not verify exact firmware stability or RTSP continuity"
+      ],
+      "sharedFailureDomains": [
+        "Firmware regression after initial ONVIF certification"
+      ],
+      "securityPrivacyImplications": [
+        "Adapter admission requires local probe receipt rather than directory trust"
+      ],
+      "provenanceClass": "primary_standard",
+      "adoptionStatus": "reference_input_only",
+      "whyNotAdopted": "Directory listing cannot replace local probe receipts and malformed-packet testing.",
+      "evidenceToChangeDecision": "Live device probe receipt via fss site probe (VIT-003/QL-ADAPTER-001).",
+      "owningContractOrGate": "QL-ADAPTER-001",
+      "linkStatus": "pinned_snapshot_offline",
+      "supersededBy": null,
+      "tombstoneReason": null
+    },
+    {
+      "id": "SRC-EXT-RFC7826-001",
+      "title": "RTSP 2.0, RFC 7826",
+      "category": "open_standard",
+      "url": "https://www.rfc-editor.org/rfc/rfc7826",
+      "revisionPin": "RFC-7826:2016-12",
+      "asOfDate": "2026-08-30",
+      "license": "IETF-Trust-RFC-7826",
+      "redistributionConstraints": "Public IETF standard specification; clean-room first-party Rust implementation.",
+      "inspectedSections": [
+        "Transport negotiation, Range headers, session lifecycle, error codes"
+      ],
+      "mechanismOrClaim": "Authoritative IETF specification for RTSP 2.0 transport and playback semantics.",
+      "limitationsAndUnknowns": [
+        "Most deployed cameras speak RTSP 1.0 (RFC 2326) with partial RFC 7826 overlap"
+      ],
+      "sharedFailureDomains": [
+        "Interleaved TCP vs UDP packet loss and RTP timestamp rollover"
+      ],
+      "securityPrivacyImplications": [
+        "Credentials in RTSP URIs must be scrubbed from all logs, receipts, and diagnostics"
+      ],
+      "provenanceClass": "primary_standard",
+      "adoptionStatus": "standard_specification_reference",
+      "whyNotAdopted": "Immutable IETF standard governing first-party Rust RTSP client crates; not an external code dependency.",
+      "evidenceToChangeDecision": "Immutable RFC; protocol extensions require new RFC/fixture pin.",
+      "owningContractOrGate": "FSS-049",
+      "linkStatus": "pinned_snapshot_offline",
+      "supersededBy": null,
+      "tombstoneReason": null
+    },
+    {
+      "id": "SRC-EXT-R2-PRICING-001",
+      "title": "Cloudflare R2 pricing",
+      "category": "storage_pricing",
+      "url": "https://developers.cloudflare.com/r2/pricing/",
+      "revisionPin": "snapshot:2026-08-30",
+      "asOfDate": "2026-08-30",
+      "license": "Cloudflare-Documentation-Terms",
+      "redistributionConstraints": "Dated research pricing snapshot only; never hardcode as permanent runtime constant.",
+      "inspectedSections": [
+        "Standard storage GB-month, Class A/B operation prices, egress policy"
+      ],
+      "mechanismOrClaim": "As-of 2026-08-30 R2 storage ($0.015/GB-mo) and request pricing reference.",
+      "limitationsAndUnknowns": [
+        "Cloud provider pricing, tiers, and free-tier rules change without notice"
+      ],
+      "sharedFailureDomains": [
+        "Cost-planner mispricing if stale snapshot is used without expiry enforcement"
+      ],
+      "securityPrivacyImplications": [
+        "Cost metadata must never carry account IDs or bucket secrets"
+      ],
+      "provenanceClass": "vendor_claim",
+      "adoptionStatus": "reference_input_only",
+      "whyNotAdopted": "Mutable provider web pricing cannot enter code as an eternal constant (DOC-024/DOC-066).",
+      "evidenceToChangeDecision": "Signed, dated runtime provider-pricing manifest (FSS-066 / DOC-024).",
+      "owningContractOrGate": "DOC-024",
+      "linkStatus": "pinned_snapshot_offline",
+      "supersededBy": null,
+      "tombstoneReason": null
+    },
+    {
+      "id": "SRC-EXT-R2-S3-API-001",
+      "title": "Cloudflare R2 S3 compatibility",
+      "category": "storage_pricing",
+      "url": "https://developers.cloudflare.com/r2/api/s3/api/",
+      "revisionPin": "snapshot:2026-08-30",
+      "asOfDate": "2026-08-30",
+      "license": "Cloudflare-Documentation-Terms",
+      "redistributionConstraints": "Reference API specification for S3-compatible multipart staging and conditional headers.",
+      "inspectedSections": [
+        "Multipart upload, ETag semantics, conditional PutObject/DeleteObject differences"
+      ],
+      "mechanismOrClaim": "Documented S3 compatibility matrix and behavioral divergences for Cloudflare R2.",
+      "limitationsAndUnknowns": [
+        "Eventual consistency and multipart abort edge cases must be tested against provider fixtures"
+      ],
+      "sharedFailureDomains": [
+        "S3 dialect divergence causing orphaned multipart uploads or premature root visibility"
+      ],
+      "securityPrivacyImplications": [
+        "Objects must be client-side encrypted with bound encryption-context manifests before egress"
+      ],
+      "provenanceClass": "vendor_claim",
+      "adoptionStatus": "reference_input_only",
+      "whyNotAdopted": "Provider API docs guide fss-object compatibility tests rather than granting runtime authority.",
+      "evidenceToChangeDecision": "FSS-064/FSS-069 multipart reconciliation and remote archive fault-matrix receipts.",
+      "owningContractOrGate": "FSS-069",
+      "linkStatus": "pinned_snapshot_offline",
+      "supersededBy": null,
+      "tombstoneReason": null
+    },
+    {
+      "id": "SRC-EXT-B2-PRICING-001",
+      "title": "Backblaze B2 pricing",
+      "category": "storage_pricing",
+      "url": "https://www.backblaze.com/cloud-storage/pricing",
+      "revisionPin": "snapshot:2026-08-30",
+      "asOfDate": "2026-08-30",
+      "license": "Backblaze-Documentation-Terms",
+      "redistributionConstraints": "Dated research pricing snapshot only; never hardcode as permanent constant.",
+      "inspectedSections": [
+        "Pay-as-you-go TB-month storage and egress allowance rules"
+      ],
+      "mechanismOrClaim": "As-of 2026-08-30 B2 storage ($6.95/TB-mo) and 3x egress reference.",
+      "limitationsAndUnknowns": [
+        "Egress/transaction multipliers depend on actual archive restore access patterns"
+      ],
+      "sharedFailureDomains": [
+        "Provider price revisions breaking uncalibrated archive chunk plans"
+      ],
+      "securityPrivacyImplications": [
+        "No provider credentials or account identifiers in pricing manifests"
+      ],
+      "provenanceClass": "vendor_claim",
+      "adoptionStatus": "reference_input_only",
+      "whyNotAdopted": "Mutable vendor pricing belongs in dated, signed manifests with explicit expiry.",
+      "evidenceToChangeDecision": "Signed, dated provider-pricing manifest (FSS-066 / DOC-024).",
+      "owningContractOrGate": "DOC-024",
+      "linkStatus": "pinned_snapshot_offline",
+      "supersededBy": null,
+      "tombstoneReason": null
+    },
+    {
+      "id": "SRC-EXT-B2-S3-COMPARE-001",
+      "title": "Backblaze B2 S3 comparison",
+      "category": "storage_pricing",
+      "url": "https://www.backblaze.com/cloud-storage/comparison/backblaze-vs-s3",
+      "revisionPin": "snapshot:2026-08-30",
+      "asOfDate": "2026-08-30",
+      "license": "Backblaze-Documentation-Terms",
+      "redistributionConstraints": "Vendor comparison page treated strictly as secondary marketing claim.",
+      "inspectedSections": [
+        "S3-compatible API positioning and egress comparison"
+      ],
+      "mechanismOrClaim": "Vendor-authored comparison of Backblaze B2 vs Amazon S3.",
+      "limitationsAndUnknowns": [
+        "Secondary vendor comparison requires independent verification against FSS S3 fault matrix"
+      ],
+      "sharedFailureDomains": [
+        "Subtle S3 multipart/error semantics differences"
+      ],
+      "securityPrivacyImplications": [
+        "Client-side encryption and integrity verification remain mandatory regardless of provider"
+      ],
+      "provenanceClass": "vendor_claim",
+      "adoptionStatus": "reference_input_only",
+      "whyNotAdopted": "Marketing comparison page is non-authoritative background context.",
+      "evidenceToChangeDecision": "Backend portability and remote archive fault-matrix receipts (DOC-052 / FSS-069).",
+      "owningContractOrGate": "DOC-052",
+      "linkStatus": "pinned_snapshot_offline",
+      "supersededBy": null,
+      "tombstoneReason": null
+    },
+    {
+      "id": "SRC-EXT-MOD-RFDETR-001",
+      "title": "RF-DETR",
+      "category": "model_candidate",
+      "url": "https://github.com/roboflow/rf-detr",
+      "revisionPin": "snapshot:2026-08-30",
+      "asOfDate": "2026-08-30",
+      "license": "Apache-2.0-Core-Plus-Varies",
+      "redistributionConstraints": "Core package and designated weights Apache-2.0; Plus models carry separate commercial/license terms requiring exact checkpoint audit.",
+      "inspectedSections": [
+        "Model card, Apache-designated checkpoints, detection/segmentation architecture"
+      ],
+      "mechanismOrClaim": "Candidate Stage-C fast detector/instance-segmenter (`MOD-RFDETR-001`).",
+      "limitationsAndUnknowns": [
+        "Untested on FSS held-out property corpus; operator lowering and latency envelope unmeasured"
+      ],
+      "sharedFailureDomains": [
+        "Upstream PyTorch/ONNX code excluded from production; checkpoint license divergence"
+      ],
+      "securityPrivacyImplications": [
+        "Offline import only; zero runtime downloads; outputs remain uncalibrated proposals until calibrated"
+      ],
+      "provenanceClass": "research_paper_or_repo",
+      "adoptionStatus": "candidate_not_admitted",
+      "whyNotAdopted": "Not yet lowered to frozen pure-Rust operator IR or qualified against FSS quality/calibration/resource gates.",
+      "evidenceToChangeDecision": "Pinned revision import into .fmpk package, exact license text hash, scalar-vs-oracle conformance, and QL-MODEL-001 proof.",
+      "owningContractOrGate": "QL-MODEL-001",
+      "linkStatus": "pinned_snapshot_offline",
+      "supersededBy": null,
+      "tombstoneReason": null
+    },
+    {
+      "id": "SRC-EXT-MOD-GDINO-001",
+      "title": "Grounding DINO",
+      "category": "model_candidate",
+      "url": "https://github.com/IDEA-Research/GroundingDINO",
+      "revisionPin": "snapshot:2026-08-30",
+      "asOfDate": "2026-08-30",
+      "license": "Apache-2.0-Code-Checkpoint-Review-Required",
+      "redistributionConstraints": "Code Apache-2.0; exact checkpoint and text-encoder weights require per-revision license audit before packaging.",
+      "inspectedSections": [
+        "Repository license, open-vocabulary architecture overview"
+      ],
+      "mechanismOrClaim": "Candidate open-vocabulary detector/verifier (`MOD-GDINO-001`).",
+      "limitationsAndUnknowns": [
+        "Prompt sensitivity and high compute footprint on edge hardware"
+      ],
+      "sharedFailureDomains": [
+        "Open-vocabulary hallucination under ambiguous prompts"
+      ],
+      "securityPrivacyImplications": [
+        "Text prompts must come from typed deployment vocabulary, never untrusted scene text"
+      ],
+      "provenanceClass": "research_paper_or_repo",
+      "adoptionStatus": "candidate_not_admitted",
+      "whyNotAdopted": "Candidate oracle/secondary detector lacking pure-Rust lowering, license closure, and calibration.",
+      "evidenceToChangeDecision": "Exact revision/weight digests, license verification, pure-Rust lowering, and QL-MODEL-001 gauntlet receipts.",
+      "owningContractOrGate": "QL-MODEL-001",
+      "linkStatus": "pinned_snapshot_offline",
+      "supersededBy": null,
+      "tombstoneReason": null
+    },
+    {
+      "id": "SRC-EXT-MOD-SAM3-001",
+      "title": "Meta SAM 3",
+      "category": "model_candidate",
+      "url": "https://github.com/facebookresearch/sam3",
+      "revisionPin": "snapshot:2026-08-30",
+      "asOfDate": "2026-08-30",
+      "license": "Meta-Checkpoint-Review-Required",
+      "redistributionConstraints": "Exact checkpoint terms must be verified prior to any packaging or redistribution.",
+      "inspectedSections": [
+        "Repository overview and segmentation/tracking role"
+      ],
+      "mechanismOrClaim": "Candidate text/exemplar segmentation and video tracker (`MOD-SAM3-001`).",
+      "limitationsAndUnknowns": [
+        "High memory/compute envelope; checkpoint license not pre-approved"
+      ],
+      "sharedFailureDomains": [
+        "Large vision backbone memory exhaustion on constrained hosts"
+      ],
+      "securityPrivacyImplications": [
+        "Mask outputs are derived evidence and cannot overwrite operator privacy masks"
+      ],
+      "provenanceClass": "research_paper_or_repo",
+      "adoptionStatus": "candidate_not_admitted",
+      "whyNotAdopted": "Not pre-approved; awaits license audit, pure-Rust operator coverage, and memory-plan qualification.",
+      "evidenceToChangeDecision": "Exact checkpoint license clearance, .fmpk lowering, and QL-MODEL-001 receipts.",
+      "owningContractOrGate": "QL-MODEL-001",
+      "linkStatus": "pinned_snapshot_offline",
+      "supersededBy": null,
+      "tombstoneReason": null
+    },
+    {
+      "id": "SRC-EXT-MOD-COTRACKER3-001",
+      "title": "CoTracker3",
+      "category": "model_candidate",
+      "url": "https://github.com/facebookresearch/co-tracker",
+      "revisionPin": "snapshot:2026-08-30",
+      "asOfDate": "2026-08-30",
+      "license": "Meta-Code-Checkpoint-Review-Required",
+      "redistributionConstraints": "Exact code and checkpoint license audit required per pinned commit.",
+      "inspectedSections": [
+        "Point tracking through occlusion overview"
+      ],
+      "mechanismOrClaim": "Candidate occlusion-robust point tracker (`MOD-COTRACKER3-001`).",
+      "limitationsAndUnknowns": [
+        "Unmeasured latency and accuracy under nighttime IR/compressed surveillance footage"
+      ],
+      "sharedFailureDomains": [
+        "Track drift during long occlusions or exposure changes"
+      ],
+      "securityPrivacyImplications": [
+        "Derived track proposals only; no identity linkage"
+      ],
+      "provenanceClass": "research_paper_or_repo",
+      "adoptionStatus": "candidate_not_admitted",
+      "whyNotAdopted": "Research candidate lacking pure-Rust lowering and license/resource admission.",
+      "evidenceToChangeDecision": "Pinned revision license clearance, pure-Rust lowering, and QL-MODEL-001/QL-GEOMETRY-001 proof.",
+      "owningContractOrGate": "QL-MODEL-001",
+      "linkStatus": "pinned_snapshot_offline",
+      "supersededBy": null,
+      "tombstoneReason": null
+    },
+    {
+      "id": "SRC-EXT-MOD-QWEN3VL8B-001",
+      "title": "Qwen3-VL-8B-Instruct",
+      "category": "model_candidate",
+      "url": "https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct",
+      "revisionPin": "snapshot:2026-08-30",
+      "asOfDate": "2026-08-30",
+      "license": "Apache-2.0-Model-Card-Reported",
+      "redistributionConstraints": "Model card reports Apache-2.0; exact weight revision and LICENSE text hash required before packaging.",
+      "inspectedSections": [
+        "Model card license signal and multimodal capabilities"
+      ],
+      "mechanismOrClaim": "Candidate bounded temporal/spatial VLM reasoner (`MOD-QWEN3VL8B-001`).",
+      "limitationsAndUnknowns": [
+        "Large parameter footprint; VLM outputs are prone to overconfident hallucination"
+      ],
+      "sharedFailureDomains": [
+        "Shared multimodal bias across single-camera views"
+      ],
+      "securityPrivacyImplications": [
+        "VLM outputs are strictly advisory derived cognition and may NEVER trigger an effect directly"
+      ],
+      "provenanceClass": "research_paper_or_repo",
+      "adoptionStatus": "candidate_not_admitted",
+      "whyNotAdopted": "Unsupported until full operator IR coverage, quantized generation receipts, and resource budgets pass.",
+      "evidenceToChangeDecision": "Complete pure-Rust lowering, quantization receipt (INT-FT-004), and adversarial/calibration proof.",
+      "owningContractOrGate": "QL-MODEL-001",
+      "linkStatus": "pinned_snapshot_offline",
+      "supersededBy": null,
+      "tombstoneReason": null
+    },
+    {
+      "id": "SRC-EXT-MOD-INTERNVIDEO-001",
+      "title": "InternVideo family",
+      "category": "model_candidate",
+      "url": "https://github.com/OpenGVLab/InternVideo",
+      "revisionPin": "snapshot:2026-08-30",
+      "asOfDate": "2026-08-30",
+      "license": "Apache-2.0-Code-Checkpoint-Specific",
+      "redistributionConstraints": "Repo code Apache-2.0; individual checkpoints require separate license verification.",
+      "inspectedSections": [
+        "Repository README and video representation model family overview"
+      ],
+      "mechanismOrClaim": "Candidate video representation and long-context verifier (`MOD-INTERNVIDEO25-001`).",
+      "limitationsAndUnknowns": [
+        "Checkpoint-specific licenses and compute envelopes unverified"
+      ],
+      "sharedFailureDomains": [
+        "Temporal window truncation hiding brief events"
+      ],
+      "securityPrivacyImplications": [
+        "Video embeddings must remain generation-pinned and redaction-scoped"
+      ],
+      "provenanceClass": "research_paper_or_repo",
+      "adoptionStatus": "candidate_not_admitted",
+      "whyNotAdopted": "Research candidate not lowered to pure-Rust IR or qualified on FSS corpus.",
+      "evidenceToChangeDecision": "Exact checkpoint selection, license audit, .fmpk lowering, and QL-MODEL-001 receipts.",
+      "owningContractOrGate": "QL-MODEL-001",
+      "linkStatus": "pinned_snapshot_offline",
+      "supersededBy": null,
+      "tombstoneReason": null
+    },
+    {
+      "id": "SRC-EXT-MOD-WEMM9B-001",
+      "title": "Tencent WeMM-Embedding-9B",
+      "category": "model_candidate",
+      "url": "https://huggingface.co/tencent/WeMM-Embedding-9B",
+      "revisionPin": "snapshot:2026-08-30",
+      "asOfDate": "2026-08-30",
+      "license": "Apache-2.0-Model-Card-Reported",
+      "redistributionConstraints": "Model card reports Apache-2.0; exact revision and LICENSE digest required before packaging.",
+      "inspectedSections": [
+        "Model card license and text/image/video retrieval embedding scope"
+      ],
+      "mechanismOrClaim": "Candidate multimodal retrieval embedding model (`MOD-WEMM9B-001`, no audio).",
+      "limitationsAndUnknowns": [
+        "No audio modality; embedding spaces cannot mix across generations"
+      ],
+      "sharedFailureDomains": [
+        "Cross-generation index corruption if model generation pin is dropped"
+      ],
+      "securityPrivacyImplications": [
+        "Embeddings are derived indexes that must be purged on evidence deletion"
+      ],
+      "provenanceClass": "research_paper_or_repo",
+      "adoptionStatus": "candidate_not_admitted",
+      "whyNotAdopted": "Candidate embedding model awaiting pure-Rust lowering and Frankensearch generation-pin admission.",
+      "evidenceToChangeDecision": "Pinned .fmpk package, license text digest, and INT-FSEARCH-001/QL-MODEL-001 receipts.",
+      "owningContractOrGate": "QL-MODEL-001",
+      "linkStatus": "pinned_snapshot_offline",
+      "supersededBy": null,
+      "tombstoneReason": null
+    },
+    {
+      "id": "SRC-EXT-MOD-AVF-001",
+      "title": "NVIDIA Nemotron-Labs Audio-Visual Flamingo",
+      "category": "model_candidate",
+      "url": "https://huggingface.co/nvidia/nemotron-labs-audio-visual-flamingo-hf",
+      "revisionPin": "snapshot:2026-08-30",
+      "asOfDate": "2026-08-30",
+      "license": "NVIDIA-OneWay-Noncommercial",
+      "redistributionConstraints": "NONCOMMERCIAL ONLY — prohibited as default/production product model.",
+      "inspectedSections": [
+        "Model card license restriction and audio-visual research scope"
+      ],
+      "mechanismOrClaim": "Audio-visual research oracle only (`MOD-AVF-001`).",
+      "limitationsAndUnknowns": [
+        "Noncommercial license prohibits production product distribution"
+      ],
+      "sharedFailureDomains": [
+        "License contamination if accidentally packaged into production release profiles"
+      ],
+      "securityPrivacyImplications": [
+        "Audio modality opt-in only; strictly sealed lab-oracle status"
+      ],
+      "provenanceClass": "research_paper_or_repo",
+      "adoptionStatus": "rejected_license_noncommercial",
+      "whyNotAdopted": "NVIDIA OneWay noncommercial license prohibits production product adoption; lab-research oracle only.",
+      "evidenceToChangeDecision": "Upstream relicensing under a permissive commercial-compatible license plus full QL-MODEL-001 qualification.",
+      "owningContractOrGate": "QL-MODEL-001",
+      "linkStatus": "pinned_snapshot_offline",
+      "supersededBy": null,
+      "tombstoneReason": null
+    },
+    {
+      "id": "SRC-EXT-MOD-VGGT-001",
+      "title": "VGGT",
+      "category": "model_candidate",
+      "url": "https://github.com/facebookresearch/vggt",
+      "revisionPin": "snapshot:2026-08-30",
+      "asOfDate": "2026-08-30",
+      "license": "VGGT-Commercial-Restriction-Varies",
+      "redistributionConstraints": "Commercial checkpoint carries restrictions; original checkpoint license differs — requires exact policy review.",
+      "inspectedSections": [
+        "Repository license notes and camera pose/depth/point-map reconstruction scope"
+      ],
+      "mechanismOrClaim": "Candidate geometry bootstrap oracle (`MOD-VGGT-001`).",
+      "limitationsAndUnknowns": [
+        "Scale ambiguity without physical metric anchors (RISK-006)"
+      ],
+      "sharedFailureDomains": [
+        "Learned monocular/multi-view prior drift under reflective or nighttime scenes"
+      ],
+      "securityPrivacyImplications": [
+        "Lab reconstruction backend only; never runs in production without pure-Rust qualification"
+      ],
+      "provenanceClass": "research_paper_or_repo",
+      "adoptionStatus": "candidate_not_admitted",
+      "whyNotAdopted": "Checkpoint license restrictions and unverified metric-scale accuracy keep it strictly a lab candidate.",
+      "evidenceToChangeDecision": "Permissive checkpoint verification, pure-Rust lowering, and RISK-006 metric gauntlet receipts.",
+      "owningContractOrGate": "QL-GEOMETRY-001",
+      "linkStatus": "pinned_snapshot_offline",
+      "supersededBy": null,
+      "tombstoneReason": null
+    },
+    {
+      "id": "SRC-EXT-MOD-MAST3RSLAM-001",
+      "title": "MASt3R-SLAM",
+      "category": "model_candidate",
+      "url": "https://github.com/rmurai0610/MASt3R-SLAM",
+      "revisionPin": "snapshot:2026-08-30",
+      "asOfDate": "2026-08-30",
+      "license": "Checkpoint-And-Dependency-Review-Required",
+      "redistributionConstraints": "Upstream checkpoint and transitive research dependencies require explicit review; lab oracle only.",
+      "inspectedSections": [
+        "Repository overview and dense SLAM reconstruction scope"
+      ],
+      "mechanismOrClaim": "Research geometry oracle (`MOD-MAST3RSLAM-001`).",
+      "limitationsAndUnknowns": [
+        "Python/CUDA research stack excluded from production release closure"
+      ],
+      "sharedFailureDomains": [
+        "Loop-closure drift on repetitive outdoor scenes"
+      ],
+      "securityPrivacyImplications": [
+        "Fixture-only lab isolation; no production media or credentials"
+      ],
+      "provenanceClass": "research_paper_or_repo",
+      "adoptionStatus": "candidate_not_admitted",
+      "whyNotAdopted": "Research SLAM stack depends on foreign Python/CUDA runtimes and unverified checkpoint licenses.",
+      "evidenceToChangeDecision": "Clean license closure plus pure-Rust implementation or restriction to sealed lab-oracle harness.",
+      "owningContractOrGate": "QL-GEOMETRY-001",
+      "linkStatus": "pinned_snapshot_offline",
+      "supersededBy": null,
+      "tombstoneReason": null
+    },
+    {
+      "id": "SRC-EXT-MOD-CUT3R-001",
+      "title": "CUT3R",
+      "category": "model_candidate",
+      "url": "https://github.com/CUT3R/CUT3R",
+      "revisionPin": "snapshot:2026-08-30",
+      "asOfDate": "2026-08-30",
+      "license": "Checkpoint-And-Dependency-Review-Required",
+      "redistributionConstraints": "Research repo and checkpoint licenses require review; lab oracle only.",
+      "inspectedSections": [
+        "Repository overview and online RGB 3D state reconstruction"
+      ],
+      "mechanismOrClaim": "Research geometry oracle (`MOD-CUT3R-001`).",
+      "limitationsAndUnknowns": [
+        "Online state drift and unmeasured metric error bounds"
+      ],
+      "sharedFailureDomains": [
+        "Foreign ML runtime dependency excluded from production"
+      ],
+      "securityPrivacyImplications": [
+        "Sealed fixture-only laboratory oracle"
+      ],
+      "provenanceClass": "research_paper_or_repo",
+      "adoptionStatus": "candidate_not_admitted",
+      "whyNotAdopted": "Research-only geometry oracle without pure-Rust lowering or license admission.",
+      "evidenceToChangeDecision": "License review, pure-Rust lowering, and RISK-006 metric reconstruction receipts.",
+      "owningContractOrGate": "QL-GEOMETRY-001",
+      "linkStatus": "pinned_snapshot_offline",
+      "supersededBy": null,
+      "tombstoneReason": null
+    },
+    {
+      "id": "SRC-EXT-MOD-DAV2S-001",
+      "title": "Depth Anything V2",
+      "category": "model_candidate",
+      "url": "https://github.com/DepthAnything/Depth-Anything-V2",
+      "revisionPin": "snapshot:2026-08-30",
+      "asOfDate": "2026-08-30",
+      "license": "Apache-2.0-Small-Larger-Varies",
+      "redistributionConstraints": "Small checkpoint is Apache-2.0; larger checkpoints carry different license restrictions (must pin exact Small revision).",
+      "inspectedSections": [
+        "License table differentiating Small vs Base/Large weights"
+      ],
+      "mechanismOrClaim": "Candidate monocular depth proposal (`MOD-DAV2S-001`).",
+      "limitationsAndUnknowns": [
+        "Relative depth only; cannot establish metric distance without calibration anchors"
+      ],
+      "sharedFailureDomains": [
+        "Scale ambiguity and low-light depth collapse"
+      ],
+      "securityPrivacyImplications": [
+        "Depth proposal only; must remain labeled relative/uncalibrated"
+      ],
+      "provenanceClass": "research_paper_or_repo",
+      "adoptionStatus": "candidate_not_admitted",
+      "whyNotAdopted": "Not yet lowered to pure-Rust IR or evaluated against FSS calibration error bounds.",
+      "evidenceToChangeDecision": "Exact Small checkpoint digest, Apache-2.0 LICENSE hash, pure-Rust lowering, and QL-MODEL-001 receipts.",
+      "owningContractOrGate": "QL-MODEL-001",
+      "linkStatus": "pinned_snapshot_offline",
+      "supersededBy": null,
+      "tombstoneReason": null
+    },
+    {
+      "id": "SRC-EXT-MOD-YOLOXNANO-001",
+      "title": "YOLOX-Nano (Megvii-BaseDetection 0.1.1rc0 ONNX)",
+      "category": "model_reference_package",
+      "url": "https://github.com/Megvii-BaseDetection/YOLOX/releases/tag/0.1.1rc0",
+      "revisionPin": "release:0.1.1rc0:sha256:c789161e0b7d",
+      "asOfDate": "2026-08-31",
+      "license": "Apache-2.0",
+      "redistributionConstraints": "Apache-2.0 LICENSE text retained inside models/yolox-nano/yolox_nano.fmpk (sha256:577c03d5...bd92).",
+      "inspectedSections": [
+        "Release 0.1.1rc0 ONNX weights, Apache-2.0 LICENSE, pure-Rust lowering conformance"
+      ],
+      "mechanismOrClaim": "First trained reference detector package (`MOD-YOLOXNANO-001`); conformance-qualified only (gates 1-5, 7 passed; gates 6, 8-13 NOT passed).",
+      "limitationsAndUnknowns": [
+        "Gates 6 (resource ~3s/108MB scalar), 8 (quality), 9 (calibration), 10 (adversarial), 11 (drift), 12 (upgrade), 13 (removal) have NOT passed"
+      ],
+      "sharedFailureDomains": [
+        "Uncalibrated COCO-80 proposals; no alert, absence, or threat claim may follow"
+      ],
+      "securityPrivacyImplications": [
+        "Executed in pure safe Rust; zero ambient authority; outputs remain uncalibrated proposals"
+      ],
+      "provenanceClass": "research_paper_or_repo",
+      "adoptionStatus": "conformance_qualified_not_production_admitted",
+      "whyNotAdopted": "Conforms numerically to onnxruntime 1.30.0 (max err 3.0e-5) but has not passed resource, quality, calibration, adversarial, or drift gates.",
+      "evidenceToChangeDecision": "Pass model admission gates 6 and 8-13 on held-out owner-consented surveillance corpus.",
+      "owningContractOrGate": "QL-MODEL-001",
+      "linkStatus": "pinned_snapshot_offline",
+      "supersededBy": null,
+      "tombstoneReason": null
+    }
+  ],
+  "laboratoryOracles": [
+    {
+      "id": "SRC-LAB-FFMPEG-001",
+      "oracle": "ffmpeg",
+      "registryRow": "DEP-LAB-001",
+      "revisionPin": "lab-oracle-host-pinned",
+      "asOfDate": "2026-08-31",
+      "license": "LGPL-2.1-or-GPL-2.0-Lab-Only",
+      "redistributionConstraints": "Strictly excluded from production release closure; never linked or invoked by production binaries.",
+      "limitationsAndUnknowns": [
+        "External C executable outside Rust safety boundary"
+      ],
+      "sharedFailureDomains": [
+        "Codec parser memory-safety vulnerabilities if ever invoked on untrusted production streams"
+      ],
+      "securityPrivacyImplications": [
+        "Fixture-only inputs, zero production credentials, tainted provenance"
+      ],
+      "provenanceClass": "laboratory_oracle",
+      "adoptionStatus": "excluded_lab_oracle_only",
+      "owningContractOrGate": "DEP-LAB-001",
+      "whyNotAdopted": "Foreign C executable prohibited in production by ADR-0005 and ADR-0010.",
+      "evidenceToChangeDecision": "Constitutional prohibition; production uses first-party pure-Rust media crates.",
+      "linkStatus": "pinned_local_oracle",
+      "supersededBy": null,
+      "tombstoneReason": null
+    },
+    {
+      "id": "SRC-LAB-FFPROBE-001",
+      "oracle": "ffprobe",
+      "registryRow": "DEP-LAB-001",
+      "revisionPin": "lab-oracle-host-pinned",
+      "asOfDate": "2026-08-31",
+      "license": "LGPL-2.1-or-GPL-2.0-Lab-Only",
+      "redistributionConstraints": "Strictly excluded from production release closure.",
+      "limitationsAndUnknowns": [
+        "External C container inspection oracle only"
+      ],
+      "sharedFailureDomains": [
+        "Container parser CVEs if exposed to live camera feeds"
+      ],
+      "securityPrivacyImplications": [
+        "Sealed fixture comparison only; no production credentials"
+      ],
+      "provenanceClass": "laboratory_oracle",
+      "adoptionStatus": "excluded_lab_oracle_only",
+      "owningContractOrGate": "DEP-LAB-001",
+      "whyNotAdopted": "Foreign executable prohibited in production; fss-container owns production probing.",
+      "evidenceToChangeDecision": "Constitutional prohibition under ADR-0005 and ADR-0010.",
+      "linkStatus": "pinned_local_oracle",
+      "supersededBy": null,
+      "tombstoneReason": null
+    },
+    {
+      "id": "SRC-LAB-NETWORKX-001",
+      "oracle": "networkx",
+      "registryRow": "DEP-ORACLE-001",
+      "revisionPin": "lab-oracle-python-pinned",
+      "asOfDate": "2026-08-31",
+      "license": "BSD-3-Clause-Lab-Only",
+      "redistributionConstraints": "Python reference oracle excluded from production release closure.",
+      "limitationsAndUnknowns": [
+        "Python runtime nondeterminism across versions requires CGSE tie-break fixtures"
+      ],
+      "sharedFailureDomains": [
+        "Python runtime dependency forbidden in production"
+      ],
+      "securityPrivacyImplications": [
+        "Synthetic graph fixtures only; zero production access"
+      ],
+      "provenanceClass": "laboratory_oracle",
+      "adoptionStatus": "excluded_lab_oracle_only",
+      "owningContractOrGate": "DEP-ORACLE-001",
+      "whyNotAdopted": "Python graph library is differential oracle only; production uses pure-Rust graph algorithms.",
+      "evidenceToChangeDecision": "Constitutional prohibition under ADR-0008 and ADR-0010.",
+      "linkStatus": "pinned_local_oracle",
+      "supersededBy": null,
+      "tombstoneReason": null
+    },
+    {
+      "id": "SRC-LAB-PYTORCH-001",
+      "oracle": "pytorch",
+      "registryRow": "DEP-ORACLE-001",
+      "revisionPin": "lab-oracle-python-pinned",
+      "asOfDate": "2026-08-31",
+      "license": "BSD-3-Clause-Lab-Only",
+      "redistributionConstraints": "Python/C++ ML framework strictly excluded from production release closure.",
+      "limitationsAndUnknowns": [
+        "Offline export and numerical reference oracle only"
+      ],
+      "sharedFailureDomains": [
+        "Massive C++/Python attack surface and dynamic dispatch nondeterminism"
+      ],
+      "securityPrivacyImplications": [
+        "Sealed fixture-only oracle; never loads production media or credentials"
+      ],
+      "provenanceClass": "laboratory_oracle",
+      "adoptionStatus": "excluded_lab_oracle_only",
+      "owningContractOrGate": "DEP-ORACLE-001",
+      "whyNotAdopted": "Foreign ML runtime prohibited in production by ADR-0005 and ADR-0010.",
+      "evidenceToChangeDecision": "Constitutional prohibition; production inference runs in pure safe Rust.",
+      "linkStatus": "pinned_local_oracle",
+      "supersededBy": null,
+      "tombstoneReason": null
+    },
+    {
+      "id": "SRC-LAB-ONNXRUNTIME-001",
+      "oracle": "onnxruntime",
+      "registryRow": "DEP-LAB-001",
+      "revisionPin": "onnxruntime:1.30.0-lab-oracle",
+      "asOfDate": "2026-08-31",
+      "license": "MIT-Lab-Only",
+      "redistributionConstraints": "C++/Python inference runtime excluded from production release closure; used only for offline differential conformance (e.g., YOLOX-Nano).",
+      "limitationsAndUnknowns": [
+        "Foreign C++ execution provider differences across platforms"
+      ],
+      "sharedFailureDomains": [
+        "C++ FFI safety boundary violations if admitted to production"
+      ],
+      "securityPrivacyImplications": [
+        "Fixture-only conformance oracle; zero runtime production invocation path"
+      ],
+      "provenanceClass": "laboratory_oracle",
+      "adoptionStatus": "excluded_lab_oracle_only",
+      "owningContractOrGate": "DEP-LAB-001",
+      "whyNotAdopted": "Foreign C++ inference engine prohibited in production by ADR-0005 and ADR-0010.",
+      "evidenceToChangeDecision": "Constitutional prohibition; production uses first-party pure-Rust model executor.",
+      "linkStatus": "pinned_local_oracle",
+      "supersededBy": null,
+      "tombstoneReason": null
+    },
+    {
+      "id": "SRC-LAB-OPENCV-001",
+      "oracle": "opencv",
+      "registryRow": "DEP-LAB-001",
+      "revisionPin": "lab-oracle-pinned",
+      "asOfDate": "2026-08-31",
+      "license": "Apache-2.0-Lab-Only",
+      "redistributionConstraints": "C++ vision library excluded from production release closure.",
+      "limitationsAndUnknowns": [
+        "Used only as offline calibration/image reference oracle"
+      ],
+      "sharedFailureDomains": [
+        "C++ memory safety and native library discovery drift"
+      ],
+      "securityPrivacyImplications": [
+        "Fixture-only inputs; absent from production dependency graph"
+      ],
+      "provenanceClass": "laboratory_oracle",
+      "adoptionStatus": "excluded_lab_oracle_only",
+      "owningContractOrGate": "DEP-LAB-001",
+      "whyNotAdopted": "C++ FFI dependency forbidden in production; fss-twin and fss-codec-* own production math/decode.",
+      "evidenceToChangeDecision": "Constitutional prohibition under ADR-0005.",
+      "linkStatus": "pinned_local_oracle",
+      "supersededBy": null,
+      "tombstoneReason": null
+    },
+    {
+      "id": "SRC-LAB-CUDA-001",
+      "oracle": "cuda-frameworks",
+      "registryRow": "DEP-LAB-001",
+      "revisionPin": "lab-oracle-pinned",
+      "asOfDate": "2026-08-31",
+      "license": "Proprietary-NVIDIA-CUDA-Lab-Only",
+      "redistributionConstraints": "Proprietary GPU framework stacks excluded from production release closure.",
+      "limitationsAndUnknowns": [
+        "Proprietary driver/runtime lock-in and floating-point nondeterminism"
+      ],
+      "sharedFailureDomains": [
+        "GPU driver crashes and proprietary library updates"
+      ],
+      "securityPrivacyImplications": [
+        "Optional future accelerators remain bounded tensor jobs with zero credentials or ledger authority"
+      ],
+      "provenanceClass": "laboratory_oracle",
+      "adoptionStatus": "excluded_lab_oracle_only",
+      "owningContractOrGate": "DEP-LAB-001",
+      "whyNotAdopted": "Proprietary C/C++ GPU frameworks forbidden as production correctness dependencies.",
+      "evidenceToChangeDecision": "Separately qualified bounded accelerator contract (MODEL-ACCEL-001 / INT-FT-005) without foreign production runtime coupling.",
+      "linkStatus": "pinned_local_oracle",
+      "supersededBy": null,
+      "tombstoneReason": null
+    },
+    {
+      "id": "SRC-LAB-VENDOR-SDK-001",
+      "oracle": "vendor-sdk",
+      "registryRow": "DEP-LAB-001",
+      "revisionPin": "lab-oracle-pinned",
+      "asOfDate": "2026-08-31",
+      "license": "Proprietary-Vendor-Lab-Only",
+      "redistributionConstraints": "Vendor binary SDKs excluded from production closure and never redistributed.",
+      "limitationsAndUnknowns": [
+        "Opaque closed-source behavior and telemetry risk"
+      ],
+      "sharedFailureDomains": [
+        "In-process memory corruption and vendor cloud lock-in"
+      ],
+      "securityPrivacyImplications": [
+        "Strictly forbidden in production; isolated lab fixture analysis only"
+      ],
+      "provenanceClass": "laboratory_oracle",
+      "adoptionStatus": "excluded_lab_oracle_only",
+      "owningContractOrGate": "DEP-LAB-001",
+      "whyNotAdopted": "In-process proprietary SDKs violate DEPENDENCY_CONSTITUTION and ADR-0005.",
+      "evidenceToChangeDecision": "Constitutional prohibition; adapters must use clean-room pure Rust.",
+      "linkStatus": "pinned_local_oracle",
+      "supersededBy": null,
+      "tombstoneReason": null
+    },
+    {
+      "id": "SRC-LAB-VENDOR-APP-001",
+      "oracle": "vendor-application",
+      "registryRow": "DEP-LAB-001",
+      "revisionPin": "lab-oracle-pinned",
+      "asOfDate": "2026-08-31",
+      "license": "Proprietary-Vendor-Lab-Only",
+      "redistributionConstraints": "Vendor mobile/desktop apps excluded from production closure; never automated as a native integration.",
+      "limitationsAndUnknowns": [
+        "UI/protocol changes break app automation silently"
+      ],
+      "sharedFailureDomains": [
+        "Mandatory vendor app updates and credential coupling"
+      ],
+      "securityPrivacyImplications": [
+        "AGENTS.md prohibits presenting mobile screen capture or app automation as a native integration"
+      ],
+      "provenanceClass": "laboratory_oracle",
+      "adoptionStatus": "excluded_lab_oracle_only",
+      "owningContractOrGate": "DEP-LAB-001",
+      "whyNotAdopted": "Vendor applications are one-time provisioning or lab reference tools only, never production adapters.",
+      "evidenceToChangeDecision": "Constitutional prohibition under AGENTS.md and ADR-0010.",
+      "linkStatus": "pinned_local_oracle",
+      "supersededBy": null,
+      "tombstoneReason": null
+    },
+    {
+      "id": "SRC-LAB-BROWSER-CAPTURE-001",
+      "oracle": "browser-capture",
+      "registryRow": "DEP-LAB-001",
+      "revisionPin": "lab-oracle-pinned",
+      "asOfDate": "2026-08-31",
+      "license": "Lab-Harness-Only",
+      "redistributionConstraints": "Browser/screen capture excluded from production release closure.",
+      "limitationsAndUnknowns": [
+        "Destroys source bitstream custody, timestamps, and continuity"
+      ],
+      "sharedFailureDomains": [
+        "Host compositor drops and browser version churn"
+      ],
+      "securityPrivacyImplications": [
+        "Screen capture risks capturing unrelated desktop secrets and violates source-custody truth"
+      ],
+      "provenanceClass": "laboratory_oracle",
+      "adoptionStatus": "excluded_lab_oracle_only",
+      "owningContractOrGate": "DEP-LAB-001",
+      "whyNotAdopted": "Prohibited shortcut in AGENTS.md; breaks source custody and timing contracts.",
+      "evidenceToChangeDecision": "Constitutional prohibition.",
+      "linkStatus": "pinned_local_oracle",
+      "supersededBy": null,
+      "tombstoneReason": null
+    }
+  ],
+  "supersededAndNegativeRecords": [
+    {
+      "id": "SRC-NEG-THISERROR-DRIFT-001",
+      "title": "Historical comprehensive-plan prose grouping thiserror with default admitted exceptions",
+      "asOfDate": "2026-09-01",
+      "license": "MIT-OR-Apache-2.0",
+      "provenanceClass": "historical_drift_record",
+      "linkStatus": "superseded",
+      "supersededBy": "ADR-0012",
+      "tombstoneReason": "Resolved drift (DRIFT-008): thiserror is NOT directly admitted for FSS crates; machine policy architecture/dependency_allowlist.toml remains authoritative per ADR-0012.",
+      "owningContractOrGate": "DRIFT-008"
+    },
+    {
+      "id": "SRC-NEG-UNCONFIGURED-PUBLIC-SECURITY-CONTACT-001",
+      "title": "Public repository security reporting endpoint unconfigured in local-only workspace",
+      "asOfDate": "2026-11-23",
+      "license": "LicenseRef-FSS-First-Party",
+      "provenanceClass": "negative_evidence",
+      "linkStatus": "pinned_snapshot_offline",
+      "supersededBy": null,
+      "tombstoneReason": "DOC-025 negative finding preserved explicitly: publicReportingChannelStatus remains unconfigured_local_repo_only until live GitHub Security Advisories and dedicated contact are owner-attested.",
+      "owningContractOrGate": "DOC-025"
+    }
+  ]
+}
