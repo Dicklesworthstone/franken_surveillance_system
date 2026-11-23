@@ -16,6 +16,8 @@ pub mod accounting;
 pub mod canonical;
 pub mod dtype;
 pub mod error;
+/// Generation-leased immutable frame pools backed by FSS-058 accounting (FSS-119).
+pub mod frame_pool;
 pub mod shape;
 pub mod storage;
 pub mod stride;
