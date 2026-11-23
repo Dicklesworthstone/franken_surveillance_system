@@ -1050,3 +1050,78 @@ fn source_access_clock_cannot_regress_before_part_dispatch() -> Test {
     emit("source-clock-bound-before-part-io", 5);
     Ok(())
 }
+
+#[test]
+fn laboratory_manifest_and_reconciliation_reference_are_refused_atomically() -> Test {
+    let (_root_owner, mut parent, mut tree) = property()?;
+    let mut transport = MemoryTransport::default();
+    let store = transport.store.clone();
+    let before = parent.budget().remaining();
+    let regions = tree.region_count();
+
+    // Planted bypass: laboratory manifest root cannot stage an upload or reserve parent budget.
+    assert!(matches!(
+        StagedUpload::stage(
+            &mut parent,
+            &mut tree,
+            &mut transport,
+            OperationId::parse("operation:upload-lab")?,
+            3,
+            policy(),
+            ContentDigest::new_laboratory(DigestAlgorithm::Sha256, root().bytes()),
+            spec("operation:upload-lab", budget())?,
+            RESOURCE,
+            TimestampNs(1),
+        ),
+        Err(UploaderError::Protocol(MultipartError::InvalidIntent))
+    ));
+    assert_eq!(parent.budget().remaining(), before);
+    assert_eq!(tree.region_count(), regions);
+    assert!(store.borrow().calls.is_empty());
+
+    // Planted bypass: laboratory/zero/blake3 reconciliation reference cannot settle indeterminate.
+    let mut upload = stage(&mut parent, &mut tree, &mut transport)?;
+    let region = upload.region().clone();
+    let obligation = upload.obligation().clone();
+    upload.start(&tree, TimestampNs(2))?;
+    store.borrow_mut().fault_once = Some(TransportOperation::UploadPart);
+    assert!(
+        upload
+            .upload_part(&tree, TimestampNs(3), 0, b"abc")
+            .is_err()
+    );
+
+    let ref_bytes = ContentDigest::sha256(b"follow-up-ref").bytes();
+    for bad_ref in [
+        ContentDigest::new_laboratory(DigestAlgorithm::Sha256, ref_bytes),
+        ContentDigest::new(DigestAlgorithm::Sha256, [0u8; 32]),
+        ContentDigest::new(DigestAlgorithm::Blake3, ref_bytes),
+    ] {
+        assert!(matches!(
+            upload.settle_indeterminate(&mut tree, TimestampNs(4), "investigate provider", bad_ref),
+            Err(UploaderError::Authority(_))
+        ));
+        assert_eq!(
+            tree.get(&region)?.obligations[&obligation].state,
+            ObligationState::Pending
+        );
+        assert!(upload.indeterminate_receipt().is_none());
+        assert_eq!(
+            upload.phase(),
+            MultipartPhase::Uncertain(TransportOperation::UploadPart)
+        );
+    }
+
+    // Valid non-laboratory SHA-256 reference still settles cleanly after those refusals.
+    let good_ref = ContentDigest::sha256(b"follow-up-ref");
+    let receipt =
+        upload.settle_indeterminate(&mut tree, TimestampNs(5), "investigate provider", good_ref)?;
+    assert_eq!(receipt.reconciliation_reference(), good_ref);
+    assert_eq!(
+        tree.get(&region)?.obligations[&obligation].state,
+        ObligationState::Indeterminate
+    );
+    assert_eq!(tree.get(&region)?.state, RegionState::Closed);
+    emit("laboratory-uploader-quarantine-enforced", 5);
+    Ok(())
+}

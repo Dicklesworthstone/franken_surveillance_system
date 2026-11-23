@@ -1,14 +1,22 @@
 #!/usr/bin/env bash
-# QL-ARCHIVE-001 (archive half) — process contracts for the archive tooling.
+# QL-ARCHIVE-001 (archive half) — multipart idempotency/reconciliation & archive process contracts.
 #
-# These are cold-process tests over on-disk state: no provider is contacted. Individual files gate
-# themselves with `cfg(target_os = "linux")` where the fixture needs Linux semantics, so the lane is
-# portable and simply runs fewer of them elsewhere.
+# Runs both the fss-object multipart/uploader/journal/recovery contract suites (FSS-063/FSS-064)
+# and the cold-process fss-archive CLI contracts over on-disk state: no external provider is
+# contacted. Individual Linux-specific journal files gate themselves with `cfg(target_os = "linux")`
+# so the lane stays portable across native hosts.
 set -Eeuo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 TOOLCHAIN="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml 2>/dev/null || true)"
 if [[ -n "$TOOLCHAIN" ]]; then RUN=(rustup run "$TOOLCHAIN"); else RUN=(); fi
+
+"${RUN[@]}" cargo --offline test -q -p fss-object \
+  --test multipart_family \
+  --test uploader_family \
+  --test durable_upload_contract \
+  --test recovered_upload_authority \
+  --test upload_journal_namespace
 
 "${RUN[@]}" cargo --offline test -q -p fss-cli \
   --test archive_operator_process \

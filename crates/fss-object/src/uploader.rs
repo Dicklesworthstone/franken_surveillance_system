@@ -191,6 +191,7 @@ fn make_indeterminate_receipt(
         || note.chars().any(char::is_control)
         || reconciliation_reference.algorithm() != DigestAlgorithm::Sha256
         || reconciliation_reference.bytes() == [0; 32]
+        || reconciliation_reference.is_laboratory()
     {
         return Err(authority(
             "invalid unresolved-upload note or follow-up reference",
@@ -252,6 +253,7 @@ impl UploadOwnerRecord {
         GrantSet::from_authority(&self.original_authority).map_err(checkpoint_error)?;
         if self.intent_digest.algorithm() != DigestAlgorithm::Sha256
             || self.intent_digest.bytes() == [0; 32]
+            || self.intent_digest.is_laboratory()
             || self.original_authority.cancellation_reason.is_some()
             || self.effective_authority.cancellation_reason.is_some()
             || self.effective_authority.operation_id != self.original_authority.operation_id
@@ -289,7 +291,9 @@ impl UploadOwnerRecord {
                     && self.indeterminate_receipt.is_none() => {}
             ObligationState::Verified | ObligationState::Cancelled
                 if self.obligation.proof_digest.is_some_and(|digest| {
-                    digest.algorithm() == DigestAlgorithm::Sha256 && digest.bytes() != [0; 32]
+                    digest.algorithm() == DigestAlgorithm::Sha256
+                        && digest.bytes() != [0; 32]
+                        && !digest.is_laboratory()
                 }) && self.reconciliation_note.is_none()
                     && self.indeterminate_receipt.is_none() => {}
             ObligationState::Indeterminate => {

@@ -678,3 +678,134 @@ fn negative_part_readback_never_allows_substituting_the_dispatched_payload() -> 
     emit("negative-readback-preserves-dispatched-content", 4);
     Ok(())
 }
+
+#[test]
+fn laboratory_and_non_sha256_digests_are_refused_at_prepare_part_and_reconcile() -> Test {
+    use fss_core::DigestAlgorithm;
+    use fss_object::multipart::{ETag, MultipartTransport, PartReceipt, TransportCx, UploadIntent};
+    use fss_object::planner::PlannedChunk;
+
+    let mut owner = Owner::new(None)?;
+    let mut transport = MemoryTransport::default();
+    let plan = plan()?;
+    let op = OperationId::parse("operation:multipart")?;
+
+    // Planted bypass: laboratory SHA-256, all-zero SHA-256, and Blake3 roots must all fail prepare.
+    let root_bytes = root().bytes();
+    for bad_root in [
+        ContentDigest::new_laboratory(DigestAlgorithm::Sha256, root_bytes),
+        ContentDigest::new(DigestAlgorithm::Sha256, [0u8; 32]),
+        ContentDigest::new(DigestAlgorithm::Blake3, root_bytes),
+    ] {
+        assert_eq!(
+            MultipartSession::prepare(
+                &mut transport,
+                &plan,
+                bad_root,
+                op.clone(),
+                RESOURCE,
+                TimestampNs(0),
+            )
+            .err(),
+            Some(MultipartError::InvalidIntent)
+        );
+    }
+
+    // Planted bypass: provider returning a laboratory-quarantined digest with identical 32 bytes
+    // must be refused at upload_part and remain Uncertain until honest reconciliation.
+    struct LabPartTransport;
+    impl MultipartTransport for LabPartTransport {
+        fn initiate(
+            &mut self,
+            _: &mut TransportCx<'_>,
+            _: &UploadIntent,
+        ) -> Result<UploadId, String> {
+            Ok(UploadId("lab-test-upload".into()))
+        }
+        fn upload_part(
+            &mut self,
+            _: &mut TransportCx<'_>,
+            _: &UploadId,
+            chunk: &PlannedChunk,
+            bytes: &[u8],
+            _: ContentDigest,
+        ) -> Result<PartReceipt, String> {
+            Ok(PartReceipt {
+                index: chunk.index,
+                content_digest: ContentDigest::new_laboratory(
+                    DigestAlgorithm::Sha256,
+                    ContentDigest::sha256(bytes).bytes(),
+                ),
+                etag: ETag("opaque-etag-lab".into()),
+            })
+        }
+        fn complete(
+            &mut self,
+            _: &mut TransportCx<'_>,
+            _: &UploadId,
+            _: &UploadIntent,
+            _: &[PartReceipt],
+        ) -> Result<(), String> {
+            Err("unexpected complete".into())
+        }
+        fn abort(
+            &mut self,
+            _: &mut TransportCx<'_>,
+            _: &UploadId,
+            _: &UploadIntent,
+        ) -> Result<(), String> {
+            Err("unexpected abort".into())
+        }
+        fn reconcile(
+            &mut self,
+            _: &mut TransportCx<'_>,
+            intent: &UploadIntent,
+        ) -> Result<Reconciliation, String> {
+            Ok(Reconciliation {
+                intent_digest: intent.digest(),
+                state: ProviderUploadState::Completed {
+                    upload: UploadId("lab-test-upload".into()),
+                    manifest_root: ContentDigest::new_laboratory(
+                        DigestAlgorithm::Sha256,
+                        root().bytes(),
+                    ),
+                    parts: vec![PartReceipt {
+                        index: 0,
+                        content_digest: ContentDigest::sha256(b"abc"),
+                        etag: ETag("opaque-etag-lab".into()),
+                    }],
+                },
+            })
+        }
+    }
+
+    let mut lab_transport = LabPartTransport;
+    let mut session = MultipartSession::prepare(
+        &mut lab_transport,
+        &plan,
+        root(),
+        op,
+        RESOURCE,
+        TimestampNs(0),
+    )?;
+    session.start(owner.io(1))?;
+    assert_eq!(
+        session.upload_part(owner.io(2), &plan, 0, b"abc"),
+        Err(MultipartError::InvalidPartReceipt { index: 0 })
+    );
+    assert_eq!(session.confirmed_parts(), 0);
+    assert_eq!(
+        session.phase(),
+        MultipartPhase::Uncertain(TransportOperation::UploadPart)
+    );
+    assert_eq!(
+        session.reconcile(owner.io(3)),
+        Err(MultipartError::ReconciliationMismatch)
+    );
+    assert_eq!(
+        session.phase(),
+        MultipartPhase::Uncertain(TransportOperation::UploadPart)
+    );
+    emit("laboratory-digest-quarantine-enforced", 5);
+    Ok(())
+}

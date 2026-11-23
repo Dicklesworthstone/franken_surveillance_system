@@ -395,6 +395,7 @@ impl<'a, T: MultipartTransport> MultipartSession<'a, T> {
             || !valid_label(resource)
             || manifest_root.algorithm() != DigestAlgorithm::Sha256
             || manifest_root.bytes() == [0; 32]
+            || manifest_root.is_laboratory()
         {
             return Err(MultipartError::InvalidIntent);
         }
@@ -927,6 +928,7 @@ impl<'a, T: MultipartTransport> MultipartSession<'a, T> {
             |session, receipt| {
                 if receipt.index != index
                     || receipt.content_digest != digest
+                    || receipt.content_digest.is_laboratory()
                     || !valid_label(&receipt.etag.0)
                 {
                     return Err(MultipartError::InvalidPartReceipt { index });
