@@ -12,10 +12,42 @@
 # launchd KeepAlive supervises this; cloudflared itself is waited on so a
 # crash loops back through a fresh URL injection.
 set -u
-LOG=/tmp/cloudflared_tunnel.log
-PLIST=/Library/LaunchDaemons/com.jeffreyemanuel.wyze-broker.plist
-CAP=4.52.17.100.tar
-CF=/opt/homebrew/bin/cloudflared
+LOG="${LOG:-/tmp/cloudflared_tunnel.log}"
+PLIST="${PLIST:-/Library/LaunchDaemons/com.jeffreyemanuel.wyze-broker.plist}"
+CF="${CF:-/opt/homebrew/bin/cloudflared}"
+PLBUDDY="${PLBUDDY:-/usr/libexec/PlistBuddy}"
+
+resolve_cap() {
+  # Derive the served capsule filename from the broker plist's CAP_PATH so OTA_URL
+  # can never drift onto an obsolete filename (such as 4.52.17.100.tar -> 404).
+  if [ -n "${CAP:-}" ]; then
+    echo "$CAP"
+    return 0
+  fi
+  local cap_path=""
+  if [ -x "$PLBUDDY" ] && [ -f "$PLIST" ]; then
+    cap_path=$("$PLBUDDY" -c 'Print :EnvironmentVariables:CAP_PATH' "$PLIST" 2>/dev/null || true)
+  elif [ -f "$PLIST" ]; then
+    cap_path=$(python3 - "$PLIST" <<'PY' 2>/dev/null || true
+import plistlib, sys
+with open(sys.argv[1], "rb") as fh:
+    doc = plistlib.load(fh)
+print(doc.get("EnvironmentVariables", {}).get("CAP_PATH", ""))
+PY
+)
+  fi
+  if [ -n "$cap_path" ]; then
+    basename "$cap_path"
+  else
+    echo "4.52.17.106.tar"
+  fi
+}
+
+CAP="$(resolve_cap)"
+if [ "${1:-}" = "--print-cap" ]; then
+  echo "$CAP"
+  exit 0
+fi
 
 log() { echo "$(date '+%H:%M:%S') $*"; }
 
@@ -45,8 +77,23 @@ if [ "$NEW" != "$CUR" ]; then
     # EnvironmentVariables it parsed at bootstrap, so the proxy would come back
     # holding the previous hostname (measured 2026-11-08). bootout+bootstrap is
     # the only reload that actually applies a plist edit.
-    launchctl bootout system/com.jeffreyemanuel.wyze-broker 2>/dev/null
-    launchctl bootstrap system "$PLIST"
+    launchctl bootout system/com.jeffreyemanuel.wyze-broker 2>/dev/null || true
+    # launchctl bootout tears down asynchronously on macOS; calling bootstrap
+    # immediately races EIO/EBUSY and leaves wyze-broker unloaded. Wait for
+    # teardown and retry bootstrap cleanly.
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+      launchctl print system/com.jeffreyemanuel.wyze-broker >/dev/null 2>&1 || break
+      sleep 0.5
+    done
+    bootstrapped=0
+    for _ in 1 2 3 4 5; do
+      if launchctl bootstrap system "$PLIST" 2>/dev/null; then
+        bootstrapped=1
+        break
+      fi
+      sleep 1
+    done
+    [ "$bootstrapped" = 1 ] || log "FAILED: launchctl bootstrap system $PLIST failed after retries"
   else
     log "FAILED: could not write OTA_URL into $PLIST"
   fi
