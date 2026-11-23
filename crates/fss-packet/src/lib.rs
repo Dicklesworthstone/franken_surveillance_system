@@ -10,6 +10,8 @@
 pub mod access_unit;
 pub mod avc;
 pub mod cadence;
+/// Bounded, deterministic keyframe-aware AVC/HEVC streaming chunker (FSS-056).
+pub mod chunker;
 /// Scoped, bounded BlueZ signal decoding without I/O or authority inference.
 pub mod dbus_bluez_signal;
 /// Restricted, bounded local D-Bus handshake framing for future BlueZ access.
