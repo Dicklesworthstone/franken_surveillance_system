@@ -287,7 +287,7 @@ def build_manifest(family_name: str, backup_dir: str, out_path: str | None = Non
         "partitions": partitions_doc,
     }
     target = out_path or os.path.join(backup_dir, "manifest.json")
-    tmp = f"{target}.tmp.{os.getpid()}"
+    tmp = f"{target}.tmp.{os.getpid()}.{threading.get_ident()}"
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(doc, fh, indent=2)
         fh.write("\n")
@@ -500,25 +500,34 @@ def build_restore_capsule(
 
     os.makedirs(out_dir, exist_ok=True)
     stock_img_path = os.path.join(out_dir, image_name)
+    stock_img_tmp = f"{stock_img_path}.tmp.{os.getpid()}.{threading.get_ident()}"
     per_part_sha: dict[str, str] = {}
     full_hasher = hashlib.sha256()
     written = 0
-    with open(stock_img_path, "wb") as out_fh:
-        for spec in fam.partitions:
-            part_file = os.path.join(backup_dir, f"mtd{spec.slot}.bin")
-            with open(part_file, "rb") as in_fh:
-                blob = in_fh.read()
-            if len(blob) != spec.size_bytes:
-                raise RuntimeError(f"mtd{spec.slot} size mismatch during assembly")
-            out_fh.write(blob)
-            full_hasher.update(blob)
-            per_part_sha[f"mtd{spec.slot}"] = hashlib.sha256(blob).hexdigest()
-            written += len(blob)
-        out_fh.flush()
-        os.fsync(out_fh.fileno())
-
-    if written != fam.total_bytes:
-        raise RuntimeError(f"assembled stock image is {written} bytes, expected {fam.total_bytes}")
+    try:
+        with open(stock_img_tmp, "wb") as out_fh:
+            for spec in fam.partitions:
+                part_file = os.path.join(backup_dir, f"mtd{spec.slot}.bin")
+                with open(part_file, "rb") as in_fh:
+                    blob = in_fh.read()
+                if len(blob) != spec.size_bytes:
+                    raise RuntimeError(f"mtd{spec.slot} size mismatch during assembly")
+                out_fh.write(blob)
+                full_hasher.update(blob)
+                per_part_sha[f"mtd{spec.slot}"] = hashlib.sha256(blob).hexdigest()
+                written += len(blob)
+            out_fh.flush()
+            os.fsync(out_fh.fileno())
+        if written != fam.total_bytes:
+            raise RuntimeError(f"assembled stock image is {written} bytes, expected {fam.total_bytes}")
+        os.replace(stock_img_tmp, stock_img_path)
+    except BaseException:
+        if os.path.exists(stock_img_tmp):
+            try:
+                os.unlink(stock_img_tmp)
+            except OSError:
+                pass
+        raise
     stock_sha = full_hasher.hexdigest()
 
     template_path = os.path.join(HERE, "restore_stock.sh")
@@ -547,10 +556,20 @@ def build_restore_capsule(
 
     tar_bytes = build_ota_tar.build_tar(script, [("busybox", bb_bytes)])
     capsule_path = os.path.join(out_dir, "Upgrade.tar")
-    with open(capsule_path, "wb") as fh:
-        fh.write(tar_bytes)
-        fh.flush()
-        os.fsync(fh.fileno())
+    capsule_tmp = f"{capsule_path}.tmp.{os.getpid()}.{threading.get_ident()}"
+    try:
+        with open(capsule_tmp, "wb") as fh:
+            fh.write(tar_bytes)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(capsule_tmp, capsule_path)
+    except BaseException:
+        if os.path.exists(capsule_tmp):
+            try:
+                os.unlink(capsule_tmp)
+            except OSError:
+                pass
+        raise
 
     receipt = {
         "ok": True,
@@ -567,9 +586,21 @@ def build_restore_capsule(
         "rendered_at_utc": utc_now(),
     }
     receipt_path = os.path.join(out_dir, "restore_receipt.json")
-    with open(receipt_path, "w", encoding="utf-8") as fh:
-        json.dump(receipt, fh, indent=2)
-        fh.write("\n")
+    receipt_tmp = f"{receipt_path}.tmp.{os.getpid()}.{threading.get_ident()}"
+    try:
+        with open(receipt_tmp, "w", encoding="utf-8") as fh:
+            json.dump(receipt, fh, indent=2)
+            fh.write("\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(receipt_tmp, receipt_path)
+    except BaseException:
+        if os.path.exists(receipt_tmp):
+            try:
+                os.unlink(receipt_tmp)
+            except OSError:
+                pass
+        raise
     return receipt
 
 
@@ -1083,14 +1114,19 @@ def main(argv: list[str] | None = None) -> int:
             return 1
 
     if args.cmd == "drill":
-        if args.family != "wyze-hl_cam4":
+        try:
+            fam = get_family(args.family)
+        except ValueError as exc:
+            print(json.dumps({"ok": False, "family": args.family, "error": str(exc)}, indent=2), file=sys.stderr)
+            return 2
+        if fam.family != "wyze-hl_cam4":
             print(
                 json.dumps(
                     {
                         "ok": False,
-                        "family": args.family,
+                        "family": fam.family,
                         "status": "blocked",
-                        "reason": f"emulated drill only implemented for wyze-hl_cam4; see {FAMILIES[args.family].brick_recovery_doc}",
+                        "reason": f"emulated drill only implemented for wyze-hl_cam4; see {fam.brick_recovery_doc}",
                     },
                     indent=2,
                 ),
@@ -1106,9 +1142,13 @@ def main(argv: list[str] | None = None) -> int:
         )
         if args.out:
             os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
-            with open(args.out, "w", encoding="utf-8") as fh:
+            out_tmp = f"{args.out}.tmp.{os.getpid()}.{threading.get_ident()}"
+            with open(out_tmp, "w", encoding="utf-8") as fh:
                 json.dump(res, fh, indent=2)
                 fh.write("\n")
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(out_tmp, args.out)
         print(json.dumps(res, indent=2))
         return 0
 

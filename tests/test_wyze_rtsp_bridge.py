@@ -282,6 +282,7 @@ class TestWyzeRtspBridge(unittest.TestCase):
             stop.set()
             up.close_upstream()
             dn.stop()
+            up.join(timeout=3.0)
             cam.stop()
 
     def test_refuses_describe_without_sps_pps_and_closes_clients_on_upstream_drop(self):
@@ -318,6 +319,7 @@ class TestWyzeRtspBridge(unittest.TestCase):
             stop.set()
             up.close_upstream()
             dn.stop()
+            up.join(timeout=3.0)
             cam_nosps.stop()
 
         # Part B: upstream drops mid-stream -> downstream client MUST see EOF immediately (no fake continuity)
@@ -381,7 +383,170 @@ class TestWyzeRtspBridge(unittest.TestCase):
             stop2.set()
             up2.close_upstream()
             dn2.stop()
+            up2.join(timeout=3.0)
             cam_drop.stop()
+
+    def test_audio_discarded_tracked_and_digest_qop_auth_strict(self):
+        # 1. verify_digest_authorization rejects downgrade / malformed nc / unknown qop
+        ch = {"realm": "fss-bridge", "nonce": "n1234", "algorithm": "SHA-256", "qop": "auth"}
+        valid_auth = bridge.build_digest_header("fss", "pw", "DESCRIBE", "rtsp://h/s", ch, nc=1, cnonce="abc")
+        self.assertTrue(
+            bridge.verify_digest_authorization(
+                valid_auth, "DESCRIBE", "fss", "pw", "fss-bridge", {"n1234"},
+                required_algorithm="SHA-256", require_qop_auth=True,
+            )
+        )
+        # RFC 2069 no-qop attempt must fail when require_qop_auth=True
+        legacy_ch = {"realm": "fss-bridge", "nonce": "n1234", "algorithm": "SHA-256"}
+        legacy_auth = bridge.build_digest_header("fss", "pw", "DESCRIBE", "rtsp://h/s", legacy_ch)
+        self.assertFalse(
+            bridge.verify_digest_authorization(
+                legacy_auth, "DESCRIBE", "fss", "pw", "fss-bridge", {"n1234"},
+                required_algorithm="SHA-256", require_qop_auth=True,
+            )
+        )
+        # Malformed nc (not 8 hex chars) rejected
+        bad_nc = valid_auth.replace("nc=00000001", "nc=123")
+        self.assertFalse(
+            bridge.verify_digest_authorization(
+                bad_nc, "DESCRIBE", "fss", "pw", "fss-bridge", {"n1234"},
+                required_algorithm="SHA-256", require_qop_auth=True,
+            )
+        )
+        # Unknown qop rejected even when require_qop_auth=False
+        bad_qop = valid_auth.replace("qop=auth", "qop=auth-int")
+        self.assertFalse(
+            bridge.verify_digest_authorization(
+                bad_qop, "DESCRIBE", "fss", "pw", "fss-bridge", {"n1234"},
+                required_algorithm="SHA-256", require_qop_auth=False,
+            )
+        )
+
+        # 2. Upstream audio packets discarded are counted in StreamHub.snapshot() and status_file
+        import json
+        import tempfile
+
+        with tempfile.TemporaryDirectory(prefix="fss-bridge-stat-") as td:
+            status_path = os.path.join(td, "status.json")
+            cam = MockWyzeSmolRtsp(send_sps_pps=True)
+            cam.start()
+            stop = threading.Event()
+            hub = bridge.StreamHub(status_file=status_path)
+            up = bridge.UpstreamClient(
+                hub=hub,
+                host="127.0.0.1",
+                port=cam.port,
+                path="/stream1",
+                username=cam.user,
+                password=cam.pwd,
+                backoff_initial=0.5,
+                stop_event=stop,
+            )
+            up.start()
+            try:
+                deadline = time.time() + 4.0
+                while time.time() < deadline and hub.snapshot()["audio_packets_discarded"] < 2:
+                    time.sleep(0.05)
+                snap = hub.snapshot()
+                self.assertGreaterEqual(snap["audio_packets_discarded"], 2)
+                self.assertGreaterEqual(snap["packets_received"], 4)
+                # Concurrent status writes must not race or corrupt JSON
+                errs = []
+                def hammer():
+                    try:
+                        for _ in range(25):
+                            hub._write_status()
+                    except Exception as e:
+                        errs.append(e)
+                ts = [threading.Thread(target=hammer) for _ in range(4)]
+                for t in ts:
+                    t.start()
+                for t in ts:
+                    t.join(timeout=5.0)
+                self.assertEqual(errs, [])
+                with open(status_path, encoding="utf-8") as fh:
+                    doc = json.load(fh)
+                self.assertIn("audio_packets_discarded", doc)
+                self.assertGreaterEqual(doc["audio_packets_discarded"], 2)
+            finally:
+                stop.set()
+                up.close_upstream()
+                up.join(timeout=3.0)
+                cam.stop()
+
+    def test_video_stall_triggers_disconnect_even_when_keepalive_replies(self):
+        """If camera stops sending video RTP while answering OPTIONS keepalives, bridge MUST detect stall."""
+        class StallingCam(MockWyzeSmolRtsp):
+            def _handle(self, conn: socket.socket) -> None:
+                conn.settimeout(5.0)
+                buf = bytearray()
+                try:
+                    while not self._stop.is_set():
+                        sep = buf.find(b"\r\n\r\n")
+                        while sep < 0:
+                            chunk = conn.recv(4096)
+                            if not chunk:
+                                return
+                            buf.extend(chunk)
+                            sep = buf.find(b"\r\n\r\n")
+                        head = bytes(buf[:sep]).decode("iso-8859-1")
+                        del buf[: sep + 4]
+                        lines = head.split("\r\n")
+                        method, _uri, _ = lines[0].split(" ", 2)
+                        hdrs = {k.strip().lower(): v.strip() for l in lines[1:] if ":" in l for k, v in [l.split(":", 1)]}
+                        cseq = hdrs.get("cseq", "1")
+                        if method == "OPTIONS":
+                            conn.sendall(f"RTSP/1.0 200 OK\r\nCSeq: {cseq}\r\nPublic: OPTIONS, DESCRIBE, SETUP, PLAY\r\n\r\n".encode())
+                        elif method == "DESCRIBE":
+                            sdp = b"v=0\r\nm=video 0 RTP/AVP 96\r\na=control:video\r\na=rtpmap:96 H264/90000\r\n"
+                            conn.sendall(
+                                f"RTSP/1.0 200 OK\r\nCSeq: {cseq}\r\nContent-Type: application/sdp\r\nContent-Length: {len(sdp)}\r\n\r\n".encode()
+                                + sdp
+                            )
+                        elif method == "SETUP":
+                            tr = hdrs.get("transport", "RTP/AVP/TCP;unicast;interleaved=0-1")
+                            conn.sendall(f"RTSP/1.0 200 OK\r\nCSeq: {cseq}\r\nSession: stallsess\r\nTransport: {tr}\r\n\r\n".encode())
+                        elif method == "PLAY":
+                            conn.sendall(f"RTSP/1.0 200 OK\r\nCSeq: {cseq}\r\nSession: stallsess\r\n\r\n".encode())
+                            # Send ONE SPS+PPS+IDR burst then go completely silent on video while still answering OPTIONS!
+                            for i, p in enumerate((SAMPLE_SPS, SAMPLE_PPS, SAMPLE_IDR)):
+                                pkt = make_rtp(1 + i, 90000, self.ssrc, p, marker=(i == 2))
+                                conn.sendall(struct.pack(">BBH", 0x24, 0, len(pkt)) + pkt)
+                            # Keep reading OPTIONS keepalives and replying 200 OK with zero video
+                except OSError:
+                    pass
+                finally:
+                    conn.close()
+
+        cam = StallingCam()
+        cam.start()
+        stop = threading.Event()
+        hub = bridge.StreamHub()
+        up = bridge.UpstreamClient(
+            hub=hub,
+            host="127.0.0.1",
+            port=cam.port,
+            path="/stream1",
+            username=None,
+            password=None,
+            backoff_initial=5.0,
+            keepalive_secs=0.4,
+            read_timeout=1.2,
+            stop_event=stop,
+        )
+        up.start()
+        try:
+            deadline = time.time() + 5.0
+            while time.time() < deadline and hub.snapshot()["reconnect_count"] < 1:
+                time.sleep(0.05)
+            self.assertGreaterEqual(
+                hub.snapshot()["reconnect_count"], 1,
+                "bridge failed to detect dead video RTP stream when keepalive OPTIONS still replied",
+            )
+        finally:
+            stop.set()
+            up.close_upstream()
+            cam.stop()
 
 
 if __name__ == "__main__":

@@ -54,10 +54,11 @@ log() { echo "$(date '+%H:%M:%S') $*"; }
 : > "$LOG"
 "$CF" tunnel --no-autoupdate --url http://localhost:9443 >> "$LOG" 2>&1 &
 CFPID=$!
+trap 'kill "$CFPID" 2>/dev/null || true' EXIT TERM INT
 
 URL=""
 for _ in $(seq 1 40); do
-  URL=$(grep -oE 'https://[a-z-]+\.trycloudflare\.com' "$LOG" 2>/dev/null | tail -1)
+  URL=$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' "$LOG" 2>/dev/null | tail -1)
   [ -n "$URL" ] && break
   sleep 1
 done
@@ -69,9 +70,9 @@ fi
 log "tunnel up: $URL"
 
 NEW="$URL/$CAP"
-CUR=$(/usr/libexec/PlistBuddy -c 'Print :EnvironmentVariables:OTA_URL' "$PLIST" 2>/dev/null)
+CUR=$("$PLBUDDY" -c 'Print :EnvironmentVariables:OTA_URL' "$PLIST" 2>/dev/null || true)
 if [ "$NEW" != "$CUR" ]; then
-  if /usr/libexec/PlistBuddy -c "Set :EnvironmentVariables:OTA_URL $NEW" "$PLIST"; then
+  if "$PLBUDDY" -c "Set :EnvironmentVariables:OTA_URL $NEW" "$PLIST"; then
     log "delta URL updated -> broker reload"
     # kickstart alone does NOT re-read the plist: launchd keeps the
     # EnvironmentVariables it parsed at bootstrap, so the proxy would come back

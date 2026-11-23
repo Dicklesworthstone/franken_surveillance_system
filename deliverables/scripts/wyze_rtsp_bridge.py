@@ -128,6 +128,7 @@ def verify_digest_authorization(
     expected_realm: str,
     valid_nonces: set[str],
     required_algorithm: str | None = None,
+    require_qop_auth: bool = False,
 ) -> bool:
     params = parse_digest_challenge(auth_header)
     if params.get("username") != expected_user or params.get("realm") != expected_realm:
@@ -150,12 +151,18 @@ def verify_digest_authorization(
     ha1 = hfn(f"{expected_user}:{expected_realm}:{expected_pass}".encode("utf-8")).hexdigest()
     ha2 = hfn(f"{method}:{uri}".encode("utf-8")).hexdigest()
     qop = params.get("qop", "").lower()
+    if require_qop_auth and qop != "auth":
+        return False
     if qop == "auth":
         nc = params.get("nc", "")
         cnonce = params.get("cnonce", "")
+        if not re.fullmatch(r"[0-9a-fA-F]{8}", nc) or not cnonce:
+            return False
         expected = hfn(f"{ha1}:{nonce}:{nc}:{cnonce}:auth:{ha2}".encode("utf-8")).hexdigest()
-    else:
+    elif qop == "":
         expected = hfn(f"{ha1}:{nonce}:{ha2}".encode("utf-8")).hexdigest()
+    else:
+        return False
     return secrets.compare_digest(params.get("response", "").lower(), expected.lower())
 
 
@@ -407,6 +414,7 @@ class StreamHub:
 
     def __init__(self, status_file: str | None = None):
         self._lock = threading.Lock()
+        self._status_write_lock = threading.Lock()
         self.status_file = status_file
         self.upstream_connected = False
         self.upstream_epoch = 0
@@ -416,7 +424,13 @@ class StreamHub:
         self.ssrc: int | None = None
         self.payload_type: int = 96
         self.packets_received: int = 0
+        self.audio_packets_discarded: int = 0
         self.subscribers: set[Subscriber] = set()
+
+    def on_non_video_packet(self) -> None:
+        """Record an upstream audio/non-video packet discarded unconditionally (GOAL-009)."""
+        with self._lock:
+            self.audio_packets_discarded += 1
 
     def on_upstream_connected(self, payload_type: int, ssrc: int | None) -> None:
         with self._lock:
@@ -441,14 +455,15 @@ class StreamHub:
             sub.close()
         self._write_status()
 
-    def on_rtp_packet(self, rtp_packet: bytes) -> None:
+    def on_rtp_packet(self, rtp_packet: bytes) -> bool:
         info = parse_rtp_h264(rtp_packet)
         if info is None:
-            return
+            return False
         status_changed = False
         with self._lock:
             if info["pt"] != self.payload_type:
-                return
+                self.audio_packets_discarded += 1
+                return False
             self.packets_received += 1
             if self.ssrc is None:
                 self.ssrc = info["ssrc"]
@@ -473,6 +488,7 @@ class StreamHub:
                 sub.close()
         if status_changed or (self.packets_received % 100 == 0):
             self._write_status()
+        return True
 
     def ready_descriptor(self) -> dict[str, Any] | None:
         with self._lock:
@@ -511,23 +527,29 @@ class StreamHub:
                 "ssrc_hex": f"{self.ssrc:08X}" if self.ssrc is not None else None,
                 "payload_type": self.payload_type,
                 "packets_received": self.packets_received,
+                "audio_packets_discarded": self.audio_packets_discarded,
                 "active_clients": len(self.subscribers),
             }
 
     def _write_status(self) -> None:
         if not self.status_file:
             return
-        snap = self.snapshot()
-        try:
-            parent = os.path.dirname(os.path.abspath(self.status_file))
-            os.makedirs(parent, exist_ok=True)
-            tmp = f"{self.status_file}.tmp.{os.getpid()}"
-            with open(tmp, "w", encoding="utf-8") as fh:
-                json.dump(snap, fh, indent=2)
-                fh.write("\n")
-            os.replace(tmp, self.status_file)
-        except OSError:
-            pass
+        with self._status_write_lock:
+            snap = self.snapshot()
+            tmp = f"{self.status_file}.tmp.{os.getpid()}.{threading.get_ident()}"
+            try:
+                parent = os.path.dirname(os.path.abspath(self.status_file))
+                os.makedirs(parent, exist_ok=True)
+                with open(tmp, "w", encoding="utf-8") as fh:
+                    json.dump(snap, fh, indent=2)
+                    fh.write("\n")
+                os.replace(tmp, self.status_file)
+            except OSError:
+                try:
+                    if os.path.exists(tmp):
+                        os.unlink(tmp)
+                except OSError:
+                    pass
 
 
 class UpstreamClient(threading.Thread):
@@ -583,9 +605,9 @@ class UpstreamClient(threading.Thread):
         extra_headers: list[str],
         challenge: dict[str, str] | None,
         nc_box: list[int],
-    ) -> tuple[int, dict[str, str], bytes, dict[str, str] | None]:
-        def _do(ch: dict[str, str] | None) -> tuple[int, dict[str, str], bytes]:
-            lines = [f"{method} {uri} RTSP/1.0", f"CSeq: {cseq}", "User-Agent: fss-wyze-bridge/1"]
+    ) -> tuple[int, dict[str, str], bytes, dict[str, str] | None, int]:
+        def _do(ch: dict[str, str] | None, seq: int) -> tuple[int, dict[str, str], bytes]:
+            lines = [f"{method} {uri} RTSP/1.0", f"CSeq: {seq}", "User-Agent: fss-wyze-bridge/1"]
             lines.extend(extra_headers)
             if ch and self.username is not None and self.password is not None:
                 nc_box[0] += 1
@@ -595,13 +617,14 @@ class UpstreamClient(threading.Thread):
             sock.sendall(raw)
             return read_rtsp_response(sock, buf)
 
-        status, hdrs, body = _do(challenge)
+        status, hdrs, body = _do(challenge, cseq)
+        next_cseq = cseq + 1
         if status == 401 and "www-authenticate" in hdrs and self.username is not None:
             new_ch = parse_digest_challenge(hdrs["www-authenticate"])
-            cseq += 1
-            status, hdrs, body = _do(new_ch)
-            return status, hdrs, body, new_ch
-        return status, hdrs, body, challenge
+            status, hdrs, body = _do(new_ch, next_cseq)
+            next_cseq += 1
+            return status, hdrs, body, new_ch, next_cseq
+        return status, hdrs, body, challenge, next_cseq
 
     def _run_once(self) -> None:
         base_uri = f"rtsp://{self.host}:{self.port}{self.path}"
@@ -615,16 +638,16 @@ class UpstreamClient(threading.Thread):
 
         try:
             # 1. OPTIONS
-            st, _hdrs, _body, challenge = self._send_req(sock, buf, "OPTIONS", base_uri, cseq, [], challenge, nc_box)
-            cseq += 2
+            st, _hdrs, _body, challenge, cseq = self._send_req(
+                sock, buf, "OPTIONS", base_uri, cseq, [], challenge, nc_box
+            )
             if st != 200:
                 raise RuntimeError(f"upstream OPTIONS returned {st}")
 
             # 2. DESCRIBE
-            st, hdrs, body, challenge = self._send_req(
+            st, hdrs, body, challenge, cseq = self._send_req(
                 sock, buf, "DESCRIBE", base_uri, cseq, ["Accept: application/sdp"], challenge, nc_box
             )
-            cseq += 2
             if st != 200:
                 raise RuntimeError(f"upstream DESCRIBE returned {st}")
             sdp_text = body.decode("utf-8", errors="replace")
@@ -639,9 +662,10 @@ class UpstreamClient(threading.Thread):
             # Audio packets are discarded unconditionally (GOAL-009 video-only custody).
             session_id = ""
             video_channel = 0
+            audio_channel: int | None = None
             if audio_ctrl is not None:
                 audio_uri = _resolve_track(audio_ctrl)
-                st, hdrs, _body, challenge = self._send_req(
+                st, hdrs, _body, challenge, cseq = self._send_req(
                     sock,
                     buf,
                     "SETUP",
@@ -651,17 +675,20 @@ class UpstreamClient(threading.Thread):
                     challenge,
                     nc_box,
                 )
-                cseq += 2
                 if st != 200:
                     raise RuntimeError(f"upstream audio SETUP returned {st}")
                 session_id = hdrs.get("session", "").split(";")[0].strip()
+                audio_channel = 0
+                audio_iv = re.search(r"interleaved=(\d+)-(\d+)", hdrs.get("transport", ""))
+                if audio_iv:
+                    audio_channel = int(audio_iv.group(1))
                 video_channel = 2
 
             setup_uri = _resolve_track(track_ctrl)
             setup_hdrs = [f"Transport: RTP/AVP/TCP;unicast;interleaved={video_channel}-{video_channel + 1}"]
             if session_id:
                 setup_hdrs.append(f"Session: {session_id}")
-            st, hdrs, _body, challenge = self._send_req(
+            st, hdrs, _body, challenge, cseq = self._send_req(
                 sock,
                 buf,
                 "SETUP",
@@ -671,7 +698,6 @@ class UpstreamClient(threading.Thread):
                 challenge,
                 nc_box,
             )
-            cseq += 2
             if st != 200:
                 raise RuntimeError(f"upstream SETUP returned {st}")
             session_id = hdrs.get("session", session_id).split(";")[0].strip()
@@ -686,10 +712,9 @@ class UpstreamClient(threading.Thread):
             play_hdrs = ["Range: npt=0.000-"]
             if session_id:
                 play_hdrs.append(f"Session: {session_id}")
-            st, _hdrs, _body, challenge = self._send_req(
+            st, _hdrs, _body, challenge, cseq = self._send_req(
                 sock, buf, "PLAY", base_uri, cseq, play_hdrs, challenge, nc_box
             )
-            cseq += 2
             if st != 200:
                 raise RuntimeError(f"upstream PLAY returned {st}")
 
@@ -699,19 +724,28 @@ class UpstreamClient(threading.Thread):
                 flush=True,
             )
             last_keepalive = time.monotonic()
+            last_video_rtp_at = last_keepalive
 
             # 5. Interleaved RTP pump (strictly video_channel only; audio discarded)
             while not self.stop_event.is_set():
                 now = time.monotonic()
+                if (now - last_video_rtp_at) > self.read_timeout:
+                    raise TimeoutError("upstream video RTP stall")
                 if session_id and (now - last_keepalive) >= self.keepalive_secs:
-                    ka = (
-                        f"OPTIONS {base_uri} RTSP/1.0\r\n"
-                        f"CSeq: {cseq}\r\n"
-                        f"Session: {session_id}\r\n"
-                        f"User-Agent: fss-wyze-bridge/1\r\n\r\n"
-                    ).encode("utf-8")
+                    ka_lines = [
+                        f"OPTIONS {base_uri} RTSP/1.0",
+                        f"CSeq: {cseq}",
+                        f"Session: {session_id}",
+                        "User-Agent: fss-wyze-bridge/1",
+                    ]
+                    if challenge and self.username is not None and self.password is not None:
+                        nc_box[0] += 1
+                        auth = build_digest_header(
+                            self.username, self.password, "OPTIONS", base_uri, challenge, nc=nc_box[0]
+                        )
+                        ka_lines.append(f"Authorization: {auth}")
                     cseq += 1
-                    sock.sendall(ka)
+                    sock.sendall(("\r\n".join(ka_lines) + "\r\n\r\n").encode("utf-8"))
                     last_keepalive = now
 
                 # Pull next interleaved frame or skip RTSP keepalive reply
@@ -720,8 +754,8 @@ class UpstreamClient(threading.Thread):
                     if self.stop_event.is_set():
                         return
                     if not r:
-                        if (time.monotonic() - last_keepalive) > (self.keepalive_secs + self.read_timeout):
-                            raise TimeoutError("upstream read stall")
+                        if (time.monotonic() - last_video_rtp_at) > self.read_timeout:
+                            raise TimeoutError("upstream video RTP stall")
                         continue
                     chunk = sock.recv(65536)
                     if not chunk:
@@ -740,10 +774,15 @@ class UpstreamClient(threading.Thread):
                     payload = bytes(buf[4:need])
                     del buf[:need]
                     if channel == video_channel:
-                        self.hub.on_rtp_packet(payload)
+                        if self.hub.on_rtp_packet(payload):
+                            last_video_rtp_at = time.monotonic()
+                    elif audio_channel is not None and channel == audio_channel:
+                        self.hub.on_non_video_packet()
                 elif buf.startswith(b"RTSP/"):
                     sep = buf.find(b"\r\n\r\n")
                     while sep < 0:
+                        if len(buf) > 65536:
+                            raise ValueError("upstream RTSP reply headers exceeded 64 KiB")
                         chunk = sock.recv(4096)
                         if not chunk:
                             raise EOFError("upstream EOF mid-keepalive-reply")
@@ -754,6 +793,8 @@ class UpstreamClient(threading.Thread):
                     for line in head.split("\r\n")[1:]:
                         if line.lower().startswith("content-length:"):
                             clen = int(line.split(":", 1)[1].strip())
+                    if clen < 0 or clen > 262144:
+                        raise ValueError(f"upstream RTSP reply body out of bounds: {clen}")
                     total = sep + 4 + clen
                     while len(buf) < total:
                         chunk = sock.recv(min(65536, total - len(buf)))
@@ -988,6 +1029,7 @@ class DownstreamServer:
                         self.downstream_realm,
                         nonces,
                         required_algorithm="SHA-256",
+                        require_qop_auth=True,
                     ):
                         nonce = self._mint_nonce()
                         send_reply(

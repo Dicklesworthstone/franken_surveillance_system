@@ -98,7 +98,7 @@ class ManifestWriter:
             }
             parent = os.path.dirname(self.manifest_path)
             os.makedirs(parent, exist_ok=True)
-            tmp_path = f"{self.manifest_path}.tmp.{os.getpid()}"
+            tmp_path = f"{self.manifest_path}.tmp.{os.getpid()}.{threading.get_ident()}"
             with open(tmp_path, "w", encoding="utf-8") as fh:
                 json.dump(payload, fh, indent=2, sort_keys=False)
                 fh.write("\n")
@@ -120,6 +120,24 @@ def _archive_if_distinct(path: str, new_sha256: str, backup_dir: str, slot: int)
     return dest
 
 
+def _bind_listener(bind_host: str, port: int, stop_event: threading.Event | None) -> tuple[socket.socket, int]:
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        s.bind((bind_host, port))
+        actual_port = s.getsockname()[1]
+        s.listen(4)
+        # no accept timeout in daemon mode; short poll when stop_event is supplied (tests/drills)
+        s.settimeout(0.2 if stop_event is not None else None)
+    except BaseException:
+        try:
+            s.close()
+        except OSError:
+            pass
+        raise
+    return s, actual_port
+
+
 def serve(
     port: int,
     path: str,
@@ -130,14 +148,13 @@ def serve(
     bind_host: str = "0.0.0.0",
     stop_event: threading.Event | None = None,
     ready_cb=None,
+    sock: socket.socket | None = None,
 ) -> None:
-    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    s.bind((bind_host, port))
-    actual_port = s.getsockname()[1]
-    s.listen(4)
-    # no accept timeout in daemon mode; short poll when stop_event is supplied (tests/drills)
-    s.settimeout(0.2 if stop_event is not None else None)
+    if sock is None:
+        s, actual_port = _bind_listener(bind_host, port, stop_event)
+    else:
+        s = sock
+        actual_port = s.getsockname()[1]
     if ready_cb is not None:
         ready_cb(slot, actual_port)
     backup_dir = os.path.dirname(os.path.abspath(path))
@@ -158,6 +175,7 @@ def serve(
             n = 0
             fh = None
             part_path = None
+            recv_err: BaseException | None = None
             hasher = hashlib.sha256()
             peer_ip = peer[0] if peer else ""
             try:
@@ -166,6 +184,7 @@ def serve(
                     if not d:
                         break
                     if fh is None:
+                        os.makedirs(backup_dir, exist_ok=True)
                         part_path = os.path.join(
                             backup_dir,
                             f".{filename}.part.{os.getpid()}.{threading.get_ident()}",
@@ -174,20 +193,57 @@ def serve(
                     fh.write(d)
                     hasher.update(d)
                     n += len(d)
+            except (OSError, TimeoutError) as e:
+                recv_err = e
             finally:
-                c.close()
+                try:
+                    c.close()
+                except OSError:
+                    pass
+            if recv_err is not None:
+                if fh is not None:
+                    try:
+                        fh.close()
+                    except OSError:
+                        pass
+                if part_path and os.path.exists(part_path):
+                    try:
+                        os.unlink(part_path)
+                    except OSError:
+                        pass
+                print(
+                    f"{actual_port}: connection aborted after {n} bytes ({recv_err}) — partial discarded, slot still listening",
+                    flush=True,
+                )
+                continue
             if fh is None:
                 print(f"{actual_port}: connected, no data (file untouched)", flush=True)
                 continue
-            fh.flush()
-            os.fsync(fh.fileno())
-            fh.close()
-            digest = hasher.hexdigest()
-            if archive_existing:
-                archived = _archive_if_distinct(path, digest, backup_dir, slot)
-                if archived:
-                    print(f"{actual_port}: archived previous mtd{slot} -> {archived}", flush=True)
-            os.replace(part_path, path)
+            try:
+                fh.flush()
+                os.fsync(fh.fileno())
+                fh.close()
+                fh = None
+                digest = hasher.hexdigest()
+                if archive_existing:
+                    archived = _archive_if_distinct(path, digest, backup_dir, slot)
+                    if archived:
+                        print(f"{actual_port}: archived previous mtd{slot} -> {archived}", flush=True)
+                os.replace(part_path, path)
+                part_path = None
+            except OSError as e:
+                if fh is not None:
+                    try:
+                        fh.close()
+                    except OSError:
+                        pass
+                if part_path and os.path.exists(part_path):
+                    try:
+                        os.unlink(part_path)
+                    except OSError:
+                        pass
+                print(f"{actual_port}: failed committing backup ({e}) — slot still listening", flush=True)
+                continue
             if manifest is not None:
                 manifest.record(
                     slot=slot,
@@ -242,12 +298,28 @@ class BackupServer:
 
     def start(self, timeout: float = 5.0) -> None:
         os.makedirs(self.backup_dir, exist_ok=True)
-        for slot in range(self.slots):
-            port = (self.base_port + 1 + slot) if self.base_port > 0 else 0
+        # Bind all slot sockets synchronously first so any EADDRINUSE / OSError
+        # propagates immediately to callers (e.g. port-range search) without
+        # leaking half-bound slots or stalling until timeout.
+        bound: list[tuple[int, socket.socket, int]] = []
+        try:
+            for slot in range(self.slots):
+                port = (self.base_port + 1 + slot) if self.base_port > 0 else 0
+                sock, actual_port = _bind_listener(self.bind_host, port, self._stop)
+                bound.append((slot, sock, actual_port))
+        except BaseException:
+            for _, sock, _ in bound:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+            raise
+
+        for slot, sock, actual_port in bound:
             t = threading.Thread(
                 target=serve,
                 kwargs={
-                    "port": port,
+                    "port": actual_port,
                     "path": os.path.join(self.backup_dir, f"mtd{slot}.bin"),
                     "done": self.done,
                     "slot": slot,
@@ -256,13 +328,15 @@ class BackupServer:
                     "bind_host": self.bind_host,
                     "stop_event": self._stop,
                     "ready_cb": self._on_ready,
+                    "sock": sock,
                 },
                 daemon=True,
             )
             t.start()
             self._threads.append(t)
         if not self._ready.wait(timeout):
-            raise RuntimeError("BackupServer failed to bind all slots within timeout")
+            self.stop()
+            raise RuntimeError("BackupServer failed to start all slot threads within timeout")
 
     def stop(self) -> None:
         self._stop.set()
@@ -284,19 +358,34 @@ def main():
     manifest_path = a.manifest or os.path.join(a.dir, "manifest.json")
     manifest = ManifestWriter(manifest_path, a.family, a.dir)
     done = []
+    # Pre-bind every slot synchronously so port conflicts fail fast instead of
+    # leaving a partially deaf daemon.
+    bound: list[tuple[int, socket.socket, int]] = []
+    try:
+        for slot in range(a.slots):
+            port = a.base_port + 1 + slot
+            sock, actual_port = _bind_listener(a.bind, port, None)
+            bound.append((slot, sock, actual_port))
+    except BaseException:
+        for _, sock, _ in bound:
+            try:
+                sock.close()
+            except OSError:
+                pass
+        raise
     ts = []
-    for slot in range(a.slots):
-        port = a.base_port + 1 + slot
+    for slot, sock, actual_port in bound:
         t = threading.Thread(
             target=serve,
             kwargs={
-                "port": port,
+                "port": actual_port,
                 "path": os.path.join(a.dir, f"mtd{slot}.bin"),
                 "done": done,
                 "slot": slot,
                 "manifest": manifest,
                 "archive_existing": not a.no_archive_existing,
                 "bind_host": a.bind,
+                "sock": sock,
             },
             daemon=True,
         )

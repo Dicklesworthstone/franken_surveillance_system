@@ -53,18 +53,19 @@ total=0
 count=0
 while read -r dev size erase name; do
     case "$dev" in dev:*) continue ;; esac
+    [ -n "$dev" ] || continue
+    devnum=${dev#mtd}; devnum=${devnum%:}
+    case "$devnum" in ''|*[!0-9]*) die "bad-mtd-dev-$dev" ;; esac
     n=${name#\"}; n=${n%\"}
     [ "$n" = "all" ] && continue
     sz=$((0x$size))
     [ $((sz % 4096)) -eq 0 ] || die "unaligned-mtd-$n"
-    got_names="$got_names $n"
-    got_sizes="$got_sizes $sz"
+    got_names="${got_names:+$got_names }$n"
+    got_sizes="${got_sizes:+$got_sizes }$sz"
     total=$((total + sz))
     count=$((count + 1))
 done < "$MTD_PROC"
 
-got_names="$(echo $got_names)"
-got_sizes="$(echo $got_sizes)"
 stock_names="uboot boot system back cfg provisioning"
 stock_sizes="524288 2621440 6029312 6029312 1048576 524288"
 thingino_names="boot env backup kernel rootfs data"
@@ -89,18 +90,25 @@ echo "$IMG_SHA  $TMP_IMG" | "$BB" sha256sum -c - || die "image-sha256-mismatch"
 beacon image-verified
 sync
 
-# ---- 3. write high-to-low (bootloader mtd0 written LAST) -------------------
+# ---- 3. write high-to-low (bootloader written LAST; use actual kernel mtdN) ----
+# Use the actual kernel device number parsed from /proc/mtd (`devnum`) so an
+# aggregate `"all"` entry at mtd0 never shifts partition writes onto the wrong
+# /dev/mtdblockN device. Keep logical slot index (`slot`) separately for stock
+# per-partition SHA-256 lookup.
 off=0
 plan=""
-idx=0
+slot=0
 while read -r dev size erase name; do
     case "$dev" in dev:*) continue ;; esac
+    [ -n "$dev" ] || continue
+    devnum=${dev#mtd}; devnum=${devnum%:}
+    case "$devnum" in ''|*[!0-9]*) die "bad-mtd-dev-$dev" ;; esac
     n=${name#\"}; n=${n%\"}
     [ "$n" = "all" ] && continue
     sz=$((0x$size))
-    plan="$idx:$off:$sz:$n $plan"
+    plan="$devnum:$slot:$off:$sz:$n $plan"
     off=$((off + sz))
-    idx=$((idx + 1))
+    slot=$((slot + 1))
 done < "$MTD_PROC"
 
 expected_stock_sha() {
@@ -117,16 +125,17 @@ expected_stock_sha() {
 
 for spec in $plan; do
     pidx=${spec%%:*}; rest=${spec#*:}
+    pslot=${rest%%:*}; rest=${rest#*:}
     poff=${rest%%:*}; rest=${rest#*:}
     psz=${rest%%:*}; pname=${rest#*:}
-    log "write mtd$pidx ($pname, $psz bytes @ $poff)"
+    log "write mtd$pidx (slot=$pslot $pname, $psz bytes @ $poff)"
     "$BB" dd if="$TMP_IMG" of="${MTDBLK_PREFIX}${pidx}" bs=4096 \
         skip=$((poff / 4096)) count=$((psz / 4096)) || die "write-mtd$pidx-failed"
     beacon "write-mtd$pidx"
 
     # Per-partition read-back hash check immediately after write (stock map has pinned per-partition SHAs)
     if [ "$layout" = "stock" ]; then
-        want_sha="$(expected_stock_sha "$pidx")"
+        want_sha="$(expected_stock_sha "$pslot")"
         got_sha=$("$BB" dd if="${MTDBLK_PREFIX}${pidx}" bs=4096 count=$((psz / 4096)) 2>/dev/null \
             | "$BB" sha256sum | "$BB" awk '{print $1}')
         [ "$got_sha" = "$want_sha" ] || die "verify-mtd$pidx-mismatch"
@@ -136,16 +145,16 @@ for spec in $plan; do
 done
 
 if [ "$layout" = "thingino" ]; then
-    # Concatenate all 6 written slices in ascending order and verify full-chip SHA-256 == stock image
+    # Concatenate all 6 written slices in ascending order using actual kernel mtdN and verify full-chip SHA-256 == stock image
     full_sha=$(
-        i=0
         while read -r dev size erase name; do
             case "$dev" in dev:*) continue ;; esac
+            [ -n "$dev" ] || continue
+            devnum=${dev#mtd}; devnum=${devnum%:}
             n=${name#\"}; n=${n%\"}
             [ "$n" = "all" ] && continue
             sz=$((0x$size))
-            "$BB" dd if="${MTDBLK_PREFIX}${i}" bs=4096 count=$((sz / 4096)) 2>/dev/null
-            i=$((i + 1))
+            "$BB" dd if="${MTDBLK_PREFIX}${devnum}" bs=4096 count=$((sz / 4096)) 2>/dev/null
         done < "$MTD_PROC" | "$BB" sha256sum | "$BB" awk '{print $1}'
     )
     [ "$full_sha" = "$IMG_SHA" ] || die "verify-fullchip-mismatch"

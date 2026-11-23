@@ -110,28 +110,28 @@ JOURNAL="sha256:$(sha256_str "fss-e2e-wyze-journal-$SENSOR")"
 
 ARCHIVE="$ROOT/archive-run1"
 PINS="$ROOT/pins-run1"
-capture_args() {
-  printf '%s\n' \
-    --root "$1" --pins "$2" \
-    --peer "$LISTEN_HOST:$LISTEN_PORT" --authority "$LISTEN_HOST:$LISTEN_PORT" \
-    --presentation "/$STREAM" --control-root "/$STREAM" \
-    --sensor-id "$SENSOR" --stream-id "$STREAM" --generation "$3" \
-    --ingress 1 --ssrc auto \
-    --anchor "$ANCHOR" --receive-clock "$RECEIVE_CLOCK" \
-    --timing-evidence "$TIMING" --journal-id "$JOURNAL" \
-    --frame-duration-ticks 4500 --source-duration-max-ticks 18000 --source-no-reorder yes \
-    --stop-after-pictures "$4" \
-    --owner-authorized yes --plaintext yes --retain-originals yes \
+build_capture_args() {
+  CAPTURE_ARGS=(
+    --root "$1" --pins "$2"
+    --peer "$LISTEN_HOST:$LISTEN_PORT" --authority "$LISTEN_HOST:$LISTEN_PORT"
+    --presentation "/$STREAM" --control-root "/$STREAM"
+    --sensor-id "$SENSOR" --stream-id "$STREAM" --generation "$3"
+    --ingress 1 --ssrc auto
+    --anchor "$ANCHOR" --receive-clock "$RECEIVE_CLOCK"
+    --timing-evidence "$TIMING" --journal-id "$JOURNAL"
+    --frame-duration-ticks 4500 --source-duration-max-ticks 18000 --source-no-reorder yes
+    --stop-after-pictures "$4"
+    --owner-authorized yes --plaintext yes --retain-originals yes
     --credential-file "$DN_CRED" --auth-realm fss-bridge
+  )
 }
 
 echo "== 2. Pure plan + approved real capture ($PICS pictures) via fss-capture-rtsp =="
-# shellcheck disable=SC2046
-"$BIN/fss-capture-rtsp" $(capture_args "$ARCHIVE" "$PINS" 1 "$PICS") > "$ROOT/capture-plan.json"
+build_capture_args "$ARCHIVE" "$PINS" 1 "$PICS"
+"$BIN/fss-capture-rtsp" "${CAPTURE_ARGS[@]}" > "$ROOT/capture-plan.json"
 APPROVAL=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["approval"])' "$ROOT/capture-plan.json")
 echo "  approval: $APPROVAL"
-# shellcheck disable=SC2046
-"$BIN/fss-capture-rtsp" $(capture_args "$ARCHIVE" "$PINS" 1 "$PICS") --approve "$APPROVAL" > "$ROOT/capture.jsonl"
+"$BIN/fss-capture-rtsp" "${CAPTURE_ARGS[@]}" --approve "$APPROVAL" > "$ROOT/capture.jsonl"
 
 echo "== 3. Durable windows captured =="
 python3 - "$ROOT/capture.jsonl" > "$ROOT/windows.txt" <<'PY'
@@ -153,30 +153,27 @@ cat "$ROOT/windows.txt"
 
 echo "== 4. Source-preserving import via fss-import-rtsp =="
 RECEIVE_NS=$(python3 -c 'import time; print(time.time_ns())')
-IMPORTS=""
+IMPORTS=()
 while read -r SLOT WROOT _WPICS; do
-  import_args() {
-    printf '%s\n' \
-      --archive "$ARCHIVE" --root "$ROOT/deployment" --site "$SITE" --codec avc \
-      --window-slot "$SLOT" --window-root "$WROOT" \
-      --sensor-id "$SENSOR" --stream-id "$STREAM" --generation 1 \
-      --anchor "$ANCHOR" --receive-clock "$RECEIVE_CLOCK" \
-      --receive-time-ns "$RECEIVE_NS" \
-      --owner-authorized yes --read-originals yes --retain-originals yes
-  }
-  # shellcheck disable=SC2046
-  "$BIN/fss-import-rtsp" $(import_args) > "$ROOT/import-plan-$SLOT.json"
+  IMPORT_ARGS=(
+    --archive "$ARCHIVE" --root "$ROOT/deployment" --site "$SITE" --codec avc
+    --window-slot "$SLOT" --window-root "$WROOT"
+    --sensor-id "$SENSOR" --stream-id "$STREAM" --generation 1
+    --anchor "$ANCHOR" --receive-clock "$RECEIVE_CLOCK"
+    --receive-time-ns "$RECEIVE_NS"
+    --owner-authorized yes --read-originals yes --retain-originals yes
+  )
+  "$BIN/fss-import-rtsp" "${IMPORT_ARGS[@]}" > "$ROOT/import-plan-$SLOT.json"
   IAPP=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["approval_digest"])' "$ROOT/import-plan-$SLOT.json")
-  # shellcheck disable=SC2046
-  "$BIN/fss-import-rtsp" $(import_args) --approve "$IAPP" > "$ROOT/import-$SLOT.json"
+  "$BIN/fss-import-rtsp" "${IMPORT_ARGS[@]}" --approve "$IAPP" > "$ROOT/import-$SLOT.json"
   ID=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["import_identity"])' "$ROOT/import-$SLOT.json")
   echo "  imported window slot=$SLOT root=$WROOT -> import_id=$ID"
-  IMPORTS="$IMPORTS $ID"
+  IMPORTS+=("$ID")
 done < "$ROOT/windows.txt"
 
 echo "== 5. Pure-Rust H.264 decode + watch + retain CoverageWitness over retained real footage =="
 WATCH_FAILS=0
-for ID in $IMPORTS; do
+for ID in "${IMPORTS[@]}"; do
   TAG=$(echo "$ID" | cut -c8-19)
   set +e
   "$BIN/fss-event" watch --root "$ROOT/deployment" --site "$SITE" --import-id "$ID" \
@@ -209,19 +206,26 @@ echo "  watch_failures=$WATCH_FAILS"
 echo "== 6. Orient SituationFrame & CoverageWitness =="
 "$FSS_BIN" session orient --root "$ROOT/deployment" --json > "$ROOT/orient.json"
 head -n 40 "$ROOT/orient.json"
+echo "  bridge telemetry (video-only GOAL-009 audit):"
+cat "$STATUS_JSON"
 
 if [ "$RUN_GAP_TEST" = 1 ]; then
   echo "== 7. Negative test: drop upstream bridge mid-capture -> assert explicit shortfall (NO silent continuity) =="
   GAP_ARCH="$ROOT/archive-gap"
   GAP_PINS="$ROOT/pins-gap"
-  # shellcheck disable=SC2046
-  "$BIN/fss-capture-rtsp" $(capture_args "$GAP_ARCH" "$GAP_PINS" 2 400) > "$ROOT/gap-plan.json"
+  build_capture_args "$GAP_ARCH" "$GAP_PINS" 2 400
+  "$BIN/fss-capture-rtsp" "${CAPTURE_ARGS[@]}" > "$ROOT/gap-plan.json"
   GAPP=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["approval"])' "$ROOT/gap-plan.json")
   set +e
-  # shellcheck disable=SC2046
-  "$BIN/fss-capture-rtsp" $(capture_args "$GAP_ARCH" "$GAP_PINS" 2 400) --approve "$GAPP" > "$ROOT/gap-capture.jsonl" 2> "$ROOT/gap-capture.err" &
+  "$BIN/fss-capture-rtsp" "${CAPTURE_ARGS[@]}" --approve "$GAPP" > "$ROOT/gap-capture.jsonl" 2> "$ROOT/gap-capture.err" &
   CAP_PID=$!
-  sleep 3
+  for _ in $(seq 1 20); do
+    if [ -s "$STATUS_JSON" ] && python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get("active_clients", 0) >= 1 else 1)' "$STATUS_JSON" 2>/dev/null; then
+      break
+    fi
+    sleep 0.25
+  done
+  sleep 1
   echo "  simulating mid-stream camera disconnect (stopping bridge pid=$BRIDGE_PID)"
   kill "$BRIDGE_PID" 2>/dev/null || true
   wait "$BRIDGE_PID" 2>/dev/null || true
