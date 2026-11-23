@@ -783,6 +783,62 @@ pub fn compute_registry_digests(spec: ContractBasisRegistryBytes<'_>) -> Registr
     RegistryDigestSet::from_registry_bytes(spec)
 }
 
+/// Returns whether `value` is a bounded, non-empty, control-free, whitespace-free identifier
+/// valid for contract-basis identity fields (`producer_release_id`, `ontology_generation_id`,
+/// `accepted_nightly`).
+#[must_use]
+pub fn is_valid_basis_identifier(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= MAX_IDENTIFIER_LEN
+        && value.trim() == value
+        && !value.bytes().any(|byte| byte.is_ascii_whitespace())
+        && crate::hydration::valid_text(value)
+}
+
+/// Returns whether `schema_id` conforms to the canonical FSS schema identifier grammar
+/// (`fss.<segment>[.<segment>...].v<N>`, bounded to `MAX_IDENTIFIER_LEN`).
+#[must_use]
+pub fn is_valid_schema_id(schema_id: &str) -> bool {
+    if schema_id.is_empty() || schema_id.len() > MAX_IDENTIFIER_LEN {
+        return false;
+    }
+    let Some(rest) = schema_id.strip_prefix("fss.") else {
+        return false;
+    };
+    let Some((body, version)) = rest.rsplit_once(".v") else {
+        return false;
+    };
+    if body.is_empty()
+        || version.is_empty()
+        || version.len() > 8
+        || version.starts_with('0')
+        || !version.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return false;
+    }
+    body.split('.').all(|segment| {
+        let bytes = segment.as_bytes();
+        !bytes.is_empty()
+            && bytes.len() <= 128
+            && bytes[0].is_ascii_lowercase()
+            && bytes[bytes.len() - 1].is_ascii_alphanumeric()
+            && !segment.contains("__")
+            && bytes
+                .iter()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'_')
+    })
+}
+
+/// Returns whether `digest` is a non-zero, non-laboratory digest admissible in a `ContractBasis`.
+#[must_use]
+pub fn is_valid_registry_digest(digest: ContentDigest) -> bool {
+    !digest.is_laboratory() && digest.bytes() != [0u8; 32]
+}
+
+fn is_valid_anchor(anchor: &LedgerAnchor) -> bool {
+    is_valid_basis_identifier(&anchor.site_lineage) && is_valid_registry_digest(anchor.state_root)
+}
+
 /// Validates structural invariants of a `ContractBasis`.
 pub fn validate_contract_basis(basis: &ContractBasis) -> Result<(), ContractBasisError> {
     if basis.semantic_protocol != CANONICAL_SEMANTIC_PROTOCOL {
@@ -791,16 +847,12 @@ pub fn validate_contract_basis(basis: &ContractBasis) -> Result<(), ContractBasi
             actual: basis.semantic_protocol.clone(),
         });
     }
-    if basis.producer_release_id.trim().is_empty()
-        || basis.producer_release_id.len() > MAX_IDENTIFIER_LEN
-    {
+    if !is_valid_basis_identifier(&basis.producer_release_id) {
         return Err(ContractBasisError::InvalidIdentifier {
             field: "producer_release_id",
         });
     }
-    if basis.ontology_generation_id.trim().is_empty()
-        || basis.ontology_generation_id.len() > MAX_IDENTIFIER_LEN
-    {
+    if !is_valid_basis_identifier(&basis.ontology_generation_id) {
         return Err(ContractBasisError::InvalidIdentifier {
             field: "ontology_generation_id",
         });
@@ -808,11 +860,23 @@ pub fn validate_contract_basis(basis: &ContractBasis) -> Result<(), ContractBasi
     if basis
         .accepted_nightly
         .as_deref()
-        .is_some_and(|nightly| nightly.trim().is_empty() || nightly.len() > MAX_IDENTIFIER_LEN)
+        .is_some_and(|nightly| !is_valid_basis_identifier(nightly))
     {
         return Err(ContractBasisError::InvalidIdentifier {
             field: "accepted_nightly",
         });
+    }
+    for digest in [
+        basis.schema_catalog_digest,
+        basis.operation_registry_digest,
+        basis.view_registry_digest,
+        basis.capability_registry_digest,
+        basis.error_registry_digest,
+        basis.cost_registry_digest,
+    ] {
+        if !is_valid_registry_digest(digest) {
+            return Err(ContractBasisError::Contract(ContractError::InvalidDigest));
+        }
     }
     basis.validate().map_err(ContractBasisError::Contract)?;
     Ok(())
@@ -953,7 +1017,13 @@ pub fn check_compatibility(
     expected: &ContractBasis,
     candidate: &ContractBasis,
 ) -> CompatibilityResult {
-    // 1. Semantic protocol must match exactly ("fss/1")
+    // 1. Both bases must bind the exact canonical semantic protocol ("fss/1")
+    if expected.semantic_protocol != CANONICAL_SEMANTIC_PROTOCOL {
+        return CompatibilityResult::Incompatible(ContractBasisRefusal::IncompatibleProtocol {
+            expected: CANONICAL_SEMANTIC_PROTOCOL.to_owned(),
+            actual: expected.semantic_protocol.clone(),
+        });
+    }
     if candidate.semantic_protocol != expected.semantic_protocol {
         return CompatibilityResult::Incompatible(ContractBasisRefusal::IncompatibleProtocol {
             expected: expected.semantic_protocol.clone(),
@@ -961,16 +1031,22 @@ pub fn check_compatibility(
         });
     }
 
-    // 2. Ontology generation must match
-    if candidate.ontology_generation_id != expected.ontology_generation_id {
+    // 2. Ontology generation must be valid on both sides and match exactly
+    if !is_valid_basis_identifier(&expected.ontology_generation_id)
+        || !is_valid_basis_identifier(&candidate.ontology_generation_id)
+        || candidate.ontology_generation_id != expected.ontology_generation_id
+    {
         return CompatibilityResult::Incompatible(ContractBasisRefusal::IncompatibleOntology {
             expected: expected.ontology_generation_id.clone(),
             actual: candidate.ontology_generation_id.clone(),
         });
     }
 
-    // 3. Schema catalog digest must match
-    if candidate.schema_catalog_digest != expected.schema_catalog_digest {
+    // 3. Schema catalog digest must be valid on both sides and match
+    if !is_valid_registry_digest(expected.schema_catalog_digest)
+        || !is_valid_registry_digest(candidate.schema_catalog_digest)
+        || candidate.schema_catalog_digest != expected.schema_catalog_digest
+    {
         return CompatibilityResult::Incompatible(
             ContractBasisRefusal::IncompatibleSchemaCatalog {
                 expected: expected.schema_catalog_digest,
@@ -979,8 +1055,11 @@ pub fn check_compatibility(
         );
     }
 
-    // 4. Operation registry digest must match
-    if candidate.operation_registry_digest != expected.operation_registry_digest {
+    // 4. Operation registry digest must be valid on both sides and match
+    if !is_valid_registry_digest(expected.operation_registry_digest)
+        || !is_valid_registry_digest(candidate.operation_registry_digest)
+        || candidate.operation_registry_digest != expected.operation_registry_digest
+    {
         return CompatibilityResult::Incompatible(
             ContractBasisRefusal::IncompatibleOperationRegistry {
                 expected: expected.operation_registry_digest,
@@ -989,16 +1068,22 @@ pub fn check_compatibility(
         );
     }
 
-    // 5. View registry digest must match
-    if candidate.view_registry_digest != expected.view_registry_digest {
+    // 5. View registry digest must be valid on both sides and match
+    if !is_valid_registry_digest(expected.view_registry_digest)
+        || !is_valid_registry_digest(candidate.view_registry_digest)
+        || candidate.view_registry_digest != expected.view_registry_digest
+    {
         return CompatibilityResult::Incompatible(ContractBasisRefusal::IncompatibleViewRegistry {
             expected: expected.view_registry_digest,
             actual: candidate.view_registry_digest,
         });
     }
 
-    // 6. Capability registry digest must match
-    if candidate.capability_registry_digest != expected.capability_registry_digest {
+    // 6. Capability registry digest must be valid on both sides and match
+    if !is_valid_registry_digest(expected.capability_registry_digest)
+        || !is_valid_registry_digest(candidate.capability_registry_digest)
+        || candidate.capability_registry_digest != expected.capability_registry_digest
+    {
         return CompatibilityResult::Incompatible(
             ContractBasisRefusal::IncompatibleCapabilityRegistry {
                 expected: expected.capability_registry_digest,
@@ -1007,8 +1092,11 @@ pub fn check_compatibility(
         );
     }
 
-    // 7. Error registry digest must match
-    if candidate.error_registry_digest != expected.error_registry_digest {
+    // 7. Error registry digest must be valid on both sides and match
+    if !is_valid_registry_digest(expected.error_registry_digest)
+        || !is_valid_registry_digest(candidate.error_registry_digest)
+        || candidate.error_registry_digest != expected.error_registry_digest
+    {
         return CompatibilityResult::Incompatible(
             ContractBasisRefusal::IncompatibleErrorRegistry {
                 expected: expected.error_registry_digest,
@@ -1017,23 +1105,57 @@ pub fn check_compatibility(
         );
     }
 
-    // 8. Cost registry digest must match
-    if candidate.cost_registry_digest != expected.cost_registry_digest {
+    // 8. Cost registry digest must be valid on both sides and match
+    if !is_valid_registry_digest(expected.cost_registry_digest)
+        || !is_valid_registry_digest(candidate.cost_registry_digest)
+        || candidate.cost_registry_digest != expected.cost_registry_digest
+    {
         return CompatibilityResult::Incompatible(ContractBasisRefusal::IncompatibleCostRegistry {
             expected: expected.cost_registry_digest,
             actual: candidate.cost_registry_digest,
         });
     }
 
-    // 9. Producer release ID must be valid (non-empty)
-    if candidate.producer_release_id.trim().is_empty() {
+    // 9. Producer release IDs must be valid identifiers on both sides
+    if !is_valid_basis_identifier(&expected.producer_release_id) {
         return CompatibilityResult::Incompatible(ContractBasisRefusal::InvalidProducerRelease {
-            reason: "producer release ID cannot be empty".to_owned(),
+            reason: "server producer release ID is invalid".to_owned(),
+        });
+    }
+    if !is_valid_basis_identifier(&candidate.producer_release_id) {
+        return CompatibilityResult::Incompatible(ContractBasisRefusal::InvalidProducerRelease {
+            reason: "producer release ID is empty, oversized, or contains forbidden characters"
+                .to_owned(),
         });
     }
 
-    // 10. Check nightly compatibility if specified on both
+    // 10. Validate nightly identifiers and fail closed when server requires a pinned nightly
+    if let Some(expected_nightly) = &expected.accepted_nightly
+        && !is_valid_basis_identifier(expected_nightly)
+    {
+        return CompatibilityResult::Incompatible(ContractBasisRefusal::IncompatibleNightly {
+            required: expected_nightly.clone(),
+            actual: candidate.accepted_nightly.clone(),
+        });
+    }
+    if let Some(candidate_nightly) = &candidate.accepted_nightly
+        && !is_valid_basis_identifier(candidate_nightly)
+    {
+        return CompatibilityResult::Incompatible(ContractBasisRefusal::IncompatibleNightly {
+            required: expected
+                .accepted_nightly
+                .clone()
+                .unwrap_or_else(|| "valid-nightly-identifier".to_owned()),
+            actual: Some(candidate_nightly.clone()),
+        });
+    }
     match (&expected.accepted_nightly, &candidate.accepted_nightly) {
+        (Some(expected_nightly), None) => {
+            return CompatibilityResult::Incompatible(ContractBasisRefusal::IncompatibleNightly {
+                required: expected_nightly.clone(),
+                actual: None,
+            });
+        }
         (Some(expected_nightly), Some(candidate_nightly))
             if expected_nightly != candidate_nightly =>
         {
@@ -1113,10 +1235,24 @@ pub fn negotiate_basis_with_superseded(
     negotiate_basis(server_basis, client_basis)
 }
 
+/// Negotiates a shared `ContractBasis` while simultaneously enforcing superseded-registry
+/// freshness and exact canonical anchor freshness (`ERR-AGENT-SESSION-STALE-001`).
+pub fn negotiate_basis_at_anchor(
+    server_basis: &ContractBasis,
+    client_basis: &ContractBasis,
+    valid_at: &LedgerAnchor,
+    current: &LedgerAnchor,
+    superseded_digests: &[ContentDigest],
+) -> Result<ContractBasis, ContractBasisError> {
+    let agreed = negotiate_basis_with_superseded(server_basis, client_basis, superseded_digests)?;
+    refuse_stale_anchor(valid_at, current)?;
+    Ok(agreed)
+}
+
 /// Resolves an operation name against a negotiated basis (AOP-001..AOP-014).
 ///
 /// This is the decision-bearing `session.open` boundary: an operation is addressable
-/// only under a basis whose semantic protocol is exactly `fss/1`, and only by its
+/// only under a valid basis whose semantic protocol is exactly `fss/1`, and only by its
 /// registered canonical name. Unknown names fail closed with
 /// `ContractBasisRefusal::UnregisteredOperation` (`ERR-AGENT-PROTOCOL-001`) and
 /// deterministic remediation guidance; stable IDs (`AOP-001`) are never accepted as
@@ -1135,6 +1271,7 @@ pub fn registered_operation(
             },
         });
     }
+    validate_contract_basis(basis)?;
     let operation = AgentOperation::from_name(operation_name).map_err(|_| {
         ContractBasisError::IncompatibleBasis {
             refusal: ContractBasisRefusal::UnregisteredOperation {
@@ -1151,12 +1288,8 @@ pub fn registered_operation(
     Ok(operation)
 }
 
-/// Checks that a basis does not reference known tombstoned or superseded registry digests.
-///
-/// Fails closed with `ContractBasisError::StaleBasis` (`ERR-AGENT-SESSION-STALE-001`).
-pub fn check_basis_freshness(
+fn check_digests_against_tombstones(
     basis: &ContractBasis,
-    current_basis: &ContractBasis,
     tombstoned_digests: &[ContentDigest],
 ) -> Result<(), ContractBasisError> {
     for tombstone in tombstoned_digests {
@@ -1209,6 +1342,25 @@ pub fn check_basis_freshness(
             });
         }
     }
+    Ok(())
+}
+
+/// Checks that a basis is structurally valid and does not reference known tombstoned or
+/// superseded registry digests.
+///
+/// Fails closed with `ContractBasisError::StaleBasis` (`ERR-AGENT-SESSION-STALE-001`) on
+/// tombstoned digests or superseded ontology generations, and with `ERR-AGENT-PROTOCOL-001`
+/// on malformed basis inputs.
+pub fn check_basis_freshness(
+    basis: &ContractBasis,
+    current_basis: &ContractBasis,
+    tombstoned_digests: &[ContentDigest],
+) -> Result<(), ContractBasisError> {
+    validate_contract_basis(current_basis)?;
+    validate_contract_basis(basis)?;
+
+    check_digests_against_tombstones(basis, tombstoned_digests)?;
+    check_digests_against_tombstones(current_basis, tombstoned_digests)?;
 
     if basis.ontology_generation_id != current_basis.ontology_generation_id {
         return Err(ContractBasisError::StaleBasis {
@@ -1223,14 +1375,33 @@ pub fn check_basis_freshness(
     Ok(())
 }
 
-/// Refuses a stale basis anchor that is not strictly older than the active anchor,
-/// or that originates from a divergent site lineage.
+/// Refuses any stale, future, forked, or malformed basis anchor relative to `current`.
 ///
-/// Fails closed with `ContractBasisError::StaleBasis` (`ERR-AGENT-SESSION-STALE-001`).
+/// Only an exact valid match (`valid_at == current` with valid site lineage and non-zero,
+/// non-laboratory `state_root`) succeeds. Strictly older anchors, future anchors, divergent
+/// site lineages, forked `state_root`s, and diverged epoch vectors (`adapter_registry_epoch`,
+/// `schema_epoch`, `policy_epoch`, `privacy_epoch`) fail closed with
+/// `ContractBasisError::StaleBasis` (`ERR-AGENT-SESSION-STALE-001`).
 pub fn refuse_stale_anchor(
     valid_at: &LedgerAnchor,
     current: &LedgerAnchor,
 ) -> Result<(), ContractBasisError> {
+    if !is_valid_anchor(valid_at) {
+        return Err(ContractBasisError::StaleBasis {
+            reason: StaleBasisReason::StaleAnchor {
+                detail: "valid_at anchor lacks a valid site lineage or canonical state root"
+                    .to_owned(),
+            },
+        });
+    }
+    if !is_valid_anchor(current) {
+        return Err(ContractBasisError::StaleBasis {
+            reason: StaleBasisReason::StaleAnchor {
+                detail: "current anchor lacks a valid site lineage or canonical state root"
+                    .to_owned(),
+            },
+        });
+    }
     if valid_at.site_lineage != current.site_lineage {
         return Err(ContractBasisError::StaleBasis {
             reason: StaleBasisReason::StaleAnchor {
@@ -1241,17 +1412,72 @@ pub fn refuse_stale_anchor(
             },
         });
     }
-    if (valid_at.ledger_epoch, valid_at.commit_sequence)
-        >= (current.ledger_epoch, current.commit_sequence)
-    {
+    let valid_pos = (valid_at.ledger_epoch, valid_at.commit_sequence);
+    let current_pos = (current.ledger_epoch, current.commit_sequence);
+    if valid_pos < current_pos {
         return Err(ContractBasisError::StaleBasis {
             reason: StaleBasisReason::StaleAnchor {
                 detail: format!(
-                    "valid_at anchor ({}, {}) is not strictly older than current ({}, {})",
+                    "stale anchor: valid_at ({}, {}) is strictly older than current ({}, {})",
                     valid_at.ledger_epoch,
                     valid_at.commit_sequence,
                     current.ledger_epoch,
                     current.commit_sequence
+                ),
+            },
+        });
+    }
+    if valid_pos > current_pos {
+        return Err(ContractBasisError::StaleBasis {
+            reason: StaleBasisReason::StaleAnchor {
+                detail: format!(
+                    "future anchor: valid_at ({}, {}) is ahead of current ({}, {})",
+                    valid_at.ledger_epoch,
+                    valid_at.commit_sequence,
+                    current.ledger_epoch,
+                    current.commit_sequence
+                ),
+            },
+        });
+    }
+    if valid_at.state_root != current.state_root {
+        return Err(ContractBasisError::StaleBasis {
+            reason: StaleBasisReason::StaleAnchor {
+                detail: format!(
+                    "state root divergence at ({}, {}): valid_at {} != current {}",
+                    valid_at.ledger_epoch,
+                    valid_at.commit_sequence,
+                    valid_at.state_root,
+                    current.state_root
+                ),
+            },
+        });
+    }
+    if (
+        valid_at.adapter_registry_epoch,
+        valid_at.schema_epoch,
+        valid_at.policy_epoch,
+        valid_at.privacy_epoch,
+    ) != (
+        current.adapter_registry_epoch,
+        current.schema_epoch,
+        current.policy_epoch,
+        current.privacy_epoch,
+    ) {
+        return Err(ContractBasisError::StaleBasis {
+            reason: StaleBasisReason::StaleAnchor {
+                detail: format!(
+                    "epoch vector divergence at ({}, {}): valid_at (adapter={}, schema={}, policy={}, privacy={}) != current (adapter={}, schema={}, policy={}, privacy={})",
+                    valid_at.ledger_epoch,
+                    valid_at.commit_sequence,
+                    valid_at.adapter_registry_epoch,
+                    valid_at.schema_epoch,
+                    valid_at.policy_epoch,
+                    valid_at.privacy_epoch,
+                    current.adapter_registry_epoch,
+                    current.schema_epoch,
+                    current.policy_epoch,
+                    current.privacy_epoch,
                 ),
             },
         });

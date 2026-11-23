@@ -16,7 +16,8 @@ use std::error::Error;
 use fss_core::contract_basis::{
     CANONICAL_ONTOLOGY_GENERATION_ID, CANONICAL_PRODUCER_RELEASE_ID, CANONICAL_SEMANTIC_PROTOCOL,
     CONTRACT_BASIS_FORMAT_VERSION, CONTRACT_BASIS_MAGIC, CompatibilityResult, ContractBasisError,
-    ContractBasisRefusal, MAX_CONTRACT_BASIS_BINARY_BYTES, REFERENCE_CAPABILITY_REGISTRY_DIGEST,
+    ContractBasisRefusal, HYDRATION_RESPONSE_SCHEMA_DIGEST, MAX_CONTRACT_BASIS_BINARY_BYTES,
+    MAX_IDENTIFIER_LEN, PROBE_OPERATION_REGISTRY_DIGEST, REFERENCE_CAPABILITY_REGISTRY_DIGEST,
     REFERENCE_CONTRACT_BASIS_CANONICAL_DIGEST, REFERENCE_CONTRACT_BASIS_FREEZE_DIGEST,
     REFERENCE_CONTRACT_BASIS_GENERATION, REFERENCE_COST_REGISTRY_DIGEST,
     REFERENCE_ERROR_REGISTRY_DIGEST, REFERENCE_OPERATION_REGISTRY_DIGEST,
@@ -28,13 +29,15 @@ use fss_core::contract_basis::{
     SUPERSEDED_CONTRACT_BASIS_CANONICAL_DIGEST_CAPABILITIES_V3,
     SUPERSEDED_CONTRACT_BASIS_CANONICAL_DIGEST_COST_V1, SUPERSEDED_COST_REGISTRY_DIGEST_V1,
     SUPERSEDED_REGISTRY_DIGESTS, StaleBasisReason, check_basis_freshness, check_compatibility,
-    compute_registry_digests, decode_canonical_binary, encode_canonical_binary, negotiate_basis,
-    negotiate_basis_with_superseded, reference_contract_basis, refuse_stale_anchor,
-    superseded_registry_digests, validate_contract_basis,
+    compute_registry_digests, decode_canonical_binary, encode_canonical_binary,
+    is_valid_basis_identifier, is_valid_registry_digest, is_valid_schema_id, negotiate_basis,
+    negotiate_basis_at_anchor, negotiate_basis_with_superseded, reference_contract_basis,
+    refuse_stale_anchor, registered_operation, superseded_registry_digests,
+    validate_contract_basis,
 };
 use fss_core::{
     CanonicalDecode, CanonicalEncode, ContentDigest, ContractBasis, ContractBasisRegistryBytes,
-    LedgerAnchor, Sha256Hasher,
+    DigestAlgorithm, LedgerAnchor, Sha256Hasher,
 };
 
 #[test]
@@ -460,38 +463,100 @@ fn test_planted_bypass_stale_basis_superseded_ontology() -> Result<(), Box<dyn E
 
 #[test]
 fn test_planted_bypass_stale_anchor_refusal() -> Result<(), Box<dyn Error>> {
-    // Case 1: valid_at is not strictly older than current (same epoch and sequence)
-    let mut anchor_a = LedgerAnchor::genesis("site:delta");
-    anchor_a.ledger_epoch = 1;
-    anchor_a.commit_sequence = 100;
-    let mut anchor_b = LedgerAnchor::genesis("site:delta");
-    anchor_b.ledger_epoch = 1;
-    anchor_b.commit_sequence = 100;
-    let res1 = refuse_stale_anchor(&anchor_a, &anchor_b);
-    let err1 = res1.err().ok_or("expected stale anchor error")?;
-    assert_eq!(err1.error_id(), "ERR-AGENT-SESSION-STALE-001");
+    let mut current = LedgerAnchor::genesis("site:delta");
+    current.ledger_epoch = 1;
+    current.commit_sequence = 100;
 
-    // Case 2: valid_at is newer than current
-    let mut anchor_future = LedgerAnchor::genesis("site:delta");
-    anchor_future.ledger_epoch = 1;
+    // Case 1: exact matching valid canonical anchor succeeds
+    let exact = current.clone();
+    assert!(refuse_stale_anchor(&exact, &current).is_ok());
+
+    // Case 2: strictly older commit sequence is refused as stale (F2)
+    let mut older_seq = current.clone();
+    older_seq.commit_sequence = 99;
+    let err_older_seq = refuse_stale_anchor(&older_seq, &current)
+        .err()
+        .ok_or("expected stale anchor error for older commit_sequence")?;
+    assert_eq!(err_older_seq.error_id(), "ERR-AGENT-SESSION-STALE-001");
+
+    // Case 3: strictly older ledger epoch is refused as stale (F2)
+    let mut older_epoch = current.clone();
+    older_epoch.ledger_epoch = 0;
+    older_epoch.commit_sequence = 999;
+    let err_older_epoch = refuse_stale_anchor(&older_epoch, &current)
+        .err()
+        .ok_or("expected stale anchor error for older ledger_epoch")?;
+    assert_eq!(err_older_epoch.error_id(), "ERR-AGENT-SESSION-STALE-001");
+
+    // Case 4: future anchor is refused
+    let mut anchor_future = current.clone();
     anchor_future.commit_sequence = 105;
-    let res2 = refuse_stale_anchor(&anchor_future, &anchor_b);
-    let err2 = res2.err().ok_or("expected stale anchor error")?;
-    assert_eq!(err2.error_id(), "ERR-AGENT-SESSION-STALE-001");
+    let err_future = refuse_stale_anchor(&anchor_future, &current)
+        .err()
+        .ok_or("expected stale anchor error for future anchor")?;
+    assert_eq!(err_future.error_id(), "ERR-AGENT-SESSION-STALE-001");
 
-    // Case 3: divergent site lineage
-    let mut anchor_other_site = LedgerAnchor::genesis("site:divergent");
-    anchor_other_site.ledger_epoch = 1;
-    anchor_other_site.commit_sequence = 50;
-    let res3 = refuse_stale_anchor(&anchor_other_site, &anchor_b);
-    let err3 = res3.err().ok_or("expected lineage divergence error")?;
-    assert_eq!(err3.error_id(), "ERR-AGENT-SESSION-STALE-001");
+    // Case 5: divergent site lineage is refused
+    let mut anchor_other_site = current.clone();
+    anchor_other_site.site_lineage = "site:divergent".to_owned();
+    let err_site = refuse_stale_anchor(&anchor_other_site, &current)
+        .err()
+        .ok_or("expected lineage divergence error")?;
+    assert_eq!(err_site.error_id(), "ERR-AGENT-SESSION-STALE-001");
 
-    // Case 4: strictly older anchor succeeds
-    let mut anchor_older = LedgerAnchor::genesis("site:delta");
-    anchor_older.ledger_epoch = 1;
-    anchor_older.commit_sequence = 99;
-    assert!(refuse_stale_anchor(&anchor_older, &anchor_b).is_ok());
+    // Case 6: forked state_root at equal (epoch, sequence) is refused (F2)
+    let mut forked_root = current.clone();
+    forked_root.state_root = ContentDigest::sha256(b"forked:state_root");
+    let err_root = refuse_stale_anchor(&forked_root, &current)
+        .err()
+        .ok_or("expected state_root divergence error")?;
+    assert_eq!(err_root.error_id(), "ERR-AGENT-SESSION-STALE-001");
+
+    // Case 7: epoch vector divergence at equal (epoch, sequence) is refused (F2)
+    for field in 0..4 {
+        let mut diverged = current.clone();
+        match field {
+            0 => diverged.adapter_registry_epoch += 1,
+            1 => diverged.schema_epoch += 1,
+            2 => diverged.policy_epoch += 1,
+            _ => diverged.privacy_epoch += 1,
+        }
+        let err = refuse_stale_anchor(&diverged, &current)
+            .err()
+            .ok_or("expected epoch divergence error")?;
+        assert_eq!(err.error_id(), "ERR-AGENT-SESSION-STALE-001");
+    }
+
+    // Case 8: malformed anchors (zero state_root, laboratory state_root, empty lineage) are refused
+    let mut zero_root = current.clone();
+    zero_root.state_root = ContentDigest::new(DigestAlgorithm::Sha256, [0u8; 32]);
+    assert_eq!(
+        refuse_stale_anchor(&zero_root, &zero_root)
+            .err()
+            .ok_or("zero state_root must fail")?
+            .error_id(),
+        "ERR-AGENT-SESSION-STALE-001"
+    );
+
+    let mut lab_root = current.clone();
+    lab_root.state_root = ContentDigest::sha256(b"lab").with_laboratory(true);
+    assert_eq!(
+        refuse_stale_anchor(&lab_root, &lab_root)
+            .err()
+            .ok_or("laboratory state_root must fail")?
+            .error_id(),
+        "ERR-AGENT-SESSION-STALE-001"
+    );
+
+    let mut empty_lineage = current.clone();
+    empty_lineage.site_lineage = "   ".to_owned();
+    assert_eq!(
+        refuse_stale_anchor(&empty_lineage, &empty_lineage)
+            .err()
+            .ok_or("empty site_lineage must fail")?
+            .error_id(),
+        "ERR-AGENT-SESSION-STALE-001"
+    );
 
     Ok(())
 }
@@ -907,5 +972,351 @@ fn test_superseded_capabilities_v3_client_is_refused_as_stale() -> Result<(), Bo
             }
         })
     ));
+    Ok(())
+}
+
+/// F1: verify pinned contract-basis registry digests against the live repository registry files
+/// (never circularly against hardcoded constants alone), so registry drift cannot go undetected.
+#[test]
+fn test_pinned_registry_digests_match_live_repository_registries() -> Result<(), Box<dyn Error>> {
+    // 1. Live view registry bytes match REFERENCE_VIEW_REGISTRY_DIGEST bit-for-bit.
+    let views_bytes = include_bytes!("../../../architecture/agent_views.json");
+    assert_eq!(
+        ContentDigest::sha256(views_bytes).to_text(),
+        REFERENCE_VIEW_REGISTRY_DIGEST,
+        "architecture/agent_views.json bytes drifted from REFERENCE_VIEW_REGISTRY_DIGEST"
+    );
+
+    // 2. Live v1 public operation registry freezeDigest matches REFERENCE_OPERATION_REGISTRY_DIGEST.
+    let ops_v1_json = include_str!("../../../architecture/fss1_public_registry.v1.json");
+    assert!(
+        ops_v1_json.contains(&format!(
+            "\"freezeDigest\": \"{REFERENCE_OPERATION_REGISTRY_DIGEST}\""
+        )),
+        "architecture/fss1_public_registry.v1.json freezeDigest drifted from REFERENCE_OPERATION_REGISTRY_DIGEST"
+    );
+
+    // 3. Live v2 public operation registry freezeDigest matches PROBE_OPERATION_REGISTRY_DIGEST.
+    let ops_v2_json = include_str!("../../../architecture/fss1_public_registry.json");
+    assert!(
+        ops_v2_json.contains(&format!(
+            "\"freezeDigest\": \"{PROBE_OPERATION_REGISTRY_DIGEST}\""
+        )),
+        "architecture/fss1_public_registry.json freezeDigest drifted from PROBE_OPERATION_REGISTRY_DIGEST"
+    );
+
+    // 4. Live capability registry digest matches REFERENCE_CAPABILITY_REGISTRY_DIGEST.
+    let caps_json = include_str!("../../../architecture/capabilities.json");
+    assert!(
+        caps_json.contains(&format!(
+            "\"registryDigest\": \"{REFERENCE_CAPABILITY_REGISTRY_DIGEST}\""
+        )),
+        "architecture/capabilities.json registryDigest drifted from REFERENCE_CAPABILITY_REGISTRY_DIGEST"
+    );
+
+    // 5. Live operation cost registry digest (v2) matches REFERENCE_COST_REGISTRY_DIGEST.
+    let costs_toml = include_str!("../../../architecture/operation_cost_registry.toml");
+    assert!(
+        costs_toml.contains(&format!(
+            "registry_digest = \"{REFERENCE_COST_REGISTRY_DIGEST}\""
+        )),
+        "architecture/operation_cost_registry.toml registry_digest drifted from REFERENCE_COST_REGISTRY_DIGEST"
+    );
+
+    // 6. Live hydration profile pins the exact same base schema catalog, operation, and wrapper schema digests.
+    let hydration_profile = include_str!("../../../architecture/agent_hydration_profile.v2.json");
+    assert!(
+        hydration_profile.contains(&format!(
+            "\"baseSchemaCatalogDigest\": \"{REFERENCE_SCHEMA_CATALOG_DIGEST}\""
+        )),
+        "hydration profile baseSchemaCatalogDigest drifted from REFERENCE_SCHEMA_CATALOG_DIGEST"
+    );
+    assert!(
+        hydration_profile.contains(&format!(
+            "\"baseOperationRegistryDigest\": \"{REFERENCE_OPERATION_REGISTRY_DIGEST}\""
+        )),
+        "hydration profile baseOperationRegistryDigest drifted from REFERENCE_OPERATION_REGISTRY_DIGEST"
+    );
+    let hydration_schema = include_bytes!("../../../schemas/agent_evidence_hydration.v1.json");
+    assert_eq!(
+        ContentDigest::sha256(hydration_schema).to_text(),
+        HYDRATION_RESPONSE_SCHEMA_DIGEST,
+        "schemas/agent_evidence_hydration.v1.json drifted from HYDRATION_RESPONSE_SCHEMA_DIGEST"
+    );
+
+    // 7. All six reference registry digests must be valid non-zero non-laboratory digests.
+    let basis = reference_contract_basis();
+    for digest in [
+        basis.schema_catalog_digest,
+        basis.operation_registry_digest,
+        basis.view_registry_digest,
+        basis.capability_registry_digest,
+        basis.error_registry_digest,
+        basis.cost_registry_digest,
+    ] {
+        assert!(is_valid_registry_digest(digest));
+    }
+
+    Ok(())
+}
+
+/// F3: when the server pins `accepted_nightly = Some(...)`, a client omitting it (`None`)
+/// or presenting a different nightly must fail closed with `IncompatibleNightly`.
+#[test]
+fn test_planted_bypass_nightly_omission_and_mismatch_refused() -> Result<(), Box<dyn Error>> {
+    let mut server = reference_contract_basis();
+    server.accepted_nightly = Some("nightly-2026-08-31".to_owned());
+
+    // Client omits nightly completely -> MUST NOT bypass server requirement!
+    let client_omitted = reference_contract_basis();
+    assert_eq!(client_omitted.accepted_nightly, None);
+    match check_compatibility(&server, &client_omitted) {
+        CompatibilityResult::Incompatible(ContractBasisRefusal::IncompatibleNightly {
+            required,
+            actual,
+        }) => {
+            assert_eq!(required, "nightly-2026-08-31");
+            assert_eq!(actual, None);
+        }
+        other => {
+            return Err(format!(
+                "omitted nightly must be refused as IncompatibleNightly, got {other:?}"
+            )
+            .into());
+        }
+    }
+    let err = negotiate_basis(&server, &client_omitted)
+        .err()
+        .ok_or("negotiate_basis must refuse omitted nightly")?;
+    assert_eq!(err.error_id(), "ERR-AGENT-PROTOCOL-001");
+    let err_sup =
+        negotiate_basis_with_superseded(&server, &client_omitted, &superseded_registry_digests())
+            .err()
+            .ok_or("negotiate_basis_with_superseded must refuse omitted nightly")?;
+    assert_eq!(err_sup.error_id(), "ERR-AGENT-PROTOCOL-001");
+
+    // Client presents wrong nightly -> refused with actual = Some(...)
+    let mut client_wrong = reference_contract_basis();
+    client_wrong.accepted_nightly = Some("nightly-2026-09-01".to_owned());
+    match check_compatibility(&server, &client_wrong) {
+        CompatibilityResult::Incompatible(ContractBasisRefusal::IncompatibleNightly {
+            required,
+            actual,
+        }) => {
+            assert_eq!(required, "nightly-2026-08-31");
+            assert_eq!(actual.as_deref(), Some("nightly-2026-09-01"));
+        }
+        other => {
+            return Err(format!("mismatched nightly must be refused, got {other:?}").into());
+        }
+    }
+
+    // Matching nightly negotiates cleanly as Identical.
+    let mut client_match = reference_contract_basis();
+    client_match.accepted_nightly = Some("nightly-2026-08-31".to_owned());
+    assert_eq!(
+        check_compatibility(&server, &client_match),
+        CompatibilityResult::Identical
+    );
+    assert_eq!(negotiate_basis(&server, &client_match)?, server);
+
+    // Server without pinned nightly accepts valid client nightly with notes.
+    let unpinned_server = reference_contract_basis();
+    assert!(matches!(
+        check_compatibility(&unpinned_server, &client_match),
+        CompatibilityResult::CompatibleWithNotes { .. }
+    ));
+
+    Ok(())
+}
+
+/// F5: schema ID pattern/length enforcement and basis identifier validation.
+#[test]
+fn test_planted_bypass_schema_id_and_identifier_validation() {
+    assert!(is_valid_schema_id(SCHEMA_CONTRACT_BASIS));
+    assert!(is_valid_schema_id("fss.acquisition.session_checkpoint.v1"));
+    assert!(is_valid_schema_id("fss.agent_cognitive_envelope.v2"));
+    assert!(is_valid_schema_id("fss.canonical.v10"));
+
+    for bad_schema in [
+        "",
+        "agent_contract_basis.v1",
+        "other.agent_contract_basis.v1",
+        "fss..v1",
+        "fss.Agent.v1",
+        "fss.agent_contract_basis",
+        "fss.agent_contract_basis.v0",
+        "fss.agent_contract_basis.v01",
+        "fss.agent__basis.v1",
+        "fss.agent_basis_.v1",
+        "fss.1agent.v1",
+        "fss.agent_basis.v1 ",
+        "fss.agent_basis.v123456789",
+    ] {
+        assert!(
+            !is_valid_schema_id(bad_schema),
+            "bad schema ID must be refused: {bad_schema:?}"
+        );
+    }
+    let oversized_schema = format!("fss.{}.v1", "a".repeat(MAX_IDENTIFIER_LEN));
+    assert!(!is_valid_schema_id(&oversized_schema));
+
+    assert!(is_valid_basis_identifier("fss:release:v1"));
+    assert!(is_valid_basis_identifier("nightly-2026-08-31"));
+    for bad_id in [
+        "",
+        "   ",
+        " fss:release:v1",
+        "fss:release:v1 ",
+        "fss release v1",
+        "fss:release\x00v1",
+        "fss:release\nv1",
+        "fss:\u{202E}v1",
+    ] {
+        assert!(
+            !is_valid_basis_identifier(bad_id),
+            "bad identifier must be refused: {bad_id:?}"
+        );
+    }
+    let oversized_id = "x".repeat(MAX_IDENTIFIER_LEN + 1);
+    assert!(!is_valid_basis_identifier(&oversized_id));
+}
+
+/// F6: public decode, compatibility, freshness, negotiation, and operation resolution
+/// paths must all validate basis invariants and never silently accept malformed inputs.
+#[test]
+fn test_planted_bypass_public_decode_and_negotiate_reject_invalid_bases()
+-> Result<(), Box<dyn Error>> {
+    let valid = reference_contract_basis();
+
+    // 1. CanonicalDecode::from_canonical_bytes refuses bad protocol, oversized/bad nightly, zero & lab digests
+    let mut bad_proto = valid.clone();
+    bad_proto.semantic_protocol = "fss/9".to_owned();
+    let bad_proto_bytes = bad_proto.try_canonical_bytes()?;
+    assert!(ContractBasis::from_canonical_bytes(&bad_proto_bytes).is_err());
+
+    let mut bad_nightly = valid.clone();
+    bad_nightly.accepted_nightly = Some("nightly 2026".to_owned());
+    let bad_nightly_bytes = bad_nightly.try_canonical_bytes()?;
+    assert!(ContractBasis::from_canonical_bytes(&bad_nightly_bytes).is_err());
+
+    let mut zero_digest = valid.clone();
+    zero_digest.view_registry_digest = ContentDigest::new(DigestAlgorithm::Sha256, [0u8; 32]);
+    let zero_digest_bytes = zero_digest.try_canonical_bytes()?;
+    assert!(ContractBasis::from_canonical_bytes(&zero_digest_bytes).is_err());
+
+    let mut lab_digest = valid.clone();
+    lab_digest.cost_registry_digest = lab_digest.cost_registry_digest.with_laboratory(true);
+    // Laboratory-tainted digests must fail closed at encode time and never be silently laundered
+    // onto the wire as production digests.
+    assert!(lab_digest.try_canonical_bytes().is_err());
+    assert!(encode_canonical_binary(&lab_digest).is_err());
+    assert!(validate_contract_basis(&lab_digest).is_err());
+    assert!(matches!(
+        check_compatibility(&lab_digest, &lab_digest),
+        CompatibilityResult::Incompatible(ContractBasisRefusal::IncompatibleCostRegistry { .. })
+    ));
+
+    // 2. check_compatibility & negotiate_basis refuse matching invalid bases (never return Identical!)
+    assert!(matches!(
+        check_compatibility(&bad_proto, &bad_proto),
+        CompatibilityResult::Incompatible(ContractBasisRefusal::IncompatibleProtocol { .. })
+    ));
+    assert!(negotiate_basis(&bad_proto, &bad_proto).is_err());
+
+    assert!(matches!(
+        check_compatibility(&zero_digest, &zero_digest),
+        CompatibilityResult::Incompatible(ContractBasisRefusal::IncompatibleViewRegistry { .. })
+    ));
+    assert!(negotiate_basis(&zero_digest, &zero_digest).is_err());
+
+    assert!(matches!(
+        check_compatibility(&bad_nightly, &bad_nightly),
+        CompatibilityResult::Incompatible(ContractBasisRefusal::IncompatibleNightly { .. })
+    ));
+    assert!(negotiate_basis(&bad_nightly, &bad_nightly).is_err());
+
+    // 3. check_basis_freshness refuses malformed bases and tombstoned server basis
+    assert_eq!(
+        check_basis_freshness(&bad_proto, &valid, &[])
+            .err()
+            .ok_or("bad protocol must fail freshness")?
+            .error_id(),
+        "ERR-AGENT-PROTOCOL-001"
+    );
+    assert_eq!(
+        check_basis_freshness(&valid, &valid, &[valid.view_registry_digest])
+            .err()
+            .ok_or("tombstoned server basis must fail freshness")?
+            .error_id(),
+        "ERR-AGENT-SESSION-STALE-001"
+    );
+
+    // 4. registered_operation refuses invalid basis even when semantic_protocol == "fss/1"
+    assert_eq!(
+        registered_operation(&zero_digest, "session.open")
+            .err()
+            .ok_or("zero digest must fail registered_operation")?
+            .error_id(),
+        "ERR-AGENT-PROTOCOL-001"
+    );
+    assert_eq!(
+        registered_operation(&bad_nightly, "session.open")
+            .err()
+            .ok_or("bad nightly must fail registered_operation")?
+            .error_id(),
+        "ERR-AGENT-PROTOCOL-001"
+    );
+
+    Ok(())
+}
+
+/// F2 + F4: unified negotiation composes superseded-registry freshness, nightly checks,
+/// and exact canonical anchor freshness without contradictory error codes.
+#[test]
+fn test_negotiate_basis_at_anchor_composes_freshness_and_anchor_checks()
+-> Result<(), Box<dyn Error>> {
+    let mut server = reference_contract_basis();
+    server.accepted_nightly = Some("nightly-2026-08-31".to_owned());
+    let client = server.clone();
+    let superseded = superseded_registry_digests();
+
+    let mut current = LedgerAnchor::genesis("site:alpha");
+    current.ledger_epoch = 2;
+    current.commit_sequence = 42;
+
+    // Exact match succeeds.
+    assert_eq!(
+        negotiate_basis_at_anchor(&server, &client, &current, &current, &superseded)?,
+        server
+    );
+
+    // Stale anchor fails with ERR-AGENT-SESSION-STALE-001.
+    let mut stale_anchor = current.clone();
+    stale_anchor.commit_sequence = 41;
+    let err_anchor =
+        negotiate_basis_at_anchor(&server, &client, &stale_anchor, &current, &superseded)
+            .err()
+            .ok_or("stale anchor must fail")?;
+    assert_eq!(err_anchor.error_id(), "ERR-AGENT-SESSION-STALE-001");
+
+    // Tombstoned registry digest fails with ERR-AGENT-SESSION-STALE-001.
+    let mut stale_client = client.clone();
+    stale_client.cost_registry_digest = ContentDigest::parse(SUPERSEDED_COST_REGISTRY_DIGEST_V1)?;
+    let err_stale_reg =
+        negotiate_basis_at_anchor(&server, &stale_client, &current, &current, &superseded)
+            .err()
+            .ok_or("tombstoned cost registry must fail as stale")?;
+    assert_eq!(err_stale_reg.error_id(), "ERR-AGENT-SESSION-STALE-001");
+
+    // Omitted required nightly fails with ERR-AGENT-PROTOCOL-001.
+    let mut no_nightly_client = client;
+    no_nightly_client.accepted_nightly = None;
+    let err_nightly =
+        negotiate_basis_at_anchor(&server, &no_nightly_client, &current, &current, &superseded)
+            .err()
+            .ok_or("omitted required nightly must fail")?;
+    assert_eq!(err_nightly.error_id(), "ERR-AGENT-PROTOCOL-001");
+
     Ok(())
 }

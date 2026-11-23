@@ -88,7 +88,12 @@ impl<'a> ContractBasisRegistryBytes<'a> {
 
     /// Validates that required identity invariants are satisfied.
     pub fn validate(&self) -> Result<(), ContractError> {
-        if self.producer_release_id.is_empty() {
+        if !crate::contract_basis::is_valid_basis_identifier(self.producer_release_id) {
+            return Err(ContractError::InvalidIdentifier);
+        }
+        if let Some(nightly) = self.accepted_nightly
+            && !crate::contract_basis::is_valid_basis_identifier(nightly)
+        {
             return Err(ContractError::InvalidIdentifier);
         }
         Ok(())
@@ -115,12 +120,27 @@ impl ContractBasis {
 
     /// Validates that required identity invariants are satisfied.
     pub fn validate(&self) -> Result<(), ContractError> {
-        if self.producer_release_id.trim().is_empty()
-            || self.ontology_generation_id.trim().is_empty()
-            || !crate::hydration::valid_text(&self.producer_release_id)
-            || !crate::hydration::valid_text(&self.ontology_generation_id)
+        if self.semantic_protocol != crate::contract_basis::CANONICAL_SEMANTIC_PROTOCOL
+            || !crate::contract_basis::is_valid_basis_identifier(&self.producer_release_id)
+            || !crate::contract_basis::is_valid_basis_identifier(&self.ontology_generation_id)
+            || self
+                .accepted_nightly
+                .as_deref()
+                .is_some_and(|nightly| !crate::contract_basis::is_valid_basis_identifier(nightly))
         {
             return Err(ContractError::InvalidIdentifier);
+        }
+        for digest in [
+            self.schema_catalog_digest,
+            self.operation_registry_digest,
+            self.view_registry_digest,
+            self.capability_registry_digest,
+            self.error_registry_digest,
+            self.cost_registry_digest,
+        ] {
+            if !crate::contract_basis::is_valid_registry_digest(digest) {
+                return Err(ContractError::InvalidDigest);
+            }
         }
         Ok(())
     }
@@ -134,6 +154,19 @@ impl ContractBasis {
 
 impl CanonicalEncode for ContractBasis {
     fn encode_canonical(&self, encoder: &mut CanonicalEncoder) {
+        for digest in [
+            self.schema_catalog_digest,
+            self.operation_registry_digest,
+            self.view_registry_digest,
+            self.capability_registry_digest,
+            self.error_registry_digest,
+            self.cost_registry_digest,
+        ] {
+            if digest.is_laboratory() {
+                encoder.fail(ContractError::InvalidDigest);
+                return;
+            }
+        }
         encoder.text(&self.semantic_protocol);
         encoder.digest(self.schema_catalog_digest);
         encoder.text(&self.ontology_generation_id);
