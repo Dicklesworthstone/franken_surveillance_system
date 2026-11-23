@@ -20,6 +20,19 @@ These documents are normative design inputs for `franken_surveillance_system`. T
 
 The cross-project synthesis is [`../../FRANKENSTACK_DEEP_DIVE.md`](../../FRANKENSTACK_DEEP_DIVE.md). Machine-readable imports live in [`../../architecture/franken_imports.json`](../../architecture/franken_imports.json).
 
+## Assimilation admission dossiers
+
+Per-project companion admission records tracking mechanism-level assimilation status without upgrading unverified prose to production readiness:
+
+| Project | Admission dossier | Owning bead |
+|---|---|---|
+| Adjacent projects | [`ADJACENT_FRANKEN_PROJECTS_ADMISSION.md`](ADJACENT_FRANKEN_PROJECTS_ADMISSION.md) | `fss-x4a.27.48` (`DEEP-ADJACENT-001`) |
+| Doodlestein Self-Releaser | [`DOODLESTEIN_SELF_RELEASER_ADMISSION.md`](DOODLESTEIN_SELF_RELEASER_ADMISSION.md) | `fss-x4a.27.50` (`DEEP-DSR-001`) |
+| FrankenFS | [`FRANKENFS_ADMISSION.md`](FRANKENFS_ADMISSION.md) | `fss-x4a.27.51` |
+| FrankenSQLite | [`FRANKENSQLITE_ADMISSION.md`](FRANKENSQLITE_ADMISSION.md) | `fss-x4a.27.52` |
+| FrankenTorch | [`FRANKENTORCH_ADMISSION.md`](FRANKENTORCH_ADMISSION.md) | `fss-x4a.27.53` |
+| Franken Markdown | [`FRANKEN_MARKDOWN_ADMISSION.md`](FRANKEN_MARKDOWN_ADMISSION.md) | `fss-x4a.27.54` |
+
 ## Agent-system synthesis
 
 The per-project mechanisms are composed into one driver-facing system by:
