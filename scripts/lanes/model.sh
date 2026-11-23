@@ -12,3 +12,7 @@ if [[ -n "$TOOLCHAIN" ]]; then RUN=(rustup run "$TOOLCHAIN"); else RUN=(); fi
   --test inference_cli_contract \
   --test detector_cascade_cli_contract \
   --test watch_stream_detector_cli
+# TEST-MODEL-HOST-001 (`fss-x4a.28.10`, mandatory before GATE-050):
+# OOM, hang, crash, malformed output, cleanup, privacy proof family + GATE-050 manifest verifier.
+"${RUN[@]}" cargo --offline test -q -p fss-tensor \
+  --test test_model_host_001_proof_family

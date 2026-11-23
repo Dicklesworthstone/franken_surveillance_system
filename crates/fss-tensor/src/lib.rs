@@ -22,6 +22,8 @@ pub mod frame_pool;
 pub mod lineage;
 /// Integrated mechanical-sympathy, operation-cost witness, and benchmark proof doctrine (DOC-039).
 pub mod mechanical_sympathy;
+/// Registered proof family `TEST-MODEL-HOST-001` (OOM, hang, crash, malformed output, cleanup, privacy) and `GATE-050` verifier.
+pub mod model_host_proof;
 /// Shared generation-leased frame pyramids, cache-shaped tiling, and isolated accelerator host mediation (DOC-054).
 pub mod pyramid_accel;
 pub mod shape;
