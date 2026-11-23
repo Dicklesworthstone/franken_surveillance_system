@@ -26,6 +26,8 @@ pub mod mechanical_sympathy;
 pub mod model_host_proof;
 /// Shared generation-leased frame pyramids, cache-shaped tiling, and isolated accelerator host mediation (DOC-054).
 pub mod pyramid_accel;
+/// Hard 8-axis model resource envelopes and atomic reservation enforcement (`MODEL-INV-008`).
+pub mod resource_envelope;
 pub mod shape;
 pub mod storage;
 pub mod stride;
