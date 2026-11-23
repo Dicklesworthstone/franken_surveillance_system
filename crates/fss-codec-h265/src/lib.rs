@@ -61,6 +61,7 @@ pub mod cabac_tables;
 mod ctu;
 mod deblock;
 pub mod decoder;
+pub mod engine;
 mod inter;
 mod intra;
 pub mod nal;

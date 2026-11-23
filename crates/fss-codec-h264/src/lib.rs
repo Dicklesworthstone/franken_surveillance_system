@@ -53,6 +53,7 @@ mod cabac_tables;
 pub mod cavlc;
 mod deblock;
 pub mod decoder;
+pub mod engine;
 mod inter;
 pub mod intra;
 mod macroblock;
