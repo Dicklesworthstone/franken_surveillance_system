@@ -21,6 +21,7 @@ mkdir -p "$BUNDLE_DIR"
 
 e2e_step "unit_and_fault_campaign" \
     python3 -m unittest -v tests/test_fss_118_lab_media_differential_runner.py
+e2e_expect_exit "unit_and_fault_campaign" 0
 
 e2e_step "live_sealed_three_codec_differential_smoke" \
     python3 scripts/lab_media_differential_runner.py run \
@@ -30,9 +31,12 @@ e2e_step "live_sealed_three_codec_differential_smoke" \
         --generation 118 \
         --bundle-dir "$BUNDLE_DIR" \
         --surface cli
+e2e_expect_exit "live_sealed_three_codec_differential_smoke" 0
 
 e2e_step "offline_verify_bundle" \
     python3 scripts/lab_media_differential_runner.py verify-bundle "$BUNDLE_DIR"
+e2e_expect_exit "offline_verify_bundle" 0
+e2e_expect_json_field "published_bundle_verdict_pass" "$BUNDLE_DIR/manifest.json" ".verdict" '"pass"'
 
 e2e_step "negative_control_unauthorized_and_missing_oracle" \
     python3 -c '
@@ -56,5 +60,6 @@ d2 = json.loads(r2.stdout)
 assert d2["verdict"] == "unexercised" and d2["terminalState"] == "oracle_unavailable", d2
 print("negative_controls=ok unauthorized=exit1 oracle_unavailable=exit2")
 '
+e2e_expect_exit "negative_control_unauthorized_and_missing_oracle" 0
 
 e2e_summary

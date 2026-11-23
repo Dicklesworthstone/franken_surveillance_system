@@ -419,9 +419,9 @@ def verify_registry_allowlist_and_census(
         try:
             census = json.loads(census_path.read_text(encoding="utf-8"))
             lab_recs = {
-                str(r.get("name")): r
+                str(r.get("oracle") or ""): r
                 for r in (census.get("laboratoryOracles") or [])
-                if isinstance(r, dict)
+                if isinstance(r, dict) and r.get("oracle")
             }
             for oracle_name in sorted(excl_set):
                 rec = lab_recs.get(oracle_name)
@@ -441,6 +441,23 @@ def verify_registry_allowlist_and_census(
                             f"docs/source_census_registry.json#{oracle_name}",
                             f"census adoptionStatus={rec.get('adoptionStatus')!r}, expected 'excluded_lab_oracle_only'",
                             "Keep every F4 oracle marked excluded_lab_oracle_only in source census.",
+                        )
+                    if rec.get("provenanceClass") != "laboratory_oracle":
+                        _add_finding(
+                            findings,
+                            "ERR-DEP-F4-MISCLASSIFIED-001",
+                            f"docs/source_census_registry.json#{oracle_name}",
+                            f"census provenanceClass={rec.get('provenanceClass')!r}, expected 'laboratory_oracle'",
+                            "Keep every F4 oracle marked provenanceClass='laboratory_oracle' in source census.",
+                        )
+                    expected_row = seen_in_rows.get(oracle_name)
+                    if expected_row is not None and rec.get("registryRow") != expected_row:
+                        _add_finding(
+                            findings,
+                            "ERR-DEP-F4-MISCLASSIFIED-001",
+                            f"docs/source_census_registry.json#{oracle_name}",
+                            f"census registryRow={rec.get('registryRow')!r} != allowlist row {expected_row!r}",
+                            "Keep source_census_registry.json registryRow aligned with dependency_allowlist.toml.",
                         )
                     lic = str(rec.get("license") or "").strip()
                     if not lic or lic.upper() == "NOASSERTION":

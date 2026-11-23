@@ -121,14 +121,25 @@ class TestDepClassF4LaboratoryOracle(unittest.TestCase):
             self.assertIn("ERR-DEP-F4-LOCK-LEAK-001", codes2)
             self.assertIn("ERR-DEP-F4-BUILD-LEAK-001", codes2)
 
-            # 3. Enable `lab-oracle` in default features of fss-runtime.
+            # 3. Enable `lab-oracle` in default features of fss-runtime AND via another crate's dependencies.
             r3 = Path(tmp) / "repo_feat"
             shutil.copytree(base, r3)
             rt_toml = r3 / "crates" / "fss-runtime" / "Cargo.toml"
-            rt_toml.write_text(rt_toml.read_text(encoding="utf-8").replace("default = []", 'default = ["lab-oracle"]'), encoding="utf-8")
+            orig_rt = rt_toml.read_text(encoding="utf-8")
+            self.assertIn("lab-oracle = []", orig_rt)
+            rt_toml.write_text(orig_rt.replace("lab-oracle = []", 'default = ["lab-oracle"]\nlab-oracle = []', 1), encoding="utf-8")
             res3 = run_cli("verify", "--authority", "test", "--repo-root", str(r3), "--skip-cargo-metadata")
             self.assertEqual(res3.returncode, 1)
             self.assertEqual(json.loads(res3.stdout)["errorCode"], "ERR-DEP-F4-FEATURE-LEAK-001")
+
+            r3b = Path(tmp) / "repo_feat_dep"
+            shutil.copytree(base, r3b)
+            core_toml = r3b / "crates" / "fss-core" / "Cargo.toml"
+            with core_toml.open("a", encoding="utf-8") as fh:
+                fh.write('\n[dependencies]\nfss-runtime = { path = "../fss-runtime", features = ["lab-oracle"] }\n')
+            res3b = run_cli("verify", "--authority", "test", "--repo-root", str(r3b), "--skip-cargo-metadata")
+            self.assertEqual(res3b.returncode, 1)
+            self.assertEqual(json.loads(res3b.stdout)["errorCode"], "ERR-DEP-F4-FEATURE-LEAK-001")
 
             # 4. Weaken workspace foreign_runtime_role policy (IPC relabeling attempt).
             r4 = Path(tmp) / "repo_policy"
@@ -218,11 +229,24 @@ class TestDepClassF4LaboratoryOracle(unittest.TestCase):
             shutil.copytree(base, r4)
             cp = r4 / "docs" / "source_census_registry.json"
             cdoc = json.loads(cp.read_text(encoding="utf-8"))
-            cdoc["laboratoryOracles"] = [x for x in cdoc["laboratoryOracles"] if x.get("name") != "ffmpeg"]
+            cdoc["laboratoryOracles"] = [x for x in cdoc["laboratoryOracles"] if x.get("oracle") != "ffmpeg"]
             cp.write_text(json.dumps(cdoc, indent=2), encoding="utf-8")
             res4 = run_cli("verify", "--authority", "test", "--repo-root", str(r4), "--skip-cargo-metadata")
             self.assertEqual(res4.returncode, 1)
             self.assertEqual(json.loads(res4.stdout)["errorCode"], "ERR-DEP-F4-CENSUS-GAP-001")
+
+            # 5. Misaligned registryRow between census and dependency_allowlist.toml.
+            r5 = Path(tmp) / "r_census_row"
+            shutil.copytree(base, r5)
+            cp5 = r5 / "docs" / "source_census_registry.json"
+            cdoc5 = json.loads(cp5.read_text(encoding="utf-8"))
+            for x in cdoc5["laboratoryOracles"]:
+                if x.get("oracle") == "ffmpeg":
+                    x["registryRow"] = "DEP-ORACLE-001"
+            cp5.write_text(json.dumps(cdoc5, indent=2), encoding="utf-8")
+            res5 = run_cli("verify", "--authority", "test", "--repo-root", str(r5), "--skip-cargo-metadata")
+            self.assertEqual(res5.returncode, 1)
+            self.assertEqual(json.loads(res5.stdout)["errorCode"], "ERR-DEP-F4-MISCLASSIFIED-001")
 
     def test_05_authority_stale_cancel_secret_redaction_and_bundle_tamper(self) -> None:
         # 1. Blank authority refused fail-closed.
