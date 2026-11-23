@@ -34,6 +34,9 @@ pub mod temporal_validation;
 /// Complete finite clock-offset hypotheses over native moving-feature fits.
 pub mod temporal_alignment;
 
+/// Deterministic pure-Rust `SLO-CAL-001` calibration residual/time qualification & `GATE-070` verifier.
+pub mod slo_cal_001;
+
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub use bundle::{
