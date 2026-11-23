@@ -59,6 +59,8 @@ pub mod intra;
 mod macroblock;
 mod mb_cabac;
 mod mb_cavlc;
+/// Sealed offline FFmpeg decode & RTP/RTCP timestamp differential oracle (FSS-060).
+pub mod oracle;
 pub mod params;
 pub mod picture;
 pub mod rbsp;

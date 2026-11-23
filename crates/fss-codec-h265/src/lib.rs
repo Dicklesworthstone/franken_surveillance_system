@@ -65,6 +65,8 @@ pub mod engine;
 mod inter;
 mod intra;
 pub mod nal;
+/// Sealed offline FFmpeg decode & display-order timestamp differential oracle (FSS-060).
+pub mod oracle;
 pub mod params;
 pub mod picture;
 mod residual;
