@@ -20,6 +20,8 @@ pub mod error;
 pub mod frame_pool;
 /// Cryptographic and replay-verifiable source-to-tensor span/transform lineage (FSS-120).
 pub mod lineage;
+/// Integrated mechanical-sympathy, operation-cost witness, and benchmark proof doctrine (DOC-039).
+pub mod mechanical_sympathy;
 pub mod shape;
 pub mod storage;
 pub mod stride;
