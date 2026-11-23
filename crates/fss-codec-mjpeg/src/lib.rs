@@ -381,3 +381,6 @@ pub mod http_mjpeg;
 
 /// Complete native RGB reconstruction with explicit chroma and color-matrix semantics.
 pub mod color;
+
+/// Bounded, generation-leased pure-Rust JPEG/MJPEG reference decode vertical slice (`FSS-117`).
+pub mod engine;
