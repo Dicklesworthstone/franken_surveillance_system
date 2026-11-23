@@ -12,6 +12,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod lease;
 pub mod parameters;
 
 use fss_core::identity::MediaKind;

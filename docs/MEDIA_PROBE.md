@@ -1,6 +1,17 @@
 # Bounded media probing
 
-This is a reference implementation increment for **FSS-053** (`fss-x4a.12.2`). It extends the existing container-family probe with native AVC/HEVC configuration metadata. It does not close QL-MEDIA-001, TEST-MEDIA-MALFORMED-001 or GATE-040, and it does not establish camera or decoder support.
+This document specifies the bounded pure-Rust media probe engine for **FSS-053** (`fss-x4a.12.2`):
+allocation-free container-family probing (`fss_container::probe`), native AVC/HEVC configuration
+parameter probing across Annex-B, ISO-BMFF, and Matroska (`fss_container::probe::parameters`),
+generation-leased probing with stale-generation refusal and INV-010 derived-metadata provenance
+guards (`fss_container::probe::lease`), the deterministic malformed-media gauntlet
+(`crates/fss-container/tests/probe_malformed_gauntlet.rs`), and the `fss-probe` CLI + `QL-MEDIA-001`
+lane (`scripts/lanes/media.sh`).
+
+**No-Claim boundary:** Passing `FSS-053` probe tests and `QL-MEDIA-001` does not close aggregate
+media release gate `GATE-040` or `TEST-MEDIA-MALFORMED-001` across downstream decoders/demuxers,
+does not establish camera-family or decoder support, and is not coverage-guided fuzzing or a formal
+proof.
 
 ## Command
 
@@ -101,6 +112,24 @@ Delimiter scanning is linear in the inspected prefix. Cancellation is checked on
 
 `VideoParameters` borrows the exact parameter bytes through `ParameterSource`; Rust prevents those backing bytes being mutated or reused while the result is live. Debug output exposes ranges, not payloads. This lifetime binding is not a durable custody record: an ingest owner must still bind stream/configuration generations and retained source evidence before using metadata in its own publication protocol.
 
+## Generation leases and provenance guard (`probe::lease`)
+
+When callers probe live or rotated sources, `fss_container::probe::lease` wraps family and parameter
+probing with `SourceGenerationLease`, `probe_leased_family`, and `probe_leased_parameters`:
+
+- **Non-widening lease bounds:** `SourceGenerationLease::new` refuses zero generations, `max_bytes`
+  outside `1..=4096`, and any non-SHA-256, all-zero, or laboratory-quarantined expected prefix
+  digest. Requesting a wider `ProbeLimits` or `ParameterLimits` ceiling fails closed with
+  `ProbeLeaseError::LeaseLimitExceeded`.
+- **Pre- and post-probe generation revalidation:** Active stream generation is checked before
+  reading bytes and again after probing finishes. Any rotation or rollback fails closed with
+  `ProbeLeaseError::StaleGeneration`.
+- **Optional pinned prefix digest:** When `expected_prefix_digest` is supplied, the bounded prefix
+  window's SHA-256 digest must match before probing succeeds (`ProbeLeaseError::PrefixDigestMismatch`).
+- **INV-010 provenance guard:** Both `LeasedFamilyProbe` and `LeasedVideoParameters` carry the exact
+  SHA-256 digest of the inspected prefix and expose `may_claim_source_evidence() == false` so probed
+  metadata never inherits retained source-evidence custody.
+
 The cost boundary is the admitted source prefix plus at most 64 bounded native NAL inspections and one successful configuration parse, with the additional fixed container traversal bounds above. `inspected_bytes` is the consumed prefix extent, including a terminating Annex-B delimiter, the completed MP4 `moov` or the completed Matroska Tracks; skipped bounded container metadata remains within that extent. `inspected_units` counts complete units considered. These are inspection accounting, not measured CPU-time or decoding-cost claims.
 
 ## Exit statuses
@@ -122,20 +151,23 @@ Refusal of parameter extraction does not retract a separately established family
 
 ```sh
 cargo test --locked --offline -p fss-container --lib probe::
+cargo test --locked --offline -p fss-container --test probe_malformed_gauntlet
 cargo test --locked --offline -p fss-cli --bin fss-probe
 ```
 
-The focused contracts cover retained AVC baseline/cropped fixtures, retained HEVC Main/Main10 metadata, exact source ranges, budget-tail noninterference, one-byte-short and one-unit-short refusals, geometry ceilings, EOF-versus-budget behavior, all cancellation checkpoints, contradictory candidates, cross-codec header aliases, native corruption/unsupported refusal, three-/four-byte Annex-B delimiters, trailing zero bytes, short/interrupted stdin reads, escaped brands and failed stdout writes. Native execution and broader qualification remain separately evidenced; the presence of these tests is not a passing qualification claim.
+The focused contracts cover retained AVC baseline/cropped fixtures, retained HEVC Main/Main10 metadata, exact source ranges, budget-tail noninterference, one-byte-short and one-unit-short refusals, geometry ceilings, EOF-versus-budget behavior, all cancellation checkpoints, contradictory candidates, cross-codec header aliases, native corruption/unsupported refusal, three-/four-byte Annex-B delimiters, trailing zero bytes, short/interrupted stdin reads, escaped brands, failed stdout writes, generation-leased probing (stale-generation rotation/rollback, non-widening lease bounds, pinned prefix digest verification, cancellation under lease, and `may_claim_source_evidence() == false`), and the deterministic stacked-mutation gauntlet (`probe_malformed_gauntlet.rs`) across Annex-B, MP4, Matroska, MPEG-TS, JPEG, and explicit hostile headers. Native execution and broader qualification remain separately evidenced; the presence of these tests is not an aggregate `GATE-040` release claim.
 
 MP4 contracts additionally use retained baseline/cropped initializations and fragmented AVC/HEVC audio-plus-video fixtures, plus the independently retained HEVC Main/Main10 tuples. They exercise complete-moov release, exact original configuration spans, late-moov refusal, hidden/competing tracks, unsupported and encrypted entries, ordinary/extended/size-zero boxes, internal truncation, record-versus-native metadata contradictions, box/track ceilings and cancellation at every observed checkpoint. All fixture bytes are checked in; no foreign decoder or media tool runs in these tests.
 
 Matroska contracts use retained AVC/HEVC audio-plus-video files and an unknown-size live Segment, plus independently retained Main10/cropped parameter tuples. They cover complete-Tracks release, full-width track numbers, exact source spans, altered-tail noninterference, malformed later tracks, checksums, transformed-track refusal, unknown metadata sizes, parent-boundary crossings, record contradictions, element/track ceilings and cancellation at every observed checkpoint. CLI tests exercise successful metadata output, byte/unit exhaustion, EOF distinctions and exact input consumption on all three retained Matroska files.
 
-**Executed component verification (2026-11-15):** the pinned nightly-2026-08-31 toolchain compiled the core, packet and container libraries and both affected unit-test targets directly with `rustc` in Rust 2024 mode. The complete container library unit target passed **117 tests**, including all 12 new Matroska contracts and the existing MP4/Annex-B/demux regressions; the `fss-probe` unit target passed **16 tests**. A separately compiled `fss-probe` binary also passed 15 subprocess checks across the retained AVC, HEVC and live Matroska fixtures: successful metadata, exact prefix boundaries, short observed EOF and byte/NAL exhaustion. Pinned `rustfmt` and `git diff --check` also passed. These component results do not establish full Cargo/workspace CI or media qualification.
-
 ## Qualification
 
-`scripts/qualify.sh --lane media` runs `scripts/lanes/media.sh`, which drives the built binary rather
-than the library: the contract here is the exit status, so a lane that never execs the shipped path
-would prove nothing. It covers a matroska head, an ISO-BMFF head with a brand, a JPEG head, a short
-head (`10`), an unknown head (`11`) and an under-length `--parameters` prefix (`10`).
+`scripts/qualify.sh --lane media` runs `scripts/lanes/media.sh` (`QL-MEDIA-001`), which drives the
+built `fss-probe` binary rather than only the library: the contract here is both exit status and
+bounded diagnostic output. It covers family detection (Matroska, ISO-BMFF with brand, JPEG,
+MPEG-TS), typed refusals (short head `10`, short MPEG-TS budget `10`, unknown head `11`,
+contradictory head `12`, short `--parameters` prefix `10`, byte/unit limit exhaustion `14`, invalid
+CLI arguments `2`), and positive `--parameters` extraction across checked-in Annex-B AVC,
+fragmented MP4 AVC/HEVC, and Matroska AVC/live/HEVC fixtures. On failure, the lane prints captured
+stdout/stderr diagnostics rather than silencing them.
