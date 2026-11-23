@@ -371,6 +371,7 @@ mod tests {
     #[test]
     fn parses_families() {
         let r = parse(&args(&["families", "--json"]));
+        assert!(r.is_ok(), "parse failed: {r:?}");
         let Ok(o) = r else {
             return;
         };
@@ -396,6 +397,7 @@ mod tests {
             "--local-key",
             "--json",
         ]));
+        assert!(r.is_ok(), "parse failed: {r:?}");
         let Ok(o) = r else {
             return;
         };
@@ -418,10 +420,12 @@ mod tests {
     #[test]
     fn families_json_is_the_contract() {
         let r = parse(&args(&["families", "--json"]));
+        assert!(r.is_ok(), "parse failed: {r:?}");
         let Ok(o) = r else {
             return;
         };
         let j = run(&o);
+        assert!(j.is_ok(), "run failed: {j:?}");
         let Ok(j) = j else {
             return;
         };
@@ -435,10 +439,12 @@ mod tests {
         let r = parse(&args(&[
             "plan", "--family", "yi", "--fw", "2.1.0", "--json",
         ]));
+        assert!(r.is_ok(), "parse failed: {r:?}");
         let Ok(o) = r else {
             return;
         };
         let j = run(&o);
+        assert!(j.is_ok(), "run failed: {j:?}");
         let Ok(j) = j else {
             return;
         };
@@ -449,10 +455,28 @@ mod tests {
     #[test]
     fn wyze_sd_image_is_not_applicable() {
         let r = parse(&args(&["sd-image", "--family", "wyze_v4", "--json"]));
+        assert!(r.is_ok(), "parse failed: {r:?}");
         let Ok(o) = r else {
             return;
         };
         let j = run(&o);
+        assert!(j.is_ok(), "run failed: {j:?}");
+        let Ok(j) = j else {
+            return;
+        };
+        assert!(j.contains("\"outcome\":\"not_applicable\""));
+        assert!(j.contains("\"transport\":\"network_update\""));
+    }
+
+    #[test]
+    fn aosu_sd_image_is_not_applicable() {
+        let r = parse(&args(&["sd-image", "--family", "aosu_p1_max", "--json"]));
+        assert!(r.is_ok(), "parse failed: {r:?}");
+        let Ok(o) = r else {
+            return;
+        };
+        let j = run(&o);
+        assert!(j.is_ok(), "run failed: {j:?}");
         let Ok(j) = j else {
             return;
         };
@@ -461,16 +485,55 @@ mod tests {
     }
 
     #[test]
+    fn wyze_plan_requires_web_update_endpoint_and_plans_when_reachable() {
+        let blocked = parse(&args(&["plan", "--family", "wyze_v4", "--json"]));
+        assert!(blocked.is_ok(), "parse failed: {blocked:?}");
+        let Ok(o) = blocked else {
+            return;
+        };
+        let j = run(&o);
+        assert!(j.is_ok(), "run failed: {j:?}");
+        let Ok(j) = j else {
+            return;
+        };
+        assert!(j.contains("\"outcome\":\"blocked\""));
+        assert!(j.contains("\"prerequisite\":\"web_update_endpoint\""));
+
+        let ok = parse(&args(&[
+            "plan",
+            "--family",
+            "wyze_v4",
+            "--web-reachable",
+            "--json",
+        ]));
+        assert!(ok.is_ok(), "parse failed: {ok:?}");
+        let Ok(o) = ok else {
+            return;
+        };
+        let j = run(&o);
+        assert!(j.is_ok(), "run failed: {j:?}");
+        let Ok(j) = j else {
+            return;
+        };
+        assert!(j.contains("\"outcome\":\"planned\""));
+        assert!(j.contains("\"transport\":\"network_update\""));
+        assert!(j.contains("\"data_lane\":\"tutk_new\""));
+    }
+
+    #[test]
     fn yi_sd_image_is_deterministic() {
         let r = parse(&args(&["sd-image", "--family", "yi", "--json"]));
+        assert!(r.is_ok(), "parse failed: {r:?}");
         let Ok(o) = r else {
             return;
         };
         let j = run(&o);
+        assert!(j.is_ok(), "run failed: {j:?}");
         let Ok(j) = j else {
             return;
         };
         let again = run(&o);
+        assert!(again.is_ok(), "second run failed: {again:?}");
         let Ok(again) = again else {
             return;
         };

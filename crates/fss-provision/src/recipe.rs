@@ -188,6 +188,8 @@ impl CanonicalDecode for Prerequisite {
             3 => Ok(Self::WebUpdateEndpoint),
             4 => Ok(Self::LocalKey),
             5 => Ok(Self::OneTimePairing),
+            6 => Ok(Self::OwnerAccountToken),
+            7 => Ok(Self::TrustedTlsChain),
             _ => Err(ContractError::InvalidIdentifier),
         }
     }
@@ -558,7 +560,10 @@ const WYZE_STEPS: &[OnboardingStep] = &[
         StepKind::ServeOwnerCapsule,
         "serve the capsule over a TLS chain the stock cacert.pem validates",
     ),
-    OnboardingStep::new(StepKind::PowerOnForFlash, "power-cycle the unit so it resyncs"),
+    OnboardingStep::new(
+        StepKind::PowerOnForFlash,
+        "power-cycle the unit so it resyncs",
+    ),
     OnboardingStep::new(
         StepKind::VerifyPostFlash,
         "verify the installed generation and the tailnet endpoint after the reboot",
@@ -826,5 +831,33 @@ mod tests {
         );
         let mismatched = (bad.transport() == Transport::None) != bad.steps().is_empty();
         assert!(mismatched);
+    }
+
+    #[test]
+    fn prerequisite_canonical_round_trips_all_variants() {
+        let all = [
+            Prerequisite::SnPrefix,
+            Prerequisite::FirmwareVersion,
+            Prerequisite::WebUpdateEndpoint,
+            Prerequisite::LocalKey,
+            Prerequisite::OneTimePairing,
+            Prerequisite::OwnerAccountToken,
+            Prerequisite::TrustedTlsChain,
+        ];
+        for pre in all {
+            let mut enc = CanonicalEncoder::new();
+            pre.encode_canonical(&mut enc);
+            let bytes = enc.finish();
+            let mut dec = CanonicalDecoder::new(&bytes);
+            assert_eq!(Prerequisite::decode_canonical(&mut dec), Ok(pre));
+        }
+        for bad in [0u8, 8u8, 255u8] {
+            let buf = [bad];
+            let mut dec = CanonicalDecoder::new(&buf);
+            assert_eq!(
+                Prerequisite::decode_canonical(&mut dec),
+                Err(ContractError::InvalidIdentifier)
+            );
+        }
     }
 }

@@ -26,7 +26,28 @@ LISTEN_HOST="${LISTEN_HOST:-127.0.0.1}"
 LISTEN_PORT="${LISTEN_PORT:-18554}"
 ROOT="${ROOT:-/tmp/fss-e2e-wyze-${SENSOR}-$(date +%Y%m%dT%H%M%SZ)}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
-BIN="${BIN:-$(cd "$HERE/../.." && pwd)/target/debug}"
+if [ -z "${BIN:-}" ]; then
+  REPO_ROOT="$(cd "$HERE/../.." && pwd)"
+  if [ -x "$REPO_ROOT/target/rch-camera-bins/fss-capture-rtsp" ]; then
+    BIN="$REPO_ROOT/target/rch-camera-bins"
+  elif [ -x "$REPO_ROOT/target/debug/fss-capture-rtsp" ]; then
+    BIN="$REPO_ROOT/target/debug"
+  elif [ -x "${CARGO_TARGET_DIR:-/data/cargo-targets}/debug/fss-capture-rtsp" ]; then
+    BIN="${CARGO_TARGET_DIR:-/data/cargo-targets}/debug"
+  else
+    BIN="$REPO_ROOT/target/debug"
+  fi
+fi
+FSS_BIN="${FSS_BIN:-}"
+if [ -z "$FSS_BIN" ]; then
+  if [ -x "$BIN/fss" ]; then
+    FSS_BIN="$BIN/fss"
+  elif [ -x "${CARGO_TARGET_DIR:-/data/cargo-targets}/debug/fss" ]; then
+    FSS_BIN="${CARGO_TARGET_DIR:-/data/cargo-targets}/debug/fss"
+  else
+    FSS_BIN="$BIN/fss"
+  fi
+fi
 
 sha256_str() {
   if command -v sha256sum >/dev/null 2>&1; then
@@ -36,9 +57,10 @@ sha256_str() {
   fi
 }
 
-for b in fss-capture-rtsp fss-import-rtsp fss-event fss; do
+for b in fss-capture-rtsp fss-import-rtsp fss-event; do
   [ -x "$BIN/$b" ] || { echo "FATAL: missing binary $BIN/$b"; exit 1; }
 done
+[ -x "$FSS_BIN" ] || { echo "FATAL: missing binary $FSS_BIN"; exit 1; }
 [ -r "$UP_CRED" ] || { echo "FATAL: unreadable upstream cred file $UP_CRED"; exit 1; }
 
 mkdir -p "$ROOT"
@@ -123,7 +145,8 @@ for line in open(sys.argv[1], encoding="utf-8"):
     except ValueError:
         continue
     if rec.get("kind") == "window_durable":
-        print(rec["slot"], rec["root"], rec.get("pictures", "?"))
+        d = rec.get("detail", rec)
+        print(d["slot"], d["root"], d.get("pictures", "?"))
 PY
 cat "$ROOT/windows.txt"
 [ -s "$ROOT/windows.txt" ] || { echo "FATAL: no durable windows captured"; cat "$ROOT/capture.jsonl"; exit 1; }
@@ -151,19 +174,41 @@ while read -r SLOT WROOT _WPICS; do
   IMPORTS="$IMPORTS $ID"
 done < "$ROOT/windows.txt"
 
-echo "== 5. Pure-Rust H.264 decode + watch over retained real footage =="
+echo "== 5. Pure-Rust H.264 decode + watch + retain CoverageWitness over retained real footage =="
+WATCH_FAILS=0
 for ID in $IMPORTS; do
   TAG=$(echo "$ID" | cut -c8-19)
+  set +e
   "$BIN/fss-event" watch --root "$ROOT/deployment" --site "$SITE" --import-id "$ID" \
-    --interpretation ycbcr --zone yard:0,0,640,360 \
-    --report-out "$ROOT/watch-$TAG.json" > "$ROOT/watch-$TAG.log" 2>&1 || true
-  echo "  watch $ID:"
-  tail -5 "$ROOT/watch-$TAG.log"
+    --interpretation ycbcr --pixel-threshold 24 --min-region-pixels 64 \
+    --zone yard:0,0,640,360 \
+    --report-out "$ROOT/watch-$TAG.json" > "$ROOT/watch-$TAG.log" 2>&1
+  WRC=$?
+  set -e
+  if [ "$WRC" -eq 0 ] && [ -s "$ROOT/watch-$TAG.json" ]; then
+    COV_APP=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("coverage",{}).get("approval_digest",""))' "$ROOT/watch-$TAG.json")
+    FRAMES=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("frames_decoded",0))' "$ROOT/watch-$TAG.json")
+    echo "  watch $ID: rc=0 frames_decoded=$FRAMES coverage_approval=$COV_APP"
+    if [ -n "$COV_APP" ]; then
+      "$BIN/fss-event" watch --root "$ROOT/deployment" --site "$SITE" --import-id "$ID" \
+        --interpretation ycbcr --pixel-threshold 24 --min-region-pixels 64 \
+        --zone yard:0,0,640,360 --retain-coverage "$COV_APP" \
+        --report-out "$ROOT/watch-$TAG-retained.json" > "$ROOT/watch-$TAG-retain.log" 2>&1
+      COV_STATUS=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("coverage",{}).get("coverage_status",""))' "$ROOT/watch-$TAG-retained.json")
+      echo "    coverage retained: status=$COV_STATUS"
+    fi
+  else
+    echo "  watch $ID (rc=$WRC):"
+    tail -n 10 "$ROOT/watch-$TAG.log"
+    WATCH_FAILS=$((WATCH_FAILS + 1))
+  fi
 done
+echo "  watch_failures=$WATCH_FAILS"
+[ "$WATCH_FAILS" -eq 0 ] || { echo "FATAL: $WATCH_FAILS fss-event watch invocation(s) failed"; exit 1; }
 
 echo "== 6. Orient SituationFrame & CoverageWitness =="
-"$BIN/fss" session orient --root "$ROOT/deployment" --json > "$ROOT/orient.json"
-head -40 "$ROOT/orient.json"
+"$FSS_BIN" session orient --root "$ROOT/deployment" --json > "$ROOT/orient.json"
+head -n 40 "$ROOT/orient.json"
 
 if [ "$RUN_GAP_TEST" = 1 ]; then
   echo "== 7. Negative test: drop upstream bridge mid-capture -> assert explicit shortfall (NO silent continuity) =="
@@ -185,7 +230,7 @@ if [ "$RUN_GAP_TEST" = 1 ]; then
   GAP_RC=$?
   set -e
   echo "  gap-capture exit code=$GAP_RC (expected non-zero shortfall/interruption, NOT silent success)"
-  tail -5 "$ROOT/gap-capture.jsonl" "$ROOT/gap-capture.err"
+  tail -n 5 "$ROOT/gap-capture.jsonl" "$ROOT/gap-capture.err"
   [ "$GAP_RC" -ne 0 ] || { echo "FATAL: gap capture exited 0 despite mid-stream drop!"; exit 1; }
 fi
 

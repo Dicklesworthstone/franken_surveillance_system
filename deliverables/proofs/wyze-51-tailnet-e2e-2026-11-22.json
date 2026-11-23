@@ -1,0 +1,100 @@
+{
+  "schema": "fss.wyze_live_e2e_proof.v1",
+  "captured_utc": "2026-11-23T04:05:48Z",
+  "camera": {
+    "sensor_id": "wyze-51",
+    "lan_ip": "192.168.4.51",
+    "mac": "80:48:2c:4b:cf:0b",
+    "rtsp_path": "/stream1",
+    "observed_h264_profile_level_id": "640029",
+    "observed_sps_bytes": 38,
+    "observed_pps_bytes": 4,
+    "observed_ssrc_hex": "6E83706F",
+    "observed_payload_type": 96,
+    "audio_discarded_per_goal_009": true
+  },
+  "tailnet_bridge": {
+    "script": "deliverables/scripts/wyze_rtsp_bridge.py",
+    "listen_endpoint": "100.91.120.17:18554",
+    "tailscale_interface": "tailscale0",
+    "downstream_auth": "Digest SHA-256 qop=auth",
+    "concurrent_second_viewer_verified": true,
+    "concurrent_viewer_rtp_packets": 15,
+    "concurrent_viewer_rtp_bytes": 15848,
+    "upstream_epoch": 1,
+    "reconnect_count": 0
+  },
+  "capture_rtsp": {
+    "binary": "fss-capture-rtsp",
+    "approval_digest": "sha256:00a00a4d81107915ef93417d89b248f4e159e2635058c4e64720da7a4134229b",
+    "requested_pictures": 90,
+    "durable_windows": [
+      {
+        "ordinal": 0,
+        "slot": "fssa1-a431de16b3c080ffab3d88cdbbd2b3ab6021712fa895372707891be9a46477f0-w-0000000000000000",
+        "root": "sha256:6f5b52c054d766f11a8a1b9ad7e76637bfa92a2d4f3b2fb00458e0469434275d",
+        "pictures": 30
+      },
+      {
+        "ordinal": 1,
+        "slot": "fssa1-a431de16b3c080ffab3d88cdbbd2b3ab6021712fa895372707891be9a46477f0-w-0000000000000001",
+        "root": "sha256:6e92e20efbbafac98ca78ce84f93bc2d1d9170d3f8b68664d096fe4cf7d498af",
+        "pictures": 30
+      },
+      {
+        "ordinal": 2,
+        "slot": "fssa1-a431de16b3c080ffab3d88cdbbd2b3ab6021712fa895372707891be9a46477f0-w-0000000000000002",
+        "root": "sha256:ccf139aade6e1f5cda55646c0cbfc626a15b934611c2cafb73716a67b5e65deb",
+        "pictures": 30
+      }
+    ]
+  },
+  "import_and_pure_rust_decode": {
+    "binaries": ["fss-import-rtsp", "fss-event"],
+    "site": "home-lab",
+    "resolution": "640x360",
+    "total_frames_decoded": 90,
+    "watch_failures": 0,
+    "windows": [
+      {
+        "import_identity": "sha256:4893dfbfa0a1173c9d97eef1668323cb64f4f14a7fd20b4b26153d748f488ad0",
+        "frames_decoded": 30,
+        "coverage_approval": "sha256:6dfdc64eeb62baa29ea6c920b42820079ccffa3281207c8887f914583b367aa5",
+        "coverage_status": "retained"
+      },
+      {
+        "import_identity": "sha256:aa330dd5573dd0b482059ca790586065a6ae637a90e9fb910e763a9614a87202",
+        "frames_decoded": 30,
+        "coverage_approval": "sha256:7b3d6abe7cd25745393fa26054879cd2e550bf4a4841acfdf6ed882a31a340d4",
+        "coverage_status": "retained"
+      },
+      {
+        "import_identity": "sha256:d4a1e7893886f8cfca642c42635cfa96016db611174cf7ba4698e39a763ed411",
+        "frames_decoded": 30,
+        "coverage_approval": "sha256:1e8725f6a31794bca45d94d30d46c04f89f3b1b1ae698ee320c29f31059ef9ee",
+        "coverage_status": "retained"
+      }
+    ]
+  },
+  "session_orient": {
+    "binary": "fss",
+    "operation_id": "AOP-003",
+    "effective_view_id": "AVIEW-002",
+    "capsule_sequence": 102,
+    "authority_root": "sha256:2c3719ee2e5cff106838ff872e360332a39c59a9294b23de7cef4b2adba16c32",
+    "situation_frame_id": "frame:56f0f3c591b569da83425e91839d18e3",
+    "world_envelope_id": "worlds:892403dc0ebfc83c550b2eb0b9cb6f0b",
+    "coverage_honesty": "explicitly records capture_time_unknown for all 3 wyze-51 zone:yard imports (no fabricated wall-clock coverage)"
+  },
+  "negative_gap_control": {
+    "requested_pictures": 400,
+    "mid_stream_disconnect_exit_code": 1,
+    "error_id": "ERR-CAPTURE-RTSP-SOURCE-001",
+    "complete": false,
+    "capture_continuity": false,
+    "peer_eof": true,
+    "silent_continuity": false
+  },
+  "e2e_exit_code": 0,
+  "concurrent_viewer_exit_code": 0
+}

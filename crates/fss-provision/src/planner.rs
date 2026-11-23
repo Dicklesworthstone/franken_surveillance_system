@@ -491,9 +491,9 @@ mod tests {
             .with_sn_prefix("YIHC_Y_2_0")
             .with_firmware_version("2.1.0");
         let plan = planner().plan(&obs);
-        let plan = match plan {
-            Ok(p) => p,
-            Err(_) => return,
+        assert!(plan.is_ok(), "yi plan failed: {plan:?}");
+        let Ok(plan) = plan else {
+            return;
         };
         assert_eq!(plan.control(), ControlMode::Flashed);
         assert_eq!(plan.transport(), Transport::SdImage);
@@ -525,19 +525,27 @@ mod tests {
     }
 
     #[test]
-    fn wyze_is_locked_software_with_a_live_data_lane() {
-        let obs = CameraObservation::for_family(CameraFamily::WyzeV4);
-        let plan = planner().plan(&obs);
-        let plan = match plan {
-            Ok(p) => p,
-            Err(_) => return,
+    fn wyze_requires_web_update_endpoint_and_preserves_live_data_lane() {
+        let without = CameraObservation::for_family(CameraFamily::WyzeV4);
+        assert_eq!(
+            planner().plan(&without),
+            Err(ProvisionError::MissingPrerequisite(
+                Prerequisite::WebUpdateEndpoint
+            ))
+        );
+        let with = CameraObservation::for_family(CameraFamily::WyzeV4).with_web_update_reachable();
+        let plan = planner().plan(&with);
+        assert!(plan.is_ok(), "wyze plan with endpoint failed: {plan:?}");
+        let Ok(plan) = plan else {
+            return;
         };
-        assert_eq!(plan.control(), ControlMode::LaneIngest);
+        assert_eq!(plan.control(), ControlMode::Flashed);
         assert_eq!(plan.transport(), Transport::NetworkUpdate);
-        assert!(plan.steps().is_empty());
+        assert!(!plan.steps().is_empty());
         assert!(plan.image().is_none());
         assert_eq!(plan.data_lane(), DataLane::TutkNew);
         assert_eq!(plan.friction_class(), FrictionClass::FLocked);
+        assert!(plan.verify());
     }
 
     #[test]
@@ -550,9 +558,9 @@ mod tests {
         let with =
             CameraObservation::for_family(CameraFamily::AosUP1Max).with_local_key_available();
         let plan = planner().plan(&with);
-        let plan = match plan {
-            Ok(p) => p,
-            Err(_) => return,
+        assert!(plan.is_ok(), "aosu plan failed: {plan:?}");
+        let Ok(plan) = plan else {
+            return;
         };
         assert_eq!(plan.control(), ControlMode::LaneIngest);
         assert_eq!(plan.data_lane(), DataLane::Tuya35);
@@ -570,9 +578,9 @@ mod tests {
         let with =
             CameraObservation::for_family(CameraFamily::OpenIPCClassA).with_web_update_reachable();
         let plan = planner().plan(&with);
-        let plan = match plan {
-            Ok(p) => p,
-            Err(_) => return,
+        assert!(plan.is_ok(), "openipc plan failed: {plan:?}");
+        let Ok(plan) = plan else {
+            return;
         };
         assert_eq!(plan.control(), ControlMode::Flashed);
         assert!(plan.software_wireless());
@@ -584,9 +592,9 @@ mod tests {
     fn generic_standards_is_standards_ingest() {
         let obs = CameraObservation::for_family(CameraFamily::GenericStandards);
         let plan = planner().plan(&obs);
-        let plan = match plan {
-            Ok(p) => p,
-            Err(_) => return,
+        assert!(plan.is_ok(), "generic_standards plan failed: {plan:?}");
+        let Ok(plan) = plan else {
+            return;
         };
         assert_eq!(plan.control(), ControlMode::StandardsIngest);
         assert_eq!(plan.data_lane(), DataLane::Rtsp);
@@ -607,9 +615,9 @@ mod tests {
         let plan_a = planner().plan(&a);
         let plan_b = planner().plan(&b);
         let plan_c = planner().plan(&c);
-        let (plan_a, plan_b, plan_c) = match (plan_a, plan_b, plan_c) {
-            (Ok(x), Ok(y), Ok(z)) => (x, y, z),
-            _ => return,
+        assert!(plan_a.is_ok() && plan_b.is_ok() && plan_c.is_ok());
+        let (Ok(plan_a), Ok(plan_b), Ok(plan_c)) = (plan_a, plan_b, plan_c) else {
+            return;
         };
         assert_eq!(plan_a.plan_digest(), plan_b.plan_digest());
         assert_ne!(plan_a.plan_digest(), plan_c.plan_digest());
