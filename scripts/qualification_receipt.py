@@ -78,12 +78,38 @@ def is_atomic_temp_name(name: str) -> bool:
     """True when ``name`` has the shape of an atomic_write_bytes temp file (possibly a crash leftover)."""
     return ATOMIC_TEMP_NAME_RE.fullmatch(name) is not None
 
+
+def safe_bundle_path(bundle_dir: Path | str, rel: Any) -> Path | None:
+    """Resolve a bundle-relative path strictly inside ``bundle_dir``.
+
+    Refuses non-strings, empty paths, absolute paths, backslash separators,
+    and any ``..`` or symlink resolution that escapes ``bundle_dir``.
+    """
+    if not isinstance(rel, str) or not rel or rel.startswith("/") or "\\" in rel:
+        return None
+    base = Path(bundle_dir).resolve()
+    cand = (base / rel).resolve()
+    try:
+        cand.relative_to(base)
+    except ValueError:
+        return None
+    return cand
+
+# Maps every `scripts/qualify.sh` lane profile name to its canonical lane ID registered in
+# `architecture/local_qualification.toml` and `architecture/release_qualification.json`
+# (REL-INV-001 bijection). DSR sub-lanes (`custody`, `security`, `perf`, `reference`, `native`)
+# also retain their dedicated `QL-CUSTODY-001` / `QL-SECURITY-001` / `QL-PERF-001` /
+# `QL-REFERENCE-001` / `QL-NATIVE-001` receipts under `$RECEIPT_DIR/lane-bundle-<stem>/`.
 LANE_IDS = {
     "policy": "QL-POLICY-001", "docs": "QL-POLICY-001", "rust": "QL-RUST-001",
     "full": "QL-RUST-001", "lab": "QL-LAB-001", "adapter": "QL-ADAPTER-001",
     "media": "QL-MEDIA-001", "archive": "QL-ARCHIVE-001", "model": "QL-MODEL-001",
     "geometry": "QL-GEOMETRY-001", "threat": "QL-THREAT-001", "agent": "QL-AGENT-001",
-    "privacy": "QL-PRIVACY-001", "release-preflight": "QL-RELEASE-001", "release": "QL-RELEASE-001",
+    "privacy": "QL-PRIVACY-001",
+    "custody": "QL-RELEASE-001", "security": "QL-PRIVACY-001", "perf": "QL-RUST-001",
+    "reference": "QL-LAB-001", "native": "QL-RELEASE-001",
+    "linux-native": "QL-LINUX-001", "macos-native": "QL-MACOS-001", "windows-native": "QL-WINDOWS-001",
+    "release-preflight": "QL-RELEASE-001", "release": "QL-RELEASE-001",
 }
 
 

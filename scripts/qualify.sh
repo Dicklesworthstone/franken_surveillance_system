@@ -77,6 +77,11 @@ fi
 RUSTC_WRAPPER_DIR="$(mktemp -d "${TMPDIR:-/tmp}/fss-rustc-seal.XXXXXX")"
 FSS_RUSTC_LOG="$(mktemp "${TMPDIR:-/tmp}/fss-rustc-log.XXXXXX")"
 export FSS_RUSTC_LOG
+cleanup_rustc_wrapper() {
+  rm -f "${FSS_RUSTC_LOG:-}" "${RUSTC_WRAPPER_DIR:-}/rustc" 2>/dev/null || true
+  rmdir "${RUSTC_WRAPPER_DIR:-}" 2>/dev/null || true
+}
+trap cleanup_rustc_wrapper EXIT
 {
   echo '#!/usr/bin/env bash'
   echo 'set -Eu'
@@ -100,7 +105,7 @@ WRITE_RECEIPT=1
 usage() {
   cat >&2 <<'USAGE'
 Usage: scripts/qualify.sh [--lane LANE] [--receipt-dir DIR] [--no-receipt]
-       scripts/qualify.sh [policy|docs|rust|full|lab|adapter|media|archive|model|geometry|threat|agent|privacy|release-preflight|release]
+       scripts/qualify.sh [policy|docs|rust|full|lab|adapter|media|archive|model|geometry|threat|agent|privacy|custody|security|perf|reference|native|linux-native|macos-native|windows-native|release-preflight|release]
        scripts/qualify.sh --recording-lifecycle
 
 The repository-local qualifier is the semantic qualification entrypoint. Doodlestein
@@ -108,8 +113,10 @@ Self-Releaser executes it from clean, exact source/sibling snapshots on controll
 Workflow YAML is a portable supplementary job graph and contains no unique release authority.
 --recording-lifecycle runs supplemental locked, offline recorder, review, and event contracts.
 
-Implemented now: policy, docs, rust, full, release-preflight, release.
-Claim-specific lanes fail closed until their dedicated Rust harness exists under scripts/lanes/.
+Implemented now: policy, docs, rust, full, release-preflight, release, plus claim/reusable lanes
+under scripts/lanes/ (lab, adapter, media, archive, model, geometry, threat, agent, privacy,
+custody, security, perf, reference, native, linux-native, macos-native, windows-native).
+Any missing lane script fails closed.
 USAGE
 }
 
@@ -119,11 +126,16 @@ while (($#)); do
     --receipt-dir) RECEIPT_DIR="${2:?missing directory after --receipt-dir}"; shift 2 ;;
     --no-receipt) WRITE_RECEIPT=0; shift ;;
     -h|--help) usage; exit 0 ;;
-    policy|docs|rust|full|lab|adapter|media|archive|model|geometry|threat|agent|privacy|release-preflight|release)
+    policy|docs|rust|full|lab|adapter|media|archive|model|geometry|threat|agent|privacy|custody|security|perf|reference|native|linux-native|macos-native|windows-native|release-preflight|release)
       LANE="$1"; shift ;;
     *) printf 'unknown argument or lane: %s\n' "$1" >&2; usage; exit 4 ;;
   esac
 done
+
+case "$LANE" in
+  policy|docs|rust|full|lab|adapter|media|archive|model|geometry|threat|agent|privacy|custody|security|perf|reference|native|linux-native|macos-native|windows-native|release-preflight|release) ;;
+  *) printf 'unknown qualification lane: %s\n' "$LANE" >&2; usage; exit 4 ;;
+esac
 
 cd "$ROOT"
 started_ns="$(python3 - <<'PY'
@@ -361,7 +373,10 @@ policy_lane() {
   run e2e-selftest-via-runner env FSS_E2E_LOG_DIR="$RECEIPT_DIR/e2e-logs" bash scripts/e2e/run.sh scripts/e2e/selftest.sh
   run diff-check git diff --check
   run shell-syntax bash -n scripts/qualify.sh scripts/release_qualify.sh scripts/publish_to_github.sh \
-    scripts/e2e/run.sh scripts/e2e/lib.sh scripts/e2e/selftest.sh
+    scripts/e2e/run.sh scripts/e2e/lib.sh scripts/e2e/selftest.sh \
+    scripts/lanes/custody.sh scripts/lanes/security.sh scripts/lanes/perf.sh \
+    scripts/lanes/reference.sh scripts/lanes/native.sh \
+    scripts/lanes/linux_native.sh scripts/lanes/macos_native.sh scripts/lanes/windows_native.sh
   run python-syntax env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 -m py_compile \
     scripts/check-policy.py scripts/dependency_audit.py scripts/manifest_audit.py scripts/stable_id_audit.py \
     scripts/schema_validate.py scripts/slo_validate.py scripts/architecture_registry_consistency.py \
@@ -403,12 +418,19 @@ rust_lane() {
 }
 
 claim_lane() {
-  local script="$ROOT/scripts/lanes/${LANE}.sh"
+  local script_stem="${LANE//-/_}"
+  local script="$ROOT/scripts/lanes/${script_stem}.sh"
   policy_lane
   if [[ ! -x "$script" ]]; then
     printf 'qualification lane %s is specified but not implemented: %s is absent\n' "$LANE" "$script" >&2
     final_status="failed"
     return 2
+  fi
+  local lane_bundle_dir="$RECEIPT_DIR/lane-bundle-${script_stem}"
+  mkdir -p "$lane_bundle_dir"
+  local env_var="FSS_${script_stem^^}_BUNDLE_DIR"
+  if [[ -z "${!env_var:-}" ]]; then
+    export "$env_var=$lane_bundle_dir"
   fi
   run "$LANE" "$script"
 }
@@ -469,6 +491,7 @@ PY
       ((rc != 0)) || rc=1
     fi
   fi
+  cleanup_rustc_wrapper
   exit "$rc"
 }
 trap finalize EXIT
@@ -497,7 +520,7 @@ case "$LANE" in
   docs) docs_lane ;;
   rust) policy_lane; rust_lane ;;
   full) policy_lane; rust_lane; "$ROOT/scripts/lanes/media.sh"; "$ROOT/scripts/lanes/archive.sh" ;;
-  lab|adapter|media|archive|model|geometry|threat|agent|privacy) claim_lane ;;
+  lab|adapter|media|archive|model|geometry|threat|agent|privacy|custody|security|perf|reference|native|linux-native|macos-native|windows-native) claim_lane ;;
   release-preflight) policy_lane; clean_tree_lane; rust_lane ;;
   release) policy_lane; rust_lane; "$ROOT/scripts/lanes/media.sh"; "$ROOT/scripts/lanes/archive.sh"; clean_tree_lane ;;
   *) printf 'unknown qualification lane: %s\n' "$LANE" >&2; exit 4 ;;
