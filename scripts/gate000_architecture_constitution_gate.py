@@ -35,6 +35,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -98,6 +99,12 @@ def sha256_bytes(data: bytes) -> str:
 
 def canonical_json_bytes(obj: Any) -> bytes:
     return (json.dumps(obj, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
+
+
+@lru_cache(maxsize=16)
+def _git_rev_parse(repo_root_str: str, rev: str) -> str:
+    p = subprocess.run(["git", "-C", repo_root_str, "rev-parse", rev], capture_output=True, text=True, timeout=60)
+    return p.stdout.strip() if p.returncode == 0 else "unavailable"
 
 
 def _audit_adrs_and_governance_docs(repo_root: Path) -> dict[str, Any]:
@@ -180,18 +187,15 @@ def run_gate000(
             }
         )
 
-    def _git(*args: str) -> str:
-        p = subprocess.run(["git", "-C", str(repo_root), *args], capture_output=True, text=True, timeout=30)
-        return p.stdout.strip() if p.returncode == 0 else "unavailable"
-
+    repo_str = str(repo_root.resolve())
     sib = (
         sibling_closure.compute_sibling_digest(repo_root)
         if all((repo_root / rel).is_file() for rel in sibling_closure.SIBLING_INPUTS)
         else "unavailable"
     )
     identity = {
-        "sourceCommit": _git("rev-parse", "HEAD"),
-        "sourceTree": _git("rev-parse", "HEAD^{tree}"),
+        "sourceCommit": _git_rev_parse(repo_str, "HEAD"),
+        "sourceTree": _git_rev_parse(repo_str, "HEAD^{tree}"),
         "siblingClosureDigest": sib,
         "hostPlatform": platform.platform(),
         "authority": "local_qualification_receipt",
@@ -359,6 +363,19 @@ def run_gate000(
     return {**receipt, "receiptPath": str(receipt_path)}
 
 
+def _safe_bundle_path(bundle_dir: Path, rel: Any) -> Path | None:
+    """Resolve a relative path strictly inside bundle_dir (blocks absolute paths and .. escapes)."""
+    if not isinstance(rel, str) or not rel or rel.startswith("/") or "\\" in rel:
+        return None
+    base = bundle_dir.resolve()
+    cand = (base / rel).resolve()
+    try:
+        cand.relative_to(base)
+    except ValueError:
+        return None
+    return cand
+
+
 def verify_bundle(bundle_dir: Path, *, now_utc: dt.datetime | None = None) -> dict[str, Any]:
     """Recursive standalone verifier for GATE-000 and all embedded child proof bundles."""
     findings: list[str] = []
@@ -396,38 +413,68 @@ def verify_bundle(bundle_dir: Path, *, now_utc: dt.datetime | None = None) -> di
         findings.append(f"receipt is non-pass (state={doc.get('state')!r})")
 
     ev_meta = doc.get("eventsLog") or {}
-    ev_rel = ev_meta.get("relativePath")
-    if not isinstance(ev_rel, str) or not (bundle_dir / ev_rel).is_file():
-        findings.append("missing events log")
-    elif sha256_bytes((bundle_dir / ev_rel).read_bytes()) != ev_meta.get("sha256"):
+    ev_path = _safe_bundle_path(bundle_dir, ev_meta.get("relativePath"))
+    if ev_path is None or not ev_path.is_file():
+        findings.append("missing or out-of-bundle events log")
+    elif sha256_bytes(ev_path.read_bytes()) != ev_meta.get("sha256"):
         findings.append("events log sha256 mismatch")
 
+    root_commit = (doc.get("identity") or {}).get("sourceCommit")
     consumed = doc.get("consumedBundles") or {}
     if doc.get("state") == "passed":
         for req in ("wp000", "evidence_labels"):
             if req not in consumed:
                 findings.append(f"missing consumed child bundle {req}")
 
-    # Recursively verify embedded child bundles standalone!
+    # Recursively verify embedded child bundles standalone AND enforce cryptographic binding + source fence!
     if "wp000" in consumed:
         meta = consumed["wp000"]
-        wp0_dir = bundle_dir / meta["bundleRelDir"]
-        wp0_ver = wp0.verify_bundle(wp0_dir, now_utc=check_now)
-        if not wp0_ver["ok"]:
-            findings.append(f"embedded wp000 standalone verification failed: {wp0_ver.get('findings')}")
-        # Also verify nested declaration & threat/privacy bundles inside wp000!
-        decl_ver = g0_decl.verify_bundle(wp0_dir / "artifacts" / "gate000_declaration", now_utc=check_now)
-        tpr_ver = g0_tpr.verify_bundle(wp0_dir / "artifacts" / "gate000_threat_privacy", now_utc=check_now)
-        if not decl_ver["ok"]:
-            findings.append(f"nested declaration bundle verification failed: {decl_ver.get('findings')}")
-        if not tpr_ver["ok"]:
-            findings.append(f"nested threat/privacy bundle verification failed: {tpr_ver.get('findings')}")
+        wp0_dir = _safe_bundle_path(bundle_dir, meta.get("bundleRelDir"))
+        wp0_rpath = _safe_bundle_path(bundle_dir, meta.get("receiptRelPath"))
+        if wp0_dir is None or wp0_rpath is None or not wp0_rpath.is_file():
+            findings.append("embedded wp000 path missing or escapes bundle directory")
+        else:
+            raw_wp0 = wp0_rpath.read_bytes()
+            if sha256_bytes(raw_wp0) != meta.get("sha256"):
+                findings.append("embedded wp000 receipt sha256 substitution mismatch")
+            try:
+                wp0_doc = json.loads(raw_wp0.decode("utf-8"))
+                if wp0_doc.get("bundleDigest") != meta.get("bundleDigest"):
+                    findings.append("embedded wp000 bundleDigest substitution mismatch")
+                if (wp0_doc.get("identity") or {}).get("sourceCommit") != root_commit:
+                    findings.append("embedded wp000 sourceCommit fence mismatch against GATE-000 root")
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                findings.append("embedded wp000 receipt corrupt JSON")
+            wp0_ver = wp0.verify_bundle(wp0_dir, now_utc=check_now)
+            if not wp0_ver["ok"]:
+                findings.append(f"embedded wp000 standalone verification failed: {wp0_ver.get('findings')}")
+            # Also verify nested declaration & threat/privacy bundles inside wp000!
+            decl_ver = g0_decl.verify_bundle(wp0_dir / "artifacts" / "gate000_declaration", now_utc=check_now)
+            tpr_ver = g0_tpr.verify_bundle(wp0_dir / "artifacts" / "gate000_threat_privacy", now_utc=check_now)
+            if not decl_ver["ok"]:
+                findings.append(f"nested declaration bundle verification failed: {decl_ver.get('findings')}")
+            if not tpr_ver["ok"]:
+                findings.append(f"nested threat/privacy bundle verification failed: {tpr_ver.get('findings')}")
 
     if "evidence_labels" in consumed:
         meta = consumed["evidence_labels"]
-        elv_ver = elv.verify_bundle(bundle_dir / meta["bundleRelDir"])
-        if not elv_ver["ok"]:
-            findings.append(f"embedded evidence_labels verification failed: {elv_ver.get('findings')}")
+        elv_dir = _safe_bundle_path(bundle_dir, meta.get("bundleRelDir"))
+        elv_rpath = _safe_bundle_path(bundle_dir, meta.get("receiptRelPath"))
+        if elv_dir is None or elv_rpath is None or not elv_rpath.is_file():
+            findings.append("embedded evidence_labels path missing or escapes bundle directory")
+        else:
+            raw_elv = elv_rpath.read_bytes()
+            if sha256_bytes(raw_elv) != meta.get("sha256"):
+                findings.append("embedded evidence_labels receipt sha256 substitution mismatch")
+            try:
+                elv_doc = json.loads(raw_elv.decode("utf-8"))
+                if elv_doc.get("bundleDigest") != meta.get("bundleDigest"):
+                    findings.append("embedded evidence_labels bundleDigest substitution mismatch")
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                findings.append("embedded evidence_labels receipt corrupt JSON")
+            elv_ver = elv.verify_bundle(elv_dir)
+            if not elv_ver["ok"]:
+                findings.append(f"embedded evidence_labels verification failed: {elv_ver.get('findings')}")
 
     return {
         "ok": not findings,

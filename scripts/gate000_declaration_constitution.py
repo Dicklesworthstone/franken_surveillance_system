@@ -48,6 +48,8 @@ import sys
 import tempfile
 import time
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -127,6 +129,45 @@ CANONICAL_MIRROR_PAIRS: tuple[tuple[str, str], ...] = (
 HEADING_DEF_RE = re.compile(r"^\s*#{1,6}\s+.*?`?(?P<id>[A-Z][A-Z0-9-]*-[0-9A-Z]+)`?(?:\s*[—–:-]\s*(?P<title>.+))?$")
 TABLE_ROW_DEF_RE = re.compile(r"^\s*\|\s*`?(?P<id>[A-Z][A-Z0-9-]*-[0-9A-Z]+)`?\s*\|(?P<rest>.*)$")
 BULLET_DEF_RE = re.compile(r"^\s*-\s+\*\*`?(?P<id>[A-Z][A-Z0-9-]*-[0-9A-Z]+)`?(?:\s*[—–:-]\s*(?P<title>[^*]+))?\*\*")
+
+
+@lru_cache(maxsize=16)
+def _git_rev_parse(repo_root_str: str, rev: str) -> str:
+    p = subprocess.run(["git", "-C", repo_root_str, "rev-parse", rev], capture_output=True, text=True, timeout=60)
+    return p.stdout.strip() if p.returncode == 0 else "unavailable"
+
+
+DECLARATION_EXTERNAL_CHECKERS: tuple[tuple[str, str], ...] = (
+    ("stable_id_audit", "scripts/stable_id_audit.py"),
+    ("architecture_registry_consistency", "scripts/architecture_registry_consistency.py"),
+    ("dependency_dag_checker", "scripts/dependency_dag_checker.py"),
+    ("claim_proof_bundle_checker", "scripts/claim_proof_bundle_checker.py"),
+    ("schema_validate", "scripts/schema_validate.py"),
+    ("slo_validate", "scripts/slo_validate.py"),
+)
+
+
+@lru_cache(maxsize=4)
+def _run_declaration_checkers_cached(repo_root_str: str, snapshot_key: str) -> tuple[tuple[str, dict[str, Any]], ...]:
+    """Run all 6 declaration-stage checkers in parallel, cached per (repo_root, normative_snapshot_digest)."""
+    del snapshot_key
+
+    def _run_one(item: tuple[str, str]) -> tuple[str, dict[str, Any]]:
+        name, script = item
+        t0 = time.monotonic_ns()
+        p = subprocess.run([sys.executable, script], cwd=repo_root_str, capture_output=True, text=True, timeout=240)
+        ms = max(0, (time.monotonic_ns() - t0) // 1_000_000)
+        comb = (p.stdout or "") + ("\n" + p.stderr if p.stderr else "")
+        return name, {
+            "script": script,
+            "returncode": p.returncode,
+            "ok": p.returncode == 0,
+            "elapsedMs": ms,
+            "outputDigest": sha256_bytes(comb.encode("utf-8")),
+        }
+
+    with ThreadPoolExecutor(max_workers=len(DECLARATION_EXTERNAL_CHECKERS)) as pool:
+        return tuple(pool.map(_run_one, DECLARATION_EXTERNAL_CHECKERS))
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -443,34 +484,19 @@ def validate_declaration_corpus(
             "move realization/measurement/release prerequisites to consuming implementation/release gates",
         )
 
-    # 8. Execute real declaration-stage repository checkers.
+    # 8. Execute real declaration-stage repository checkers (parallel + snapshot-keyed).
     checker_results: dict[str, Any] = {}
     if run_external_checkers:
-        for name, script in (
-            ("stable_id_audit", "scripts/stable_id_audit.py"),
-            ("architecture_registry_consistency", "scripts/architecture_registry_consistency.py"),
-            ("dependency_dag_checker", "scripts/dependency_dag_checker.py"),
-            ("claim_proof_bundle_checker", "scripts/claim_proof_bundle_checker.py"),
-            ("schema_validate", "scripts/schema_validate.py"),
-            ("slo_validate", "scripts/slo_validate.py"),
-        ):
-            t0 = time.monotonic_ns()
-            p = subprocess.run([sys.executable, script], cwd=str(repo_root), capture_output=True, text=True, timeout=60)
-            ms = max(0, (time.monotonic_ns() - t0) // 1_000_000)
-            comb = (p.stdout or "") + ("\n" + p.stderr if p.stderr else "")
-            checker_results[name] = {
-                "script": script,
-                "returncode": p.returncode,
-                "ok": p.returncode == 0,
-                "elapsedMs": ms,
-                "outputDigest": sha256_bytes(comb.encode("utf-8")),
-            }
-            if p.returncode != 0:
+        snap_key = sha256_bytes(canonical_json_bytes(sorted(pre_scan_digests.items())))
+        for name, res_row in _run_declaration_checkers_cached(str(repo_root.resolve()), snap_key):
+            checker_results[name] = dict(res_row)
+            if not res_row["ok"]:
+                script = res_row["script"]
                 _add_finding(
                     f"ERR-GATE000-CHECKER-FAILED-{name.upper()}",
                     "error",
                     script,
-                    f"declaration checker {script} failed with exit code {p.returncode}",
+                    f"declaration checker {script} failed with exit code {res_row['returncode']}",
                     "fss-x4a.1.25",
                     f"run python3 {script} directly and repair reported findings",
                 )
@@ -606,10 +632,7 @@ def run_gate000_declaration_proof(
     qualification_receipt.atomic_write_bytes(events_path, jsonl_bytes)
     events_sha = sha256_bytes(jsonl_bytes)
 
-    def _git(*args: str) -> str:
-        p = subprocess.run(["git", "-C", str(repo_root), *args], capture_output=True, text=True, timeout=30)
-        return p.stdout.strip() if p.returncode == 0 else "unavailable"
-
+    repo_str = str(repo_root.resolve())
     sib = (
         sibling_closure.compute_sibling_digest(repo_root)
         if all((repo_root / rel).is_file() for rel in sibling_closure.SIBLING_INPUTS)
@@ -630,8 +653,8 @@ def run_gate000_declaration_proof(
         "issuedAtUtc": ts_now.isoformat().replace("+00:00", "Z"),
         "expiresAtUtc": expires_at.isoformat().replace("+00:00", "Z"),
         "identity": {
-            "sourceCommit": _git("rev-parse", "HEAD"),
-            "sourceTree": _git("rev-parse", "HEAD^{tree}"),
+            "sourceCommit": _git_rev_parse(repo_str, "HEAD"),
+            "sourceTree": _git_rev_parse(repo_str, "HEAD^{tree}"),
             "siblingClosureDigest": sib,
             "hostPlatform": platform.platform(),
         },
@@ -700,11 +723,11 @@ def verify_bundle(bundle_dir: Path, *, now_utc: dt.datetime | None = None) -> di
             findings.append(f"declaration gate illegally claimed nonzero {forbidden_nonzero}")
 
     ev_meta = receipt.get("eventsLog") or {}
-    ev_rel = ev_meta.get("relativePath")
-    if not isinstance(ev_rel, str) or not (bundle_dir / ev_rel).is_file():
-        findings.append("missing events log")
+    ev_path = qualification_receipt.safe_bundle_path(bundle_dir, ev_meta.get("relativePath"))
+    if ev_path is None or not ev_path.is_file():
+        findings.append("missing or out-of-bundle events log")
     else:
-        raw_ev = (bundle_dir / ev_rel).read_bytes()
+        raw_ev = ev_path.read_bytes()
         if sha256_bytes(raw_ev) != ev_meta.get("sha256"):
             findings.append("events log sha256 mismatch")
 

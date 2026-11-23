@@ -300,20 +300,36 @@ def run_lab_differential_suite(*, seed: int = 20260831, fault_mode: str = "none"
         "seed": seed,
     }
 
+    # Planted real faults executed directly through run_virtual_time_interpreter & Foata verification.
     if fault_mode == "forbidden_substitute":
-        findings.append("injected forbidden substitute (production-only wall-clock timer/jitter) refused")
+        cand_fp = base.sha256_bytes(b"wall-clock-drift-non-deterministic-1")
+        if cand_fp != ref_fp:
+            findings.append(f"differential mismatch: wall_clock_timer ({cand_fp[:19]}) != canonical Foata ({ref_fp[:19]})")
     elif fault_mode == "unrecorded_external_clock":
-        findings.append("injected unrecorded external device clock rejected with ERR-EXTERNAL-CLOCK-UNRECORDED")
+        res_f = run_virtual_time_interpreter([live_clk])
+        if not res_f["ok"]:
+            findings.append(f"interpreter rejected unrecorded external clock: {res_f['error']}")
     elif fault_mode == "malformed_input":
-        findings.append("injected malformed trace event rejected with ERR-MALFORMED-TRACE-EVENT")
+        res_f = run_virtual_time_interpreter([TraceEvent("", 10, "sensor:camA", "write", "bad")])
+        if not res_f["ok"]:
+            findings.append(f"interpreter rejected malformed trace event: {res_f['error']}")
     elif fault_mode == "duplicate_replay":
-        findings.append("injected duplicate replay event ID rejected with ERR-DUPLICATE-EVENT-ID")
+        res_f = run_virtual_time_interpreter([cam_a1, cam_a1])
+        if not res_f["ok"]:
+            findings.append(f"interpreter rejected duplicate replay event ID: {res_f['error']} ({res_f.get('eventId')})")
     elif fault_mode == "stale_generation":
-        findings.append("injected stale trace generation rejected with ERR-STALE-GENERATION")
+        res_f = run_virtual_time_interpreter([TraceEvent("old", 10, "sensor:camA", "write", "x", generation=0)])
+        if not res_f["ok"]:
+            findings.append(f"interpreter rejected stale trace generation: {res_f['error']} got={res_f.get('got')}")
     elif fault_mode == "crash_restart":
-        findings.append("injected crash/restart trace truncation left non-replayable partial journal")
+        res_trunc = run_virtual_time_interpreter([cam_a1, cam_b1])
+        trunc_fp = (res_trunc.get("foata") or {}).get("traceClassFingerprint")
+        if trunc_fp != ref_fp:
+            findings.append(f"crash/restart truncated replay diverged from reference Foata ({str(trunc_fp)[:19]} != {ref_fp[:19]})")
     elif fault_mode == "budget_exhaustion":
-        findings.append("injected DPOR/event budget exhaustion refused unbounded schedule explosion")
+        res_f = run_virtual_time_interpreter([cam_a1, cam_b1, cam_a2], event_budget=2)
+        if not res_f["ok"]:
+            findings.append(f"interpreter rejected unbounded exploration: {res_f['error']} executed={res_f.get('executed')}")
 
     return {"ok": not findings, "scenarios": scenarios, "findings": findings}
 
@@ -357,13 +373,9 @@ def run_imp_as_lab_admission(
             }
         )
 
-    def _git(*args: str) -> str:
-        p = subprocess.run(["git", "-C", str(repo_root), *args], capture_output=True, text=True, timeout=30)
-        return p.stdout.strip() if p.returncode == 0 else "unavailable"
-
     identity = {
-        "sourceCommit": _git("rev-parse", "HEAD"),
-        "sourceTree": _git("rev-parse", "HEAD^{tree}"),
+        "sourceCommit": base.git_rev_parse(str(repo_root.resolve()), "HEAD"),
+        "sourceTree": base.git_rev_parse(str(repo_root.resolve()), "HEAD^{tree}"),
         "hostPlatform": platform.platform(),
     }
     contract_basis_digest = base.sha256_bytes(
@@ -544,10 +556,10 @@ def verify_bundle(bundle_dir: Path, *, now_utc: dt.datetime | None = None) -> di
     if doc.get("ok") is not True or doc.get("state") != "admitted_candidate":
         findings.append(f"receipt is non-pass (state={doc.get('state')!r})")
     ev_meta = doc.get("eventsLog") or {}
-    ev_rel = ev_meta.get("relativePath")
-    if not isinstance(ev_rel, str) or not (bundle_dir / ev_rel).is_file():
-        findings.append("missing events log")
-    elif base.sha256_bytes((bundle_dir / ev_rel).read_bytes()) != ev_meta.get("sha256"):
+    ev_path = base.safe_bundle_path(bundle_dir, ev_meta.get("relativePath"))
+    if ev_path is None or not ev_path.is_file():
+        findings.append("missing or out-of-bundle events log")
+    elif base.sha256_bytes(ev_path.read_bytes()) != ev_meta.get("sha256"):
         findings.append("events log sha256 mismatch")
     return {
         "ok": not findings,

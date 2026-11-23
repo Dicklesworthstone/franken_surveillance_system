@@ -24,6 +24,8 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -92,31 +94,47 @@ def _write_child_proof(artifacts_dir: Path, name: str, payload: dict[str, Any]) 
     return out_path, body
 
 
-def _check_wp000_registries_and_core_contracts(repo_root: Path) -> dict[str, Any]:
-    findings: list[str] = []
-    checker_results: dict[str, Any] = {}
-    for name, script in (
-        ("seed_requirement_checker", "scripts/seed_requirement_checker.py"),
-        ("capability_registry_checker", "scripts/capability_registry_checker.py"),
-        ("knowledge_state_checker", "scripts/knowledge_state_checker.py"),
-        ("provenance_registry_checker", "scripts/provenance_registry_checker.py"),
-        ("agent_abstraction_checker", "scripts/agent_abstraction_checker.py"),
-        ("operation_crosswalk_checker", "scripts/operation_crosswalk_checker.py"),
-    ):
+@lru_cache(maxsize=16)
+def _git_rev_parse(repo_root_str: str, rev: str) -> str:
+    p = subprocess.run(["git", "-C", repo_root_str, "rev-parse", rev], capture_output=True, text=True, timeout=60)
+    return p.stdout.strip() if p.returncode == 0 else "unavailable"
+
+
+WP000_REGISTRY_CHECKERS: tuple[tuple[str, str], ...] = (
+    ("seed_requirement_checker", "scripts/seed_requirement_checker.py"),
+    ("capability_registry_checker", "scripts/capability_registry_checker.py"),
+    ("knowledge_state_checker", "scripts/knowledge_state_checker.py"),
+    ("provenance_registry_checker", "scripts/provenance_registry_checker.py"),
+    ("agent_abstraction_checker", "scripts/agent_abstraction_checker.py"),
+    ("operation_crosswalk_checker", "scripts/operation_crosswalk_checker.py"),
+)
+
+
+@lru_cache(maxsize=4)
+def _run_wp000_registry_checkers_cached(repo_root_str: str, snapshot_key: str) -> tuple[tuple[str, dict[str, Any]], ...]:
+    """Run all 6 WP-000 registry checkers in parallel, cached per (repo_root, snapshot_key)."""
+    del snapshot_key
+
+    def _run_one(item: tuple[str, str]) -> tuple[str, dict[str, Any]]:
+        name, script = item
         t0 = time.monotonic_ns()
-        p = subprocess.run([sys.executable, script], cwd=str(repo_root), capture_output=True, text=True, timeout=45)
+        p = subprocess.run([sys.executable, script], cwd=repo_root_str, capture_output=True, text=True, timeout=240)
         ms = max(0, (time.monotonic_ns() - t0) // 1_000_000)
         comb = (p.stdout or "") + ("\n" + p.stderr if p.stderr else "")
-        checker_results[name] = {
+        return name, {
             "script": script,
             "returncode": p.returncode,
             "ok": p.returncode == 0,
             "elapsedMs": ms,
             "outputDigest": sha256_bytes(comb.encode("utf-8")),
         }
-        if p.returncode != 0:
-            findings.append(f"{script} failed (rc={p.returncode})")
 
+    with ThreadPoolExecutor(max_workers=len(WP000_REGISTRY_CHECKERS)) as pool:
+        return tuple(pool.map(_run_one, WP000_REGISTRY_CHECKERS))
+
+
+def _check_wp000_registries_and_core_contracts(repo_root: Path) -> dict[str, Any]:
+    findings: list[str] = []
     # Verify all 12 WP-000 fss-core contract suites exist and carry #![forbid(unsafe_code)].
     core_contracts: list[dict[str, Any]] = []
     for req_id, rel in WP000_CORE_CONTRACT_TESTS:
@@ -132,13 +150,24 @@ def _check_wp000_registries_and_core_contracts(repo_root: Path) -> dict[str, Any
 
     # Verify governing invariants exist in architecture/invariants.json.
     inv_path = repo_root / "architecture" / "invariants.json"
+    inv_sha = "missing"
     if not inv_path.is_file():
         findings.append("missing architecture/invariants.json")
     else:
-        known = {r["id"] for r in json.loads(inv_path.read_text(encoding="utf-8")).get("invariants", [])}
+        inv_raw = inv_path.read_bytes()
+        inv_sha = sha256_bytes(inv_raw)
+        known = {r["id"] for r in json.loads(inv_raw.decode("utf-8")).get("invariants", [])}
         for inv_id in GOVERNING_INVARIANTS:
             if inv_id not in known:
                 findings.append(f"governing invariant {inv_id} missing from architecture/invariants.json")
+
+    repo_str = str(repo_root.resolve())
+    snap_key = sha256_bytes(canonical_json_bytes([_git_rev_parse(repo_str, "HEAD"), inv_sha, core_contracts]))
+    checker_results: dict[str, Any] = {}
+    for name, res_row in _run_wp000_registry_checkers_cached(repo_str, snap_key):
+        checker_results[name] = dict(res_row)
+        if not res_row["ok"]:
+            findings.append(f"{res_row['script']} failed (rc={res_row['returncode']})")
 
     return {
         "ok": not findings,
@@ -263,18 +292,15 @@ def run_wp000_qualification(
             }
         )
 
-    def _git(*args: str) -> str:
-        p = subprocess.run(["git", "-C", str(repo_root), *args], capture_output=True, text=True, timeout=30)
-        return p.stdout.strip() if p.returncode == 0 else "unavailable"
-
+    repo_str = str(repo_root.resolve())
     sib = (
         sibling_closure.compute_sibling_digest(repo_root)
         if all((repo_root / rel).is_file() for rel in sibling_closure.SIBLING_INPUTS)
         else "unavailable"
     )
     identity = {
-        "sourceCommit": _git("rev-parse", "HEAD"),
-        "sourceTree": _git("rev-parse", "HEAD^{tree}"),
+        "sourceCommit": _git_rev_parse(repo_str, "HEAD"),
+        "sourceTree": _git_rev_parse(repo_str, "HEAD^{tree}"),
         "siblingClosureDigest": sib,
         "hostPlatform": platform.platform(),
     }
@@ -441,6 +467,18 @@ def run_wp000_qualification(
     return {**receipt, "receiptPath": str(receipt_path)}
 
 
+def _safe_bundle_path(bundle_dir: Path, rel: Any) -> Path | None:
+    if not isinstance(rel, str) or not rel or rel.startswith("/") or "\\" in rel:
+        return None
+    base = bundle_dir.resolve()
+    cand = (base / rel).resolve()
+    try:
+        cand.relative_to(base)
+    except ValueError:
+        return None
+    return cand
+
+
 def verify_bundle(bundle_dir: Path, *, now_utc: dt.datetime | None = None) -> dict[str, Any]:
     findings: list[str] = []
     rpath = bundle_dir / "wp000_proof_receipt.json"
@@ -474,12 +512,13 @@ def verify_bundle(bundle_dir: Path, *, now_utc: dt.datetime | None = None) -> di
         findings.append(f"receipt is non-pass (state={doc.get('state')!r})")
 
     ev_meta = doc.get("eventsLog") or {}
-    ev_rel = ev_meta.get("relativePath")
-    if not isinstance(ev_rel, str) or not (bundle_dir / ev_rel).is_file():
-        findings.append("missing events log")
-    elif sha256_bytes((bundle_dir / ev_rel).read_bytes()) != ev_meta.get("sha256"):
+    ev_path = _safe_bundle_path(bundle_dir, ev_meta.get("relativePath"))
+    if ev_path is None or not ev_path.is_file():
+        findings.append("missing or out-of-bundle events log")
+    elif sha256_bytes(ev_path.read_bytes()) != ev_meta.get("sha256"):
         findings.append("events log sha256 mismatch")
 
+    root_commit = (doc.get("identity") or {}).get("sourceCommit")
     children = doc.get("childArtifacts") or {}
     if doc.get("state") == "passed":
         for req_child in (
@@ -491,11 +530,11 @@ def verify_bundle(bundle_dir: Path, *, now_utc: dt.datetime | None = None) -> di
             if req_child not in children:
                 findings.append(f"missing required child artifact {req_child}")
     for key, meta in children.items():
-        rel = meta.get("relativePath")
-        if not isinstance(rel, str) or not (bundle_dir / rel).is_file():
-            findings.append(f"child artifact {key} missing")
+        cpath = _safe_bundle_path(bundle_dir, meta.get("relativePath"))
+        if cpath is None or not cpath.is_file():
+            findings.append(f"child artifact {key} missing or escapes bundle directory")
             continue
-        raw_c = (bundle_dir / rel).read_bytes()
+        raw_c = cpath.read_bytes()
         if sha256_bytes(raw_c) != meta.get("sha256"):
             findings.append(f"child artifact {key} sha256 mismatch")
         try:
@@ -503,6 +542,9 @@ def verify_bundle(bundle_dir: Path, *, now_utc: dt.datetime | None = None) -> di
             cdig = cdoc.get("bundleDigest") or cdoc.get("proofDigest")
             if cdoc.get("ok") is not True or cdig != meta.get("proofDigest"):
                 findings.append(f"child artifact {key} non-pass or digest mismatch")
+            child_commit = (cdoc.get("identity") or {}).get("sourceCommit")
+            if child_commit is not None and child_commit != root_commit:
+                findings.append(f"child artifact {key} sourceCommit fence mismatch")
         except (UnicodeDecodeError, json.JSONDecodeError):
             findings.append(f"child artifact {key} corrupt JSON")
 

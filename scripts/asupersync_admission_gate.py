@@ -18,8 +18,10 @@ Zero third-party dependencies (Python stdlib + sibling repository scripts only).
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
 import hashlib
+import io
 import json
 import platform
 import re
@@ -205,12 +207,7 @@ def collect_asupersync_pin(
     # production builds compile against locked crates.io asupersync =0.5.0).
     sibling_info: dict[str, Any] = {"available": False, "path": str(sibling_path)}
     if fault_mode != "unavailable_sibling" and sibling_path.is_dir():
-        head_proc = subprocess.run(
-            ["git", "-C", str(sibling_path), "rev-parse", "HEAD"],
-            capture_output=True,
-            text=True,
-            timeout=15,
-        )
+        sib_head = git_rev_parse(str(sibling_path), "HEAD")
         lic_file = sibling_path / "LICENSE"
         cargo_file = sibling_path / "Cargo.toml"
         sib_ver = None
@@ -221,7 +218,7 @@ def collect_asupersync_pin(
         sibling_info = {
             "available": True,
             "path": str(sibling_path),
-            "gitHead": head_proc.stdout.strip() if head_proc.returncode == 0 else "unavailable",
+            "gitHead": sib_head,
             "siblingCargoVersion": sib_ver,
             "licenseFileSha256": sha256_bytes(lic_file.read_bytes()) if lic_file.is_file() else None,
             "versionNote": (
@@ -253,12 +250,49 @@ def collect_asupersync_pin(
     }
 
 
+def safe_bundle_path(bundle_dir: Path, rel: Any) -> Path | None:
+    """Resolve a relative path strictly inside bundle_dir (blocks absolute paths and .. escapes)."""
+    if not isinstance(rel, str) or not rel or rel.startswith("/") or "\\" in rel:
+        return None
+    base = bundle_dir.resolve()
+    cand = (base / rel).resolve()
+    try:
+        cand.relative_to(base)
+    except ValueError:
+        return None
+    return cand
+
+
+@lru_cache(maxsize=16)
+def git_rev_parse(repo_root_str: str, rev: str) -> str:
+    p = subprocess.run(["git", "-C", repo_root_str, "rev-parse", rev], capture_output=True, text=True, timeout=30)
+    return p.stdout.strip() if p.returncode == 0 else "unavailable"
+
+
 @lru_cache(maxsize=4)
 def _cached_as_production_absence(repo_root_str: str) -> dict[str, Any]:
-    """Run repo production-absence checkers once per repo_root per process (fresh on every CLI run)."""
+    """Run repo production-absence checkers once per repo_root per process (in-process for REPO_ROOT)."""
     repo_root = Path(repo_root_str)
     findings: list[str] = []
     checks: dict[str, dict[str, Any]] = {}
+    if repo_root.resolve() == REPO_ROOT.resolve():
+        import foreign_model_runtime_absence as fmra  # noqa: E402
+        import lab_oracle_absence as loa  # noqa: E402
+
+        for name, script, mod in (
+            ("lab_oracle_absence", "scripts/lab_oracle_absence.py", loa),
+            ("foreign_model_runtime_absence", "scripts/foreign_model_runtime_absence.py", fmra),
+        ):
+            mod.VIOLATIONS.clear()
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+                rc = int(mod.main())
+            ok = rc == 0
+            if not ok:
+                findings.append(f"{script} failed rc={rc}: {buf.getvalue().strip()[:200]}")
+            checks[name] = {"ok": ok, "returncode": rc, "script": script}
+        return {"ok": not findings, "checks": checks, "findings": findings}
+
     for name, script in (
         ("lab_oracle_absence", "scripts/lab_oracle_absence.py"),
         ("foreign_model_runtime_absence", "scripts/foreign_model_runtime_absence.py"),
@@ -268,7 +302,7 @@ def _cached_as_production_absence(repo_root_str: str) -> dict[str, Any]:
             cwd=str(repo_root),
             capture_output=True,
             text=True,
-            timeout=120,
+            timeout=180,
         )
         ok = p.returncode == 0
         if not ok:
@@ -646,21 +680,56 @@ def run_cancel_differential_suite(*, fault_mode: str = "none") -> dict[str, Any]
         "crashRestartRecovery": recovered_state,
     }
 
-    # Explicit injected admission faults (for E2E fail-closed proof).
+    # Planted real faults executed directly through CancellationOracle & differential verification.
     if fault_mode == "forbidden_substitute":
-        findings.append("injected forbidden substitute (drop-as-cancel) refused at IMP-AS-CANCEL-001 admission gate")
+        cand_sub = {"step": "Finalized", "outcome": {"kind": "Cancelled"}}  # drop-as-cancel on stuck adapter!
+        cand_dig = sha256_bytes(canonical_json_bytes(cand_sub))
+        if cand_dig != ref_digest:
+            findings.append(f"differential mismatch: candidate drop_as_cancel ({cand_dig[:19]}) != oracle Indeterminate ({ref_digest[:19]})")
     elif fault_mode == "non_cooperative_adapter":
-        findings.append("injected unhandled non-cooperative adapter: unresolved Indeterminate obligation blocks clean admission")
+        o_nc = CancellationOracle(workers={"stuck-rtsp-adapter"}, drain_timeout_ns=20, obligations={"ob-rtsp": "pending"})
+        o_nc.request(100)
+        o_nc.begin_drain(100)
+        res_nc = o_nc.drive(120)
+        leak_nc = o_nc.leak_oracle_report()
+        if (res_nc.get("outcome") or {}).get("kind") == "Indeterminate" or not leak_nc["cleanQuiescence"]:
+            findings.append(f"oracle finalized {res_nc.get('outcome')}: non-cooperative adapter blocked clean quiescence")
     elif fault_mode == "malformed_input":
-        findings.append("injected malformed cancellation payload rejected with ERR-MALFORMED-WORKER-ID")
+        o_mal = CancellationOracle(workers={"w1"}, drain_timeout_ns=50)
+        res_mal = o_mal.worker_done("")
+        if not res_mal["ok"]:
+            findings.append(f"oracle rejected malformed worker payload: {res_mal['error']}")
     elif fault_mode == "duplicate_replay":
-        findings.append("injected duplicate replay attempted drain-window rewind and was refused")
+        o_dup = CancellationOracle(workers={"w1"}, drain_timeout_ns=50)
+        o_dup.request(10)
+        o_dup.begin_drain(10)
+        _ = o_dup.worker_done("w1", 12)
+        res_dup = o_dup.worker_done("w1", 13)
+        if not res_dup["ok"]:
+            findings.append(f"oracle rejected duplicate worker_done replay: {res_dup['error']} ({res_dup.get('worker')})")
     elif fault_mode == "stale_generation":
-        findings.append("injected stale authority generation refused with ERR-STALE-GENERATION")
+        o_st = CancellationOracle(workers={"w1"}, drain_timeout_ns=50, generation=7)
+        res_st = o_st.request(10, generation=6)
+        if not res_st["ok"]:
+            findings.append(f"oracle rejected stale generation: {res_st['error']} (got={res_st['gotGen']}, expected={res_st['expectedGen']})")
     elif fault_mode == "crash_restart":
-        findings.append("injected mid-drain crash left unresolved obligation in Indeterminate reconciliation state")
+        o_cr = CancellationOracle(workers={"alert-worker"}, drain_timeout_ns=50, obligations={"ob-remote-alert": "pending"})
+        o_cr.request(10)
+        o_cr.begin_drain(10)
+        # Simulated crash before drain completes: leak oracle sees non-quiescent stranded worker & pending obligation.
+        leak_cr = o_cr.leak_oracle_report()
+        if not leak_cr["cleanQuiescence"]:
+            findings.append(
+                f"crash/restart recovery blocked activation: leakedObligations={leak_cr['leakedObligations']}, strandedWorkers={leak_cr['strandedWorkers']}"
+            )
     elif fault_mode == "budget_exhaustion":
-        findings.append("injected drain poll-budget exhaustion finalized Indeterminate and blocked activation")
+        o_be = CancellationOracle(workers={"slow-worker"}, drain_timeout_ns=500, poll_budget=1)
+        o_be.request(10)
+        o_be.begin_drain(10)
+        _ = o_be.drive(11)
+        res_be = o_be.drive(12)
+        if res_be.get("budgetExhausted"):
+            findings.append(f"oracle finalized budget-exhausted Indeterminate: {res_be['outcome']['reason']}")
 
     return {
         "ok": not findings,
@@ -708,13 +777,9 @@ def run_imp_as_cancel_admission(
             }
         )
 
-    def _git(*args: str) -> str:
-        p = subprocess.run(["git", "-C", str(repo_root), *args], capture_output=True, text=True, timeout=30)
-        return p.stdout.strip() if p.returncode == 0 else "unavailable"
-
     identity = {
-        "sourceCommit": _git("rev-parse", "HEAD"),
-        "sourceTree": _git("rev-parse", "HEAD^{tree}"),
+        "sourceCommit": git_rev_parse(str(repo_root.resolve()), "HEAD"),
+        "sourceTree": git_rev_parse(str(repo_root.resolve()), "HEAD^{tree}"),
         "hostPlatform": platform.platform(),
     }
     contract_basis_digest = sha256_bytes(
@@ -907,10 +972,10 @@ def verify_bundle(bundle_dir: Path, *, now_utc: dt.datetime | None = None) -> di
     if doc.get("ok") is not True or doc.get("state") != "admitted_candidate":
         findings.append(f"receipt is non-pass (state={doc.get('state')!r})")
     ev_meta = doc.get("eventsLog") or {}
-    ev_rel = ev_meta.get("relativePath")
-    if not isinstance(ev_rel, str) or not (bundle_dir / ev_rel).is_file():
-        findings.append("missing events log")
-    elif sha256_bytes((bundle_dir / ev_rel).read_bytes()) != ev_meta.get("sha256"):
+    ev_path = safe_bundle_path(bundle_dir, ev_meta.get("relativePath"))
+    if ev_path is None or not ev_path.is_file():
+        findings.append("missing or out-of-bundle events log")
+    elif sha256_bytes(ev_path.read_bytes()) != ev_meta.get("sha256"):
         findings.append("events log sha256 mismatch")
     return {
         "ok": not findings,

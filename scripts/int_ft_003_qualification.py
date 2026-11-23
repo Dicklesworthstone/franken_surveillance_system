@@ -253,6 +253,19 @@ def run_int_ft_003_qualification(
     return {**receipt, "receiptPath": str(receipt_path)}
 
 
+def _safe_bundle_path(bundle_dir: Path, rel: Any) -> Path | None:
+    """Resolve a relative path strictly inside bundle_dir (blocks absolute paths and .. escapes)."""
+    if not isinstance(rel, str) or not rel or rel.startswith("/") or "\\" in rel:
+        return None
+    base = bundle_dir.resolve()
+    cand = (base / rel).resolve()
+    try:
+        cand.relative_to(base)
+    except ValueError:
+        return None
+    return cand
+
+
 def verify_bundle(bundle_dir: Path, *, now_utc: dt.datetime | None = None) -> dict[str, Any]:
     findings: list[str] = []
     rpath = bundle_dir / "int_ft_003_root_receipt.json"
@@ -280,20 +293,37 @@ def verify_bundle(bundle_dir: Path, *, now_utc: dt.datetime | None = None) -> di
     if doc.get("ok") is not True or doc.get("state") != "passed":
         findings.append(f"receipt is non-pass (state={doc.get('state')!r})")
     ev_meta = doc.get("eventsLog") or {}
-    ev_rel = ev_meta.get("relativePath")
-    if not isinstance(ev_rel, str) or not (bundle_dir / ev_rel).is_file():
-        findings.append("missing events log")
-    elif ft_base.sha256_bytes((bundle_dir / ev_rel).read_bytes()) != ev_meta.get("sha256"):
+    ev_path = _safe_bundle_path(bundle_dir, ev_meta.get("relativePath"))
+    if ev_path is None or not ev_path.is_file():
+        findings.append("missing or out-of-bundle events log")
+    elif ft_base.sha256_bytes(ev_path.read_bytes()) != ev_meta.get("sha256"):
         findings.append("events log sha256 mismatch")
 
+    root_commit = (doc.get("identity") or {}).get("sourceCommit")
     consumed = doc.get("consumedMembers") or {}
     if "IMP-FTORCH-KERNEL-001" not in consumed:
         findings.append("missing consumed member IMP-FTORCH-KERNEL-001")
     else:
         meta = consumed["IMP-FTORCH-KERNEL-001"]
-        k_ver = kgate.verify_bundle(bundle_dir / meta["bundleRelDir"], now_utc=check_now)
-        if not k_ver["ok"]:
-            findings.append(f"embedded IMP-FTORCH-KERNEL-001 verification failed: {k_ver.get('findings')}")
+        k_dir = _safe_bundle_path(bundle_dir, meta.get("bundleRelDir"))
+        k_rpath = _safe_bundle_path(bundle_dir, meta.get("receiptRelPath"))
+        if k_dir is None or k_rpath is None or not k_rpath.is_file():
+            findings.append("embedded IMP-FTORCH-KERNEL-001 path missing or escapes bundle directory")
+        else:
+            raw_k = k_rpath.read_bytes()
+            if ft_base.sha256_bytes(raw_k) != meta.get("sha256"):
+                findings.append("embedded IMP-FTORCH-KERNEL-001 receipt sha256 substitution mismatch")
+            try:
+                k_doc = json.loads(raw_k.decode("utf-8"))
+                if k_doc.get("bundleDigest") != meta.get("bundleDigest"):
+                    findings.append("embedded IMP-FTORCH-KERNEL-001 bundleDigest substitution mismatch")
+                if (k_doc.get("identity") or {}).get("sourceCommit") != root_commit:
+                    findings.append("embedded IMP-FTORCH-KERNEL-001 sourceCommit fence mismatch")
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                findings.append("embedded IMP-FTORCH-KERNEL-001 receipt corrupt JSON")
+            k_ver = kgate.verify_bundle(k_dir, now_utc=check_now)
+            if not k_ver["ok"]:
+                findings.append(f"embedded IMP-FTORCH-KERNEL-001 verification failed: {k_ver.get('findings')}")
 
     return {
         "ok": not findings,

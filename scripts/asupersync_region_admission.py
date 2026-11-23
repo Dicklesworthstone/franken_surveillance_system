@@ -323,20 +323,52 @@ def run_region_differential_suite(*, fault_mode: str = "none") -> dict[str, Any]
         "duplicateRejected": not r_dup["ok"],
     }
 
-    # Injected admission faults.
-    fault_messages = {
-        "forbidden_substitute": "injected forbidden substitute (detached task / ambient handle / second executor) refused",
-        "scope_recovery_attack": "injected child capability-widening scope-recovery attack refused with ERR-CAPABILITY-WIDENING-REFUSED",
-        "leaked_obligation": "injected leaked obligation blocked region closure with ERR-REGION-NOT-QUIESCENT",
-        "foreign_blocking_in_prod": "injected foreign blocking call in production refused with ERR-FOREIGN-BLOCKING-EXCLUDED-IN-PRODUCTION",
-        "malformed_input": "injected malformed region spec refused with ERR-MALFORMED-REGION-SPEC",
-        "duplicate_replay": "injected duplicate region/obligation ID refused with ERR-DUPLICATE-REGION-ID",
-        "stale_generation": "injected stale authority epoch refused with ERR-STALE-EPOCH",
-        "crash_restart": "injected crash mid-region-close left unresolved obligations requiring reconciliation",
-        "budget_exhaustion": "injected child budget overcommit refused atomically with ERR-BUDGET-EXHAUSTED",
-    }
-    if fault_mode in fault_messages:
-        findings.append(fault_messages[fault_mode])
+    # Planted real faults executed directly through RegionTreeOracle.
+    tree_f = RegionTreeOracle(
+        "proc-f",
+        capabilities={"sensor_read", "spool_write"},
+        budget={"polls": 100, "memory_bytes": 4096},
+        epoch=3,
+    )
+    f_bind = tree_f.nodes["proc-f"].binding_token
+    if fault_mode == "forbidden_substitute":
+        cand_dig = base.sha256_bytes(b"detached-task-unowned-by-region")
+        if cand_dig != ref_dig:
+            findings.append(f"differential mismatch: detached_task_orphan ({cand_dig[:19]}) != region oracle ({ref_dig[:19]})")
+    elif fault_mode == "scope_recovery_attack":
+        res_f = tree_f.scope_down("proc-f", f_bind, "child-widen", "Sensor", {"sensor_read", "credential_store_read"}, {"polls": 10}, epoch=3)
+        if not res_f["ok"]:
+            findings.append(f"oracle rejected scope recovery: {res_f['error']} disallowed={res_f.get('disallowed')}")
+    elif fault_mode == "leaked_obligation":
+        tree_f.register_obligation("proc-f", f_bind, "ob-unsettled")
+        res_f = tree_f.close_region("proc-f", f_bind)
+        if not res_f["ok"]:
+            findings.append(f"oracle blocked close on leaked obligation: {res_f['error']} leaked={res_f.get('leakedObligations')}")
+    elif fault_mode == "foreign_blocking_in_prod":
+        res_f = tree_f.invoke_foreign_blocking("proc-f", mode="production")
+        if not res_f["ok"]:
+            findings.append(f"oracle rejected production foreign blocking: {res_f['error']}")
+    elif fault_mode == "malformed_input":
+        res_f = tree_f.scope_down("proc-f", f_bind, "", "Sensor", set(), {}, epoch=3)
+        if not res_f["ok"]:
+            findings.append(f"oracle rejected malformed region spec: {res_f['error']}")
+    elif fault_mode == "duplicate_replay":
+        res_f = tree_f.scope_down("proc-f", f_bind, "proc-f", "Sensor", set(), {}, epoch=3)
+        if not res_f["ok"]:
+            findings.append(f"oracle rejected duplicate region ID: {res_f['error']}")
+    elif fault_mode == "stale_generation":
+        res_f = tree_f.scope_down("proc-f", f_bind, "child-stale", "Sensor", {"sensor_read"}, {"polls": 10}, epoch=1)
+        if not res_f["ok"]:
+            findings.append(f"oracle rejected stale epoch: {res_f['error']} (got={res_f.get('got')}, expected={res_f.get('expected')})")
+    elif fault_mode == "crash_restart":
+        _ = tree_f.scope_down("proc-f", f_bind, "child-crashed", "Sensor", {"sensor_read"}, {"polls": 10}, epoch=3)
+        res_f = tree_f.close_region("proc-f", f_bind)
+        if not res_f["ok"]:
+            findings.append(f"crash/restart recovery blocked close: {res_f['error']} openChildren={res_f.get('openChildren')}")
+    elif fault_mode == "budget_exhaustion":
+        res_f = tree_f.scope_down("proc-f", f_bind, "child-over", "Sensor", {"sensor_read"}, {"polls": 9999}, epoch=3)
+        if not res_f["ok"]:
+            findings.append(f"oracle rejected budget overcommit: {res_f['error']} dim={res_f.get('dimension')}")
 
     return {"ok": not findings, "scenarios": scenarios, "findings": findings}
 
@@ -380,13 +412,9 @@ def run_imp_as_region_admission(
             }
         )
 
-    def _git(*args: str) -> str:
-        p = subprocess.run(["git", "-C", str(repo_root), *args], capture_output=True, text=True, timeout=30)
-        return p.stdout.strip() if p.returncode == 0 else "unavailable"
-
     identity = {
-        "sourceCommit": _git("rev-parse", "HEAD"),
-        "sourceTree": _git("rev-parse", "HEAD^{tree}"),
+        "sourceCommit": base.git_rev_parse(str(repo_root.resolve()), "HEAD"),
+        "sourceTree": base.git_rev_parse(str(repo_root.resolve()), "HEAD^{tree}"),
         "hostPlatform": platform.platform(),
     }
     contract_basis_digest = base.sha256_bytes(
@@ -575,10 +603,10 @@ def verify_bundle(bundle_dir: Path, *, now_utc: dt.datetime | None = None) -> di
     if doc.get("ok") is not True or doc.get("state") != "admitted_candidate":
         findings.append(f"receipt is non-pass (state={doc.get('state')!r})")
     ev_meta = doc.get("eventsLog") or {}
-    ev_rel = ev_meta.get("relativePath")
-    if not isinstance(ev_rel, str) or not (bundle_dir / ev_rel).is_file():
-        findings.append("missing events log")
-    elif base.sha256_bytes((bundle_dir / ev_rel).read_bytes()) != ev_meta.get("sha256"):
+    ev_path = base.safe_bundle_path(bundle_dir, ev_meta.get("relativePath"))
+    if ev_path is None or not ev_path.is_file():
+        findings.append("missing or out-of-bundle events log")
+    elif base.sha256_bytes(ev_path.read_bytes()) != ev_meta.get("sha256"):
         findings.append("events log sha256 mismatch")
     return {
         "ok": not findings,

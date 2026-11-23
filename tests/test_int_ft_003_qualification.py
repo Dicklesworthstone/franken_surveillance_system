@@ -42,6 +42,31 @@ class TestIntFt003Qualification(unittest.TestCase):
             child_r.write_text(json.dumps(cdoc), encoding="utf-8")
             self.assertFalse(gate.verify_bundle(bdir, now_utc=now + dt.timedelta(hours=1))["ok"])
 
+    def test_child_bundle_substitution_and_path_traversal_rejected(self) -> None:
+        now = dt.datetime(2026, 11, 22, 5, 0, 0, tzinfo=dt.timezone.utc)
+        with tempfile.TemporaryDirectory(prefix="int-ft-003-subst-") as td:
+            bdir = Path(td) / "bundle"
+            res = gate.run_int_ft_003_qualification(REPO_ROOT, bdir, seed=20260831, now_utc=now)
+            self.assertTrue(res["ok"])
+
+            # Swap in a separately valid IMP-FTORCH-KERNEL-001 bundle generated with a different seed!
+            import frankentorch_kernel_admission as kgate
+            kgate.run_imp_ftorch_kernel_admission(REPO_ROOT, bdir / "children" / "imp_ftorch_kernel_001", seed=424242, now_utc=now)
+            subst_ver = gate.verify_bundle(bdir, now_utc=now + dt.timedelta(hours=1))
+            self.assertFalse(subst_ver["ok"])
+            self.assertTrue(any("substitution mismatch" in f for f in subst_ver["findings"]), subst_ver["findings"])
+
+            # Path traversal attempt in a re-signed receipt must fail closed.
+            rpath = bdir / "int_ft_003_root_receipt.json"
+            doc = json.loads(rpath.read_text(encoding="utf-8"))
+            doc["consumedMembers"]["IMP-FTORCH-KERNEL-001"]["bundleRelDir"] = "../../../tmp"
+            body = {k: v for k, v in doc.items() if k != "bundleDigest"}
+            doc["bundleDigest"] = gate.ft_base.sha256_bytes(gate.ft_base.canonical_json_bytes(body))
+            rpath.write_text(json.dumps(doc), encoding="utf-8")
+            trav_ver = gate.verify_bundle(bdir, now_utc=now + dt.timedelta(hours=1))
+            self.assertFalse(trav_ver["ok"])
+            self.assertTrue(any("escapes bundle directory" in f for f in trav_ver["findings"]), trav_ver["findings"])
+
     def test_fault_matrix_all_modes_fail_closed(self) -> None:
         now = dt.datetime(2026, 11, 22, 5, 0, 0, tzinfo=dt.timezone.utc)
         for fm in sorted(gate.VALID_FAULT_MODES - {"none"}):

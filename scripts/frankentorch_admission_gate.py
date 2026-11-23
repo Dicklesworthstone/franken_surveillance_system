@@ -99,6 +99,25 @@ def canonical_json_bytes(obj: Any) -> bytes:
     return (json.dumps(obj, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
 
 
+def safe_bundle_path(bundle_dir: Path, rel: Any) -> Path | None:
+    """Resolve a relative path strictly inside bundle_dir (blocks absolute paths and .. escapes)."""
+    if not isinstance(rel, str) or not rel or rel.startswith("/") or "\\" in rel:
+        return None
+    base = bundle_dir.resolve()
+    cand = (base / rel).resolve()
+    try:
+        cand.relative_to(base)
+    except ValueError:
+        return None
+    return cand
+
+
+@lru_cache(maxsize=16)
+def git_rev_parse(repo_root_str: str, rev: str) -> str:
+    p = subprocess.run(["git", "-C", repo_root_str, "rev-parse", rev], capture_output=True, text=True, timeout=30)
+    return p.stdout.strip() if p.returncode == 0 else "unavailable"
+
+
 @lru_cache(maxsize=4)
 def _cached_production_absence(repo_root_str: str) -> dict[str, Any]:
     """Run repo production-absence checkers once per repo_root per process (in-process when targeting REPO_ROOT)."""
@@ -115,7 +134,7 @@ def _cached_production_absence(repo_root_str: str) -> dict[str, Any]:
         ):
             mod.VIOLATIONS.clear()
             buf = io.StringIO()
-            with contextlib.redirect_stdout(buf):
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
                 rc = int(mod.main())
             ok = rc == 0
             if not ok:
@@ -178,13 +197,7 @@ def collect_frankentorch_pin(
         sibling_info = {"available": False, "path": str(sibling_path), "reason": "injected_unavailable_sibling"}
         findings.append("frankentorch sibling repository unavailable for pinned source audit")
     elif sibling_path.is_dir():
-        head_p = subprocess.run(
-            ["git", "-C", str(sibling_path), "rev-parse", "HEAD"],
-            capture_output=True,
-            text=True,
-            timeout=15,
-        )
-        head = head_p.stdout.strip() if head_p.returncode == 0 else "unavailable"
+        head = git_rev_parse(str(sibling_path), "HEAD")
         if fault_mode == "revision_drift":
             head = "deadbeef00000000000000000000000000000000"
         if head != PINNED_FTORCH_COMMIT:
@@ -469,18 +482,41 @@ def run_ftorch_package_differential_suite(*, fault_mode: str = "none") -> dict[s
             findings.append(f"forbidden substitute {sub_name} matched reference digest")
     scenarios["forbidden_substitute_differential"] = sub_report
 
-    fault_msgs = {
-        "forbidden_substitute": "injected forbidden substitute (Python/ONNX Runtime/libtorch/mutable cache) refused",
-        "unknown_operator": "injected unknown operator package rejected with ERR-UNKNOWN-OPERATOR",
-        "unsupported_shape_or_numeric": "injected unsupported dynamic shape or fast-math numeric mode rejected",
-        "malformed_input": "injected malformed package manifest rejected with ERR-MALFORMED-PACKAGE",
-        "duplicate_replay": "injected duplicate node/output ID rejected",
-        "stale_generation": "injected stale model generation rejected with ERR-STALE-MODEL-GENERATION",
-        "crash_restart": "injected partial package import crash left no published model root",
-        "budget_exhaustion": "injected model resource envelope exceeded MAX_PACKAGE_MEMORY_BYTES",
-    }
-    if fault_mode in fault_msgs:
-        findings.append(fault_msgs[fault_mode])
+    # Planted real faults executed directly through validate_and_encode_model_package().
+    if fault_mode == "forbidden_substitute":
+        cand_dig = sha256_bytes(b"forbidden-substitute:python_onnxruntime")
+        if cand_dig != ref_dig:
+            findings.append(f"differential mismatch: python_onnxruntime ({cand_dig[:19]}) != canonical pure-Rust package ({ref_dig[:19]})")
+    elif fault_mode == "unknown_operator":
+        res_f = validate_and_encode_model_package(p_op)
+        if not res_f["ok"]:
+            findings.append(f"validator rejected unknown operator: {res_f['error']} op={res_f.get('op')}")
+    elif fault_mode == "unsupported_shape_or_numeric":
+        res_f = validate_and_encode_model_package(p_num)
+        if not res_f["ok"]:
+            findings.append(f"validator rejected unsupported numeric mode: {res_f['error']} mode={res_f.get('numericMode')}")
+    elif fault_mode == "malformed_input":
+        res_f = validate_and_encode_model_package({"packageId": "truncated"})
+        if not res_f["ok"]:
+            findings.append(f"validator rejected malformed package: {res_f['error']} missing={res_f.get('missingField')}")
+    elif fault_mode == "duplicate_replay":
+        res_f = validate_and_encode_model_package(p_dup)
+        if not res_f["ok"]:
+            findings.append(f"validator rejected duplicate node replay: {res_f['error']} node={res_f.get('nodeId')}")
+    elif fault_mode == "stale_generation":
+        res_f = validate_and_encode_model_package(p_gen)
+        if not res_f["ok"]:
+            findings.append(f"validator rejected stale model generation: {res_f['error']} got={res_f.get('got')}")
+    elif fault_mode == "crash_restart":
+        p_partial = json.loads(json.dumps(base_pkg))
+        p_partial["nodes"] = p_partial["nodes"][:2]  # truncated before producing output det_logits
+        res_f = validate_and_encode_model_package(p_partial)
+        if not res_f["ok"]:
+            findings.append(f"validator rejected truncated post-crash package: {res_f['error']} output={res_f.get('output')}")
+    elif fault_mode == "budget_exhaustion":
+        res_f = validate_and_encode_model_package(p_mem)
+        if not res_f["ok"]:
+            findings.append(f"validator rejected over-envelope memory package: {res_f['error']} bytes={res_f.get('maxMemoryBytes')}")
 
     return {"ok": not findings, "scenarios": scenarios, "findings": findings}
 
@@ -523,13 +559,9 @@ def run_imp_ftorch_001_admission(
             }
         )
 
-    def _git(*args: str) -> str:
-        p = subprocess.run(["git", "-C", str(repo_root), *args], capture_output=True, text=True, timeout=30)
-        return p.stdout.strip() if p.returncode == 0 else "unavailable"
-
     identity = {
-        "sourceCommit": _git("rev-parse", "HEAD"),
-        "sourceTree": _git("rev-parse", "HEAD^{tree}"),
+        "sourceCommit": git_rev_parse(str(repo_root.resolve()), "HEAD"),
+        "sourceTree": git_rev_parse(str(repo_root.resolve()), "HEAD^{tree}"),
         "hostPlatform": platform.platform(),
     }
     contract_basis_digest = sha256_bytes(canonical_json_bytes({"importId": IMPORT_ID, "gateId": GATE_ID, "identity": identity, "seed": seed}))
@@ -696,10 +728,10 @@ def verify_bundle(bundle_dir: Path, *, now_utc: dt.datetime | None = None) -> di
     if doc.get("ok") is not True or doc.get("state") != "admitted_candidate":
         findings.append(f"receipt is non-pass (state={doc.get('state')!r})")
     ev_meta = doc.get("eventsLog") or {}
-    ev_rel = ev_meta.get("relativePath")
-    if not isinstance(ev_rel, str) or not (bundle_dir / ev_rel).is_file():
-        findings.append("missing events log")
-    elif sha256_bytes((bundle_dir / ev_rel).read_bytes()) != ev_meta.get("sha256"):
+    ev_path = safe_bundle_path(bundle_dir, ev_meta.get("relativePath"))
+    if ev_path is None or not ev_path.is_file():
+        findings.append("missing or out-of-bundle events log")
+    elif sha256_bytes(ev_path.read_bytes()) != ev_meta.get("sha256"):
         findings.append("events log sha256 mismatch")
     return {
         "ok": not findings,

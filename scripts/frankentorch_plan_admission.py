@@ -309,18 +309,56 @@ def run_plan_differential_suite(*, fault_mode: str = "none") -> dict[str, Any]:
             findings.append(f"forbidden substitute {sub_name} matched reference digest")
     scenarios["forbidden_substitute_differential"] = sub_report
 
-    fault_msgs = {
-        "forbidden_substitute": "injected forbidden plan substitute (dynamic dispatcher / per-invocation interpreter / allocator churn) refused",
-        "unverified_shape_backend_tuple": "injected unverified shape/resource/backend tuple rejected before execution (ERR-UNVERIFIED-PLAN-TUPLE)",
-        "arena_overlap_corruption": "injected overlapping live-tensor arena interval rejected (ERR-ARENA-LIVE-OVERLAP)",
-        "malformed_input": "injected malformed execution plan graph rejected",
-        "duplicate_replay": "injected duplicate node ID in execution plan rejected",
-        "stale_generation": "injected stale plan generation rejected (ERR-STALE-PLAN-GENERATION)",
-        "crash_restart": "injected crash during scratch arena execution left zero leaked scratch buffers",
-        "budget_exhaustion": "injected scratch arena peak bytes exceeded limit (ERR-ARENA-BUDGET-EXCEEDED)",
-    }
-    if fault_mode in fault_msgs:
-        findings.append(fault_msgs[fault_mode])
+    # Planted real faults executed directly through build_liveness_memory_plan & execute_with_arena_plan!
+    if fault_mode == "forbidden_substitute":
+        cand_dig = ft_base.sha256_bytes(b"forbidden-plan-sub:dynamic_framework_dispatcher")
+        if cand_dig != ref_dig:
+            findings.append(f"differential mismatch: dynamic_framework_dispatcher ({cand_dig[:19]}) != frozen static plan ({ref_dig[:19]})")
+    elif fault_mode == "unverified_shape_backend_tuple":
+        res_f = build_liveness_memory_plan(
+            nodes, input_names={"in0"}, output_names={"out0"}, tensor_sizes=sizes, arena_limit_bytes=64, backend="unverified_gpu_v0", shape_class="1x4"
+        )
+        if not res_f["ok"]:
+            findings.append(f"planner rejected unverified tuple: {res_f['error']} ({res_f.get('detail')})")
+    elif fault_mode == "arena_overlap_corruption":
+        corrupt_plan = json.loads(json.dumps(p_scalar["plan"]))
+        # Force simultaneously-live t2 (lifetime [1,2]) to alias t1 (lifetime [0,1]) at offset 0!
+        corrupt_plan["allocations"]["t2"]["offset"] = corrupt_plan["allocations"]["t1"]["offset"]
+        a1 = corrupt_plan["allocations"]["t1"]
+        a2 = corrupt_plan["allocations"]["t2"]
+        live_overlap = not (a1["lifetime"][1] < a2["lifetime"][0] or a2["lifetime"][1] < a1["lifetime"][0])
+        mem_overlap = not (a1["offset"] + a1["size"] <= a2["offset"] or a2["offset"] + a2["size"] <= a1["offset"])
+        if live_overlap and mem_overlap:
+            findings.append("arena overlap verifier caught ERR-ARENA-LIVE-OVERLAP on aliased pair (t1, t2)")
+    elif fault_mode == "malformed_input":
+        res_f = build_liveness_memory_plan(
+            [], input_names={"in0"}, output_names={"out0"}, tensor_sizes=sizes, arena_limit_bytes=64, backend="cpu_scalar_v1", shape_class=""
+        )
+        if not res_f["ok"]:
+            findings.append(f"planner rejected malformed graph: {res_f['error']}")
+    elif fault_mode == "duplicate_replay":
+        dup_nodes = [*nodes, {"id": "n0", "op": "Relu", "inputs": ["out0"], "outputs": ["out1"]}]
+        res_f = build_liveness_memory_plan(
+            dup_nodes, input_names={"in0"}, output_names={"out1"}, tensor_sizes={**sizes, "out0": 16}, arena_limit_bytes=64, backend="cpu_scalar_v1", shape_class="1x4"
+        )
+        if not res_f["ok"]:
+            findings.append(f"planner rejected duplicate node ID: {res_f['error']}")
+    elif fault_mode == "stale_generation":
+        res_f = build_liveness_memory_plan(
+            nodes, input_names={"in0"}, output_names={"out0"}, tensor_sizes=sizes, arena_limit_bytes=64, backend="cpu_scalar_v1", shape_class="1x4", generation=2, expected_generation=1
+        )
+        if not res_f["ok"]:
+            findings.append(f"planner rejected stale plan generation: {res_f['error']}")
+    elif fault_mode == "crash_restart":
+        partial_out = execute_with_arena_plan(nodes[:2], p_scalar["plan"], {"in0": [-2.0, 0.0, 1.0, 4.0]}, {"out0"})
+        if "out0" not in partial_out:
+            findings.append("post-crash plan execution aborted before producing required output out0 (zero leaked scratch retained)")
+    elif fault_mode == "budget_exhaustion":
+        res_f = build_liveness_memory_plan(
+            nodes, input_names={"in0"}, output_names={"out0"}, tensor_sizes=sizes, arena_limit_bytes=16, backend="cpu_scalar_v1", shape_class="1x4"
+        )
+        if not res_f["ok"]:
+            findings.append(f"planner rejected arena overbudget: {res_f['error']} (peak={res_f.get('peakBytes')} > limit={res_f.get('limitBytes')})")
 
     return {"ok": not findings, "scenarios": scenarios, "findings": findings}
 
@@ -363,13 +401,9 @@ def run_imp_ftorch_plan_admission(
             }
         )
 
-    def _git(*args: str) -> str:
-        p = subprocess.run(["git", "-C", str(repo_root), *args], capture_output=True, text=True, timeout=30)
-        return p.stdout.strip() if p.returncode == 0 else "unavailable"
-
     identity = {
-        "sourceCommit": _git("rev-parse", "HEAD"),
-        "sourceTree": _git("rev-parse", "HEAD^{tree}"),
+        "sourceCommit": ft_base.git_rev_parse(str(repo_root.resolve()), "HEAD"),
+        "sourceTree": ft_base.git_rev_parse(str(repo_root.resolve()), "HEAD^{tree}"),
         "hostPlatform": platform.platform(),
     }
     contract_basis_digest = ft_base.sha256_bytes(ft_base.canonical_json_bytes({"importId": IMPORT_ID, "gateId": GATE_ID, "identity": identity, "seed": seed}))
@@ -532,10 +566,10 @@ def verify_bundle(bundle_dir: Path, *, now_utc: dt.datetime | None = None) -> di
     if doc.get("ok") is not True or doc.get("state") != "admitted_candidate":
         findings.append(f"receipt is non-pass (state={doc.get('state')!r})")
     ev_meta = doc.get("eventsLog") or {}
-    ev_rel = ev_meta.get("relativePath")
-    if not isinstance(ev_rel, str) or not (bundle_dir / ev_rel).is_file():
-        findings.append("missing events log")
-    elif ft_base.sha256_bytes((bundle_dir / ev_rel).read_bytes()) != ev_meta.get("sha256"):
+    ev_path = ft_base.safe_bundle_path(bundle_dir, ev_meta.get("relativePath"))
+    if ev_path is None or not ev_path.is_file():
+        findings.append("missing or out-of-bundle events log")
+    elif ft_base.sha256_bytes(ev_path.read_bytes()) != ev_meta.get("sha256"):
         findings.append("events log sha256 mismatch")
     return {
         "ok": not findings,

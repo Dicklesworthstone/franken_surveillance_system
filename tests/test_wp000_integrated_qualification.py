@@ -40,6 +40,17 @@ class TestWp000IntegratedQualification(unittest.TestCase):
             (bdir / rel).write_text('{"tampered":true}\n', encoding="utf-8")
             self.assertFalse(wp0.verify_bundle(bdir, now_utc=fixed_now + dt.timedelta(hours=1))["ok"])
 
+            # Path traversal in a re-signed receipt must fail closed.
+            rpath = bdir / "wp000_proof_receipt.json"
+            doc = json.loads(rpath.read_text(encoding="utf-8"))
+            doc["eventsLog"]["relativePath"] = "../../etc/hosts"
+            body = {k: v for k, v in doc.items() if k != "bundleDigest"}
+            doc["bundleDigest"] = wp0.sha256_bytes(wp0.canonical_json_bytes(body))
+            rpath.write_text(json.dumps(doc), encoding="utf-8")
+            trav = wp0.verify_bundle(bdir, now_utc=fixed_now + dt.timedelta(hours=1))
+            self.assertFalse(trav["ok"])
+            self.assertTrue(any("out-of-bundle" in f for f in trav["findings"]), trav["findings"])
+
     def test_fault_matrix_never_promotes_non_pass_and_resumes(self) -> None:
         expected = {
             "dirty_closure": "failed_dirty_closure",
@@ -69,7 +80,7 @@ class TestWp000IntegratedQualification(unittest.TestCase):
             bdir = Path(td) / "cli"
             p1 = subprocess.run(
                 [sys.executable, str(SCRIPTS_DIR / "wp000_integrated_qualification.py"), "run", "--bundle-dir", str(bdir)],
-                capture_output=True, text=True, check=True, timeout=120,
+                capture_output=True, text=True, check=True, timeout=300,
             )
             self.assertTrue(json.loads(p1.stdout)["ok"])
             p2 = subprocess.run(

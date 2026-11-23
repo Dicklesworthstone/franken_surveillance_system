@@ -561,10 +561,10 @@ def verify_bundle(bundle_dir: Path) -> dict[str, Any]:
         findings.append("receipt is non-pass")
     for key in ("experimentProof", "eventsLog"):
         meta = doc.get(key) or {}
-        rel = meta.get("relativePath")
-        if not isinstance(rel, str) or not (bundle_dir / rel).is_file():
-            findings.append(f"missing {key}")
-        elif sha256_bytes((bundle_dir / rel).read_bytes()) != meta.get("sha256"):
+        target_path = qualification_receipt.safe_bundle_path(bundle_dir, meta.get("relativePath"))
+        if target_path is None or not target_path.is_file():
+            findings.append(f"missing or out-of-bundle {key}")
+        elif sha256_bytes(target_path.read_bytes()) != meta.get("sha256"):
             findings.append(f"{key} sha256 mismatch")
     return {"ok": not findings, "state": "verified" if not findings else "verification_failed", "findings": findings}
 

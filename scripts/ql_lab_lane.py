@@ -530,11 +530,11 @@ def verify_bundle(bundle_dir: Path, *, now_utc: dt.datetime | None = None) -> di
         findings.append(f"receipt is non-pass (state={receipt.get('state')!r})")
 
     ev_meta = receipt.get("eventsLog") or {}
-    ev_rel = ev_meta.get("relativePath")
-    if not isinstance(ev_rel, str) or not (bundle_dir / ev_rel).is_file():
-        findings.append("missing events log file")
+    ev_path = qualification_receipt.safe_bundle_path(bundle_dir, ev_meta.get("relativePath"))
+    if ev_path is None or not ev_path.is_file():
+        findings.append("missing or out-of-bundle events log file")
     else:
-        raw_ev = (bundle_dir / ev_rel).read_bytes()
+        raw_ev = ev_path.read_bytes()
         if sha256_bytes(raw_ev) != ev_meta.get("sha256"):
             findings.append("events log sha256 mismatch")
         lines = [ln for ln in raw_ev.decode("utf-8", errors="replace").splitlines() if ln.strip()]
@@ -559,11 +559,11 @@ def verify_bundle(bundle_dir: Path, *, now_utc: dt.datetime | None = None) -> di
             if req_child not in children:
                 findings.append(f"missing required child artifact entry: {req_child}")
     for key, meta in children.items():
-        rel = meta.get("relativePath")
-        if not isinstance(rel, str) or not (bundle_dir / rel).is_file():
-            findings.append(f"child artifact {key} missing")
+        cpath = qualification_receipt.safe_bundle_path(bundle_dir, meta.get("relativePath"))
+        if cpath is None or not cpath.is_file():
+            findings.append(f"child artifact {key} missing or escapes bundle directory")
             continue
-        raw_c = (bundle_dir / rel).read_bytes()
+        raw_c = cpath.read_bytes()
         if sha256_bytes(raw_c) != meta.get("sha256"):
             findings.append(f"child artifact {key} sha256 mismatch")
         try:

@@ -880,31 +880,27 @@ def verify_bundle(
 
     # Verify JSONL event log integrity, schema, monotonic sequence, and secret absence.
     ev_meta = receipt.get("eventsLog") or {}
-    ev_rel = ev_meta.get("relativePath")
-    if not isinstance(ev_rel, str):
-        findings.append("missing eventsLog.relativePath")
+    ev_path = qualification_receipt.safe_bundle_path(bundle_dir, ev_meta.get("relativePath"))
+    if ev_path is None or not ev_path.is_file():
+        findings.append("missing or out-of-bundle events log file")
     else:
-        ev_path = bundle_dir / ev_rel
-        if not ev_path.is_file():
-            findings.append(f"missing events log file: {ev_rel}")
-        else:
-            raw_ev = ev_path.read_bytes()
-            if sha256_bytes(raw_ev) != ev_meta.get("sha256"):
-                findings.append("events log sha256 mismatch")
-            ev_text = raw_ev.decode("utf-8", errors="replace")
-            ev_leaks = scan_text_for_secrets(ev_text)
-            if ev_leaks:
-                findings.append(f"secret tokens present in events log: {ev_leaks}")
-            lines = [ln for ln in ev_text.splitlines() if ln.strip()]
-            if len(lines) != ev_meta.get("recordCount"):
-                findings.append(f"events log line count mismatch: {len(lines)} != {ev_meta.get('recordCount')}")
-            for idx, ln in enumerate(lines, 1):
-                try:
-                    obj = json.loads(ln)
-                    if obj.get("schema") != EVENT_SCHEMA or obj.get("seq") != idx:
-                        findings.append(f"events log line {idx} invalid schema or seq")
-                except json.JSONDecodeError:
-                    findings.append(f"events log line {idx} invalid JSON")
+        raw_ev = ev_path.read_bytes()
+        if sha256_bytes(raw_ev) != ev_meta.get("sha256"):
+            findings.append("events log sha256 mismatch")
+        ev_text = raw_ev.decode("utf-8", errors="replace")
+        ev_leaks = scan_text_for_secrets(ev_text)
+        if ev_leaks:
+            findings.append(f"secret tokens present in events log: {ev_leaks}")
+        lines = [ln for ln in ev_text.splitlines() if ln.strip()]
+        if len(lines) != ev_meta.get("recordCount"):
+            findings.append(f"events log line count mismatch: {len(lines)} != {ev_meta.get('recordCount')}")
+        for idx, ln in enumerate(lines, 1):
+            try:
+                obj = json.loads(ln)
+                if obj.get("schema") != EVENT_SCHEMA or obj.get("seq") != idx:
+                    findings.append(f"events log line {idx} invalid schema or seq")
+            except json.JSONDecodeError:
+                findings.append(f"events log line {idx} invalid JSON")
 
     # Verify all 6 required security/privacy child artifacts exist, are secret-free, and match SHA-256 + proofDigest.
     required_children = (
@@ -921,13 +917,9 @@ def verify_bundle(
             if req_child not in children:
                 findings.append(f"missing required child artifact entry: {req_child}")
     for key, meta in children.items():
-        rel = meta.get("relativePath")
-        if not isinstance(rel, str):
-            findings.append(f"child {key} missing relativePath")
-            continue
-        cpath = bundle_dir / rel
-        if not cpath.is_file():
-            findings.append(f"child artifact {key} missing at {rel}")
+        cpath = qualification_receipt.safe_bundle_path(bundle_dir, meta.get("relativePath"))
+        if cpath is None or not cpath.is_file():
+            findings.append(f"child artifact {key} missing or escapes bundle directory")
             continue
         raw_c = cpath.read_bytes()
         if sha256_bytes(raw_c) != meta.get("sha256"):

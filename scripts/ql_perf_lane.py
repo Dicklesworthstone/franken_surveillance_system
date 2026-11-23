@@ -748,27 +748,23 @@ def verify_bundle(bundle_dir: Path, *, now_utc: dt.datetime | None = None) -> di
         findings.append(f"receipt is non-pass (state={receipt.get('state')!r}, verdict={receipt.get('verdict')!r})")
 
     ev_meta = receipt.get("eventsLog") or {}
-    ev_rel = ev_meta.get("relativePath")
-    if not isinstance(ev_rel, str):
-        findings.append("missing eventsLog.relativePath")
+    ev_path = qualification_receipt.safe_bundle_path(bundle_dir, ev_meta.get("relativePath"))
+    if ev_path is None or not ev_path.is_file():
+        findings.append("missing or out-of-bundle events log file")
     else:
-        ev_path = bundle_dir / ev_rel
-        if not ev_path.is_file():
-            findings.append(f"missing events log file: {ev_rel}")
-        else:
-            raw_ev = ev_path.read_bytes()
-            if sha256_bytes(raw_ev) != ev_meta.get("sha256"):
-                findings.append("events log sha256 mismatch")
-            lines = [ln for ln in raw_ev.decode("utf-8", errors="replace").splitlines() if ln.strip()]
-            if len(lines) != ev_meta.get("recordCount"):
-                findings.append(f"events log line count mismatch: {len(lines)} != {ev_meta.get('recordCount')}")
-            for idx, ln in enumerate(lines, 1):
-                try:
-                    obj = json.loads(ln)
-                    if obj.get("schema") != EVENT_SCHEMA or obj.get("seq") != idx:
-                        findings.append(f"events log line {idx} invalid schema or seq")
-                except json.JSONDecodeError:
-                    findings.append(f"events log line {idx} invalid JSON")
+        raw_ev = ev_path.read_bytes()
+        if sha256_bytes(raw_ev) != ev_meta.get("sha256"):
+            findings.append("events log sha256 mismatch")
+        lines = [ln for ln in raw_ev.decode("utf-8", errors="replace").splitlines() if ln.strip()]
+        if len(lines) != ev_meta.get("recordCount"):
+            findings.append(f"events log line count mismatch: {len(lines)} != {ev_meta.get('recordCount')}")
+        for idx, ln in enumerate(lines, 1):
+            try:
+                obj = json.loads(ln)
+                if obj.get("schema") != EVENT_SCHEMA or obj.get("seq") != idx:
+                    findings.append(f"events log line {idx} invalid schema or seq")
+            except json.JSONDecodeError:
+                findings.append(f"events log line {idx} invalid JSON")
 
     children = receipt.get("childArtifacts") or {}
     if receipt.get("state") == "passed":
@@ -776,13 +772,9 @@ def verify_bundle(bundle_dir: Path, *, now_utc: dt.datetime | None = None) -> di
             if req_child not in children:
                 findings.append(f"missing required child artifact entry: {req_child}")
     for key, meta in children.items():
-        rel = meta.get("relativePath")
-        if not isinstance(rel, str):
-            findings.append(f"child {key} missing relativePath")
-            continue
-        cpath = bundle_dir / rel
-        if not cpath.is_file():
-            findings.append(f"child artifact {key} missing at {rel}")
+        cpath = qualification_receipt.safe_bundle_path(bundle_dir, meta.get("relativePath"))
+        if cpath is None or not cpath.is_file():
+            findings.append(f"child artifact {key} missing or escapes bundle directory")
             continue
         raw_c = cpath.read_bytes()
         if sha256_bytes(raw_c) != meta.get("sha256"):

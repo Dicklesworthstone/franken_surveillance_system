@@ -29,6 +29,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -476,6 +477,12 @@ def validate_threat_matrix(
     }
 
 
+@lru_cache(maxsize=16)
+def _git_rev_parse(repo_root_str: str, rev: str) -> str:
+    p = subprocess.run(["git", "-C", repo_root_str, "rev-parse", rev], capture_output=True, text=True, timeout=60)
+    return p.stdout.strip() if p.returncode == 0 else "unavailable"
+
+
 def run_threat_privacy_review_proof(
     repo_root: Path,
     bundle_dir: Path,
@@ -513,10 +520,7 @@ def run_threat_privacy_review_proof(
     qualification_receipt.atomic_write_bytes(events_path, jsonl_bytes)
     events_sha = sha256_bytes(jsonl_bytes)
 
-    def _git(*args: str) -> str:
-        p = subprocess.run(["git", "-C", str(repo_root), *args], capture_output=True, text=True, timeout=30)
-        return p.stdout.strip() if p.returncode == 0 else "unavailable"
-
+    repo_str = str(repo_root.resolve())
     sib = (
         sibling_closure.compute_sibling_digest(repo_root)
         if all((repo_root / rel).is_file() for rel in sibling_closure.SIBLING_INPUTS)
@@ -538,8 +542,8 @@ def run_threat_privacy_review_proof(
         "issuedAtUtc": ts_now.isoformat().replace("+00:00", "Z"),
         "expiresAtUtc": expires_at.isoformat().replace("+00:00", "Z"),
         "identity": {
-            "sourceCommit": _git("rev-parse", "HEAD"),
-            "sourceTree": _git("rev-parse", "HEAD^{tree}"),
+            "sourceCommit": _git_rev_parse(repo_str, "HEAD"),
+            "sourceTree": _git_rev_parse(repo_str, "HEAD^{tree}"),
             "siblingClosureDigest": sib,
             "hostPlatform": platform.platform(),
         },
@@ -599,10 +603,10 @@ def verify_bundle(bundle_dir: Path, *, now_utc: dt.datetime | None = None) -> di
     if doc.get("ok") is not True or doc.get("state") != "passed":
         findings.append("receipt is non-pass")
     ev_meta = doc.get("eventsLog") or {}
-    ev_rel = ev_meta.get("relativePath")
-    if not isinstance(ev_rel, str) or not (bundle_dir / ev_rel).is_file():
-        findings.append("missing events log")
-    elif sha256_bytes((bundle_dir / ev_rel).read_bytes()) != ev_meta.get("sha256"):
+    ev_path = qualification_receipt.safe_bundle_path(bundle_dir, ev_meta.get("relativePath"))
+    if ev_path is None or not ev_path.is_file():
+        findings.append("missing or out-of-bundle events log")
+    elif sha256_bytes(ev_path.read_bytes()) != ev_meta.get("sha256"):
         findings.append("events log sha256 mismatch")
     return {"ok": not findings, "state": "verified" if not findings else "verification_failed", "findings": findings}
 
