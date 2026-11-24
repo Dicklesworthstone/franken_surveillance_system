@@ -8,6 +8,8 @@
 
 pub mod abstraction;
 pub mod acquisition;
+/// Audio opt-in and hard-off governance contract (DOC-010, §12.8, §22.3, PRIV-009, RISK-028).
+pub mod audio_governance;
 mod agent;
 pub mod agent_cognitive;
 pub mod agent_cognitive_context;
@@ -24,6 +26,7 @@ pub mod belief;
 pub mod belief_verification;
 mod canonical;
 mod compression;
+pub mod config_lifecycle;
 mod context_binding;
 mod context_binding_metadata;
 mod continuation;
@@ -46,12 +49,21 @@ mod ids;
 pub mod json_input;
 /// Cross-kernel media contracts and limits (FSS-052).
 pub mod media_kernel;
+/// Canonical MediaDerivativeReceipt lineage, DAG composition, and root-last store (DOC-041).
+pub mod media_derivative;
+/// Registered media pressure degradation ladder (FSS-121 / INV-040).
+pub mod media_pressure;
 pub mod negative_evidence;
+pub mod network_zones;
 mod outcome;
 pub mod pricing;
 mod projection;
 pub mod region;
+pub mod secret_vault;
 pub mod sensor_capsule;
+/// Deterministic `SLO-COST-002` archive cost & dated provider-pricing qualification & `GATE-040` verifier (`fss-x4a.30.67`).
+pub mod slo_cost_002;
+pub mod telemetry;
 pub mod temporal_verifier;
 pub mod test_event;
 mod time;
