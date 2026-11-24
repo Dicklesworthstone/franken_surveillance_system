@@ -29,6 +29,8 @@ pub mod pyramid_accel;
 /// Hard 8-axis model resource envelopes and atomic reservation enforcement (`MODEL-INV-008`).
 pub mod resource_envelope;
 pub mod shape;
+/// Bounded-shutdown quiescence qualification (`SLO-QUIESCENCE-001`) and standalone `GATE-010` verifier.
+pub mod slo_quiescence_001;
 pub mod storage;
 pub mod stride;
 pub mod tensor;
