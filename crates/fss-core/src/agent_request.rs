@@ -274,6 +274,96 @@ impl AgentRequestEnvelope {
         self.idempotency_key.as_deref()
     }
 
+    /// Returns the requesting principal identity.
+    #[must_use]
+    pub const fn principal_id(&self) -> &PrincipalId {
+        &self.principal_id
+    }
+
+    /// Returns the owning session identity.
+    #[must_use]
+    pub const fn session_id(&self) -> &SessionId {
+        &self.session_id
+    }
+
+    /// Returns the mission identity served by this request.
+    #[must_use]
+    pub const fn mission_id(&self) -> &MissionId {
+        &self.mission_id
+    }
+
+    /// Returns the optional anchor precondition pinning the request.
+    #[must_use]
+    pub const fn input_anchor(&self) -> Option<&LedgerAnchor> {
+        self.input_anchor.as_ref()
+    }
+
+    /// Returns the optional expected workspace revision precondition.
+    #[must_use]
+    pub const fn expected_workspace_revision(&self) -> Option<u64> {
+        self.expected_workspace_revision
+    }
+
+    /// Returns the bounded list of `fss://` semantic target URIs.
+    #[must_use]
+    pub fn target_uris(&self) -> &[String] {
+        &self.target_uris
+    }
+
+    /// Returns the bounded request resource budget vector.
+    #[must_use]
+    pub const fn budget(&self) -> BudgetVector {
+        self.budget
+    }
+
+    /// Returns the optional absolute deadline in nanoseconds.
+    #[must_use]
+    pub const fn deadline_ns(&self) -> Option<i128> {
+        self.deadline_ns
+    }
+
+    /// Returns the declared privacy projection.
+    #[must_use]
+    pub const fn privacy(&self) -> &PrivacyProjection {
+        &self.privacy
+    }
+
+    /// Returns the optional continuation token.
+    #[must_use]
+    pub fn continuation(&self) -> Option<&str> {
+        self.continuation.as_deref()
+    }
+
+    /// Returns the optional expected decision fingerprint precondition.
+    #[must_use]
+    pub const fn expected_decision_fingerprint(&self) -> Option<ContentDigest> {
+        self.expected_decision_fingerprint
+    }
+
+    /// Returns the maximum hydration ladder level requested.
+    #[must_use]
+    pub const fn max_hydration_level(&self) -> HydrationLevel {
+        self.max_hydration_level
+    }
+
+    /// Returns whether bounded semantic compression receipts are accepted.
+    #[must_use]
+    pub const fn accept_compression(&self) -> bool {
+        self.accept_compression
+    }
+
+    /// Returns the untrusted-input taint declaration.
+    #[must_use]
+    pub const fn taint(&self) -> &RequestTaint {
+        &self.taint
+    }
+
+    /// Returns the deterministic creation timestamp.
+    #[must_use]
+    pub const fn created_at(&self) -> TimestampNs {
+        self.created_at
+    }
+
     /// Returns the domain-separated canonical digest of the full envelope.
     #[must_use]
     pub fn request_digest(&self) -> ContentDigest {
