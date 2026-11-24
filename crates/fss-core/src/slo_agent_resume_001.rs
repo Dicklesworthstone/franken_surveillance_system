@@ -2017,7 +2017,7 @@ pub fn verify_gate_115_slo_agent_resume_001(
     // 7. Minimum nominal sample size & workspace tier coverage.
     let required_min = f.min_nominal_trials.max(MIN_NOMINAL_RESUME_TRIALS);
     if recomputed.nominal_total_trials < required_min
-        || recomputed.nominal_by_tier.iter().any(|&c| c == 0)
+        || recomputed.nominal_by_tier.contains(&0)
     {
         rejections.push(Gate115ResumeRejection::InsufficientNominalSampleSize {
             observed: recomputed.nominal_total_trials,

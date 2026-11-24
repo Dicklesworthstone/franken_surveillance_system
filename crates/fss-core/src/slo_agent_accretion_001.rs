@@ -2387,8 +2387,8 @@ pub fn verify_gate_115_slo_agent_accretion_001(
     // 7. Minimum nominal sealed held-out sample size.
     let required_min = f.min_nominal_trials.max(MIN_NOMINAL_ACCRETION_TRIALS);
     if recomputed.nominal_total_trials < required_min
-        || recomputed.nominal_by_slice.iter().any(|&c| c == 0)
-        || recomputed.nominal_by_cache_state.iter().any(|&c| c == 0)
+        || recomputed.nominal_by_slice.contains(&0)
+        || recomputed.nominal_by_cache_state.contains(&0)
     {
         rejections.push(Gate115AccretionRejection::InsufficientNominalSampleSize {
             observed: recomputed.nominal_total_trials,

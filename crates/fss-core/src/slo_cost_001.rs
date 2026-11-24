@@ -150,9 +150,9 @@ pub fn binomial_p95_ucb_95(samples: &[f64]) -> f64 {
     let q = 0.05_f64;
     let mut pmf = q.powi(n as i32);
     let mut cdf = pmf;
-    for k in 0..n {
+    for (k, &value) in sorted.iter().enumerate() {
         if 1.0 - cdf <= 0.05 {
-            return sorted[k];
+            return value;
         }
         pmf *= ((n - k) as f64 / ((k + 1) as f64)) * (p / q);
         cdf += pmf;
@@ -1029,8 +1029,7 @@ pub fn compute_slo_cost_001_statistics(
                     if let Some(r) = t.budget_utilization_ratio {
                         nominal_ratios.push(r);
                         if r.is_finite()
-                            && r >= 0.0
-                            && r <= SLO_COST_001_MAX_BUDGET_UTILIZATION_RATIO
+                            && (0.0..=SLO_COST_001_MAX_BUDGET_UTILIZATION_RATIO).contains(&r)
                         {
                             nominal_within += 1;
                             if r > max_ratio {

@@ -142,9 +142,9 @@ pub fn binomial_p95_ucb_95(samples: &[f64]) -> f64 {
     let q = 0.05_f64;
     let mut pmf = q.powi(n as i32);
     let mut cdf = pmf;
-    for k in 0..n {
+    for (k, &value) in sorted.iter().enumerate() {
         if 1.0 - cdf <= 0.05 {
-            return sorted[k];
+            return value;
         }
         pmf *= ((n - k) as f64 / ((k + 1) as f64)) * (p / q);
         cdf += pmf;
@@ -1075,7 +1075,7 @@ fn make_decision_path(rev: u64) -> DecisionPath {
 }
 
 fn make_genesis_hypothesis(idx: usize) -> Result<EventHypothesis, String> {
-    let event_id = EventId::parse(&format!("evt_query_ref_{idx:04}"))
+    let event_id = EventId::parse(format!("evt_query_ref_{idx:04}"))
         .map_err(|e| format!("parse event_id {idx}: {e}"))?;
     let base_ts: i128 = 1_788_048_000_000_000_000_i128 + (idx as i128) * 5_000_000;
     let interval = CaptureInterval::new(TimestampNs(base_ts), TimestampNs(base_ts + 2_000_000))
@@ -1542,7 +1542,7 @@ pub fn run_reference_slo_query_001_campaign(
         } else {
             "perimeter.east"
         };
-        let missing_id = EventId::parse(&format!("evt_absent_certified_{k:04}"))
+        let missing_id = EventId::parse(format!("evt_absent_certified_{k:04}"))
             .map_err(|e| format!("missing id {k}: {e}"))?;
         let t0 = Instant::now();
         let res = store

@@ -155,9 +155,7 @@ impl ZeroizingSecretMaterial {
 
 impl Drop for ZeroizingSecretMaterial {
     fn drop(&mut self) {
-        for byte in &mut self.bytes {
-            *byte = 0;
-        }
+        self.bytes.fill(0);
         compiler_fence(Ordering::SeqCst);
         self.bytes.clear();
     }

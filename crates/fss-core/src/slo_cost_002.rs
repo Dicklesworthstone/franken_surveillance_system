@@ -1322,14 +1322,15 @@ pub fn run_reference_slo_cost_002_campaign(
     let mut trials = Vec::with_capacity(72);
     let mut next_trial_id = 1u64;
 
-    let provider_configs: [(
+    type ProviderArchiveConfig<'a> = (
         ArchiveProviderProfile,
         ArchiveCostTrialRegime,
-        &ProviderPricingManifest,
-        &[&str],
+        &'a ProviderPricingManifest,
+        &'a [&'a str],
         u128,
         u128,
-    ); 3] = [
+    );
+    let provider_configs: [ProviderArchiveConfig<'_>; 3] = [
         (
             ArchiveProviderProfile::CloudflareR2Standard,
             ArchiveCostTrialRegime::NominalR2Retention,
