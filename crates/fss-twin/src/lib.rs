@@ -231,6 +231,9 @@ pub mod validated_registration;
 /// Source-linked sensor-health screening and bounded semantic-analysis admission.
 pub mod screening;
 
+/// Deterministic dual-trigger activity and sentinel gate with pressure integration (FSS-078).
+pub mod activity_sentinel_gate;
+
 /// Native JPEG/stream decoding composed with foreground, health and sentinel admission.
 pub mod screened_mjpeg;
 
@@ -274,3 +277,21 @@ pub mod temporal_feature_association;
 
 /// Explicit native reconstructed-point admission into reusable localization atlases.
 pub mod reconstruction_atlas;
+
+/// Drone and manual property-capture mission manifest with canonical binary wire codec (FSS-093).
+pub mod capture_manifest;
+
+/// Recorded DJI media + SRT telemetry importer with GPS privacy projection and gap witnesses (FSS-094).
+pub mod dji_importer;
+
+/// First offline laboratory 3D reconstruction backend neutral-interchange integration & metric scale gate (FSS-096).
+pub mod lab_reconstruction;
+
+/// Multi-camera digital-twin visibility/coverage map and independent walkthrough validation (FSS-098).
+pub mod coverage_map;
+
+/// Geometry- and time-gated cross-camera tracklet association with k-best competing hypotheses (FSS-099).
+pub mod cross_camera_association;
+
+/// Authorized DJI Flip live capture route evaluation and negative-evidence qualification (FSS-095).
+pub mod dji_live_routes;
