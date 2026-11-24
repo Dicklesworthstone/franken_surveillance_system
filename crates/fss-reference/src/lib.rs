@@ -145,6 +145,8 @@ pub mod slo_agent_001;
 pub mod slo_agent_follow_001;
 /// Deterministic `SLO-AGENT-HANDOFF-001` handoff/resume drift-matrix qualification & `GATE-115` verifier (`fss-x4a.30.76`).
 pub mod slo_agent_handoff_001;
+/// Deterministic `SLO-AGENT-ORIENT-001` cold mission orientation qualification & `GATE-115` verifier (`fss-x4a.30.73`).
+pub mod slo_agent_orient_001;
 /// Deterministic `SLO-DELETE-001` deletion-closure deadline & legal-hold qualification & `GATE-120` verifier (`fss-x4a.30.72`).
 pub mod slo_delete_001;
 /// Deterministic `SLO-ALERT-001` alert-dispatch latency & separate-delivery qualification & `GATE-060` verifier (`fss-x4a.30.60`).
