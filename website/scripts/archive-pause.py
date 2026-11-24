@@ -73,9 +73,10 @@ def parse_kv(stdout: str) -> dict[str, str]:
     return out
 
 
-def run_doctor(fss_bin: Path, root: Path) -> tuple[int, dict]:
+def run_doctor(fss_bin: Path, root_arg: str, cwd: Path) -> tuple[int, dict]:
     res = subprocess.run(
-        [str(fss_bin), "doctor", "--root", str(root), "--json"],
+        [str(fss_bin), "doctor", "--root", root_arg, "--json"],
+        cwd=cwd,
         capture_output=True,
         text=True,
     )
@@ -84,9 +85,10 @@ def run_doctor(fss_bin: Path, root: Path) -> tuple[int, dict]:
     return res.returncode, json.loads(res.stdout)
 
 
-def run_query_footage(fss_bin: Path, root: Path) -> dict:
+def run_query_footage(fss_bin: Path, root_arg: str, cwd: Path) -> dict:
     res = subprocess.run(
-        [str(fss_bin), "query", "--target", "footage", "--root", str(root), "--json"],
+        [str(fss_bin), "query", "--target", "footage", "--root", root_arg, "--json"],
+        cwd=cwd,
         capture_output=True,
         text=True,
         check=True,
@@ -94,18 +96,19 @@ def run_query_footage(fss_bin: Path, root: Path) -> dict:
     return json.loads(res.stdout)
 
 
-def run_verify(fss_file_bin: Path, root: Path, import_id: str) -> dict:
+def run_verify(fss_file_bin: Path, root_arg: str, import_id: str, cwd: Path) -> dict:
     res = subprocess.run(
         [
             str(fss_file_bin),
             "verify",
             "--root",
-            str(root),
+            root_arg,
             "--site",
             "site:juniper-house",
             "--import-id",
             import_id,
         ],
+        cwd=cwd,
         capture_output=True,
         text=True,
     )
@@ -153,11 +156,11 @@ def build(out: Path) -> None:
                 str(fss_file_bin),
                 "import",
                 "--root",
-                str(ref2),
+                "ref-root2",
                 "--site",
                 "site:juniper-house",
                 "--input",
-                str(clip2_path),
+                clip2_path.name,
                 "--sensor",
                 "sensor:porch",
                 "--stream",
@@ -167,6 +170,7 @@ def build(out: Path) -> None:
                 "--receive-time-ns",
                 "1763104442000000000",
             ],
+            cwd=tmp,
             capture_output=True,
             text=True,
             check=True,
@@ -176,8 +180,9 @@ def build(out: Path) -> None:
         ref2_objs = sorted(p.name for p in (ref2 / "objects/spool/objects").iterdir())
         child2_objs = [h for h in ref2_objs if h != manifest2_hex]
 
-        # Disposable archive used across Stages 1 -> 2 -> 3 -> 4.
-        arch = tmp / "disposable-archive"
+        # Disposable archive used across Stages 1 -> 2 -> 3 -> 4 (relative path so doctor JSON never leaks host paths).
+        arch_name = "disposable-archive"
+        arch = tmp / arch_name
         arch.mkdir()
 
         # Stage 1: Publish Root 1 cleanly.
@@ -186,11 +191,11 @@ def build(out: Path) -> None:
                 str(fss_file_bin),
                 "import",
                 "--root",
-                str(arch),
+                arch_name,
                 "--site",
                 "site:juniper-house",
                 "--input",
-                str(clip1_path),
+                clip1_path.name,
                 "--sensor",
                 "sensor:gate",
                 "--stream",
@@ -200,15 +205,16 @@ def build(out: Path) -> None:
                 "--receive-time-ns",
                 "1763104440000000000",
             ],
+            cwd=tmp,
             capture_output=True,
             text=True,
             check=True,
         )
         imp1 = parse_kv(r1.stdout)
         objs_after_1 = set(p.name for p in (arch / "objects/spool/objects").iterdir())
-        doc1_rc, doc1 = run_doctor(fss_bin, arch)
-        qry1 = run_query_footage(fss_bin, arch)
-        ver1_r1 = run_verify(fss_file_bin, arch, imp1["import_identity"])
+        doc1_rc, doc1 = run_doctor(fss_bin, arch_name, tmp)
+        qry1 = run_query_footage(fss_bin, arch_name, tmp)
+        ver1_r1 = run_verify(fss_file_bin, arch_name, imp1["import_identity"], tmp)
 
         write_json(out / "root1-import.json", imp1)
         write_json(out / "stage-1-doctor.json", doc1)
@@ -232,10 +238,10 @@ def build(out: Path) -> None:
             arch / "objects/spool/verified" / first_child_hex,
         )
 
-        doc2_rc, doc2 = run_doctor(fss_bin, arch)
-        qry2 = run_query_footage(fss_bin, arch)
-        ver2_r1 = run_verify(fss_file_bin, arch, imp1["import_identity"])
-        ver2_r2 = run_verify(fss_file_bin, arch, imp2_ref["import_identity"])
+        doc2_rc, doc2 = run_doctor(fss_bin, arch_name, tmp)
+        qry2 = run_query_footage(fss_bin, arch_name, tmp)
+        ver2_r1 = run_verify(fss_file_bin, arch_name, imp1["import_identity"], tmp)
+        ver2_r2 = run_verify(fss_file_bin, arch_name, imp2_ref["import_identity"], tmp)
 
         write_json(out / "stage-2-doctor.json", doc2)
         write_json(out / "stage-2-query.json", qry2)
@@ -248,11 +254,11 @@ def build(out: Path) -> None:
                 str(fss_file_bin),
                 "import",
                 "--root",
-                str(arch),
+                arch_name,
                 "--site",
                 "site:juniper-house",
                 "--input",
-                str(clip2_path),
+                clip2_path.name,
                 "--sensor",
                 "sensor:porch",
                 "--stream",
@@ -262,15 +268,16 @@ def build(out: Path) -> None:
                 "--receive-time-ns",
                 "1763104442000000000",
             ],
+            cwd=tmp,
             capture_output=True,
             text=True,
             check=True,
         )
         imp2 = parse_kv(r2.stdout)
-        doc3_rc, doc3 = run_doctor(fss_bin, arch)
-        qry3 = run_query_footage(fss_bin, arch)
-        ver3_r1 = run_verify(fss_file_bin, arch, imp1["import_identity"])
-        ver3_r2 = run_verify(fss_file_bin, arch, imp2["import_identity"])
+        doc3_rc, doc3 = run_doctor(fss_bin, arch_name, tmp)
+        qry3 = run_query_footage(fss_bin, arch_name, tmp)
+        ver3_r1 = run_verify(fss_file_bin, arch_name, imp1["import_identity"], tmp)
+        ver3_r2 = run_verify(fss_file_bin, arch_name, imp2["import_identity"], tmp)
 
         write_json(out / "root2-import.json", imp2)
         write_json(out / "stage-3-doctor.json", doc3)
@@ -284,11 +291,11 @@ def build(out: Path) -> None:
                 str(fss_file_bin),
                 "import",
                 "--root",
-                str(arch),
+                arch_name,
                 "--site",
                 "site:juniper-house",
                 "--input",
-                str(clip2_path),
+                clip2_path.name,
                 "--sensor",
                 "sensor:porch",
                 "--stream",
@@ -298,13 +305,14 @@ def build(out: Path) -> None:
                 "--receive-time-ns",
                 "1763104442000000000",
             ],
+            cwd=tmp,
             capture_output=True,
             text=True,
             check=True,
         )
         imp2_dup = parse_kv(r2_dup.stdout)
-        doc4_rc, doc4 = run_doctor(fss_bin, arch)
-        qry4 = run_query_footage(fss_bin, arch)
+        doc4_rc, doc4 = run_doctor(fss_bin, arch_name, tmp)
+        qry4 = run_query_footage(fss_bin, arch_name, tmp)
 
         write_json(out / "root2-retry.json", imp2_dup)
         write_json(out / "stage-4-doctor.json", doc4)
@@ -314,7 +322,8 @@ def build(out: Path) -> None:
         cm_dir = tmp / "crash-matrix"
         cm_dir.mkdir()
         cm_res = subprocess.run(
-            [str(fss_lab_bin), "crash-matrix", "--root", str(cm_dir), "--scenario", "intrusion", "--json"],
+            [str(fss_lab_bin), "crash-matrix", "--root", "crash-matrix", "--scenario", "intrusion", "--json"],
+            cwd=tmp,
             capture_output=True,
             text=True,
             check=True,
@@ -337,6 +346,15 @@ def build(out: Path) -> None:
             "rows": [row for row in cm_full["rows"] if row["fault"] in selected_faults],
         }
         write_json(out / "crash-matrix-publish.json", cm_subset)
+
+        # Guard against host path leaks in every generated JSON/text file.
+        forbidden = [str(tmp), "/data/", "/home/", "/tmp/", "/Users/"]
+        for artifact in sorted(out.iterdir()):
+            if artifact.suffix in {".json", ".txt"}:
+                body = artifact.read_text(encoding="utf-8")
+                for needle in forbidden:
+                    if needle in body:
+                        raise ValueError(f"Artifact {artifact.name} leaked local path {needle}")
 
     summary = {
         "schema": "fss.website.archive_pause_summary.v1",
@@ -382,7 +400,7 @@ def build(out: Path) -> None:
                 "shortLabel": "1. Root 1 committed",
                 "headline": "Healthy disposable archive holding one audited root.",
                 "explanation": (
-                    "All 16 objects of Root 1 (Gate and Driveway frames) are staged, verified, "
+                    f"All {len(objs_after_1)} objects of Root 1 (Gate and Driveway frames) are staged, verified, "
                     "and linked from one atomic root record in objects/roots/ and the ledger."
                 ),
                 "doctorFile": "stage-1-doctor.json",
@@ -399,8 +417,8 @@ def build(out: Path) -> None:
                 "shortLabel": "2. Paused mid-write",
                 "headline": "Stopped after staging the first child object of Root 2.",
                 "explanation": (
-                    "One 90,175-byte payload object sits verified in objects/spool/objects/, "
-                    "while the remaining 14 children, manifest body, and root record are absent. "
+                    f"One {first_child_bytes:,}-byte payload object sits verified in objects/spool/objects/, "
+                    f"while the remaining {len(child2_objs) - 1} children, manifest body, and root record are absent. "
                     "Readers still verify Root 1 cleanly, while Root 2 is refused because an "
                     "incomplete object set cannot support a visible root."
                 ),
@@ -419,7 +437,7 @@ def build(out: Path) -> None:
                 "headline": "Resuming reuses the staged child and publishes one audited Root 2.",
                 "explanation": (
                     "Rerunning fss-file import finds the first child object already verified in "
-                    "the spool, finishes the remaining 14 children and manifest, then renames "
+                    f"the spool, finishes the remaining {len(child2_objs) - 1} children and manifest, then renames "
                     "Root 2 last and commits it to the ledger. Unreferenced objects drop to 0."
                 ),
                 "doctorFile": "stage-3-doctor.json",
@@ -437,7 +455,7 @@ def build(out: Path) -> None:
                 "headline": "Retrying the same publication again writes zero duplicate roots.",
                 "explanation": (
                     "A repeated import call returns operation=idempotent_existing with the exact "
-                    "same root digest and authority sequence 6. The ledger and root set do not grow."
+                    f"same root digest and authority sequence {int(imp2['authority_sequence'])}. The ledger and root set do not grow."
                 ),
                 "doctorFile": "stage-4-doctor.json",
                 "doctorExitCode": doc4_rc,

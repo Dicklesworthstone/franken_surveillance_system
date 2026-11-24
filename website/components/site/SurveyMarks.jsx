@@ -706,7 +706,7 @@ export default function SurveyMarks({ replay }) {
                     {mode === "baseline"
                       ? "BASELINE GEN 1: ALIGNED TO SURVEY REFERENCE (< 0.1 mm)"
                       : mode === "perturbed"
-                        ? "PERTURBED GEN 2: ENTRY MOUNT BUMPED (+3.4° YAW, +1.8° PITCH)"
+                        ? `PERTURBED GEN 2: ENTRY MOUNT BUMPED (+${replay.perturbation.yawDeg.toFixed(1)}° YAW, +${replay.perturbation.pitchDeg.toFixed(1)}° PITCH)`
                         : "COMPARE GEN 1 (ALIGNED) VS GEN 2 (PERTURBED RESIDUAL VECTORS)"}
                   </span>
                   <span className={styles.hudCoords}>

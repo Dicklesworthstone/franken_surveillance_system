@@ -9,11 +9,14 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const sha256Pin = (bytes) => "sha256:" + createHash("sha256").update(bytes).digest("hex");
+const HOST_PATH_RE = /(\/data\/|\/home\/|\/tmp\/|\/Users\/)/;
 
 export function readResolutionGrid(dir) {
   const manifestPath = join(dir, "replay.json");
   const manifestRaw = readFileSync(manifestPath);
-  const manifest = JSON.parse(manifestRaw.toString("utf8"));
+  const manifestText = manifestRaw.toString("utf8");
+  assert.doesNotMatch(manifestText, HOST_PATH_RE, "replay.json must not leak host filesystem paths");
+  const manifest = JSON.parse(manifestText);
 
   assert.equal(manifest.schema, "fss.website.resolution_grid.v1", "resolution-grid manifest schema");
   assert.ok(Array.isArray(manifest.gridIds) && manifest.gridIds.length === 4, "expected 4 grids (1 original + 3 downsampled)");
@@ -24,6 +27,9 @@ export function readResolutionGrid(dir) {
     assert.match(expectedSha, /^sha256:[0-9a-f]{64}$/, `invalid digest syntax for ${name}`);
     const bytes = readFileSync(join(dir, name));
     assert.equal(sha256Pin(bytes), expectedSha, `SHA-256 mismatch for ${name}`);
+    if (name.endsWith(".json") || name.endsWith(".txt")) {
+      assert.doesNotMatch(bytes.toString("utf8"), HOST_PATH_RE, `${name} must not leak host filesystem paths`);
+    }
     fileBytes[name] = bytes;
   }
 

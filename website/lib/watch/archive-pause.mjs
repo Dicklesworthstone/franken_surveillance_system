@@ -8,6 +8,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const sha256Pin = (bytes) => "sha256:" + createHash("sha256").update(bytes).digest("hex");
+const HOST_PATH_RE = /(\/data\/|\/home\/|\/tmp\/|\/Users\/)/;
 
 function findCheck(doctor, id) {
   const chk = doctor.checks.find((c) => c.id === id);
@@ -39,7 +40,9 @@ function summarizeDoctor(doctor) {
 export function readArchivePause(dir) {
   const manifestPath = join(dir, "replay.json");
   const manifestRaw = readFileSync(manifestPath);
-  const manifest = JSON.parse(manifestRaw.toString("utf8"));
+  const manifestText = manifestRaw.toString("utf8");
+  assert.doesNotMatch(manifestText, HOST_PATH_RE, "replay.json must not leak host filesystem paths");
+  const manifest = JSON.parse(manifestText);
 
   assert.equal(manifest.schema, "fss.website.archive_pause.v1", "archive-pause manifest schema");
 
@@ -72,7 +75,22 @@ export function readArchivePause(dir) {
     assert.match(expectedSha, /^sha256:[0-9a-f]{64}$/, `invalid digest syntax for ${name}`);
     const bytes = readFileSync(join(dir, name));
     assert.equal(sha256Pin(bytes), expectedSha, `SHA-256 mismatch for ${name}`);
-    docs[name] = JSON.parse(bytes.toString("utf8"));
+    const text = bytes.toString("utf8");
+    assert.doesNotMatch(text, HOST_PATH_RE, `${name} must not leak host filesystem paths`);
+    docs[name] = JSON.parse(text);
+  }
+
+  for (const docName of [
+    "stage-1-doctor.json",
+    "stage-2-doctor.json",
+    "stage-3-doctor.json",
+    "stage-4-doctor.json",
+  ]) {
+    assert.equal(
+      docs[docName].root,
+      "disposable-archive",
+      `${docName} must record relative disposable-archive root with no host path`,
+    );
   }
 
   const summary = docs["summary.json"];

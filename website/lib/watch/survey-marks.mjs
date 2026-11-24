@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { evaluateMarkUnderGeneration } from "./survey-marks-math.mjs";
 
 const sha256Pin = (bytes) => "sha256:" + createHash("sha256").update(bytes).digest("hex");
+const HOST_PATH_RE = /(\/data\/|\/home\/|\/tmp\/|\/Users\/)/;
 
 function assertClose(actual, expected, tol, label) {
   assert.ok(
@@ -29,7 +30,9 @@ function camerasById(report) {
 export function readSurveyMarks(dir) {
   const manifestPath = join(dir, "replay.json");
   const manifestRaw = readFileSync(manifestPath);
-  const manifest = JSON.parse(manifestRaw.toString("utf8"));
+  const manifestText = manifestRaw.toString("utf8");
+  assert.doesNotMatch(manifestText, HOST_PATH_RE, "replay.json must not leak host filesystem paths");
+  const manifest = JSON.parse(manifestText);
 
   assert.equal(manifest.schema, "fss.website.survey_marks.v1", "survey-marks manifest schema");
   assert.equal(manifest.worldFrame, "RH_Z_UP", "survey-marks native world frame");
@@ -57,6 +60,9 @@ export function readSurveyMarks(dir) {
     assert.match(expectedSha, /^sha256:[0-9a-f]{64}$/, `invalid digest syntax for ${name}`);
     const bytes = readFileSync(join(dir, name));
     assert.equal(sha256Pin(bytes), expectedSha, `SHA-256 mismatch for ${name}`);
+    if (name.endsWith(".json") || name.endsWith(".obs") || name.endsWith(".txt")) {
+      assert.doesNotMatch(bytes.toString("utf8"), HOST_PATH_RE, `${name} must not leak host filesystem paths`);
+    }
     fileBytes[name] = bytes;
   }
 

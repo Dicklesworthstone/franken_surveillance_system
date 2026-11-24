@@ -1,7 +1,7 @@
 {
   "schema": "fss.doctor.v1",
   "version": "0.0.1",
-  "root": "/data/tmp/fss-juniper-disposable-archive-0_ycm9j6/disposable-archive",
+  "root": "disposable-archive",
   "verdict": "healthy",
   "possibly_stale": false,
   "limits": {

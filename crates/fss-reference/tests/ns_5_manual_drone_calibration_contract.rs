@@ -17,7 +17,7 @@ use fss_core::ContentDigest;
 use fss_reference::ns_5_manual_drone_calibration::{
     CalibrationOptimizerConfig, CalibrationRejectionKind, CalibrationSolveOutcome,
     CalibrationSolveRequest, CandidateHypothesisSpec, NS_5_EXPECTED_STEP_COUNT, NS_5_SCENARIO_ID,
-    Ns5CancelStage, Ns5RunConfig, generate_synthetic_calibration_samples,
+    Ns5CancelStage, Ns5RunConfig, TimeSyncObservation, generate_synthetic_calibration_samples,
     generate_synthetic_time_sync, run_and_publish_ns5_proof_bundle,
     solve_drone_assisted_calibration, verify_ns5_proof_bundle,
 };
@@ -367,6 +367,102 @@ fn ns5_standalone_verifier_rejects_tamper_expiry_basis_drift_orphan_and_lock_bre
         "ns5_standalone_verifier_rejects_tamper_expiry_basis_drift_orphan_and_lock_breach",
         start.elapsed().as_millis(),
         "{\"expiry_rejected\":true,\"basis_drift_rejected\":true,\"orphan_rejected\":true,\"tamper_rejected\":true,\"flight_lock_breach_rejected\":true,\"leak_rejected\":true}",
+    );
+    Ok(())
+}
+
+#[test]
+fn ns5_extreme_timestamps_and_verifier_symlink_and_unindexed_file_hardening() -> TestResult {
+    let start = Instant::now();
+    let truth = sample_truth_intrinsics(1_450_000_000, 1_448_000_000, -120_000);
+    let samples = generate_synthetic_calibration_samples(&truth, 24, 1_000, 100_000, 0, false, 77)?;
+
+    // 1. Extreme i64 timestamp deltas must never panic with signed overflow.
+    let extreme_sync = vec![
+        TimeSyncObservation {
+            event_id: 1,
+            drone_time_us: i64::MIN / 2,
+            camera_time_us: i64::MIN / 2 + 100,
+        },
+        TimeSyncObservation {
+            event_id: 2,
+            drone_time_us: 0,
+            camera_time_us: 100,
+        },
+        TimeSyncObservation {
+            event_id: 3,
+            drone_time_us: i64::MAX / 2,
+            camera_time_us: i64::MAX / 2,
+        },
+    ];
+    let extreme_out = solve_drone_assisted_calibration(&CalibrationSolveRequest {
+        certificate_id: "cert:ns5:extreme-ts",
+        device_id: "cam:north-entry",
+        device_generation: "dev:hw:v1",
+        firmware_generation: "fw:isp:v1",
+        calibration_generation: "cal:ns5:extreme-ts",
+        validity_window_ns: (0, 100_000_000),
+        samples: &samples,
+        occluded_sample_count: 0,
+        time_sync_observations: &extreme_sync,
+        candidates: &[],
+        config: CalibrationOptimizerConfig::default(),
+    })?;
+    // Whether accepted or rejected, it must never panic; huge span with tiny residual skew may converge or reject cleanly.
+    assert!(matches!(
+        extreme_out,
+        CalibrationSolveOutcome::VerifiedInactiveCertificate { .. }
+            | CalibrationSolveOutcome::RejectedWithGuidance { .. }
+    ));
+
+    // 2. Publish a valid bundle, then test unindexed top-level file and symlink rejection.
+    let cfg = Ns5RunConfig::default_owner(BASE_NOW_NS);
+    let dir = unique_temp_dir("hardening")?;
+    let _published = run_and_publish_ns5_proof_bundle(&dir, &cfg)?;
+    assert!(
+        verify_ns5_proof_bundle(&dir, BASE_NOW_NS + 10, Some(cfg.contract_basis_digest))?.passed
+    );
+
+    // 2a. Unexpected extra top-level file fails closed.
+    let stray = dir.join("stray_notes.txt");
+    fs::write(&stray, b"unindexed")?;
+    let stray_verdict =
+        verify_ns5_proof_bundle(&dir, BASE_NOW_NS + 10, Some(cfg.contract_basis_digest))?;
+    assert!(!stray_verdict.passed);
+    assert!(
+        stray_verdict
+            .rejection_reasons
+            .iter()
+            .any(|r| r.contains("unexpected unindexed top-level entry"))
+    );
+    fs::remove_file(&stray)?;
+
+    // 2b. Symlink inside artifacts/ fails closed on Unix.
+    #[cfg(unix)]
+    {
+        let link = dir.join("artifacts").join("evil_link.json");
+        std::os::unix::fs::symlink(dir.join("manifest.json"), &link)?;
+        let link_verdict =
+            verify_ns5_proof_bundle(&dir, BASE_NOW_NS + 10, Some(cfg.contract_basis_digest))?;
+        assert!(!link_verdict.passed);
+        assert!(
+            link_verdict
+                .rejection_reasons
+                .iter()
+                .any(|r| r.contains("symlink refused"))
+        );
+        fs::remove_file(&link)?;
+    }
+
+    assert!(
+        verify_ns5_proof_bundle(&dir, BASE_NOW_NS + 10, Some(cfg.contract_basis_digest))?.passed
+    );
+    let _ = fs::remove_dir_all(&dir);
+
+    emit_caplog(
+        "ns5_extreme_timestamps_and_verifier_symlink_and_unindexed_file_hardening",
+        start.elapsed().as_millis(),
+        "{\"extreme_ts_no_panic\":true,\"stray_file_rejected\":true,\"symlink_rejected\":true}",
     );
     Ok(())
 }

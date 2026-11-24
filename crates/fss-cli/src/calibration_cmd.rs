@@ -55,7 +55,8 @@ fn sanitize_cli_err_value(raw: &str) -> String {
     if reject_sensitive_material("cli_arg", raw).is_err() {
         "<redacted-sensitive-input>".to_owned()
     } else if raw.len() > 96 {
-        format!("{}...", &raw[..96])
+        let cut = raw.floor_char_boundary(96);
+        format!("{}...", &raw[..cut])
     } else {
         raw.to_owned()
     }
@@ -391,4 +392,31 @@ fn json_escape(s: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sanitize_cli_err_value;
+
+    #[test]
+    fn sanitize_cli_err_value_truncates_multibyte_utf8_without_panicking() {
+        // Byte index 96 lands right inside the 2-byte 'é' (bytes 95..97).
+        let boundary_straddling = format!("{}ééé", "a".repeat(95));
+        let truncated = sanitize_cli_err_value(&boundary_straddling);
+        assert!(truncated.ends_with("..."));
+        assert_eq!(truncated.len(), 95 + 3);
+        assert!(truncated.starts_with(&"a".repeat(95)));
+
+        // Pure 4-byte emoji string > 96 bytes must truncate on a valid UTF-8 boundary.
+        let emoji = "🚀".repeat(30);
+        let emoji_truncated = sanitize_cli_err_value(&emoji);
+        assert!(emoji_truncated.ends_with("..."));
+        assert!(emoji_truncated.len() <= 96 + 3);
+
+        // Sensitive credentials remain redacted regardless of length.
+        assert_eq!(
+            sanitize_cli_err_value("rtsp://admin:secret123@10.0.0.5/stream"),
+            "<redacted-sensitive-input>"
+        );
+    }
 }

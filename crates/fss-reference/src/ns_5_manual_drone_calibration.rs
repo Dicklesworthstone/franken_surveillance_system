@@ -31,7 +31,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use fss_core::effect::EffectAuthority;
@@ -563,13 +563,13 @@ fn estimate_time_sync(
     let mut sorted: Vec<TimeSyncObservation> = obs.to_vec();
     sorted.sort_by_key(|o| (o.drone_time_us, o.event_id));
     let obs = &sorted;
-    let t0 = obs[0].drone_time_us;
+    let t0 = i128::from(obs[0].drone_time_us);
     let n = obs.len() as f64;
     let mut sum_x = 0.0_f64;
     let mut sum_y = 0.0_f64;
     for s in obs {
-        let x = (s.drone_time_us - t0) as f64;
-        let y = (s.camera_time_us - t0) as f64;
+        let x = (i128::from(s.drone_time_us) - t0) as f64;
+        let y = (i128::from(s.camera_time_us) - t0) as f64;
         sum_x += x;
         sum_y += y;
     }
@@ -578,12 +578,12 @@ fn estimate_time_sync(
     let mut sxx = 0.0_f64;
     let mut sxy = 0.0_f64;
     for s in obs {
-        let dx = (s.drone_time_us - t0) as f64 - mean_x;
-        let dy = (s.camera_time_us - t0) as f64 - mean_y;
+        let dx = (i128::from(s.drone_time_us) - t0) as f64 - mean_x;
+        let dy = (i128::from(s.camera_time_us) - t0) as f64 - mean_y;
         sxx += dx * dx;
         sxy += dx * dy;
     }
-    if sxx < 1.0 {
+    if !sxx.is_finite() || sxx < 1.0 {
         return Err(("degenerate zero time span in sync observations".to_owned(), 0));
     }
     let slope = sxy / sxx;
@@ -592,9 +592,9 @@ fn estimate_time_sync(
     let mut sum_sq_err = 0.0_f64;
     let mut max_err = 0.0_f64;
     for s in obs {
-        let x = (s.drone_time_us - t0) as f64;
+        let x = (i128::from(s.drone_time_us) - t0) as f64;
         let pred = intercept + slope * x;
-        let err = ((s.camera_time_us - t0) as f64 - pred).abs();
+        let err = ((i128::from(s.camera_time_us) - t0) as f64 - pred).abs();
         sum_sq_err += err * err;
         if err > max_err {
             max_err = err;
@@ -604,6 +604,16 @@ fn estimate_time_sync(
     let sigma2 = sum_sq_err / dof;
     let slope_se = (sigma2 / sxx).sqrt();
     let intercept_se = (sigma2 * (1.0 / n + (mean_x * mean_x) / sxx)).sqrt();
+    if !slope.is_finite()
+        || !intercept.is_finite()
+        || !skew_ppm_f.is_finite()
+        || !max_err.is_finite()
+        || !sigma2.is_finite()
+        || !slope_se.is_finite()
+        || !intercept_se.is_finite()
+    {
+        return Err(("non-finite time sync regression result".to_owned(), 0));
+    }
     let skew_ppm = skew_ppm_f.round() as i64;
     let max_res_u64 = max_err.round() as u64;
     if skew_ppm.unsigned_abs() > max_skew_ppm {
@@ -1038,6 +1048,23 @@ pub fn solve_drone_assisted_calibration(
             let new_cx = (sum_xd2 * sum_u - sum_xd * sum_xd_u) / det_x;
             let new_fy = (n * sum_yd_v - sum_yd * sum_v) / det_y;
             let new_cy = (sum_yd2 * sum_v - sum_yd * sum_yd_v) / det_y;
+            if !new_fx.is_finite()
+                || !new_fy.is_finite()
+                || !new_cx.is_finite()
+                || !new_cy.is_finite()
+            {
+                return Ok(CalibrationSolveOutcome::RejectedWithGuidance {
+                    kind: CalibrationRejectionKind::HighReprojectionResidual,
+                    observed_rmse_upx: u64::MAX,
+                    observed_max_residual_upx: u64::MAX,
+                    parallax_spread_ppm,
+                    depth_spread_ppm,
+                    reason: "non-finite intrinsics iterate during Gauss-Newton step".to_owned(),
+                    next_view_guidance: next_view_guidance_for(
+                        CalibrationRejectionKind::HighReprojectionResidual,
+                    ),
+                });
+            }
 
             // Damped Gauss-Newton refinement for radial distortion k1
             let mut jt_j = 1e-6_f64;
@@ -1052,7 +1079,11 @@ pub fn solve_drone_assisted_calibration(
                 jt_j += ju * ju + jv * jv;
                 jt_r += ju * (u - u_hat) + jv * (v - v_hat);
             }
-            let dk1 = (jt_r / jt_j).clamp(-0.25, 0.25);
+            let dk1 = if jt_j.is_finite() && jt_r.is_finite() {
+                (jt_r / jt_j).clamp(-0.25, 0.25)
+            } else {
+                0.0
+            };
             let new_k1 = (k1 + dk1).clamp(-1.5, 1.5);
 
             let delta_px = (new_fx - fx)
@@ -1060,14 +1091,18 @@ pub fn solve_drone_assisted_calibration(
                 .max((new_fy - fy).abs())
                 .max((new_cx - cx).abs())
                 .max((new_cy - cy).abs())
-                .max(dk1.abs() * 100.0);
+                .max((new_k1 - k1).abs() * 100.0);
             fx = new_fx;
             fy = new_fy;
             cx = new_cx;
             cy = new_cy;
             k1 = new_k1;
 
-            final_delta_upx = (delta_px * 1_000_000.0).round() as u64;
+            final_delta_upx = if delta_px.is_finite() {
+                (delta_px * 1_000_000.0).round() as u64
+            } else {
+                u64::MAX
+            };
             if final_delta_upx <= cfg.convergence_delta_upx {
                 stop_reason = "converged_within_tolerance";
                 break;
@@ -1106,6 +1141,19 @@ pub fn solve_drone_assisted_calibration(
 
         let mean_px = sum_err_px / n;
         let rmse_px = (sum_sq_px / n).sqrt();
+        if !mean_px.is_finite() || !rmse_px.is_finite() || !max_err_px.is_finite() {
+            return Ok(CalibrationSolveOutcome::RejectedWithGuidance {
+                kind: CalibrationRejectionKind::HighReprojectionResidual,
+                observed_rmse_upx: u64::MAX,
+                observed_max_residual_upx: u64::MAX,
+                parallax_spread_ppm,
+                depth_spread_ppm,
+                reason: "non-finite reprojection residual computed during calibration".to_owned(),
+                next_view_guidance: next_view_guidance_for(
+                    CalibrationRejectionKind::HighReprojectionResidual,
+                ),
+            });
+        }
         let mean_upx = (mean_px * 1_000_000.0).round() as u64;
         let rmse_upx = ((rmse_px * 1_000_000.0).round() as u64).max(mean_upx);
         let max_upx = ((max_err_px * 1_000_000.0).round() as u64).max(rmse_upx);
@@ -1115,7 +1163,11 @@ pub fn solve_drone_assisted_calibration(
         } else {
             0.0
         };
-        let row_shear_upx = (row_shear_px * 1_000_000.0).round() as u64;
+        let row_shear_upx = if row_shear_px.is_finite() {
+            (row_shear_px * 1_000_000.0).round() as u64
+        } else {
+            u64::MAX
+        };
 
         // Exact Fisher information inverse covariance: Var = sigma^2 * (J^T J)^{-1}.
         // Floor sigma^2 at (0.05 px)^2 so synthetic noiseless data reports non-zero honest uncertainty.
@@ -2280,14 +2332,38 @@ pub fn verify_ns5_proof_bundle(
     let mut events_jsonl_sha256 = ContentDigest::sha256(b"");
     let mut verified_steps = 0_usize;
 
-    // 1. Scan directory hygiene: zero leftover .tmp or LOCK files anywhere in bundle.
-    for scan_dir in [bundle_dir.to_path_buf(), bundle_dir.join("artifacts")] {
-        if let Ok(entries) = fs::read_dir(&scan_dir) {
-            for entry in entries.flatten() {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if name.ends_with(".tmp") || name == "LOCK" || name.ends_with(".lock") {
-                    rejections.push(format!("orphaned temporary or lock file present: {name}"));
-                }
+    // 1. Scan directory hygiene: zero leftover .tmp/LOCK files, zero symlinks, zero unexpected top-level entries.
+    if let Ok(meta) = fs::symlink_metadata(bundle_dir)
+        && meta.file_type().is_symlink()
+    {
+        rejections.push("bundle_dir must not be a symbolic link".to_owned());
+    }
+    let allowed_top_level = ["artifacts", "events.jsonl", "manifest.json", "PROOF_ROOT"];
+    if let Ok(entries) = fs::read_dir(bundle_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".tmp") || name == "LOCK" || name.ends_with(".lock") {
+                rejections.push(format!("orphaned temporary or lock file present: {name}"));
+            } else if !allowed_top_level.contains(&name.as_str()) {
+                rejections.push(format!("unexpected unindexed top-level entry in bundle: {name}"));
+            }
+            if let Ok(ft) = entry.file_type()
+                && ft.is_symlink()
+            {
+                rejections.push(format!("symlink refused in bundle root: {name}"));
+            }
+        }
+    }
+    if let Ok(entries) = fs::read_dir(bundle_dir.join("artifacts")) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".tmp") || name == "LOCK" || name.ends_with(".lock") {
+                rejections.push(format!("orphaned temporary or lock file present: {name}"));
+            }
+            if let Ok(ft) = entry.file_type()
+                && ft.is_symlink()
+            {
+                rejections.push(format!("symlink refused in artifacts/: {name}"));
             }
         }
     }
@@ -2642,11 +2718,21 @@ pub fn verify_ns5_proof_bundle(
             rejections.push(format!("step {idx} missing artifact_rel_path"));
             continue;
         };
-        if !rel_path.starts_with("artifacts/") || rel_path.contains("..") {
+        let Some(art_file_name) = rel_path.strip_prefix("artifacts/") else {
+            rejections.push(format!("step {idx} unsafe artifact_rel_path: {rel_path}"));
+            continue;
+        };
+        if art_file_name.is_empty()
+            || art_file_name.contains('/')
+            || art_file_name.contains('\\')
+            || art_file_name.contains('\0')
+            || art_file_name == "."
+            || art_file_name == ".."
+        {
             rejections.push(format!("step {idx} unsafe artifact_rel_path: {rel_path}"));
             continue;
         }
-        expected_artifact_files.insert(rel_path.trim_start_matches("artifacts/").to_owned());
+        expected_artifact_files.insert(art_file_name.to_owned());
 
         let expected_art_sha = json_digest(s_obj, "artifact_sha256");
         let expected_rec_digest = json_digest(s_obj, "record_digest");
@@ -2676,10 +2762,24 @@ pub fn verify_ns5_proof_bundle(
                 if let Some(ev_line) = event_lines.get(idx) {
                     if let Ok(ev_val) = json_input::parse(ev_line) {
                         if let Some(ev_obj) = ev_val.object() {
+                            let ev_cost = ev_obj.get("cost").and_then(parse_cost_vector);
+                            let ev_recomputed = ev_cost.map(|c| {
+                                recompute_step_digest_from_json(
+                                    ev_obj,
+                                    &run_id,
+                                    contract_basis_val,
+                                    idx,
+                                    actual_art_sha,
+                                    c,
+                                )
+                            });
                             if json_str(ev_obj, "schema") != Some(NS_5_STEP_RECORD_SCHEMA)
                                 || json_str(ev_obj, "scenario_id") != Some(NS_5_SCENARIO_ID)
+                                || json_str(ev_obj, "bead_id") != Some(NS_5_BEAD_ID)
                                 || json_str(ev_obj, "run_id") != Some(run_id.as_str())
+                                || json_u64(ev_obj, "step_index") != Some(idx as u64)
                                 || json_str(ev_obj, "step_id") != Some(actual_step_id)
+                                || json_str(ev_obj, "artifact_rel_path") != Some(rel_path)
                                 || json_digest(ev_obj, "contract_basis_digest") != root_contract_basis
                                 || json_u64(ev_obj, "expires_at_unix_ns") != root_expires
                                 || json_bool(ev_obj, "grants_flight_control_authority") != Some(false)
@@ -2687,6 +2787,7 @@ pub fn verify_ns5_proof_bundle(
                                 || json_bool(ev_obj, "certifies_physical_absence") != Some(false)
                                 || json_digest(ev_obj, "artifact_sha256") != Some(actual_art_sha)
                                 || json_digest(ev_obj, "record_digest") != expected_rec_digest
+                                || ev_recomputed != expected_rec_digest
                             {
                                 rejections.push(format!(
                                     "events.jsonl line {idx} diverges from manifest step {idx}"
@@ -4784,6 +4885,17 @@ fn write_file_atomic_0600(path: &Path, bytes: &[u8]) -> Result<(), Ns5Error> {
         .ok_or_else(|| Ns5Error::new(ERR_COMPAT_STORE_CORRUPT, "invalid filename"))?;
     let tmp_path = parent.join(format!(".{file_name}.tmp"));
 
+    for target in [path, tmp_path.as_path()] {
+        if let Ok(meta) = fs::symlink_metadata(target)
+            && meta.file_type().is_symlink()
+        {
+            return Err(Ns5Error::new(
+                ERR_COMPAT_STORE_CORRUPT,
+                "symlink refused at atomic write target",
+            ));
+        }
+    }
+
     let mut file = create_private_file(&tmp_path)?;
     file.write_all(bytes)
         .and_then(|()| file.sync_all())
@@ -4839,15 +4951,27 @@ fn set_private_dir(_path: &Path) -> Result<(), Ns5Error> {
 }
 
 fn read_bounded_file(path: &Path) -> Result<Vec<u8>, Ns5Error> {
-    let meta = fs::metadata(path)
+    let meta = fs::symlink_metadata(path)
         .map_err(|e| Ns5Error::new(ERR_COMPAT_STORE_CORRUPT, format!("stat file: {e}")))?;
-    if meta.len() as usize > MAX_NS5_BUNDLE_FILE_BYTES {
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(Ns5Error::new(
+            ERR_COMPAT_STORE_CORRUPT,
+            "symlink or non-regular file refused in NS-5 proof bundle",
+        ));
+    }
+    let file = File::open(path)
+        .map_err(|e| Ns5Error::new(ERR_COMPAT_STORE_CORRUPT, format!("open file: {e}")))?;
+    let mut buf = Vec::new();
+    file.take((MAX_NS5_BUNDLE_FILE_BYTES as u64).saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| Ns5Error::new(ERR_COMPAT_STORE_CORRUPT, format!("read file: {e}")))?;
+    if buf.len() > MAX_NS5_BUNDLE_FILE_BYTES {
         return Err(Ns5Error::new(
             ERR_COMPAT_BUDGET_EXHAUSTED,
             format!("file exceeds max bounded size {MAX_NS5_BUNDLE_FILE_BYTES}"),
         ));
     }
-    fs::read(path).map_err(|e| Ns5Error::new(ERR_COMPAT_STORE_CORRUPT, format!("read file: {e}")))
+    Ok(buf)
 }
 
 fn knowledge_state_str(k: KnowledgeState) -> &'static str {

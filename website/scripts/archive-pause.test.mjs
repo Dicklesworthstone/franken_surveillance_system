@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -64,5 +65,27 @@ test("1-byte tampering on any native archive receipt fails SHA-256 verification"
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  }
+});
+
+test("host filesystem path leaked in doctor receipt is rejected even with re-sealed manifest", () => {
+  const dir = mkdtempSync(join(tmpdir(), "fss-archive-pause-hostpath-"));
+  try {
+    cpSync(BUNDLE_DIR, dir, { recursive: true });
+    const docPath = join(dir, "stage-1-doctor.json");
+    const doc = JSON.parse(readFileSync(docPath, "utf8"));
+    doc.root = "/data/tmp/leaked-disposable-archive";
+    const updatedBytes = Buffer.from(JSON.stringify(doc, null, 2) + "\n");
+    writeFileSync(docPath, updatedBytes);
+
+    const manifestPath = join(dir, "replay.json");
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+    manifest.files["stage-1-doctor.json"] =
+      "sha256:" + createHash("sha256").update(updatedBytes).digest("hex");
+    writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
+
+    assert.throws(() => readArchivePause(dir), /must not leak host filesystem paths/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

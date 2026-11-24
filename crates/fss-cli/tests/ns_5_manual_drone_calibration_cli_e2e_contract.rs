@@ -194,6 +194,36 @@ fn ns5_cli_prove_and_verify_root_last_bundle_and_refuse_faults() -> TestResult {
         "CLI error echoed sensitive credential: {sens_combined}"
     );
 
+    // 6b. Malformed multi-byte UTF-8 flag value straddling byte 96 returns structured error without panicking.
+    let utf8_boundary_bad_seed = format!("{}ééé", "9".repeat(95));
+    let utf8_out = Command::new(fss_bin())
+        .args([
+            "calibration",
+            "prove-ns5",
+            "--bundle-dir",
+            &workspace.join("utf8_bundle").to_string_lossy(),
+            "--principal",
+            "principal:owner-drone-cal",
+            "--capability",
+            "calibration:prove_ns5",
+            "--seed",
+            &utf8_boundary_bad_seed,
+            "--now-unix-ns",
+            BASE_NOW_NS,
+            "--json",
+        ])
+        .output()?;
+    assert!(!utf8_out.status.success());
+    let utf8_combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&utf8_out.stdout),
+        String::from_utf8_lossy(&utf8_out.stderr)
+    );
+    assert!(
+        !utf8_combined.contains("panicked"),
+        "multi-byte UTF-8 CLI arg panicked: {utf8_combined}"
+    );
+
     // 7. Expired verify timestamp fails closed.
     let exp_out = Command::new(fss_bin())
         .args([

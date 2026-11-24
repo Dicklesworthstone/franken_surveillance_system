@@ -675,6 +675,15 @@ def build(out: Path) -> None:
     }
     (out / "replay.json").write_text(json.dumps(manifest, indent=2) + "\n")
 
+    # Guard against host path leaks in every generated text/JSON/obs file.
+    forbidden = ["/data/", "/home/", "/tmp/", "/Users/"]
+    for artifact in sorted(out.iterdir()):
+        if artifact.suffix in {".json", ".obs", ".txt"}:
+            body = artifact.read_text(encoding="utf-8")
+            for needle in forbidden:
+                if needle in body:
+                    raise ValueError(f"Artifact {artifact.name} leaked local path {needle}")
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)

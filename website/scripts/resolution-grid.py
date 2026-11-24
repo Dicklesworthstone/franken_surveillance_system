@@ -492,7 +492,7 @@ def build(out: Path) -> None:
             refusal_results.append({**ref_doc, "receiptFile": ref_file})
 
         # Guard against host path leaks in every generated text/JSON file.
-        forbidden = [str(work), "/data/", "/home/", "/tmp/"]
+        forbidden = [str(work), "/data/", "/home/", "/tmp/", "/Users/"]
         for artifact in sorted(out.iterdir()):
             if artifact.suffix in {".json", ".txt"}:
                 body = artifact.read_text(encoding="utf-8")
