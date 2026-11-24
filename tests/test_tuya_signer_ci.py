@@ -78,6 +78,57 @@ class TestTuyaSignerContract(unittest.TestCase):
         self.assertIn("Dockerfile.jvm", text)
         self.assertIn("test_tuya_sign.py", text)
 
+    def test_aosu_tuya_api_honors_fss_sign_overrides_and_diagnoses_errors(self) -> None:
+        import io
+        from unittest import mock
+        import aosu_tuya_api as ata  # noqa: E402
+
+        captured_calls: list[dict] = []
+
+        def fake_docker_run(extra_args, **kwargs):
+            captured_calls.append({"extra": list(extra_args), **kwargs})
+            if extra_args and "chkey" in extra_args:
+                return subprocess.CompletedProcess([], 0, "", "CHKEY=fakechkey\n")
+            if extra_args and "enc" in extra_args:
+                return subprocess.CompletedProcess([], 0, "", "KEY=" + "11" * 16 + "\n")
+            return subprocess.CompletedProcess([], 0, "", "RESULT=" + "ab" * 32 + "\n")
+
+        env_patch = {
+            "FSS_SIGN_APPID": "fresh_app_id_123",
+            "FSS_SIGN_SEED": "fresh_secret_456",
+            "FSS_SIGN_PACKAGE": "com.example.test",
+            "PLAIN": "1",
+        }
+        ata._CHKEY_CACHE.clear()
+        with mock.patch.dict(os.environ, env_patch, clear=False):
+            with mock.patch.object(tts, "_docker_run", side_effect=fake_docker_run):
+                req = ata.build("thing.m.device.key.get", {"gwId": "dev1"})
+
+        self.assertEqual(req["clientId"], "fresh_app_id_123")
+        self.assertEqual(req["ttid"], "android")
+        self.assertEqual(req["bundleId"], "com.glazero.android")
+        self.assertEqual(req["lang"], "en_US")
+        self.assertTrue(captured_calls)
+        for call in captured_calls:
+            self.assertEqual(call["appid_override"], "fresh_app_id_123")
+            self.assertEqual(call["seed_override"], "fresh_secret_456")
+            self.assertEqual(call["package_override"], "com.example.test")
+
+        # Gateway ILLEGAL_CLIENT_ID must return exit 1 and emit structured burned_registration diagnosis
+        err_buf = io.StringIO()
+        with mock.patch.object(ata, "build", return_value={"sign": "deadbeef"}):
+            with mock.patch.object(
+                ata,
+                "post",
+                return_value={"success": False, "errorCode": "ILLEGAL_CLIENT_ID", "errorMsg": "Invalid client"},
+            ):
+                with mock.patch.object(sys, "stderr", err_buf):
+                    rc = ata.main(["call", "thing.m.device.key.get", "{}"])
+        self.assertEqual(rc, 1)
+        self.assertIn("burned_registration_not_sign_error", err_buf.getvalue())
+        self.assertEqual(ata.main(["keyget"]), 2)
+        self.assertEqual(ata.main(["call", "--sid"]), 2)
+
 
 class TestTuyaSignerLiveDocker(unittest.TestCase):
     """Live Docker integration tests against the cleanly built fss-jvm image."""

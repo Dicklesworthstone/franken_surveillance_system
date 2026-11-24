@@ -255,6 +255,45 @@ class TestSafetyNetUnit(unittest.TestCase):
             self.assertFalse(res_zero["ok"])
             self.assertIn(("mtd0", "ZERO_BYTES"), [(e["partition"], e["code"]) for e in res_zero["errors"]])
 
+    def test_verify_rejects_path_traversal_bad_manifest_and_shell_injection(self):
+        with tempfile.TemporaryDirectory(prefix="fss-verify-sec-") as td:
+            # 1. Non-dict root manifest fails cleanly
+            mpath = os.path.join(td, "manifest.json")
+            with open(mpath, "w", encoding="utf-8") as fh:
+                json.dump(["not", "a", "dict"], fh)
+            res_arr = safety_net.verify_backup("wyze-hl_cam4", td)
+            self.assertFalse(res_arr["ok"])
+            self.assertEqual(res_arr["errors"][0]["code"], "INVALID_MANIFEST")
+
+            # 2. Path traversal filename, boolean size_bytes, and non-hex sha256 rejected
+            with open(os.path.join(td, "mtd1.bin"), "wb") as fh:
+                fh.write(b"\x01" * 0x280000)
+            with open(os.path.join(td, "mtd2.bin"), "wb") as fh:
+                fh.write(b"\x02" * 0x5C0000)
+            bad_doc = {
+                "partitions": {
+                    "mtd0": {"filename": "../escape.bin", "size_bytes": 0x80000, "sha256": "a" * 64},
+                    "mtd1": {"filename": "mtd1.bin", "size_bytes": True, "sha256": "a" * 64},
+                    "mtd2": {"filename": "mtd2.bin", "size_bytes": 0x5C0000, "sha256": "z" * 64},
+                }
+            }
+            with open(mpath, "w", encoding="utf-8") as fh:
+                json.dump(bad_doc, fh)
+            res_bad = safety_net.verify_backup("wyze-hl_cam4", td)
+            self.assertFalse(res_bad["ok"])
+            codes = {(e["partition"], e["code"]) for e in res_bad["errors"]}
+            self.assertIn(("mtd0", "INVALID_FILENAME"), codes)
+            self.assertIn(("mtd1", "MANIFEST_SIZE_MISMATCH"), codes)
+            self.assertIn(("mtd2", "MISSING_MANIFEST_SHA256"), codes)
+
+            # 3. Shell metacharacters in restore-capsule host/image or bad ports rejected
+            with self.assertRaises(ValueError):
+                safety_net.build_restore_capsule("wyze-hl_cam4", td, td, host="127.0.0.1;rm -rf /")
+            with self.assertRaises(ValueError):
+                safety_net.build_restore_capsule("wyze-hl_cam4", td, td, image_name="bad$(id).bin")
+            with self.assertRaises(ValueError):
+                safety_net.build_restore_capsule("wyze-hl_cam4", td, td, img_port=70000)
+
     def test_drill_cli_unknown_family_exits_cleanly(self):
         r = subprocess.run(
             [

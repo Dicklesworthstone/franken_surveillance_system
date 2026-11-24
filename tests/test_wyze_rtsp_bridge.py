@@ -548,6 +548,31 @@ class TestWyzeRtspBridge(unittest.TestCase):
             up.close_upstream()
             cam.stop()
 
+    def test_nonce_fifo_eviction_and_malformed_content_length_rejected(self):
+        # 1. Minting >256 nonces evicts oldest FIFO without wiping just-minted active nonces
+        dn = bridge.DownstreamServer(hub=bridge.StreamHub(), listen_host="127.0.0.1", listen_port=0)
+        minted = [dn._mint_nonce() for _ in range(300)]
+        self.assertEqual(len(dn._nonces), 256)
+        self.assertNotIn(minted[0], dn._nonces)
+        self.assertIn(minted[-1], dn._nonces)
+        self.assertIn(minted[44], dn._nonces)
+
+        # 2. Malformed or negative Content-Length raises ValueError cleanly
+        class DummySock:
+            def recv(self, _n: int) -> bytes:
+                return b""
+
+        with self.assertRaises(ValueError):
+            bridge.read_rtsp_response(
+                DummySock(),  # type: ignore[arg-type]
+                bytearray(b"RTSP/1.0 200 OK\r\nCSeq: 1\r\nContent-Length: -5\r\n\r\n"),
+            )
+        with self.assertRaises(ValueError):
+            bridge.read_rtsp_response(
+                DummySock(),  # type: ignore[arg-type]
+                bytearray(b"RTSP/1.0 200 OK\r\nCSeq: 1\r\nContent-Length: bogus\r\n\r\n"),
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

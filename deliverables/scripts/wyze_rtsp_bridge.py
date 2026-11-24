@@ -342,9 +342,12 @@ def read_rtsp_response(sock: socket.socket, buf: bytearray) -> tuple[int, dict[s
             if ":" in line:
                 k, v = line.split(":", 1)
                 headers[k.strip().lower()] = v.strip()
-        clen = int(headers.get("content-length", "0"))
-        if clen > 262144:
-            raise ValueError(f"RTSP response body too large: {clen}")
+        try:
+            clen = int(headers.get("content-length", "0"))
+        except ValueError as exc:
+            raise ValueError(f"malformed RTSP Content-Length: {headers.get('content-length')!r}") from exc
+        if clen < 0 or clen > 262144:
+            raise ValueError(f"RTSP response body out of bounds: {clen}")
         while len(buf) < clen:
             chunk = sock.recv(min(65536, clen - len(buf)))
             if not chunk:
@@ -792,7 +795,11 @@ class UpstreamClient(threading.Thread):
                     clen = 0
                     for line in head.split("\r\n")[1:]:
                         if line.lower().startswith("content-length:"):
-                            clen = int(line.split(":", 1)[1].strip())
+                            raw_clen = line.split(":", 1)[1].strip()
+                            try:
+                                clen = int(raw_clen)
+                            except ValueError as exc:
+                                raise ValueError(f"malformed upstream Content-Length: {raw_clen!r}") from exc
                     if clen < 0 or clen > 262144:
                         raise ValueError(f"upstream RTSP reply body out of bounds: {clen}")
                     total = sep + 4 + clen
@@ -864,15 +871,13 @@ class DownstreamServer:
         self._client_count_lock = threading.Lock()
         self._client_count = 0
         self.bound_port: int = 0
-        self._nonces: set[str] = set()
+        self._nonces: collections.deque[str] = collections.deque(maxlen=256)
         self._nonce_lock = threading.Lock()
 
     def _mint_nonce(self) -> str:
         n = secrets.token_hex(16)
         with self._nonce_lock:
-            if len(self._nonces) > 256:
-                self._nonces.clear()
-            self._nonces.add(n)
+            self._nonces.append(n)
         return n
 
     def start(self) -> None:
@@ -1054,7 +1059,8 @@ class DownstreamServer:
                         send_reply("503 Service Unavailable", cseq, ["Retry-After: 1"])
                         continue
                     sdp = self._build_sdp(desc)
-                    cbase = req_uri.rstrip("/") + "/"
+                    base_uri = req_uri.split("#", 1)[0].split("?", 1)[0]
+                    cbase = base_uri.rstrip("/") + "/"
                     send_reply(
                         "200 OK",
                         cseq,

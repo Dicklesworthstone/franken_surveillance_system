@@ -119,7 +119,7 @@ def fleet_planes():
     planes["launchd-duplicates"] = dups
     # the RTSP watcher is the only thing that re-enables a unit that rebooted
     # without rtspd; dead means a vendor reset silently costs ingest again
-    planes["rtsp-watch"] = bool(sh("pgrep -f wyze_rtsp_one_shot.py")[1].strip())
+    planes["rtsp-watch"] = bool(sh("pgrep -f '[w]yze_rtsp_one_shot.py'")[1].strip())
     # the flash chain pins image md5s; if the files drift, the chain dies on the camera
     # *after* a shell was won. Single source of truth is the chain script itself.
     chain = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tapo_flash_chain.sh")
@@ -190,15 +190,22 @@ def latest_proofs(registry_cameras):
             if cam_id not in reg_ids:
                 continue
             ls = d.get("local_scope") if isinstance(d.get("local_scope"), dict) else {}
+            preds = d.get("predicates") if isinstance(d.get("predicates"), dict) else {}
+            admin_p = preds.get("admin_receipt") if isinstance(preds.get("admin_receipt"), dict) else {}
             ts = str(d.get("recorded_at_utc", ""))
             cur = out.setdefault(cam_id, {})
             old = cur.get("fss-footage")
             if old is None or ts > str(old[1]):
                 cur["fss-footage"] = (bool(ls.get("local_media_accepted")), ts)
-            if ls.get("full_post_flash_accepted"):
+            post_flash_evaluated = (
+                bool(ls.get("require_full"))
+                or bool(ls.get("full_post_flash_accepted"))
+                or admin_p.get("status") not in (None, "not_verified")
+            )
+            if post_flash_evaluated:
                 old_full = cur.get("fss-post-flash")
                 if old_full is None or ts > str(old_full[1]):
-                    cur["fss-post-flash"] = (True, ts)
+                    cur["fss-post-flash"] = (bool(ls.get("full_post_flash_accepted")), ts)
             continue
         cam, vec = d.get("camera"), d.get("vector")
         if not isinstance(cam, str) or not isinstance(vec, str) or not cam or not vec:
@@ -242,7 +249,8 @@ def camera_state(cam, table, proofs, waits):
     ROOT_VECTORS = ("telnet9999", "dropbear22", "beacon-uid0")
     rooted = any(ok and vec in ROOT_VECTORS for vec, (ok, _) in cam_proofs.items())
     # derive state from evidence, not aspiration
-    if vector == "fss":
+    footage_ok = bool(cam_proofs.get("fss-footage", (False, ""))[0])
+    if vector == "fss" or (vector == "native-unifi" and footage_ok):
         state = "INGESTING"
     elif rooted:
         state = "ROOTED"
@@ -255,7 +263,7 @@ def camera_state(cam, table, proofs, waits):
     # open wait referencing this camera
     open_wait = None
     for (wcam, wexp), r in waits.items():
-        if cam["id"] in wcam and r.get("event") == "open":
+        if isinstance(wcam, str) and cam["id"] in wcam and r.get("event") == "open":
             open_wait = wexp
             break
     return {

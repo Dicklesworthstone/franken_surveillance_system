@@ -88,6 +88,103 @@ class TestOwnerSessionPreflight(unittest.TestCase):
             doc = json.loads(out.read_text(encoding="utf-8"))
             self.assertTrue(doc["summary"]["owlet_capture_ready"])
 
+    def test_registry_mini_yaml_matches_pyyaml_exact(self) -> None:
+        import yaml
+
+        with open(reg_mod.REGISTRY, encoding="utf-8") as fh:
+            want = yaml.safe_load(fh)
+        got = reg_mod._mini_yaml(reg_mod.REGISTRY)
+        self.assertEqual(got["generation"], want["generation"])
+        self.assertEqual(len(got["cameras"]), len(want["cameras"]))
+        for g_cam, w_cam in zip(got["cameras"], want["cameras"]):
+            for key in ("id", "mac", "family", "model", "last_seen_ip", "vector", "dhcp_reserve"):
+                self.assertEqual(g_cam.get(key), w_cam.get(key), f"mismatch on {w_cam['id']}.{key}")
+            if "creds" in w_cam:
+                self.assertEqual(g_cam.get("creds"), w_cam.get("creds"), f"creds mismatch on {w_cam['id']}")
+        self.assertEqual(len(got.get("tombstones", [])), len(want.get("tombstones", [])))
+        self.assertEqual(len(got.get("CHANGELOG", [])), len(want.get("CHANGELOG", [])))
+
+    def test_fleet_status_post_flash_regression_and_unifi_ingesting(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            pdir = Path(td)
+            # Older passing post-flash receipt, followed by newer failing require_full receipt
+            (pdir / "wyze39-old.json").write_text(
+                json.dumps({
+                    "schema": "fss.footage_acceptance.v1",
+                    "camera_id": "wyze-39",
+                    "recorded_at_utc": "2026-11-23T10:00:00Z",
+                    "local_scope": {
+                        "local_media_accepted": True,
+                        "full_post_flash_accepted": True,
+                        "require_full": True,
+                    },
+                }),
+                encoding="utf-8",
+            )
+            (pdir / "wyze39-new-fail.json").write_text(
+                json.dumps({
+                    "schema": "fss.footage_acceptance.v1",
+                    "camera_id": "wyze-39",
+                    "recorded_at_utc": "2026-11-23T12:00:00Z",
+                    "local_scope": {
+                        "local_media_accepted": True,
+                        "full_post_flash_accepted": False,
+                        "require_full": True,
+                    },
+                }),
+                encoding="utf-8",
+            )
+            (pdir / "unifi-pass.json").write_text(
+                json.dumps({
+                    "schema": "fss.footage_acceptance.v1",
+                    "camera_id": "unifi-g4-instant",
+                    "recorded_at_utc": "2026-11-23T12:00:00Z",
+                    "local_scope": {
+                        "local_media_accepted": True,
+                        "full_post_flash_accepted": False,
+                        "require_full": False,
+                    },
+                }),
+                encoding="utf-8",
+            )
+            reg = reg_mod.load()
+            orig_proofs = fs.PROOFS
+            try:
+                fs.PROOFS = str(pdir)
+                proofs = fs.latest_proofs(reg["cameras"])
+            finally:
+                fs.PROOFS = orig_proofs
+            # Newer failing post-flash receipt MUST overwrite older passing one!
+            self.assertEqual(proofs["wyze-39"]["fss-post-flash"], (False, "2026-11-23T12:00:00Z"))
+            # Native UniFi camera with passing fss-footage transitions to INGESTING (not ROOTED!)
+            unifi = next(c for c in reg["cameras"] if c["id"] == "unifi-g4-instant")
+            st = fs.camera_state(unifi, {reg_mod.norm_mac(unifi["mac"]): "192.168.4.177"}, proofs, {})
+            self.assertEqual(st["state"], "INGESTING")
+
+    def test_require_owlet_capture_flag_and_docker_timeout_guard(self) -> None:
+        import subprocess
+        from unittest import mock
+
+        rc = osp.main(["--skip-network", "--owlet-capture-mode", "en1_only", "--require-owlet-capture"])
+        self.assertEqual(rc, 1)
+
+        with mock.patch.object(osp.shutil, "which", return_value="/usr/bin/docker"):
+            with mock.patch.object(
+                osp.subprocess, "run", side_effect=subprocess.TimeoutExpired(["docker"], 15)
+            ):
+                res = osp.check_docker_tuya_signer("fss-jvm")
+            self.assertEqual(res["status"], "failed")
+            self.assertIn("docker_error", res["reason"])
+
+            with mock.patch.object(
+                osp.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess(["docker"], 0, "[]", ""),
+            ):
+                res2 = osp.check_docker_tuya_signer("fss-jvm")
+            self.assertEqual(res2["status"], "failed")
+            self.assertIn("docker_inspect_parse_error", res2["reason"])
+
 
 if __name__ == "__main__":
     unittest.main()

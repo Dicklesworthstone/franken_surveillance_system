@@ -21,6 +21,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import datetime
 import json
 import os
@@ -156,7 +157,7 @@ def check_docker_tuya_signer(image: str = "fss-jvm") -> dict[str, Any]:
             timeout=15,
             check=False,
         )
-    except OSError as exc:
+    except (OSError, subprocess.TimeoutExpired) as exc:
         return {"status": "failed", "reason": f"docker_error:{exc}", "image": image}
     if r.returncode != 0:
         return {
@@ -165,7 +166,13 @@ def check_docker_tuya_signer(image: str = "fss-jvm") -> dict[str, Any]:
             "image": image,
             "repair": "docker build --no-cache --platform linux/arm64 -f tools/thing-sign/Dockerfile.jvm -t fss-jvm tools/thing-sign/",
         }
-    info = json.loads(r.stdout)[0]
+    try:
+        parsed = json.loads(r.stdout)
+        if not isinstance(parsed, list) or not parsed or not isinstance(parsed[0], dict):
+            raise ValueError("unexpected_inspect_shape")
+        info = parsed[0]
+    except (ValueError, IndexError, TypeError) as exc:
+        return {"status": "failed", "reason": f"docker_inspect_parse_error:{exc}", "image": image}
     arch = f"{info.get('Os')}/{info.get('Architecture')}"
     labels = (info.get("Config") or {}).get("Labels") or {}
     ok = arch == "linux/arm64" and labels.get("fss.platform_lock") == "linux/arm64"
@@ -206,23 +213,55 @@ def check_mac_fleet_gate(mac_host: str | None) -> dict[str, Any]:
     }
 
 
+def _probe_single_tcp(ip: str, port: int, timeout: float) -> str:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.settimeout(timeout)
+        try:
+            s.connect((ip, port))
+            return "open"
+        except ConnectionRefusedError:
+            return "refused"
+        except socket.timeout:
+            return "timeout"
+        except OSError as exc:
+            return f"error:{type(exc).__name__}"
+
+
 def probe_tcp_ports(ip: str | None, ports: list[int], timeout: float = 0.8) -> dict[str, str]:
-    if not ip:
+    if not ip or not ports:
         return {}
+    if len(ports) == 1:
+        return {str(ports[0]): _probe_single_tcp(ip, ports[0], timeout)}
     out: dict[str, str] = {}
-    for p in ports:
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            s.settimeout(timeout)
-            try:
-                s.connect((ip, p))
-                out[str(p)] = "open"
-            except ConnectionRefusedError:
-                out[str(p)] = "refused"
-            except socket.timeout:
-                out[str(p)] = "timeout"
-            except OSError as exc:
-                out[str(p)] = f"error:{type(exc).__name__}"
-    return out
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(ports))) as ex:
+        futs = {ex.submit(_probe_single_tcp, ip, p, timeout): p for p in ports}
+        for fut, p in futs.items():
+            out[str(p)] = fut.result()
+    return {str(p): out[str(p)] for p in ports}
+
+
+def _find_fss_discover(bins: dict[str, Path] | None, bin_dir: str | None) -> str | None:
+    search_dirs: list[Path] = []
+    if bin_dir:
+        search_dirs.append(Path(bin_dir))
+    if bins is not None:
+        search_dirs.append(bins["fss"].parent)
+    for env_key in ("FSS_BIN_DIR", "CARGO_TARGET_DIR"):
+        v = os.environ.get(env_key)
+        if v:
+            p = Path(v)
+            search_dirs.extend([p, p / "release", p / "debug"])
+    search_dirs.extend([
+        Path("/data/cargo-targets/debug"),
+        Path("/data/cargo-targets/release"),
+        REPO / "target" / "release",
+        REPO / "target" / "debug",
+    ])
+    for d in search_dirs:
+        cand = d / "fss-discover"
+        if cand.is_file() and os.access(cand, os.X_OK):
+            return str(cand)
+    return shutil.which("fss-discover")
 
 
 def build_preflight_report(
@@ -238,12 +277,7 @@ def build_preflight_report(
         if bins is not None
         else {"status": "failed", "reason": bin_err}
     )
-    discover_bin = None
-    if bins is not None:
-        cand = bins["fss"].parent / "fss-discover"
-        if cand.is_file() and os.access(cand, os.X_OK):
-            discover_bin = str(cand)
-    rust_bins_check["fss_discover"] = discover_bin
+    rust_bins_check["fss_discover"] = _find_fss_discover(bins, bin_dir)
 
     tuya_check = check_docker_tuya_signer("fss-jvm")
     mac_check = check_mac_fleet_gate(mac_host)
@@ -253,13 +287,36 @@ def build_preflight_report(
     reg_cams = reg.get("cameras") or []
     proofs = fs.latest_proofs(reg_cams)
 
+    # Probe all camera TCP ports concurrently (bounded worker pool) so full-fleet
+    # preflight completes in ~1s instead of ~20s sequentially.
+    port_results_by_cam: dict[str, dict[str, str]] = {}
+    if not skip_network:
+        probe_tasks: list[tuple[str, str, int]] = []
+        for c in reg_cams:
+            cid = c["id"]
+            ip = c.get("last_seen_ip")
+            ports = CAMERA_PLAN.get(cid, {}).get("probe_ports", [80, 554])
+            port_results_by_cam[cid] = {}
+            if ip:
+                for p in ports:
+                    probe_tasks.append((cid, ip, p))
+        if probe_tasks:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(probe_tasks))) as ex:
+                futs = {
+                    ex.submit(_probe_single_tcp, ip, p, 0.8): (cid, p)
+                    for cid, ip, p in probe_tasks
+                }
+                for fut, (cid, p) in futs.items():
+                    port_results_by_cam[cid][str(p)] = fut.result()
+
     cameras_out: list[dict[str, Any]] = []
     for c in reg_cams:
         cid = c["id"]
         plan = CAMERA_PLAN.get(cid, {})
         ip = c.get("last_seen_ip")
         ports = plan.get("probe_ports", [80, 554])
-        port_res = {} if skip_network else probe_tcp_ports(ip, ports)
+        raw_ports = port_results_by_cam.get(cid, {})
+        port_res = {} if skip_network else {str(p): raw_ports[str(p)] for p in ports if str(p) in raw_ports}
         c_proofs = {
             k: {"pass": bool(ok), "timestamp": ts}
             for k, (ok, ts) in sorted((proofs.get(cid) or {}).items())
@@ -345,6 +402,11 @@ def main(argv: list[str] | None = None) -> int:
         default="en1_only",
         help="Active Owlet capture vantage point (en1_only fails closed because AP hides phone<->camera unicast)",
     )
+    ap.add_argument(
+        "--require-owlet-capture",
+        action="store_true",
+        help="Fail closed (exit 1) unless owlet_capture_precondition passes (blocks blind en1_only runs)",
+    )
     ap.add_argument("--skip-network", action="store_true", help="Skip live TCP probes across camera IPs")
     ap.add_argument("--bin-dir", default=None, help="Directory with native FSS binaries")
     ap.add_argument("--markdown", action="store_true", help="Print Markdown summary instead of JSON")
@@ -363,7 +425,10 @@ def main(argv: list[str] | None = None) -> int:
         print(render_markdown(rep))
     else:
         print(json.dumps(rep, indent=2))
-    return 0 if rep["summary"]["agent_infra_ready"] else 1
+    ok = rep["summary"]["agent_infra_ready"] and (
+        rep["summary"]["owlet_capture_ready"] if a.require_owlet_capture else True
+    )
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

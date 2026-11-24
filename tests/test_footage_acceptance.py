@@ -14,6 +14,7 @@ import os
 import re
 import socket
 import struct
+import subprocess
 import sys
 import tempfile
 import threading
@@ -321,14 +322,21 @@ class TestFootageAcceptance(unittest.TestCase):
         os.chmod(p, 0o600)
         return p
 
+    def _fast_tmpdir(self) -> tempfile.TemporaryDirectory:
+        # Prefer /tmp (tmpfs) when available so heavy concurrent cargo builds on /data
+        # do not induce multi-second NVMe fsync stalls during bounded loopback RTSP tests.
+        base = "/tmp" if os.path.isdir("/tmp") else None
+        return tempfile.TemporaryDirectory(prefix="fss-accept-test-", dir=base)
+
     def test_live_loopback_moving_scene_passes_local_acceptance(self) -> None:
         srv = LoopbackRtspServer(mode="moving", pictures=12)
         srv.start()
         try:
-            with tempfile.TemporaryDirectory() as td:
+            with self._fast_tmpdir() as td:
                 tmp = Path(td)
                 cred = self._write_cred(tmp)
                 out_json = tmp / "receipt.json"
+                work_dir = tmp / "work"
                 rc = fa.main([
                     "--camera-id", "loop-cam-1",
                     "--family", "wyze-hl_cam4",
@@ -347,6 +355,7 @@ class TestFootageAcceptance(unittest.TestCase):
                     "--min-region-pixels", "16",
                     "--min-frames", "8",
                     "--visible-event-mode", "live-variation",
+                    "--keep-artifacts", str(work_dir),
                     "--out", str(out_json),
                 ])
                 self.assertEqual(rc, 0, f"expected pass; receipt={out_json.read_text() if out_json.exists() else 'missing'}")
@@ -374,10 +383,11 @@ class TestFootageAcceptance(unittest.TestCase):
         srv = LoopbackRtspServer(mode="frozen", pictures=12)
         srv.start()
         try:
-            with tempfile.TemporaryDirectory() as td:
+            with self._fast_tmpdir() as td:
                 tmp = Path(td)
                 cred = self._write_cred(tmp)
                 out_json = tmp / "frozen.json"
+                work_dir = tmp / "work"
                 rc = fa.main([
                     "--camera-id", "frozen-cam-1",
                     "--family", "wyze-hl_cam4",
@@ -394,6 +404,7 @@ class TestFootageAcceptance(unittest.TestCase):
                     "--zone", "all:0,0,160,128",
                     "--min-frames", "8",
                     "--visible-event-mode", "live-variation",
+                    "--keep-artifacts", str(work_dir),
                     "--out", str(out_json),
                 ])
                 self.assertEqual(rc, 1)
@@ -675,6 +686,112 @@ class TestFootageAcceptance(unittest.TestCase):
                 self.assertIn("rtsp-enable", ledger_text)
             finally:
                 rp.PROOFS, rp.LEDGER = orig_proofs, orig_ledger
+
+    def test_mutually_exclusive_sources_non_dict_json_timeout_and_root_proof_redaction(self) -> None:
+        from unittest import mock
+
+        # 1. Mutually exclusive source flags return exit 2 immediately
+        rc = fa.main([
+            "--camera-id", "wyze-39",
+            "--family", "wyze-hl_cam4",
+            "--peer", "127.0.0.1:554",
+            "--use-wyze-bridge", "192.168.4.39",
+        ])
+        self.assertEqual(rc, 2)
+
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td)
+            arr_json = p / "arr.json"
+            arr_json.write_text("[1, 2, 3]", encoding="utf-8")
+
+            # 2. Non-dict JSON inputs fail cleanly (zero AttributeError)
+            ar = fa.evaluate_admin_receipt(
+                admin_receipt_json=str(arr_json),
+                ssh_host=None,
+                ssh_port=22,
+                ssh_user="root",
+                ssh_key=None,
+                ssh_pinned_hostkey=None,
+                timeout=3.0,
+            )
+            self.assertEqual(ar["status"], "failed")
+            self.assertIn("admin_receipt_json_not_object", ar["reason"])
+
+            fw = fa.evaluate_fw_identity(
+                family="tapo-c460",
+                onvif_host=None,
+                onvif_port=80,
+                fw_identity_json=str(arr_json),
+                compat_proof_json=str(arr_json),
+                expect_manufacturer=None,
+                expect_model=None,
+                expect_firmware=None,
+                timeout=3.0,
+            )
+            self.assertEqual(fw["status"], "failed")
+            self.assertIn("fw_identity_json_not_object", fw["reason"])
+            self.assertFalse(fw["compatibility_row"]["battery_compat_satisfied"])
+
+            # 3. Unsupported admin vector emits explicit unsupported_admin_vector reason
+            beacon_json = p / "beacon.json"
+            beacon_json.write_text(
+                json.dumps({
+                    "vector": "beacon-uid0",
+                    "pass": True,
+                    "checks": [{"pass": True, "got": "uid=0(root)"}],
+                }),
+                encoding="utf-8",
+            )
+            ar2 = fa.evaluate_admin_receipt(
+                admin_receipt_json=str(beacon_json),
+                ssh_host=None,
+                ssh_port=22,
+                ssh_user="root",
+                ssh_key=None,
+                ssh_pinned_hostkey=None,
+                timeout=3.0,
+            )
+            self.assertEqual(ar2["status"], "failed")
+            self.assertEqual(ar2["reason"], "unsupported_admin_vector:beacon-uid0")
+
+            # 4. _run_cmd_safe handles TimeoutExpired and OSError without raising
+            with mock.patch.object(fa, "_run_cmd", side_effect=subprocess.TimeoutExpired(["x"], 5)):
+                r_to = fa._run_cmd_safe(["x"], timeout=5.0)
+            self.assertEqual(r_to.returncode, 124)
+            self.assertIn("command_timeout_after_5.0s", r_to.stderr)
+
+            with mock.patch.object(fa, "_run_cmd", side_effect=OSError("noexec")):
+                r_os = fa._run_cmd_safe(["x"], timeout=5.0)
+            self.assertEqual(r_os.returncode, 127)
+            self.assertIn("command_exec_error", r_os.stderr)
+
+            # 5. root_proof.py redacts RTSP password in transcripts and omits bogus pass_ key
+            with mock.patch.object(rp.shutil, "which", side_effect=lambda name: f"/usr/bin/{name}"):
+                with mock.patch.object(
+                    rp.subprocess,
+                    "run",
+                    return_value=subprocess.CompletedProcess([], 0, "width=640\nheight=360\nnb_read_frames=60\n", ""),
+                ):
+                    chk, transcript = rp.rtsp_capture(
+                        "192.0.2.10", 5, {"user": "camuser", "pass": "SuperSecret99!", "stream": "stream1", "secs": 2}
+                    )
+            self.assertTrue(chk["pass"])
+            self.assertNotIn("SuperSecret99!", transcript)
+            self.assertIn("rtsp://camuser:***@192.0.2.10/stream1", transcript)
+
+            tftp_dir = p / "tftp"
+            tftp_dir.mkdir()
+            (tftp_dir / "subdir").mkdir()
+            (tftp_dir / "proof.txt").write_text("ok", encoding="utf-8")
+            orig_tftp = rp.TFTP_DIR
+            try:
+                rp.TFTP_DIR = str(tftp_dir)
+                checks, _ = rp.tftp_exfil("192.0.2.10", 5, {"marker": "proof.txt"})
+            finally:
+                rp.TFTP_DIR = orig_tftp
+            self.assertEqual(len(checks), 2)
+            self.assertTrue(all(c["pass"] for c in checks))
+            self.assertNotIn("pass_", checks[1])
 
 
 if __name__ == "__main__":

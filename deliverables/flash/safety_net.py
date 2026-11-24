@@ -22,6 +22,7 @@ import hashlib
 import http.server
 import json
 import os
+import re
 import shutil
 import socketserver
 import subprocess
@@ -288,12 +289,20 @@ def build_manifest(family_name: str, backup_dir: str, out_path: str | None = Non
     }
     target = out_path or os.path.join(backup_dir, "manifest.json")
     tmp = f"{target}.tmp.{os.getpid()}.{threading.get_ident()}"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(doc, fh, indent=2)
-        fh.write("\n")
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp, target)
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(doc, fh, indent=2)
+            fh.write("\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, target)
+    except BaseException:
+        if os.path.exists(tmp):
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+        raise
     return doc
 
 
@@ -334,6 +343,14 @@ def verify_backup(
             "errors": [{"partition": "*", "code": "INVALID_MANIFEST", "detail": str(exc)}],
         }
 
+    if not isinstance(manifest, dict):
+        return {
+            "ok": False,
+            "family": family_name,
+            "manifest": mpath,
+            "errors": [{"partition": "*", "code": "INVALID_MANIFEST", "detail": "manifest root must be JSON object"}],
+        }
+
     mparts = manifest.get("partitions")
     if not isinstance(mparts, dict):
         return {
@@ -351,6 +368,15 @@ def verify_backup(
             errors.append({"partition": key, "name": spec.name, "code": "MISSING_MANIFEST_ENTRY"})
             continue
         filename = entry.get("filename") or f"{key}.bin"
+        if (
+            not isinstance(filename, str)
+            or os.path.basename(filename) != filename
+            or filename in (".", "..")
+            or "/" in filename
+            or "\\" in filename
+        ):
+            errors.append({"partition": key, "name": spec.name, "code": "INVALID_FILENAME", "filename": filename})
+            continue
         fpath = os.path.join(backup_dir, filename)
         if not os.path.isfile(fpath):
             errors.append({"partition": key, "name": spec.name, "code": "MISSING_PARTITION", "path": fpath})
@@ -379,23 +405,39 @@ def verify_backup(
             )
             continue
         manifest_size = entry.get("size_bytes")
-        if manifest_size is not None and int(manifest_size) != spec.size_bytes:
-            errors.append(
-                {
-                    "partition": key,
-                    "name": spec.name,
-                    "code": "MANIFEST_SIZE_MISMATCH",
-                    "expected_size": spec.size_bytes,
-                    "manifest_size": manifest_size,
-                }
-            )
-            continue
+        if manifest_size is not None:
+            try:
+                if isinstance(manifest_size, bool):
+                    raise TypeError("bool is not a valid byte size")
+                msz_int = int(manifest_size)
+            except (ValueError, TypeError):
+                errors.append(
+                    {
+                        "partition": key,
+                        "name": spec.name,
+                        "code": "MANIFEST_SIZE_MISMATCH",
+                        "expected_size": spec.size_bytes,
+                        "manifest_size": manifest_size,
+                    }
+                )
+                continue
+            if msz_int != spec.size_bytes:
+                errors.append(
+                    {
+                        "partition": key,
+                        "name": spec.name,
+                        "code": "MANIFEST_SIZE_MISMATCH",
+                        "expected_size": spec.size_bytes,
+                        "manifest_size": manifest_size,
+                    }
+                )
+                continue
         expected_sha = entry.get("sha256", "")
-        if not expected_sha or len(expected_sha) != 64:
+        if not isinstance(expected_sha, str) or len(expected_sha) != 64 or not re.fullmatch(r"[0-9a-fA-F]{64}", expected_sha):
             errors.append({"partition": key, "name": spec.name, "code": "MISSING_MANIFEST_SHA256"})
             continue
         actual_sha = sha256_file(fpath)
-        if actual_sha != expected_sha:
+        if actual_sha != expected_sha.lower():
             errors.append(
                 {
                     "partition": key,
@@ -471,6 +513,16 @@ def build_restore_capsule(
     fam = get_family(family_name)
     if fam.family != "wyze-hl_cam4":
         raise ValueError(f"OTA restore capsule builder currently supports wyze-hl_cam4 (got {family_name!r})")
+
+    eff_beacon_host = beacon_host or host
+    for label, val in (("host", host), ("beacon_host", eff_beacon_host)):
+        if not isinstance(val, str) or not re.fullmatch(r"[A-Za-z0-9._:\-]+", val):
+            raise ValueError(f"invalid {label} for shell template substitution: {val!r}")
+    if not isinstance(image_name, str) or not re.fullmatch(r"[A-Za-z0-9._\-]+", image_name) or image_name in (".", ".."):
+        raise ValueError(f"invalid image_name for shell template substitution: {image_name!r}")
+    for label, port in (("img_port", img_port), ("beacon_port", beacon_port)):
+        if not isinstance(port, int) or isinstance(port, bool) or not (1 <= port <= 65535):
+            raise ValueError(f"invalid {label}: {port!r}")
 
     all_names = {p.name for p in fam.partitions}
     if partitions_arg.strip().lower() == "all":
@@ -687,6 +739,13 @@ def _make_qemu_bb_wrapper(wrapper_path: str, qemu_bin: str, busybox_bin: str) ->
     os.chmod(wrapper_path, 0o755)
 
 
+def _safe_extractall(tf: tarfile.TarFile, dest: str) -> None:
+    if hasattr(tarfile, "data_filter"):
+        tf.extractall(dest, filter="data")
+    else:
+        tf.extractall(dest)
+
+
 def run_wyze_drill(
     work_dir: str | None = None,
     qemu_bin: str = "qemu-mipsel",
@@ -772,7 +831,7 @@ def run_wyze_drill(
 
         # ---- Phase 2: Execute REAL wyze-capsule-4.52.17.106.tar under qemu-mipsel ----
         with tarfile.open(cap_path, "r") as tf:
-            tf.extractall(cap_extract)
+            _safe_extractall(tf, cap_extract)
         flash_bb = os.path.join(cap_extract, "Upgrade", "busybox")
         os.chmod(flash_bb, 0o755)
         flash_bb_wrap = os.path.join(cap_extract, "bb_wrap.sh")
@@ -810,12 +869,11 @@ def run_wyze_drill(
             off += spec.size_bytes
 
         # Wait briefly for BackupServer manifest flush on final partition
+        ver_clean = verify_backup("wyze-hl_cam4", backup_dir)
         deadline = time.time() + 5.0
-        while time.time() < deadline:
-            ver_clean = verify_backup("wyze-hl_cam4", backup_dir)
-            if ver_clean["ok"]:
-                break
+        while not ver_clean["ok"] and time.time() < deadline:
             time.sleep(0.1)
+            ver_clean = verify_backup("wyze-hl_cam4", backup_dir)
         if not ver_clean["ok"]:
             raise AssertionError(f"Phase 2: captured backup failed verify: {ver_clean}")
 
@@ -883,7 +941,7 @@ def run_wyze_drill(
         shutil.copy2(restore_receipt["stock_image_path"], os.path.join(http_dir, "stock-restore.bin"))
 
         with tarfile.open(restore_receipt["capsule_path"], "r") as tf:
-            tf.extractall(restore_extract)
+            _safe_extractall(tf, restore_extract)
         rest_bb = os.path.join(restore_extract, "Upgrade", "busybox")
         os.chmod(rest_bb, 0o755)
         rest_bb_wrap = os.path.join(restore_extract, "bb_wrap.sh")
@@ -1143,12 +1201,20 @@ def main(argv: list[str] | None = None) -> int:
         if args.out:
             os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
             out_tmp = f"{args.out}.tmp.{os.getpid()}.{threading.get_ident()}"
-            with open(out_tmp, "w", encoding="utf-8") as fh:
-                json.dump(res, fh, indent=2)
-                fh.write("\n")
-                fh.flush()
-                os.fsync(fh.fileno())
-            os.replace(out_tmp, args.out)
+            try:
+                with open(out_tmp, "w", encoding="utf-8") as fh:
+                    json.dump(res, fh, indent=2)
+                    fh.write("\n")
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                os.replace(out_tmp, args.out)
+            except BaseException:
+                if os.path.exists(out_tmp):
+                    try:
+                        os.unlink(out_tmp)
+                    except OSError:
+                        pass
+                raise
         print(json.dumps(res, indent=2))
         return 0
 

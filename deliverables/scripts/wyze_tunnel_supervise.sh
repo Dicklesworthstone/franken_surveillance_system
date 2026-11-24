@@ -60,11 +60,12 @@ URL=""
 for _ in $(seq 1 40); do
   URL=$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' "$LOG" 2>/dev/null | tail -1)
   [ -n "$URL" ] && break
+  kill -0 "$CFPID" 2>/dev/null || break
   sleep 1
 done
 if [ -z "$URL" ]; then
   log "FAILED: no hostname minted in 40s"
-  kill "$CFPID" 2>/dev/null
+  kill "$CFPID" 2>/dev/null || true
   exit 1
 fi
 log "tunnel up: $URL"
@@ -72,7 +73,8 @@ log "tunnel up: $URL"
 NEW="$URL/$CAP"
 CUR=$("$PLBUDDY" -c 'Print :EnvironmentVariables:OTA_URL' "$PLIST" 2>/dev/null || true)
 if [ "$NEW" != "$CUR" ]; then
-  if "$PLBUDDY" -c "Set :EnvironmentVariables:OTA_URL $NEW" "$PLIST"; then
+  if "$PLBUDDY" -c "Set :EnvironmentVariables:OTA_URL $NEW" "$PLIST" 2>/dev/null \
+     || "$PLBUDDY" -c "Add :EnvironmentVariables:OTA_URL string $NEW" "$PLIST"; then
     log "delta URL updated -> broker reload"
     # kickstart alone does NOT re-read the plist: launchd keeps the
     # EnvironmentVariables it parsed at bootstrap, so the proxy would come back
@@ -94,7 +96,11 @@ if [ "$NEW" != "$CUR" ]; then
       fi
       sleep 1
     done
-    [ "$bootstrapped" = 1 ] || log "FAILED: launchctl bootstrap system $PLIST failed after retries"
+    if [ "$bootstrapped" != 1 ]; then
+      log "FAILED: launchctl bootstrap system $PLIST failed after retries — exiting so launchd KeepAlive retries"
+      kill "$CFPID" 2>/dev/null || true
+      exit 1
+    fi
   else
     log "FAILED: could not write OTA_URL into $PLIST"
   fi

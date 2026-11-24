@@ -58,7 +58,7 @@ class ManifestWriter:
         try:
             with open(self.manifest_path, "r", encoding="utf-8") as fh:
                 doc = json.load(fh)
-            parts = doc.get("partitions")
+            parts = doc.get("partitions") if isinstance(doc, dict) else None
             if isinstance(parts, dict):
                 self._partitions = parts
         except (OSError, json.JSONDecodeError):
@@ -99,12 +99,20 @@ class ManifestWriter:
             parent = os.path.dirname(self.manifest_path)
             os.makedirs(parent, exist_ok=True)
             tmp_path = f"{self.manifest_path}.tmp.{os.getpid()}.{threading.get_ident()}"
-            with open(tmp_path, "w", encoding="utf-8") as fh:
-                json.dump(payload, fh, indent=2, sort_keys=False)
-                fh.write("\n")
-                fh.flush()
-                os.fsync(fh.fileno())
-            os.replace(tmp_path, self.manifest_path)
+            try:
+                with open(tmp_path, "w", encoding="utf-8") as fh:
+                    json.dump(payload, fh, indent=2, sort_keys=False)
+                    fh.write("\n")
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                os.replace(tmp_path, self.manifest_path)
+            except BaseException:
+                if os.path.exists(tmp_path):
+                    try:
+                        os.unlink(tmp_path)
+                    except OSError:
+                        pass
+                raise
 
 
 def _archive_if_distinct(path: str, new_sha256: str, backup_dir: str, slot: int) -> str | None:
@@ -179,6 +187,7 @@ def serve(
             hasher = hashlib.sha256()
             peer_ip = peer[0] if peer else ""
             try:
+                c.settimeout(60.0)
                 while True:
                     d = c.recv(1 << 20)
                     if not d:

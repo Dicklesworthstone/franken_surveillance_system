@@ -181,6 +181,19 @@ def _run_cmd(cmd: list[str], timeout: float) -> subprocess.CompletedProcess[str]
     return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
 
 
+def _run_cmd_safe(cmd: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
+    """Run subprocess without letting TimeoutExpired/OSError escape as a raw traceback."""
+    try:
+        return _run_cmd(cmd, timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        out = exc.stdout.decode("utf-8", "replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+        err = exc.stderr.decode("utf-8", "replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+        suffix = f"command_timeout_after_{timeout}s"
+        return subprocess.CompletedProcess(cmd, 124, out, f"{err}\n{suffix}".strip() if err else suffix)
+    except OSError as exc:
+        return subprocess.CompletedProcess(cmd, 127, "", f"command_exec_error:{exc}")
+
+
 # ---------------------------------------------------------------------------
 # Predicate 1: admin_receipt (pinned SSH host-key SHA-256 + uid=0, or RootProof JSON)
 # ---------------------------------------------------------------------------
@@ -209,6 +222,13 @@ def evaluate_admin_receipt(
                 "source": str(p),
                 "checks": {},
             }
+        if not isinstance(doc, dict):
+            return {
+                "status": "failed",
+                "reason": f"admin_receipt_json_not_object:{type(doc).__name__}",
+                "source": str(p),
+                "checks": {},
+            }
         vector = str(doc.get("vector") or "")
         passed_flag = bool(doc.get("pass"))
         checks_list = doc.get("checks") if isinstance(doc.get("checks"), list) else []
@@ -221,11 +241,12 @@ def evaluate_admin_receipt(
         pin_ok = True
         if ssh_pinned_hostkey:
             pin_ok = isinstance(observed_fp, str) and observed_fp == ssh_pinned_hostkey
-        ok = passed_flag and uid0_seen and pin_ok and vector in (
-            "dropbear22", "telnet9999", "telnet4444", "uart-console", "pinned-ssh"
-        )
+        allowed_vectors = ("dropbear22", "telnet9999", "telnet4444", "uart-console", "pinned-ssh")
+        vector_ok = vector in allowed_vectors
+        ok = passed_flag and uid0_seen and pin_ok and vector_ok
         reason = "verified_from_root_proof_artifact" if ok else (
             "ssh_hostkey_pin_mismatch" if not pin_ok else
+            f"unsupported_admin_vector:{vector or 'missing'}" if (passed_flag and uid0_seen and not vector_ok) else
             "root_proof_missing_uid0_or_failed"
         )
         return {
@@ -435,13 +456,16 @@ def evaluate_fw_identity(
         source = str(p)
         try:
             raw = json.loads(p.read_text(encoding="utf-8"))
-            identity_data = {
-                "Manufacturer": str(raw.get("manufacturer") or raw.get("Manufacturer") or ""),
-                "Model": str(raw.get("model") or raw.get("Model") or ""),
-                "FirmwareVersion": str(raw.get("firmware_version") or raw.get("FirmwareVersion") or ""),
-            }
-            if not all(identity_data.values()):
-                probe_error = "fw_identity_json_missing_manufacturer_model_or_firmware_version"
+            if not isinstance(raw, dict):
+                probe_error = f"fw_identity_json_not_object:{type(raw).__name__}"
+            else:
+                identity_data = {
+                    "Manufacturer": str(raw.get("manufacturer") or raw.get("Manufacturer") or ""),
+                    "Model": str(raw.get("model") or raw.get("Model") or ""),
+                    "FirmwareVersion": str(raw.get("firmware_version") or raw.get("FirmwareVersion") or ""),
+                }
+                if not all(identity_data.values()):
+                    probe_error = "fw_identity_json_missing_manufacturer_model_or_firmware_version"
         except (OSError, json.JSONDecodeError) as exc:
             probe_error = f"unreadable_fw_identity_json: {exc}"
     elif onvif_host:
@@ -457,7 +481,11 @@ def evaluate_fw_identity(
         compat_doc: dict[str, Any] = {}
         if compat_proof_json:
             try:
-                compat_doc = json.loads(Path(compat_proof_json).read_text(encoding="utf-8"))
+                loaded_compat = json.loads(Path(compat_proof_json).read_text(encoding="utf-8"))
+                if isinstance(loaded_compat, dict):
+                    compat_doc = loaded_compat
+                else:
+                    compat_doc = {"_error": f"compat_proof_json_not_object:{type(loaded_compat).__name__}"}
             except (OSError, json.JSONDecodeError) as exc:
                 compat_doc = {"_error": str(exc)}
         checks = {k: bool(compat_doc.get(k) is True) for k in req_keys}
@@ -752,7 +780,7 @@ def run_native_footage_pipeline(
                 cap_args.extend(["--auth-realm", effective_realm])
 
             # Step 1: pure plan
-            plan_proc = _run_cmd(cap_args, timeout=30.0)
+            plan_proc = _run_cmd_safe(cap_args, timeout=30.0)
             if plan_proc.returncode != 0:
                 return _fail_media_bundle(
                     f"capture_plan_failed_rc_{plan_proc.returncode}: {(plan_proc.stderr or plan_proc.stdout).strip()[:300]}",
@@ -766,7 +794,7 @@ def run_native_footage_pipeline(
 
             # Step 2: approved bounded live capture
             t_before_capture_ns = time.time_ns()
-            cap_proc = _run_cmd(
+            cap_proc = _run_cmd_safe(
                 cap_args + ["--approve", capture_plan_approval],
                 timeout=max(30.0, capture_timeout_ms / 1000.0 + 15.0),
             )
@@ -941,7 +969,7 @@ def run_native_footage_pipeline(
                     "--capture-uncertainty-ns", str(cap_unc_used),
                 ])
 
-            ip_proc = _run_cmd(imp_args, timeout=30.0)
+            ip_proc = _run_cmd_safe(imp_args, timeout=30.0)
             if ip_proc.returncode != 0:
                 import_errors.append(f"import_plan_failed({slot}): {(ip_proc.stderr or ip_proc.stdout).strip()[:200]}")
                 continue
@@ -952,7 +980,7 @@ def run_native_footage_pipeline(
                 import_errors.append(f"import_plan_parse({slot}): {exc}")
                 continue
 
-            ir_proc = _run_cmd(imp_args + ["--approve", iapp], timeout=30.0)
+            ir_proc = _run_cmd_safe(imp_args + ["--approve", iapp], timeout=30.0)
             if ir_proc.returncode != 0:
                 import_errors.append(f"import_run_failed({slot}): {(ir_proc.stderr or ir_proc.stdout).strip()[:200]}")
                 continue
@@ -1058,7 +1086,7 @@ def run_native_footage_pipeline(
                 "--zone", zone,
                 "--sensor-health", "conservative-v1",
             ]
-            w_proc = _run_cmd(watch_base + ["--report-out", str(rep_path)], timeout=45.0)
+            w_proc = _run_cmd_safe(watch_base + ["--report-out", str(rep_path)], timeout=45.0)
             if w_proc.returncode != 0 or not rep_path.is_file():
                 watch_errors.append(f"watch_failed({imp_id}): {(w_proc.stderr or w_proc.stdout).strip()[:240]}")
                 continue
@@ -1068,7 +1096,7 @@ def run_native_footage_pipeline(
             cov_app = (wdoc.get("coverage") or {}).get("approval_digest")
             if isinstance(cov_app, str) and cov_app:
                 ret_path = work_dir / f"watch-{idx}-retained.json"
-                r_proc = _run_cmd(
+                r_proc = _run_cmd_safe(
                     watch_base + ["--retain-coverage", cov_app, "--report-out", str(ret_path)],
                     timeout=45.0,
                 )
@@ -1081,7 +1109,7 @@ def run_native_footage_pipeline(
                 prop_digest = cand0.get("proposal_digest")
                 if isinstance(prop_digest, str) and prop_digest:
                     pub_path = work_dir / f"watch-{idx}-published.json"
-                    p_proc = _run_cmd(
+                    p_proc = _run_cmd_safe(
                         watch_base + ["--approve", prop_digest, "--report-out", str(pub_path)],
                         timeout=45.0,
                     )
@@ -1099,7 +1127,7 @@ def run_native_footage_pipeline(
 
         # ---- Step 5: Native pure-Rust SituationFrame orientation via fss session orient ----
         orient_doc: dict[str, Any] | None = None
-        orient_proc = _run_cmd(
+        orient_proc = _run_cmd_safe(
             [str(bins["fss"]), "session", "orient", "--root", str(dep_dir), "--json"],
             timeout=30.0,
         )
@@ -1276,11 +1304,9 @@ def run_native_footage_pipeline(
         frames_ok = total_frames_decoded >= min_frames
         qualifying_live_windows = [w for w in window_evaluations if w["qualifies_live_variation"]]
         qualifying_strict_windows = [w for w in window_evaluations if w["qualifies_strict_visible_event"]]
-        health_screen_clear = bool(qualifying_live_windows) and (
-            all(w["sensor_health_status"] == "clear_screen_not_health_evidence" for w in window_evaluations)
-            if len(window_evaluations) == 1
-            else True
-        )
+        # Every qualifying window already proved sensor_health == clear_screen_not_health_evidence;
+        # all_windows_health_clear separately reports the stricter all-window bar.
+        health_screen_clear = bool(qualifying_live_windows)
         all_windows_health_clear = bool(watch_reports) and all(
             st == "clear_screen_not_health_evidence" for st in health_statuses
         ) and affected_segments_total == 0 and len(all_health_findings) == 0
@@ -1577,10 +1603,23 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(err, indent=2), file=sys.stderr)
         return 2
 
-    if not a.from_archive and not a.peer and not a.use_wyze_bridge:
+    sources = [
+        flag
+        for flag, val in (
+            ("--peer", a.peer),
+            ("--use-wyze-bridge", a.use_wyze_bridge),
+            ("--from-archive", a.from_archive),
+        )
+        if val
+    ]
+    if len(sources) != 1:
         err = {
             "schema": "fss.footage_acceptance.v1",
-            "error": "must supply one of --peer, --use-wyze-bridge, or --from-archive",
+            "error": (
+                "must supply exactly one of --peer, --use-wyze-bridge, or --from-archive"
+                if not sources
+                else f"mutually exclusive source flags supplied: {', '.join(sources)}"
+            ),
         }
         print(json.dumps(err, indent=2), file=sys.stderr)
         return 2
