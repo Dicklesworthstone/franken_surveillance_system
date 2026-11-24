@@ -26,10 +26,10 @@
 //! running *on* the camera — the universal thing. **Data** is FSS ingesting
 //! the camera's video over an existing lane, which may work with or without
 //! flashing. [`FrictionClass`] and [`Transport`] describe the software path;
-//! [`DataLane`] describes the data path. That is why Wyze and AOSU are
-//! `f_locked` / [`Transport::None`] (no legitimate custom-firmware path) yet
-//! still fully usable for data ([`DataLane::TutkNew`] /
-//! [`DataLane::Tuya35`]).
+//! [`DataLane`] describes the data path. That is why AOSU is `f_locked` /
+//! [`Transport::None`] (no on-device path) and Wyze v4 is `f_locked` /
+//! [`Transport::NetworkUpdate`] (via the `assis` OTA channel), while both are
+//! usable for data ([`DataLane::TutkNew`] / [`DataLane::Tuya35`]).
 //!
 //! # Sans-IO
 //!

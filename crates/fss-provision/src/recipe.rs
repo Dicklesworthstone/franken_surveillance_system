@@ -600,7 +600,12 @@ impl RecipeRegistry {
                     Transport::NetworkUpdate,
                     WYZE_PREREQS,
                     WYZE_STEPS,
-                    None,
+                    Some(
+                        "Tier 1 OTA/SSH full 6-partition rollback via safety_net.py \
+                         build-restore-capsule; Tier 2 Thingino U-Boot TFTP/microSD; \
+                         Tier 3 Ingenic T41 USB Cloner or external 3.3V SPI NOR clip \
+                         (deliverables/flash/wyze-hl_cam4/BRICK-RECOVERY.md)",
+                    ),
                     DataLane::TutkNew,
                     "Software path (class F, wire-only): `assis` fetches an owner package over \
                      HTTPS (chain-validated, no pinning, no host allowlist), checks only a \
@@ -805,6 +810,7 @@ mod tests {
         assert_eq!(wyze.friction_class(), FrictionClass::FLocked);
         assert_eq!(wyze.transport(), Transport::NetworkUpdate);
         assert!(!wyze.steps().is_empty());
+        assert!(wyze.brick_recovery().is_some());
         assert_eq!(wyze.data_lane(), DataLane::TutkNew);
 
         let aosu = match registry.get(CameraFamily::AosUP1Max) {

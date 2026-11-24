@@ -211,7 +211,7 @@ impl AgentBundle {
     pub fn reference(family: CameraFamily) -> AgentBundle {
         let base_name = match family {
             CameraFamily::Yi => "yihack-2.0.1-armv7",
-            CameraFamily::WyzeV4 => "wyze-v4-armv7",
+            CameraFamily::WyzeV4 => "wyze-v4-t41-mipsel",
             CameraFamily::AosUP1Max => "aosu-p1-max-armv5te",
             CameraFamily::OpenIPCClassA => "openipc-coupler-armv7",
             CameraFamily::GenericStandards => "standards-bridge-armv7",

@@ -17,7 +17,8 @@
 //!
 //! [`FrictionClass`] therefore describes the **software** path only. A
 //! camera that is `FLocked` for software can still be fully usable for data
-//! (Wyze/AOSU are exactly this: locked firmware, live-proven ingest lane).
+//! (AOSU has `Transport::None` with live Tuya ingest; Wyze v4 is `FLocked`
+//! with an `assis` `Transport::NetworkUpdate` path and live TUTK ingest).
 
 use core::fmt;
 
