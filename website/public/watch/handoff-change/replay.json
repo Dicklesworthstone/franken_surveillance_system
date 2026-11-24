@@ -1,0 +1,24 @@
+{
+  "schema": "fss.website.handoff_change.v1",
+  "site": "site:juniper-house",
+  "principal": "principal:night-watch",
+  "sceneSha256": "094e0ccabd9bc09b67876e15d3f6191a0a0b32f5c6d4d1f804bb3a2a14a4c35d",
+  "model": "ea6e5256acbc2915ed4c751c898f49d85b3c9d4322eea048cc5be0ae75e235d7",
+  "gateVideoSha256": "ddd7695881ebb9308f2d994e5c37e0f7a1cbbbe51c0fa62f0cecffcd81beb061",
+  "porchVideoSha256": "34f0734c8ff3148eabdb3e27566e5cc6a99450a8cc7ffef439b9ca3b03e902fa",
+  "sessionId": "session:abe56dc32541a14c39d389861f8686f7",
+  "missionId": "mission:458611419dc67859983dcf946acb218e",
+  "handoffId": "handoff:67a25e5c8e0aced0a6b53e6ccbcf45cf",
+  "files": {
+    "doctor-after.json": "865d098e02a7822c39bb575990d04fda47d520b7d03814cfcd851e68f2402e9b",
+    "doctor-before.json": "51b8b386435bcb93607615f410828a6150dada04d365835d8a2219a30c840ee0",
+    "gate-import.txt": "f78a9efa95b10a796e90fc5c57d40a8589e1f92aee172b50957d812d7d51ca5c",
+    "handoff.json": "f4fcefeaab2fa11b441413c2f3ad71156d4692c07d152fe52100096594cabfc9",
+    "open.json": "e53642b6e1d260e82a30791a14c17e7a62733ba554fc902a84bf5710748fa0a9",
+    "porch-import.txt": "9076ec68e4c823ebbcd3da0840a6cff7eb9e0c084590cc6a280d6c4983775a59",
+    "published-session.json": "b76837979fc782bed80491ea288cb86a6382ac9bcbb96d169e208371b6a2bd0f",
+    "published-workspace.json": "3deb2966836e8c3d02c86bcb269c442c0d7f77fe799caf5666b1944cb41a5f8b",
+    "resume-after.json": "7382fcb85cfc889651af11044e0b6d7fb1c3030f744ee3c605d63cb15b4c43d5",
+    "resume-before.json": "0750f621302a8e923e142ba18e4920ff13b710e205e2e108a60e86189e4381fe"
+  }
+}

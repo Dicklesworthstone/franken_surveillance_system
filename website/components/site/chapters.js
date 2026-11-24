@@ -57,6 +57,7 @@ export const CHAPTERS = [
       "Nobody, human or AI, should have to watch five video streams all night. The agent asks for the situation, gets a briefing sized to its budget, and may act only inside what you granted.",
     sections: [
       ["agent", "A briefing with a budget"],
+      ["handoff-change", "Return to a changed case"],
       ["effects", "Acting inside its grants"],
     ],
   },

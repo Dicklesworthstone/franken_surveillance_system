@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
 import { checkDeliveryDropout } from "./check-delivery-dropout-browser.mjs";
+import { checkHandoffChange } from "./check-handoff-change-browser.mjs";
 
 const origin = process.argv[2];
 if (!origin) throw Error("Pass the URL of a running copy of the site.");
@@ -63,7 +64,7 @@ try {
     const { page, errors } = await open(context);
     assert.equal(await page.locator("h1").count(), 1, `one h1 at ${width}`);
     assert.ok(await page.locator("h1").isVisible(), `h1 visible at ${width}`);
-    for (const id of ["minute", "how", "inputs", "fusion", "coverage", "belief", "agent", "effects", "record", "status"])
+    for (const id of ["minute", "how", "inputs", "fusion", "coverage", "belief", "agent", "handoff-change", "effects", "record", "status"])
       assert.equal(await page.locator("#" + id).count(), 1, `section #${id}`);
     await page.evaluate(async () => {
       for (let y = 0; y < document.documentElement.scrollHeight; y += 700) {
@@ -684,6 +685,8 @@ try {
   pass(`${RETIRED.length} retired addresses return 404.`);
   await checkDeliveryDropout(browser, origin);
   pass("The courier recording loses and regains its picture at the measured gap boundaries. Swapped previews are rejected and retry restores both.");
+  await checkHandoffChange(browser, origin);
+  pass("The handoff exhibit displays only changed fields, native invalidations, and valid proof links across both anchors.");
 
   console.log(done.map((line) => "ok  " + line).join("\n"));
 } finally {

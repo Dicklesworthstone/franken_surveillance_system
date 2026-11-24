@@ -42,6 +42,8 @@ bun run check:site http://127.0.0.1:8000
 
 The delivery replay at `/#delivery-dropout` plays a complete porch recording beside a copy missing two seconds. Both use the night film’s fictional house. Pick the last frame before the gap or the first frame after it to inspect where the native reader can place a picture. The receipts below the player link to both recordings, their presentation times and the intervals covered by a watch. Run `node scripts/check-delivery-dropout-browser.mjs http://127.0.0.1:8000` to exercise the controls and media recovery.
 
+The handoff comparison at `/#handoff-change` hands two agents the exact same root-last `fss session handoff` capsule created after importing `gate.mp4`, then adds one authorized `porch.mp4` import between the two native `fss session resume` runs. Regenerate the schema-validated receipts with `FSS_BIN_DIR=/path/to/target/debug python3 -B scripts/handoff-change.py public/watch/handoff-change` (into a new directory) and run `node --test scripts/handoff-change.test.mjs` and `node scripts/check-handoff-change-browser.mjs http://127.0.0.1:8000` to verify the changed-fields diff, invalidations and proof links.
+
 ## Regenerate the films and the measured output
 
 The films are path-traced in Blender from a frozen copy of the estate, with scanned people driven by motion capture. The steps and the asset licences are in `art/estate/README.md`, under Films. `camera_looks.py` grades and encodes each camera and writes `scene.json`.
