@@ -1496,10 +1496,7 @@ impl LocalRootPublisher {
 
     /// Proves the root in `slot` is `Durable` and its on-disk record still has the digest this
     /// instance observed. Any divergence is [`LocalPublicationError::BrokenSlot`].
-    pub fn require_durable_record(
-        &self,
-        slot: &SlotName,
-    ) -> Result<(), LocalPublicationError> {
+    pub fn require_durable_record(&self, slot: &SlotName) -> Result<(), LocalPublicationError> {
         self.require_live()?;
         let record_digest = match self.visible.get(slot) {
             Some(entry) if entry.visible.state == LocalPublicationState::Durable => {

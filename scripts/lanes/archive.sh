@@ -16,7 +16,9 @@ if [[ -n "$TOOLCHAIN" ]]; then RUN=(rustup run "$TOOLCHAIN"); else RUN=(); fi
   --test uploader_family \
   --test durable_upload_contract \
   --test recovered_upload_authority \
-  --test upload_journal_namespace
+  --test upload_journal_namespace \
+  --test incident_retrieval_contract \
+  --test restore_fault_matrix_contract
 
 "${RUN[@]}" cargo --offline test -q -p fss-cli \
   --test archive_operator_process \

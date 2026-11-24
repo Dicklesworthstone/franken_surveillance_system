@@ -7,12 +7,16 @@
 //! [`upload_journal`] composes it into bounded multipart restart custody; neither backend
 //! alone claims archive visibility, replication or retrievability.
 
+/// Canonical ATP transfer, path, and archive lifecycles (`fss-x4a.13.31`).
+pub mod atp_lifecycle;
 pub mod belief_verification;
 /// Bounded local custody of the runtime effect coordinator's canonical history.
 pub mod effect_journal;
 /// Encryption-context manifest (FSS-065).
 pub mod encryption;
 mod error;
+/// Incident retrieval and verification engine (FSS-068).
+pub mod incident_retrieval;
 mod manifest;
 mod memory;
 pub mod model_license_policy;
@@ -23,6 +27,8 @@ pub mod multipart;
 /// Archive cost/chunk planner (FSS-067).
 pub mod planner;
 pub mod provider;
+/// Remote archive restore and fault matrix proof engine (FSS-069).
+pub mod restore_fault_matrix;
 /// Graph-aware local retention, evidence holds, and bounded expiry execution.
 pub mod retention;
 mod spool;
