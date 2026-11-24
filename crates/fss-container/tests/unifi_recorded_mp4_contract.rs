@@ -3,6 +3,7 @@
 //! physical-input case is deliberately ignored unless an operator invokes it.
 //! It does not contact a camera, assert capture time, or establish custody.
 
+#[allow(dead_code)]
 #[path = "../../fss-reference/src/ingest/recorded_decode/video_access_unit.rs"]
 mod video_access_unit;
 
@@ -14,7 +15,17 @@ type Test<T = ()> = Result<T, Box<dyn Error>>;
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_SAMPLES: usize = 30;
 
-fn decode(source: &[u8]) -> Test<(u32, u32, usize, usize, usize, [u8; 32], ContentDigest)> {
+struct DecodedClip {
+    width: u32,
+    height: u32,
+    frames: usize,
+    samples: usize,
+    start: usize,
+    first_digest: [u8; 32],
+    frame_digests: ContentDigest,
+}
+
+fn decode(source: &[u8]) -> Test<DecodedClip> {
     let movie = AvcMp4::parse(source, None, DemuxLimits::default())?;
     if movie.codec() != VideoCodec::Avc {
         return Err("recording is not AVC".into());
@@ -70,22 +81,22 @@ fn decode(source: &[u8]) -> Test<(u32, u32, usize, usize, usize, [u8; 32], Conte
         frames += 1;
     }
     let (width, height) = dimensions.ok_or("no picture decoded within sample limit")?;
-    Ok((
+    Ok(DecodedClip {
         width,
         height,
         frames,
         samples,
         start,
-        first_digest.ok_or("frame digest missing")?,
-        ContentDigest::sha256(&frame_digests),
-    ))
+        first_digest: first_digest.ok_or("frame digest missing")?,
+        frame_digests: ContentDigest::sha256(&frame_digests),
+    })
 }
 
 #[test]
 fn indexed_fixture_decodes_with_native_pipeline() -> Test {
     let bytes = include_bytes!("fixtures/indexed_avc.mp4");
-    let (_, _, frames, _, _, _, _) = decode(bytes)?;
-    assert!(frames > 0);
+    let decoded = decode(bytes)?;
+    assert!(decoded.frames > 0);
     Ok(())
 }
 
@@ -110,7 +121,15 @@ fn supplied_recording_decodes_with_native_pipeline() -> Test {
         return Err("recording changed during read".into());
     }
     let digest = ContentDigest::sha256(&bytes);
-    let (width, height, frames, samples, start, first_digest, frame_digests) = decode(&bytes)?;
+    let DecodedClip {
+        width,
+        height,
+        frames,
+        samples,
+        start,
+        first_digest,
+        frame_digests,
+    } = decode(&bytes)?;
     let frame_digest: String = first_digest
         .iter()
         .map(|byte| format!("{byte:02x}"))

@@ -9,6 +9,8 @@
 //! the owner. No codec, socket, filesystem, worker, or external runtime is used.
 
 mod boxes;
+/// Deterministic CMAF (`styp` + `moof` + `mdat`) media-segment framing and stream assembly (FSS-115).
+pub mod cmaf;
 /// Indexed or fragmented AVC/HEVC MP4 sample index, source-preserving Annex-B extraction and
 /// exact byte maps.
 pub mod demux;
@@ -16,15 +18,15 @@ pub mod demux;
 pub mod flv_av;
 /// FLV-source-specific AVC fragmented MP4, preserving connection byte ranges.
 pub mod flv_avc;
+mod hevc;
+mod init;
 /// Allocation-free framing for timed, lossless grayscale Matroska derivatives.
 pub mod matroska_gray;
 /// Bounded AVC/HEVC MPEG-TS extraction with checked PSI/PES and original byte spans.
 pub mod mpeg_ts;
+mod mux;
 /// Bounded, allocation-free head probing that names a container family without decoding (FSS-053).
 pub mod probe;
-mod hevc;
-mod init;
-mod mux;
 mod video_codec;
 
 pub use hevc::{

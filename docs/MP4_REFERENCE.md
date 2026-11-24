@@ -40,27 +40,60 @@ owned by the caller. Source overlap/replay is rejected even under new timestamps
 Sequence numbers do not wrap to zero. This synchronous bounded component has
 no retained media queue, worker, file, socket or implicit publication authority.
 
+## CMAF segment framing and deterministic stream assembly (FSS-115)
+
+`fss-container::cmaf` adds bounded ISO/IEC 23000-19 CMAF (`styp` + `moof` + `mdat`)
+media-segment framing over immutable `AvcFragment` (`avc1`) and `HevcFragment` (`hev1`)
+outputs without altering the underlying `AvcMuxer` / `HevcMuxer` fragment bytes:
+
+- `CmafSegment::from_avc_fragment` and `CmafSegment::from_hevc_fragment` emit a
+  deterministic `styp` box (`major_brand = cmf2`, `minor_version = 0`, compatible brands
+  `cmfc`, `iso6`, `msdh`, and `avc1` or `hev1`), bounded by `Mp4Limits` and
+  `MAX_CMAF_STYP_BYTES` (64 bytes).
+- `CmafSegmentReceipt` commits segment profile, sequence, byte lengths, sample count,
+  first decode time, duration, optional explicit `timeline_gap`, payload SHA-256, and
+  canonical domain-separated receipt digest (`fss.cmaf_segment_receipt.v1`, registered as
+  `SCHEMA-DOMAIN-CMAF-SEGMENT-RECEIPT-001`).
+- `CmafStreamAssembler` builds a bounded byte stream (`ftyp` + `moov` + ordered
+  `styp`/`moof`/`mdat` segments) transactionally: profile drift, duplicate/rewound
+  sequence numbers, decode-time rewind, and segment/byte ceilings refuse without
+  mutating stream bytes or receipts.
+- `demux::AvcMp4` admits CMAF brands (`cmfc`, `cmf2`, `cmfs`, `msdh`, `msix`, `hev1`,
+  `hvc1`), validates every `styp` box layout fail-closed, refuses trailing orphan `styp`
+  boxes in strict mode, and trims trailing orphan `styp` / `moof` crash tails in
+  `parse_recovering_tail` so `truncated_tail()` points to the start of the incomplete
+  CMAF segment.
+
 ## Reproduction and limits of evidence
 
 ```sh
-cargo test --locked -p fss-container
-python scripts/check_mp4_fixtures.py
+cargo test --locked --offline -p fss-container --lib --test fmp4_cmaf_roundtrip_contract --test avc_mux_contract --test hevc_remux_contract --test demux_malformed_gauntlet
+bash scripts/e2e/run.sh scripts/e2e/fss_115_fmp4_cmaf.sh
+python3 scripts/check_mp4_fixtures.py
 bash scripts/qualify.sh --lane rust
 ```
 
 The Rust contracts compare initialization/header bytes against an independent
-Python layout oracle and check all emitted NAL/source ranges. The laboratory
-script remuxes the two existing synthetic bitstreams, checks golden bytes, and
-compares decoded frame hashes with the originals using FFmpeg. Normal runs do
-not rewrite goldens; `--regenerate` is an explicit laboratory maintenance action.
+Python layout oracle, verify every emitted NAL/source range and CMAF `styp` +
+`moof` + `mdat` round-trip back through `demux::AvcMp4` and Annex-B extraction
+for AVC Baseline, AVC High (B-pictures with signed composition offsets), and
+HEVC Main8 with explicit timeline gaps, exercise byte-level power-loss recovery,
+cooperative cancellation checkpoints, transactional refusals, and survive the
+36,000-mutant malformed-media gauntlet (`18,000` MP4 + `18,000` MKV mutants).
+The laboratory script (`scripts/check_mp4_fixtures.py`) remuxes the two synthetic
+AVC bitstreams, checks golden bytes, and compares decoded frame hashes with the
+originals using FFmpeg. Normal runs do not rewrite goldens; `--regenerate` is an
+explicit laboratory maintenance action.
 
-The authoring environment executed the Python/FFmpeg checks: both MP4 clips
-were readable, dimensions/counts matched, and all ten decoded frames matched
-the original bitstreams. Exact hashes and the laboratory tool version are in
-`crates/fss-container/tests/fixtures/expected.json`. **Rust compilation, Rust
-tests, Rustfmt and Clippy were unavailable and are not represented as passed.**
-The workspace/lockfile add only this first-party path package; native locked
-resolution remains part of the unexecuted Rust lane.
+Verified locally / via remote `rch` Rust build workers (`nightly-2026-08-31`):
+- `fss-container` unit & contract suite: `152` lib tests, `12` `avc_mux_contract`,
+  `11` `hevc_remux_contract`, `6` `fmp4_cmaf_roundtrip_contract`, and `2`
+  `demux_malformed_gauntlet` (36,000 mutants) passing;
+- `scripts/check_mp4_fixtures.py`: passing against FFmpeg 8.0.1 (`baseline` 4 frames,
+  `high_cropped` 6 frames, byte-identical golden init/prefix and frame MD5 parity).
+This does **not** claim full ISO/IEC 23000-19 CMAF player certification, audio/subtitle
+muxing, encryption (`cenc`/`cbcs`), live media service qualification, or complete
+workspace `scripts/qualify.sh` sign-off.
 
 One timestamp divergence is deliberately retained: FFmpeg 7.1's MOV demuxer
 adds `-min(CTS, 0)` to presentation times when composition offsets are negative.

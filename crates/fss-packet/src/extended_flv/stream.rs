@@ -471,7 +471,9 @@ impl Framer {
             || Header::parse(&[], limits).is_err()
             || (matches!(
                 mode,
-                SearchMode::StructuredTrailer16 | SearchMode::StructuredTrailer16AvFlag | SearchMode::StructuredTrailer16OpaqueFlag
+                SearchMode::StructuredTrailer16
+                    | SearchMode::StructuredTrailer16AvFlag
+                    | SearchMode::StructuredTrailer16OpaqueFlag
             ) && limits.max_trailer < 16)
         {
             return Err(Error::Configuration);
@@ -569,8 +571,10 @@ impl Framer {
             let rest = &input[position..];
             let tag = if index == 0 {
                 name_probe_charge(work_remaining, rest.len().min(15))?;
-                if matches!(self.mode, SearchMode::ZeroStreamId | SearchMode::StructuredTrailer16OpaqueFlag)
-                    && rest.len() >= 11
+                if matches!(
+                    self.mode,
+                    SearchMode::ZeroStreamId | SearchMode::StructuredTrailer16OpaqueFlag
+                ) && rest.len() >= 11
                     && rest[8..11] != [0; 3]
                 {
                     return Err(NameProbeError::Framing(Error::StreamIdMismatch));
@@ -657,8 +661,10 @@ impl Framer {
                 ),
             },
             Phase::FirstTag
-                if matches!(self.mode, SearchMode::ZeroStreamId | SearchMode::StructuredTrailer16OpaqueFlag)
-                    && input.len() >= 11
+                if matches!(
+                    self.mode,
+                    SearchMode::ZeroStreamId | SearchMode::StructuredTrailer16OpaqueFlag
+                ) && input.len() >= 11
                     && input[8..11] != [0; 3] =>
             {
                 return Err(Error::StreamIdMismatch);

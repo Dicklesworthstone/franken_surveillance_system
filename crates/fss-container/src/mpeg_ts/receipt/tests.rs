@@ -25,9 +25,14 @@ fn avc_and_hevc_receipts_round_trip_and_reconstruct_exact_mapping() {
         let loaded = TsExtractionReceipt::from_bytes(&encoded).unwrap();
         assert_eq!(loaded, receipt);
         assert_eq!(loaded.to_bytes().unwrap(), encoded);
-        let reconstructed = loaded.verify_with_checkpoint(source, &mut || Ok(())).unwrap();
+        let reconstructed = loaded
+            .verify_with_checkpoint(source, &mut || Ok(()))
+            .unwrap();
         assert_eq!(reconstructed.source(), source);
-        assert_eq!(reconstructed.elementary_stream(), parsed.elementary_stream());
+        assert_eq!(
+            reconstructed.elementary_stream(),
+            parsed.elementary_stream()
+        );
         assert_eq!(reconstructed.pes(), parsed.pes());
         assert_eq!(reconstructed.payload_spans(), parsed.payload_spans());
         assert_eq!(receipt.source_digest(), ContentDigest::sha256(source));
@@ -36,14 +41,23 @@ fn avc_and_hevc_receipts_round_trip_and_reconstruct_exact_mapping() {
             receipt.elementary_digest(),
             ContentDigest::sha256(parsed.elementary_stream())
         );
-        assert_eq!(receipt.elementary_bytes(), parsed.elementary_stream().len() as u64);
+        assert_eq!(
+            receipt.elementary_bytes(),
+            parsed.elementary_stream().len() as u64
+        );
         assert_eq!(receipt.codec(), parsed.codec());
         assert_eq!(receipt.program(), parsed.program());
         assert_eq!(receipt.video_pid(), parsed.video_pid());
         assert_eq!(receipt.pcr_pid(), parsed.pcr_pid());
-        assert_eq!(receipt.packets_inspected(), parsed.packets_inspected() as u64);
+        assert_eq!(
+            receipt.packets_inspected(),
+            parsed.packets_inspected() as u64
+        );
         assert_eq!(receipt.pes_count(), parsed.pes().len() as u64);
-        assert_eq!(receipt.payload_span_count(), parsed.payload_spans().len() as u64);
+        assert_eq!(
+            receipt.payload_span_count(),
+            parsed.payload_spans().len() as u64
+        );
     }
 }
 
@@ -59,9 +73,14 @@ fn original_nonvideo_bytes_are_part_of_custody() {
     source.last_mut().map(|byte| *byte ^= 1).unwrap();
     let changed = video(&source);
     assert_eq!(changed.elementary_stream(), original_elementary);
-    assert_eq!(changed.packets_inspected() as u64, receipt.packets_inspected());
     assert_eq!(
-        receipt.verify_with_checkpoint(&source, &mut || Ok(())).unwrap_err(),
+        changed.packets_inspected() as u64,
+        receipt.packets_inspected()
+    );
+    assert_eq!(
+        receipt
+            .verify_with_checkpoint(&source, &mut || Ok(()))
+            .unwrap_err(),
         TsError::Receipt
     );
 }
@@ -109,12 +128,30 @@ fn current_resource_ceilings_only_narrow_historical_policy() {
     assert_eq!(result.limits(), exact);
     assert_eq!(result.elementary_stream(), parsed.elementary_stream());
     for limits in [
-        TsLimits { max_input_bytes: exact.max_input_bytes - 1, ..exact },
-        TsLimits { max_packets: exact.max_packets - 1, ..exact },
-        TsLimits { max_psi_sections: exact.max_psi_sections - 1, ..exact },
-        TsLimits { max_pes_bytes: 9, ..exact },
-        TsLimits { max_payload_spans: exact.max_payload_spans - 1, ..exact },
-        TsLimits { max_elementary_bytes: exact.max_elementary_bytes - 1, ..exact },
+        TsLimits {
+            max_input_bytes: exact.max_input_bytes - 1,
+            ..exact
+        },
+        TsLimits {
+            max_packets: exact.max_packets - 1,
+            ..exact
+        },
+        TsLimits {
+            max_psi_sections: exact.max_psi_sections - 1,
+            ..exact
+        },
+        TsLimits {
+            max_pes_bytes: 9,
+            ..exact
+        },
+        TsLimits {
+            max_payload_spans: exact.max_payload_spans - 1,
+            ..exact
+        },
+        TsLimits {
+            max_elementary_bytes: exact.max_elementary_bytes - 1,
+            ..exact
+        },
     ] {
         assert_eq!(
             receipt
@@ -140,20 +177,32 @@ fn malformed_unknown_truncated_and_noncanonical_encodings_refuse() {
     }
     let mut corrupt = encoded.clone();
     corrupt[20] ^= 1;
-    assert_eq!(TsExtractionReceipt::from_bytes(&corrupt).unwrap_err(), TsError::Receipt);
+    assert_eq!(
+        TsExtractionReceipt::from_bytes(&corrupt).unwrap_err(),
+        TsError::Receipt
+    );
     let mut unknown = encoded.clone();
     unknown[8 + RECEIPT_SCHEMA.len() - 1] = b'2';
     reseal(&mut unknown);
-    assert_eq!(TsExtractionReceipt::from_bytes(&unknown).unwrap_err(), TsError::Receipt);
+    assert_eq!(
+        TsExtractionReceipt::from_bytes(&unknown).unwrap_err(),
+        TsError::Receipt
+    );
     let mut bad_bool = encoded.clone();
     bad_bool[8 + RECEIPT_SCHEMA.len()] = 2;
     reseal(&mut bad_bool);
-    assert_eq!(TsExtractionReceipt::from_bytes(&bad_bool).unwrap_err(), TsError::Receipt);
+    assert_eq!(
+        TsExtractionReceipt::from_bytes(&bad_bool).unwrap_err(),
+        TsError::Receipt
+    );
     let mut extra = encoded[..encoded.len() - 32].to_vec();
     extra.push(0);
     extra.extend_from_slice(&[0; 32]);
     reseal(&mut extra);
-    assert_eq!(TsExtractionReceipt::from_bytes(&extra).unwrap_err(), TsError::Receipt);
+    assert_eq!(
+        TsExtractionReceipt::from_bytes(&extra).unwrap_err(),
+        TsError::Receipt
+    );
     assert_eq!(
         TsExtractionReceipt::from_bytes(&[0; MAX_RECEIPT_BYTES + 1]).unwrap_err(),
         TsError::Receipt
@@ -180,12 +229,16 @@ fn well_formed_forged_claims_do_not_verify_against_the_source() {
         let encoded = claim.to_bytes().unwrap();
         let loaded = TsExtractionReceipt::from_bytes(&encoded).unwrap();
         assert_eq!(
-            loaded.verify_with_checkpoint(AVC, &mut || Ok(())).unwrap_err(),
+            loaded
+                .verify_with_checkpoint(AVC, &mut || Ok(()))
+                .unwrap_err(),
             TsError::Receipt
         );
     }
     assert_eq!(
-        receipt.verify_with_checkpoint(&AVC[..AVC.len() - 1], &mut || Ok(())).unwrap_err(),
+        receipt
+            .verify_with_checkpoint(&AVC[..AVC.len() - 1], &mut || Ok(()))
+            .unwrap_err(),
         TsError::Receipt
     );
 }
@@ -197,7 +250,8 @@ fn cancellation_withholds_hashing_and_reconstruction_results() {
     let receipt = TsExtractionReceipt::from_extraction_with_checkpoint(&parsed, &mut || {
         checkpoints += 1;
         Ok(())
-    }).unwrap();
+    })
+    .unwrap();
     for stop in [0, 1, 2, checkpoints - 1] {
         let mut calls = 0;
         let result = TsExtractionReceipt::from_extraction_with_checkpoint(&parsed, &mut || {
@@ -210,10 +264,12 @@ fn cancellation_withholds_hashing_and_reconstruction_results() {
         assert_eq!(result.unwrap_err(), TsError::Cancelled);
     }
     let mut verify_checkpoints = 0;
-    receipt.verify_with_checkpoint(AVC, &mut || {
-        verify_checkpoints += 1;
-        Ok(())
-    }).unwrap();
+    receipt
+        .verify_with_checkpoint(AVC, &mut || {
+            verify_checkpoints += 1;
+            Ok(())
+        })
+        .unwrap();
     for stop in [0, 1, verify_checkpoints / 2, verify_checkpoints - 1] {
         let mut calls = 0;
         let result = receipt.verify_with_checkpoint(AVC, &mut || {

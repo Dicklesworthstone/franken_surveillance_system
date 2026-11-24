@@ -169,7 +169,9 @@ impl TsExtractionReceipt {
             return Err(TsError::Limit);
         }
         let checksum = ContentDigest::sha256(&bytes);
-        bytes.try_reserve_exact(32).map_err(|_| TsError::Allocation)?;
+        bytes
+            .try_reserve_exact(32)
+            .map_err(|_| TsError::Allocation)?;
         bytes.extend_from_slice(&checksum.bytes());
         Ok(bytes)
     }
@@ -270,8 +272,7 @@ impl TsExtractionReceipt {
             return Err(TsError::Receipt);
         }
         let limits = intersect(self.limits, current_limits);
-        let video =
-            MpegTsVideo::parse_with_checkpoint(source, self.selection, limits, checkpoint)?;
+        let video = MpegTsVideo::parse_with_checkpoint(source, self.selection, limits, checkpoint)?;
         let mut observed = Self::from_extraction_with_checkpoint(&video, checkpoint)?;
         // The historical policy remains part of receipt identity. Successful
         // parsing above independently proves admission under the current ceiling.
@@ -307,8 +308,14 @@ impl TsExtractionReceipt {
             || self.program == 0
             || !media_pid(self.video_pid)
             || !(media_pid(self.pcr_pid) || self.pcr_pid == 0x1fff)
-            || self.selection.program.is_some_and(|value| value != self.program)
-            || self.selection.video_pid.is_some_and(|value| value != self.video_pid)
+            || self
+                .selection
+                .program
+                .is_some_and(|value| value != self.program)
+            || self
+                .selection
+                .video_pid
+                .is_some_and(|value| value != self.video_pid)
         {
             return Err(TsError::Receipt);
         }

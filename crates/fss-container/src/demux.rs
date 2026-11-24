@@ -332,13 +332,34 @@ impl<'a> AvcMp4<'a> {
             tail = Some(top[last].start);
             top.truncate(last);
         }
+        // A trailing CMAF `styp` segment header with no following complete fragment is cut in
+        // recovery mode and refused in strict mode.
+        if let Some(last_styp) = top.iter().rposition(|b| b.kind == *b"styp")
+            && !top[last_styp..].iter().any(|b| b.kind == *b"moof")
+        {
+            if recover {
+                tail = Some(top[last_styp].start);
+                top.truncate(last_styp);
+            } else {
+                return Err(DemuxError::Truncated);
+            }
+        }
+        // Validate every retained CMAF `styp` segment-type box layout (major brand + minor version +
+        // zero or more 4-byte compatible brands).
+        for styp in top.iter().filter(|b| b.kind == *b"styp") {
+            let styp_body = r.body(styp);
+            if styp_body.len() < 8 || !(styp_body.len() - 8).is_multiple_of(4) {
+                return Err(DemuxError::Layout);
+            }
+        }
         let ftyp = one(&top, b"ftyp")?;
         let brands = r.body(&ftyp);
         if brands.len() < 8 || !(brands.len() - 8).is_multiple_of(4) {
             return Err(DemuxError::Layout);
         }
-        // These ordinary ISO BMFF brands, and QuickTime (`qt  `, read through the same boxes:
-        // `mhlr` handlers, self-contained `alis` references), add no unsupported interpretation.
+        // These ordinary ISO BMFF brands, ISO/IEC 23000-19 CMAF brands, and QuickTime (`qt  `,
+        // read through the same boxes: `mhlr` handlers, self-contained `alis` references), add no
+        // unsupported interpretation.
         let supported = |b: &[u8]| {
             matches!(
                 b,
@@ -351,6 +372,13 @@ impl<'a> AvcMp4<'a> {
                     | b"mp41"
                     | b"mp42"
                     | b"avc1"
+                    | b"hev1"
+                    | b"hvc1"
+                    | b"cmfc"
+                    | b"cmf2"
+                    | b"cmfs"
+                    | b"msdh"
+                    | b"msix"
                     | b"qt  "
             ) || (admit_inband && b == b"avc3")
         };
