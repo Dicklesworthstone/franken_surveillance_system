@@ -1443,7 +1443,7 @@ fn emit_first_event_hypothesis(
     policy_gen_digest: ContentDigest,
     cal_digest: ContentDigest,
 ) -> Result<(EventHypothesis, ContentDigest), SloDetect001Error> {
-    let event_id = EventId::new(format!(
+    let event_id = EventId::parse(format!(
         "evt-slo-detect-{trial_index:04}-cam{camera_index:02}"
     ))
     .map_err(|e| SloDetect001Error::CascadeExecutionFailed(format!("{e:?}")))?;
@@ -1585,7 +1585,7 @@ fn run_single_cascade_window(
                 is_incident_critical: incident_critical,
             };
             let det_receipt = det_runner
-                .execute_frame(&bundle.det_auth, &det_req)
+                .execute_frame(&bundle.det_auth, &det_req, || Generation(1), || false)
                 .map_err(|e| SloDetect001Error::CascadeExecutionFailed(format!("det: {e}")))?;
 
             if det_receipt.privacy_suppressed_candidates == 0
@@ -1886,7 +1886,7 @@ fn execute_fault_regime(
                 is_incident_critical: false,
             };
             let receipt = det_runner
-                .execute_frame(&bundle.det_auth, &req)
+                .execute_frame(&bundle.det_auth, &req, || Generation(1), || false)
                 .map_err(|e| SloDetect001Error::CascadeExecutionFailed(format!("{e}")))?;
             let ok = matches!(
                 receipt.outcome,
@@ -1961,7 +1961,7 @@ fn execute_fault_regime(
                 is_incident_critical: false,
             };
             let d1 = det_runner
-                .execute_frame(&bundle.det_auth, &req1)
+                .execute_frame(&bundle.det_auth, &req1, || Generation(1), || false)
                 .map_err(|e| SloDetect001Error::CascadeExecutionFailed(format!("{e}")))?;
             let _t1 = trk_runner
                 .step_frame(
@@ -2052,7 +2052,7 @@ fn execute_fault_regime(
                 is_incident_critical: false,
             };
             let _ = det_runner
-                .execute_frame(&bundle.det_auth, &req1)
+                .execute_frame(&bundle.det_auth, &req1, || Generation(1), || false)
                 .map_err(|e| SloDetect001Error::CascadeExecutionFailed(format!("{e}")))?;
             // Backward timestamp jump exceeding max_clock_skew_ns (5 ms).
             let req2 = DetectorFrameRequest {
@@ -2111,7 +2111,7 @@ fn execute_fault_regime(
                 is_incident_critical: false,
             };
             let mut receipt = det_runner
-                .execute_frame(&bundle.det_auth, &req)
+                .execute_frame(&bundle.det_auth, &req, || Generation(1), || false)
                 .map_err(|e| SloDetect001Error::CascadeExecutionFailed(format!("{e}")))?;
             // Mutate score_space_digest to simulate an incompatible detector generation.
             receipt.score_space_digest = ContentDigest::sha256(b"foreign-model-gen-v2");
@@ -2167,7 +2167,7 @@ fn execute_fault_regime(
                 is_incident_critical: false,
             };
             let receipt = det_runner
-                .execute_frame(&bundle.det_auth, &req)
+                .execute_frame(&bundle.det_auth, &req, || Generation(1), || false)
                 .map_err(|e| SloDetect001Error::CascadeExecutionFailed(format!("{e}")))?;
             let ok = receipt.detections.is_empty()
                 && receipt.privacy_suppressed_candidates == 1
