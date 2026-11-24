@@ -15,6 +15,17 @@ use fss_core::{CanonicalEncoder, ContentDigest};
 use fss_tensor::{MAX_STORAGE_BYTES, TensorError};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Deterministic buffer-slot and arena reuse planning over validated liveness schedules.
+#[path = "memory/arena.rs"]
+pub mod arena;
+
+pub use arena::{
+    ARENA_SLOT_PLAN_DOMAIN, ArenaFallbackReason, ArenaPlanConfig, ArenaPlanError,
+    ArenaPlanResolution, ArenaSlot, ArenaSlotPlan, BufferClass, DEFAULT_ARENA_ALIGNMENT_BYTES,
+    MAX_ARENA_ALIGNMENT_BYTES, MAX_FRAGMENTATION_BPS, MemoryClassBreakdown, SizeBinningPolicy,
+    SlotAssignment,
+};
+
 /// Versioned materializing liveness semantics; no graph/operator IDs are changed.
 pub const MEMORY_PLAN_DOMAIN: &str = "fss.model_ir.materialized_liveness.v1";
 /// Hard graph breadth ceiling before invoking the shared validator.

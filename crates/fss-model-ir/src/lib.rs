@@ -9,9 +9,14 @@
 
 extern crate alloc;
 
+pub mod accelerator;
 pub mod attribute;
 pub mod canonical;
 pub mod decode;
+/// First pure-Rust detector/segmenter candidate integration contract (FSS-076).
+pub mod detector_segmenter;
+/// Pure-Rust lab differential conformance verifier and 4-class oracle classifier (FSS-144/145).
+pub mod differential;
 pub mod error;
 pub mod graph;
 /// Model invocation/receipt protocol (FSS-072).
@@ -23,10 +28,24 @@ pub mod node;
 /// Bounded offline ONNX conversion; no external execution, downloads or model activation.
 pub mod onnx;
 pub mod op;
+/// Bounded, evidence-localized pure-Rust open-vocabulary verification lane (FSS-079).
+pub mod open_vocab_verifier;
+/// Open-set novelty escalation without threat laundering (OPENSET-NOVELTY-001).
+pub mod openset_novelty;
+/// Machine-readable operator dtype/layout/alias/numeric semantics and checked resource formulas (`MODEL-OPERATOR-001`).
+pub mod op_semantics;
 pub mod port;
+/// Quantized model generations, pure-Rust weight packing/MatMul, and calibration receipts (FSS-146).
+pub mod quantization;
 /// Model invocation quotas and memory-pressure admission (FSS-073).
 pub mod quotas;
+/// CPU thermal/pressure-aware model scheduler with hard floors (FSS-150).
+pub mod scheduler;
 pub mod shape_inference;
+/// Deterministic `SLO-DETECT-001` first-event-hypothesis cascade qualification & `GATE-060` verifier (`fss-x4a.30.59`).
+pub mod slo_detect_001;
+/// First pure-Rust multi-object tracker candidate integration contract (FSS-077).
+pub mod tracker_candidate;
 pub mod validator;
 
 pub use attribute::{AttrValue, AttributeMap};
@@ -38,9 +57,25 @@ pub use decode::{
     MAX_MODEL_IR_BYTES, MAX_MODEL_IR_ITEMS, MAX_MODEL_IR_TEXT_BYTES, ModelIrDecodeError,
     decode_canonical_model_ir,
 };
+pub use differential::{
+    CampaignVerdict, CaseOutcome, ClassificationSubReason, CpuKernelClass,
+    DifferentialCampaignReceipt, DifferentialCaseResult, DifferentialCaseSpec, DifferentialError,
+    ForensicDivergence, MAX_DIFF_TEXT_BYTES, MAX_FIXTURE_ELEMENTS, MODEL_DIFF_HARNESS_DOMAIN,
+    MODEL_ORACLE_CLASSIFICATION_DOMAIN, NumericTolerance, OPERATOR_ORACLE_FIXTURE_HEADER,
+    OracleClassification, OracleEngineKind, OracleTupleIdentity, SealedOperatorFixtureCase,
+    SealedOperatorOracleFixture, TAINTED_LABORATORY_OUTPUT_MARKER, TaintedLaboratoryOutput,
+    classify_differential_case, f32_ulp_distance, parse_operator_oracle_fixture,
+    verify_cpu_kernel_interchangeability,
+};
 pub use error::ModelIrError;
 pub use graph::{ModelIrGraph, ModelIrGraphBuilder, ModelIrVersion, UnsupportedVersion};
-pub use memory::{MemoryPlan, MemoryPlanError, MemoryPlanLimits, MemoryStep, TensorLifetime};
+pub use memory::{
+    ARENA_SLOT_PLAN_DOMAIN, ArenaFallbackReason, ArenaPlanConfig, ArenaPlanError,
+    ArenaPlanResolution, ArenaSlot, ArenaSlotPlan, BufferClass, DEFAULT_ARENA_ALIGNMENT_BYTES,
+    MAX_ARENA_ALIGNMENT_BYTES, MAX_FRAGMENTATION_BPS, MemoryClassBreakdown, MemoryPlan,
+    MemoryPlanError, MemoryPlanLimits, MemoryStep, SizeBinningPolicy, SlotAssignment,
+    TensorLifetime,
+};
 pub use node::GraphNode;
 pub use onnx::{
     ImportedOnnx, OnnxArtifacts, OnnxChannelOrder, OnnxDflHeadDecode, OnnxDflPyramidDecode,
@@ -57,6 +92,26 @@ pub use op::{
     operator_specs_for_version, verify_operator_baseline, verify_operator_table_digest,
     verify_operator_table_frozen, verify_operator_table_frozen_for_version,
 };
+pub use op_semantics::{
+    OPERATOR_SEMANTICS_V2, OperatorAliasPolicy, OperatorDTypeRule, OperatorLayoutRule,
+    OperatorNumericSemantics, OperatorResourceEstimate, OperatorResourceFormula, OperatorSemantics,
+    operator_semantics, verify_operator_semantics_completeness,
+};
 pub use port::TensorPort;
+pub use quantization::{
+    AccumulatorDType, MAX_QUANT_LABEL_BYTES, MODEL_QUANT_CALIBRATION_DOMAIN,
+    MODEL_QUANT_GENERATION_DOMAIN, PACKED_QUANT_FORMAT_VERSION_V1, QUANT_PPM_SCALE,
+    QuantActivationDecision, QuantError, QuantQualityGate, QuantQualityMetrics, QuantScheme,
+    QuantizationCalibrationReceipt, QuantizedModelGeneration, QuantizedWeightTensor,
+    SaturationPolicy, assert_same_score_space, quantized_matmul_f32_weight_only,
+};
+pub use scheduler::{
+    BackendRoute, DegradationReason, DispatchedBatch, HardFloorPolicy, HostPressureSnapshot,
+    JobPriorityClass, JobState, MAX_JOB_ID_BYTES, MAX_PRIVACY_CLASS_BYTES,
+    MAX_RETAINED_JOB_RECORDS, MAX_SCHEDULER_BATCH_SIZE, MAX_SCHEDULER_QUEUE_DEPTH,
+    MAX_SCHEDULER_REASON_BYTES, MAX_SCHEDULER_THREADS, MODEL_SCHEDULER_RECEIPT_DOMAIN,
+    ModelJobSpec, ModelScheduler, RecoveryGuidance, SchedulerDecisionReceipt, SchedulerError,
+    TelemetryHealth, TerminalOutcome, ThermalBand, ThermalThresholds,
+};
 pub use shape_inference::{broadcast_shapes, infer_operator_outputs};
 pub use validator::{GraphValidator, ProducerId, order_independent_num_elements};

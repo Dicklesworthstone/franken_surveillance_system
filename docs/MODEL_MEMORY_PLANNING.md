@@ -37,10 +37,51 @@ cargo test -p fss-model-ir --test memory_plan_contract --locked --offline
 
 The tests include a 1,000-DAG independent future-consumer oracle, branch and output
 retention, materialization overlap, byte/scratch bounds, canonical ordering,
-malformed graphs and cancellation at every planning checkpoint. Rust compilation,
-test execution, rustfmt and Clippy were unavailable in the editing environment.
-Independent algorithm checks do not replace the repository's native qualification.
-The aggregate FSS-140 bead and model release gates remain open.
+malformed graphs and cancellation at every planning checkpoint (`fss-model-ir`
+`memory_plan_contract`: 14/14 passed, `model_ir_contract`: 69/69 passed, `--lib`: 22/22 passed).
+
+## Deterministic arena slot reuse (`ArenaSlotPlan`, FSS-140)
+
+`fss_model_ir::memory::ArenaSlotPlan` extends `MemoryPlan` with a deterministic,
+anti-aliasing-verified reusable buffer-slot planner (`SCHEMA-DOMAIN-MODEL-ARENA-PLAN-001`,
+domain `fss.model_arena_slot_plan.v1`):
+
+- **Class separation (`BufferClass`):** persistent caller inputs/weights (`PersistentInput`),
+  pinned graph outputs (`PinnedOutput`), reusable ephemeral activations (`EphemeralActivation`),
+  and per-node backend temporary scratch (`KernelScratch`) are accounted in distinct classes
+  via `MemoryClassBreakdown` (pass-through inputs are not double-counted as pinned outputs).
+- **Exact anti-aliasing & dtype purity:** ephemeral activations are assigned to typed,
+  alignment- and size-class-binned slots (`SizeBinningPolicy::ExactAligned` or
+  `SizeBinningPolicy::PowerOfTwo`) over strictly disjoint inclusive liveness intervals
+  (honoring output-before-last-use-retirement overlap so a slot retired at step `s` is never
+  reused until step `s + 1`). Every compiled plan runs an independent `verify_anti_aliasing`
+  pass before sealing its canonical digest.
+- **Fragmentation & arena caps with deterministic fallback:** `ArenaSlotPlan::compile_with_fallback`
+  enforces `max_arena_bytes`, `max_fragmentation_bps`, and `max_slots`. When `PowerOfTwo` binning
+  or alignment padding breaches a configured cap, compilation deterministically falls back to
+  tighter `ExactAligned` packing while recording `ArenaFallbackReason` and reflecting the
+  effective configuration in the sealed plan digest. Hard ceilings below the irreducible peak
+  always fail closed.
+- **`CompiledScalarPlan` & `ScalarMemoryReceipt` binding:** `CompiledScalarPlan::compile` and
+  `compile_with_arena` compile and digest-bind `ArenaSlotPlan` alongside `MemoryPlan` and the
+  per-node scratch schedule, exposing `arena()`, `scratch_schedule()`, `plan_arena(...)`, and
+  binding `ScalarMemoryReceipt::arena_plan()` and `class_breakdown()`.
+
+Verified FSS-140 E2E and contract evidence:
+
+```sh
+scripts/e2e/run.sh scripts/e2e/fss_140_scratch_planner.sh
+```
+
+- `fss_140_scratch_planner_contract` (5/5 E2E runner steps passed): full `MOD-YOLOXNANO-001`
+  detector graph (`models/yolox-nano/yolox_nano.fmpk`) arena reuse + node-order invariance,
+  256-DAG (768 config checks) independent step-by-step live-set/slot-conflict oracle + 100-layer
+  2-slot ping-pong reuse + mixed-dtype (`I64` + `F32`) class separation, fragmentation/arena-cap
+  fallback + irreducible-peak fail-closed refusal, multi-stage detector subgraph `CompiledScalarPlan`
+  bit-identical parity + `ScalarMemoryReceipt` binding, and exhaustive every-checkpoint cancellation.
+- **Non-claims:** `ArenaSlotPlan` certifies logical aligned slot schedules and anti-aliasing over
+  `MemoryPlan` intervals; it is not an OS allocator/RSS certificate, a custom heap allocator,
+  accelerator/GPU memory qualification, or release gate `GATE-050` completion.
 
 ## Executable scalar plans
 
@@ -120,8 +161,7 @@ Eighteen authored contracts cover all 22 frozen operator families, a convolution
 residual / pooling pipeline, 512 generated branched graphs, exact budget edges,
 strided and oversized-backed inputs, repeated operands, pass-through outputs and
 duplicate-output refusal, zero-work reshape, zero-element softmax scratch, whole-graph
-integer admission, cancellation and late kernel refusal. These Rust tests have
-NOT been compiled or executed in this editing environment. Aggregate FSS-140
-acceptance still needs native execution/qualification, allocator arena/reuse,
-optimized dispatch and integration of the new explicit profile into public
-operator/camera/recorded-model workflows.
+integer admission, cancellation and late kernel refusal. Both `memory_plan_contract`,
+`planned_scalar_contract`, and `fss_140_scratch_planner_contract` have now been compiled
+and verified natively; aggregate model release gate `GATE-050`, custom heap-allocator
+arenas, and downstream operator/camera profile cutover remain separate tracked work.
