@@ -17,6 +17,7 @@ import struct
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -34,7 +35,7 @@ def split_annex_b(data: bytes) -> list[bytes]:
     return [p for p in re.split(rb"\x00\x00\x00\x01|\x00\x00\x01", data) if p]
 
 
-def build_rtp_stream(mode: str, pictures: int, frame_duration: int = 3600, ssrc: int = 7) -> tuple[bytes, str]:
+def build_rtp_stream(mode: str, pictures: int, frame_duration: int = 3600, ssrc: int = 7) -> tuple[list[bytes], str]:
     nals = split_annex_b(BASELINE_264.read_bytes())
     sps = next(n for n in nals if (n[0] & 31) == 7)
     pps = next(n for n in nals if (n[0] & 31) == 8)
@@ -60,7 +61,8 @@ def build_rtp_stream(mode: str, pictures: int, frame_duration: int = 3600, ssrc:
         reps = (pictures // 3) + 2
         seq_nals = gop * reps
 
-    out = bytearray()
+    chunks: list[bytes] = []
+    cur = bytearray()
     rtp_seq = 1
     pic_count = 0
     for nal in seq_nals:
@@ -73,12 +75,14 @@ def build_rtp_stream(mode: str, pictures: int, frame_duration: int = 3600, ssrc:
         pt = 96 | (0x80 if is_pic else 0)
         ts = 9000 + pic_count * frame_duration
         pkt = struct.pack(">BBHII", 0x80, pt, rtp_seq & 0xFFFF, ts & 0xFFFFFFFF, ssrc) + nal
-        out.extend(struct.pack(">BBH", 0x24, 0, len(pkt)))
-        out.extend(pkt)
+        cur.extend(struct.pack(">BBH", 0x24, 0, len(pkt)))
+        cur.extend(pkt)
         rtp_seq += 1
         if is_pic:
+            chunks.append(bytes(cur))
+            cur.clear()
             pic_count += 1
-    return bytes(out), sprop
+    return chunks, sprop
 
 
 def verify_sha256_digest(
@@ -137,7 +141,7 @@ class LoopbackRtspServer(threading.Thread):
         self.port = int(self.sock.getsockname()[1])
         # Send pictures + 3 so the final requested picture is cleanly flushed without hitting EOF!
         send_pics = 2 if mode == "drop_midstream" else (pictures + 3)
-        self.rtp_bytes, self.sprop = build_rtp_stream(mode, send_pics)
+        self.rtp_chunks, self.sprop = build_rtp_stream(mode, send_pics)
 
     def stop(self) -> None:
         self.stop_event.set()
@@ -228,10 +232,18 @@ class LoopbackRtspServer(threading.Thread):
                     f"RTSP/1.0 200 OK\r\nCSeq: {cseq}\r\nSession: SESS42\r\nContent-Length: 0\r\n\r\n"
                 ).encode("utf-8")
                 conn.sendall(resp)
-                conn.sendall(self.rtp_bytes)
                 if self.mode == "drop_midstream":
+                    conn.sendall(b"".join(self.rtp_chunks))
                     conn.shutdown(socket.SHUT_WR)
                     return
+                # Stream at realistic 25fps camera cadence (40ms/picture = 3600 ticks @ 90kHz)
+                # so fss-capture-rtsp reads clean picture boundaries without aging partial next
+                # frames in wire/assembly buffers during disk-contended window fsyncs.
+                for chunk in self.rtp_chunks:
+                    if self.stop_event.is_set():
+                        return
+                    conn.sendall(chunk)
+                    time.sleep(0.04)
             elif method in ("TEARDOWN", "OPTIONS", "GET_PARAMETER"):
                 resp = (
                     f"RTSP/1.0 200 OK\r\nCSeq: {cseq}\r\nSession: SESS42\r\nContent-Length: 0\r\n\r\n"
@@ -329,6 +341,7 @@ class TestFootageAcceptance(unittest.TestCase):
                     "--frame-duration-ticks", "3600",
                     "--source-duration-max-ticks", "14400",
                     "--ssrc", "7",
+                    "--capture-timeout-ms", "45000",
                     "--zone", "all:0,0,160,128",
                     "--pixel-threshold", "12",
                     "--min-region-pixels", "16",
@@ -377,6 +390,7 @@ class TestFootageAcceptance(unittest.TestCase):
                     "--frame-duration-ticks", "3600",
                     "--source-duration-max-ticks", "14400",
                     "--ssrc", "7",
+                    "--capture-timeout-ms", "45000",
                     "--zone", "all:0,0,160,128",
                     "--min-frames", "8",
                     "--visible-event-mode", "live-variation",

@@ -738,7 +738,9 @@ def run_native_footage_pipeline(
                 "--plaintext", "yes",
                 "--retain-originals", "yes",
                 "--timeout-ms", str(capture_timeout_ms),
-                "--drain-timeout-ms", str(min(capture_timeout_ms, 10000)),
+                "--drain-timeout-ms", str(min(capture_timeout_ms, 15000)),
+                "--response-timeout-ms", str(min(capture_timeout_ms, 15000)),
+                "--max-storage-pause-ms", str(min(capture_timeout_ms, 30000)),
             ]
             if source_duration_max_ticks is not None:
                 cap_args.extend(["--source-duration-max-ticks", str(source_duration_max_ticks)])

@@ -19,6 +19,10 @@ CAM_IP="${1:?camera ip (e.g. 192.168.4.51)}"
 UP_CRED="${2:?path to 0600 upstream credential file (user LF pass LF)}"
 PICS="${3:-60}"
 RUN_GAP_TEST="${RUN_GAP_TEST:-1}"
+INCLUDE_CAPTURE_TIME_HINT="${INCLUDE_CAPTURE_TIME_HINT:-1}"
+PUBLISH_EVENTS="${PUBLISH_EVENTS:-1}"
+ZONE="${ZONE:-yard:0,0,640,360}"
+CAPTURE_TIMEOUT_MS="${CAPTURE_TIMEOUT_MS:-60000}"
 SENSOR="${SENSOR:-wyze-$(echo "$CAM_IP" | awk -F. '{print $4}')}"
 STREAM="${STREAM:-stream1}"
 SITE="${SITE:-home-lab}"
@@ -123,6 +127,8 @@ build_capture_args() {
     --stop-after-pictures "$4"
     --owner-authorized yes --plaintext yes --retain-originals yes
     --credential-file "$DN_CRED" --auth-realm fss-bridge
+    --timeout-ms "$CAPTURE_TIMEOUT_MS" --drain-timeout-ms 15000 --response-timeout-ms 15000 \
+    --max-storage-pause-ms 30000
   )
 }
 
@@ -131,7 +137,9 @@ build_capture_args "$ARCHIVE" "$PINS" 1 "$PICS"
 "$BIN/fss-capture-rtsp" "${CAPTURE_ARGS[@]}" > "$ROOT/capture-plan.json"
 APPROVAL=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["approval"])' "$ROOT/capture-plan.json")
 echo "  approval: $APPROVAL"
+T_BEFORE_NS=$(python3 -c 'import time; print(time.time_ns())')
 "$BIN/fss-capture-rtsp" "${CAPTURE_ARGS[@]}" --approve "$APPROVAL" > "$ROOT/capture.jsonl"
+T_AFTER_NS=$(python3 -c 'import time; print(time.time_ns())')
 
 echo "== 3. Durable windows captured =="
 python3 - "$ROOT/capture.jsonl" > "$ROOT/windows.txt" <<'PY'
@@ -146,7 +154,8 @@ for line in open(sys.argv[1], encoding="utf-8"):
         continue
     if rec.get("kind") == "window_durable":
         d = rec.get("detail", rec)
-        print(d["slot"], d["root"], d.get("pictures", "?"))
+        dur_ticks = max(0, int(d.get("decode_end", 0)) - int(d.get("decode_start", 0)))
+        print(d["slot"], d["root"], d.get("pictures", 0), dur_ticks)
 PY
 cat "$ROOT/windows.txt"
 [ -s "$ROOT/windows.txt" ] || { echo "FATAL: no durable windows captured"; cat "$ROOT/capture.jsonl"; exit 1; }
@@ -154,7 +163,7 @@ cat "$ROOT/windows.txt"
 echo "== 4. Source-preserving import via fss-import-rtsp =="
 RECEIVE_NS=$(python3 -c 'import time; print(time.time_ns())')
 IMPORTS=()
-while read -r SLOT WROOT _WPICS; do
+while read -r SLOT WROOT WPICS WTICKS; do
   IMPORT_ARGS=(
     --archive "$ARCHIVE" --root "$ROOT/deployment" --site "$SITE" --codec avc
     --window-slot "$SLOT" --window-root "$WROOT"
@@ -163,36 +172,75 @@ while read -r SLOT WROOT _WPICS; do
     --receive-time-ns "$RECEIVE_NS"
     --owner-authorized yes --read-originals yes --retain-originals yes
   )
+  if [ "$INCLUDE_CAPTURE_TIME_HINT" = 1 ]; then
+    read -r CAP_START_NS CAP_UNC_NS < <(python3 - "$T_BEFORE_NS" "$T_AFTER_NS" "$RECEIVE_NS" "$WPICS" "$WTICKS" <<'PY'
+import sys
+t0, t1, recv_ns, pics, ticks = [int(x) for x in sys.argv[1:6]]
+win_dur_ns = (ticks * 1_000_000_000 // 90000) if ticks > 0 else (pics * 4500 * 1_000_000_000 // 90000)
+unc_ns = max(1_000_000_000, t1 - t0)
+start_ns = min(t0, recv_ns - win_dur_ns - unc_ns - 1_000_000_000)
+print(start_ns, unc_ns)
+PY
+)
+    IMPORT_ARGS+=(--capture-start-ns "$CAP_START_NS" --capture-uncertainty-ns "$CAP_UNC_NS")
+  fi
   "$BIN/fss-import-rtsp" "${IMPORT_ARGS[@]}" > "$ROOT/import-plan-$SLOT.json"
   IAPP=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["approval_digest"])' "$ROOT/import-plan-$SLOT.json")
   "$BIN/fss-import-rtsp" "${IMPORT_ARGS[@]}" --approve "$IAPP" > "$ROOT/import-$SLOT.json"
   ID=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["import_identity"])' "$ROOT/import-$SLOT.json")
-  echo "  imported window slot=$SLOT root=$WROOT -> import_id=$ID"
+  CTIME=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("capture_time_label",""))' "$ROOT/import-$SLOT.json")
+  echo "  imported window slot=$SLOT root=$WROOT frames=$WPICS capture_time=$CTIME -> import_id=$ID"
   IMPORTS+=("$ID")
 done < "$ROOT/windows.txt"
 
-echo "== 5. Pure-Rust H.264 decode + watch + retain CoverageWitness over retained real footage =="
+echo "== 5. Pure-Rust H.264 decode + sensor-health + sampled luma hashes + CoverageWitness =="
 WATCH_FAILS=0
 for ID in "${IMPORTS[@]}"; do
   TAG=$(echo "$ID" | cut -c8-19)
+  WATCH_BASE=(
+    "$BIN/fss-event" watch --root "$ROOT/deployment" --site "$SITE" --import-id "$ID"
+    --interpretation ycbcr --pixel-threshold 24 --min-region-pixels 64
+    --zone "$ZONE" --sensor-health conservative-v1
+  )
   set +e
-  "$BIN/fss-event" watch --root "$ROOT/deployment" --site "$SITE" --import-id "$ID" \
-    --interpretation ycbcr --pixel-threshold 24 --min-region-pixels 64 \
-    --zone yard:0,0,640,360 \
-    --report-out "$ROOT/watch-$TAG.json" > "$ROOT/watch-$TAG.log" 2>&1
+  "${WATCH_BASE[@]}" --report-out "$ROOT/watch-$TAG.json" > "$ROOT/watch-$TAG.log" 2>&1
   WRC=$?
   set -e
   if [ "$WRC" -eq 0 ] && [ -s "$ROOT/watch-$TAG.json" ]; then
-    COV_APP=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("coverage",{}).get("approval_digest",""))' "$ROOT/watch-$TAG.json")
-    FRAMES=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("frames_decoded",0))' "$ROOT/watch-$TAG.json")
-    echo "  watch $ID: rc=0 frames_decoded=$FRAMES coverage_approval=$COV_APP"
+    python3 - "$ROOT/watch-$TAG.json" "$ID" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+sh = d.get("sensor_health") or {}
+obs = sh.get("observations") or []
+uniq = len({o.get("luma_digest") for o in obs if o.get("luma_digest")})
+samples = []
+if obs:
+    for idx in sorted({0, len(obs) // 2, len(obs) - 1}):
+        o = obs[idx]
+        samples.append(f"seg={o.get('segment')} luma={str(o.get('luma_digest',''))[:23]}.. contrast={o.get('contrast_span')} rep={o.get('repeated_frames')}")
+print(
+    f"  watch {sys.argv[2]}: rc=0 frames_decoded={d.get('frames_decoded',0)} "
+    f"dims={d.get('width')}x{d.get('height')} health={sh.get('status')} "
+    f"unique_luma={uniq} candidates={d.get('candidate_count',0)}"
+)
+for s in samples:
+    print(f"    sample_frame_hash: {s}")
+PY
+    COV_APP=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print((d.get("coverage") or {}).get("approval_digest",""))' "$ROOT/watch-$TAG.json")
     if [ -n "$COV_APP" ]; then
-      "$BIN/fss-event" watch --root "$ROOT/deployment" --site "$SITE" --import-id "$ID" \
-        --interpretation ycbcr --pixel-threshold 24 --min-region-pixels 64 \
-        --zone yard:0,0,640,360 --retain-coverage "$COV_APP" \
+      "${WATCH_BASE[@]}" --retain-coverage "$COV_APP" \
         --report-out "$ROOT/watch-$TAG-retained.json" > "$ROOT/watch-$TAG-retain.log" 2>&1
-      COV_STATUS=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("coverage",{}).get("coverage_status",""))' "$ROOT/watch-$TAG-retained.json")
-      echo "    coverage retained: status=$COV_STATUS"
+      COV_SUMMARY=$(python3 -c 'import json,sys; c=(json.load(open(sys.argv[1])).get("coverage") or {}); print("status=%s witnesses=%s absence_certified=%s" % (c.get("coverage_status"), c.get("witness_count", 0), c.get("absence_certified", False)))' "$ROOT/watch-$TAG-retained.json")
+      echo "    coverage retained: $COV_SUMMARY"
+    fi
+    if [ "$PUBLISH_EVENTS" = 1 ]; then
+      PROP_DIGEST=$(python3 -c 'import json,sys; cs=json.load(open(sys.argv[1])).get("candidates") or []; print(cs[0].get("proposal_digest","") if cs else "")' "$ROOT/watch-$TAG.json")
+      if [ -n "$PROP_DIGEST" ]; then
+        "${WATCH_BASE[@]}" --approve "$PROP_DIGEST" \
+          --report-out "$ROOT/watch-$TAG-published.json" > "$ROOT/watch-$TAG-publish.log" 2>&1
+        EVID=$(python3 -c 'import json,sys; cs=json.load(open(sys.argv[1])).get("candidates") or []; print(cs[0].get("event_id","") if cs else "")' "$ROOT/watch-$TAG-published.json")
+        echo "    visible_event published: event_id=$EVID proposal=$PROP_DIGEST"
+      fi
     fi
   else
     echo "  watch $ID (rc=$WRC):"
@@ -205,7 +253,17 @@ echo "  watch_failures=$WATCH_FAILS"
 
 echo "== 6. Orient SituationFrame & CoverageWitness =="
 "$FSS_BIN" session orient --root "$ROOT/deployment" --json > "$ROOT/orient.json"
-head -n 40 "$ROOT/orient.json"
+python3 - "$ROOT/orient.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+sf = (d.get("payload") or {}).get("situationFrame") or {}
+anchor = d.get("outputAnchor") or (d.get("payload") or {}).get("anchor") or d.get("inputAnchor") or {}
+cells = {c.get("cellId"): c.get("value") for c in (sf.get("knowledgeCells") or []) if isinstance(c, dict)}
+print(f"  frameId={sf.get('frameId')} capsuleSequence={anchor.get('capsuleSequence')} epistemicState={d.get('epistemicState')} coverage={(sf.get('coverage') or {}).get('status')}")
+for cid in ("claim:deployment:ledger-head", "claim:deployment:events", "claim:coverage:site"):
+    if cid in cells:
+        print(f"  {cid}: {cells[cid]}")
+PY
 echo "  bridge telemetry (video-only GOAL-009 audit):"
 cat "$STATUS_JSON"
 
@@ -234,7 +292,29 @@ if [ "$RUN_GAP_TEST" = 1 ]; then
   GAP_RC=$?
   set -e
   echo "  gap-capture exit code=$GAP_RC (expected non-zero shortfall/interruption, NOT silent success)"
-  tail -n 5 "$ROOT/gap-capture.jsonl" "$ROOT/gap-capture.err"
+  python3 - "$ROOT/gap-capture.jsonl" <<'PY'
+import json, sys
+term = None
+for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
+    line = line.strip()
+    if not line:
+        continue
+    try:
+        rec = json.loads(line)
+    except ValueError:
+        continue
+    if rec.get("kind") == "terminal":
+        term = rec.get("detail", rec)
+if term:
+    rt = term.get("runtime") or {}
+    print(
+        f"  gap_detection_log: error_id={term.get('error_id')} complete={term.get('complete')} "
+        f"peer_eof={term.get('peer_eof')} capture_continuity={term.get('capture_continuity')} "
+        f"collected={term.get('collected_pictures')}/{term.get('requested_pictures')} "
+        f"custody_state={rt.get('custody_state')}"
+    )
+PY
+  cat "$ROOT/gap-capture.err"
   [ "$GAP_RC" -ne 0 ] || { echo "FATAL: gap capture exited 0 despite mid-stream drop!"; exit 1; }
 fi
 
