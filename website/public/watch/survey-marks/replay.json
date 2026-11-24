@@ -1,0 +1,28 @@
+{
+  "schema": "fss.website.survey_marks.v1",
+  "binary": "fss-event calibrate",
+  "worldFrame": "RH_Z_UP",
+  "twinPackageDigest": "sha256:53b0fd5f52be16bd9198ac382ee87c50fbb5e18ad3499c16a8a262da59cde7d2",
+  "atlasPackageDigest": "sha256:130f77eca3c8d07857e03b3628589a12bb595981c396658b773e15f35e3d381d",
+  "baselineCalibrationDigest": "sha256:40404ceaaf3a2dd2a44fbb546dc2c84d44e6b59339936f4e6d92116ef2954721",
+  "perturbedCalibrationDigest": "sha256:adb6333fccd45849fda72d694327a9bc732edb72eb6b9d402591b309aef9ec2f",
+  "markIds": [
+    "walk-inner",
+    "walk-bend",
+    "west-apron",
+    "east-lawn"
+  ],
+  "files": {
+    "atlas.fsatlas": "sha256:130f77eca3c8d07857e03b3628589a12bb595981c396658b773e15f35e3d381d",
+    "baseline-calibration.json": "sha256:992c7146bea99d2b1a2591e0556e996260258c6d6478ffefe048126a03f635b3",
+    "baseline.fsscal": "sha256:7810d6f5f50aed4c32633cdf1e2539718332cab17948c7f436813f58fcc26916",
+    "entry-baseline.obs": "sha256:91c51f6fe2dc55b939a8cb7280d928585342f80d8132a8b5c2047115e8a4b5a8",
+    "entry-perturbed.obs": "sha256:641cb2f191cf69513cb706a0f386f67b99bdf392a12dbc66352568fc277055a2",
+    "perturbed-calibration.json": "sha256:0bb20336a75464725067135138db2755b147d4a92e967f91a3e2666378733bd5",
+    "perturbed.fsscal": "sha256:80fe648a8fae70e386bf9378b7ab22fedb0813a07333854974120aff34844922",
+    "porch-baseline.obs": "sha256:608e699cd7e737d2a4b440434841d35997c3108c2d26c4d403d2db86adb38166",
+    "porch-perturbed.obs": "sha256:686fee3424d48e813aae12514d6c44394d982753264c5eb3185c523d65e98d3e",
+    "survey-marks.json": "sha256:69e0f7a6caa9e402551202a6aff8496a9fdfd3e345c66096901e3b8bab545160",
+    "twin.fsstwin": "sha256:53b0fd5f52be16bd9198ac382ee87c50fbb5e18ad3499c16a8a262da59cde7d2"
+  }
+}

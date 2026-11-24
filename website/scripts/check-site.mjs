@@ -16,6 +16,7 @@ import { checkHandoffChange } from "./check-handoff-change-browser.mjs";
 import { checkInferenceBudget } from "./check-inference-budget-browser.mjs";
 import { checkNightDigest } from "./check-night-digest-browser.mjs";
 import { checkPrivateExport } from "./check-private-export-browser.mjs";
+import { checkSurveyMarks } from "./check-survey-marks-browser.mjs";
 
 const origin = process.argv[2];
 if (!origin) throw Error("Pass the URL of a running copy of the site.");
@@ -68,7 +69,7 @@ try {
     const { page, errors } = await open(context);
     assert.equal(await page.locator("h1").count(), 1, `one h1 at ${width}`);
     assert.ok(await page.locator("h1").isVisible(), `h1 visible at ${width}`);
-    for (const id of ["minute", "how", "inputs", "fusion", "coverage", "belief", "inference-budget", "agent", "evidence-read", "handoff-change", "night-digest", "effects", "record", "private-export", "status"])
+    for (const id of ["minute", "how", "inputs", "survey-marks", "fusion", "coverage", "belief", "inference-budget", "agent", "evidence-read", "handoff-change", "night-digest", "effects", "record", "private-export", "status"])
       assert.equal(await page.locator("#" + id).count(), 1, `section #${id}`);
     await page.evaluate(async () => {
       for (let y = 0; y < document.documentElement.scrollHeight; y += 700) {
@@ -699,6 +700,9 @@ try {
   pass("The private-export exhibit verifies the masked frame wipe, zero disallowed pixels, lineage, and raw refusal.");
   await checkInferenceBudget(browser, origin);
   pass("The inference-budget exhibit compares charged MACs, newly evaluated segment, and native YOLOX-Nano watch reports.");
+
+  await checkSurveyMarks(browser, origin);
+  pass("The survey marks calibration exhibit retains baseline (gen 1) and perturbed (gen 2) FSSCAL01 generations and compares all four ground residuals against the reference projection.");
 
   console.log(done.map((line) => "ok  " + line).join("\n"));
 } finally {

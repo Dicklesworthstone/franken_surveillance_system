@@ -1,0 +1,412 @@
+.exhibit {
+  min-width: 0;
+}
+
+.controlBar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 10px 14px;
+  margin-bottom: 16px;
+}
+
+.controlGroup,
+.modeGroup {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.controlBar button {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 7px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line-strong);
+  background: rgb(11 16 24 / 0.84);
+  color: var(--text);
+  font-size: 0.82rem;
+  font-weight: 560;
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease, color 140ms ease;
+}
+
+.controlBar button strong {
+  font-family: var(--mono);
+  font-size: 0.74rem;
+  color: #6ee7e0;
+}
+
+.controlBar button[aria-pressed="true"] {
+  border-color: rgb(255 180 84 / 0.78);
+  background: rgb(255 180 84 / 0.16);
+  color: #fff;
+}
+
+.controlBar button[aria-pressed="true"] strong {
+  color: #ffd89b;
+}
+
+.cameraStrip {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: 16px;
+}
+
+.camCard,
+.twinPanel,
+.readoutPanel,
+.tableCard {
+  min-width: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 16px;
+  background: #06090f;
+  overflow: hidden;
+}
+
+.camHead {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 4px 10px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
+  background: #090e17;
+}
+
+.camHead strong {
+  color: #fff;
+  font-size: 0.86rem;
+  margin-right: 8px;
+}
+
+.camHead small {
+  color: var(--soft);
+  font-size: 0.75rem;
+}
+
+.camReadout {
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  color: #ffd599;
+  font-variant-numeric: tabular-nums;
+}
+
+.camFrame {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  background: #080c12;
+  overflow: hidden;
+}
+
+.camFrame img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.camSvg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.clickableMark {
+  cursor: pointer;
+}
+
+.workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+.hud {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
+  background: #090e17;
+}
+
+.hudTag {
+  font-family: var(--mono);
+  font-size: 0.7rem;
+  letter-spacing: 0.04em;
+  padding: 4px 9px;
+  border-radius: 6px;
+  font-weight: 600;
+  background: rgb(255 180 84 / 0.16);
+  border: 1px solid rgb(255 180 84 / 0.5);
+  color: #ffd599;
+}
+
+.hudCoords {
+  font-family: var(--mono);
+  font-size: 0.74rem;
+  color: var(--soft);
+  font-variant-numeric: tabular-nums;
+}
+
+.twinWrap {
+  background: #070b12;
+}
+
+.twinSvg {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 410px;
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--line);
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  color: var(--soft);
+}
+
+.legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.legend i {
+  width: 10px;
+  height: 10px;
+  border-radius: 99px;
+  display: inline-block;
+}
+
+.readoutPanel {
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.readoutKicker {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 0.76rem;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: #ffd599;
+}
+
+.readoutSub {
+  margin: -6px 0 0;
+  font-size: 0.84rem;
+  color: var(--soft);
+}
+
+.metrics {
+  margin: 0;
+  display: grid;
+  gap: 7px;
+}
+
+.metrics div {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 10px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--line);
+}
+
+.metrics dt {
+  font-size: 0.8rem;
+  color: var(--soft);
+}
+
+.metrics dd {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 0.82rem;
+  color: #fff;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.goodVal {
+  color: #6ee7e0 !important;
+}
+
+.warnVal {
+  color: #ffb454 !important;
+}
+
+.alertVal {
+  color: #fb7185 !important;
+}
+
+.genCards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.genCard {
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: rgb(255 255 255 / 0.03);
+}
+
+.genCardHead {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+
+.genCardHead strong {
+  color: #fff;
+  font-size: 0.78rem;
+}
+
+.genCardHead span {
+  font-family: var(--mono);
+  font-size: 0.68rem;
+  color: var(--soft);
+}
+
+.genCard p {
+  margin: 3px 0 0;
+  font-size: 0.74rem;
+  color: var(--soft);
+  overflow-wrap: anywhere;
+}
+
+.genCard code {
+  font-family: var(--mono);
+  font-size: 0.7rem;
+  color: #e2e8f0;
+}
+
+.tableCard {
+  margin-bottom: 14px;
+}
+
+.tableHead {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 6px 12px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--line);
+  background: #090e17;
+}
+
+.tableHead h4 {
+  margin: 0;
+  font-size: 0.9rem;
+  color: #fff;
+}
+
+.tableHead span {
+  font-size: 0.76rem;
+  color: var(--soft);
+}
+
+.tableWrap {
+  overflow-x: auto;
+}
+
+.compTable {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: var(--mono);
+  font-size: 0.76rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.compTable th,
+.compTable td {
+  text-align: left;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+
+.compTable th {
+  color: var(--soft);
+  font-weight: 500;
+}
+
+.compTable td {
+  color: #fff;
+}
+
+.compTable tbody tr {
+  cursor: pointer;
+  transition: background 120ms ease;
+}
+
+.compTable tbody tr:hover {
+  background: rgb(255 255 255 / 0.04);
+}
+
+.compTable tbody tr[data-selected="true"] {
+  background: rgb(255 180 84 / 0.1);
+}
+
+.proofDrawer {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+  color: var(--soft);
+  font-size: 0.85rem;
+}
+
+.proofDrawer summary {
+  cursor: pointer;
+  color: #fff;
+  font-weight: 560;
+}
+
+.proofDrawer ul {
+  margin: 10px 0 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 6px;
+}
+
+.proofDrawer a {
+  color: #ffd599;
+}
+
+@media (max-width: 960px) {
+  .workspace {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 640px) {
+  .cameraStrip,
+  .genCards {
+    grid-template-columns: 1fr;
+  }
+
+  .controlBar button {
+    font-size: 0.76rem;
+    padding: 7px 9px;
+  }
+}

@@ -10,6 +10,7 @@ import { readHandoffChange } from "../lib/watch/handoff-change.mjs";
 import { readInferenceBudget } from "../lib/watch/inference-budget.mjs";
 import { readNightDigest } from "../lib/watch/night-digest.mjs";
 import { readPrivateExport } from "../lib/watch/private-export.mjs";
+import { readSurveyMarks } from "../lib/watch/survey-marks.mjs";
 import assert from "node:assert/strict";
 const web = fileURLToPath(new URL("../", import.meta.url));
 const live = new Set(["watch"]);
@@ -42,6 +43,10 @@ const inferenceBudget = readInferenceBudget(join(out, "watch/inference-budget"),
 const budgetPanels = (html.match(/<section\b[^>]*>/g) ?? []).filter(tag => tag.includes(' id="inference-budget"'));
 assert.ok(budgetPanels.length === 1 && budgetPanels[0].includes(` data-inference-budget-digest="${inferenceBudget.digest}"`),
   "Rendered inference-budget exhibit and exported native receipts belong to different generations");
+const surveyMarks = readSurveyMarks(join(out, "watch/survey-marks"));
+const surveyPanels = (html.match(/<section\b[^>]*>/g) ?? []).filter(tag => tag.includes(' id="survey-marks"'));
+assert.ok(surveyPanels.length === 1 && surveyPanels[0].includes(` data-survey-marks-digest="${surveyMarks.digest}"`),
+  "Rendered survey-marks exhibit and exported native FSSCAL01 calibration generations belong to different generations");
 console.log("Verified", verified.cameras, "replay cameras and", verified.frames, "native frames in the export.");
 const retired = (await readdir(join(web, "public"))).filter(
   (name) => !live.has(name),

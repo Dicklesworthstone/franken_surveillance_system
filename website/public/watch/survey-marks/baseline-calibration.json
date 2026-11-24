@@ -1,0 +1,312 @@
+{
+  "format": "fss.site_calibration.v1",
+  "calibration_digest": "sha256:40404ceaaf3a2dd2a44fbb546dc2c84d44e6b59339936f4e6d92116ef2954721",
+  "status": "candidate_calibration_not_activated",
+  "twin_package_digest": "sha256:53b0fd5f52be16bd9198ac382ee87c50fbb5e18ad3499c16a8a262da59cde7d2",
+  "twin_source_digest": "sha256:ea6e5256acbc2915ed4c751c898f49d85b3c9d4322eea048cc5be0ae75e235d7",
+  "atlas_package_digest": "sha256:130f77eca3c8d07857e03b3628589a12bb595981c396658b773e15f35e3d381d",
+  "atlas_fingerprint": "sha256:3526eec7bac8ee23136c9ff583ee307a11c5cdcf8db615eb9e28b92350c57d03",
+  "atlas_provenance_digest": "sha256:2d619b11000bac6b0e50da367d5817940a7485ddc697e3b6d2aed6c54f75068a",
+  "descriptor_domain": "sha256:fa7e03ca670be1f6a966799853447fb072469ee776a39ae4325faa133d2e8a5e",
+  "control_policy": "all_atlas_landmarks",
+  "control_points": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12
+  ],
+  "tie_points": [
+    101,
+    102,
+    103,
+    104
+  ],
+  "excluded_points": [],
+  "joint_solve": {
+    "initial_rms_px": 2.804632004915469e-05,
+    "final_rms_px": 2.8018653630374674e-05,
+    "iterations": 3,
+    "accepted_steps": 3,
+    "convergence": "gradient",
+    "observation_sigma_px": 3.5441104977331795e-05,
+    "sigma_estimated": true
+  },
+  "cameras": [
+    {
+      "camera": "porch",
+      "camera_handle": 1,
+      "invalidated_by": {
+        "intrinsics_generation": 1,
+        "extrinsics_generation": 1,
+        "rule": "any change of either generation (zoom, crop, lens, move) invalidates this camera"
+      },
+      "observations_digest": "sha256:608e699cd7e737d2a4b440434841d35997c3108c2d26c4d403d2db86adb38166",
+      "input": {
+        "kind": "correspondences"
+      },
+      "image_size": [
+        1280,
+        720
+      ],
+      "seed_mode": "fixed_intrinsics",
+      "seed": {
+        "focal_sample": null,
+        "candidate": 0,
+        "candidates_total": 1,
+        "inliers": 12,
+        "fit_rms_px": 4.987528851222353e-05,
+        "selection": "most_inliers_then_lowest_rms_then_lowest_index",
+        "intrinsics_fx_fy_cx_cy": [
+          576.12,
+          576.12,
+          640,
+          360
+        ]
+      },
+      "intrinsics_fx_fy_cx_cy": [
+        576.12,
+        576.12,
+        640,
+        360
+      ],
+      "radial_k1_k2": [
+        0,
+        0
+      ],
+      "pinhole": true,
+      "rotation_world_to_camera": [
+        [
+          -0.9645897346356885,
+          0.26375489348151754,
+          -6.898998156367689e-08
+        ],
+        [
+          0.07437183249029607,
+          0.27198828059158925,
+          -0.9594223291923459
+        ],
+        [
+          -0.2530523154754504,
+          -0.9254489350501106,
+          -0.2819730381563614
+        ]
+      ],
+      "translation_world_to_camera": [
+        2.287134317328674,
+        3.3727721900585848,
+        -1.404077746021223
+      ],
+      "center_world": [
+        1.6000019111430541,
+        -2.8199996318290115,
+        2.8400010403571914
+      ],
+      "covariance": {
+        "parameters": [
+          "rotation_x",
+          "rotation_y",
+          "rotation_z",
+          "translation_x",
+          "translation_y",
+          "translation_z"
+        ],
+        "matrix_row_major": [
+          1.7669498039979787e-14,
+          -4.410042184858245e-16,
+          2.699343226164207e-15,
+          -3.932440632319924e-15,
+          1.230300321174719e-13,
+          4.5667834921726994e-14,
+          -4.410042184858245e-16,
+          9.542438800484762e-15,
+          -2.0584692564754013e-15,
+          -6.337146635940237e-14,
+          -2.35353447311123e-15,
+          9.175094803678952e-16,
+          2.699343226164207e-15,
+          -2.0584692564754013e-15,
+          2.7370296771135208e-15,
+          8.013125192501132e-15,
+          2.1391307226555152e-14,
+          6.181743164793401e-15,
+          -3.932440632319924e-15,
+          -6.337146635940237e-14,
+          8.013125192501132e-15,
+          4.436011881141496e-13,
+          -3.769971453721579e-14,
+          -1.6260081853523578e-14,
+          1.230300321174719e-13,
+          -2.35353447311123e-15,
+          2.1391307226555152e-14,
+          -3.769971453721579e-14,
+          8.708990774014274e-13,
+          3.266553142121334e-13,
+          4.5667834921726994e-14,
+          9.175094803678952e-16,
+          6.181743164793401e-15,
+          -1.6260081853523578e-14,
+          3.266553142121334e-13,
+          1.7156061376693069e-13
+        ],
+        "fixed": [
+          "fx",
+          "fy",
+          "cx",
+          "cy",
+          "k1",
+          "k2"
+        ],
+        "model": "local_gauss_newton_approximation"
+      },
+      "seed_rms_px": 3.0822144866785916e-05,
+      "refined_rms_px": 3.0813142591918326e-05,
+      "control_observations": 12,
+      "tie_observations": 4
+    },
+    {
+      "camera": "entry",
+      "camera_handle": 2,
+      "invalidated_by": {
+        "intrinsics_generation": 1,
+        "extrinsics_generation": 1,
+        "rule": "any change of either generation (zoom, crop, lens, move) invalidates this camera"
+      },
+      "observations_digest": "sha256:91c51f6fe2dc55b939a8cb7280d928585342f80d8132a8b5c2047115e8a4b5a8",
+      "input": {
+        "kind": "correspondences"
+      },
+      "image_size": [
+        1280,
+        720
+      ],
+      "seed_mode": "fixed_intrinsics",
+      "seed": {
+        "focal_sample": null,
+        "candidate": 0,
+        "candidates_total": 1,
+        "inliers": 12,
+        "fit_rms_px": 4.0170428318992304e-05,
+        "selection": "most_inliers_then_lowest_rms_then_lowest_index",
+        "intrinsics_fx_fy_cx_cy": [
+          738.109,
+          738.109,
+          640,
+          360
+        ]
+      },
+      "intrinsics_fx_fy_cx_cy": [
+        738.109,
+        738.109,
+        640,
+        360
+      ],
+      "radial_k1_k2": [
+        0,
+        0
+      ],
+      "pinhole": true,
+      "rotation_world_to_camera": [
+        [
+          0.9875802755134199,
+          -0.15711524247134942,
+          8.859285501991938e-08
+        ],
+        [
+          -0.014049158823486873,
+          -0.08830944828356656,
+          -0.9959940072511504
+        ],
+        [
+          0.15648584777286154,
+          0.9836240348461506,
+          -0.08942000626139339
+        ]
+      ],
+      "translation_world_to_camera": [
+        0.5970330320839444,
+        1.0825774070108192,
+        14.222307786816671
+      ],
+      "center_world": [
+        -2.7999986356928375,
+        -13.799998966955787,
+        2.3499994082240154
+      ],
+      "covariance": {
+        "parameters": [
+          "rotation_x",
+          "rotation_y",
+          "rotation_z",
+          "translation_x",
+          "translation_y",
+          "translation_z"
+        ],
+        "matrix_row_major": [
+          1.5264209912886818e-14,
+          2.88838446190353e-16,
+          9.693367591491162e-16,
+          2.3876996843165165e-15,
+          -1.1479819919248923e-13,
+          -1.5543609465944722e-15,
+          2.88838446190353e-16,
+          8.553506451199399e-15,
+          -1.5995653729938405e-15,
+          6.071623410290869e-14,
+          6.203812738116412e-16,
+          1.3146617033693377e-14,
+          9.693367591491162e-16,
+          -1.5995653729938405e-15,
+          2.1915849779585348e-15,
+          -1.0892537545320427e-14,
+          -8.348444587342578e-15,
+          -2.826139679250451e-15,
+          2.3876996843165165e-15,
+          6.071623410290869e-14,
+          -1.0892537545320427e-14,
+          4.402211144908274e-13,
+          3.705375665084582e-15,
+          1.0376064582751428e-13,
+          -1.1479819919248923e-13,
+          6.203812738116412e-16,
+          -8.348444587342578e-15,
+          3.705375665084582e-15,
+          8.756837913122625e-13,
+          3.109179046575818e-14,
+          -1.5543609465944722e-15,
+          1.3146617033693377e-14,
+          -2.826139679250451e-15,
+          1.0376064582751428e-13,
+          3.109179046575818e-14,
+          9.914903742981551e-14
+        ],
+        "fixed": [
+          "fx",
+          "fy",
+          "cx",
+          "cy",
+          "k1",
+          "k2"
+        ],
+        "model": "local_gauss_newton_approximation"
+      },
+      "seed_rms_px": 2.4963724123468122e-05,
+      "refined_rms_px": 2.491265030984173e-05,
+      "control_observations": 12,
+      "tie_observations": 4
+    }
+  ],
+  "non_claims": [
+    "inputs are owner correspondences, not decoded images",
+    "atlas control positions are treated as exact",
+    "covariance is a local Gauss-Newton approximation",
+    "synthetic sites do not establish accuracy on real site footage"
+  ]
+}
