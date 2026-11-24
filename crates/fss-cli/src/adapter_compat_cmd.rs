@@ -19,6 +19,9 @@ use fss_reference::adapter_compatibility::{
     MAX_COMPAT_INPUT_BYTES, migrate_certificate_v1_to_v2, parse_certificate_json,
     parse_observation_json, parse_sha256_digest, reject_sensitive_material,
 };
+use fss_reference::ns_4_exact_tuple_drift::{
+    Ns4RunConfig, run_and_publish_ns4_proof_bundle, verify_ns4_proof_bundle,
+};
 
 use crate::error::{CliError, ExitIdentity};
 use crate::orient_cmd::{collect_options_with_repeatable, take};
@@ -178,6 +181,30 @@ pub enum AdapterCompatCommand {
         /// Explicit work budget & pressure context.
         budget: CompatibilityBudget,
     },
+    /// Execute and publish the 18-step North Star `NS-4` exact-tuple firmware drift proof bundle root-last.
+    ProveNs4 {
+        /// Isolated workspace root directory for NS-4 compatibility stores.
+        root: PathBuf,
+        /// Target directory where `artifacts/`, `events.jsonl`, `manifest.json`, and `PROOF_ROOT` are published.
+        bundle_dir: PathBuf,
+        /// Deterministic schedule seed.
+        seed: u64,
+        /// Explicit caller authority context.
+        authority: CompatibilityAuthority,
+        /// Explicit caller UTC nanoseconds.
+        now_unix_ns: u64,
+        /// Explicit work budget & pressure context.
+        budget: CompatibilityBudget,
+    },
+    /// Verify a persisted root-last `NS-4` proof bundle fail-closed.
+    VerifyNs4 {
+        /// Bundle directory containing `PROOF_ROOT`, `manifest.json`, `events.jsonl`, and `artifacts/`.
+        bundle_dir: PathBuf,
+        /// Explicit caller authority context.
+        authority: CompatibilityAuthority,
+        /// Explicit caller UTC nanoseconds for expiry verification.
+        now_unix_ns: u64,
+    },
 }
 
 /// Parses `fss adapter-compat <action> ... --json` with exact grammar exhaustion.
@@ -185,7 +212,7 @@ pub fn parse_adapter_compat_args(tokens: &[ArgToken]) -> Result<AdapterCompatCom
     let action = tokens.get(1).ok_or_else(|| CliError::MissingValue {
         option: "adapter-compat".to_owned(),
         command: Some("adapter-compat".to_owned()),
-        expected: "register, migrate, evaluate, status, shadow, promote, rollback, revoke or recover"
+        expected: "register, migrate, evaluate, status, shadow, promote, rollback, revoke, recover, prove-ns4 or verify-ns4"
             .to_owned(),
     })?;
     let action_name = action.as_str();
@@ -199,6 +226,8 @@ pub fn parse_adapter_compat_args(tokens: &[ArgToken]) -> Result<AdapterCompatCom
         "rollback" => "adapter-compat rollback",
         "revoke" => "adapter-compat revoke",
         "recover" => "adapter-compat recover",
+        "prove-ns4" => "adapter-compat prove-ns4",
+        "verify-ns4" => "adapter-compat verify-ns4",
         _ => {
             return Err(CliError::UnknownCommand {
                 command: "adapter-compat: unsupported subcommand".to_owned(),
@@ -340,6 +369,32 @@ pub fn parse_adapter_compat_args(tokens: &[ArgToken]) -> Result<AdapterCompatCom
             "--max-work-units",
             "--pressure",
         ],
+        "prove-ns4" => &[
+            "--root",
+            "--bundle-dir",
+            "--seed",
+            "--principal",
+            "--capability",
+            "--access-level",
+            "--authority-anchor",
+            "--contract-basis",
+            "--policy-generation",
+            "--now-unix-ns",
+            "--max-work-units",
+            "--pressure",
+        ],
+        "verify-ns4" => &[
+            "--bundle-dir",
+            "--principal",
+            "--capability",
+            "--access-level",
+            "--authority-anchor",
+            "--contract-basis",
+            "--policy-generation",
+            "--now-unix-ns",
+            "--max-work-units",
+            "--pressure",
+        ],
         _ => &[],
     };
 
@@ -350,9 +405,23 @@ pub fn parse_adapter_compat_args(tokens: &[ArgToken]) -> Result<AdapterCompatCom
         &[("--capability", MAX_CAPABILITY_FLAGS)],
     )?;
 
-    let root = PathBuf::from(req_opt(&options, "--root", command_label, "deployment root directory")?);
     let authority = parse_authority_options(&options, command_label)?;
     let budget = parse_budget_options(&options, command_label)?;
+
+    if action_name == "verify-ns4" {
+        return Ok(AdapterCompatCommand::VerifyNs4 {
+            bundle_dir: PathBuf::from(req_opt(
+                &options,
+                "--bundle-dir",
+                command_label,
+                "NS-4 proof bundle directory",
+            )?),
+            authority,
+            now_unix_ns: req_u64_opt(&options, "--now-unix-ns", command_label)?,
+        });
+    }
+
+    let root = PathBuf::from(req_opt(&options, "--root", command_label, "deployment root directory")?);
 
     match action_name {
         "register" => Ok(AdapterCompatCommand::Register {
@@ -458,6 +527,25 @@ pub fn parse_adapter_compat_args(tokens: &[ArgToken]) -> Result<AdapterCompatCom
             root,
             authority,
             budget,
+        }),
+        "prove-ns4" => Ok(AdapterCompatCommand::ProveNs4 {
+            root,
+            bundle_dir: PathBuf::from(req_opt(
+                &options,
+                "--bundle-dir",
+                command_label,
+                "NS-4 proof bundle directory",
+            )?),
+            seed: opt_u64_opt(&options, "--seed", command_label)?.unwrap_or(20_261_124),
+            authority,
+            now_unix_ns: req_u64_opt(&options, "--now-unix-ns", command_label)?,
+            budget: if take(&options, "--max-work-units").is_none() {
+                let mut b = budget;
+                b.max_work_units = 2_000;
+                b
+            } else {
+                budget
+            },
         }),
         _ => Err(CliError::UnknownCommand {
             command: "adapter-compat: unsupported subcommand".to_owned(),
@@ -682,6 +770,39 @@ fn execute_inner(command: &AdapterCompatCommand) -> Result<(String, ExitIdentity
             let mut b = budget.clone();
             let report = CompatibilityStore::recover(root, authority, &mut b)?;
             Ok((report.to_json(), ExitIdentity::SUCCESS))
+        }
+        AdapterCompatCommand::ProveNs4 {
+            root,
+            bundle_dir,
+            seed,
+            authority,
+            now_unix_ns,
+            budget,
+        } => {
+            authority.require_capability(
+                fss_reference::adapter_compatibility::CAP_COMPAT_EVALUATE,
+            )?;
+            let mut cfg = Ns4RunConfig::reference_default(*now_unix_ns);
+            cfg.seed = *seed;
+            cfg.principal_id = authority.principal_id.clone();
+            cfg.authority_anchor = authority.authority_anchor;
+            cfg.contract_basis_digest = authority.expected_contract_basis;
+            cfg.policy_generation = authority.expected_policy_generation.clone();
+            cfg.max_work_units = budget.max_work_units;
+            let manifest = run_and_publish_ns4_proof_bundle(root, bundle_dir, &cfg)?;
+            Ok((manifest.to_json(), ExitIdentity::SUCCESS))
+        }
+        AdapterCompatCommand::VerifyNs4 {
+            bundle_dir,
+            authority,
+            now_unix_ns,
+        } => {
+            let verdict = verify_ns4_proof_bundle(
+                bundle_dir,
+                *now_unix_ns,
+                authority.expected_contract_basis,
+            )?;
+            Ok((verdict.to_json(), ExitIdentity::SUCCESS))
         }
     }
 }

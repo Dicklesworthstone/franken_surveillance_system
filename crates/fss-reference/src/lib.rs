@@ -12,6 +12,8 @@ pub mod activity_replay;
 mod adapter_aosu;
 /// Exact-tuple compatibility claims, expiry, drift detection, quarantine, and safe standards alternatives (`DOC-028` / `fss-x4a.5.28`).
 pub mod adapter_compatibility;
+/// North Star Scenario `NS-4` (`fss-x4a.5.58.4`): exact-tuple firmware drift proof matrix, root-last bundle publisher, and standalone verifier.
+pub mod ns_4_exact_tuple_drift;
 mod adapter_dji_flip;
 mod adapter_insta_link;
 mod adapter_onvif_m;
