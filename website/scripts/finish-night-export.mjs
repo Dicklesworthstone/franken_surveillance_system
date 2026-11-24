@@ -15,6 +15,7 @@ import { readCompareTakes } from "../lib/watch/compare-takes.mjs";
 import { readShutterBlur } from "../lib/watch/shutter-blur.mjs";
 import { readThreeSurfaces } from "../lib/watch/three-surfaces.mjs";
 import { readNightDigest } from "../lib/watch/night-digest.mjs";
+import { readResolutionGrid } from "../lib/watch/resolution-grid.mjs";
 import { readPrivateExport } from "../lib/watch/private-export.mjs";
 import { readSurveyMarks } from "../lib/watch/survey-marks.mjs";
 import assert from "node:assert/strict";
@@ -77,6 +78,10 @@ const archivePause = readArchivePause(join(out, "watch/archive-pause"));
 const archivePanels = (html.match(/<section\b[^>]*>/g) ?? []).filter(tag => tag.includes(' id="archive-pause"'));
 assert.ok(archivePanels.length === 1 && archivePanels[0].includes(` data-archive-pause-digest="${archivePause.digest}"`),
   "Rendered archive-pause exhibit and exported native disposable archive receipts belong to different generations");
+const resolutionGrid = readResolutionGrid(join(out, "watch/resolution-grid"));
+const resolutionPanels = (html.match(/<section\b[^>]*>/g) ?? []).filter(tag => tag.includes(' id="resolution-grid"'));
+assert.ok(resolutionPanels.length === 1 && resolutionPanels[0].includes(` data-resolution-grid-digest="${resolutionGrid.digest}"`),
+  "Rendered resolution-grid exhibit and exported native YOLOX-Nano scale reports belong to different generations");
 console.log("Verified", verified.cameras, "replay cameras and", verified.frames, "native frames in the export.");
 const retired = (await readdir(join(web, "public"))).filter(
   (name) => !live.has(name),

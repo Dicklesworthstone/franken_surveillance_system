@@ -1,0 +1,43 @@
+{
+  "schema": "fss.website.resolution_grid.v1",
+  "binaries": [
+    "fss-file",
+    "fss-event"
+  ],
+  "sourceFrameSha256": "sha256:7a77a6269d5ba67f1d5cfc6b3878229fa7873d34c4408f0f889786c05b3ad929",
+  "modelPackageSha256": "sha256:5b6568750faa375de3742e5eb310fbd4e22ff26e1ba727f193b79ab984a68c74",
+  "gridIds": [
+    "896x504",
+    "192x108",
+    "48x27",
+    "32x18"
+  ],
+  "refusalIds": [
+    "axis-4160x64",
+    "pixels-2560x1680",
+    "narrowed-maxdim-512"
+  ],
+  "files": {
+    "crop-192x108.png": "sha256:8c4de20ca5e58a128e89e5a0a6faf87656a0ea82a4ff0578f9ee575ba578b9c8",
+    "crop-32x18.png": "sha256:c5ac31804b11dbd23b7df972561de6be6d06730281d985e078b54f1231fcd295",
+    "crop-48x27.png": "sha256:9327dccd892d48b91279a14ffed26f04d12a0bafc59c0d284ee8c2c3bb9bd7a5",
+    "crop-896x504.png": "sha256:008baba007cddb2d71d29d444272eca367375815a60b1ea8bd533d1f4c23c86b",
+    "grid-192x108.jpg": "sha256:9f9c8e55109aa3fbfef79548f76d03307a023422d9ade69ac927c8670c0b6e7a",
+    "grid-32x18.jpg": "sha256:c45a9244079ef4bf98205f026138a7d63943c15bd1f840daa1ede3ecd17d7576",
+    "grid-48x27.jpg": "sha256:e0263487c8897d1fa7098385acb844d33a64e0d07d919d09a232e660ec6762a1",
+    "grid-896x504.jpg": "sha256:bb5b793ea057b078cd471db86b631ac7ef39e74a67019846fa3b41763b6bb65c",
+    "import-192x108.txt": "sha256:52be6a9f138c759260830c59e0c1a97213d492ae0b38cbda540d3c5437951515",
+    "import-32x18.txt": "sha256:59b5e615ef36d5bfcaecb9b8b8c614c80972ed26cdd9e70e741720b7eb718f5f",
+    "import-48x27.txt": "sha256:3b262307c36d8164fdffc8aab9aaf7d228deaab53b2a6b8b33ff568300401482",
+    "import-896x504.txt": "sha256:7bfb4b49276fd75bea538162d237452f97ddb6da7ad91c5f660f345533559cf2",
+    "original-896x504.png": "sha256:7a77a6269d5ba67f1d5cfc6b3878229fa7873d34c4408f0f889786c05b3ad929",
+    "refusal-axis-4160x64.json": "sha256:a7a55c1d70246ed6587e91d65bbc4c167792ba4d8142c9a1f2de64e64951ba88",
+    "refusal-narrowed-maxdim-512.json": "sha256:1766521da83299fe8b18471c6809d3ae70dfa92a85c2ceb69b2967ee8cc4fc5b",
+    "refusal-pixels-2560x1680.json": "sha256:50c7a198bacf7efb362b71d770a8c6a8c05d3cecca4f4202fa55793ed18f9a59",
+    "summary.json": "sha256:992e5b3bfd4da42b1aa0eaa51c9dde44f77f86a5c49fbb64174551bdaf59c2ba",
+    "watch-192x108.json": "sha256:1447ccdb0c4b5cea3d0dba8dde414adb52047dbb0a07da9303147bf6bb5ae052",
+    "watch-32x18.json": "sha256:41cc66f3b8a22f60ad655e6d147d88807e9340cbb3d877a2067c5a299855acc2",
+    "watch-48x27.json": "sha256:8dbd1ac85958d21b29276f5e59ab77190af9140bbe26607a4f4717273164e737",
+    "watch-896x504.json": "sha256:9c2269fa0d00e0a0614dad7e634fb406aea0ed7ffef41024e0b7cbb9825c6a04"
+  }
+}

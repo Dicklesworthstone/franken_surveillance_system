@@ -1,0 +1,16 @@
+{
+  "schema": "fss.website.unsupported_size_refusal.v1",
+  "id": "narrowed-maxdim-512",
+  "width": 896,
+  "height": 504,
+  "pixels": 451584,
+  "maxDimensionOverride": 512,
+  "contractRule": "Explicit caller ceiling --max-dimension 512 (never silently downsamples)",
+  "reasonSummary": "Original 896 x 504 frame is refused when operator narrows --max-dimension to 512",
+  "importIdentity": "sha256:ce4180aa5efa768debcd9d02370a1e385e0db7de8ffc70f1c92511a0b337231b",
+  "inputJpgSha256": "sha256:bd7ecb05d235bae652a9b1af1351b18c209ff50558d029ac6d16d933b310b012",
+  "inputJpgBytes": 85716,
+  "exitCode": 1,
+  "refusalId": "ERR-DECODE-001",
+  "stderr": "ERR-CLI-RUNTIME-FAILURE-001: watch decode: recorded JPEG: JPEG resource or numeric bound exceeded\nrefusal_id=ERR-DECODE-001\nDurable provenance/events are not rolled back by later failures; incomplete exports may remain."
+}

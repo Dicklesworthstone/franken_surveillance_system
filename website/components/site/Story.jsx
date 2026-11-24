@@ -7,6 +7,7 @@ import { readInferenceBudget } from "../../lib/watch/inference-budget.mjs";
 import { readWildlifeUnclassified } from "../../lib/watch/wildlife-unclassified.mjs";
 import { readCompareTakes } from "../../lib/watch/compare-takes.mjs";
 import { readNightDigest } from "../../lib/watch/night-digest.mjs";
+import { readResolutionGrid } from "../../lib/watch/resolution-grid.mjs";
 import { readPrivateExport } from "../../lib/watch/private-export.mjs";
 import { readContactSheet } from "../../lib/watch/contact-sheet.mjs";
 import { readSurveyMarks } from "../../lib/watch/survey-marks.mjs";
@@ -26,6 +27,7 @@ import CompareTakes from "./CompareTakes";
 import LightsWipe from "./LightsWipe";
 import { AlertRun, Briefing, CoverageRuns, Custody, Detector, FusionRuns, Matches } from "./Measured";
 import NightDigest from "./NightDigest";
+import ResolutionGrid from "./ResolutionGrid";
 import PrivateExport from "./PrivateExport";
 import ContactSheet from "./ContactSheet";
 import SurveyMarks from "./SurveyMarks";
@@ -408,6 +410,10 @@ export default function Story({ summary, story, native, architecture, status }) 
             </Drawer>
           )}
         </Section>
+
+        <ResolutionGrid
+          replay={readResolutionGrid(join(process.cwd(), "public/watch/resolution-grid"))}
+        />
 
         <InferenceBudget
           replay={readInferenceBudget(

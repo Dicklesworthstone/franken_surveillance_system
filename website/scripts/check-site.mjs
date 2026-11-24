@@ -21,6 +21,7 @@ import { checkCompareTakes } from "./check-compare-takes-browser.mjs";
 import { checkShutterBlur } from "./check-shutter-blur-browser.mjs";
 import { checkThreeSurfaces } from "./check-three-surfaces-browser.mjs";
 import { checkNightDigest } from "./check-night-digest-browser.mjs";
+import { checkResolutionGrid } from "./check-resolution-grid-browser.mjs";
 import { checkPrivateExport } from "./check-private-export-browser.mjs";
 import { checkSurveyMarks } from "./check-survey-marks-browser.mjs";
 
@@ -75,7 +76,7 @@ try {
     const { page, errors } = await open(context);
     assert.equal(await page.locator("h1").count(), 1, `one h1 at ${width}`);
     assert.ok(await page.locator("h1").isVisible(), `h1 visible at ${width}`);
-    for (const id of ["minute", "how", "inputs", "survey-marks", "fusion", "coverage", "belief", "inference-budget", "agent", "evidence-read", "handoff-change", "night-digest", "effects", "record", "archive-pause", "private-export", "status"])
+    for (const id of ["minute", "how", "inputs", "survey-marks", "fusion", "coverage", "belief", "resolution-grid", "inference-budget", "agent", "evidence-read", "handoff-change", "night-digest", "effects", "record", "archive-pause", "private-export", "status"])
       assert.equal(await page.locator("#" + id).count(), 1, `section #${id}`);
     await page.evaluate(async () => {
       for (let y = 0; y < document.documentElement.scrollHeight; y += 700) {
@@ -722,6 +723,9 @@ try {
 
   await checkArchivePause(browser, origin);
   pass("The archive pause exhibit stops after the first child object on a disposable archive, verifies the old root remains readable mid-write, and resumes to publish one audited root.");
+
+  await checkResolutionGrid(browser, origin);
+  pass("The resolution grid exhibit compares native MOD-YOLOXNANO-001 boxes across four scales (4 -> 2 -> 1 -> 0 proposals) and retains all three ERR-DECODE-001 unsupported-size refusals.");
 
   console.log(done.map((line) => "ok  " + line).join("\n"));
 } finally {

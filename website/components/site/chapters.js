@@ -46,6 +46,7 @@ export const CHAPTERS = [
       ["coverage", "What it cannot see"],
       ["delivery-dropout", "The missing two seconds"],
       ["belief", "A probability in pieces"],
+      ["resolution-grid", "How small can objects appear"],
       ["inference-budget", "Buy a second inference"],
       ["wildlife-unclassified", "Why the raccoon went unclassified"],
       ["compare-takes", "Compare two performances of the same pass"],

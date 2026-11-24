@@ -1,0 +1,16 @@
+{
+  "schema": "fss.website.unsupported_size_refusal.v1",
+  "id": "axis-4160x64",
+  "width": 4160,
+  "height": 64,
+  "pixels": 266240,
+  "maxDimensionOverride": null,
+  "contractRule": "DecodeLimits::default().maximum_dimension = 4096 px per axis",
+  "reasonSummary": "Width 4160 exceeds hard 4096 px axis ceiling even though pixel count (266,240) is small",
+  "importIdentity": "sha256:4b883fa858c2fa633c699e6c0a52aea7388dbdd999aca3a11fc8f3a6a4fefc0e",
+  "inputJpgSha256": "sha256:4b0f20c3448fab2993417ffe02bffaed8dbb00568af84368526244059f8221b4",
+  "inputJpgBytes": 43749,
+  "exitCode": 1,
+  "refusalId": "ERR-DECODE-001",
+  "stderr": "ERR-CLI-RUNTIME-FAILURE-001: watch decode: recorded JPEG: JPEG resource or numeric bound exceeded\nrefusal_id=ERR-DECODE-001\nDurable provenance/events are not rolled back by later failures; incomplete exports may remain."
+}

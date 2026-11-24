@@ -1,0 +1,16 @@
+{
+  "schema": "fss.website.unsupported_size_refusal.v1",
+  "id": "pixels-2560x1680",
+  "width": 2560,
+  "height": 1680,
+  "pixels": 4300800,
+  "maxDimensionOverride": null,
+  "contractRule": "DecodeLimits::default().maximum_pixels = 4,194,304 luma samples",
+  "reasonSummary": "Both axes fit under 4096, but 2560 x 1680 = 4,300,800 pixels exceeds the 4,194,304-pixel ceiling",
+  "importIdentity": "sha256:a2ccee8b5e372e0020ccd9414a15fc731ecb5b9e5f0aa7da996ea49e9e094a2c",
+  "inputJpgSha256": "sha256:b964dedf07a033393afe2dd9c6688b684d0bbb391a5dfbee716635d1619d1dba",
+  "inputJpgBytes": 406243,
+  "exitCode": 1,
+  "refusalId": "ERR-DECODE-001",
+  "stderr": "ERR-CLI-RUNTIME-FAILURE-001: watch decode: recorded JPEG: JPEG resource or numeric bound exceeded\nrefusal_id=ERR-DECODE-001\nDurable provenance/events are not rolled back by later failures; incomplete exports may remain."
+}

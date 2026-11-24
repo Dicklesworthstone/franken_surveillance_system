@@ -1,0 +1,447 @@
+{
+  "schema": "fss.website.resolution_grid_summary.v1",
+  "site": "site:juniper-house",
+  "sourceFrame": {
+    "path": "/watch/resolution-grid/original-896x504.png",
+    "file": "original-896x504.png",
+    "repoPath": "website/public/stereo/garden-24.png",
+    "width": 896,
+    "height": 504,
+    "bytes": 597168,
+    "sha256": "sha256:7a77a6269d5ba67f1d5cfc6b3878229fa7873d34c4408f0f889786c05b3ad929",
+    "authoredBallCenterPx": [
+      413.4867265253249,
+      247.3498503525546
+    ]
+  },
+  "resamplingRecipe": {
+    "downsampleFilter": "Pillow Image.Resampling.BILINEAR (16:9 aspect preserved)",
+    "jpegEncoding": "Baseline YCbCr 4:2:0 (quality=92, subsampling=2)",
+    "cropMagnificationFilter": "Nearest-neighbor pixel replication (Image.Resampling.NEAREST + CSS pixelated)",
+    "modelPreprocess": "Native fss-reference letterbox RGB to 416x416 (pad=114), scale_to_unit=false",
+    "inputSizeContracts": {
+      "maximumDimensionPerAxis": 4096,
+      "maximumPixels": 4194304,
+      "minimumDimensionPerAxis": 1,
+      "silentDownsamplingAllowed": false
+    }
+  },
+  "modelPackage": {
+    "modelId": "MOD-YOLOXNANO-001",
+    "packagePath": "models/yolox-nano/yolox_nano.fmpk",
+    "packageSha256": "sha256:5b6568750faa375de3742e5eb310fbd4e22ff26e1ba727f193b79ab984a68c74",
+    "packageBytes": 3746286,
+    "labelSet": "COCO-80 (uncalibrated model proposals, never ground-truth scene identities)",
+    "executedMacsPerInference": 1216897006
+  },
+  "sceneObjects": [
+    {
+      "id": "basketball",
+      "sceneName": "Basketball (24 cm orange sphere in flight)",
+      "expectedCocoLabel": "sports ball",
+      "referenceWidthPx896": 22.1,
+      "referenceHeightPx896": 20.5,
+      "centerNorm": [
+        0.4614806919642857,
+        0.4907736111111111
+      ]
+    },
+    {
+      "id": "far-player",
+      "sceneName": "Far courtyard player (striped shirt)",
+      "expectedCocoLabel": "person",
+      "referenceWidthPx896": 49.7,
+      "referenceHeightPx896": 137.1,
+      "centerNorm": [
+        0.4087053571428571,
+        0.396031746031746
+      ]
+    },
+    {
+      "id": "near-player",
+      "sceneName": "Near courtyard player (purple shirt)",
+      "expectedCocoLabel": "person",
+      "referenceWidthPx896": 78.8,
+      "referenceHeightPx896": 228.4,
+      "centerNorm": [
+        0.6462053571428571,
+        0.6630952380952381
+      ]
+    },
+    {
+      "id": "planter-tree",
+      "sceneName": "Courtyard potted citrus tree",
+      "expectedCocoLabel": "potted plant",
+      "referenceWidthPx896": 153.9,
+      "referenceHeightPx896": 155.2,
+      "centerNorm": [
+        0.4811383928571429,
+        0.18273809523809523
+      ]
+    }
+  ],
+  "grids": [
+    {
+      "id": "896x504",
+      "role": "original",
+      "label": "896 x 504",
+      "shortNote": "Original 1.00x \u00b7 4 proposals",
+      "width": 896,
+      "height": 504,
+      "pixels": 451584,
+      "scaleRelativeTo896": 1.0,
+      "estimatedBallPx": 22.1,
+      "estimatedFarPlayerHeightPx": 137.1,
+      "estimatedNearPlayerHeightPx": 228.4,
+      "gridJpgFile": "grid-896x504.jpg",
+      "gridJpgBytes": 134362,
+      "gridJpgSha256": "sha256:bb5b793ea057b078cd471db86b631ac7ef39e74a67019846fa3b41763b6bb65c",
+      "cropPngFile": "crop-896x504.png",
+      "cropPngSha256": "sha256:008baba007cddb2d71d29d444272eca367375815a60b1ea8bd533d1f4c23c86b",
+      "crop": {
+        "cropPixels": [
+          305,
+          111,
+          645,
+          444
+        ],
+        "cropSize": [
+          340,
+          333
+        ],
+        "nearestMagnification": 1,
+        "outputSize": [
+          340,
+          333
+        ]
+      },
+      "importReceiptFile": "import-896x504.txt",
+      "importIdentity": "sha256:21a38d59c44e02f448c244d3a6bc74123d691de04fd00d14145099f78120e819",
+      "watchReportFile": "watch-896x504.json",
+      "watchReportSha256": "sha256:9c2269fa0d00e0a0614dad7e634fb406aea0ed7ffef41024e0b7cbb9825c6a04",
+      "inferredSegment": 4,
+      "executedMacs": 1216897006,
+      "inferenceIdentity": "sha256:7db8c0c39a33840887cc4dcf0ec9c067530f6ea87781927555999d8cc7e490ba",
+      "detectionReportDigest": "sha256:7414b8c98f89dc258cbd58ee1ad7a7520738e8e0d7e031d1e416d098fb5461d9",
+      "detectionCount": 4,
+      "detections": [
+        {
+          "row": 3110,
+          "classIndex": 0,
+          "label": "person",
+          "score": 0.85641736,
+          "boundsSubpixel": [
+            138127,
+            56306,
+            158296,
+            114778
+          ],
+          "boundsPx": [
+            539.56,
+            219.95,
+            618.34,
+            448.35
+          ]
+        },
+        {
+          "row": 1165,
+          "classIndex": 0,
+          "label": "person",
+          "score": 0.8423659,
+          "boundsSubpixel": [
+            87387,
+            33564,
+            100106,
+            68656
+          ],
+          "boundsPx": [
+            341.36,
+            131.11,
+            391.04,
+            268.19
+          ]
+        },
+        {
+          "row": 1376,
+          "classIndex": 32,
+          "label": "sports ball",
+          "score": 0.45182893,
+          "boundsSubpixel": [
+            102603,
+            61138,
+            108252,
+            66395
+          ],
+          "boundsPx": [
+            400.79,
+            238.82,
+            422.86,
+            259.36
+          ]
+        },
+        {
+          "row": 2899,
+          "classIndex": 58,
+          "label": "potted plant",
+          "score": 0.36635572,
+          "boundsSubpixel": [
+            90662,
+            3715,
+            130068,
+            43455
+          ],
+          "boundsPx": [
+            354.15,
+            14.51,
+            508.08,
+            169.75
+          ]
+        }
+      ]
+    },
+    {
+      "id": "192x108",
+      "role": "downsampled",
+      "label": "192 x 108",
+      "shortNote": "0.21x \u00b7 ball disappears",
+      "width": 192,
+      "height": 108,
+      "pixels": 20736,
+      "scaleRelativeTo896": 0.21428571428571427,
+      "estimatedBallPx": 4.74,
+      "estimatedFarPlayerHeightPx": 29.4,
+      "estimatedNearPlayerHeightPx": 48.9,
+      "gridJpgFile": "grid-192x108.jpg",
+      "gridJpgBytes": 7386,
+      "gridJpgSha256": "sha256:9f9c8e55109aa3fbfef79548f76d03307a023422d9ade69ac927c8670c0b6e7a",
+      "cropPngFile": "crop-192x108.png",
+      "cropPngSha256": "sha256:8c4de20ca5e58a128e89e5a0a6faf87656a0ea82a4ff0578f9ee575ba578b9c8",
+      "crop": {
+        "cropPixels": [
+          65,
+          24,
+          138,
+          95
+        ],
+        "cropSize": [
+          73,
+          71
+        ],
+        "nearestMagnification": 5,
+        "outputSize": [
+          365,
+          355
+        ]
+      },
+      "importReceiptFile": "import-192x108.txt",
+      "importIdentity": "sha256:21c97892cb07b3fa80d28079f3d51c220f2929b1087fea9c71fff37a78e438e5",
+      "watchReportFile": "watch-192x108.json",
+      "watchReportSha256": "sha256:1447ccdb0c4b5cea3d0dba8dde414adb52047dbb0a07da9303147bf6bb5ae052",
+      "inferredSegment": 4,
+      "executedMacs": 1216897006,
+      "inferenceIdentity": "sha256:0bc74d681595d4d472dec5ab92342b978f682efd7bf8c5e8ffd51fbf33d24e1a",
+      "detectionReportDigest": "sha256:5291a19779cc07eb260a667b7a64ffac1901e53ce5e620b9ad77ab55afdf8392",
+      "detectionCount": 2,
+      "detections": [
+        {
+          "row": 1164,
+          "classIndex": 0,
+          "label": "person",
+          "score": 0.8458262,
+          "boundsSubpixel": [
+            18685,
+            7152,
+            21374,
+            14669
+          ],
+          "boundsPx": [
+            72.99,
+            27.94,
+            83.49,
+            57.3
+          ]
+        },
+        {
+          "row": 3084,
+          "classIndex": 0,
+          "label": "person",
+          "score": 0.80784124,
+          "boundsSubpixel": [
+            29652,
+            12064,
+            33560,
+            24454
+          ],
+          "boundsPx": [
+            115.83,
+            47.12,
+            131.09,
+            95.52
+          ]
+        }
+      ]
+    },
+    {
+      "id": "48x27",
+      "role": "downsampled",
+      "label": "48 x 27",
+      "shortNote": "0.05x \u00b7 1 player only",
+      "width": 48,
+      "height": 27,
+      "pixels": 1296,
+      "scaleRelativeTo896": 0.05357142857142857,
+      "estimatedBallPx": 1.18,
+      "estimatedFarPlayerHeightPx": 7.3,
+      "estimatedNearPlayerHeightPx": 12.2,
+      "gridJpgFile": "grid-48x27.jpg",
+      "gridJpgBytes": 1282,
+      "gridJpgSha256": "sha256:e0263487c8897d1fa7098385acb844d33a64e0d07d919d09a232e660ec6762a1",
+      "cropPngFile": "crop-48x27.png",
+      "cropPngSha256": "sha256:9327dccd892d48b91279a14ffed26f04d12a0bafc59c0d284ee8c2c3bb9bd7a5",
+      "crop": {
+        "cropPixels": [
+          16,
+          6,
+          35,
+          24
+        ],
+        "cropSize": [
+          19,
+          18
+        ],
+        "nearestMagnification": 20,
+        "outputSize": [
+          380,
+          360
+        ]
+      },
+      "importReceiptFile": "import-48x27.txt",
+      "importIdentity": "sha256:87a795273fcbb56e42781be85322daa32dfee16fde7c8b617ab95347b99e6b10",
+      "watchReportFile": "watch-48x27.json",
+      "watchReportSha256": "sha256:8dbd1ac85958d21b29276f5e59ab77190af9140bbe26607a4f4717273164e737",
+      "inferredSegment": 4,
+      "executedMacs": 1216897006,
+      "inferenceIdentity": "sha256:e54af86002df8dec4b870f6618913dd8b55c96feb3da0354e8b3e32715d94e95",
+      "detectionReportDigest": "sha256:7f9baab726c1833716d1e1e216c21edbdabafe7729e758111435e55bb46b2dbb",
+      "detectionCount": 1,
+      "detections": [
+        {
+          "row": 3136,
+          "classIndex": 0,
+          "label": "person",
+          "score": 0.5815397,
+          "boundsSubpixel": [
+            7419,
+            2877,
+            8303,
+            6142
+          ],
+          "boundsPx": [
+            28.98,
+            11.24,
+            32.43,
+            23.99
+          ]
+        }
+      ]
+    },
+    {
+      "id": "32x18",
+      "role": "downsampled",
+      "label": "32 x 18",
+      "shortNote": "0.04x \u00b7 0 classes proposed",
+      "width": 32,
+      "height": 18,
+      "pixels": 576,
+      "scaleRelativeTo896": 0.03571428571428571,
+      "estimatedBallPx": 0.79,
+      "estimatedFarPlayerHeightPx": 4.9,
+      "estimatedNearPlayerHeightPx": 8.2,
+      "gridJpgFile": "grid-32x18.jpg",
+      "gridJpgBytes": 959,
+      "gridJpgSha256": "sha256:c45a9244079ef4bf98205f026138a7d63943c15bd1f840daa1ede3ecd17d7576",
+      "cropPngFile": "crop-32x18.png",
+      "cropPngSha256": "sha256:c5ac31804b11dbd23b7df972561de6be6d06730281d985e078b54f1231fcd295",
+      "crop": {
+        "cropPixels": [
+          11,
+          4,
+          23,
+          16
+        ],
+        "cropSize": [
+          12,
+          12
+        ],
+        "nearestMagnification": 32,
+        "outputSize": [
+          384,
+          384
+        ]
+      },
+      "importReceiptFile": "import-32x18.txt",
+      "importIdentity": "sha256:46c6362ce48387cc7d5afa78fb1dc48f908c7da748a9b55cf62358724be6eef6",
+      "watchReportFile": "watch-32x18.json",
+      "watchReportSha256": "sha256:41cc66f3b8a22f60ad655e6d147d88807e9340cbb3d877a2067c5a299855acc2",
+      "inferredSegment": 4,
+      "executedMacs": 1216897006,
+      "inferenceIdentity": "sha256:7aa3be0ab12a3278b192c088d1f87bfecaa66ed05e749587235bc3ab6b2134af",
+      "detectionReportDigest": "sha256:bf85a994f7e2833c3bf1e4d8f9fa57ff70de48882b4675389a8bd0f2ac5db303",
+      "detectionCount": 0,
+      "detections": []
+    }
+  ],
+  "unsupportedSizeRefusals": [
+    {
+      "schema": "fss.website.unsupported_size_refusal.v1",
+      "id": "axis-4160x64",
+      "width": 4160,
+      "height": 64,
+      "pixels": 266240,
+      "maxDimensionOverride": null,
+      "contractRule": "DecodeLimits::default().maximum_dimension = 4096 px per axis",
+      "reasonSummary": "Width 4160 exceeds hard 4096 px axis ceiling even though pixel count (266,240) is small",
+      "importIdentity": "sha256:4b883fa858c2fa633c699e6c0a52aea7388dbdd999aca3a11fc8f3a6a4fefc0e",
+      "inputJpgSha256": "sha256:4b0f20c3448fab2993417ffe02bffaed8dbb00568af84368526244059f8221b4",
+      "inputJpgBytes": 43749,
+      "exitCode": 1,
+      "refusalId": "ERR-DECODE-001",
+      "stderr": "ERR-CLI-RUNTIME-FAILURE-001: watch decode: recorded JPEG: JPEG resource or numeric bound exceeded\nrefusal_id=ERR-DECODE-001\nDurable provenance/events are not rolled back by later failures; incomplete exports may remain.",
+      "receiptFile": "refusal-axis-4160x64.json"
+    },
+    {
+      "schema": "fss.website.unsupported_size_refusal.v1",
+      "id": "pixels-2560x1680",
+      "width": 2560,
+      "height": 1680,
+      "pixels": 4300800,
+      "maxDimensionOverride": null,
+      "contractRule": "DecodeLimits::default().maximum_pixels = 4,194,304 luma samples",
+      "reasonSummary": "Both axes fit under 4096, but 2560 x 1680 = 4,300,800 pixels exceeds the 4,194,304-pixel ceiling",
+      "importIdentity": "sha256:a2ccee8b5e372e0020ccd9414a15fc731ecb5b9e5f0aa7da996ea49e9e094a2c",
+      "inputJpgSha256": "sha256:b964dedf07a033393afe2dd9c6688b684d0bbb391a5dfbee716635d1619d1dba",
+      "inputJpgBytes": 406243,
+      "exitCode": 1,
+      "refusalId": "ERR-DECODE-001",
+      "stderr": "ERR-CLI-RUNTIME-FAILURE-001: watch decode: recorded JPEG: JPEG resource or numeric bound exceeded\nrefusal_id=ERR-DECODE-001\nDurable provenance/events are not rolled back by later failures; incomplete exports may remain.",
+      "receiptFile": "refusal-pixels-2560x1680.json"
+    },
+    {
+      "schema": "fss.website.unsupported_size_refusal.v1",
+      "id": "narrowed-maxdim-512",
+      "width": 896,
+      "height": 504,
+      "pixels": 451584,
+      "maxDimensionOverride": 512,
+      "contractRule": "Explicit caller ceiling --max-dimension 512 (never silently downsamples)",
+      "reasonSummary": "Original 896 x 504 frame is refused when operator narrows --max-dimension to 512",
+      "importIdentity": "sha256:ce4180aa5efa768debcd9d02370a1e385e0db7de8ffc70f1c92511a0b337231b",
+      "inputJpgSha256": "sha256:bd7ecb05d235bae652a9b1af1351b18c209ff50558d029ac6d16d933b310b012",
+      "inputJpgBytes": 85716,
+      "exitCode": 1,
+      "refusalId": "ERR-DECODE-001",
+      "stderr": "ERR-CLI-RUNTIME-FAILURE-001: watch decode: recorded JPEG: JPEG resource or numeric bound exceeded\nrefusal_id=ERR-DECODE-001\nDurable provenance/events are not rolled back by later failures; incomplete exports may remain.",
+      "receiptFile": "refusal-narrowed-maxdim-512.json"
+    }
+  ]
+}
