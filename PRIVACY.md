@@ -11,8 +11,12 @@ mechanical. Privacy is an authority boundary, not a UI preference.
 - local acquisition, cognition, geometry, event ledger, and operator UI;
 - remote archive opt-in and client-side encrypted;
 - audio disabled unless explicitly configured for a zone and purpose;
-- face identification disabled;
-- cross-property identity linkage forbidden;
+- face identification disabled by default (requires an explicit signed site `FootageRightsProfile`
+  verdict for `identity_bearing_analytics` under `VIT-010`; forbidden/unresolved/absent fails closed);
+- cross-property identity linkage within one tenant is default-off and refused unless an explicit
+  signed FLDT multi-site `FootageRightsProfile` verdict allows it (Plan Decision D4, 2026-11-04;
+  remains fail-closed until FLDT adds a multi-site use context under bead request F9); cross-tenant
+  identity linkage remains unconditionally forbidden;
 - no public facial/biometric database lookup;
 - privacy masks applied before unauthorized model or cloud boundary;
 - non-event media retained only by explicit bounded ring-buffer policy;

@@ -846,3 +846,29 @@ Invalid CLI arguments, archive-open failures and output failures retain the exis
 error identities. Unusable per-sample replay extensions are explicit unknown rows with
 the packet error code where applicable; they do not erase the sample or fail a sound
 original's custody verification.
+
+## FLDT FootageRightsProfile verdict leases (`VIT-010`)
+
+| Stable error | Meaning | Recovery |
+|---|---|---|
+| `ERR-SITE-RIGHTS-LIMIT-001` | Rights lease, keyring, cited constraint or excluded-zone input exceeded a hard bound | Supply a complete bounded rights input; never truncate leases or constraints. |
+| `ERR-SITE-RIGHTS-SCHEMA-001` | Rights lease, keyring or manifest JSON is malformed, missing required fields or contains unknown fields | Correct the exact schema-compliant document; raw input values are never echoed. |
+| `ERR-SITE-RIGHTS-SENSITIVE-001` | Rights input contained embedded credentials, stream URIs with userinfo, media data URIs or a Luhn-valid PAN | Remove sensitive material before submitting; diagnostics echo zero input bytes. |
+| `ERR-SITE-RIGHTS-KEYRING-001` | Verifying keyring is empty, duplicates a key_id or contains an invalid/small-order Ed25519 public key | Supply a valid non-empty keyring of canonical non-small-order Ed25519 public keys. |
+| `ERR-SITE-RIGHTS-DUPLICATE-001` | Lease bundle repeated a lease_id or `(source_id, use_context)`, or the request repeated a context/source | Supply one unique signed verdict lease per `(source_id, use_context)` and distinct requested contexts/sources. |
+| `ERR-SITE-RIGHTS-MISSING-LEASE-001` | Default-deny refusal: no signed FLDT verdict lease was supplied for the requested `(source_id, use_context)` | Obtain a current signed FLDT `FootageRightsProfile` verdict lease for that exact site, source and context; capabilities are never transitive across contexts. |
+| `ERR-SITE-RIGHTS-UNTRUSTED-KEY-001` | Lease `signing_key_id` is absent from the trusted verifying keyring | Verify key rotation state and install the authorized FLDT verifying public key. |
+| `ERR-SITE-RIGHTS-INVALID-SIGNATURE-001` | Strict RFC 8032 Ed25519 signature verification failed (forged, tampered or malleable `S >= L` signature) | Obtain an untampered canonical Ed25519-signed lease from FLDT; never bypass signature checks. |
+| `ERR-SITE-RIGHTS-STALE-MANIFEST-001` | Lease `site_id` or `manifest_digest` disagrees with the governing site manifest | Reissue leases pinned to the current manifest digest. |
+| `ERR-SITE-RIGHTS-UNKNOWN-SOURCE-001` | Lease or selection names a source absent from the manifest | Reconcile source IDs with the current site manifest. |
+| `ERR-SITE-RIGHTS-STALE-GENERATION-001` | Lease `source_generation` disagrees with the manifest source generation | Reissue a verdict lease pinned to the current source generation. |
+| `ERR-SITE-RIGHTS-VERDICT-REF-MISMATCH-001` | Lease `rights_verdict_ref` disagrees with the manifest source `rights_verdict_ref` | Reconcile the manifest verdict reference and reissued lease. |
+| `ERR-SITE-RIGHTS-NOT-YET-VALID-001` | Caller UTC timestamp precedes `issued_at_unix_ns` | Wait until the validity window opens or verify node clock evidence. |
+| `ERR-SITE-RIGHTS-EXPIRED-001` | Caller UTC timestamp reached or passed `expires_at_unix_ns` | Fence affected capability and obtain a fresh signed lease from FLDT. |
+| `ERR-SITE-RIGHTS-NOTICE-UNATTESTED-001` | Required site camera notice was not attested (`required_notice_attested == false`) | Complete and attest required site notice before requesting admission. |
+| `ERR-SITE-RIGHTS-EXCLUDED-ZONE-001` | Source manifest declares a zone ID or zone kind explicitly excluded by the rights lease | Remove or mask the excluded zone per site profile and reissue manifest and lease. |
+| `ERR-SITE-RIGHTS-OWNER-UNAUTHORIZED-001` | Source manifest declares `owner_authorized == false` | Obtain explicit owner authorization in the site manifest; an FLDT lease cannot override owner refusal. |
+| `ERR-SITE-RIGHTS-VERDICT-FORBIDDEN-001` | Signed FLDT verdict explicitly forbids the requested capability context, naming exact cited constraints | Respect the cited legal/contract/policy constraints; never bypass or downgrade the refusal. |
+| `ERR-SITE-RIGHTS-VERDICT-UNRESOLVED-001` | Signed FLDT verdict is `unresolved`, naming exact unresolved constraints | Resolve the cited open facts/clauses in FLDT; FSS remains default-deny while unresolved. |
+| `ERR-SITE-RIGHTS-CROSS-PROPERTY-PENDING-F9-001` | `cross_property_same_tenant` linkage requested while FLDT multi-site use context (Plan Decision D4 / bead request F9) has not yet landed | Stay single-site until FLDT F9 lands and a site `FootageRightsProfile` explicitly allows multi-site linkage. |
+| `ERR-SITE-RIGHTS-CROSS-TENANT-FORBIDDEN-001` | `cross_tenant` identity linkage is unconditionally forbidden | Cross-tenant identity linkage is never admitted; do not retry. |

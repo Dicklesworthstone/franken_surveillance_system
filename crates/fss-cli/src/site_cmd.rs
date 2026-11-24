@@ -12,9 +12,14 @@ use std::fs::{self, Metadata, OpenOptions};
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
+use fss_core::ContentDigest;
 use fss_core::json_input::MAX_INPUT_BYTES;
 use fss_reference::site::payment_zone::{
     SitePaymentAdmissionReport, evaluate_site_payment_admission, parse_payment_zone_attestations,
+};
+use fss_reference::site::rights_lease::{
+    RightsUseContext, SiteRightsAdmissionReport, evaluate_site_rights_admission,
+    parse_rights_verdict_leases, parse_rights_verifying_keyring,
 };
 use fss_reference::site::{MAX_SITE_SOURCES, SiteManifest, parse_manifest, parse_probe_receipts};
 
@@ -29,6 +34,8 @@ use crate::token::ArgToken;
 pub const SITE_VALIDATION_SCHEMA: &str = "fss.site_validation.v1";
 /// Schema of the bounded, non-disclosing payment-zone floor admission summary (`VIT-011`).
 pub const SITE_PAYMENT_ADMISSION_SCHEMA: &str = "fss.site_payment_admission.v1";
+/// Schema of the bounded, non-disclosing FLDT rights verdict lease admission summary (`VIT-010`).
+pub const SITE_RIGHTS_ADMISSION_SCHEMA: &str = "fss.site_rights_admission.v1";
 /// Complete site command output ceiling; results are refused rather than truncated.
 pub const MAX_SITE_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
 const MAX_INPUT_OPERATIONS: usize = 1024;
@@ -78,6 +85,23 @@ pub enum SiteCommand {
         /// Explicit source subset, or the complete manifest inventory when omitted.
         source_ids: Option<Vec<String>>,
     },
+    /// Verify Ed25519-signed FLDT `FootageRightsProfile` verdict leases against the manifest (`VIT-010`).
+    RightsCheck {
+        /// Exact manifest file to read.
+        manifest: PathBuf,
+        /// Exact file containing the bounded JSON array of signed FLDT verdict leases.
+        leases: PathBuf,
+        /// Exact file containing the trusted Ed25519 verifying keyring (public keys only).
+        keyring: PathBuf,
+        /// Explicit caller-supplied UTC Unix nanoseconds for validity/expiry checks.
+        now_unix_ns: u64,
+        /// Explicit requested capability use contexts (non-empty, non-transitive).
+        contexts: Vec<RightsUseContext>,
+        /// Explicit source subset, or the complete manifest inventory when omitted.
+        source_ids: Option<Vec<String>>,
+        /// Optional evidence-object digest to bind with `policy_epoch` and `decision_key`.
+        evidence_digest: Option<ContentDigest>,
+    },
 }
 
 /// Parse site validation, recorded/native probing or planning with exact exhaustion.
@@ -85,7 +109,7 @@ pub fn parse_site_args(tokens: &[ArgToken]) -> Result<SiteCommand, CliError> {
     let action = tokens.get(1).ok_or_else(|| CliError::MissingValue {
         option: "site".to_owned(),
         command: Some("site".to_owned()),
-        expected: "validate, plan, probe or probe-file".to_owned(),
+        expected: "validate, plan, probe, probe-file, check-payment or check-rights".to_owned(),
     })?;
     if action.as_str() == "probe" {
         let (manifest, options) = parse_probe_args(tokens)?;
@@ -99,6 +123,7 @@ pub fn parse_site_args(tokens: &[ArgToken]) -> Result<SiteCommand, CliError> {
         "validate" => "site validate",
         "plan" => "site plan",
         "check-payment" => "site check-payment",
+        "check-rights" => "site check-rights",
         _ => {
             return Err(CliError::UnknownCommand {
                 command: "site: unsupported subcommand".to_owned(),
@@ -111,6 +136,16 @@ pub fn parse_site_args(tokens: &[ArgToken]) -> Result<SiteCommand, CliError> {
         &["--manifest"]
     } else if action.as_str() == "check-payment" {
         &["--manifest", "--attestations", "--now-unix-ns", "--source"]
+    } else if action.as_str() == "check-rights" {
+        &[
+            "--manifest",
+            "--leases",
+            "--keyring",
+            "--now-unix-ns",
+            "--context",
+            "--source",
+            "--evidence-digest",
+        ]
     } else {
         &[
             "--manifest",
@@ -130,7 +165,10 @@ pub fn parse_site_args(tokens: &[ArgToken]) -> Result<SiteCommand, CliError> {
         command,
         &tokens[1..],
         allowed,
-        &[("--source", MAX_SITE_SOURCES)],
+        &[
+            ("--source", MAX_SITE_SOURCES),
+            ("--context", RightsUseContext::ALL.len()),
+        ],
     )?;
     let required = |name: &str| -> Result<String, CliError> {
         take(&values, name)
@@ -170,6 +208,61 @@ pub fn parse_site_args(tokens: &[ArgToken]) -> Result<SiteCommand, CliError> {
             attestations: PathBuf::from(required("--attestations")?),
             now_unix_ns: number("--now-unix-ns")?,
             source_ids: (!source_ids.is_empty()).then_some(source_ids),
+        });
+    }
+    if action.as_str() == "check-rights" {
+        let mut contexts = Vec::new();
+        for (name, value, index) in &values {
+            if name == "--context" {
+                let parsed = RightsUseContext::parse(value).ok_or_else(|| {
+                    CliError::MalformedValue {
+                        option: "--context".to_owned(),
+                        value: "[invalid context]".to_owned(),
+                        reason: "expected one of collect, persist, local_inference, archive_egress, identity_bearing_analytics, audio, annotation, disclosure".to_owned(),
+                        command: Some(command.to_owned()),
+                        index: *index,
+                    }
+                })?;
+                contexts.push(parsed);
+            }
+        }
+        if contexts.is_empty() {
+            return Err(CliError::MissingValue {
+                option: "--context".to_owned(),
+                command: Some(command.to_owned()),
+                expected: "one or more FLDT use contexts".to_owned(),
+            });
+        }
+        let evidence_digest = match take(&values, "--evidence-digest") {
+            None => None,
+            Some((_, value, index)) => {
+                let parsed = ContentDigest::parse(value).map_err(|_| CliError::MalformedValue {
+                    option: "--evidence-digest".to_owned(),
+                    value: "[invalid digest]".to_owned(),
+                    reason: "expected canonical sha256:<64-lowercase-hex>".to_owned(),
+                    command: Some(command.to_owned()),
+                    index: *index,
+                })?;
+                if parsed.to_text() != *value {
+                    return Err(CliError::MalformedValue {
+                        option: "--evidence-digest".to_owned(),
+                        value: "[invalid digest]".to_owned(),
+                        reason: "expected canonical sha256:<64-lowercase-hex>".to_owned(),
+                        command: Some(command.to_owned()),
+                        index: *index,
+                    });
+                }
+                Some(parsed)
+            }
+        };
+        return Ok(SiteCommand::RightsCheck {
+            manifest,
+            leases: PathBuf::from(required("--leases")?),
+            keyring: PathBuf::from(required("--keyring")?),
+            now_unix_ns: number("--now-unix-ns")?,
+            contexts,
+            source_ids: (!source_ids.is_empty()).then_some(source_ids),
+            evidence_digest,
         });
     }
     Ok(SiteCommand::Plan {
@@ -238,6 +331,16 @@ impl InputAuthority {
             } => Self::for_inputs(&[
                 (manifest.as_path(), MAX_INPUT_BYTES),
                 (attestations.as_path(), MAX_INPUT_BYTES),
+            ]),
+            SiteCommand::RightsCheck {
+                manifest,
+                leases,
+                keyring,
+                ..
+            } => Self::for_inputs(&[
+                (manifest.as_path(), MAX_INPUT_BYTES),
+                (leases.as_path(), MAX_INPUT_BYTES),
+                (keyring.as_path(), MAX_INPUT_BYTES),
             ]),
         }
     }
@@ -370,7 +473,8 @@ pub fn execute_site(command: &SiteCommand) -> (String, ExitIdentity) {
         SiteCommand::Validate { manifest }
         | SiteCommand::Plan { manifest, .. }
         | SiteCommand::Probe { manifest, .. }
-        | SiteCommand::PaymentCheck { manifest, .. } => manifest,
+        | SiteCommand::PaymentCheck { manifest, .. }
+        | SiteCommand::RightsCheck { manifest, .. } => manifest,
         SiteCommand::ProbeFile(args) => &args.manifest,
     };
     let bytes = match authority.read(manifest_path) {
@@ -422,6 +526,79 @@ pub fn execute_site(command: &SiteCommand) -> (String, ExitIdentity) {
             ) {
                 Ok(report) => render_payment_admission(&report),
                 Err((idx, error)) => return refusal(error.code(), &error.to_string(), idx),
+            }
+        }
+        SiteCommand::RightsCheck {
+            leases,
+            keyring,
+            now_unix_ns,
+            contexts,
+            source_ids,
+            evidence_digest,
+            ..
+        } => {
+            let keyring_bytes = match authority.read(keyring) {
+                Ok(bytes) => bytes,
+                Err(code) => {
+                    return rights_refusal(
+                        code,
+                        "rights verifying keyring input could not be read within its bounds",
+                        &[],
+                        None,
+                    );
+                }
+            };
+            let parsed_keyring = match parse_rights_verifying_keyring(&keyring_bytes) {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    return rights_refusal(
+                        error.code(),
+                        &error.to_string(),
+                        &error.cited_constraints(),
+                        None,
+                    );
+                }
+            };
+            let lease_bytes = match authority.read(leases) {
+                Ok(bytes) => bytes,
+                Err(code) => {
+                    return rights_refusal(
+                        code,
+                        "rights verdict lease input could not be read within its bounds",
+                        &[],
+                        None,
+                    );
+                }
+            };
+            let parsed_leases = match parse_rights_verdict_leases(&lease_bytes) {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    return rights_refusal(
+                        error.code(),
+                        &error.to_string(),
+                        &error.cited_constraints(),
+                        None,
+                    );
+                }
+            };
+            match evaluate_site_rights_admission(
+                &manifest,
+                &parsed_leases,
+                &parsed_keyring,
+                contexts,
+                *now_unix_ns,
+                source_ids.as_deref(),
+                *evidence_digest,
+            ) {
+                Ok(report) => render_rights_admission(&report),
+                Err((idx, error)) => {
+                    return rights_refusal(
+                        error.code(),
+                        &error.to_string(),
+                        &error.cited_constraints(),
+                        idx,
+                    );
+                }
             }
         }
         SiteCommand::Plan {
@@ -602,6 +779,122 @@ fn render_payment_admission(report: &SitePaymentAdmissionReport) -> String {
         ("grants_capture_authority", "false".to_owned()),
         ("decode_masks_satisfy_floor", "false".to_owned()),
     ])
+}
+
+fn render_rights_admission(report: &SiteRightsAdmissionReport) -> String {
+    let grants: Vec<_> = report
+        .admitted_grants
+        .iter()
+        .map(|g| {
+            object(&[
+                ("source_id", string(&g.source_id)),
+                ("source_generation", g.source_generation.to_string()),
+                ("use_context", string(g.use_context.as_str())),
+                ("linkage_scope", string(g.linkage_scope.as_str())),
+                ("profile_id", string(&g.profile_id)),
+                ("policy_epoch", g.policy_epoch.to_string()),
+                ("decision_key", string(&g.decision_key)),
+                ("lease_id", string(&g.lease_id)),
+                ("lease_digest", string(&g.lease_digest.to_text())),
+                ("signing_key_id", string(&g.signing_key_id)),
+                (
+                    "max_retention_secs",
+                    g.max_retention_secs
+                        .map_or_else(|| "null".to_owned(), |v| v.to_string()),
+                ),
+                ("expires_at_unix_ns", g.expires_at_unix_ns.to_string()),
+                (
+                    "grants_additional_contexts",
+                    if g.grants_additional_contexts {
+                        "true".to_owned()
+                    } else {
+                        "false".to_owned()
+                    },
+                ),
+                (
+                    "grants_ambient_effect_authority",
+                    if g.grants_ambient_effect_authority {
+                        "true".to_owned()
+                    } else {
+                        "false".to_owned()
+                    },
+                ),
+                ("binding_digest", string(&g.binding_digest.to_text())),
+            ])
+        })
+        .collect();
+    let bound_evidence: Vec<_> = report
+        .bound_evidence
+        .iter()
+        .map(|b| {
+            object(&[
+                ("evidence_digest", string(&b.evidence_digest.to_text())),
+                ("use_context", string(b.use_context.as_str())),
+                ("policy_epoch", b.policy_epoch.to_string()),
+                ("decision_key", string(&b.decision_key)),
+                ("lease_digest", string(&b.lease_digest.to_text())),
+                ("binding_digest", string(&b.binding_digest.to_text())),
+                (
+                    "bound_evidence_digest",
+                    string(&b.bound_evidence_digest.to_text()),
+                ),
+            ])
+        })
+        .collect();
+    object(&[
+        ("schema", string(SITE_RIGHTS_ADMISSION_SCHEMA)),
+        ("status", string("admitted")),
+        ("site_id", string(&report.site_id)),
+        (
+            "manifest_generation",
+            report.manifest_generation.to_string(),
+        ),
+        ("manifest_digest", string(&report.manifest_digest.to_text())),
+        (
+            "evaluated_at_unix_ns",
+            report.evaluated_at_unix_ns.to_string(),
+        ),
+        ("decision_digest", string(&report.decision_digest.to_text())),
+        ("admitted_grants", array(&grants)),
+        ("bound_evidence", array(&bound_evidence)),
+        ("rights_verdict_verified", "true".to_owned()),
+        ("grants_unverified_contexts", "false".to_owned()),
+        ("device_contacted", "false".to_owned()),
+        ("credentials_read", "false".to_owned()),
+        ("grants_capture_authority", "false".to_owned()),
+    ])
+}
+
+fn rights_refusal(
+    code: &str,
+    reason: &str,
+    cited_constraints: &[String],
+    source_index: Option<usize>,
+) -> (String, ExitIdentity) {
+    let exit = ExitIdentity::MALFORMED_VALUE;
+    let constraints: Vec<_> = cited_constraints.iter().map(|c| string(c)).collect();
+    (
+        object(&[
+            ("schema", string("fss.site_diagnostic.v1")),
+            ("phase", string("execution")),
+            ("binary", string("fss")),
+            ("command", string("site")),
+            ("error_id", string(code)),
+            ("exit_id", string(exit.identifier)),
+            ("exit_code", exit.code.to_string()),
+            ("reason", string(reason)),
+            ("cited_constraints", array(&constraints)),
+            (
+                "source_index",
+                source_index.map_or_else(|| "null".to_owned(), |i| i.to_string()),
+            ),
+            ("device_contacted", "false".to_owned()),
+            ("credentials_read", "false".to_owned()),
+            ("effect_started", "false".to_owned()),
+            ("partial_plan", "false".to_owned()),
+        ]),
+        exit,
+    )
 }
 
 pub(crate) fn refusal(

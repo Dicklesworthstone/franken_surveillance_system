@@ -33,6 +33,12 @@ pub mod zone_dwell;
 /// Source-side payment-zone mask attestation and defense-in-depth decode masking (`VIT-011`).
 pub mod payment_zone;
 
+/// First-party pure-Rust RFC 6234 SHA-512 and RFC 8032 Ed25519 signing/verification (`VIT-010`).
+pub mod ed25519;
+
+/// Signed FLDT `FootageRightsProfile` verdict lease capability gating (`VIT-010`).
+pub mod rights_lease;
+
 #[cfg(test)]
 mod tests;
 
