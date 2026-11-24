@@ -61,6 +61,8 @@ mod projection;
 pub mod region;
 pub mod secret_vault;
 pub mod sensor_capsule;
+/// Deterministic `SLO-AGENT-ACCRETION-001` held-out memory/procedure accretion qualification & `GATE-115` verifier (`fss-x4a.30.78`).
+pub mod slo_agent_accretion_001;
 /// Deterministic `SLO-AGENT-COMPRESSION-001` semantic-compression preservation qualification & `GATE-115` verifier (`fss-x4a.30.75`).
 pub mod slo_agent_compression_001;
 /// Deterministic `SLO-AGENT-DECISION-001` paired decision non-inferiority & cognitive-cost qualification & `GATE-115` verifier (`fss-x4a.30.79`).
