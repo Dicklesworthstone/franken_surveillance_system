@@ -321,7 +321,8 @@ fn quiet_deadline_keeps_native_certificate_window_and_counts_all_comparisons() -
     let fixture = Fixture::new("deadline", true)?;
     let binding = fixture.binding(1_000, MAX_FOLLOW_WAIT_READS)?;
     let before = tree(&fixture.root)?;
-    let history = DeploymentHistory::read_metadata_bounded(&fixture.root, &OrientLimits::default())?;
+    let history =
+        DeploymentHistory::read_metadata_bounded(&fixture.root, &OrientLimits::default())?;
     let initial = follow_deployment(&history, binding.since(), binding.request())?;
     assert!(certified_quiet(&initial), "{:#?}", initial.delta);
     let mut control = VirtualControl::new(&binding);

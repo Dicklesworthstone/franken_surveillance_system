@@ -40,7 +40,9 @@ use fss_graph_algorithms::{
 
 use fss_graph_algorithms::weighted::{WeightedGraph, WeightedGraphBuilder};
 
-use crate::agent_orient::{DeploymentHistory, DeploymentReadError, DeploymentSnapshot, OrientLimits};
+use crate::agent_orient::{
+    DeploymentHistory, DeploymentReadError, DeploymentSnapshot, OrientLimits,
+};
 use crate::ingest::recorded_coverage::CoverageRecord;
 
 /// One certified single-points answer with its witness.
