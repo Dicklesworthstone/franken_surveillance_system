@@ -5633,14 +5633,19 @@ def _flush_or_silence(stream: Any) -> bool:
         # Character devices (/dev/null, terminals) always accept writes; polling them is
         # meaningless and on some platforms (macOS) returns POLLNVAL, which would falsely
         # fail an open, writable descriptor. Only pipes/sockets get refusal polling.
+        # Note: a failing character device such as /dev/full has flush_ok == False and MUST
+        # fall through to dup2(/dev/null, fd) below so Python's exit-time flush does not
+        # fail with ENOSPC and override exit code 1 with 120.
         if stat.S_ISCHR(os.fstat(fd).st_mode):
-            return flush_ok
-        poller = select.poll()
-        poller.register(fd, select.POLLERR | select.POLLHUP)
-        events = poller.poll(0)
-        if any(event & (select.POLLERR | select.POLLHUP) for _, event in events) and flush_ok:
-            # The kernel has refused this descriptor's pipe: nothing more can be delivered.
-            flush_ok = False
+            if flush_ok:
+                return True
+        else:
+            poller = select.poll()
+            poller.register(fd, select.POLLERR | select.POLLHUP)
+            events = poller.poll(0)
+            if any(event & (select.POLLERR | select.POLLHUP) for _, event in events) and flush_ok:
+                # The kernel has refused this descriptor's pipe: nothing more can be delivered.
+                flush_ok = False
     except (OSError, ValueError):
         flush_ok = False
     if flush_ok:

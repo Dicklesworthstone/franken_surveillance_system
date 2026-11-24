@@ -330,9 +330,15 @@ and the end-to-end analysis digest is unchanged.
 
 ## PERF-009 — Single-pass manifest verification and reference memoization in `classify_roots` (fss-7549c / fss-kx7gu)
 
-- **Commit:** working tree carrying `StagingSpool::verify_and_read` (`crates/fss-object/src/spool/mod.rs`)
+- **Commit:** `79e1ba92` carrying `StagingSpool::verify_and_read` (`crates/fss-object/src/spool/mod.rs`)
   and `ReferenceCheck::check_and_read_manifest` + `checked_references` memoization
   (`crates/fss-publication/src/local/mod.rs`).
+- **Host:** host-independent deterministic operation-cost counters (`read_count` and SHA-256
+  verifications inside `StagingSpool` / `LocalRootPublisher::open`); wall-clock timing is excluded
+  (exact read/hash counts do not depend on CPU speed or load).
+- **Command:** `cargo test --locked --offline -p fss-publication --test doctor0_open_regression`
+- **Samples:** deterministic exact operation counts (`1` run per regression case in
+  `doctor0_open_regression.rs`, zero variance across runs).
 - **Context (PERF-003 finding):** during `LocalRootPublisher::open` (`classify_roots`), every
   published root manifest was previously read and SHA-256 hashed twice in `classify_roots`
   (`check_reference` -> `StagingSpool::verify` followed immediately by `manifest_body` ->

@@ -987,6 +987,81 @@
       "id": "ERR-CLOCK-UNSYNCHRONISED-001"
     },
     {
+      "description": "Compatibility work-unit budget exhausted or `critical` resource pressure refused non-essential work",
+      "guidance": "Relieve host pressure or allocate explicit bounded work units before retry.",
+      "id": "ERR-COMPAT-BUDGET-EXHAUSTED-001"
+    },
+    {
+      "description": "Cooperative cancellation stopped a compatibility transition cleanly or at a pre-root cut point",
+      "guidance": "If interrupted before `ROOT` flip (`effectStarted: true`), run `fss adapter-compat recover`; otherwise resubmit cleanly.",
+      "id": "ERR-COMPAT-CANCELLED-001"
+    },
+    {
+      "description": "Compatibility certificate reached or passed `validUntilNs` at the explicit caller UTC timestamp",
+      "guidance": "Re-qualify the exact tuple under fresh evidence or switch to a registered standards-first alternative.",
+      "id": "ERR-COMPAT-EXPIRED-001"
+    },
+    {
+      "description": "`idempotencyKey` was previously committed with a different canonical request payload",
+      "guidance": "Supply a fresh `idempotencyKey` for a distinct request or replay the exact original request.",
+      "id": "ERR-COMPAT-IDEMPOTENCY-CONFLICT-001"
+    },
+    {
+      "description": "Compatibility certificate, observation, or request failed strict schema, exact-tuple, wildcard, moving-alias, or interval validation",
+      "guidance": "Supply exact pinned values matching the registered schema; never use wildcards or `latest`/`nightly`/`auto`.",
+      "id": "ERR-COMPAT-INPUT-001"
+    },
+    {
+      "description": "Compatibility input, list cardinality, validity window (> 365 days), or journal record exceeded a hard bound",
+      "guidance": "Reduce input size or split operations within declared bounds; never truncate structured objects.",
+      "id": "ERR-COMPAT-LIMIT-001"
+    },
+    {
+      "description": "Explicit caller UTC timestamp precedes `validFrom.earliestNs`",
+      "guidance": "Verify node clock witness or wait until the validity window opens.",
+      "id": "ERR-COMPAT-NOT-YET-VALID-001"
+    },
+    {
+      "description": "Promotion (`EFFECT-ADAPTER-UPGRADE-001`) refused because the certificate is not in `shadow` state or is ineligible",
+      "guidance": "Enter shadow mode and obtain a verified shadow/soak receipt before promoting.",
+      "id": "ERR-COMPAT-PROMOTION-REFUSED-001"
+    },
+    {
+      "description": "Compatibility certificate is permanently revoked or tombstoned",
+      "guidance": "Never resurrect in-place; issue a new generation `certificateId` with fresh qualification or adopt a standards-first adapter.",
+      "id": "ERR-COMPAT-REVOKED-001"
+    },
+    {
+      "description": "Authorized rollback target certificate is missing, revoked, tombstoned, expired, or stale",
+      "guidance": "Stay fail-closed in quarantine (retained evidence remains intact) and re-qualify or switch to a standards-first adapter.",
+      "id": "ERR-COMPAT-ROLLBACK-REFUSED-001"
+    },
+    {
+      "description": "Certificate or store schema version is unsupported (or legacy v1 requires explicit migration)",
+      "guidance": "Run `fss adapter-compat migrate` for v1 certificates or upgrade to a supported schema version.",
+      "id": "ERR-COMPAT-SCHEMA-UNSUPPORTED-001"
+    },
+    {
+      "description": "Compatibility input contained raw credentials, bearer tokens, private keys, credentialed URIs, raw media data URIs, or a Luhn-valid PAN",
+      "guidance": "Strip raw secrets and sensitive material; use opaque `secret_ref` handles only; diagnostics echo zero input bytes.",
+      "id": "ERR-COMPAT-SENSITIVE-001"
+    },
+    {
+      "description": "Stale `policyGeneration`, stale `ContractBasis`, stale cached certificate digest, stale store `headSequence`, or duplicate immutable `certificateId`",
+      "guidance": "Invalidate caches, re-read current head/policy/basis, and re-qualify against the current generation.",
+      "id": "ERR-COMPAT-STALE-GENERATION-001"
+    },
+    {
+      "description": "`compat/ROOT`, `compat/journal.fssj`, or a referenced immutable object failed digest, hash-chain, or symlink verification",
+      "guidance": "Run `fss adapter-compat recover` to quarantine torn tail bytes and rebuild `ROOT` from verified journal history.",
+      "id": "ERR-COMPAT-STORE-CORRUPT-001"
+    },
+    {
+      "description": "Exclusive `compat/LOCK` is held by another active writer",
+      "guidance": "Wait for the active writer to finish or verify no live writer exists before recovering.",
+      "id": "ERR-COMPAT-STORE-LOCKED-001"
+    },
+    {
       "description": "two-sensor corroboration refused by association, the event/policy contract or the storage owner",
       "guidance": "inspect the cause; retry only after repair",
       "id": "ERR-CORROBORATE-001"
@@ -2787,6 +2862,16 @@
       "id": "ERR-RTSP-JPEG-IMPORT-SOURCE-001"
     },
     {
+      "description": "recorded RTSP transcript presented a 401 or 407 authentication challenge; credentialed transcript ingest is out of scope, no credentials are computed or stored, and nothing was staged or published",
+      "guidance": "acquire an unauthenticated recorded transcript or use the explicitly authorized live Digest client; do not retry unchanged",
+      "id": "ERR-RTSP-TRANSCRIPT-AUTH-OUT-OF-SCOPE-001"
+    },
+    {
+      "description": "recorded RTSP transcript container framing, wire message syntax, SDP negotiation, CSeq/session binding, or interleaved channel admission failed; nothing was staged or published",
+      "guidance": "inspect the transcript container and RTSP exchange; do not retry unchanged",
+      "id": "ERR-RTSP-TRANSCRIPT-PROTOCOL-001"
+    },
+    {
       "description": "Exact twin/source, original camera input, physical sensor, camera tuple, selected adoption or deployment lineage/prefix differs",
       "guidance": "Reopen the intended deployment and select its exact current calibration; no nominal fallback.",
       "id": "ERR-SCENE-CALIBRATION-BASIS-001"
@@ -3120,6 +3205,111 @@
       "description": "Exact native RTSP/interleaved message intake refused",
       "guidance": "Provide a supported complete protocol exchange; no resynchronization or successful prefix.",
       "id": "ERR-SITE-PROBE-WIRE-001"
+    },
+    {
+      "description": "`cross_property_same_tenant` linkage requested while FLDT multi-site use context (Plan Decision D4 / bead request F9) has not yet landed",
+      "guidance": "Stay single-site until FLDT F9 lands and a site `FootageRightsProfile` explicitly allows multi-site linkage.",
+      "id": "ERR-SITE-RIGHTS-CROSS-PROPERTY-PENDING-F9-001"
+    },
+    {
+      "description": "`cross_tenant` identity linkage is unconditionally forbidden",
+      "guidance": "Cross-tenant identity linkage is never admitted; do not retry.",
+      "id": "ERR-SITE-RIGHTS-CROSS-TENANT-FORBIDDEN-001"
+    },
+    {
+      "description": "Lease bundle repeated a lease_id or `(source_id, use_context)`, or the request repeated a context/source",
+      "guidance": "Supply one unique signed verdict lease per `(source_id, use_context)` and distinct requested contexts/sources.",
+      "id": "ERR-SITE-RIGHTS-DUPLICATE-001"
+    },
+    {
+      "description": "Source manifest declares a zone ID or zone kind explicitly excluded by the rights lease",
+      "guidance": "Remove or mask the excluded zone per site profile and reissue manifest and lease.",
+      "id": "ERR-SITE-RIGHTS-EXCLUDED-ZONE-001"
+    },
+    {
+      "description": "Caller UTC timestamp reached or passed `expires_at_unix_ns`",
+      "guidance": "Fence affected capability and obtain a fresh signed lease from FLDT.",
+      "id": "ERR-SITE-RIGHTS-EXPIRED-001"
+    },
+    {
+      "description": "Strict RFC 8032 Ed25519 signature verification failed (forged, tampered or malleable `S >= L` signature)",
+      "guidance": "Obtain an untampered canonical Ed25519-signed lease from FLDT; never bypass signature checks.",
+      "id": "ERR-SITE-RIGHTS-INVALID-SIGNATURE-001"
+    },
+    {
+      "description": "Verifying keyring is empty, duplicates a key_id or contains an invalid/small-order Ed25519 public key",
+      "guidance": "Supply a valid non-empty keyring of canonical non-small-order Ed25519 public keys.",
+      "id": "ERR-SITE-RIGHTS-KEYRING-001"
+    },
+    {
+      "description": "Rights lease, keyring, cited constraint or excluded-zone input exceeded a hard bound",
+      "guidance": "Supply a complete bounded rights input; never truncate leases or constraints.",
+      "id": "ERR-SITE-RIGHTS-LIMIT-001"
+    },
+    {
+      "description": "Default-deny refusal: no signed FLDT verdict lease was supplied for the requested `(source_id, use_context)`",
+      "guidance": "Obtain a current signed FLDT `FootageRightsProfile` verdict lease for that exact site, source and context; capabilities are never transitive across contexts.",
+      "id": "ERR-SITE-RIGHTS-MISSING-LEASE-001"
+    },
+    {
+      "description": "Caller UTC timestamp precedes `issued_at_unix_ns`",
+      "guidance": "Wait until the validity window opens or verify node clock evidence.",
+      "id": "ERR-SITE-RIGHTS-NOT-YET-VALID-001"
+    },
+    {
+      "description": "Required site camera notice was not attested (`required_notice_attested == false`)",
+      "guidance": "Complete and attest required site notice before requesting admission.",
+      "id": "ERR-SITE-RIGHTS-NOTICE-UNATTESTED-001"
+    },
+    {
+      "description": "Source manifest declares `owner_authorized == false`",
+      "guidance": "Obtain explicit owner authorization in the site manifest; an FLDT lease cannot override owner refusal.",
+      "id": "ERR-SITE-RIGHTS-OWNER-UNAUTHORIZED-001"
+    },
+    {
+      "description": "Rights lease, keyring or manifest JSON is malformed, missing required fields or contains unknown fields",
+      "guidance": "Correct the exact schema-compliant document; raw input values are never echoed.",
+      "id": "ERR-SITE-RIGHTS-SCHEMA-001"
+    },
+    {
+      "description": "Rights input contained embedded credentials, stream URIs with userinfo, media data URIs or a Luhn-valid PAN",
+      "guidance": "Remove sensitive material before submitting; diagnostics echo zero input bytes.",
+      "id": "ERR-SITE-RIGHTS-SENSITIVE-001"
+    },
+    {
+      "description": "Lease `source_generation` disagrees with the manifest source generation",
+      "guidance": "Reissue a verdict lease pinned to the current source generation.",
+      "id": "ERR-SITE-RIGHTS-STALE-GENERATION-001"
+    },
+    {
+      "description": "Lease `site_id` or `manifest_digest` disagrees with the governing site manifest",
+      "guidance": "Reissue leases pinned to the current manifest digest.",
+      "id": "ERR-SITE-RIGHTS-STALE-MANIFEST-001"
+    },
+    {
+      "description": "Lease or selection names a source absent from the manifest",
+      "guidance": "Reconcile source IDs with the current site manifest.",
+      "id": "ERR-SITE-RIGHTS-UNKNOWN-SOURCE-001"
+    },
+    {
+      "description": "Lease `signing_key_id` is absent from the trusted verifying keyring",
+      "guidance": "Verify key rotation state and install the authorized FLDT verifying public key.",
+      "id": "ERR-SITE-RIGHTS-UNTRUSTED-KEY-001"
+    },
+    {
+      "description": "Signed FLDT verdict explicitly forbids the requested capability context, naming exact cited constraints",
+      "guidance": "Respect the cited legal/contract/policy constraints; never bypass or downgrade the refusal.",
+      "id": "ERR-SITE-RIGHTS-VERDICT-FORBIDDEN-001"
+    },
+    {
+      "description": "Lease `rights_verdict_ref` disagrees with the manifest source `rights_verdict_ref`",
+      "guidance": "Reconcile the manifest verdict reference and reissued lease.",
+      "id": "ERR-SITE-RIGHTS-VERDICT-REF-MISMATCH-001"
+    },
+    {
+      "description": "Signed FLDT verdict is `unresolved`, naming exact unresolved constraints",
+      "guidance": "Resolve the cited open facts/clauses in FLDT; FSS remains default-deny while unresolved.",
+      "id": "ERR-SITE-RIGHTS-VERDICT-UNRESOLVED-001"
     },
     {
       "description": "Site/probe schema, field, requested route, reference or geometry is invalid or unknown",
