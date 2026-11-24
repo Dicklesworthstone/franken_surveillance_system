@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+//! Contract tests for counterfactual evidence ablation in `fss-fusion`.
 
 use std::collections::BTreeSet;
 
@@ -14,24 +15,30 @@ fn domains(names: &[&str]) -> BTreeSet<String> {
     names.iter().map(|name| (*name).to_owned()).collect()
 }
 
-fn item(id: &str, sensor: &str, causes: &[&str], lo: i64, hi: i64) -> EvidenceItem {
-    EvidenceItem {
+fn item(
+    id: &str,
+    sensor: &str,
+    causes: &[&str],
+    lo: i64,
+    hi: i64,
+) -> Result<EvidenceItem, Box<dyn std::error::Error>> {
+    Ok(EvidenceItem {
         id: id.to_owned(),
         sensor: sensor.to_owned(),
         failure_domains: domains(causes),
         calibration: Calibration::Calibrated {
             generation: "count-calibration:v1".to_owned(),
-            llr: LlrInterval::new(lo, hi).unwrap(),
+            llr: LlrInterval::new(lo, hi)?,
         },
         observability: Observability::Observed,
-    }
+    })
 }
 
-fn query(evidence: Vec<EvidenceItem>) -> FusionQuery {
-    FusionQuery {
+fn query(evidence: Vec<EvidenceItem>) -> Result<FusionQuery, Box<dyn std::error::Error>> {
+    Ok(FusionQuery {
         hypothesis: "event:intrusion".to_owned(),
         kind: "unknown_presence".to_owned(),
-        prior: LlrInterval::point(0).unwrap(),
+        prior: LlrInterval::point(0)?,
         evidence,
         coverage: Coverage::Complete,
         opportunities: Vec::new(),
@@ -55,22 +62,22 @@ fn query(evidence: Vec<EvidenceItem>) -> FusionQuery {
         },
         looks: 1,
         now_ns: 20,
-    }
+    })
 }
 
 #[test]
 fn removing_a_sensor_reclusters_the_remaining_transitive_component() -> TestResult {
     let original = query(vec![
-        item("a", "camera-a", &["power:a"], 600, 900),
+        item("a", "camera-a", &["power:a"], 600, 900)?,
         item(
             "bridge",
             "camera-bridge",
             &["power:a", "power:b"],
             -100,
             400,
-        ),
-        item("b", "camera-b", &["power:b"], 700, 1_000),
-    ]);
+        )?,
+        item("b", "camera-b", &["power:b"], 700, 1_000)?,
+    ])?;
     let result = ablate(&original, &[AblationTarget::Sensor("camera-bridge".into())])?;
     assert_eq!(result.baseline().clusters.len(), 1);
     assert_eq!(result.baseline().posterior, LlrInterval::new(-100, 1_000)?);
@@ -101,9 +108,9 @@ fn removing_a_sensor_reclusters_the_remaining_transitive_component() -> TestResu
 #[test]
 fn removing_one_correlated_sensor_keeps_the_other_member_and_recomputes_its_hull() -> TestResult {
     let original = query(vec![
-        item("weak", "camera-a", &["network:shared"], -700, 600),
-        item("strong", "camera-b", &["network:shared"], 800, 900),
-    ]);
+        item("weak", "camera-a", &["network:shared"], -700, 600)?,
+        item("strong", "camera-b", &["network:shared"], 800, 900)?,
+    ])?;
     let result = ablate(&original, &[AblationTarget::Sensor("camera-a".into())])?;
     assert_eq!(result.outcome().clusters.len(), 1);
     assert_eq!(result.outcome().clusters[0].members, ["strong"]);
@@ -116,16 +123,16 @@ fn removing_one_correlated_sensor_keeps_the_other_member_and_recomputes_its_hull
 #[test]
 fn sensor_and_domain_selectors_honor_intrinsic_and_declared_dependencies() -> TestResult {
     let original = query(vec![
-        item("a", "camera-a", &["model:detector"], 700, 800),
+        item("a", "camera-a", &["model:detector"], 700, 800)?,
         item(
             "b",
             "camera-b",
             &["model:detector", "sensor:camera-a"],
             800,
             900,
-        ),
-        item("c", "camera-c", &["model:independent"], 600, 700),
-    ]);
+        )?,
+        item("c", "camera-c", &["model:independent"], 600, 700)?,
+    ])?;
     for selector in [
         AblationTarget::Sensor("camera-a".into()),
         AblationTarget::FailureDomain("sensor:camera-a".into()),
@@ -141,21 +148,21 @@ fn sensor_and_domain_selectors_honor_intrinsic_and_declared_dependencies() -> Te
 
 #[test]
 fn loss_never_converts_missing_or_negative_evidence_into_certified_absence() -> TestResult {
-    let mut redacted = item("redacted", "camera-b", &["model:b"], 1_000, 1_000);
+    let mut redacted = item("redacted", "camera-b", &["model:b"], 1_000, 1_000)?;
     redacted.observability = Observability::Redacted;
-    let mut stale = item("stale", "camera-b", &["model:b"], 1_000, 1_000);
+    let mut stale = item("stale", "camera-b", &["model:b"], 1_000, 1_000)?;
     stale.observability = Observability::Stale;
-    let mut gap = item("gap", "camera-b", &["model:b"], 1_000, 1_000);
+    let mut gap = item("gap", "camera-b", &["model:b"], 1_000, 1_000)?;
     gap.observability = Observability::NotObservable {
         reason: "original outage".into(),
     };
     let original = query(vec![
-        item("negative", "camera-a", &["model:a"], -4_000, -3_000),
-        item("positive", "camera-b", &["model:b"], 200, 300),
+        item("negative", "camera-a", &["model:a"], -4_000, -3_000)?,
+        item("positive", "camera-b", &["model:b"], 200, 300)?,
         redacted,
         stale,
         gap,
-    ]);
+    ])?;
     let result = ablate(&original, &[AblationTarget::Sensor("camera-b".into())])?;
     assert_eq!(result.outcome().decision, Decision::RetainSilently);
     assert!(
@@ -165,13 +172,17 @@ fn loss_never_converts_missing_or_negative_evidence_into_certified_absence() -> 
             .contains(&Reason::AbsenceNotCertified)
     );
     for id in ["redacted", "stale", "gap"] {
-        let before = original.evidence.iter().find(|row| row.id == id).unwrap();
+        let before = original
+            .evidence
+            .iter()
+            .find(|row| row.id == id)
+            .ok_or("missing original evidence row")?;
         let after = result
             .counterfactual_query()
             .evidence
             .iter()
             .find(|row| row.id == id)
-            .unwrap();
+            .ok_or("missing counterfactual evidence row")?;
         assert_eq!(before.observability, after.observability);
     }
     let mut gapped = original;
@@ -185,7 +196,7 @@ fn loss_never_converts_missing_or_negative_evidence_into_certified_absence() -> 
 
 #[test]
 fn unavailable_future_observations_are_not_offered_as_waits_or_probes() -> TestResult {
-    let mut original = query(vec![item("a", "camera-a", &["model:a"], 500, 700)]);
+    let mut original = query(vec![item("a", "camera-a", &["model:a"], 500, 700)?])?;
     original.opportunities.push(Opportunity {
         id: "arrival-b".into(),
         sensor: "camera-b".into(),
@@ -222,10 +233,10 @@ fn unavailable_future_observations_are_not_offered_as_waits_or_probes() -> TestR
 #[test]
 fn simultaneous_losses_are_order_independent_and_cannot_fabricate_new_looks() -> TestResult {
     let mut original = query(vec![
-        item("a", "camera-a", &["model:a"], 700, 800),
-        item("b", "camera-b", &["model:b"], 800, 900),
-        item("c", "camera-c", &["model:c"], 600, 700),
-    ]);
+        item("a", "camera-a", &["model:a"], 700, 800)?,
+        item("b", "camera-b", &["model:b"], 800, 900)?,
+        item("c", "camera-c", &["model:c"], 600, 700)?,
+    ])?;
     original.looks = 7;
     let selectors = [
         AblationTarget::FailureDomain("model:b".into()),
@@ -256,7 +267,7 @@ fn simultaneous_losses_are_order_independent_and_cannot_fabricate_new_looks() ->
 #[test]
 fn malformed_duplicate_unmatched_and_excess_selectors_refuse_without_changing_input() -> TestResult
 {
-    let original = query(vec![item("a", "camera-a", &["model:a"], 700, 800)]);
+    let original = query(vec![item("a", "camera-a", &["model:a"], 700, 800)?])?;
     let original_digest = original.digest();
     for selectors in [
         vec![],
@@ -292,10 +303,10 @@ fn maximum_selector_inventory_is_fully_accounted_and_all_loss_is_not_observable(
             &["network:shared"],
             500,
             800,
-        ));
+        )?);
         selectors.push(AblationTarget::Sensor(sensor));
     }
-    let original = query(evidence);
+    let original = query(evidence)?;
     let result = ablate(&original, &selectors)?;
     assert_eq!(result.unavailable_evidence().len(), MAX_ABLATION_TARGETS);
     assert_eq!(

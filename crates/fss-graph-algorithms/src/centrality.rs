@@ -214,8 +214,7 @@ pub fn centrality_family(
                 }
             }
             if w != s {
-                vertex_betweenness[w as usize] =
-                    vertex_betweenness[w as usize].saturating_add(dw);
+                vertex_betweenness[w as usize] = vertex_betweenness[w as usize].saturating_add(dw);
             }
         }
     }
