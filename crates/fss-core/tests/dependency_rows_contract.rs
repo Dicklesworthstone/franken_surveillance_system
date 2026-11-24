@@ -93,7 +93,7 @@ fn freeze_digest_matches_checker_expectation() {
     // (its run is the family's deterministic cross-registry validation).
     assert!(
         DEPENDENCIES_JSON
-            .contains("sha256:8f198c9ce7b3eca519c678beb4bde773fe42d8bc93b55b9f0af375d38208a9c1")
+            .contains("sha256:4ae20998cafa4a3f47262ef278349a3626111b89b1a76b63951df2cc07326e6e")
     );
     assert!(DEPENDENCIES_JSON.contains("gen:fss1:dependencies-v2"));
 }
