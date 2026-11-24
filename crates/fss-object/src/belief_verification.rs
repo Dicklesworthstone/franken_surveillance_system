@@ -11,7 +11,7 @@ use fss_core::belief_verification::{
     BeliefEvidenceReadError, BeliefVerificationError, BeliefVerificationLimits,
     RegisteredBeliefDeriver, RetainedBeliefEvidence, VerifiedDerivedBelief, verify_derived_belief,
 };
-use fss_core::{CanonicalDecode, ContentDigest, ContractError, DerivedBelief, ReferenceLedger};
+use fss_core::{ContentDigest, ContractError, DerivedBelief, ReferenceLedger};
 
 use crate::{InMemoryObjectStore, ObjectError};
 
@@ -122,7 +122,16 @@ pub fn decode_and_verify_retained_belief<'a>(
         });
     }
     let offered =
-        DerivedBelief::from_canonical_bytes(encoded).map_err(RetainedBeliefIntakeError::Decode)?;
+        DerivedBelief::from_canonical_bytes_at_anchor(encoded, &ledger.current().anchor).map_err(
+            |error| match error {
+                ContractError::StaleAnchor | ContractError::DerivedBeliefAnchorMismatch => {
+                    RetainedBeliefIntakeError::Verification(BeliefVerificationError::Contract(
+                        error,
+                    ))
+                }
+                other => RetainedBeliefIntakeError::Decode(other),
+            },
+        )?;
     verify_derived_belief(&offered, ledger, store, engine, limits.verification)
         .map_err(RetainedBeliefIntakeError::Verification)
 }

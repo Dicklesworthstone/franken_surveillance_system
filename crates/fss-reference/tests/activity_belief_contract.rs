@@ -9,10 +9,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use fss_codec_mjpeg::color::{RgbDecodeLimits, decode_rgb};
 use fss_codec_mjpeg::{ComponentInterpretation, DecodeBudget};
 use fss_core::{
-    BatchId, BeliefInterval, BudgetVector, CanonicalDecode, CanonicalEncode, CapsuleId,
-    CaptureInterval, ClockBasis, ContentDigest, ContextAuthority, DerivedBelief,
-    DerivedBeliefParams, KnowledgeState, OperationId, ProvenanceClass, RootAuthoritySpec,
-    SensorCapsule, SensorId, SensorSourceBytesSpec, StreamId, TimestampNs,
+    BatchId, BeliefInterval, BudgetVector, CanonicalEncode, CapsuleId, CaptureInterval, ClockBasis,
+    ContentDigest, ContextAuthority, DerivedBelief, DerivedBeliefParams, KnowledgeState,
+    OperationId, ProvenanceClass, RootAuthoritySpec, SensorCapsule, SensorId,
+    SensorSourceBytesSpec, StreamId, TimestampNs,
 };
 use fss_object::HostSpoolIo;
 use fss_publication::custody_audit::belief_snapshot::durable::{
@@ -652,7 +652,10 @@ fn untrusted_saved_belief_bytes_still_require_canonical_intake() -> TestResult {
     let engine = engine(&f, &cx, 20_000_000)?;
     let offered = engine.offer(&f.result, f.deployment.current_anchor())?;
     let bytes = offered.try_canonical_bytes()?;
-    assert_eq!(DerivedBelief::from_canonical_bytes(&bytes)?, offered);
+    assert_eq!(
+        DerivedBelief::from_canonical_bytes_at_anchor(&bytes, f.deployment.current_anchor())?,
+        offered
+    );
     for end in 0..bytes.len() {
         assert!(
             verify_durable_belief(

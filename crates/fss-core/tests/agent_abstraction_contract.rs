@@ -595,7 +595,7 @@ fn test_derived_belief_canonical_roundtrip() -> Result<(), Box<dyn Error>> {
     let belief = DerivedBelief::new(
         DerivedBeliefParams {
             belief_id: "belief:track:person:roundtrip_001".into(),
-            anchor,
+            anchor: anchor.clone(),
             generation: Generation(42),
             algorithm_id: "alg:fixture-deriver:v1".to_owned(),
             statement: "Person detected in Zone 4 with micro-probability [750000, 920000]".into(),
@@ -614,7 +614,7 @@ fn test_derived_belief_canonical_roundtrip() -> Result<(), Box<dyn Error>> {
     let encoded = encoder.finish();
 
     let mut decoder = CanonicalDecoder::new(&encoded);
-    let decoded = DerivedBelief::decode_canonical(&mut decoder)?;
+    let decoded = DerivedBelief::decode_at_anchor(&mut decoder, &anchor)?;
 
     assert_eq!(decoded, belief);
     assert_eq!(decoded.belief_id(), belief.belief_id());

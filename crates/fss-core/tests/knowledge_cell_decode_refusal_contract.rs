@@ -5,7 +5,7 @@
 //! cell could reach a caller only through decoded bytes. These are the public decode paths that
 //! yield a `KnowledgeCell`:
 //!
-//! - `DerivedBelief::decode_canonical` / `DerivedBelief::decode_at_anchor`, then
+//! - `DerivedBelief::decode_at_anchor` / `DerivedBelief::from_canonical_bytes_at_anchor`, then
 //!   `DerivedBelief::to_knowledge_cell`;
 //! - `H1SemanticSynopsis::from_canonical_bytes` / `decode_canonical`, then `to_knowledge_cells`;
 //! - `SourceEvidenceRecord::from_canonical_bytes` / `decode_canonical`, then `to_knowledge_cell`;
@@ -157,7 +157,7 @@ fn derived_belief_decode_paths_refuse_every_invalid_cell() -> Result<(), Box<dyn
     // The honest encoding decodes and yields a valid cell, so each refusal below is caused by
     // the planted state alone.
     let honest = derived_belief_bytes(KnowledgeState::Estimated, "Honest derived proposition")?;
-    let belief = DerivedBelief::decode_canonical(&mut CanonicalDecoder::new(&honest))?;
+    let belief = DerivedBelief::from_canonical_bytes_at_anchor(&honest, &derived_anchor())?;
     belief.to_knowledge_cell(&derived_anchor())?.validate()?;
 
     for case in invalid_cases() {
@@ -168,11 +168,11 @@ fn derived_belief_decode_paths_refuse_every_invalid_cell() -> Result<(), Box<dyn
             secret.clone()
         };
         let bytes = derived_belief_bytes(case.state, &statement)?;
-        let decoded = DerivedBelief::decode_canonical(&mut CanonicalDecoder::new(&bytes));
+        let from_bytes = DerivedBelief::from_canonical_bytes_at_anchor(&bytes, &derived_anchor());
         let at_anchor =
             DerivedBelief::decode_at_anchor(&mut CanonicalDecoder::new(&bytes), &derived_anchor());
         for (what, result) in [
-            ("decode_canonical", decoded),
+            ("from_canonical_bytes_at_anchor", from_bytes),
             ("decode_at_anchor", at_anchor),
         ] {
             match result {

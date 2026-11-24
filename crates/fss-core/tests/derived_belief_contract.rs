@@ -22,11 +22,11 @@ use std::error::Error;
 
 use fss_core::belief::BeliefInterval;
 use fss_core::{
-    AgentAbstractionLayer, CanonicalDecode, CanonicalDecoder, CanonicalEncode, CanonicalEncoder,
-    ContentDigest, ContractError, DerivationInputs, DerivedBelief, DerivedBeliefParams, Generation,
-    KnowledgeCell, KnowledgeCellParams, KnowledgeState, KnowledgeStateBasis, LedgerAnchor,
-    MAX_DERIVED_BELIEF_CONTRADICTIONS, MAX_DERIVED_BELIEF_EVIDENCE, Plane, ProvenanceClass,
-    StaleBasis, TimestampNs,
+    AgentAbstractionLayer, CanonicalDecoder, CanonicalEncode, CanonicalEncoder, ContentDigest,
+    ContractError, DerivationInputs, DerivedBelief, DerivedBeliefParams, DigestAlgorithm,
+    Generation, KnowledgeCell, KnowledgeCellParams, KnowledgeState, KnowledgeStateBasis,
+    LedgerAnchor, MAX_DERIVED_BELIEF_CONTRADICTIONS, MAX_DERIVED_BELIEF_EVIDENCE, Plane,
+    ProvenanceClass, StaleBasis, TimestampNs,
 };
 
 fn sample_anchor() -> LedgerAnchor {
@@ -492,9 +492,9 @@ fn test_security_derived_belief_decode_large_length_rejected_without_oom()
     let payload = encoder.finish();
 
     let mut decoder = CanonicalDecoder::new(&payload);
-    let res = DerivedBelief::decode_canonical(&mut decoder);
+    let res = DerivedBelief::decode_at_anchor(&mut decoder, &sample_anchor());
     let Err(err) = res else {
-        return Err("decode_canonical must reject u32::MAX length before allocating".into());
+        return Err("decode_at_anchor must reject u32::MAX length before allocating".into());
     };
     assert_eq!(err, ContractError::ArithmeticOverflow);
 
@@ -512,9 +512,9 @@ fn test_security_derived_belief_decode_large_length_rejected_without_oom()
     let payload2 = encoder2.finish();
 
     let mut decoder2 = CanonicalDecoder::new(&payload2);
-    let res2 = DerivedBelief::decode_canonical(&mut decoder2);
+    let res2 = DerivedBelief::decode_at_anchor(&mut decoder2, &sample_anchor());
     let Err(err2) = res2 else {
-        return Err("decode_canonical must reject length exceeding available bytes".into());
+        return Err("decode_at_anchor must reject length exceeding available bytes".into());
     };
     assert_eq!(err2, ContractError::ArithmeticOverflow);
 
@@ -540,11 +540,11 @@ fn test_decode_canonical_validates_and_kills_mutant_r22() -> Result<(), Box<dyn 
     let payload = encoder.finish();
 
     let mut decoder = CanonicalDecoder::new(&payload);
-    let res = DerivedBelief::decode_canonical(&mut decoder);
+    let res = DerivedBelief::decode_at_anchor(&mut decoder, &sample_anchor());
 
-    // If mutant R22 survives (validate() removed from decode_canonical), this returns Ok instead of Err
+    // If mutant R22 survives (validate() removed from decode_canonical_unpinned), this returns Ok instead of Err
     let Err(err) = res else {
-        return Err("decode_canonical must invoke validate() and reject Generation(0)".into());
+        return Err("decode_at_anchor must invoke validate() and reject Generation(0)".into());
     };
     assert_eq!(err, ContractError::GenerationConflict);
 
@@ -619,7 +619,7 @@ fn test_derived_belief_canonical_roundtrip() -> Result<(), Box<dyn Error>> {
     let belief = DerivedBelief::new(
         DerivedBeliefParams {
             belief_id: "belief:track:person:001".into(),
-            anchor,
+            anchor: anchor.clone(),
             generation: Generation(2),
             algorithm_id: "alg:fixture-deriver:v1".to_owned(),
             statement: "Track 001 classified as person in restricted perimeter".into(),
@@ -638,9 +638,11 @@ fn test_derived_belief_canonical_roundtrip() -> Result<(), Box<dyn Error>> {
     let bytes = encoder.finish();
 
     let mut decoder = CanonicalDecoder::new(&bytes);
-    let decoded = DerivedBelief::decode_canonical(&mut decoder)?;
+    let decoded = DerivedBelief::decode_at_anchor(&mut decoder, &anchor)?;
+    let decoded_full = DerivedBelief::from_canonical_bytes_at_anchor(&bytes, &anchor)?;
 
     assert_eq!(belief, decoded);
+    assert_eq!(belief, decoded_full);
     assert_eq!(belief.canonical_digest()?, decoded.canonical_digest()?);
 
     Ok(())
@@ -751,7 +753,7 @@ fn encode_belief(belief: &DerivedBelief) -> Result<Vec<u8>, Box<dyn Error>> {
 }
 
 fn decode(bytes: &[u8]) -> Result<DerivedBelief, ContractError> {
-    DerivedBelief::decode_canonical(&mut CanonicalDecoder::new(bytes))
+    DerivedBelief::decode_at_anchor(&mut CanonicalDecoder::new(bytes), &sample_anchor())
 }
 
 /// Returns the refusal, or fails the test if the operation unexpectedly succeeded.
@@ -1548,6 +1550,177 @@ fn test_planted_algorithm_id_swap_breaks_receipt_exactly() -> Result<(), Box<dyn
             return Err(format!("malformed algorithm id {malformed:?} must be refused").into());
         };
         assert_eq!(err, ContractError::InvalidIdentifier, "{malformed:?}");
+    }
+    Ok(())
+}
+
+/// [fss-s1gcl NEW-4] Public canonical decoding always requires a current [`LedgerAnchor`] and
+/// refuses stale, forked, cross-lineage, future, zero-root, and trailing-byte inputs with exact
+/// errors. (Anchor-free decoding is proven uncompilable outside `fss-core` by the `compile_fail`
+/// doctests on `DerivedBelief`.)
+#[test]
+fn test_fss_s1gcl_new4_from_canonical_bytes_at_anchor_refuses_stale_forked_and_trailing()
+-> Result<(), Box<dyn Error>> {
+    let mut params = sealed_params("belief:s1gcl:new4")?;
+    params.anchor.commit_sequence = 5;
+    let belief = DerivedBelief::new(params.with_computed_receipt()?)?;
+    let pinned = belief.anchor().clone();
+    let bytes = encode_belief(&belief)?;
+
+    assert_eq!(
+        DerivedBelief::from_canonical_bytes_at_anchor(&bytes, &pinned)?,
+        belief
+    );
+
+    // Trailing byte on a fresh payload -> exact NonCanonicalOrdering (from ensure_finished).
+    let mut trailing = bytes.clone();
+    trailing.push(0xAA);
+    assert_eq!(
+        expect_err(
+            DerivedBelief::from_canonical_bytes_at_anchor(&trailing, &pinned),
+            "trailing on fresh"
+        )?,
+        ContractError::NonCanonicalOrdering
+    );
+
+    // Stale commit sequence -> exact StaleAnchor; trailing byte on stale payload still reports
+    // NonCanonicalOrdering first so malformed framing is never masked by staleness.
+    let mut newer_commit = pinned.clone();
+    newer_commit.commit_sequence += 1;
+    assert_eq!(
+        expect_err(
+            DerivedBelief::from_canonical_bytes_at_anchor(&bytes, &newer_commit),
+            "stale commit"
+        )?,
+        ContractError::StaleAnchor
+    );
+    assert_eq!(
+        expect_err(
+            DerivedBelief::from_canonical_bytes_at_anchor(&trailing, &newer_commit),
+            "trailing on stale"
+        )?,
+        ContractError::NonCanonicalOrdering
+    );
+
+    // Stale ledger epoch -> exact StaleAnchor.
+    let mut newer_epoch = pinned.clone();
+    newer_epoch.ledger_epoch += 1;
+    newer_epoch.commit_sequence = 0;
+    assert_eq!(
+        expect_err(
+            DerivedBelief::from_canonical_bytes_at_anchor(&bytes, &newer_epoch),
+            "stale epoch"
+        )?,
+        ContractError::StaleAnchor
+    );
+
+    // Forked state root -> exact DerivedBeliefAnchorMismatch.
+    let mut forked = pinned.clone();
+    forked.state_root = ContentDigest::sha256(b"s1gcl-forked-root");
+    assert_eq!(
+        expect_err(
+            DerivedBelief::from_canonical_bytes_at_anchor(&bytes, &forked),
+            "forked"
+        )?,
+        ContractError::DerivedBeliefAnchorMismatch
+    );
+
+    // Different site lineage -> exact DerivedBeliefAnchorMismatch.
+    let mut other_site = pinned.clone();
+    other_site.site_lineage = "site:other:lineage".into();
+    assert_eq!(
+        expect_err(
+            DerivedBelief::from_canonical_bytes_at_anchor(&bytes, &other_site),
+            "other_site"
+        )?,
+        ContractError::DerivedBeliefAnchorMismatch
+    );
+
+    // Future belief (current is behind belief anchor) -> exact DerivedBeliefAnchorMismatch.
+    let mut older_current = pinned.clone();
+    older_current.commit_sequence = 4;
+    assert_eq!(
+        expect_err(
+            DerivedBelief::from_canonical_bytes_at_anchor(&bytes, &older_current),
+            "future belief"
+        )?,
+        ContractError::DerivedBeliefAnchorMismatch
+    );
+
+    // Zero-root current anchor -> exact DerivedBeliefMissingAnchor.
+    let mut zero_current = pinned;
+    zero_current.state_root = zero_digest();
+    assert_eq!(
+        expect_err(
+            DerivedBelief::from_canonical_bytes_at_anchor(&bytes, &zero_current),
+            "zero current"
+        )?,
+        ContractError::DerivedBeliefMissingAnchor
+    );
+    Ok(())
+}
+
+/// [fss-s1gcl NEW-6] The same 32 raw digest bytes under Sha256 and Blake3 cannot count as
+/// distinct evidence roots within supporting evidence, within contradictions, or across support
+/// and contradiction sets.
+#[test]
+fn test_fss_s1gcl_new6_cross_algorithm_same_raw_bytes_are_refused() -> Result<(), Box<dyn Error>> {
+    let sha = ContentDigest::sha256(b"s1gcl-new6-alias-payload");
+    let blake3_alias = ContentDigest::new(DigestAlgorithm::Blake3, sha.bytes());
+    let distinct = ContentDigest::sha256(b"s1gcl-new6-distinct-root");
+    let (lo, hi) = if sha < blake3_alias {
+        (sha, blake3_alias)
+    } else {
+        (blake3_alias, sha)
+    };
+    let anchor = sample_anchor();
+
+    let cases = [
+        (
+            "duplicate cross-algorithm in supporting_evidence",
+            vec![lo, hi],
+            vec![],
+            ContractError::DerivedBeliefDuplicateEvidence,
+        ),
+        (
+            "duplicate cross-algorithm in contradictions",
+            vec![distinct],
+            vec![lo, hi],
+            ContractError::DerivedBeliefDuplicateEvidence,
+        ),
+        (
+            "cross-algorithm overlap sha256 support vs blake3 contradiction",
+            vec![sha],
+            vec![blake3_alias],
+            ContractError::DerivedBeliefEvidenceOverlap,
+        ),
+        (
+            "cross-algorithm overlap blake3 support vs sha256 contradiction",
+            vec![blake3_alias],
+            vec![sha],
+            ContractError::DerivedBeliefEvidenceOverlap,
+        ),
+    ];
+
+    for (label, supporting, contradictions, expected) in cases {
+        let mut params = sealed_params("belief:s1gcl:new6")?;
+        params.supporting_evidence = supporting;
+        params.contradictions = contradictions;
+        let params = params.with_computed_receipt()?;
+        assert_eq!(
+            expect_err(DerivedBelief::new(params.clone()), label)?,
+            expected,
+            "{label} via new"
+        );
+        let payload = encode_params(&params)?;
+        assert_eq!(
+            expect_err(
+                DerivedBelief::from_canonical_bytes_at_anchor(&payload, &anchor),
+                label
+            )?,
+            expected,
+            "{label} via from_canonical_bytes_at_anchor"
+        );
     }
     Ok(())
 }

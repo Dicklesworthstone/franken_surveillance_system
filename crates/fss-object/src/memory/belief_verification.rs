@@ -111,8 +111,9 @@ impl InMemoryObjectStore {
         if encoded.len() > max_encoded_bytes {
             return Err(refuse(BeliefGraphError::Limit("encoded bytes")));
         }
-        let offered = DerivedBelief::from_canonical_bytes(encoded)
-            .map_err(|error| refuse(BeliefGraphError::from(error)))?;
+        let offered =
+            DerivedBelief::from_canonical_bytes_at_anchor(encoded, &ledger.current().anchor)
+                .map_err(|error| refuse(BeliefGraphError::from(error)))?;
         verify_derived_belief_graph(&offered, ledger, self, engine, request)
     }
 }

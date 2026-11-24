@@ -6,6 +6,8 @@
 //! - [`DerivedBeliefParams`]
 //! - [`DerivationInputs`]
 
+use std::collections::BTreeSet;
+
 use crate::belief::BeliefInterval;
 use crate::canonical::{CanonicalDecode, CanonicalDecoder, CanonicalEncode, CanonicalEncoder};
 use crate::contract::{ContractError, KnowledgeState, Plane, ProvenanceClass};
@@ -43,8 +45,11 @@ pub const DERIVED_BELIEF_DOMAIN: &str = "fss.derived_belief.v1";
 /// - Derived state can NEVER authorize effects or certify absence beyond coverage.
 ///
 /// A value exists only through a validating path ([`DerivedBelief::new`],
-/// [`DerivedBelief::rebuild`], or canonical decode), and its fields are private, so no caller can
-/// upgrade a validated belief to `known`, zero its generation, or swap its receipt afterwards.
+/// [`DerivedBelief::rebuild`], or anchor-checked canonical decode via
+/// [`DerivedBelief::decode_at_anchor`] / [`DerivedBelief::from_canonical_bytes_at_anchor`]), and
+/// its fields are private, so no caller can upgrade a validated belief to `known`, zero its
+/// generation, swap its receipt afterwards, or decode a stale belief without presenting a current
+/// [`LedgerAnchor`].
 /// Field assignment does not compile:
 ///
 /// ```compile_fail,E0616
@@ -65,6 +70,7 @@ pub const DERIVED_BELIEF_DOMAIN: &str = "fss.derived_belief.v1";
 ///         belief_id: params.belief_id,
 ///         anchor: params.anchor,
 ///         generation: Generation(0),
+///         algorithm_id: params.algorithm_id,
 ///         statement: params.statement,
 ///         knowledge_state: KnowledgeState::Known,
 ///         provenance: params.provenance,
@@ -73,6 +79,27 @@ pub const DERIVED_BELIEF_DOMAIN: &str = "fss.derived_belief.v1";
 ///         contradictions: params.contradictions,
 ///         derivation_receipt: params.derivation_receipt,
 ///     }
+/// }
+/// ```
+///
+/// Nor does anchor-free canonical decoding (which would let an external caller obtain a usable
+/// stale belief without verifying it against the current [`LedgerAnchor`]):
+///
+/// ```compile_fail
+/// use fss_core::{CanonicalDecode, DerivedBelief};
+///
+/// fn decode_without_anchor(bytes: &[u8]) -> Result<DerivedBelief, fss_core::ContractError> {
+///     DerivedBelief::from_canonical_bytes(bytes)
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use fss_core::{CanonicalDecode, CanonicalDecoder, DerivedBelief};
+///
+/// fn decode_stream_without_anchor(
+///     decoder: &mut CanonicalDecoder<'_>,
+/// ) -> Result<DerivedBelief, fss_core::ContractError> {
+///     <DerivedBelief as CanonicalDecode>::decode_canonical(decoder)
 /// }
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -313,10 +340,24 @@ impl DerivedBelief {
         }
         check_strictly_ascending(&self.supporting_evidence)?;
         check_strictly_ascending(&self.contradictions)?;
+        // Reject raw 32-byte digest aliases across hash algorithms (e.g. Sha256(X) and Blake3(X))
+        // within either set or across supporting vs contradicting evidence (fss-s1gcl NEW-6).
+        let mut seen_support_bytes = BTreeSet::new();
+        for digest in &self.supporting_evidence {
+            if !seen_support_bytes.insert(digest.bytes()) {
+                return Err(ContractError::DerivedBeliefDuplicateEvidence);
+            }
+        }
+        let mut seen_contra_bytes = BTreeSet::new();
+        for digest in &self.contradictions {
+            if !seen_contra_bytes.insert(digest.bytes()) {
+                return Err(ContractError::DerivedBeliefDuplicateEvidence);
+            }
+        }
         if self
             .contradictions
             .iter()
-            .any(|digest| self.supporting_evidence.binary_search(digest).is_ok())
+            .any(|digest| seen_support_bytes.contains(&digest.bytes()))
         {
             return Err(ContractError::DerivedBeliefEvidenceOverlap);
         }
@@ -607,47 +648,41 @@ impl DerivedBelief {
     }
 
     /// Decodes a derived belief and enforces freshness against the caller's current anchor.
+    ///
+    /// Anchor-free canonical decoding is intentionally crate-private so external callers cannot
+    /// construct a usable stale belief from serialized bytes without presenting the current
+    /// [`LedgerAnchor`].
     pub fn decode_at_anchor(
         decoder: &mut CanonicalDecoder<'_>,
         current: &LedgerAnchor,
     ) -> Result<Self, ContractError> {
-        let belief = Self::decode_canonical(decoder)?;
+        let belief = Self::decode_canonical_unpinned(decoder)?;
         belief.validate_anchor_freshness(current)?;
         Ok(belief)
     }
-}
 
-impl CanonicalEncode for DerivedBelief {
-    fn encode_canonical(&self, encoder: &mut CanonicalEncoder) {
-        let (Ok(ev_len), Ok(contra_len)) = (
-            u32::try_from(self.supporting_evidence.len()),
-            u32::try_from(self.contradictions.len()),
-        ) else {
-            encoder.fail(ContractError::ArithmeticOverflow);
-            return;
-        };
-        encoder.text(&self.belief_id);
-        self.anchor.encode_canonical(encoder);
-        encoder.u64(self.generation.0);
-        encoder.text(&self.algorithm_id);
-        encoder.text(&self.statement);
-        self.knowledge_state.encode_canonical(encoder);
-        self.provenance.encode_canonical(encoder);
-        self.uncertainty.encode_canonical(encoder);
-        encoder.u32(ev_len);
-        for digest in &self.supporting_evidence {
-            encoder.digest(*digest);
-        }
-        encoder.u32(contra_len);
-        for digest in &self.contradictions {
-            encoder.digest(*digest);
-        }
-        encoder.digest(self.derivation_receipt);
+    /// Decodes a complete canonical byte slice (refusing trailing bytes) and enforces anchor
+    /// freshness against `current`.
+    ///
+    /// Structural and wire-framing defects (truncation, trailing bytes, forged receipt, forbidden
+    /// knowledge state) are reported before anchor freshness so malformed wire payloads never
+    /// disguise framing errors as staleness.
+    pub fn from_canonical_bytes_at_anchor(
+        bytes: &[u8],
+        current: &LedgerAnchor,
+    ) -> Result<Self, ContractError> {
+        let mut decoder = CanonicalDecoder::new(bytes);
+        let belief = Self::decode_canonical_unpinned(&mut decoder)?;
+        decoder.ensure_finished()?;
+        belief.validate_anchor_freshness(current)?;
+        Ok(belief)
     }
-}
 
-impl CanonicalDecode for DerivedBelief {
-    fn decode_canonical(decoder: &mut CanonicalDecoder<'_>) -> Result<Self, ContractError> {
+    /// Crate-private unpinned canonical decoder; public callers must supply a current
+    /// [`LedgerAnchor`] via [`Self::decode_at_anchor`] or [`Self::from_canonical_bytes_at_anchor`].
+    pub(crate) fn decode_canonical_unpinned(
+        decoder: &mut CanonicalDecoder<'_>,
+    ) -> Result<Self, ContractError> {
         let belief_id = decoder.text()?.to_owned();
         let anchor = LedgerAnchor::decode_canonical(decoder)?;
         let generation = Generation(decoder.u64()?);
@@ -698,6 +733,35 @@ impl CanonicalDecode for DerivedBelief {
         };
         belief.validate()?;
         Ok(belief)
+    }
+}
+
+impl CanonicalEncode for DerivedBelief {
+    fn encode_canonical(&self, encoder: &mut CanonicalEncoder) {
+        let (Ok(ev_len), Ok(contra_len)) = (
+            u32::try_from(self.supporting_evidence.len()),
+            u32::try_from(self.contradictions.len()),
+        ) else {
+            encoder.fail(ContractError::ArithmeticOverflow);
+            return;
+        };
+        encoder.text(&self.belief_id);
+        self.anchor.encode_canonical(encoder);
+        encoder.u64(self.generation.0);
+        encoder.text(&self.algorithm_id);
+        encoder.text(&self.statement);
+        self.knowledge_state.encode_canonical(encoder);
+        self.provenance.encode_canonical(encoder);
+        self.uncertainty.encode_canonical(encoder);
+        encoder.u32(ev_len);
+        for digest in &self.supporting_evidence {
+            encoder.digest(*digest);
+        }
+        encoder.u32(contra_len);
+        for digest in &self.contradictions {
+            encoder.digest(*digest);
+        }
+        encoder.digest(self.derivation_receipt);
     }
 }
 

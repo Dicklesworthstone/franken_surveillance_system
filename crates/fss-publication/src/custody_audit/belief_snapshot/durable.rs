@@ -21,8 +21,8 @@ use fss_core::belief_verification::graph::{
 };
 use fss_core::belief_verification::{BeliefVerificationError, RegisteredBeliefDeriver};
 use fss_core::{
-    CanonicalDecode, ContentDigest, ContractError, DerivedBelief, KnowledgeCell, LedgerAnchor,
-    Plane, ReferenceLedger,
+    ContentDigest, ContractError, DerivedBelief, KnowledgeCell, LedgerAnchor, Plane,
+    ReferenceLedger,
 };
 use fss_ledger::{DurableLedgerError, DurableReferenceLedger};
 use fss_object::SpoolIo;
@@ -421,9 +421,8 @@ fn verify_durable_belief_inner<'a, C: Fn() -> bool + Sync>(
     if encoded.len() > limits.max_encoded_bytes {
         return Err(DurableBeliefError::Limit("encoded bytes"));
     }
-    let offered = DerivedBelief::from_canonical_bytes(encoded)?;
     let anchor = &ledger.current().anchor;
-    offered.validate_anchor_freshness(anchor)?;
+    let offered = DerivedBelief::from_canonical_bytes_at_anchor(encoded, anchor)?;
     let graph_failure = |error| {
         DurableBeliefError::Graph(BeliefGraphFailure {
             reason: error,
