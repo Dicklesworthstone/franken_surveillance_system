@@ -303,10 +303,15 @@ def regenerate_ledger():
         if not f.endswith(".json"):
             continue
         try:
-            d = json.load(open(os.path.join(PROOFS, f)))
+            with open(os.path.join(PROOFS, f), encoding="utf-8") as fh:
+                d = json.load(fh)
         except (json.JSONDecodeError, OSError):
             continue
-        key = (d.get("camera"), d.get("vector"))
+        cam = d.get("camera")
+        vec = d.get("vector")
+        if not isinstance(cam, str) or not cam or not isinstance(vec, str) or not vec:
+            continue
+        key = (cam, vec)
         cur = rows.get(key)
         if cur is None or str(d.get("timestamp_utc", "")) > str(cur.get("timestamp_utc", "")):
             rows[key] = d
