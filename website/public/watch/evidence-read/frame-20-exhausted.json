@@ -1,0 +1,16 @@
+{
+  "schema": "fss.website.evidence_read_frame_refusal.v1",
+  "operation": "fss-file export-movie",
+  "importIdentity": "sha256:801f311515fad749e37a77c1242dafdc4e450b265aa154c2fdbea413b2af9e44",
+  "segment": 20,
+  "movieTickStart": 2500000000,
+  "movieTickEnd": 2625000000,
+  "maxReadBytes": 65536,
+  "sufficientReadBytes": 8388608,
+  "measuredDecodeSourceBytesRead": 7587627,
+  "deliveredFrameBytes": 29806,
+  "exitCode": 1,
+  "outputCreated": false,
+  "outputBytes": 0,
+  "stderr": "ERR-CLI-RUNTIME-FAILURE-001: recorded source: spool capacity exceeded for stream_source_chunk_bytes: required 2529209 > available 65536\nrefusal_id=ERR-DECODE-SOURCE-UNAVAILABLE-001\nCompleted imports and decoded frames are not rolled back by later analysis/export failure. An incomplete export may remain."
+}

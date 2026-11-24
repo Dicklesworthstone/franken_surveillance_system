@@ -1,10 +1,12 @@
 import { join } from "node:path";
 import { readDeliveryDropout } from "../../lib/watch/delivery-dropout.mjs";
+import { readEvidenceRead } from "../../lib/watch/evidence-read.mjs";
 import { readHandoffChange } from "../../lib/watch/handoff-change.mjs";
 import { stamp } from "../../lib/watch/take";
 import { BeliefSum, ByteCheck, ClockStrip, FusionBench, SeekLink } from "./Benches";
 import { CHAPTERS } from "./chapters";
 import DeliveryDropout from "./DeliveryDropout";
+import EvidenceRead from "./EvidenceRead";
 import FilmFrame from "./FilmFrame";
 import HandoffChange from "./HandoffChange";
 import LightsWipe from "./LightsWipe";
@@ -425,6 +427,14 @@ export default function Story({ summary, story, native, architecture, status }) 
             </Figure>
           </Drawer>
         </Section>
+
+        <EvidenceRead
+          replay={readEvidenceRead(
+            join(process.cwd(), "public/watch/evidence-read"),
+            join(process.cwd(), "public/watch/delivery-dropout"),
+            join(process.cwd(), "public/watch/intrusion"),
+          )}
+        />
 
         <HandoffChange
           replay={readHandoffChange(

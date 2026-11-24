@@ -1,0 +1,56 @@
+{
+  "schema": "fss.website.evidence_read.v1",
+  "site": "site:juniper-house",
+  "principal": "principal:night-watch",
+  "sceneSha256": "094e0ccabd9bc09b67876e15d3f6191a0a0b32f5c6d4d1f804bb3a2a14a4c35d",
+  "model": "ea6e5256acbc2915ed4c751c898f49d85b3c9d4322eea048cc5be0ae75e235d7",
+  "sourceMovieSha256": "97780553d90064ec73aac74a84a62a82c2ff87d13bde3f839041bd993cd65803",
+  "sourceMovieBytes": 2529209,
+  "fps": 8,
+  "windowSegments": [
+    16,
+    27
+  ],
+  "frameSegment": 20,
+  "frameSeconds": 2.5,
+  "eventId": "event:watch:fbb264366be2b1dd7c20e89f5ca3b502c0b8f2105a667b7ea7c5bec302d60e7e",
+  "revisionDigest": "sha256:9eb266e2653d68993f733231aca80e2ab00b70303c1202e10d90739cd04d246d",
+  "manifestDigest": "sha256:49f974510908d981730e5181839f31e5de3580d70a35eef28025952877c21d57",
+  "anchorToken": "anchor:b463a1787485b77b:5:e0:ac5c402720837d8847a12d10ae5f6a8ec322e3c86b3c379f570acd72d514b7db",
+  "sufficientSessionId": "session:aa0e7a5422fcb60c0147edba5c0c861b",
+  "tightSessionId": "session:8c594bf49cc837ae7466156ec15d247b",
+  "sufficientBudget": {
+    "tokens": 25000,
+    "readBytes": 8388608
+  },
+  "tightBudget": {
+    "tokens": 10000,
+    "readBytes": 65536
+  },
+  "measuredObjects": {
+    "h0CanonicalArtifactBytes": 944,
+    "h1CanonicalArtifactBytes": 31727,
+    "eventRevisionObjectBytes": 2797,
+    "eventManifestObjectBytes": 127,
+    "frameJpegBytes": 29806,
+    "frameH264Bytes": 39170,
+    "frameLumaBytes": 230400
+  },
+  "files": {
+    "explain-event.json": "bfb134ab21a21e6d1b6631f177e4934de706586b0ad5e2d4d0eea35728a1f8b0",
+    "frame-20-exhausted.json": "12a2b5b81b393518402662a3eab6507f4926cbaf154b9650c4087692c6d70498",
+    "frame-20-export.txt": "3409554a39755082f67724f95d9ffff1bd629a038996389b23f9d79daba73e49",
+    "frame-20-extract.txt": "5552d93c36c48e1a276e5f4992391d77278bebd72d5f40b17cc2c10ed4990f9a",
+    "frame-20-select.txt": "97a0fa9a77b1aa735008af1a7615b8f1728a5bb1fbf359435510c12ad8383e70",
+    "frame-20.jpg": "06430930d914c67ad0bff70725e8f0bdcea6e3fed67392c8d799fe688ec674a2",
+    "h0-sufficient.json": "7d42fc54c3a62d298b98e6295c340d66862166ec803324ecbe987b5c9bc6e984",
+    "h0-tight.json": "a578008b5329136ad6077be0e0d6a3467e2a8b89f351ccaebff3138ed4016ef4",
+    "h1-exhausted.json": "47bfa0f71258ce9a29491016db63336558c7d5c3cc6b3b3b25d44b556a8051eb",
+    "h1-sufficient.json": "5f02f9df9f31544f88bf6864c507060cd7555539c52371266370b95a96f4f0fb",
+    "open-sufficient.json": "9f64faa64e0cf9a8a94270a25d21fef6014081efa069853912bd8efe09569d21",
+    "open-tight.json": "0fef8a4e6e5d062d48443769ca183c67a168119435adb406969a448fa77835ac",
+    "porch-import.txt": "083d317f492c95f8b6184716356a3b57c869eb40247dcf9ec79c9820f4655a33",
+    "query-events.json": "02dc748de75bd8cb1b6a7734f2c73186e04f0c778162017067323f739241c956",
+    "watch-publish.json": "7b6f425eec26ca7debff1ef403f3f080ab45110a6b5cfb586807f034ffb134bc"
+  }
+}

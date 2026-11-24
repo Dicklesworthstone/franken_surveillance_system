@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { verifyWatchTake } from "./verify-watch-evidence.mjs";
 import { verifyRenderedTake } from "../lib/watch/retained.mjs";
 import { readDeliveryDropout } from "../lib/watch/delivery-dropout.mjs";
+import { readEvidenceRead } from "../lib/watch/evidence-read.mjs";
 import { readHandoffChange } from "../lib/watch/handoff-change.mjs";
 import assert from "node:assert/strict";
 const web = fileURLToPath(new URL("../", import.meta.url));
@@ -22,6 +23,10 @@ const handoff = readHandoffChange(join(out, "watch/handoff-change"), take);
 const handoffPanels = (html.match(/<section\b[^>]*>/g) ?? []).filter(tag => tag.includes(' id="handoff-change"'));
 assert.ok(handoffPanels.length === 1 && handoffPanels[0].includes(` data-handoff-digest="${handoff.digest}"`),
   "Rendered handoff exhibit and exported native receipts belong to different generations");
+const evidenceRead = readEvidenceRead(join(out, "watch/evidence-read"), join(out, "watch/delivery-dropout"), take);
+const evidencePanels = (html.match(/<section\b[^>]*>/g) ?? []).filter(tag => tag.includes(' id="evidence-read"'));
+assert.ok(evidencePanels.length === 1 && evidencePanels[0].includes(` data-evidence-read-digest="${evidenceRead.digest}"`),
+  "Rendered evidence-read exhibit and exported native receipts belong to different generations");
 console.log("Verified", verified.cameras, "replay cameras and", verified.frames, "native frames in the export.");
 const retired = (await readdir(join(web, "public"))).filter(
   (name) => !live.has(name),

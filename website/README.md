@@ -44,6 +44,8 @@ The delivery replay at `/#delivery-dropout` plays a complete porch recording bes
 
 The handoff comparison at `/#handoff-change` hands two agents the exact same root-last `fss session handoff` capsule created after importing `gate.mp4`, then adds one authorized `porch.mp4` import between the two native `fss session resume` runs. Regenerate the schema-validated receipts with `FSS_BIN_DIR=/path/to/target/debug python3 -B scripts/handoff-change.py public/watch/handoff-change` (into a new directory) and run `node --test scripts/handoff-change.test.mjs` and `node scripts/check-handoff-change-browser.mjs http://127.0.0.1:8000` to verify the changed-fields diff, invalidations and proof links.
 
+The evidence-read budget exhibit at `/#evidence-read` runs native `fss query --target evidence-hydration` (H0 summary handle and progressive H1 semantic synopsis) plus single-frame `fss-file extract` and `export-movie` over the retained porch delivery movie (`complete.mkv`) under both a tight budget (10,000 tokens, 64 KiB read cap) and a sufficient budget (25,000 tokens, 8 MiB read cap). Regenerate the schema-validated receipts and verified JPEG frame with `FSS_BIN_DIR=/path/to/target/debug python3 -B scripts/evidence-read.py public/watch/evidence-read` (into a new directory) and verify with `node --test scripts/evidence-read.test.mjs` and `node scripts/check-evidence-read-browser.mjs http://127.0.0.1:8000`.
+
 ## Regenerate the films and the measured output
 
 The films are path-traced in Blender from a frozen copy of the estate, with scanned people driven by motion capture. The steps and the asset licences are in `art/estate/README.md`, under Films. `camera_looks.py` grades and encodes each camera and writes `scene.json`.
