@@ -54,6 +54,8 @@ pub mod region;
 pub mod sensor_capsule;
 /// Deterministic `SLO-COST-002` archive cost & dated provider-pricing qualification & `GATE-040` verifier (`fss-x4a.30.67`).
 pub mod slo_cost_002;
+/// Deterministic `SLO-QUERY-001` bounded event-status query qualification & `GATE-110` verifier (`fss-x4a.30.61`).
+pub mod slo_query_001;
 pub mod temporal_verifier;
 pub mod test_event;
 mod time;
