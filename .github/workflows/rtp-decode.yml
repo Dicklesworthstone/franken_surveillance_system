@@ -23,6 +23,7 @@ on:
       - 'crates/fss-packet/**'
       - 'crates/fss-codec-h264/**'
       - 'scripts/check_rtp_decode.sh'
+      - 'scripts/package_native_debug_source.sh'
       - '.github/workflows/rtp-decode.yml'
   workflow_dispatch:
     inputs:
@@ -58,16 +59,7 @@ jobs:
         run: bash scripts/check_rtp_decode.sh format
       - name: Retain offline reproduction inputs after failure or explicit request
         if: ${{ failure() || inputs.offline_bundle }}
-        run: |
-          set -euo pipefail
-          out="$RUNNER_TEMP/rtp-offline"
-          mkdir -p "$out"
-          git rev-parse HEAD > "$out/source.commit"
-          git archive HEAD | xz -T2 -1 > "$out/source.tar.xz"
-          sysroot="$(rustup run nightly-2026-08-31 rustc --print sysroot)"
-          rustup run nightly-2026-08-31 rustc -vV > "$out/compiler.txt"
-          XZ_OPT='-T2 -1' tar -C "$sysroot" -cJf "$out/toolchain.tar.xz" bin lib
-          (cd "$out" && sha256sum source.tar.xz toolchain.tar.xz > SHA256SUMS)
+        run: bash scripts/package_native_debug_source.sh xz-toolchain "$RUNNER_TEMP/rtp-offline"
       - name: Upload offline reproduction inputs
         if: ${{ failure() || inputs.offline_bundle }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

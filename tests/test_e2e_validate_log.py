@@ -33,7 +33,8 @@ from validate_log import ValidationError, validate_file, find_log_files
 
 _TEST_SANDBOX = REPO_ROOT / "target" / "test_sandboxes"
 _TEST_SANDBOX.mkdir(parents=True, exist_ok=True)
-tempfile.tempdir = str(_TEST_SANDBOX)
+# Note: never mutate process-global `tempfile.tempdir` here; pass `dir=str(_TEST_SANDBOX)`
+# explicitly so `unittest discover` does not redirect unrelated Cargo tests inside the workspace.
 
 
 class TestValidateLog(unittest.TestCase):

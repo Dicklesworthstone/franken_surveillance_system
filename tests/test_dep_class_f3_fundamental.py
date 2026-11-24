@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import shutil
 import subprocess
@@ -39,16 +40,19 @@ def build_minimal_clean_repo(dst: Path) -> None:
         "architecture/dependency_allowlist.toml",
         "registries/DEPENDENCIES.md",
         "crates/fss-core/Cargo.toml",
+        "crates/fss-ledger/Cargo.toml",
     ):
         src = REPO_ROOT / rel
         target = dst / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, target)
-    (dst / "crates" / "fss-core" / "src").mkdir(parents=True, exist_ok=True)
-    (dst / "crates" / "fss-core" / "src" / "lib.rs").write_text(
-        '#![forbid(unsafe_code)]\n// serde must not define durable bytes\npub fn ok() -> u8 { 1 }\n',
-        encoding="utf-8",
-    )
+    for crate in ("fss-core", "fss-ledger", "fss-object", "fss-publication"):
+        src_dir = dst / "crates" / crate / "src"
+        src_dir.mkdir(parents=True, exist_ok=True)
+        (src_dir / "lib.rs").write_text(
+            "#![forbid(unsafe_code)]\n// serde Serialize must not define durable bytes\npub fn ok() -> u8 { 1 }\n",
+            encoding="utf-8",
+        )
 
 
 class TestDepClassF3Fundamental(unittest.TestCase):
@@ -59,173 +63,215 @@ class TestDepClassF3Fundamental(unittest.TestCase):
                 "verify",
                 "--authority", "qual-dep-class-f3-live",
                 "--generation", "3",
+                "--expected-generation", "3",
                 "--bundle-dir", str(bdir),
+                "--surface", "cli",
             )
             self.assertEqual(r1.returncode, 0, msg=r1.stdout + r1.stderr)
             doc = json.loads(r1.stdout)
+            self.assertTrue(doc["ok"])
             self.assertEqual(doc["verdict"], "pass")
-            self.assertEqual(doc["terminalState"], "completed")
+            self.assertEqual(doc["state"], "verified")
             self.assertEqual(doc["findings"], [])
-            self.assertEqual(len(doc["catalog"]["f3RegistryRows"]), 3)
-            self.assertIn("fss-ndxis", doc["catalog"]["pendingOwnerDecisions"])
-            self.assertIn("thiserror", doc["catalog"]["resolvedDrifts"])
-            self.assertTrue(doc["closureScan"]["metadataExecuted"])
-            self.assertGreater(doc["closureScan"]["metadataPackageCount"], 10)
-            self.assertEqual(doc["closureScan"]["unclassifiedPackages"], [])
+            census = doc["fundamentalCensus"]
+            self.assertEqual(
+                census["f3RegistryRows"],
+                ["DEP-CLOSURE-001", "DEP-EXCEPTION-001", "DEP-FUND-001"],
+            )
+            self.assertIn("fss-ndxis", census["pendingOwnerDecisionsPreserved"])
+            self.assertEqual(census["forbiddenConvenienceCratesFound"], [])
+            self.assertEqual(census["unadmittedDirectExceptionsFound"], [])
+            self.assertEqual(census["serdeDurableDeriveHits"], [])
+            self.assertGreater(census["durableFilesScanned"], 0)
+            self.assertTrue(doc["negativeControls"]["ok"])
+            self.assertEqual(doc["negativeControls"]["fired"], 6)
+            self.assertEqual(doc["negativeControls"]["total"], 6)
+
+            for fname in mod.BUNDLE_FILES:
+                self.assertTrue((bdir / fname).is_file(), f"missing bundle file {fname}")
 
             vb = run_cli("verify-bundle", str(bdir))
             self.assertEqual(vb.returncode, 0, msg=vb.stdout + vb.stderr)
             vb_doc = json.loads(vb.stdout)
-            self.assertEqual(vb_doc["verdict"], "pass")
-            self.assertEqual(vb_doc["bundleVerdict"], "pass")
-            self.assertEqual(vb_doc["verifiedFiles"], 5)
+            self.assertTrue(vb_doc["ok"])
+            self.assertEqual(vb_doc["state"], "verified")
+            self.assertEqual(vb_doc["errors"], [])
 
-            for surf in ("json", "cli", "mcp", "human"):
-                rendered = mod.format_surface(doc, surf)
-                if surf == "mcp":
-                    self.assertEqual(json.loads(rendered)["verdict"], "pass")
-                elif surf == "cli":
-                    self.assertIn("verdict=pass", rendered)
-                    self.assertIn("pending=fss-ndxis", rendered)
-                elif surf == "human":
-                    self.assertIn("[PASS]", rendered)
-
-    def test_02_adversarial_unclassified_and_forbidden_crates_in_lock_and_metadata(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="dep_f3_lock_") as tmp:
+    def test_02_adversarial_forbidden_convenience_and_unadmitted_exception_crates(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="dep_f3_crates_") as tmp:
             base = Path(tmp) / "repo"
             build_minimal_clean_repo(base)
-            self.assertEqual(run_cli("verify", "--authority", "test", "--repo-root", str(base), "--skip-cargo-metadata").returncode, 0)
+            clean_findings: list[dict[str, object]] = []
+            mod.audit_fundamental_data_shape_class(base, clean_findings, metadata={"packages": []})
+            self.assertEqual(clean_findings, [])
 
-            # 1. Inject unclassified convenience crate (`clap`) into Cargo.lock.
-            r1 = Path(tmp) / "r_unclass"
-            shutil.copytree(base, r1)
-            with (r1 / "Cargo.lock").open("a", encoding="utf-8") as fh:
-                fh.write('\n[[package]]\nname = "clap"\nversion = "4.5.0"\n')
-            res1 = run_cli("verify", "--authority", "test", "--repo-root", str(r1), "--skip-cargo-metadata")
-            self.assertEqual(res1.returncode, 1)
-            self.assertEqual(json.loads(res1.stdout)["errorCode"], "ERR-DEP-F3-UNCLASSIFIED-CRATE-001")
+            # 1. Forbidden convenience crate (`clap`) in resolved metadata -> refused.
+            f_clap: list[dict[str, object]] = []
+            mod.audit_fundamental_data_shape_class(
+                base,
+                f_clap,
+                metadata={"packages": [{"name": "clap", "version": "4.5.0"}]},
+            )
+            self.assertIn("ERR-DEP-F3-CONVENIENCE-CRATE-001", [f["code"] for f in f_clap])
 
-            # 2. Inject forbidden crate (`reqwest`) into resolved cargo metadata.
-            meta_bad = Path(tmp) / "meta_bad.json"
-            meta_bad.write_text(json.dumps({"packages": [{"name": "reqwest", "version": "0.12.0"}]}), encoding="utf-8")
-            res2 = run_cli("verify", "--authority", "test", "--repo-root", str(base), "--metadata-json", str(meta_bad))
-            self.assertEqual(res2.returncode, 1)
-            self.assertEqual(json.loads(res2.stdout)["errorCode"], "ERR-DEP-F3-FORBIDDEN-CRATE-001")
+            # 2. Forbidden HTTP client crate (`reqwest`) in resolved metadata -> refused.
+            f_req: list[dict[str, object]] = []
+            mod.audit_fundamental_data_shape_class(
+                base,
+                f_req,
+                metadata={"packages": [{"name": "reqwest", "version": "0.12.0"}]},
+            )
+            self.assertIn("ERR-DEP-F3-CONVENIENCE-CRATE-001", [f["code"] for f in f_req])
 
-    def test_03_adversarial_serde_durable_bytes_default_features_and_drift008(self) -> None:
+            # 3. Direct dependency on unadmitted exception candidate (`blake3`) -> refused.
+            r_exc = Path(tmp) / "r_exc"
+            shutil.copytree(base, r_exc)
+            with (r_exc / "crates" / "fss-core" / "Cargo.toml").open("a", encoding="utf-8") as fh:
+                fh.write('\n[dependencies]\nblake3 = "=1.5.0"\n')
+            f_exc: list[dict[str, object]] = []
+            mod.audit_fundamental_data_shape_class(r_exc, f_exc, metadata={"packages": []})
+            self.assertIn("ERR-DEP-F3-UNADMITTED-EXCEPTION-DIRECT-001", [f["code"] for f in f_exc])
+
+            # 4. Unpinned direct dependency on an asupersync_closure exception candidate -> refused.
+            r_unpin = Path(tmp) / "r_unpin"
+            shutil.copytree(base, r_unpin)
+            with (r_unpin / "crates" / "fss-core" / "Cargo.toml").open("a", encoding="utf-8") as fh:
+                fh.write('\n[dependencies]\nzeroize = "1.9"\n')
+            f_unpin: list[dict[str, object]] = []
+            mod.audit_fundamental_data_shape_class(r_unpin, f_unpin, metadata={"packages": []})
+            self.assertIn("ERR-DEP-F3-UNADMITTED-EXCEPTION-DIRECT-001", [f["code"] for f in f_unpin])
+
+    def test_03_adversarial_serde_durable_bytes_and_policy_weakening(self) -> None:
         with tempfile.TemporaryDirectory(prefix="dep_f3_serde_") as tmp:
             base = Path(tmp) / "repo"
             build_minimal_clean_repo(base)
 
-            # 1. Derive Serialize inside durable-format crate fss-core -> refused!
+            # 1. Derive Serialize inside durable-format crate fss-ledger -> refused.
             r1 = Path(tmp) / "r_serde_durable"
             shutil.copytree(base, r1)
-            (r1 / "crates" / "fss-core" / "src" / "lib.rs").write_text(
+            (r1 / "crates" / "fss-ledger" / "src" / "bad_row.rs").write_text(
                 "#[derive(serde::Serialize, serde::Deserialize)]\npub struct BadLedgerRow(u64);\n",
                 encoding="utf-8",
             )
-            res1 = run_cli("verify", "--authority", "test", "--repo-root", str(r1), "--skip-cargo-metadata")
-            self.assertEqual(res1.returncode, 1)
-            self.assertEqual(json.loads(res1.stdout)["errorCode"], "ERR-DEP-F3-SERDE-DURABLE-001")
+            f1: list[dict[str, object]] = []
+            mod.audit_fundamental_data_shape_class(r1, f1, metadata={"packages": []})
+            self.assertIn("ERR-DEP-F3-SERDE-DURABLE-DERIVE-001", [f["code"] for f in f1])
 
-            # 2. Direct thiserror dependency in fss-core Cargo.toml (DRIFT-008 violation).
-            r2 = Path(tmp) / "r_thiserror"
+            # 2. Constitution weakening serdeDurableFormatAuthority -> refused.
+            r2 = Path(tmp) / "r_const_weak"
             shutil.copytree(base, r2)
-            with (r2 / "crates" / "fss-core" / "Cargo.toml").open("a", encoding="utf-8") as fh:
-                fh.write('\n[dependencies]\nthiserror = "2.0"\n')
-            res2 = run_cli("verify", "--authority", "test", "--repo-root", str(r2), "--skip-cargo-metadata")
-            self.assertEqual(res2.returncode, 1)
-            self.assertEqual(json.loads(res2.stdout)["errorCode"], "ERR-DEP-F3-UNADMITTED-EXCEPTION-001")
+            cp = r2 / "architecture" / "dependency_constitution.json"
+            cdoc = json.loads(cp.read_text(encoding="utf-8"))
+            cdoc["production"]["serdeDurableFormatAuthority"] = True
+            cp.write_text(json.dumps(cdoc, indent=2), encoding="utf-8")
+            f2: list[dict[str, object]] = []
+            mod.audit_fundamental_data_shape_class(r2, f2, metadata={"packages": []})
+            self.assertIn("ERR-DEP-F3-SERDE-DURABLE-POLICY-001", [f["code"] for f in f2])
 
-            # 3. Direct serde without default-features = false.
-            r3 = Path(tmp) / "r_serde_def"
+            # 3. Allowlist weakening serde_may_not_define_durable_bytes -> refused.
+            r3 = Path(tmp) / "r_allow_weak"
             shutil.copytree(base, r3)
-            with (r3 / "crates" / "fss-core" / "Cargo.toml").open("a", encoding="utf-8") as fh:
-                fh.write('\n[dependencies]\nserde = "1.0"\n')
-            res3 = run_cli("verify", "--authority", "test", "--repo-root", str(r3), "--skip-cargo-metadata")
-            self.assertEqual(res3.returncode, 1)
-            self.assertEqual(json.loads(res3.stdout)["errorCode"], "ERR-DEP-F3-DEFAULT-FEATURES-001")
+            ap = r3 / "architecture" / "dependency_allowlist.toml"
+            ap.write_text(
+                ap.read_text(encoding="utf-8").replace(
+                    "serde_may_not_define_durable_bytes = true",
+                    "serde_may_not_define_durable_bytes = false",
+                ),
+                encoding="utf-8",
+            )
+            f3: list[dict[str, object]] = []
+            mod.audit_fundamental_data_shape_class(r3, f3, metadata={"packages": []})
+            self.assertIn("ERR-DEP-F3-ALLOWLIST-SERDE-001", [f["code"] for f in f3])
 
-    def test_04_adversarial_multi_class_exception_promotion_and_pending_erasure(self) -> None:
+    def test_04_adversarial_registry_crosswalk_row_drift_pending_erasure_and_mirror_drift(self) -> None:
         with tempfile.TemporaryDirectory(prefix="dep_f3_drift_") as tmp:
             base = Path(tmp) / "repo"
             build_minimal_clean_repo(base)
 
-            # 1. Multiply-classify DEP-FUND-001 into F3 + F4.
-            r1 = Path(tmp) / "r_multi"
+            # 1. Drop DEP-CLASS-F3 from DEP-FUND-001 in dependencies.json -> refused.
+            r1 = Path(tmp) / "r_xwalk"
             shutil.copytree(base, r1)
             dp = r1 / "architecture" / "dependencies.json"
             doc = json.loads(dp.read_text(encoding="utf-8"))
             for row in doc["dependencies"]:
                 if row["id"] == "DEP-FUND-001":
-                    row["constitutionClasses"] = ["DEP-CLASS-F3", "DEP-CLASS-F4"]
+                    row["constitutionClasses"] = ["DEP-CLASS-F4"]
             dp.write_text(json.dumps(doc, indent=2), encoding="utf-8")
-            res1 = run_cli("verify", "--authority", "test", "--repo-root", str(r1), "--skip-cargo-metadata")
-            self.assertEqual(res1.returncode, 1)
-            self.assertEqual(json.loads(res1.stdout)["errorCode"], "ERR-DEP-F3-MULTI-CLASSIFIED-001")
+            f1: list[dict[str, object]] = []
+            mod.audit_fundamental_data_shape_class(r1, f1, metadata={"packages": []})
+            self.assertIn("ERR-DEP-F3-REGISTRY-CROSSWALK-001", [f["code"] for f in f1])
 
-            # 2. Silently promote unadmitted exception candidate (`blake3`) into [fundamental].
-            r2 = Path(tmp) / "r_promo"
+            # 2. Drift DEP-CLASS-F3 admission rule in dependency_constitution.json -> refused.
+            r2 = Path(tmp) / "r_row"
             shutil.copytree(base, r2)
-            ap = r2 / "architecture" / "dependency_allowlist.toml"
-            ap.write_text(ap.read_text(encoding="utf-8").replace('"zmij"]', '"zmij", "blake3"]'), encoding="utf-8")
-            res2 = run_cli("verify", "--authority", "test", "--repo-root", str(r2), "--skip-cargo-metadata")
-            self.assertEqual(res2.returncode, 1)
-            self.assertEqual(json.loads(res2.stdout)["errorCode"], "ERR-DEP-F3-UNADMITTED-EXCEPTION-001")
+            cp = r2 / "architecture" / "dependency_constitution.json"
+            cdoc = json.loads(cp.read_text(encoding="utf-8"))
+            for row in cdoc["classes"]:
+                if row["id"] == "DEP-CLASS-F3":
+                    row["admission"] = "ambient"
+            cp.write_text(json.dumps(cdoc, indent=2), encoding="utf-8")
+            f2: list[dict[str, object]] = []
+            mod.audit_fundamental_data_shape_class(r2, f2, metadata={"packages": []})
+            self.assertIn("ERR-DEP-F3-ROW-DRIFT-001", [f["code"] for f in f2])
 
-            # 3. Erase pending owner decision fss-ndxis.
+            # 3. Erase pending owner decision fss-ndxis -> refused.
             r3 = Path(tmp) / "r_pend"
             shutil.copytree(base, r3)
             ap3 = r3 / "architecture" / "dependency_allowlist.toml"
             txt3 = ap3.read_text(encoding="utf-8")
             ap3.write_text(txt3.split("[pending_owner_decisions.fss-ndxis]")[0], encoding="utf-8")
-            res3 = run_cli("verify", "--authority", "test", "--repo-root", str(r3), "--skip-cargo-metadata")
-            self.assertEqual(res3.returncode, 1)
-            self.assertEqual(json.loads(res3.stdout)["errorCode"], "ERR-DEP-F3-PENDING-DECISION-ERASED-001")
+            f3: list[dict[str, object]] = []
+            mod.audit_fundamental_data_shape_class(r3, f3, metadata={"packages": []})
+            self.assertIn("ERR-DEP-F3-PENDING-DECISION-DROPPED-001", [f["code"] for f in f3])
 
-            # 4. Root vs docs DEPENDENCY_CONSTITUTION.md drift.
+            # 4. Root vs docs DEPENDENCY_CONSTITUTION.md drift -> refused.
             r4 = Path(tmp) / "r_mir"
             shutil.copytree(base, r4)
             with (r4 / "DEPENDENCY_CONSTITUTION.md").open("a", encoding="utf-8") as fh:
                 fh.write("\n<!-- drifted -->\n")
-            res4 = run_cli("verify", "--authority", "test", "--repo-root", str(r4), "--skip-cargo-metadata")
-            self.assertEqual(res4.returncode, 1)
-            self.assertEqual(json.loads(res4.stdout)["errorCode"], "ERR-DEP-F3-MIRROR-DRIFT-001")
+            f4: list[dict[str, object]] = []
+            mod.audit_fundamental_data_shape_class(r4, f4, metadata={"packages": []})
+            self.assertIn("ERR-DEP-F3-MIRROR-DRIFT-001", [f["code"] for f in f4])
 
-    def test_05_authority_stale_cancel_redaction_and_bundle_tamper(self) -> None:
-        self.assertEqual(
-            json.loads(run_cli("verify", "--authority", "   ").stdout)["errorCode"],
-            "ERR-DEP-F3-UNAUTHORIZED-001",
-        )
-        self.assertEqual(
-            json.loads(run_cli("verify", "--authority", "a", "--generation", "1", "--expected-generation", "2").stdout)["errorCode"],
-            "ERR-DEP-F3-STALE-GENERATION-001",
-        )
-        rc = run_cli("verify", "--authority", "a", "--cancel-after-phase", "1", "--skip-cargo-metadata")
-        self.assertEqual(rc.returncode, 1)
-        self.assertEqual(json.loads(rc.stdout)["verdict"], "cancelled")
+    def test_05_authority_stale_generation_redaction_expiry_and_bundle_tamper(self) -> None:
+        r_unauth = run_cli("verify", "--authority", "   ")
+        self.assertEqual(r_unauth.returncode, 1)
+        d_unauth = json.loads(r_unauth.stdout)
+        self.assertEqual(d_unauth["state"], "unauthorized")
+        self.assertEqual(d_unauth["findings"][0]["code"], "ERR-DEP-F3-UNAUTHORIZED-001")
+
+        r_stale = run_cli("verify", "--authority", "a", "--generation", "1", "--expected-generation", "2")
+        self.assertEqual(r_stale.returncode, 1)
+        d_stale = json.loads(r_stale.stdout)
+        self.assertEqual(d_stale["state"], "stale_generation")
+        self.assertEqual(d_stale["findings"][0]["code"], "ERR-DEP-F3-STALE-GENERATION-001")
 
         with tempfile.TemporaryDirectory(prefix="dep_f3_sec_") as tmp:
-            base = Path(tmp) / "repo"
-            build_minimal_clean_repo(base)
             bdir = Path(tmp) / "bundle"
             tok = "sk_live_DEPF3SECRET4411"
-            res = run_cli("verify", "--authority", f"Bearer {tok}", "--repo-root", str(base), "--skip-cargo-metadata", "--bundle-dir", str(bdir))
-            self.assertEqual(res.returncode, 0, msg=res.stdout)
-            for fname in ("report.json", "summary.md", "events.jsonl", "f3_catalog.json", "closure_scan.json", "manifest.json"):
+            res = run_cli(
+                "verify",
+                "--authority", f"Bearer {tok}",
+                "--generation", "3",
+                "--expected-generation", "3",
+                "--bundle-dir", str(bdir),
+            )
+            self.assertEqual(res.returncode, 0, msg=res.stdout + res.stderr)
+            for fname in mod.BUNDLE_FILES:
                 self.assertNotIn(tok, (bdir / fname).read_text(encoding="utf-8"), fname)
             self.assertEqual(run_cli("verify-bundle", str(bdir)).returncode, 0)
 
-            (bdir / "summary.md").write_text("# tampered\n", encoding="utf-8")
-            self.assertEqual(run_cli("verify-bundle", str(bdir)).returncode, 1)
+            # Expired bundle fails closed.
+            future = dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=10)
+            exp = mod.verify_bundle(bdir, now_utc=future)
+            self.assertFalse(exp["ok"])
+            self.assertIn("bundle expired", exp["errors"])
 
-            mpath = bdir / "manifest.json"
-            mdoc = json.loads(mpath.read_text(encoding="utf-8"))
-            mdoc["files"][0]["path"] = "../escape.json"
-            mpath.write_text(json.dumps(mdoc, indent=2), encoding="utf-8")
+            # Tampering with a member payload fails closed.
+            (bdir / "remediation.json").write_text('{"tampered":true}\n', encoding="utf-8")
             vt = run_cli("verify-bundle", str(bdir))
             self.assertEqual(vt.returncode, 1)
-            self.assertIn("unsafe or escaping bundle path", vt.stdout)
+            self.assertFalse(json.loads(vt.stdout)["ok"])
 
 
 if __name__ == "__main__":

@@ -12,6 +12,7 @@ on:
       - 'scripts/check_recording_lifecycle.sh'
       - 'scripts/check_provider_custody.sh'
       - 'scripts/check_media_probe.sh'
+      - 'scripts/check_reference_rust.sh'
       - '.github/workflows/reference-rust.yml'
   workflow_dispatch:
 
@@ -45,67 +46,25 @@ jobs:
         run: bash scripts/check_media_probe.sh
       - name: Verify digest registry declarations remain distinct from Markdown structure
         if: success() || failure()
-        run: >-
-          python3 -B tests/test_schema_validate.py
-          TestSchemaConstitutionCrossReviewRegressions.test_digest_domain_markdown_structure_is_not_a_declaration
-          TestSchemaConstitutionCrossReviewRegressions.test_digest_domains_validation_errors
-          TestSchemaConstitutionCrossReviewRegressions.test_digest_domain_names_admit_published_hyphenated_tags_only_there
+        run: bash scripts/check_reference_rust.sh digest-registry
       - name: Verify immutable native event reads with a live writer
         if: success() || failure()
-        run: |
-          event_read_exit=0
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --lib ingest::recorded_event::tests || event_read_exit=1
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --test package_event_reader_contract || event_read_exit=1
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --test long_event_replay_immutable_contract || event_read_exit=1
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-cli --test recorded_event_cli_contract || event_read_exit=1
-          exit "$event_read_exit"
+        run: bash scripts/check_reference_rust.sh event-read
       - name: Verify immutable historical health metadata inspection
         if: success() || failure()
-        run: |
-          health_read_exit=0
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --lib ingest::historical_health::tests || health_read_exit=1
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-cli --test historical_health_cli || health_read_exit=1
-          exit "$health_read_exit"
+        run: bash scripts/check_reference_rust.sh health-read
       - name: Verify canonical retained source inventory and transport parity
         if: success() || failure()
-        run: |
-          sources_exit=0
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --lib agent_orient::tests || sources_exit=1
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --test agent_sources_contract || sources_exit=1
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-cli --bin fss-mcp --test sources_query_cli_contract || sources_exit=1
-          exit "$sources_exit"
+        run: bash scripts/check_reference_rust.sh sources
       - name: Verify immutable event explanations and source-loss counterfactuals
         if: success() || failure()
-        run: |
-          explanation_exit=0
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --test agent_event_changes_contract || explanation_exit=1
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-cli --lib event_counterfactual:: || explanation_exit=1
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-cli --bin fss-mcp --test explain_fusion_cli_contract --test event_counterfactual_cli_contract || explanation_exit=1
-          exit "$explanation_exit"
+        run: bash scripts/check_reference_rust.sh explanations
       - name: Verify durable event metadata hydration
         if: success() || failure()
-        run: |
-          hydration_exit=0
-          python3 scripts/agent_hydration_profile_checker.py || hydration_exit=1
-          python3 -m unittest discover -s tests -p test_json_instance_validate.py || hydration_exit=1
-          python3 -m unittest discover -s tests -p test_agent_hydration_profile_checker.py || hydration_exit=1
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-core --lib contract_basis::hydration_profile_tests || hydration_exit=1
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --test agent_event_hydration_contract || hydration_exit=1
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --lib deployment_session::evidence_hydration::tests || hydration_exit=1
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --lib agent_session::checkpoint::journal::disclosure::tests || hydration_exit=1
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-cli --lib event_hydration_query_cmd:: || hydration_exit=1
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-cli --test event_hydration_query_cli_contract || hydration_exit=1
-          exit "$hydration_exit"
+        run: bash scripts/check_reference_rust.sh hydration
       - name: Verify immutable perception reads and canonical CLI/MCP parity
         if: success() || failure()
-        run: |
-          qsr_exit=0
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --lib ingest::qsr_observations::tests || qsr_exit=1
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --test package_zones_contract health::qsr || qsr_exit=1
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --test qsr_observations_existing_contract --test qsr_observations_immutable_contract --test agent_qsr_contract --test agent_tracks_contract --test agent_report_catalog_contract || qsr_exit=1
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-cli --bin fss-mcp || qsr_exit=1
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-cli --test qsr_query_cli_contract --test tracks_query_cli_contract --test report_catalog_query_cli_contract || qsr_exit=1
-          exit "$qsr_exit"
+        run: bash scripts/check_reference_rust.sh qsr-parity
       - name: Verify native recorder replay and durable receipts
         if: success() || failure()
         run: bash scripts/check_recording_lifecycle.sh replay
@@ -117,36 +76,13 @@ jobs:
         run: cargo +nightly-2026-08-31 test --no-fail-fast --locked --offline -p fss-runtime --all-targets --all-features
       - name: Verify retained screened review lifecycle and private delivery
         if: success() || failure()
-        run: |
-          review_exit=0
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-core --test review_delivery_record_contract || review_exit=1
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --lib review_media:: || review_exit=1
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --test review_media_contract || review_exit=1
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-cli --bin fss-export review:: || review_exit=1
-          exit "$review_exit"
+        run: bash scripts/check_reference_rust.sh review
       - name: Verify retained ONVIF RTP metadata and operator commands
         if: success() || failure()
-        run: |
-          metadata_exit=0
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-packet --test onvif_metadata_receiver_contract || metadata_exit=1
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --test onvif_rtp_metadata_custody || metadata_exit=1
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-cli --bin fss-onvif-metadata --test onvif_rtp_metadata_cli || metadata_exit=1
-          exit "$metadata_exit"
+        run: bash scripts/check_reference_rust.sh onvif-metadata
       - name: Verify custody budgets, cold effects and retained native supervision
         if: success() || failure()
-        run: |
-          activity_exit=0
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-object --test effect_journal_contract --test spool_read_budget || activity_exit=1
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --test recorded_activity_contract || activity_exit=1
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-cli --bin fss-infer --test recorded_activity_cli_contract --test evidence_activity_contract || activity_exit=1
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --lib agent_session::checkpoint::journal::supervision:: || activity_exit=1
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --lib ingest::historical_health::exposure:: || activity_exit=1
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --lib alert::source_health:: || activity_exit=1
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-cli --lib json_input:: || activity_exit=1
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-cli --lib supervisor::retained:: || activity_exit=1
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-cli --lib custody_review:: || activity_exit=1
-          cargo +nightly-2026-08-31 test --no-fail-fast --locked --offline -p fss-cli --test supervisor_retained_contract --test supervisor_e2e_contract --test query_surface_contract || activity_exit=1
-          exit "$activity_exit"
+        run: bash scripts/check_reference_rust.sh activity
       - name: Verify event replay admission and approved recovery rehearsal
         if: success() || failure()
         run: cargo +nightly-2026-08-31 test --no-fail-fast --locked --offline -p fss-cli --bin fss-event --bin fss-replay-dwell --test agent_rehearsal_contract
@@ -158,15 +94,9 @@ jobs:
         run: cargo +nightly-2026-08-31 test --locked --offline -p fss-cli --test archive_upload_journal_cli
       - name: Verify original and reviewed event footage export and offline custody
         if: success() || failure()
-        run: |
-          export_exit=0
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --test original_media_export_contract || export_exit=1
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-cli --bin fss-export --bin fss-review --test rtsp_event_media_export_cli || export_exit=1
-          exit "$export_exit"
+        run: bash scripts/check_reference_rust.sh export
       - name: Verify deployment status inventory and bounded admission
-        run: |
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --lib deployment_status::tests
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-cli --test status_real_root
+        run: bash scripts/check_reference_rust.sh status
       - name: Verify exact continuation compatibility
         run: cargo +nightly-2026-08-31 test --locked --offline -p fss-core --lib continuation::tests
       - name: Verify bounded context expansion bindings
@@ -176,57 +106,25 @@ jobs:
       - name: Verify backup operator commands and historical inspection
         run: cargo +nightly-2026-08-31 test --locked --offline -p fss-cli --test deployment_backup_cli
       - name: Verify existing session and restored-effect boundaries
-        run: 'cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --lib deployment_session::'
+        run: bash scripts/check_reference_rust.sh deployment-session
       - name: Verify exclusive writer lifetimes and recovery
         if: success() || failure()
-        run: |
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-object --test staging_spool_contract --test staging_spool_io_faults
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-publication --test lock_lifetime_contract --test root_last_publication_contract --test local_publication_io_faults
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --test reference_deployment_recovery_contract --test reference_deployment_contract --test activity_belief_contract
+        run: bash scripts/check_reference_rust.sh writer-recovery
       - name: Verify fresh camera liveness and stale-heartbeat handling
         if: success() || failure()
-        run: |
-          discovery_exit=0
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --test discovery_watchdog_contract || discovery_exit=1
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --lib discovery::retained_liveness || discovery_exit=1
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --lib network_outage_and_rediscovery_cannot_reuse_a_prior_absence_witness || discovery_exit=1
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --lib overlapping_prior_liveness_cannot_be_hidden_by_a_new_coverage_basis || discovery_exit=1
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-cli --bin fss-discover || discovery_exit=1
-          exit "$discovery_exit"
+        run: bash scripts/check_reference_rust.sh discovery-liveness
       - name: Verify retained native frame localization and owner command
         if: success() || failure()
-        run: |
-          localization_exit=0
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --test recorded_twin_localization_contract || localization_exit=1
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-cli --bin fss-file --test retained_localization_cli || localization_exit=1
-          exit "$localization_exit"
+        run: bash scripts/check_reference_rust.sh localization
       - name: Verify whole-recording dwell and retained detector replay
         if: success() || failure()
-        run: |
-          dwell_exit=0
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --lib ingest::long_dwell::tests || dwell_exit=1
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --lib ingest::long_dwell_replay::tests || dwell_exit=1
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --lib ingest::long_event_replay:: || dwell_exit=1
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-cli --test watch_stream_detector_cli --test watch_stream_dwell_cli --test long_event_replay_cli || dwell_exit=1
-          exit "$dwell_exit"
+        run: bash scripts/check_reference_rust.sh dwell
       - name: Verify bounded event queries
         run: cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --lib agent_query::tests
       - name: Verify protected deployment orientation
         run: cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --lib agent_orient::tests
       - name: Verify bounded follow waits and exact CLI/MCP deltas
-        run: |
-          follow_exit=0
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --lib agent_follow:: || follow_exit=1
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --test follow_wait_partitioned_custody_contract || follow_exit=1
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --test follow_replay_contract || follow_exit=1
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --test follow_session_delivery_contract || follow_exit=1
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --lib agent_session::checkpoint::journal::follow::tests || follow_exit=1
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-cli --lib follow_cmd:: || follow_exit=1
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-cli --bin fss-mcp || follow_exit=1
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-cli --test follow_cli_contract || follow_exit=1
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-cli --test follow_subscription_cli_contract || follow_exit=1
-          cargo +nightly-2026-08-31 test --no-fail-fast --locked --offline -p fss-cli --test session_cli_contract --test mcp_cli_contract --test mcp_session_lifecycle_contract --test investigate_cli_contract --test mcp_investigation_contract --test mcp_coordination_contract --test work_claim_cli_contract --test finding_cli_contract --test mcp_control_contract --test agent_effect_cli_contract --test mcp_feedback_contract || follow_exit=1
-          exit "$follow_exit"
+        run: bash scripts/check_reference_rust.sh follow
       - name: Verify query CLI, library and MCP parity
         if: success() || failure()
         run: cargo +nightly-2026-08-31 test --locked --offline -p fss-cli --test query_surface_contract
@@ -242,125 +140,16 @@ jobs:
         run: bash scripts/qualify.sh --lane rust
       - name: Check bounded follow source formatting
         if: always()
-        run: >-
-          rustup run nightly-2026-08-31 rustfmt --check --edition 2024 --config skip_children=true
-          crates/fss-object/src/lib.rs
-          crates/fss-object/src/spool/capability.rs
-          crates/fss-object/src/spool/mod.rs
-          crates/fss-object/tests/staging_spool_io_faults.rs
-          crates/fss-publication/src/local/mod.rs
-          crates/fss-publication/tests/lock_lifetime_contract.rs
-          crates/fss-reference/src/deployment_session.rs
-          crates/fss-reference/src/reference_deployment.rs
-          crates/fss-reference/tests/reference_deployment_recovery_contract.rs
-          crates/fss-reference/src/agent_follow.rs
-          crates/fss-reference/src/agent_follow/replay.rs
-          crates/fss-reference/tests/follow_replay_contract.rs
-          crates/fss-reference/src/deployment_session/follow.rs
-          crates/fss-reference/src/agent_session/checkpoint/journal/follow.rs
-          crates/fss-reference/src/agent_session/checkpoint/journal/follow/tests.rs
-          crates/fss-reference/tests/follow_session_delivery_contract.rs
-          crates/fss-cli/src/follow_cmd/subscription.rs
-          crates/fss-cli/tests/follow_subscription_cli_contract.rs
-          crates/fss-reference/src/agent_follow/wait.rs
-          crates/fss-reference/src/agent_follow/wait/custody.rs
-          crates/fss-reference/src/agent_follow/wait/custody/recorded.rs
-          crates/fss-reference/src/agent_follow/wait/tests.rs
-          crates/fss-reference/tests/follow_wait_partitioned_custody_contract.rs
-          crates/fss-cli/src/follow_cmd.rs
-          crates/fss-cli/src/follow_cmd/wait.rs
-          crates/fss-cli/src/follow_cmd/wait/tests.rs
-          crates/fss-cli/src/fss_cmd.rs
-          crates/fss-cli/src/session_cmd.rs
-          crates/fss-cli/src/bin/fss-mcp.rs
-          crates/fss-cli/tests/mcp_session_lifecycle_contract.rs
-          crates/fss-cli/src/orient_cmd.rs
-          crates/fss-cli/src/bin/fss_mcp/server.rs
-          crates/fss-cli/src/bin/fss_mcp/json.rs
-          crates/fss-cli/src/bin/fss_mcp/investigate.rs
-          crates/fss-cli/src/bin/fss_mcp/coordination.rs
-          crates/fss-cli/src/bin/fss_mcp/control.rs
-          crates/fss-cli/src/bin/fss_mcp/feedback.rs
-          crates/fss-cli/tests/mcp_feedback_contract.rs
-          crates/fss-cli/src/effect_cmd.rs
-          crates/fss-reference/src/deployment_session/plan.rs
-          crates/fss-cli/tests/mcp_control_contract.rs
-          crates/fss-cli/tests/agent_effect_cli_contract.rs
-          crates/fss-cli/tests/agent_rehearsal_contract.rs
-          crates/fss-cli/tests/mcp_investigation_contract.rs
-          crates/fss-cli/tests/mcp_investigation_contract/wire.rs
-          crates/fss-cli/tests/mcp_coordination_contract.rs
-          crates/fss-cli/tests/finding_cli_contract.rs
-          crates/fss-reference/src/deployment_session/findings.rs
-          crates/fss-cli/tests/follow_cli_contract.rs
-          crates/fss-core/tests/context_expansion_binding_contract.rs
+        run: bash scripts/check_reference_rust.sh fmt-follow
       - name: Check formatting of changed reference sources
         if: always()
         run: rustup run nightly-2026-08-31 rustfmt --check --edition 2024 --config skip_children=true crates/fss-cli/src/bin/fss-backup.rs crates/fss-cli/src/bin/fss-backup/agent_report.rs crates/fss-cli/src/bin/fss-import-rtsp.rs crates/fss-cli/src/bin/fss-import-rtsp/driver.rs crates/fss-cli/src/bin/fss-import-rtsp/plan.rs crates/fss-cli/src/bin/fss-import-rtsp/tests.rs crates/fss-cli/tests/deployment_backup_cli.rs crates/fss-cli/tests/query_surface_contract.rs crates/fss-cli/tests/rtsp_catalog_import_cli.rs crates/fss-core/src/agent_query_plan.rs crates/fss-core/src/continuation.rs crates/fss-reference/examples/fingerprint_lan.rs crates/fss-reference/src/agent_orient.rs crates/fss-reference/src/agent_orient/tests.rs crates/fss-reference/src/agent_query.rs crates/fss-reference/src/agent_query/tests.rs crates/fss-reference/src/agent_session/checkpoint/journal.rs crates/fss-reference/src/agent_session/checkpoint/journal/workspace.rs crates/fss-reference/src/agent_session/workspace.rs crates/fss-reference/src/deployment_backup.rs crates/fss-reference/src/deployment_backup/agent.rs crates/fss-reference/src/deployment_backup/io.rs crates/fss-reference/src/deployment_backup/manifest.rs crates/fss-reference/src/deployment_backup/snapshot.rs crates/fss-reference/src/deployment_backup/transfer.rs crates/fss-reference/src/deployment_session.rs crates/fss-reference/src/ingest/file_adapter.rs crates/fss-reference/src/ingest/retained.rs crates/fss-reference/src/ingest/retained/root_binding.rs crates/fss-reference/src/ingest/rtsp_import.rs crates/fss-reference/src/ingest/rtsp_import/catalog.rs crates/fss-reference/src/ingest/rtsp_import/catalog_provenance.rs crates/fss-reference/src/ingest/rtsp_import/provenance.rs crates/fss-reference/src/ingest/rtsp_import/publication.rs crates/fss-reference/src/rtsp/recording_catalog.rs crates/fss-reference/tests/deployment_backup_contract.rs crates/fss-reference/tests/deployment_backup_contract/agent.rs crates/fss-reference/tests/recording_support/mod.rs crates/fss-reference/tests/rtsp_catalog_import_contract.rs
       - name: Check retained localization source formatting
         if: always()
-        run: >-
-          rustup run nightly-2026-08-31 rustfmt --check --edition 2024 --config skip_children=true
-          crates/fss-reference/src/ingest/twin_localization.rs
-          crates/fss-reference/src/ingest/twin_localization/receipt.rs
-          crates/fss-reference/src/ingest/twin_localization/retained.rs
-          crates/fss-reference/src/ingest/twin_localization/retained/wire.rs
-          crates/fss-reference/tests/recorded_twin_localization/retained.rs
-          crates/fss-reference/tests/recorded_twin_localization/archive_fixture.rs
-          crates/fss-reference/src/ingest/mod.rs
-          crates/fss-reference/tests/recorded_twin_localization_contract.rs
-          crates/fss-cli/src/bin/fss-file.rs
-          crates/fss-cli/src/bin/fss-file/localize.rs
-          crates/fss-cli/src/bin/fss-file/localization_replay.rs
-          crates/fss-cli/tests/retained_localization_cli.rs
-          crates/fss-reference/tests/reference_deployment_contract.rs
+        run: bash scripts/check_reference_rust.sh fmt-localization
       - name: Check retained liveness source formatting
         if: always()
-        run: >-
-          rustup run nightly-2026-08-31 rustfmt --check --edition 2024 --config skip_children=true
-          crates/fss-reference/src/discovery/mod.rs
-          crates/fss-reference/src/discovery/retained_liveness.rs
-          crates/fss-reference/src/discovery/retained_liveness/tests.rs
-          crates/fss-reference/src/reference_deployment.rs
-          crates/fss-reference/src/agent_orient.rs
-          crates/fss-reference/src/agent_orient/liveness.rs
-          crates/fss-reference/src/meaningful_delta.rs
-          crates/fss-reference/src/ingest/source_coverage/tests.rs
-          crates/fss-cli/src/bin/fss-discover.rs
-          crates/fss-cli/src/bin/fss-discover/liveness.rs
+        run: bash scripts/check_reference_rust.sh fmt-liveness
       - name: Check cold dwell replay source formatting
         if: always()
-        run: >-
-          rustup run nightly-2026-08-31 rustfmt --check --edition 2024 --config skip_children=true
-          crates/fss-reference/src/ingest/long_dwell.rs
-          crates/fss-reference/src/ingest/long_dwell/incremental.rs
-          crates/fss-reference/src/ingest/long_dwell/tests.rs
-          crates/fss-reference/src/ingest/long_dwell/tests/incremental.rs
-          crates/fss-reference/src/ingest/long_event_replay.rs
-          crates/fss-reference/src/ingest/long_event_replay/watch.rs
-          crates/fss-reference/src/ingest/long_event_replay/dwell.rs
-          crates/fss-cli/src/bin/fss-event/replay.rs
-          crates/fss-cli/src/bin/fss-event/replay/tests.rs
-          crates/fss-cli/src/bin/fss-event.rs
-          crates/fss-cli/src/bin/fss-event/watch.rs
-          crates/fss-cli/src/bin/fss-event/watch/incremental.rs
-          crates/fss-cli/tests/watch_stream_dwell_cli.rs
-          crates/fss-cli/tests/watch_stream_dwell_cli/incremental.rs
-          crates/fss-reference/src/ingest/long_event_replay/tests.rs
-          crates/fss-reference/src/ingest/long_event_replay/tests/dwell.rs
-          crates/fss-cli/tests/long_event_replay_cli.rs
-          crates/fss-cli/tests/long_event_replay_cli/dwell.rs
-          crates/fss-cli/src/event_fusion/dwell/tests.rs
-          crates/fss-cli/src/event_fusion/dwell/tests/native.rs
-          crates/fss-cli/src/event_fusion/render.rs
-          crates/fss-cli/tests/event_fusion_cli.rs
-          crates/fss-cli/tests/watch_stream_detector_cli/fusion.rs
-          crates/fss-cli/tests/watch_stream_detector_cli/fusion/dwell.rs
-          crates/fss-cli/tests/watch_stream_dwell_cli/incremental/classifier.rs
-          crates/fss-cli/tests/watch_stream_dwell_cli/fusion/incremental.rs
-          crates/fss-cli/tests/watch_stream_dwell_cli/incremental/health.rs
-          crates/fss-reference/src/ingest/long_dwell/health.rs
-          crates/fss-reference/src/ingest/long_dwell/health_tests.rs
-          crates/fss-reference/src/ingest/long_dwell/health_tests/incremental.rs
-          crates/fss-reference/src/ingest/long_dwell/classify.rs
-          crates/fss-reference/src/ingest/long_dwell/tests/classify.rs
+        run: bash scripts/check_reference_rust.sh fmt-dwell

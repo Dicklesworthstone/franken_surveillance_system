@@ -1,0 +1,331 @@
+#!/usr/bin/env bash
+# Shared supplementary reference Rust regression and formatting driver.
+# Keeps all multi-command test orchestration in-tree so .github/workflows/reference-rust.yml
+# remains a portable executable specification with no inline logic (FSS-193).
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+TOOLCHAIN_CHANNEL="${FSS_TOOLCHAIN_CHANNEL:-nightly-2026-08-31}"
+TOOLCHAIN="+${TOOLCHAIN_CHANNEL}"
+STAGE="${1:-all}"
+
+run_digest_registry() {
+  python3 -B tests/test_schema_validate.py \
+    TestSchemaConstitutionCrossReviewRegressions.test_digest_domain_markdown_structure_is_not_a_declaration \
+    TestSchemaConstitutionCrossReviewRegressions.test_digest_domains_validation_errors \
+    TestSchemaConstitutionCrossReviewRegressions.test_digest_domain_names_admit_published_hyphenated_tags_only_there
+}
+
+run_event_read() {
+  local status=0
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --lib ingest::recorded_event::tests || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --test package_event_reader_contract || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --test long_event_replay_immutable_contract || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --test recorded_event_cli_contract || status=1
+  return "${status}"
+}
+
+run_health_read() {
+  local status=0
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --lib ingest::historical_health::tests || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --test historical_health_cli || status=1
+  return "${status}"
+}
+
+run_sources() {
+  local status=0
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --lib agent_orient::tests || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --test agent_sources_contract || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --bin fss-mcp --test sources_query_cli_contract || status=1
+  return "${status}"
+}
+
+run_explanations() {
+  local status=0
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --test agent_event_changes_contract || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --lib event_counterfactual:: || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --bin fss-mcp --test explain_fusion_cli_contract --test event_counterfactual_cli_contract || status=1
+  return "${status}"
+}
+
+run_hydration() {
+  local status=0
+  python3 scripts/agent_hydration_profile_checker.py || status=1
+  python3 -m unittest discover -s tests -p test_json_instance_validate.py || status=1
+  python3 -m unittest discover -s tests -p test_agent_hydration_profile_checker.py || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-core --lib contract_basis::hydration_profile_tests || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --test agent_event_hydration_contract || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --lib deployment_session::evidence_hydration::tests || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --lib agent_session::checkpoint::journal::disclosure::tests || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --lib event_hydration_query_cmd:: || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --test event_hydration_query_cli_contract || status=1
+  return "${status}"
+}
+
+run_qsr_parity() {
+  local status=0
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --lib ingest::qsr_observations::tests || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --test package_zones_contract health::qsr || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --test qsr_observations_existing_contract --test qsr_observations_immutable_contract --test agent_qsr_contract --test agent_tracks_contract --test agent_report_catalog_contract || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --bin fss-mcp || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --test qsr_query_cli_contract --test tracks_query_cli_contract --test report_catalog_query_cli_contract || status=1
+  return "${status}"
+}
+
+run_review() {
+  local status=0
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-core --test review_delivery_record_contract || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --lib review_media:: || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --test review_media_contract || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --bin fss-export review:: || status=1
+  return "${status}"
+}
+
+run_onvif_metadata() {
+  local status=0
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-packet --test onvif_metadata_receiver_contract || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --test onvif_rtp_metadata_custody || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --bin fss-onvif-metadata --test onvif_rtp_metadata_cli || status=1
+  return "${status}"
+}
+
+run_activity() {
+  local status=0
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-object --test effect_journal_contract --test spool_read_budget || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --test recorded_activity_contract || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --bin fss-infer --test recorded_activity_cli_contract --test evidence_activity_contract || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --lib agent_session::checkpoint::journal::supervision:: || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --lib ingest::historical_health::exposure:: || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --lib alert::source_health:: || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --lib json_input:: || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --lib supervisor::retained:: || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --lib custody_review:: || status=1
+  cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-cli --test supervisor_retained_contract --test supervisor_e2e_contract --test query_surface_contract || status=1
+  return "${status}"
+}
+
+run_export() {
+  local status=0
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --test original_media_export_contract || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --bin fss-export --bin fss-review --test rtsp_event_media_export_cli || status=1
+  return "${status}"
+}
+
+run_status() {
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --lib deployment_status::tests
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --test status_real_root
+}
+
+run_deployment_session() {
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --lib deployment_session::
+}
+
+run_writer_recovery() {
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-object --test staging_spool_contract --test staging_spool_io_faults
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-publication --test lock_lifetime_contract --test root_last_publication_contract --test local_publication_io_faults
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --test reference_deployment_recovery_contract --test reference_deployment_contract --test activity_belief_contract
+}
+
+run_discovery_liveness() {
+  local status=0
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --test discovery_watchdog_contract || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --lib discovery::retained_liveness || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --lib network_outage_and_rediscovery_cannot_reuse_a_prior_absence_witness || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --lib overlapping_prior_liveness_cannot_be_hidden_by_a_new_coverage_basis || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --bin fss-discover || status=1
+  return "${status}"
+}
+
+run_localization() {
+  local status=0
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --test recorded_twin_localization_contract || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --bin fss-file --test retained_localization_cli || status=1
+  return "${status}"
+}
+
+run_dwell() {
+  local status=0
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --lib ingest::long_dwell::tests || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --lib ingest::long_dwell_replay::tests || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --lib ingest::long_event_replay:: || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --test watch_stream_detector_cli --test watch_stream_dwell_cli --test long_event_replay_cli || status=1
+  return "${status}"
+}
+
+run_follow() {
+  local status=0
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --lib agent_follow:: || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --test follow_wait_partitioned_custody_contract || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --test follow_replay_contract || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --test follow_session_delivery_contract || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --lib agent_session::checkpoint::journal::follow::tests || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --lib follow_cmd:: || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --bin fss-mcp || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --test follow_cli_contract || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --test follow_subscription_cli_contract || status=1
+  cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-cli --test session_cli_contract --test mcp_cli_contract --test mcp_session_lifecycle_contract --test investigate_cli_contract --test mcp_investigation_contract --test mcp_coordination_contract --test work_claim_cli_contract --test finding_cli_contract --test mcp_control_contract --test agent_effect_cli_contract --test mcp_feedback_contract || status=1
+  return "${status}"
+}
+
+run_fmt_follow() {
+  rustup run "${TOOLCHAIN_CHANNEL}" rustfmt --check --edition 2024 --config skip_children=true \
+    crates/fss-object/src/lib.rs \
+    crates/fss-object/src/spool/capability.rs \
+    crates/fss-object/src/spool/mod.rs \
+    crates/fss-object/tests/staging_spool_io_faults.rs \
+    crates/fss-publication/src/local/mod.rs \
+    crates/fss-publication/tests/lock_lifetime_contract.rs \
+    crates/fss-reference/src/deployment_session.rs \
+    crates/fss-reference/src/reference_deployment.rs \
+    crates/fss-reference/tests/reference_deployment_recovery_contract.rs \
+    crates/fss-reference/src/agent_follow.rs \
+    crates/fss-reference/src/agent_follow/replay.rs \
+    crates/fss-reference/tests/follow_replay_contract.rs \
+    crates/fss-reference/src/deployment_session/follow.rs \
+    crates/fss-reference/src/agent_session/checkpoint/journal/follow.rs \
+    crates/fss-reference/src/agent_session/checkpoint/journal/follow/tests.rs \
+    crates/fss-reference/tests/follow_session_delivery_contract.rs \
+    crates/fss-cli/src/follow_cmd/subscription.rs \
+    crates/fss-cli/tests/follow_subscription_cli_contract.rs \
+    crates/fss-reference/src/agent_follow/wait.rs \
+    crates/fss-reference/src/agent_follow/wait/custody.rs \
+    crates/fss-reference/src/agent_follow/wait/custody/recorded.rs \
+    crates/fss-reference/src/agent_follow/wait/tests.rs \
+    crates/fss-reference/tests/follow_wait_partitioned_custody_contract.rs \
+    crates/fss-cli/src/follow_cmd.rs \
+    crates/fss-cli/src/follow_cmd/wait.rs \
+    crates/fss-cli/src/follow_cmd/wait/tests.rs \
+    crates/fss-cli/src/fss_cmd.rs \
+    crates/fss-cli/src/session_cmd.rs \
+    crates/fss-cli/src/bin/fss-mcp.rs \
+    crates/fss-cli/tests/mcp_session_lifecycle_contract.rs \
+    crates/fss-cli/src/orient_cmd.rs \
+    crates/fss-cli/src/bin/fss_mcp/server.rs \
+    crates/fss-cli/src/bin/fss_mcp/json.rs \
+    crates/fss-cli/src/bin/fss_mcp/investigate.rs \
+    crates/fss-cli/src/bin/fss_mcp/coordination.rs \
+    crates/fss-cli/src/bin/fss_mcp/control.rs \
+    crates/fss-cli/src/bin/fss_mcp/feedback.rs \
+    crates/fss-cli/tests/mcp_feedback_contract.rs \
+    crates/fss-cli/src/effect_cmd.rs \
+    crates/fss-reference/src/deployment_session/plan.rs \
+    crates/fss-cli/tests/mcp_control_contract.rs \
+    crates/fss-cli/tests/agent_effect_cli_contract.rs \
+    crates/fss-cli/tests/agent_rehearsal_contract.rs \
+    crates/fss-cli/tests/mcp_investigation_contract.rs \
+    crates/fss-cli/tests/mcp_investigation_contract/wire.rs \
+    crates/fss-cli/tests/mcp_coordination_contract.rs \
+    crates/fss-cli/tests/finding_cli_contract.rs \
+    crates/fss-reference/src/deployment_session/findings.rs \
+    crates/fss-cli/tests/follow_cli_contract.rs \
+    crates/fss-core/tests/context_expansion_binding_contract.rs
+}
+
+run_fmt_localization() {
+  rustup run "${TOOLCHAIN_CHANNEL}" rustfmt --check --edition 2024 --config skip_children=true \
+    crates/fss-reference/src/ingest/twin_localization.rs \
+    crates/fss-reference/src/ingest/twin_localization/receipt.rs \
+    crates/fss-reference/src/ingest/twin_localization/retained.rs \
+    crates/fss-reference/src/ingest/twin_localization/retained/wire.rs \
+    crates/fss-reference/tests/recorded_twin_localization/retained.rs \
+    crates/fss-reference/tests/recorded_twin_localization/archive_fixture.rs \
+    crates/fss-reference/src/ingest/mod.rs \
+    crates/fss-reference/tests/recorded_twin_localization_contract.rs \
+    crates/fss-cli/src/bin/fss-file.rs \
+    crates/fss-cli/src/bin/fss-file/localize.rs \
+    crates/fss-cli/src/bin/fss-file/localization_replay.rs \
+    crates/fss-cli/tests/retained_localization_cli.rs \
+    crates/fss-reference/tests/reference_deployment_contract.rs
+}
+
+run_fmt_liveness() {
+  rustup run "${TOOLCHAIN_CHANNEL}" rustfmt --check --edition 2024 --config skip_children=true \
+    crates/fss-reference/src/discovery/mod.rs \
+    crates/fss-reference/src/discovery/retained_liveness.rs \
+    crates/fss-reference/src/discovery/retained_liveness/tests.rs \
+    crates/fss-reference/src/reference_deployment.rs \
+    crates/fss-reference/src/agent_orient.rs \
+    crates/fss-reference/src/agent_orient/liveness.rs \
+    crates/fss-reference/src/meaningful_delta.rs \
+    crates/fss-reference/src/ingest/source_coverage/tests.rs \
+    crates/fss-cli/src/bin/fss-discover.rs \
+    crates/fss-cli/src/bin/fss-discover/liveness.rs
+}
+
+run_fmt_dwell() {
+  rustup run "${TOOLCHAIN_CHANNEL}" rustfmt --check --edition 2024 --config skip_children=true \
+    crates/fss-reference/src/ingest/long_dwell.rs \
+    crates/fss-reference/src/ingest/long_dwell/incremental.rs \
+    crates/fss-reference/src/ingest/long_dwell/tests.rs \
+    crates/fss-reference/src/ingest/long_dwell/tests/incremental.rs \
+    crates/fss-reference/src/ingest/long_event_replay.rs \
+    crates/fss-reference/src/ingest/long_event_replay/watch.rs \
+    crates/fss-reference/src/ingest/long_event_replay/dwell.rs \
+    crates/fss-cli/src/bin/fss-event/replay.rs \
+    crates/fss-cli/src/bin/fss-event/replay/tests.rs \
+    crates/fss-cli/src/bin/fss-event.rs \
+    crates/fss-cli/src/bin/fss-event/watch.rs \
+    crates/fss-cli/src/bin/fss-event/watch/incremental.rs \
+    crates/fss-cli/tests/watch_stream_dwell_cli.rs \
+    crates/fss-cli/tests/watch_stream_dwell_cli/incremental.rs \
+    crates/fss-reference/src/ingest/long_event_replay/tests.rs \
+    crates/fss-reference/src/ingest/long_event_replay/tests/dwell.rs \
+    crates/fss-cli/tests/long_event_replay_cli.rs \
+    crates/fss-cli/tests/long_event_replay_cli/dwell.rs \
+    crates/fss-cli/src/event_fusion/dwell/tests.rs \
+    crates/fss-cli/src/event_fusion/dwell/tests/native.rs \
+    crates/fss-cli/src/event_fusion/render.rs \
+    crates/fss-cli/tests/event_fusion_cli.rs \
+    crates/fss-cli/tests/watch_stream_detector_cli/fusion.rs \
+    crates/fss-cli/tests/watch_stream_detector_cli/fusion/dwell.rs \
+    crates/fss-cli/tests/watch_stream_dwell_cli/incremental/classifier.rs \
+    crates/fss-cli/tests/watch_stream_dwell_cli/fusion/incremental.rs \
+    crates/fss-cli/tests/watch_stream_dwell_cli/incremental/health.rs \
+    crates/fss-reference/src/ingest/long_dwell/health.rs \
+    crates/fss-reference/src/ingest/long_dwell/health_tests.rs \
+    crates/fss-reference/src/ingest/long_dwell/health_tests/incremental.rs \
+    crates/fss-reference/src/ingest/long_dwell/classify.rs \
+    crates/fss-reference/src/ingest/long_dwell/tests/classify.rs
+}
+
+case "${STAGE}" in
+  digest-registry) run_digest_registry ;;
+  event-read) run_event_read ;;
+  health-read) run_health_read ;;
+  sources) run_sources ;;
+  explanations) run_explanations ;;
+  hydration) run_hydration ;;
+  qsr-parity) run_qsr_parity ;;
+  review) run_review ;;
+  onvif-metadata) run_onvif_metadata ;;
+  activity) run_activity ;;
+  export) run_export ;;
+  status) run_status ;;
+  deployment-session) run_deployment_session ;;
+  writer-recovery) run_writer_recovery ;;
+  discovery-liveness) run_discovery_liveness ;;
+  localization) run_localization ;;
+  dwell) run_dwell ;;
+  follow) run_follow ;;
+  fmt-follow) run_fmt_follow ;;
+  fmt-localization) run_fmt_localization ;;
+  fmt-liveness) run_fmt_liveness ;;
+  fmt-dwell) run_fmt_dwell ;;
+  all)
+    overall=0
+    for fn in \
+      run_digest_registry run_event_read run_health_read run_sources run_explanations \
+      run_hydration run_qsr_parity run_review run_onvif_metadata run_activity \
+      run_export run_status run_deployment_session run_writer_recovery \
+      run_discovery_liveness run_localization run_dwell run_follow \
+      run_fmt_follow run_fmt_localization run_fmt_liveness run_fmt_dwell; do
+      "$fn" || overall=1
+    done
+    exit "${overall}"
+    ;;
+  *)
+    echo "Unknown stage: ${STAGE}" >&2
+    exit 2
+    ;;
+esac

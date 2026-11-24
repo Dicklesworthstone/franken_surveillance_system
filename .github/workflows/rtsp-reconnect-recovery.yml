@@ -11,6 +11,7 @@ on:
       - 'crates/fss-cli/tests/capture_rtsp_index_cli.rs'
       - 'tests/test_rtsp_reconnect_recovery.py'
       - 'crates/fss-reference/src/rtsp/**'
+      - 'scripts/check_rtsp_reconnect_recovery.sh'
       - '.github/workflows/rtsp-reconnect-recovery.yml'
   workflow_dispatch:
 permissions:
@@ -37,9 +38,7 @@ jobs:
       # repository qualifier's workspace lanes; this workflow delegates rather
       # than duplicating lane logic.
       - name: Execute repository-owned Rust lane
-        run: |
-          mkdir -p "$RUNNER_TEMP/recovery-evidence"
-          bash scripts/qualify.sh --lane rust --receipt-dir "$RUNNER_TEMP/recovery-evidence/qualification"
+        run: bash scripts/check_rtsp_reconnect_recovery.sh qualify "$RUNNER_TEMP/recovery-evidence"
       # Cold-process end-to-end harness: drives the BUILT fss-capture-rtsp
       # binary against a mock RTSP camera over a real socket (cold AVC
       # reconnect recovery + source corruption). Not yet a qualify.sh lane
@@ -48,11 +47,7 @@ jobs:
       # evidence until the adapter lane owns it.
       - name: Cold AVC reconnect recovery and source corruption
         if: ${{ !cancelled() }}
-        run: |
-          set -o pipefail
-          cargo +nightly-2026-08-31 build --locked --offline -p fss-cli --bin fss-capture-rtsp --message-format=json > "$RUNNER_TEMP/recovery-evidence/build.jsonl"
-          binary=$(python3 -c 'import json,sys; rows=[json.loads(s) for s in open(sys.argv[1])]; paths=[r["executable"] for r in rows if r.get("reason")=="compiler-artifact" and r.get("target",{}).get("name")=="fss-capture-rtsp" and r.get("executable")]; assert paths; print(paths[-1])' "$RUNNER_TEMP/recovery-evidence/build.jsonl")
-          python3 -B tests/test_rtsp_reconnect_recovery.py "$binary" 2>&1 | tee "$RUNNER_TEMP/recovery-evidence/cold-process.log"
+        run: bash scripts/check_rtsp_reconnect_recovery.sh cold-recovery "$RUNNER_TEMP/recovery-evidence"
       - name: Preserve exact failure logs
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

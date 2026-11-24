@@ -23,6 +23,7 @@ on:
       - 'tests/fixtures/model/onnx_dfl_pyramid.rs'
       - 'tests/fixtures/model/onnx_softmax_split.rs'
       - 'scripts/check_onnx_package.sh'
+      - 'scripts/package_native_debug_source.sh'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
@@ -61,11 +62,7 @@ jobs:
         run: cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --test onnx_import_execution
       - name: Preserve exact tracked source for reproducible offline debugging
         if: always()
-        run: |
-          mkdir -p "$RUNNER_TEMP/onnx-source"
-          git archive HEAD | gzip -1 > "$RUNNER_TEMP/onnx-source/source.tar.gz"
-          git rev-parse HEAD > "$RUNNER_TEMP/onnx-source/commit.txt"
-          (cd "$RUNNER_TEMP/onnx-source" && sha256sum source.tar.gz > SHA256SUMS)
+        run: bash scripts/package_native_debug_source.sh gzip-source-only "$RUNNER_TEMP/onnx-source"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:

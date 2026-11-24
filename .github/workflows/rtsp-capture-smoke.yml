@@ -10,6 +10,7 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"
+      - "scripts/check_rtsp_capture_smoke.sh"
       - ".github/workflows/rtsp-capture-smoke.yml"
   workflow_dispatch:
 
@@ -32,64 +33,7 @@ jobs:
       - name: Bootstrap the pinned compiler and inspection tools
         run: bash scripts/bootstrap_toolchain.sh
       - name: Check feature formatting without rewriting compiler inputs
-        run: >-
-          rustfmt +nightly-2026-08-31 --check --edition 2024 --config skip_children=true
-          crates/fss-object/src/lib.rs
-          crates/fss-object/src/spool/capability.rs
-          crates/fss-object/src/spool/mod.rs
-          crates/fss-object/tests/staging_spool_io_faults.rs
-          crates/fss-publication/src/local/mod.rs
-          crates/fss-publication/tests/lock_lifetime_contract.rs
-          crates/fss-reference/src/deployment_session.rs
-          crates/fss-reference/src/reference_deployment.rs
-          crates/fss-reference/tests/reference_deployment_recovery_contract.rs
-          crates/fss-cli/src/fss_cmd.rs
-          crates/fss-cli/src/session_cmd.rs
-          crates/fss-cli/src/bin/fss-mcp.rs
-          crates/fss-cli/src/bin/fss_mcp/server.rs
-          crates/fss-cli/src/bin/fss_mcp/json.rs
-          crates/fss-cli/src/bin/fss_mcp/investigate.rs
-          crates/fss-cli/src/bin/fss_mcp/coordination.rs
-          crates/fss-cli/src/bin/fss_mcp/control.rs
-          crates/fss-cli/src/bin/fss_mcp/feedback.rs
-          crates/fss-cli/tests/mcp_feedback_contract.rs
-          crates/fss-cli/src/effect_cmd.rs
-          crates/fss-reference/src/deployment_session/plan.rs
-          crates/fss-cli/tests/mcp_control_contract.rs
-          crates/fss-cli/tests/agent_effect_cli_contract.rs
-          crates/fss-cli/tests/mcp_investigation_contract.rs
-          crates/fss-cli/tests/mcp_investigation_contract/wire.rs
-          crates/fss-cli/tests/mcp_coordination_contract.rs
-          crates/fss-cli/tests/finding_cli_contract.rs
-          crates/fss-reference/src/deployment_session/findings.rs
-          crates/fss-cli/tests/mcp_session_lifecycle_contract.rs
-          crates/fss-cli/tests/follow_subscription_cli_contract.rs
-          crates/fss-cli/src/bin/fss-capture-rtsp.rs
-          crates/fss-cli/src/bin/fss-capture-rtsp/*.rs
-          crates/fss-cli/tests/capture_rtsp_cli.rs crates/fss-cli/tests/capture_rtsp_cli/*.rs
-          crates/fss-cli/src/bin/fss-archive/work.rs crates/fss-cli/src/bin/fss-archive/pins.rs
-          crates/fss-cli/tests/hevc_archive_recovery_process.rs
-          crates/fss-cli/tests/capture_rtsp_reconnect_cli.rs
-          crates/fss-cli/tests/capture_rtsp_progress_cli.rs
-          crates/fss-reference/src/rtsp/live_avc.rs
-          crates/fss-reference/src/rtsp/live_avc/recording.rs
-          crates/fss-reference/src/rtsp/live_avc/recording/tests.rs
-          crates/fss-reference/src/rtsp/live_hevc_archive.rs
-          crates/fss-reference/tests/live_hevc_archive_contract.rs
-          crates/fss-cli/src/bin/fss-event/corroborate.rs
-          crates/fss-cli/src/bin/fss-event/corroborate/streaming.rs
-          crates/fss-cli/tests/corroborate_stream_cli.rs
-          crates/fss-cli/tests/corroborate_stream_geometry_cli.rs
-          crates/fss-reference/src/ingest/ground_visibility.rs
-          crates/fss-reference/src/ingest/recorded_corroboration.rs
-          crates/fss-reference/src/ingest/recorded_corroboration/streaming.rs
-          crates/fss-reference/src/ingest/recorded_corroboration/streaming/recipe.rs
-          crates/fss-reference/src/ingest/recorded_corroboration/streaming/geometry.rs
-          crates/fss-reference/src/ingest/long_event_replay/corroboration.rs
-          crates/fss-reference/src/ingest/long_event_replay/corroboration/detector.rs
-          crates/fss-reference/tests/rtsp_catalog_import_contract/pages.rs
-          crates/fss-reference/tests/rtsp_catalog_import_contract/pages/failures.rs
-          crates/fss-model-ir/tests/model_ir_contract.rs
+        run: bash scripts/check_rtsp_capture_smoke.sh formatting
   agent-contracts:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -106,16 +50,7 @@ jobs:
         run: bash scripts/bootstrap_toolchain.sh
       - name: MCP sessions, durable investigations, coordination and approved control
         if: success() || failure()
-        run: |
-          fss_mcp_status=0
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-cli --bin fss-mcp || fss_mcp_status=1
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-cli --lib mission_cmd:: || fss_mcp_status=1
-          cargo +nightly-2026-08-31 test --no-fail-fast --locked --offline -p fss-cli --test session_cli_contract --test mcp_cli_contract --test mcp_session_lifecycle_contract --test investigate_cli_contract --test mcp_investigation_contract --test mcp_coordination_contract --test work_claim_cli_contract --test finding_cli_contract --test mcp_control_contract --test agent_effect_cli_contract --test mcp_feedback_contract || fss_mcp_status=1
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --lib deployment_session::findings::tests || fss_mcp_status=1
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --lib mission || fss_mcp_status=1
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --test deployment_mission_lifecycle_contract || fss_mcp_status=1
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --test follow_session_delivery_contract --test follow_replay_contract || fss_mcp_status=1
-          exit "$fss_mcp_status"
+        run: bash scripts/check_rtsp_capture_smoke.sh agent-contracts
   capture:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -132,15 +67,10 @@ jobs:
         run: bash scripts/bootstrap_toolchain.sh
       - name: Exclusive writer lifetime and failed-open recovery
         if: success() || failure()
-        run: |
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-object --test staging_spool_contract --test staging_spool_io_faults
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-publication --test lock_lifetime_contract --test root_last_publication_contract --test local_publication_io_faults
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --test reference_deployment_recovery_contract
+        run: bash scripts/check_rtsp_capture_smoke.sh writer-recovery
       - name: Preserve frozen model identities with registered RTSP profiles
         if: success() || failure()
-        run: |
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-model-ir --test model_ir_contract
-          python3 -B tests/test_schema_validate.py TestSchemaConstitution.test_authoritative_constitution TestSchemaConstitutionCrossReviewRegressions.test_unregistered_implemented_schemas_drift_detection
+        run: bash scripts/check_rtsp_capture_smoke.sh model-schema
       - name: Complete catalog custody and cold AVC/HEVC composition
         if: success() || failure()
         run: cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --test rtsp_catalog_import_contract
@@ -155,10 +85,7 @@ jobs:
         run: cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --test hevc_capture_contract --test hevc_recording_publication_contract
       - name: Protected HEVC work and existing AVC recovery barriers
         if: success() || failure()
-        run: >-
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-reference
-          --test hevc_archive_pin_contract --test archive_work_checkpoint
-          --test archive_write_ahead --test archive_pin_pipeline
+        run: bash scripts/check_rtsp_capture_smoke.sh hevc-barriers
       - name: Independently configured HEVC live archive and cold pin recovery
         if: success() || failure()
         run: cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --test journaled_live_hevc_archive_contract
@@ -167,21 +94,13 @@ jobs:
         run: cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --test live_hevc_archive_contract
       - name: Native capture, whole-recording geometry and cold evidence contracts
         if: success() || failure()
-        run: >-
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-cli
-          --bin fss-capture-rtsp --test capture_rtsp_cli --test capture_rtsp_reconnect_cli
-          --test capture_rtsp_progress_cli
-          --test corroborate_stream_geometry_cli --test corroborate_stream_cli
-          --test corroborate_stream_detector_cli --test historical_health_corroboration_cli
-          --test long_event_replay_cli
+        run: bash scripts/check_rtsp_capture_smoke.sh capture-cli
       - name: Operator HEVC work and independent pin recovery
         if: success() || failure()
         run: cargo +nightly-2026-08-31 test --locked --offline -p fss-cli --test hevc_archive_recovery_process
       - name: Whole-recording association, legacy identities and native cold replay
         if: success() || failure()
-        run: |
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --test long_corroboration_contract --test long_watch_contract
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --lib ingest::long_event_replay
+        run: bash scripts/check_rtsp_capture_smoke.sh long-corroboration
       - name: Native live recording payload selection
         if: success() || failure()
         run: cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --lib rtsp::live_avc::recording::tests
@@ -190,10 +109,7 @@ jobs:
         run: cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --test rtsp_payload_selection_streaming
       - name: Exact follow replay and durable delivery continuity
         if: success() || failure()
-        run: |
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --test follow_replay_contract --test follow_session_delivery_contract
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --lib agent_session::checkpoint::journal::follow::tests
-          cargo +nightly-2026-08-31 test --locked --offline -p fss-cli --test follow_subscription_cli_contract
+        run: bash scripts/check_rtsp_capture_smoke.sh follow-continuity
       - name: Capture and event CLI Clippy
         if: success() || failure()
         run: cargo +nightly-2026-08-31 clippy --no-deps --locked --offline -p fss-cli --bin fss-capture-rtsp --bin fss-event -- -D warnings
