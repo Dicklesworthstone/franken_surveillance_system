@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { readDeliveryDropout } from "../../lib/watch/delivery-dropout.mjs";
 import { readEvidenceRead } from "../../lib/watch/evidence-read.mjs";
 import { readHandoffChange } from "../../lib/watch/handoff-change.mjs";
+import { readInferenceBudget } from "../../lib/watch/inference-budget.mjs";
 import { readNightDigest } from "../../lib/watch/night-digest.mjs";
 import { readPrivateExport } from "../../lib/watch/private-export.mjs";
 import { stamp } from "../../lib/watch/take";
@@ -11,6 +12,7 @@ import DeliveryDropout from "./DeliveryDropout";
 import EvidenceRead from "./EvidenceRead";
 import FilmFrame from "./FilmFrame";
 import HandoffChange from "./HandoffChange";
+import InferenceBudget from "./InferenceBudget";
 import LightsWipe from "./LightsWipe";
 import { AlertRun, Briefing, CoverageRuns, Custody, Detector, FusionRuns, Matches } from "./Measured";
 import NightDigest from "./NightDigest";
@@ -374,6 +376,14 @@ export default function Story({ summary, story, native, architecture, status }) 
             </Drawer>
           )}
         </Section>
+
+        <InferenceBudget
+          replay={readInferenceBudget(
+            join(process.cwd(), "public/watch/inference-budget"),
+            join(process.cwd(), "public/watch/delivery-dropout"),
+            join(process.cwd(), "public/watch/intrusion"),
+          )}
+        />
       </Chapter>
 
       <Chapter chapter={chapter("watch")}>

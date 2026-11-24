@@ -13,6 +13,7 @@ import { chromium } from "playwright-core";
 import { checkDeliveryDropout } from "./check-delivery-dropout-browser.mjs";
 import { checkEvidenceRead } from "./check-evidence-read-browser.mjs";
 import { checkHandoffChange } from "./check-handoff-change-browser.mjs";
+import { checkInferenceBudget } from "./check-inference-budget-browser.mjs";
 import { checkNightDigest } from "./check-night-digest-browser.mjs";
 import { checkPrivateExport } from "./check-private-export-browser.mjs";
 
@@ -67,7 +68,7 @@ try {
     const { page, errors } = await open(context);
     assert.equal(await page.locator("h1").count(), 1, `one h1 at ${width}`);
     assert.ok(await page.locator("h1").isVisible(), `h1 visible at ${width}`);
-    for (const id of ["minute", "how", "inputs", "fusion", "coverage", "belief", "agent", "evidence-read", "handoff-change", "night-digest", "effects", "record", "private-export", "status"])
+    for (const id of ["minute", "how", "inputs", "fusion", "coverage", "belief", "inference-budget", "agent", "evidence-read", "handoff-change", "night-digest", "effects", "record", "private-export", "status"])
       assert.equal(await page.locator("#" + id).count(), 1, `section #${id}`);
     await page.evaluate(async () => {
       for (let y = 0; y < document.documentElement.scrollHeight; y += 700) {
@@ -696,6 +697,8 @@ try {
   pass("The night-digest exhibit links all three encounters, the dropout camera gap, explicit unknowns, and review bytes.");
   await checkPrivateExport(browser, origin);
   pass("The private-export exhibit verifies the masked frame wipe, zero disallowed pixels, lineage, and raw refusal.");
+  await checkInferenceBudget(browser, origin);
+  pass("The inference-budget exhibit compares charged MACs, newly evaluated segment, and native YOLOX-Nano watch reports.");
 
   console.log(done.map((line) => "ok  " + line).join("\n"));
 } finally {

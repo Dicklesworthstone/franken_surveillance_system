@@ -1,0 +1,63 @@
+{
+  "schema": "fss.website.inference_budget.v1",
+  "site": "site:juniper-house",
+  "sensorId": "sensor:porch",
+  "sceneSha256": "094e0ccabd9bc09b67876e15d3f6191a0a0b32f5c6d4d1f804bb3a2a14a4c35d",
+  "model": "ea6e5256acbc2915ed4c751c898f49d85b3c9d4322eea048cc5be0ae75e235d7",
+  "sourceMovieSha256": "97780553d90064ec73aac74a84a62a82c2ff87d13bde3f839041bd993cd65803",
+  "sourceMovieBytes": 2529209,
+  "importIdentity": "sha256:801f311515fad749e37a77c1242dafdc4e450b265aa154c2fdbea413b2af9e44",
+  "fps": 8,
+  "windowSegments": [
+    16,
+    27
+  ],
+  "detectorModelId": "MOD-YOLOXNANO-001",
+  "detectorGeneration": "model:yolox-nano:coco80:416:onnx-0.1.1rc0:fss-ir-v1:f32:g1",
+  "detectorPackageSha256": "sha256:5b6568750faa375de3742e5eb310fbd4e22ff26e1ba727f193b79ab984a68c74",
+  "detectorPackageBytes": 3746286,
+  "framesPerTrack": 2,
+  "budgets": [
+    1,
+    2
+  ],
+  "inferredSegmentsByBudget": {
+    "1": [
+      18
+    ],
+    "2": [
+      18,
+      19
+    ]
+  },
+  "newlyEvaluatedSegments": [
+    19
+  ],
+  "frames": {
+    "18": {
+      "segment": 18,
+      "seconds": 2.25,
+      "jpgFile": "frame-18.jpg",
+      "jpgBytes": 29813,
+      "jpgSha256": "sha256:049cec6ddb6a52c811879cea99dd8cd6993609668c4e62c82d9df8afe26230c4",
+      "exportReceipt": "frame-18-export.txt"
+    },
+    "19": {
+      "segment": 19,
+      "seconds": 2.375,
+      "jpgFile": "frame-19.jpg",
+      "jpgBytes": 29771,
+      "jpgSha256": "sha256:44f32a5002a1f8532c9bbaaa846be94bc1fe4fd5a3d7780256312e55647149bc",
+      "exportReceipt": "frame-19-export.txt"
+    }
+  },
+  "files": {
+    "frame-18-export.txt": "d59f76ef05ef399aaf6d51f582184daa5c67548a12c01cf3a04b77de007eaa0a",
+    "frame-18.jpg": "049cec6ddb6a52c811879cea99dd8cd6993609668c4e62c82d9df8afe26230c4",
+    "frame-19-export.txt": "683c5b0432dda7e81e3ff651ac0ddd929c766b0b1ad6b38b89df49c759f724bb",
+    "frame-19.jpg": "44f32a5002a1f8532c9bbaaa846be94bc1fe4fd5a3d7780256312e55647149bc",
+    "porch-import.txt": "083d317f492c95f8b6184716356a3b57c869eb40247dcf9ec79c9820f4655a33",
+    "watch-budget-1.json": "711ba4635fdaf31f38fe9ec7b53036f9b6c9858da29d283f9f272b17256281e1",
+    "watch-budget-2.json": "b67f8f75cc65466fbf66c56084bc99934092a843961a682740166a807fdc9109"
+  }
+}
