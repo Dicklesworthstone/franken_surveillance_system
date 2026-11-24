@@ -35,6 +35,14 @@ pub mod effect_journal;
 pub mod execution;
 pub mod grant;
 pub mod lease;
+/// Live preview bounded fan-out engine (FSS-057).
+pub mod live_preview;
+/// Durable application-owned task projection over MCP (FSS-178).
+pub mod mcp_task;
+/// Closed-world MCP escape-hatch prohibition guard (FSS-180).
+pub mod mcp_escape_guard;
+/// Deterministic `SLO-AGENT-OBLIGATION-001` qualification engine and `GATE-115` verifier (`fss-x4a.30.77`).
+pub mod slo_agent_obligation_001;
 
 /// Sealed laboratory-oracle surface: excluded from production builds
 /// (feature `lab-oracle` is never default; tests compile it for the

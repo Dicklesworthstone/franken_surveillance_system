@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# QL-LAB-001 (local half) — deterministic lab replays, crash matrix, recovery and ingest contracts.
+# QL-LAB-001 — deterministic lab replays, crash matrix, recovery, ingest contracts,
+# and TEST-SCHEDULE-001 cancellation/fault schedule exploration.
 #
-# Cold-process tests over the lab runtime; no camera or provider is contacted. The scheduling and DPOR
-# halves of the lane are separate work.
+# Cold-process tests over the lab runtime; no camera or provider is contacted.
 set -Eeuo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
@@ -16,3 +16,9 @@ if [[ -n "$TOOLCHAIN" ]]; then RUN=(rustup run "$TOOLCHAIN"); else RUN=(); fi
   --test lab_ingest_cli \
   --test lab_real_crates \
   --test lab_recover_cli
+"${RUN[@]}" cargo --offline test -q -p fss-runtime \
+  --test lab_schedule_exploration \
+  --test runtime_contract \
+  --test task_effect_contract
+"${RUN[@]}" cargo --offline test -q -p fss-reference \
+  --test packet_fault_injector_contract
