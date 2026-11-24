@@ -16,6 +16,16 @@ if [[ -n "$TOOLCHAIN" ]]; then RUN=(rustup run "$TOOLCHAIN"); else RUN=(); fi
 # OOM, hang, crash, malformed output, cleanup, privacy proof family + GATE-050 manifest verifier.
 # MODEL-INV-008 (`fss-x4a.14.23.14`, mandatory before QL-MODEL-001 / WP-080):
 # Hard 8-axis model resource envelopes (input, pixels, tokens, activation, scratch, work, deadline, output + bounded queue).
+# SLO-QUIESCENCE-001 (`fss-x4a.30.57`, GATE-010): zero owned tasks/processes/descriptors after bounded shutdown.
 "${RUN[@]}" cargo --offline test -q -p fss-tensor \
   --test test_model_host_001_proof_family \
-  --test model_inv_008_hard_resource_envelopes
+  --test model_inv_008_hard_resource_envelopes \
+  --test slo_quiescence_001_qualification_contract
+# WP-090 pure-Rust perception cascade contracts (FSS-076/077/079/080, OPENSET-NOVELTY-001) & SLO-DETECT-001 (GATE-060):
+"${RUN[@]}" cargo --offline test -q -p fss-model-ir \
+  --test fss_076_detector_segmenter_candidate \
+  --test fss_077_tracker_candidate \
+  --test fss_079_open_vocab_verifier \
+  --test fss_080_perception_eval_harness \
+  --test openset_novelty_001 \
+  --test slo_detect_001_qualification_contract

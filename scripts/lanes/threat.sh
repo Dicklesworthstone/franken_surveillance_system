@@ -10,3 +10,9 @@ if [[ -n "$TOOLCHAIN" ]]; then RUN=(rustup run "$TOOLCHAIN"); else RUN=(); fi
   --test corroborate_fusion_cli_contract \
   --test corroborate_stream_cli \
   --test corroborate_stream_detector_cli
+# GATE-080 perception quality, staged-threat recall, benign-exposure false-alert SLOs, and TEST-MODEL-QUALITY-001 proof family:
+"${RUN[@]}" cargo --offline test -q -p fss-model-ir \
+  --test slo_quality_001_qualification_contract \
+  --test slo_recall_001_qualification_contract \
+  --test slo_false_alert_001_qualification_contract \
+  --test test_model_quality_001_proof_family

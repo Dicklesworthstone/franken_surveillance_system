@@ -133,3 +133,8 @@ check_file 14 mp4-byte-limit     crates/fss-container/tests/fixtures/fragmented_
 check_file 14 annex-b-unit-limit crates/fss-packet/tests/fixtures/avc/baseline.264 --parameters --units 1 -- 'limited'
 check_file 2 bad-bytes-zero      crates/fss-container/tests/fixtures/fragmented_av.mp4 --bytes 0 -- 'error:'
 check_file 2 bad-units-no-params crates/fss-container/tests/fixtures/fragmented_av.mp4 --units 2 -- 'error:'
+
+# Pure-Rust admitted H.264 subset (FSS-124), JPEG rendition encoder (FSS-055), and CMAF/fMP4 roundtrip (FSS-115) contracts:
+"${RUN[@]}" cargo --offline test -q -p fss-codec-h264 --test fss_124_h264_admitted_profile_subset
+"${RUN[@]}" cargo --offline test -q -p fss-codec-jpeg-encode --test fss_055_encode_rendition
+"${RUN[@]}" cargo --offline test -q -p fss-container --test fmp4_cmaf_roundtrip_contract
