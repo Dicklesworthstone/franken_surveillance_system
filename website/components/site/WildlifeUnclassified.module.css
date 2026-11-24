@@ -1,0 +1,368 @@
+.splitBanners {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+  margin-bottom: 1rem;
+}
+
+.bannerScene,
+.bannerNative {
+  min-width: 0;
+  padding: 1rem 1.1rem;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(16, 21, 24, 0.72);
+  overflow-wrap: anywhere;
+}
+
+.bannerScene {
+  border-left: 3px solid #a4d7d4;
+}
+
+.bannerNative {
+  border-left: 3px solid #d8f47b;
+}
+
+.bannerHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.45rem;
+}
+
+.eyebrow {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: rgba(235, 240, 244, 0.72);
+}
+
+.bannerValue {
+  margin: 0 0 0.35rem;
+  font-size: 1.18rem;
+  font-weight: 600;
+  color: #f3f6f8;
+}
+
+.bannerNote {
+  margin: 0;
+  font-size: 0.88rem;
+  line-height: 1.48;
+  color: rgba(226, 232, 238, 0.82);
+}
+
+.controlsBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 0.9rem;
+}
+
+.advanceBtn {
+  appearance: none;
+  border: 1px solid rgba(255, 188, 134, 0.65);
+  background: rgba(255, 188, 134, 0.14);
+  color: #ffe2c8;
+  padding: 0.62rem 0.95rem;
+  border-radius: 8px;
+  font-size: 0.88rem;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.advanceBtn:hover,
+.advanceBtnActive {
+  background: rgba(255, 188, 134, 0.26);
+  border-color: #ffbc86;
+}
+
+.modeGroup {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  min-width: 0;
+}
+
+.chip {
+  appearance: none;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(20, 26, 30, 0.75);
+  color: rgba(235, 240, 244, 0.84);
+  padding: 0.45rem 0.72rem;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+
+.chipActive {
+  border-color: #a4d7d4;
+  background: rgba(164, 215, 212, 0.18);
+  color: #ffffff;
+}
+
+.scrubberCard {
+  padding: 0.9rem 1rem;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(14, 19, 22, 0.72);
+  margin-bottom: 1rem;
+  min-width: 0;
+}
+
+.scrubberTop {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.45rem 1rem;
+  margin-bottom: 0.5rem;
+}
+
+.scrubberLabel {
+  font-size: 0.9rem;
+  color: #f0f4f7;
+}
+
+.scrubberState {
+  font-size: 0.82rem;
+  color: rgba(218, 226, 232, 0.78);
+  overflow-wrap: anywhere;
+}
+
+.slider {
+  width: 100%;
+  accent-color: #a4d7d4;
+  margin: 0.35rem 0 0.65rem;
+}
+
+.momentRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.momentBtn {
+  appearance: none;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  background: rgba(255, 255, 255, 0.04);
+  color: rgba(230, 236, 240, 0.84);
+  padding: 0.38rem 0.68rem;
+  border-radius: 6px;
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+
+.momentBtnActive {
+  border-color: #d8f47b;
+  background: rgba(216, 244, 123, 0.16);
+  color: #ffffff;
+}
+
+.stageGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  gap: 1rem;
+  margin-bottom: 1rem;
+}
+
+.figCard {
+  min-width: 0;
+}
+
+.mediaBox {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: #0c1013;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.mediaImg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  image-rendering: pixelated;
+}
+
+.overlaySvg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.planSvg {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.legendRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.9rem;
+  margin-top: 0.6rem;
+  font-size: 0.78rem;
+  color: rgba(220, 228, 234, 0.82);
+}
+
+.legendItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.swatchPath,
+.swatchFg,
+.swatchDet {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+
+.swatchPath {
+  background: #a4d7d4;
+}
+
+.swatchFg {
+  background: #ffbc86;
+}
+
+.swatchDet {
+  background: #eb7676;
+}
+
+.readoutGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.65rem 0.9rem;
+  margin: 0.8rem 0 0;
+}
+
+.readoutGrid > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.readoutGrid dt {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: rgba(210, 220, 228, 0.66);
+  margin-bottom: 0.18rem;
+}
+
+.readoutGrid dd {
+  margin: 0;
+  font-size: 0.84rem;
+  line-height: 1.4;
+  color: #eef2f5;
+}
+
+.tableWrap {
+  padding: 0.95rem 1rem;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(14, 19, 22, 0.72);
+  margin-bottom: 1rem;
+  min-width: 0;
+}
+
+.subhead {
+  margin: 0 0 0.65rem;
+  font-size: 0.96rem;
+  color: #f3f6f8;
+}
+
+.tableScroll {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.83rem;
+  min-width: 560px;
+}
+
+.table th,
+.table td {
+  text-align: left;
+  vertical-align: top;
+  padding: 0.55rem 0.65rem;
+  border-top: 1px solid rgba(255, 255, 255, 0.09);
+  color: rgba(232, 238, 242, 0.88);
+}
+
+.table th {
+  border-top: 0;
+  font-size: 0.74rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: rgba(208, 218, 226, 0.7);
+}
+
+.rowCanonical td {
+  background: rgba(216, 244, 123, 0.06);
+}
+
+.rowSub {
+  font-size: 0.75rem;
+  color: rgba(206, 216, 224, 0.68);
+  margin-top: 0.15rem;
+}
+
+.proofFooter {
+  padding: 0.85rem 1rem;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(12, 16, 19, 0.62);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.proofLead {
+  margin: 0 0 0.5rem;
+  font-size: 0.82rem;
+  color: rgba(224, 230, 236, 0.84);
+}
+
+.linkList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem 0.9rem;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  font-size: 0.8rem;
+}
+
+.linkList a {
+  color: #a4d7d4;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+@media (max-width: 860px) {
+  .splitBanners,
+  .stageGrid,
+  .readoutGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

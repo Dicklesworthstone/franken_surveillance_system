@@ -3,6 +3,7 @@ import { readDeliveryDropout } from "../../lib/watch/delivery-dropout.mjs";
 import { readEvidenceRead } from "../../lib/watch/evidence-read.mjs";
 import { readHandoffChange } from "../../lib/watch/handoff-change.mjs";
 import { readInferenceBudget } from "../../lib/watch/inference-budget.mjs";
+import { readWildlifeUnclassified } from "../../lib/watch/wildlife-unclassified.mjs";
 import { readNightDigest } from "../../lib/watch/night-digest.mjs";
 import { readPrivateExport } from "../../lib/watch/private-export.mjs";
 import { readSurveyMarks } from "../../lib/watch/survey-marks.mjs";
@@ -14,6 +15,7 @@ import EvidenceRead from "./EvidenceRead";
 import FilmFrame from "./FilmFrame";
 import HandoffChange from "./HandoffChange";
 import InferenceBudget from "./InferenceBudget";
+import WildlifeUnclassified from "./WildlifeUnclassified";
 import LightsWipe from "./LightsWipe";
 import { AlertRun, Briefing, CoverageRuns, Custody, Detector, FusionRuns, Matches } from "./Measured";
 import NightDigest from "./NightDigest";
@@ -388,6 +390,13 @@ export default function Story({ summary, story, native, architecture, status }) 
             join(process.cwd(), "public/watch/inference-budget"),
             join(process.cwd(), "public/watch/delivery-dropout"),
             join(process.cwd(), "public/watch/intrusion"),
+          )}
+        />
+
+        <WildlifeUnclassified
+          replay={readWildlifeUnclassified(
+            join(process.cwd(), "public/watch/wildlife-unclassified"),
+            join(process.cwd(), "public/evidence"),
           )}
         />
       </Chapter>

@@ -8,6 +8,7 @@ import { readDeliveryDropout } from "../lib/watch/delivery-dropout.mjs";
 import { readEvidenceRead } from "../lib/watch/evidence-read.mjs";
 import { readHandoffChange } from "../lib/watch/handoff-change.mjs";
 import { readInferenceBudget } from "../lib/watch/inference-budget.mjs";
+import { readWildlifeUnclassified } from "../lib/watch/wildlife-unclassified.mjs";
 import { readNightDigest } from "../lib/watch/night-digest.mjs";
 import { readPrivateExport } from "../lib/watch/private-export.mjs";
 import { readSurveyMarks } from "../lib/watch/survey-marks.mjs";
@@ -43,6 +44,10 @@ const inferenceBudget = readInferenceBudget(join(out, "watch/inference-budget"),
 const budgetPanels = (html.match(/<section\b[^>]*>/g) ?? []).filter(tag => tag.includes(' id="inference-budget"'));
 assert.ok(budgetPanels.length === 1 && budgetPanels[0].includes(` data-inference-budget-digest="${inferenceBudget.digest}"`),
   "Rendered inference-budget exhibit and exported native receipts belong to different generations");
+const wildlifeUnclassified = readWildlifeUnclassified(join(out, "watch/wildlife-unclassified"), join(out, "evidence"));
+const wildlifePanels = (html.match(/<section\b[^>]*>/g) ?? []).filter(tag => tag.includes(' id="wildlife-unclassified"'));
+assert.ok(wildlifePanels.length === 1 && wildlifePanels[0].includes(` data-wildlife-unclassified-digest="${wildlifeUnclassified.digest}"`),
+  "Rendered wildlife-unclassified exhibit and exported native wildlife receipts belong to different generations");
 const surveyMarks = readSurveyMarks(join(out, "watch/survey-marks"));
 const surveyPanels = (html.match(/<section\b[^>]*>/g) ?? []).filter(tag => tag.includes(' id="survey-marks"'));
 assert.ok(surveyPanels.length === 1 && surveyPanels[0].includes(` data-survey-marks-digest="${surveyMarks.digest}"`),

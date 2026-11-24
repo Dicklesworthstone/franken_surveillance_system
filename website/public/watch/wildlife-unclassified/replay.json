@@ -1,0 +1,809 @@
+{
+  "schema": "fss.juniper_wildlife_unclassified.v1",
+  "site": "site:juniper-demo",
+  "sensor": "sensor:garden",
+  "stream": "stream:wildlife-garden",
+  "nativeFps": 4,
+  "durationSeconds": 12.0,
+  "dimensions": [
+    160,
+    90
+  ],
+  "sourceReferences": {
+    "evidenceReport": "public/evidence/wildlife.json",
+    "evidenceReportSha256": "82fd9723474dcdcd047979d15aa6798853528cc8af1cb7e90f72b3e3d43f8b26",
+    "evidenceMjpeg": "public/evidence/wildlife.mjpeg",
+    "evidenceMjpegSha256": "ee215f6258d1c65fd83608e1305657d0e539a54631b3b703adb3da848f8f3b5e",
+    "film": "public/films/wildlife.mp4",
+    "filmSha256": "e3799858502d219e1a344c17f90879d15e72658b315c9c932d4f26d850c63b39",
+    "rigSha256": "0770fb7bb1a95c6b0f2c2afa511b200ab98485a6a166f735d40c63af231f2714"
+  },
+  "importIdentity": "sha256:9c8b9a7c762512b7f87239ceb92d39d3026d7f74932a19cb681693cf8600c80f",
+  "importRoot": "sha256:04f6b93c16b13661a9b82c35b2ae2e9584df95e92aaff863c9f2facbb27ad3c6",
+  "detectorPackage": {
+    "modelId": "MOD-YOLOXNANO-001",
+    "generation": "model:yolox-nano:coco80:416:onnx-0.1.1rc0:fss-ir-v1:f32:g1",
+    "packageDigest": "sha256:5b6568750faa375de3742e5eb310fbd4e22ff26e1ba727f193b79ab984a68c74",
+    "vocabularySize": 80,
+    "containsRaccoonClass": false
+  },
+  "sceneLabel": {
+    "source": "Authored scene script (website/lib/scenarios.js & public/films/rig.json)",
+    "subject": "Raccoon",
+    "kind": "Animal",
+    "localTime": "21:16",
+    "zoneName": "Garden bins",
+    "zoneBounds": [
+      -8.5,
+      -5.4,
+      0.4,
+      3.6
+    ],
+    "cameraPosition": [
+      -5.64,
+      2.35,
+      -2.25
+    ],
+    "cameraTarget": [
+      -7.3,
+      0.4,
+      3.2
+    ],
+    "cameraFov": 75,
+    "path": [
+      [
+        0.0,
+        -8.9,
+        6.8
+      ],
+      [
+        3.0,
+        -8.1,
+        4.6
+      ],
+      [
+        6.6,
+        -6.8,
+        1.8
+      ],
+      [
+        8.7,
+        -6.8,
+        1.8
+      ],
+      [
+        12.0,
+        -8.4,
+        5.5
+      ]
+    ]
+  },
+  "bestAvailableRecord": {
+    "segment": 29,
+    "seconds": 7.25,
+    "still": "seg-29.jpg",
+    "reason": "Closest in-zone pause beside the garden bins where lowered-threshold foreground peaks, while canonical watch stays at zero confirmed zone tracks and MOD-YOLOXNANO-001 returns zero detections."
+  },
+  "keySegments": [
+    14,
+    23,
+    29,
+    37
+  ],
+  "scriptedTimeline": [
+    {
+      "segment": 0,
+      "seconds": 0.0,
+      "groundM": [
+        -8.9,
+        6.8
+      ],
+      "projectedPx": [
+        82.9,
+        39.7
+      ],
+      "visible": false,
+      "inZone": false
+    },
+    {
+      "segment": 1,
+      "seconds": 0.25,
+      "groundM": [
+        -8.833,
+        6.617
+      ],
+      "projectedPx": [
+        82.9,
+        40.0
+      ],
+      "visible": false,
+      "inZone": false
+    },
+    {
+      "segment": 2,
+      "seconds": 0.5,
+      "groundM": [
+        -8.767,
+        6.433
+      ],
+      "projectedPx": [
+        82.9,
+        40.3
+      ],
+      "visible": false,
+      "inZone": false
+    },
+    {
+      "segment": 3,
+      "seconds": 0.75,
+      "groundM": [
+        -8.7,
+        6.25
+      ],
+      "projectedPx": [
+        82.8,
+        40.6
+      ],
+      "visible": false,
+      "inZone": false
+    },
+    {
+      "segment": 4,
+      "seconds": 1.0,
+      "groundM": [
+        -8.633,
+        6.067
+      ],
+      "projectedPx": [
+        82.8,
+        40.9
+      ],
+      "visible": false,
+      "inZone": false
+    },
+    {
+      "segment": 5,
+      "seconds": 1.25,
+      "groundM": [
+        -8.567,
+        5.883
+      ],
+      "projectedPx": [
+        82.8,
+        41.2
+      ],
+      "visible": false,
+      "inZone": false
+    },
+    {
+      "segment": 6,
+      "seconds": 1.5,
+      "groundM": [
+        -8.5,
+        5.7
+      ],
+      "projectedPx": [
+        82.8,
+        41.6
+      ],
+      "visible": false,
+      "inZone": false
+    },
+    {
+      "segment": 7,
+      "seconds": 1.75,
+      "groundM": [
+        -8.433,
+        5.517
+      ],
+      "projectedPx": [
+        82.8,
+        41.9
+      ],
+      "visible": true,
+      "inZone": false
+    },
+    {
+      "segment": 8,
+      "seconds": 2.0,
+      "groundM": [
+        -8.367,
+        5.333
+      ],
+      "projectedPx": [
+        82.8,
+        42.3
+      ],
+      "visible": true,
+      "inZone": false
+    },
+    {
+      "segment": 9,
+      "seconds": 2.25,
+      "groundM": [
+        -8.3,
+        5.15
+      ],
+      "projectedPx": [
+        82.8,
+        42.7
+      ],
+      "visible": true,
+      "inZone": false
+    },
+    {
+      "segment": 10,
+      "seconds": 2.5,
+      "groundM": [
+        -8.233,
+        4.967
+      ],
+      "projectedPx": [
+        82.8,
+        43.1
+      ],
+      "visible": true,
+      "inZone": false
+    },
+    {
+      "segment": 11,
+      "seconds": 2.75,
+      "groundM": [
+        -8.167,
+        4.783
+      ],
+      "projectedPx": [
+        82.8,
+        43.5
+      ],
+      "visible": true,
+      "inZone": false
+    },
+    {
+      "segment": 12,
+      "seconds": 3.0,
+      "groundM": [
+        -8.1,
+        4.6
+      ],
+      "projectedPx": [
+        82.7,
+        44.0
+      ],
+      "visible": true,
+      "inZone": false
+    },
+    {
+      "segment": 13,
+      "seconds": 3.25,
+      "groundM": [
+        -8.01,
+        4.406
+      ],
+      "projectedPx": [
+        82.6,
+        44.5
+      ],
+      "visible": true,
+      "inZone": false
+    },
+    {
+      "segment": 14,
+      "seconds": 3.5,
+      "groundM": [
+        -7.919,
+        4.211
+      ],
+      "projectedPx": [
+        82.4,
+        45.1
+      ],
+      "visible": true,
+      "inZone": false
+    },
+    {
+      "segment": 15,
+      "seconds": 3.75,
+      "groundM": [
+        -7.829,
+        4.017
+      ],
+      "projectedPx": [
+        82.2,
+        45.6
+      ],
+      "visible": true,
+      "inZone": false
+    },
+    {
+      "segment": 16,
+      "seconds": 4.0,
+      "groundM": [
+        -7.739,
+        3.822
+      ],
+      "projectedPx": [
+        82.0,
+        46.2
+      ],
+      "visible": true,
+      "inZone": false
+    },
+    {
+      "segment": 17,
+      "seconds": 4.25,
+      "groundM": [
+        -7.649,
+        3.628
+      ],
+      "projectedPx": [
+        81.8,
+        46.9
+      ],
+      "visible": true,
+      "inZone": false
+    },
+    {
+      "segment": 18,
+      "seconds": 4.5,
+      "groundM": [
+        -7.558,
+        3.433
+      ],
+      "projectedPx": [
+        81.6,
+        47.6
+      ],
+      "visible": true,
+      "inZone": true
+    },
+    {
+      "segment": 19,
+      "seconds": 4.75,
+      "groundM": [
+        -7.468,
+        3.239
+      ],
+      "projectedPx": [
+        81.4,
+        48.3
+      ],
+      "visible": true,
+      "inZone": true
+    },
+    {
+      "segment": 20,
+      "seconds": 5.0,
+      "groundM": [
+        -7.378,
+        3.044
+      ],
+      "projectedPx": [
+        81.2,
+        49.1
+      ],
+      "visible": true,
+      "inZone": true
+    },
+    {
+      "segment": 21,
+      "seconds": 5.25,
+      "groundM": [
+        -7.287,
+        2.85
+      ],
+      "projectedPx": [
+        80.9,
+        49.9
+      ],
+      "visible": true,
+      "inZone": true
+    },
+    {
+      "segment": 22,
+      "seconds": 5.5,
+      "groundM": [
+        -7.197,
+        2.656
+      ],
+      "projectedPx": [
+        80.6,
+        50.8
+      ],
+      "visible": true,
+      "inZone": true
+    },
+    {
+      "segment": 23,
+      "seconds": 5.75,
+      "groundM": [
+        -7.107,
+        2.461
+      ],
+      "projectedPx": [
+        80.3,
+        51.8
+      ],
+      "visible": true,
+      "inZone": true
+    },
+    {
+      "segment": 24,
+      "seconds": 6.0,
+      "groundM": [
+        -7.017,
+        2.267
+      ],
+      "projectedPx": [
+        80.0,
+        52.8
+      ],
+      "visible": false,
+      "inZone": true
+    },
+    {
+      "segment": 25,
+      "seconds": 6.25,
+      "groundM": [
+        -6.926,
+        2.072
+      ],
+      "projectedPx": [
+        79.7,
+        53.9
+      ],
+      "visible": false,
+      "inZone": true
+    },
+    {
+      "segment": 26,
+      "seconds": 6.5,
+      "groundM": [
+        -6.836,
+        1.878
+      ],
+      "projectedPx": [
+        79.3,
+        55.1
+      ],
+      "visible": false,
+      "inZone": true
+    },
+    {
+      "segment": 27,
+      "seconds": 6.75,
+      "groundM": [
+        -6.8,
+        1.8
+      ],
+      "projectedPx": [
+        79.1,
+        55.6
+      ],
+      "visible": false,
+      "inZone": true
+    },
+    {
+      "segment": 28,
+      "seconds": 7.0,
+      "groundM": [
+        -6.8,
+        1.8
+      ],
+      "projectedPx": [
+        79.1,
+        55.6
+      ],
+      "visible": false,
+      "inZone": true
+    },
+    {
+      "segment": 29,
+      "seconds": 7.25,
+      "groundM": [
+        -6.8,
+        1.8
+      ],
+      "projectedPx": [
+        79.1,
+        55.6
+      ],
+      "visible": false,
+      "inZone": true
+    },
+    {
+      "segment": 30,
+      "seconds": 7.5,
+      "groundM": [
+        -6.8,
+        1.8
+      ],
+      "projectedPx": [
+        79.1,
+        55.6
+      ],
+      "visible": false,
+      "inZone": true
+    },
+    {
+      "segment": 31,
+      "seconds": 7.75,
+      "groundM": [
+        -6.8,
+        1.8
+      ],
+      "projectedPx": [
+        79.1,
+        55.6
+      ],
+      "visible": false,
+      "inZone": true
+    },
+    {
+      "segment": 32,
+      "seconds": 8.0,
+      "groundM": [
+        -6.8,
+        1.8
+      ],
+      "projectedPx": [
+        79.1,
+        55.6
+      ],
+      "visible": false,
+      "inZone": true
+    },
+    {
+      "segment": 33,
+      "seconds": 8.25,
+      "groundM": [
+        -6.8,
+        1.8
+      ],
+      "projectedPx": [
+        79.1,
+        55.6
+      ],
+      "visible": false,
+      "inZone": true
+    },
+    {
+      "segment": 34,
+      "seconds": 8.5,
+      "groundM": [
+        -6.8,
+        1.8
+      ],
+      "projectedPx": [
+        79.1,
+        55.6
+      ],
+      "visible": false,
+      "inZone": true
+    },
+    {
+      "segment": 35,
+      "seconds": 8.75,
+      "groundM": [
+        -6.824,
+        1.856
+      ],
+      "projectedPx": [
+        79.2,
+        55.3
+      ],
+      "visible": false,
+      "inZone": true
+    },
+    {
+      "segment": 36,
+      "seconds": 9.0,
+      "groundM": [
+        -6.945,
+        2.136
+      ],
+      "projectedPx": [
+        79.7,
+        53.5
+      ],
+      "visible": false,
+      "inZone": true
+    },
+    {
+      "segment": 37,
+      "seconds": 9.25,
+      "groundM": [
+        -7.067,
+        2.417
+      ],
+      "projectedPx": [
+        80.1,
+        52.0
+      ],
+      "visible": true,
+      "inZone": true
+    },
+    {
+      "segment": 38,
+      "seconds": 9.5,
+      "groundM": [
+        -7.188,
+        2.697
+      ],
+      "projectedPx": [
+        80.4,
+        50.6
+      ],
+      "visible": true,
+      "inZone": true
+    },
+    {
+      "segment": 39,
+      "seconds": 9.75,
+      "groundM": [
+        -7.309,
+        2.977
+      ],
+      "projectedPx": [
+        80.7,
+        49.4
+      ],
+      "visible": true,
+      "inZone": true
+    },
+    {
+      "segment": 40,
+      "seconds": 10.0,
+      "groundM": [
+        -7.43,
+        3.258
+      ],
+      "projectedPx": [
+        81.0,
+        48.3
+      ],
+      "visible": true,
+      "inZone": true
+    },
+    {
+      "segment": 41,
+      "seconds": 10.25,
+      "groundM": [
+        -7.552,
+        3.538
+      ],
+      "projectedPx": [
+        81.3,
+        47.2
+      ],
+      "visible": true,
+      "inZone": true
+    },
+    {
+      "segment": 42,
+      "seconds": 10.5,
+      "groundM": [
+        -7.673,
+        3.818
+      ],
+      "projectedPx": [
+        81.5,
+        46.3
+      ],
+      "visible": true,
+      "inZone": false
+    },
+    {
+      "segment": 43,
+      "seconds": 10.75,
+      "groundM": [
+        -7.794,
+        4.098
+      ],
+      "projectedPx": [
+        81.7,
+        45.4
+      ],
+      "visible": true,
+      "inZone": false
+    },
+    {
+      "segment": 44,
+      "seconds": 11.0,
+      "groundM": [
+        -7.915,
+        4.379
+      ],
+      "projectedPx": [
+        81.9,
+        44.6
+      ],
+      "visible": true,
+      "inZone": false
+    },
+    {
+      "segment": 45,
+      "seconds": 11.25,
+      "groundM": [
+        -8.036,
+        4.659
+      ],
+      "projectedPx": [
+        82.1,
+        43.9
+      ],
+      "visible": true,
+      "inZone": false
+    },
+    {
+      "segment": 46,
+      "seconds": 11.5,
+      "groundM": [
+        -8.158,
+        4.939
+      ],
+      "projectedPx": [
+        82.3,
+        43.2
+      ],
+      "visible": true,
+      "inZone": false
+    },
+    {
+      "segment": 47,
+      "seconds": 11.75,
+      "groundM": [
+        -8.279,
+        5.22
+      ],
+      "projectedPx": [
+        82.5,
+        42.6
+      ],
+      "visible": true,
+      "inZone": false
+    }
+  ],
+  "files": {
+    "garden-import.txt": {
+      "sha256": "55ca2ca3e22b104d44970d17563dedc90e67d4c2af04cad6f1c2fad7554fefd6",
+      "bytes": 925
+    },
+    "seg-14.jpg": {
+      "sha256": "fcf14258e7cc2f051005bf62a50aa33678580eb411966939d4be2fa865956e3a",
+      "bytes": 2922
+    },
+    "seg-23.jpg": {
+      "sha256": "1483a2beb79b829293ad74e7e59bcd68e26863c24b6f9a9bc0403d1abe578431",
+      "bytes": 2933
+    },
+    "seg-29.jpg": {
+      "sha256": "59c2f92933739823fd321c63cb2c4ef3dc185217c3ace190d02e57419e1d5fe0",
+      "bytes": 2928
+    },
+    "seg-37.jpg": {
+      "sha256": "d7316a1f4a5a5aa98754abce6ddd645e4ce8a5daffd30cd2fc288d13422c483a",
+      "bytes": 2929
+    },
+    "watch-approach-probe.json": {
+      "sha256": "5371ee42350f82323c81f842c78f4cf9d4b738d7f3f557d6c79c804c663aea13",
+      "bytes": 43663
+    },
+    "watch-default.json": {
+      "sha256": "512e01de203fded98fb88e558ab6853459bee0833cab2c0b19c11e70a6ba8465",
+      "bytes": 5743
+    },
+    "watch-peak-probe.json": {
+      "sha256": "5d7cb64f09ef371bd3abc61faaf164d0ad09aa20566395638f8539560ac5b3fd",
+      "bytes": 15779
+    },
+    "wildlife.mjpeg": {
+      "sha256": "ee215f6258d1c65fd83608e1305657d0e539a54631b3b703adb3da848f8f3b5e",
+      "bytes": 140365
+    },
+    "wildlife.mp4": {
+      "sha256": "e3799858502d219e1a344c17f90879d15e72658b315c9c932d4f26d850c63b39",
+      "bytes": 73521
+    }
+  }
+}

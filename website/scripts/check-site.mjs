@@ -14,6 +14,7 @@ import { checkDeliveryDropout } from "./check-delivery-dropout-browser.mjs";
 import { checkEvidenceRead } from "./check-evidence-read-browser.mjs";
 import { checkHandoffChange } from "./check-handoff-change-browser.mjs";
 import { checkInferenceBudget } from "./check-inference-budget-browser.mjs";
+import { checkWildlifeUnclassified } from "./check-wildlife-unclassified-browser.mjs";
 import { checkNightDigest } from "./check-night-digest-browser.mjs";
 import { checkPrivateExport } from "./check-private-export-browser.mjs";
 import { checkSurveyMarks } from "./check-survey-marks-browser.mjs";
@@ -700,6 +701,8 @@ try {
   pass("The private-export exhibit verifies the masked frame wipe, zero disallowed pixels, lineage, and raw refusal.");
   await checkInferenceBudget(browser, origin);
   pass("The inference-budget exhibit compares charged MACs, newly evaluated segment, and native YOLOX-Nano watch reports.");
+  await checkWildlifeUnclassified(browser, origin);
+  pass("The wildlife-unclassified exhibit pairs the scripted path with unchanged zero confirmed zone tracks and native YOLOX-Nano probes.");
 
   await checkSurveyMarks(browser, origin);
   pass("The survey marks calibration exhibit retains baseline (gen 1) and perturbed (gen 2) FSSCAL01 generations and compares all four ground residuals against the reference projection.");

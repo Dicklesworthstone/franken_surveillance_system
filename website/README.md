@@ -101,3 +101,5 @@ The pinned Cloudflare CLI deploys `out/` as static assets. It reads the custom d
 ```sh
 bun run deploy
 ```
+
+- **Why the raccoon went unclassified** (`#wildlife-unclassified`, `public/watch/wildlife-unclassified/`): pairs the authored garden animal path (shown strictly separate from native FSS evidence) with the current 48-frame `public/evidence/wildlife.mjpeg` import's unchanged zero confirmed zone-track canonical watch result (`0` foreground boxes, `0` confirmed tracks, `0` detector runs, `absence_certifiable: false`) and two read-only diagnostic sensitivity probes with pure-Rust `MOD-YOLOXNANO-001` (`0` detections on best-record segment 29 at `+7.25 s`; unassociated background `bird` box on segment 14; no `raccoon` class in COCO-80). Regenerate with `FSS_BIN_DIR=/path/to/target/debug python3 -B scripts/wildlife-unclassified.py public/watch/wildlife-unclassified` and verify with `node --test scripts/wildlife-unclassified.test.mjs` and `node scripts/check-wildlife-unclassified-browser.mjs http://127.0.0.1:8000`.
