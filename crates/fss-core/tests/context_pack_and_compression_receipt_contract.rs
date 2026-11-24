@@ -231,7 +231,9 @@ fn context_pack_enforces_canonical_ordering_determinism_and_schema_bounds()
         Err(ContractError::EvidenceRequired)
     );
 
-    // 4. Negative timestamp, empty anchor site_lineage, and laboratory digest refused.
+    // 4. Negative timestamp, empty/whitespace/oversized anchor site_lineage, laboratory
+    //    anchor state_root, laboratory situation_fingerprint, invalid ContractBasis, and
+    //    whitespace-only item kind/content are all refused fail-closed.
     let mut neg_ts = valid_pack_params()?;
     neg_ts.created_at = TimestampNs(-1);
     assert_eq!(
@@ -246,10 +248,53 @@ fn context_pack_enforces_canonical_ordering_determinism_and_schema_bounds()
         Err(ContractError::EvidenceRequired)
     );
 
+    let mut ws_site = valid_pack_params()?;
+    ws_site.anchor.site_lineage = "   \t ".to_owned();
+    assert_eq!(
+        SemanticContextPack::publish(ws_site),
+        Err(ContractError::EvidenceRequired)
+    );
+
+    let mut lab_anchor = valid_pack_params()?;
+    lab_anchor.anchor.state_root = ContentDigest::new_laboratory(DigestAlgorithm::Sha256, [0x44; 32]);
+    assert_eq!(
+        SemanticContextPack::publish(lab_anchor),
+        Err(ContractError::EvidenceRequired)
+    );
+
     let mut lab_fp = valid_pack_params()?;
     lab_fp.situation_fingerprint = ContentDigest::new_laboratory(DigestAlgorithm::Sha256, [0x11; 32]);
     assert_eq!(
         SemanticContextPack::publish(lab_fp),
+        Err(ContractError::EvidenceRequired)
+    );
+
+    let mut lab_basis = valid_pack_params()?;
+    lab_basis.contract_basis.schema_catalog_digest =
+        ContentDigest::new_laboratory(DigestAlgorithm::Sha256, [0x55; 32]);
+    assert_eq!(
+        SemanticContextPack::publish(lab_basis),
+        Err(ContractError::EvidenceRequired)
+    );
+
+    let mut bad_producer = valid_pack_params()?;
+    bad_producer.contract_basis.producer_release_id = "   ".to_owned();
+    assert_eq!(
+        SemanticContextPack::publish(bad_producer),
+        Err(ContractError::EvidenceRequired)
+    );
+
+    let mut ws_kind = valid_pack_params()?;
+    ws_kind.items[0].kind = "   ".to_owned();
+    assert_eq!(
+        SemanticContextPack::publish(ws_kind),
+        Err(ContractError::EvidenceRequired)
+    );
+
+    let mut ws_content = valid_pack_params()?;
+    ws_content.items[0].content = "\t \n".to_owned();
+    assert_eq!(
+        SemanticContextPack::publish(ws_content),
         Err(ContractError::EvidenceRequired)
     );
 
@@ -381,6 +426,34 @@ fn compression_receipt_enforces_all_schema_bounds_enums_lossless_preservation_an
     let mut empty_anchor = receipt.clone();
     empty_anchor.source_anchor.site_lineage = String::new();
     assert_eq!(empty_anchor.validate(), Err(ContractError::InvalidIdentifier));
+
+    let mut ws_anchor = receipt.clone();
+    ws_anchor.source_anchor.site_lineage = "   ".to_owned();
+    assert_eq!(ws_anchor.validate(), Err(ContractError::InvalidIdentifier));
+
+    let mut lab_source_anchor = receipt.clone();
+    lab_source_anchor.source_anchor.state_root =
+        ContentDigest::new_laboratory(DigestAlgorithm::Sha256, [0x66; 32]);
+    assert_eq!(
+        lab_source_anchor.validate(),
+        Err(ContractError::EvidenceRequired)
+    );
+
+    let mut zero_bytes = receipt.clone();
+    zero_bytes.actual_bytes = 0;
+    assert_eq!(zero_bytes.validate(), Err(ContractError::EvidenceRequired));
+
+    let mut ws_purpose = receipt.clone();
+    ws_purpose.expansion_handles[0].purpose = " \t ".to_owned();
+    assert_eq!(ws_purpose.validate(), Err(ContractError::EvidenceRequired));
+
+    let mut ws_scope = receipt.clone();
+    ws_scope.transforms[0].scope = "   ".to_owned();
+    assert_eq!(ws_scope.validate(), Err(ContractError::EvidenceRequired));
+
+    let mut ws_details = receipt.clone();
+    ws_details.transforms[0].details = Some("  \n ".to_owned());
+    assert_eq!(ws_details.validate(), Err(ContractError::EvidenceRequired));
 
     let mut too_many_selected = receipt.clone();
     too_many_selected.selected_classes = (0..129).map(|i| format!("class_{i:03}")).collect();

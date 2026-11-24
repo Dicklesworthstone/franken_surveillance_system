@@ -389,9 +389,9 @@ impl ContextItem {
     /// Validates one bounded context item against `schemas/semantic_context_pack.v1.json`.
     pub fn validate(&self) -> Result<(), ContractError> {
         if !is_schema_token_id(&self.item_id, MAX_SCHEMA_TOKEN_ID_BYTES)
-            || self.kind.is_empty()
+            || self.kind.trim().is_empty()
             || self.kind.len() > MAX_SCHEMA_LABEL_BYTES
-            || self.content.is_empty()
+            || self.content.trim().is_empty()
             || self.content.len() > MAX_TEXT_BYTES
             || self.basis.is_empty()
             || self.basis.len() > MAX_CONTEXT_ITEM_BASIS
@@ -534,10 +534,12 @@ impl SemanticContextPack {
         if !is_schema_token_id(&self.pack_id, MAX_SCHEMA_TOKEN_ID_BYTES)
             || !is_schema_token_id(&self.view_id, MAX_SCHEMA_TOKEN_ID_BYTES)
             || !is_schema_token_id(&self.compression_receipt_id, MAX_SCHEMA_TOKEN_ID_BYTES)
-            || self.anchor.site_lineage.is_empty()
+            || self.anchor.site_lineage.trim().is_empty()
+            || self.anchor.site_lineage.len() > MAX_SCHEMA_LABEL_BYTES
+            || self.anchor.state_root.is_laboratory()
             || self.situation_fingerprint.is_laboratory()
             || self.created_at.0 < 0
-            || self.contract_basis.semantic_protocol != "fss/1"
+            || self.contract_basis.validate().is_err()
             || self.items.is_empty()
             || self.items.len() > MAX_CONTEXT_ITEMS
             || self

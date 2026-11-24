@@ -79,15 +79,16 @@ impl SemanticCompressionReceipt {
     pub fn validate(&self) -> Result<(), ContractError> {
         if !is_schema_token_id(&self.receipt_id, Self::MAX_IDENTIFIER_BYTES)
             || !is_schema_token_id(&self.view_id, Self::MAX_IDENTIFIER_BYTES)
-            || self.source_anchor.site_lineage.is_empty()
+            || self.source_anchor.site_lineage.trim().is_empty()
+            || self.source_anchor.site_lineage.len() > Self::MAX_LABEL_BYTES
             || self
                 .selected_classes
                 .iter()
-                .any(|c| c.is_empty() || c.len() > Self::MAX_LABEL_BYTES)
+                .any(|c| c.trim().is_empty() || c.len() > Self::MAX_LABEL_BYTES)
             || self
                 .omitted_classes
                 .iter()
-                .any(|c| c.is_empty() || c.len() > Self::MAX_LABEL_BYTES)
+                .any(|c| c.trim().is_empty() || c.len() > Self::MAX_LABEL_BYTES)
         {
             return Err(ContractError::InvalidIdentifier);
         }
@@ -101,10 +102,12 @@ impl SemanticCompressionReceipt {
         {
             return Err(ContractError::BudgetExhausted);
         }
-        if self.output_digest.is_laboratory()
+        if self.source_anchor.state_root.is_laboratory()
+            || self.output_digest.is_laboratory()
             || self
                 .selection_frontier_digest
                 .is_some_and(ContentDigest::is_laboratory)
+            || (!self.selected_classes.is_empty() && self.actual_bytes == 0)
         {
             return Err(ContractError::EvidenceRequired);
         }
@@ -118,7 +121,7 @@ impl SemanticCompressionReceipt {
         let mut completeness_domains = BTreeSet::new();
         let mut bounded_domains = BTreeSet::new();
         for row in &self.completeness {
-            if row.domain.is_empty()
+            if row.domain.trim().is_empty()
                 || row.domain.len() > Self::MAX_LABEL_BYTES
                 || !completeness_domains.insert(row.domain.as_str())
                 || row.state == Completeness::Stale
@@ -158,7 +161,7 @@ impl SemanticCompressionReceipt {
         let mut handles = BTreeSet::new();
         for handle in &self.expansion_handles {
             if !is_schema_token_id(&handle.handle, Self::MAX_IDENTIFIER_BYTES)
-                || handle.purpose.is_empty()
+                || handle.purpose.trim().is_empty()
                 || handle.purpose.len() > Self::MAX_LABEL_BYTES
                 || !handle.estimated_cost.is_valid()
                 || !handles.insert(handle.handle.as_str())
@@ -167,12 +170,12 @@ impl SemanticCompressionReceipt {
             }
         }
         for transform in &self.transforms {
-            if transform.scope.is_empty()
+            if transform.scope.trim().is_empty()
                 || transform.scope.len() > Self::MAX_LABEL_BYTES
                 || transform
                     .details
                     .as_deref()
-                    .is_some_and(|d| d.is_empty() || d.len() > Self::MAX_TRANSFORM_DETAILS_BYTES)
+                    .is_some_and(|d| d.trim().is_empty() || d.len() > Self::MAX_TRANSFORM_DETAILS_BYTES)
             {
                 return Err(ContractError::EvidenceRequired);
             }
