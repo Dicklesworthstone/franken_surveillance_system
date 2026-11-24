@@ -445,10 +445,7 @@ impl<'scope, 'task> Runner<'scope, 'task> {
                 (None, Some(identity)) => *bound = Some(CycleFleet::Bound(identity)),
                 (Some(CycleFleet::None), None) => (),
                 (Some(CycleFleet::Bound(previous)), Some(identity))
-                    if Rc::ptr_eq(previous, &identity) =>
-                {
-                    ()
-                }
+                    if Rc::ptr_eq(previous, &identity) => {}
                 _ => return Err(Error::WrongFleet),
             }
         }

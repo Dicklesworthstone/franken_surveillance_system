@@ -820,8 +820,9 @@ pub fn stage_uvc_mode_probe(
         return Ok(UvcProbeStageResult::Terminal(receipt));
     }
 
+    type AdmittedUvcMode = (usize, u64, u32, UvcModeTuple, u32, u64, u8, u8);
     let mut rejections = Vec::new();
-    let mut admitted: Vec<(usize, u64, u32, UvcModeTuple, u32, u64, u8, u8)> = Vec::new();
+    let mut admitted: Vec<AdmittedUvcMode> = Vec::new();
     let target_pixels = u64::from(policy.target_width) * u64::from(policy.target_height);
 
     // Assign deterministic 1-based UVC format/frame indices matching sorted descriptor order.
@@ -903,7 +904,7 @@ pub fn stage_uvc_mode_probe(
         ));
     }
 
-    admitted.sort_by(|a, b| (a.0, a.1, a.2, a.3).cmp(&(b.0, b.1, b.2, b.3)));
+    admitted.sort_by_key(|a| (a.0, a.1, a.2, a.3));
 
     let Some((_, _, _, selected_mode, frame_bytes, est_bps, format_index, frame_index)) =
         admitted.into_iter().next()

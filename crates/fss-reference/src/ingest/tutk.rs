@@ -150,7 +150,6 @@ pub struct IngestStats {
 /// The TUTK live adapter: session → custody capsules → ledger batches.
 pub struct TutkIngest {
     session: TutkSession,
-    audio: AudioPolicy,
     limits: TutkIngestLimits,
     sensor_id: SensorId,
     stream_id: StreamId,
@@ -176,7 +175,6 @@ struct AuRecord {
     digest: ContentDigest,
     len: u64,
     capture: CaptureInterval,
-    keyframe: bool,
     gap_before: bool,
     capsule_id: CapsuleId,
 }
@@ -219,7 +217,6 @@ impl TutkIngest {
         let ledger = ReferenceLedger::new(cfg.site_lineage.clone());
         Ok(Self {
             session,
-            audio: cfg.audio,
             limits: cfg.limits,
             sensor_id: cfg.sensor_id,
             stream_id: cfg.stream_id,
@@ -466,7 +463,9 @@ impl TutkIngest {
                 .map_err(|e| TutkIngestError::Seal(format!("stage chunk: {e}")))?;
         }
         for au in &self.au_records {
-            let bytes = self.custody.get(&au.digest).expect("checked above");
+            let bytes = self.custody.get(&au.digest).ok_or_else(|| {
+                TutkIngestError::Seal(format!("custody missing AU {}", au.digest))
+            })?;
             deployment
                 .publisher_mut()
                 .stage_object(bytes)
@@ -529,8 +528,12 @@ impl TutkIngest {
         }
 
         let overall_validity = {
-            let first = self.au_records.first().expect("nonempty");
-            let last = self.au_records.last().expect("nonempty");
+            let first = self.au_records.first().ok_or_else(|| {
+                TutkIngestError::Seal("no frames observed; nothing to seal".to_string())
+            })?;
+            let last = self.au_records.last().ok_or_else(|| {
+                TutkIngestError::Seal("no frames observed; nothing to seal".to_string())
+            })?;
             CaptureInterval::new(first.capture.earliest, last.capture.latest)
                 .map_err(TutkIngestError::Contract)?
         };
@@ -739,7 +742,6 @@ impl TutkIngest {
             digest: capsule.source_digest,
             len: frame.au.len() as u64,
             capture: capsule.capture,
-            keyframe: frame.info.as_ref().is_some_and(|fi| fi.is_keyframe),
             gap_before: frame.gap_before,
             capsule_id: capsule.capsule_id.clone(),
         });

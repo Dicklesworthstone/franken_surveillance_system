@@ -181,7 +181,7 @@ pub fn parse_arp_a(output: &str) -> Vec<ArpRow> {
         }
         rows.push(ArpRow { ip, mac, iface });
     }
-    rows.sort_by(|a, b| a.ip.cmp(&b.ip));
+    rows.sort_by_key(|a| a.ip);
     rows.dedup_by(|a, b| a.ip == b.ip && a.mac == b.mac);
     rows
 }
@@ -230,7 +230,7 @@ fn normalize_mac(raw: &str) -> Option<String> {
     }
     let mut out = String::with_capacity(17);
     for (i, p) in parts.iter().enumerate() {
-        if p.len() == 0 || p.len() > 2 || !p.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if p.is_empty() || p.len() > 2 || !p.bytes().all(|b| b.is_ascii_hexdigit()) {
             return None;
         }
         if i > 0 {
@@ -412,7 +412,7 @@ fn expand_cidr(cidr: &str) -> Result<Vec<Ipv4Addr>, CensusError> {
     let prefix: u32 = prefix
         .parse()
         .map_err(|_| CensusError::SubnetTooLarge(cidr.to_owned()))?;
-    if prefix > 32 || prefix < 8 {
+    if !(8..=32).contains(&prefix) {
         return Err(CensusError::SubnetTooLarge(cidr.to_owned()));
     }
     let base = u32::from(ip) & (!0u32 << (32 - prefix));
@@ -616,10 +616,10 @@ fn arp_a() -> String {
 /// Neighbour view from the routing table (`arp` may be unavailable in sandboxes).
 fn netstat_rn() -> String {
     for program in ["/usr/sbin/netstat", "/usr/bin/netstat", "netstat"] {
-        if let Ok(o) = std::process::Command::new(program).arg("-rn").output() {
-            if o.status.success() {
-                return String::from_utf8_lossy(&o.stdout).into_owned();
-            }
+        if let Ok(o) = std::process::Command::new(program).arg("-rn").output()
+            && o.status.success()
+        {
+            return String::from_utf8_lossy(&o.stdout).into_owned();
         }
     }
     String::new()

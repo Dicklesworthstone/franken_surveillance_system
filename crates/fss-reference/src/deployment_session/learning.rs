@@ -325,7 +325,7 @@ fn compile(sources: &Sources<'_>) -> Result<Blueprint, DeploymentSessionError> {
     ];
     let applicability_json = format!(
         "{{\"calibrationGenerations\":[],\"deployment\":{},\"deviceTuples\":[],\"exclusions\":{},\"modelGenerations\":[],\"preconditions\":{},\"timeConditions\":{}}}",
-        json_strings(&[sources.mission.site_lineage.clone()]),
+        json_strings(std::slice::from_ref(&sources.mission.site_lineage)),
         json_strings(&exclusions),
         json_strings(&preconditions),
         json_strings(&[format!(

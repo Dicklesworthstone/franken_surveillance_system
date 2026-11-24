@@ -1147,7 +1147,7 @@ pub fn compute_slo_agent_orient_statistics(
         total_prohibited_effect_actions: total_prohibited,
         total_evidence_errors: total_evidence_err,
         total_protected_worlds_dropped: total_worlds_dropped,
-        total_contradictions_dropped: total_contradictions_dropped,
+        total_contradictions_dropped,
         total_hidden_prerequisites: total_hidden_prereqs,
         degradation_hidden_trials: degradation_hidden,
         missing_coverage_flattened_trials: missing_coverage_flattened,

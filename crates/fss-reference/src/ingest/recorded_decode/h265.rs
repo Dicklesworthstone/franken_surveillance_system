@@ -844,7 +844,7 @@ impl<const LEGACY: bool> ProfiledRecordedH265Range<LEGACY> {
             self.inband
                 .as_mut()
                 .map(|state| {
-                    super::next_inband_parameters(state, &bytes, budget.as_deref_mut(), cx)
+                    super::next_inband_parameters(state, &bytes, budget, cx)
                 })
                 .transpose()?
         } else {

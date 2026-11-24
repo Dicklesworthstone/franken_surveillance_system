@@ -73,11 +73,9 @@ impl DurableDisclosureStore {
         let binding = self
             .catalog
             .source_binding(&request.handle_id, request.expected_descriptor_digest)
-            .ok_or_else(|| {
-                SourceCitationError::Preflight(DurableInvestigationError::Refused(
-                    InvestigationError::EvidenceRequired,
-                ))
-            })?;
+            .ok_or(SourceCitationError::Preflight(
+                DurableInvestigationError::Refused(InvestigationError::EvidenceRequired),
+            ))?;
         self.require_committed_source(request.expected_descriptor_digest, binding)
             .map_err(preflight_error)?;
         // The native case-facing hydrator charges session authority but deliberately does not

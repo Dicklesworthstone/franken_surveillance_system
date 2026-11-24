@@ -447,7 +447,7 @@ impl Recorder {
                     }
                     return result;
                 }
-                if self.videos.len() >= self.limits.mp4.max_samples + 1 {
+                if self.videos.len() > self.limits.mp4.max_samples {
                     return Err(self.refuse(Error::Limit, Some(record)));
                 }
                 if self.videos.try_reserve(1).is_err() {

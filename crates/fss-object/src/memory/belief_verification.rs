@@ -9,7 +9,7 @@ use fss_core::belief_verification::graph::{
     RetainedBeliefGraph, VerifiedBeliefGraph, verify_derived_belief_graph,
 };
 use fss_core::belief_verification::{BeliefEvidenceReadError, RegisteredBeliefDeriver};
-use fss_core::{CanonicalDecode, CanonicalDecoder, ContentDigest, DerivedBelief, ReferenceLedger};
+use fss_core::{CanonicalDecoder, ContentDigest, DerivedBelief, ReferenceLedger};
 
 use super::InMemoryObjectStore;
 use crate::{ObjectManifest, ObjectState};

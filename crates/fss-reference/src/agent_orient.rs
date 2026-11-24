@@ -4711,7 +4711,7 @@ pub fn explain_event_with_question(
                 ),
             );
         }
-        if snapshot.retained_absences.get(event_id.as_str()).is_none() {
+        if !snapshot.retained_absences.contains_key(event_id.as_str()) {
             would_change.push(
                 "Why not certified absent: no complete continuous certifying CoverageWitness backs an absence ruling for this event revision."
                     .to_owned(),

@@ -380,10 +380,10 @@ pub fn parse_ssdp_response(ip: &str, data: &[u8]) -> Option<SsdpResponse> {
 
 fn header(text: &str, name: &str) -> String {
     for line in text.split("\r\n") {
-        if let Some((k, v)) = line.split_once(':') {
-            if k.trim().eq_ignore_ascii_case(name) {
-                return v.trim().to_owned();
-            }
+        if let Some((k, v)) = line.split_once(':')
+            && k.trim().eq_ignore_ascii_case(name)
+        {
+            return v.trim().to_owned();
         }
     }
     String::new()
@@ -443,13 +443,16 @@ fn extract_tags(text: &str, tag: &str) -> Vec<String> {
     let mut rest = text;
     while let Some(i) = find_tag_open(rest, tag) {
         let after = &rest[i..];
-        if let Some(start) = after.find('>') {
-            if let Some(end_rel) = find_tag_close(&after[start + 1..], tag) {
-                out.push(after[start + 1..start + 1 + end_rel].to_owned());
-            }
+        if let Some(start) = after.find('>')
+            && let Some(end_rel) = find_tag_close(&after[start + 1..], tag)
+        {
+            out.push(after[start + 1..start + 1 + end_rel].to_owned());
         }
-        let consumed = i + 4;
-        rest = &rest[consumed.min(rest.len())..];
+        let mut consumed = (i + 4).min(rest.len());
+        while consumed < rest.len() && !rest.is_char_boundary(consumed) {
+            consumed += 1;
+        }
+        rest = &rest[consumed..];
     }
     out
 }
@@ -724,8 +727,7 @@ fn set_multicast_if(sock: &UdpSocket, ip: Ipv4Addr) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::io::AsRawFd;
-        let opt = libc_setsockopt_mcast_if(sock.as_raw_fd(), ip.octets())?;
-        let _ = opt;
+        libc_setsockopt_mcast_if(sock.as_raw_fd(), ip.octets())?;
         Ok(())
     }
     #[cfg(not(unix))]
@@ -744,6 +746,23 @@ fn libc_setsockopt_mcast_if(fd: i32, octets: [u8; 4]) -> std::io::Result<()> {
     // function for future per-interface binding and return Ok.
     let _ = (fd, octets);
     Ok(())
+}
+
+#[cfg(test)]
+mod extract_tags_utf8_tests {
+    use super::{extract_tags, parse_wsd_match};
+
+    #[test]
+    fn extract_tags_never_panics_when_advance_hits_multibyte_utf8() {
+        // `<X>€</X>`: `<X>` is 3 bytes (indices 0..3), `€` occupies bytes 3..6,
+        // so `i + 4` lands inside the 3-byte UTF-8 sequence.
+        let xml = "<X>€</X><X>café</X>";
+        assert_eq!(extract_tags(xml, "X"), vec!["€", "café"]);
+
+        let probe = "<ProbeMatch><XAddrs>http://cam/€</XAddrs><Scopes>onvif://café</Scopes><Types>dn:NVT</Types></ProbeMatch>".as_bytes();
+        let parsed = parse_wsd_match("192.0.2.10", probe);
+        assert!(parsed.is_some());
+    }
 }
 
 #[cfg(test)]

@@ -177,7 +177,7 @@ pub fn classify_host(
         port_brand = Some(Brand::Tuya);
     } else if open.contains(&80)
         && open.contains(&443)
-        && open.is_empty() == false
+        && !open.is_empty()
         && open.len() <= 3
     {
         // small HTTP(S) surface with matching OUI handled below; alone it is weak

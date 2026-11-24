@@ -33,6 +33,7 @@ pub const WORKSPACE_WRITE_RECORD_KIND: u16 = 0x5754;
 const INIT_DOMAIN: &str = "fss.reference_workspace_journal_init.v1";
 const WRITE_DOMAIN: &str = "fss.reference_workspace_journal_write.v1";
 const MAX_RECORD_BYTES: usize = MAX_WORKSPACE_REVISION_BYTES + 1024;
+type OpeningWorkspace = JournaledWorkspace<(fss_core::AgentSession, Option<WorkspaceRevision>)>;
 
 /// Failures distinguish a normal workspace refusal from withheld, possibly committed persistence.
 #[derive(Debug)]
@@ -251,10 +252,7 @@ impl DurableSessionStore {
         principal: &PrincipalId,
         session_id: &SessionId,
         now: TimestampNs,
-    ) -> Result<
-        Option<JournaledWorkspace<(fss_core::AgentSession, Option<WorkspaceRevision>)>>,
-        DurableWorkspaceError,
-    > {
+    ) -> Result<Option<OpeningWorkspace>, DurableWorkspaceError> {
         let state = self
             .read_workspace_state()?
             .ok_or(DurableWorkspaceError::NotInitialized)?;
