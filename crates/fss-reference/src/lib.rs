@@ -131,6 +131,8 @@ pub mod scalar_executor;
 pub mod site;
 /// Bounded measurement of recorded native protocol evidence for site onboarding.
 pub mod site_probe;
+/// Deterministic `SLO-DELETE-001` deletion-closure deadline & legal-hold qualification & `GATE-120` verifier (`fss-x4a.30.72`).
+pub mod slo_delete_001;
 mod situation;
 mod situation_guard;
 mod situation_sections;
