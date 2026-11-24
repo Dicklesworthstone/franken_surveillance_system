@@ -178,8 +178,7 @@ pub(crate) fn parse_query_command(tokens: &[ArgToken]) -> Result<FssCommand, Cli
                 .map(FssCommand::ReportCatalogQuery)
         }
         Some((_, target, _)) if target == "sources" => {
-            crate::sources_query_cmd::parse_sources_query_args(tokens)
-                .map(FssCommand::SourcesQuery)
+            crate::sources_query_cmd::parse_sources_query_args(tokens).map(FssCommand::SourcesQuery)
         }
         Some((_, target, _)) if target == "localizations" => {
             crate::localizations_query_cmd::parse_localizations_query_args(tokens)

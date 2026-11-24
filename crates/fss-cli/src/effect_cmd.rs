@@ -38,12 +38,12 @@ use fss_reference::alert_reconcile::{
     AlertAttestation, AlertReconcileError, AlertReconciliationOutcome, CAP_ALERT_RECONCILE,
     MAX_RECONCILE_STATEMENT_BYTES, preview_alert_reconciliation, reconcile_alert_operation,
 };
-use fss_reference::deployment_session::{DeploymentSessionError, SessionTimeError};
 use fss_reference::deployment_session::episode::read_episode;
 use fss_reference::deployment_session::plan::{
     AlertRoute, PlanRecord, PlanningContext, hold_planning_context, publish_plan, read_plan,
     verify_plan_publication,
 };
+use fss_reference::deployment_session::{DeploymentSessionError, SessionTimeError};
 use fss_reference::webhook::{
     WebhookDenial, WebhookDisclosureProfile, WebhookEndpoint, WebhookRequestPreview,
 };
@@ -56,10 +56,9 @@ use fss_reference::{
 use crate::agent_json;
 use crate::alert_effect::{
     AlertDispatchAdmission, AlertEffectError, CAP_ALERT_COMMIT, CAP_ALERT_PREPARE, MAX_DEADLINE_MS,
-    WIRE_RETENTION_POLICY,
-    alert_identities, check_alert_request, check_alert_source_health, dispatch_approval_digest,
-    dispatch_prepared_alert_with_admission, not_eligible, obligation_state, outcome_text,
-    parse_disclosure_profile, plan_approval_digest, wall_ns,
+    WIRE_RETENTION_POLICY, alert_identities, check_alert_request, check_alert_source_health,
+    dispatch_approval_digest, dispatch_prepared_alert_with_admission, not_eligible,
+    obligation_state, outcome_text, parse_disclosure_profile, plan_approval_digest, wall_ns,
 };
 use crate::error::{CliError, ExitIdentity};
 use crate::orient_cmd::{
@@ -1784,8 +1783,10 @@ fn commit_answer(
         let session_context = crate::session_time::context(&args.root, clock);
         planning.revalidate(session_context)?;
         let check_session = || {
-            planning.check_time(session_context).map(|_| ()).map_err(|error| {
-                match error {
+            planning
+                .check_time(session_context)
+                .map(|_| ())
+                .map_err(|error| match error {
                     DeploymentSessionError::Time(SessionTimeError::Cancelled) => {
                         WebhookDenial::Cancelled
                     }
@@ -1797,8 +1798,7 @@ fn commit_answer(
                         WebhookDenial::Unauthorized
                     }
                     _ => WebhookDenial::Revoked,
-                }
-            })
+                })
         };
         let admission = AlertDispatchAdmission {
             deadline: planning.runtime_deadline(),

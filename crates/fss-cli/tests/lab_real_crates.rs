@@ -4,7 +4,10 @@
 //! reopened independently by this test.
 
 use fss_core::region::{ContextAuthority, RootAuthoritySpec};
-use fss_core::{AgentView, BudgetVector, ContentDigest, KnowledgeState, OperationId, PrincipalId};
+use fss_core::{
+    AgentView, BudgetVector, CanonicalDecode, ContentDigest, KnowledgeState, OperationId,
+    PrincipalId,
+};
 use fss_object::SpoolLimits;
 use fss_publication::LocalPublicationLimits;
 use fss_reference::agent_orient::{
@@ -503,5 +506,131 @@ fn private_stack_guard_catches_every_forbidden_file_and_pattern() -> TestResult 
         );
     }
 
+    Ok(())
+}
+
+/// Stored per-scenario and matrix stdout SHA-256 baselines from `fss-2h5zq.12`
+/// (`cap_lab_real_crates.sh`, `run_0001.log`) used to verify stability in `fss-2h5zq.56`.
+const BASELINE_OTHER_SCENARIO_SHA256: [(&str, &str); 5] = [
+    (
+        "quiet",
+        "sha256:64fa6a2e2e5dd0e241f530eb67b600fce6427866ac5ebb26386edb4d6c331ba7",
+    ),
+    (
+        "raccoon",
+        "sha256:07e0cb405513ccbf935513e516c34c1a8df5a2be3407d726cb7389939a733743",
+    ),
+    (
+        "intrusion",
+        "sha256:f9bb0359614c061e9db4b559fb4b3cd2b72419be3a91bad896e981924145b4ad",
+    ),
+    (
+        "lost-ack",
+        "sha256:0b33526f74b7b22b2fb96f5a8a757106fb391d49dfeb1401fd2aae04f6f5baa1",
+    ),
+    (
+        "corrupt-source",
+        "sha256:17732f1de0de93f987190681461323ee08ddd26ba9c533650455a42970458eb2",
+    ),
+];
+
+const BASELINE_SNEAKY_SHA256: &str =
+    "sha256:4d690c2f4e1c5e07024264d220e7ad6e83f2257ad22fbe22aa70bec1840c62ba";
+
+const BASELINE_MATRIX_SHA256: &str =
+    "sha256:3ad84fceedd12f5bbfc88ea16bf4574ad93cce299092f689d0f2bd3afe3beac8";
+
+#[test]
+fn sneaky_geometric_coverage_and_probe_affordance_match_physical_scene() -> TestResult {
+    let directory = Directory::new("sneaky-geometry")?;
+    let root = directory.0.join("sneaky");
+    let output = lab(&["run", "sneaky"], &root)?;
+    assert!(
+        output.status.success(),
+        "sneaky failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let digest = ContentDigest::sha256(&output.stdout).to_text();
+    assert_eq!(digest, BASELINE_SNEAKY_SHA256);
+
+    let report = String::from_utf8(output.stdout)?;
+    assert_eq!(field(&report, "schema")?, "fss.lab.scenario.v2");
+    assert_eq!(field(&report, "scenario")?, "sneaky");
+    assert_eq!(field(&report, "envelope")?, "protected_residual");
+    assert_eq!(field(&report, "absence_certified")?, "false");
+    assert!(report.contains(r#""absence":{"not_certifiable":"coverage_gap"}"#));
+    assert!(report.contains(r#""corroboration":"single_source""#));
+    assert!(report.contains(r#""geometric_coverage":{"basis_digest":"sha256:"#));
+    assert!(report.contains(r#""mesh_digest":"sha256:"#));
+    assert!(report.contains(r#""source_scene_digest":"sha256:"#));
+    assert!(report.contains(r#""zone":"zone:front-walk","tick":2,"state":"observed""#));
+    assert!(report.contains(r#""zone":"zone:side-passage","tick":3,"state":"not_observable""#));
+    assert!(report.contains(r#""camera":"cam-front","state":"outside_frustum","samples":64,"visible":0,"outside_frustum":64,"occluded":0"#));
+    assert!(report.contains(r#""camera":"cam-side","state":"occluded","samples":64,"visible":0,"outside_frustum":0,"occluded":64"#));
+    assert!(report.contains(r#""class":"probe","operation":"investigate.probe_uncovered_zone""#));
+    assert!(report.contains(r#""zone":"zone:side-passage""#));
+    assert!(report.contains("cam-front outside_frustum"));
+    assert!(report.contains("cam-side occluded"));
+
+    // Verify the retained coverage witness on disk matches the geometric visibility assessment.
+    let witness_section = report
+        .split_once(r#""coverage_witness":"#)
+        .ok_or("missing coverage_witness")?
+        .1;
+    let witness_digest = ContentDigest::parse(field(witness_section, "digest")?)?;
+    let deployment = reopen(&root)?;
+    let witness = fss_core::CoverageWitness::from_canonical_bytes(
+        &deployment.publisher().spool().read(witness_digest)?,
+    )?;
+    assert_eq!(
+        witness.authorized_domain,
+        std::collections::BTreeSet::from([
+            "zone:front-walk".to_owned(),
+            "zone:side-passage".to_owned(),
+        ])
+    );
+    assert_eq!(
+        witness.observed_domain,
+        std::collections::BTreeSet::from(["zone:front-walk".to_owned()])
+    );
+    assert_eq!(witness.completeness, fss_core::Completeness::Partial);
+    assert_eq!(witness.continuity, fss_core::CoverageContinuity::Gapped);
+    assert!(!witness.certifies_absence());
+    Ok(())
+}
+
+#[test]
+fn other_five_scenarios_and_matrix_match_stored_baseline_sha256() -> TestResult {
+    let directory = Directory::new("geo-stability")?;
+    for (scenario, expected_sha) in BASELINE_OTHER_SCENARIO_SHA256 {
+        let root = directory.0.join(scenario);
+        let output = lab(&["run", scenario], &root)?;
+        assert!(
+            output.status.success(),
+            "{scenario} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let digest = ContentDigest::sha256(&output.stdout).to_text();
+        assert_eq!(
+            digest, expected_sha,
+            "{scenario} stdout drifted from baseline"
+        );
+        let text = String::from_utf8(output.stdout)?;
+        assert!(
+            !text.contains(r#""geometric_coverage""#),
+            "{scenario} should not carry sneaky geometric_coverage"
+        );
+    }
+
+    let matrix = lab(&["matrix"], &directory.0.join("matrix"))?;
+    assert!(
+        matrix.status.success(),
+        "matrix failed: {}",
+        String::from_utf8_lossy(&matrix.stderr)
+    );
+    assert_eq!(
+        ContentDigest::sha256(&matrix.stdout).to_text(),
+        BASELINE_MATRIX_SHA256
+    );
     Ok(())
 }

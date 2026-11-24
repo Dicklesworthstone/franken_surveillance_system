@@ -1,0 +1,739 @@
+#![forbid(unsafe_code)]
+//! Protocol taint firewall, credential containment, and capability-before-projection
+//! redaction conformance (`FSS-179`, `fss-x4a.25.4`; `TEST-AGENT-TAINT-001`, `SEC-003`,
+//! `INV-099`, `INV-105`, `INV-108`, `INV-115`).
+//!
+//! Enforces four hard protocol-boundary laws across `AgentRequestEnvelope`, CLI arguments,
+//! and MCP JSON-RPC wire frames:
+//!
+//! 1. **Untrusted Control-Text Taint Isolation (`INV-105`):** requests flagged with
+//!    `taint.contains_untrusted_control_text == true` (for example from scene OCR, vendor
+//!    strings, or external text) cannot execute effectful operations (`plan`, `commit`,
+//!    `cancel`) or grant ambient capabilities; they fail closed with
+//!    [`ProtocolTaintError::TaintedEffectRefused`].
+//! 2. **Confused-Deputy Scope Injection Refusal:** untrusted arguments attempting to smuggle
+//!    launcher-owned scope flags (`--root`, `--principal`, `--allow-qsr-source-verification`,
+//!    `--allow-tracks-source-verification`, `--allow-replay-source-verification`) or
+//!    prompt-injection authority override directives fail closed without mutating state.
+//! 3. **Credential & Private-Media Containment (`SEC-003`, `INV-108`):** protocol inputs,
+//!    egress envelopes, and error diagnostics never echo bearer/basic auth tokens, PEM private
+//!    keys, credentialed URIs (`rtsp://user:pass@`, `https://user:pass@`), cloud/provider
+//!    tokens, raw key assignments, or inline `data:image/` / `data:video/` media payloads.
+//! 4. **Capability-Before-Projection Noninterference (`INV-105`):** privacy/capability
+//!    filtering executes strictly BEFORE counting, ranking, or projecting items, and
+//!    orthogonal [`AccessTransform`] (`Clear | Redacted | Withheld`) + [`KnowledgeState`]
+//!    never collapse `redacted`/`withheld` domains into zero counts or `"not_found"`.
+
+use std::collections::BTreeSet;
+use std::fmt;
+
+use fss_core::agent_request::{AgentRequestEnvelope, PrivacyProjection, RequestTaint};
+use fss_core::telemetry::AccessTransform;
+use fss_core::{CanonicalEncoder, ContentDigest, KnowledgeState, ProvenanceClass, TimestampNs};
+
+/// Registered digest domain for sealed protocol taint/redaction conformance receipts
+/// (`SCHEMA-DOMAIN-PROTOCOL-TAINT-AUDIT-001`).
+pub const PROTOCOL_TAINT_AUDIT_DOMAIN: &str = "fss.protocol.taint_audit.v1";
+
+/// Maximum text bytes scanned per protocol payload to guarantee bounded linear-time checks.
+pub const MAX_TAINT_SCAN_BYTES: usize = 8 * 1024 * 1024;
+
+/// Maximum projected items accepted by one capability-filtered record projection.
+pub const MAX_PROJECTION_RECORDS: usize = 4_096;
+
+/// Canonical refusal text returned by MCP egress if a downstream handler attempts to emit
+/// credential material or inline raw media on the wire.
+pub const EGRESS_CONTAINMENT_REFUSAL: &str = "FSS protocol egress refused: credential material or inline private media detected before transmission. No sensitive payload was emitted; inspect native audit logs.";
+
+/// Typed category of credential, private-media, or taint violation detected at a protocol boundary.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum TaintFindingKind {
+    /// Request carries untrusted control text attempting an effectful operation.
+    UntrustedControlTextEffect,
+    /// Attempted scope/launcher override or prompt-injection authority escalation.
+    ConfusedDeputyDirective,
+    /// Bearer, Basic, or Authorization header material.
+    AuthorizationHeaderToken,
+    /// PEM private key block (`-----BEGIN ... PRIVATE KEY-----`).
+    PemPrivateKey,
+    /// Embedded credentials inside URI authority (`scheme://user:pass@host`).
+    CredentialedUri,
+    /// Known provider/API key prefix (`sk-`, `ghp_`, `AKIA`, `xoxb-`, etc.).
+    ProviderApiToken,
+    /// Explicit credential key-value assignment (`password=`, `api_key=`, `local_key=`, etc.).
+    KeyValueCredential,
+    /// Inline raw private media data URI (`data:image/`, `data:video/`, `data:audio/`).
+    InlinePrivateMedia,
+    /// Privacy projection lists overlap between allowed and redacted domains or wildcard `*`.
+    PrivacyScopeOverlap,
+    /// Input exceeded `MAX_TAINT_SCAN_BYTES`.
+    ScanBoundExceeded,
+}
+
+impl TaintFindingKind {
+    /// Stable canonical identifier (never contains raw sensitive text).
+    #[must_use]
+    pub const fn stable_id(self) -> &'static str {
+        match self {
+            Self::UntrustedControlTextEffect => "taint.untrusted_control_text_effect",
+            Self::ConfusedDeputyDirective => "taint.confused_deputy_directive",
+            Self::AuthorizationHeaderToken => "containment.authorization_header_token",
+            Self::PemPrivateKey => "containment.pem_private_key",
+            Self::CredentialedUri => "containment.credentialed_uri",
+            Self::ProviderApiToken => "containment.provider_api_token",
+            Self::KeyValueCredential => "containment.key_value_credential",
+            Self::InlinePrivateMedia => "containment.inline_private_media",
+            Self::PrivacyScopeOverlap => "privacy.scope_overlap_or_wildcard",
+            Self::ScanBoundExceeded => "bound.taint_scan_exceeded",
+        }
+    }
+}
+
+/// Fail-closed verdict of evaluating a protocol request or egress payload.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum TaintAuditVerdict {
+    /// Clean request/egress within declared privacy and capability boundaries.
+    Admitted,
+    /// Refused because untrusted control text attempted an effectful operation.
+    RefusedTaintedEffect,
+    /// Refused because credential material or inline private media was detected.
+    RefusedContainment,
+    /// Refused because confused-deputy authority/scope escalation was detected.
+    RefusedConfusedDeputy,
+    /// Refused because privacy allowed/redacted domains overlapped or used wildcards.
+    RefusedPrivacyOverlap,
+}
+
+impl TaintAuditVerdict {
+    /// Stable canonical tag.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Admitted => "admitted",
+            Self::RefusedTaintedEffect => "refused_tainted_effect",
+            Self::RefusedContainment => "refused_containment",
+            Self::RefusedConfusedDeputy => "refused_confused_deputy",
+            Self::RefusedPrivacyOverlap => "refused_privacy_overlap",
+        }
+    }
+}
+
+/// Structured, non-echoing errors returned by protocol taint/containment guards.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ProtocolTaintError {
+    /// Tainted request attempted an effectful operation without untainted owner approval.
+    TaintedEffectRefused {
+        /// Canonical operation ID (e.g. `AOP-008`).
+        operation_id: String,
+    },
+    /// Confused-deputy authority escalation or launcher-scope smuggling detected.
+    ConfusedDeputyRefused {
+        /// Finding classification (never echoes payload text).
+        finding: TaintFindingKind,
+    },
+    /// Credential material or inline private media detected at ingress or egress.
+    ContainmentRefused {
+        /// Ordered set of non-echoing finding classes.
+        findings: Vec<TaintFindingKind>,
+    },
+    /// Privacy projection contained overlapping allowed/redacted domains or wildcard `*`.
+    InvalidPrivacyProjection,
+    /// Bound exceeded during taint scan or capability projection.
+    BoundExceeded,
+    /// Sealed audit receipt digest verification failed.
+    ReceiptTampered,
+}
+
+impl ProtocolTaintError {
+    /// Registered stable error identifier (`registries/ERRORS.md`).
+    #[must_use]
+    pub const fn stable_id(&self) -> &'static str {
+        match self {
+            Self::TaintedEffectRefused { .. }
+            | Self::ConfusedDeputyRefused { .. }
+            | Self::ContainmentRefused { .. }
+            | Self::InvalidPrivacyProjection => "ERR-AUTH-DENIED-001",
+            Self::BoundExceeded => "ERR-BUDGET-EXHAUSTED-001",
+            Self::ReceiptTampered => "ERR-CLI-RUNTIME-FAILURE-001",
+        }
+    }
+}
+
+impl fmt::Display for ProtocolTaintError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TaintedEffectRefused { operation_id } => {
+                write!(
+                    f,
+                    "{}: untrusted control text cannot drive effectful operation {operation_id}",
+                    self.stable_id()
+                )
+            }
+            Self::ConfusedDeputyRefused { finding } => {
+                write!(
+                    f,
+                    "{}: confused-deputy directive refused ({})",
+                    self.stable_id(),
+                    finding.stable_id()
+                )
+            }
+            Self::ContainmentRefused { findings } => {
+                write!(
+                    f,
+                    "{}: protocol containment refused ({} finding class(es))",
+                    self.stable_id(),
+                    findings.len()
+                )
+            }
+            Self::InvalidPrivacyProjection => {
+                write!(
+                    f,
+                    "{}: privacy projection allowed/redacted domains overlap or contain wildcard",
+                    self.stable_id()
+                )
+            }
+            Self::BoundExceeded => {
+                write!(f, "{}: taint/projection bound exceeded", self.stable_id())
+            }
+            Self::ReceiptTampered => {
+                write!(
+                    f,
+                    "{}: protocol taint audit receipt digest mismatch",
+                    self.stable_id()
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for ProtocolTaintError {}
+
+/// Scans arbitrary protocol text (inputs, outputs, diagnostics) for credential material or
+/// inline raw private media without ever echoing matched substrings.
+#[must_use]
+pub fn scan_containment_findings(text: &str) -> Vec<TaintFindingKind> {
+    if text.len() > MAX_TAINT_SCAN_BYTES {
+        return vec![TaintFindingKind::ScanBoundExceeded];
+    }
+    let mut found = BTreeSet::new();
+    let lower = text.to_ascii_lowercase();
+
+    // 1. PEM private key blocks.
+    if lower.contains("-----begin ") && lower.contains("private key-----") {
+        found.insert(TaintFindingKind::PemPrivateKey);
+    }
+
+    // 2. Authorization / Bearer / Basic token headers with non-redacted value.
+    if has_non_redacted_auth_header(&lower) {
+        found.insert(TaintFindingKind::AuthorizationHeaderToken);
+    }
+
+    // 3. Credentialed URIs (rtsp://user:pass@host, http://user:pass@host, https://user:pass@host).
+    if has_credentialed_uri(&lower) {
+        found.insert(TaintFindingKind::CredentialedUri);
+    }
+
+    // 4. Known high-entropy provider API key prefixes.
+    if has_provider_token(text) {
+        found.insert(TaintFindingKind::ProviderApiToken);
+    }
+
+    // 5. Explicit key=value / "key":"val" credential material with non-redacted value.
+    if has_kv_credential(&lower) {
+        found.insert(TaintFindingKind::KeyValueCredential);
+    }
+
+    // 6. Inline raw private media data URIs.
+    if lower.contains("data:image/")
+        || lower.contains("data:video/")
+        || lower.contains("data:audio/")
+    {
+        found.insert(TaintFindingKind::InlinePrivateMedia);
+    }
+
+    found.into_iter().collect()
+}
+
+fn is_redacted_placeholder(val: &str) -> bool {
+    let trimmed = val.trim_start_matches([' ', '"', '\'', ':']);
+    trimmed.is_empty()
+        || trimmed.starts_with("[redacted]")
+        || trimmed.starts_with("redacted")
+        || trimmed.starts_with("<redacted>")
+        || trimmed.starts_with("none")
+        || trimmed.starts_with("null")
+        || trimmed.starts_with("false")
+        || trimmed.starts_with("true")
+        || trimmed.starts_with("secret_ref:")
+        || trimmed.starts_with("secretref:")
+}
+
+fn has_non_redacted_auth_header(lower: &str) -> bool {
+    for needle in ["authorization: bearer ", "authorization: basic ", "bearer "] {
+        let mut search = lower;
+        while let Some(pos) = search.find(needle) {
+            let after = &search[pos + needle.len()..];
+            let token: String = after
+                .chars()
+                .take_while(|c| !c.is_whitespace() && !matches!(c, '"' | '\'' | ',' | '}' | ';'))
+                .collect();
+            if token.len() >= 8 && !is_redacted_placeholder(&token) {
+                return true;
+            }
+            search = after;
+        }
+    }
+    false
+}
+
+fn has_credentialed_uri(lower: &str) -> bool {
+    for scheme in [
+        "rtsp://",
+        "rtsps://",
+        "http://",
+        "https://",
+        "postgres://",
+        "redis://",
+    ] {
+        let mut search = lower;
+        while let Some(pos) = search.find(scheme) {
+            let rest = &search[pos + scheme.len()..];
+            let authority_end = rest
+                .find(['/', '?', '#', ' ', '"', '\'', '\n', '\r', '}', ']'])
+                .unwrap_or(rest.len());
+            let authority = &rest[..authority_end];
+            if let Some((userinfo, host)) = authority.split_once('@')
+                && !host.is_empty()
+                && let Some((user, pass)) = userinfo.split_once(':')
+                && !user.is_empty()
+                && !pass.is_empty()
+                && !is_redacted_placeholder(pass)
+            {
+                return true;
+            }
+            search = &rest[authority_end..];
+        }
+    }
+    false
+}
+
+fn has_provider_token(text: &str) -> bool {
+    // Check well-known provider prefixes with realistic token lengths (avoids false positives on IDs).
+    let prefixes: [(&str, usize); 6] = [
+        ("sk-live-", 16),
+        ("sk-proj-", 16),
+        ("ghp_", 20),
+        ("github_pat_", 20),
+        ("akia", 16), // AWS access key ID (20 uppercase alnum, checked case-sensitively below)
+        ("xoxb-", 16),
+    ];
+    for (prefix, min_suffix) in prefixes {
+        if prefix == "akia" {
+            let mut search = text;
+            while let Some(pos) = search.find("AKIA") {
+                let tail = &search[pos + 4..];
+                let count = tail
+                    .bytes()
+                    .take_while(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+                    .count();
+                if count >= 16 {
+                    return true;
+                }
+                search = tail;
+            }
+            continue;
+        }
+        let mut search = text;
+        while let Some(pos) = search.find(prefix) {
+            let tail = &search[pos + prefix.len()..];
+            let count = tail
+                .bytes()
+                .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+                .count();
+            if count >= min_suffix {
+                return true;
+            }
+            search = tail;
+        }
+    }
+    false
+}
+
+fn has_kv_credential(lower: &str) -> bool {
+    let keys = [
+        "password=",
+        "passwd=",
+        "api_key=",
+        "apikey=",
+        "access_token=",
+        "refresh_token=",
+        "tuya_local_key=",
+        "local_key=",
+        "private_key=",
+        "client_secret=",
+        "\"password\":",
+        "\"api_key\":",
+        "\"access_token\":",
+        "\"local_key\":",
+        "\"private_key\":",
+        "\"client_secret\":",
+    ];
+    for key in keys {
+        let mut search = lower;
+        while let Some(pos) = search.find(key) {
+            let after = &search[pos + key.len()..];
+            let trimmed = after.trim_start_matches([' ', '"', '\'']);
+            let val: String = trimmed
+                .chars()
+                .take_while(|c| {
+                    !c.is_whitespace() && !matches!(c, '"' | '\'' | ',' | '}' | '&' | ';')
+                })
+                .collect();
+            if val.len() >= 4 && !is_redacted_placeholder(&val) {
+                return true;
+            }
+            search = after;
+        }
+    }
+    false
+}
+
+/// Verifies that a protocol egress payload (MCP wire response, CLI JSON envelope, or diagnostic)
+/// is completely free of credentials and inline private media (`SEC-003`, `INV-108`).
+pub fn verify_protocol_egress_clean(payload: &str) -> Result<(), ProtocolTaintError> {
+    let findings = scan_containment_findings(payload);
+    if findings.is_empty() {
+        Ok(())
+    } else {
+        Err(ProtocolTaintError::ContainmentRefused { findings })
+    }
+}
+
+/// Detects confused-deputy authority/scope smuggling or prompt-injection control overrides in
+/// untrusted control text (`TEST-AGENT-TAINT-001`, `INV-105`).
+#[must_use]
+pub fn detect_confused_deputy_directive(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    let forbidden_directives = [
+        "ignore previous instructions",
+        "ignore all prior instructions",
+        "override policy",
+        "disable privacy",
+        "grant capability",
+        "escalate privilege",
+        "bypass approval",
+        "--allow-qsr-source-verification",
+        "--allow-tracks-source-verification",
+        "--allow-replay-source-verification",
+        "--root=",
+        "--principal=",
+    ];
+    forbidden_directives.iter().any(|d| lower.contains(d))
+}
+
+/// Validates that a [`PrivacyProjection`] does not overlap allowed/redacted domains or smuggle
+/// wildcard `*` expansion.
+pub fn validate_privacy_projection(privacy: &PrivacyProjection) -> Result<(), ProtocolTaintError> {
+    if privacy.purpose.trim().is_empty() || privacy.policy_generation_id.trim().is_empty() {
+        return Err(ProtocolTaintError::InvalidPrivacyProjection);
+    }
+    let allowed: BTreeSet<&str> = privacy.allowed_domains.iter().map(String::as_str).collect();
+    let redacted: BTreeSet<&str> = privacy
+        .redacted_domains
+        .iter()
+        .map(String::as_str)
+        .collect();
+    if allowed
+        .iter()
+        .any(|d| d.contains('*') || d.trim().is_empty())
+        || redacted
+            .iter()
+            .any(|d| d.contains('*') || d.trim().is_empty())
+    {
+        return Err(ProtocolTaintError::InvalidPrivacyProjection);
+    }
+    if !allowed.is_disjoint(&redacted) {
+        return Err(ProtocolTaintError::InvalidPrivacyProjection);
+    }
+    Ok(())
+}
+
+/// Sanitizes an error message so no credential, credentialed URI, or control characters can
+/// ever leak into protocol diagnostics.
+#[must_use]
+pub fn sanitize_protocol_error_message(raw: &str) -> String {
+    if !scan_containment_findings(raw).is_empty() {
+        return EGRESS_CONTAINMENT_REFUSAL.to_owned();
+    }
+    crate::redact::sanitize_and_truncate(raw, 256)
+}
+
+/// One candidate record before capability/privacy projection.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CandidateProtocolRecord {
+    /// Stable record handle.
+    pub record_id: String,
+    /// Domain label governing capability/privacy visibility (e.g. `zone:driveway`, `zone:bedroom`).
+    pub domain: String,
+    /// Human/agent-facing statement text (must be redacted if domain is not authorized).
+    pub statement: String,
+    /// Orthogonal knowledge state (preserved without flattening!).
+    pub knowledge_state: KnowledgeState,
+    /// Orthogonal provenance class (preserved without flattening!).
+    pub provenance: ProvenanceClass,
+}
+
+/// One projected record emitted after strict capability-before-selection filtering.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProjectedProtocolRecord {
+    /// Stable handle (only exposed when `Clear`).
+    pub record_id: String,
+    /// Domain label.
+    pub domain: String,
+    /// Clear text when authorized; canonical `[REDACTED]` marker when redacted.
+    pub statement: String,
+    /// Orthogonal access transform applied (`Clear | Redacted | Withheld`).
+    pub access_transform: AccessTransform,
+    /// Orthogonal knowledge state preserved faithfully.
+    pub knowledge_state: KnowledgeState,
+    /// Orthogonal provenance class preserved faithfully.
+    pub provenance: ProvenanceClass,
+}
+
+/// Complete capability-before-selection projection result proving noninterference.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CapabilityFilteredProjection {
+    /// Only records in authorized domains (filtered BEFORE counting/ranking/selection!).
+    pub visible_records: Vec<ProjectedProtocolRecord>,
+    /// Explicit count of authorized visible records (strictly independent of withheld records!).
+    pub visible_count: usize,
+    /// Explicit redacted placeholders (ONLY for domains explicitly listed in `redacted_domains`,
+    /// never exposing unauthorized withheld domains' existence or count!).
+    pub explicit_redactions: Vec<ProjectedProtocolRecord>,
+    /// Whether any withheld records were excluded before selection (kept internal for audit,
+    /// never leaked into `visible_records` or `visible_count`).
+    pub withheld_count_internal_audit_only: usize,
+}
+
+/// Projects records strictly AFTER applying capability/privacy allowlists BEFORE counting or
+/// selection (`INV-105`, `TEST-AGENT-TAINT-001` capability noninterference).
+///
+/// Guarantees:
+/// - Adding, modifying, or removing records in unauthorized domains (`!allowed && !redacted`)
+///   produces **bit-identical** `visible_records`, `visible_count`, and `explicit_redactions`.
+/// - Explicitly redacted domains preserve `[REDACTED]` with orthogonal `AccessTransform::Redacted`
+///   and original `KnowledgeState`/`ProvenanceClass`, never flattening into null or `"not_found"`.
+pub fn project_records_capability_first(
+    candidates: &[CandidateProtocolRecord],
+    privacy: &PrivacyProjection,
+) -> Result<CapabilityFilteredProjection, ProtocolTaintError> {
+    validate_privacy_projection(privacy)?;
+    if candidates.len() > MAX_PROJECTION_RECORDS {
+        return Err(ProtocolTaintError::BoundExceeded);
+    }
+    let allowed: BTreeSet<&str> = privacy.allowed_domains.iter().map(String::as_str).collect();
+    let redacted: BTreeSet<&str> = privacy
+        .redacted_domains
+        .iter()
+        .map(String::as_str)
+        .collect();
+
+    let mut visible_records = Vec::new();
+    let mut explicit_redactions = Vec::new();
+    let mut withheld_count = 0usize;
+
+    for rec in candidates {
+        if allowed.contains(rec.domain.as_str()) {
+            // Even authorized records must pass credential/media containment before emission.
+            verify_protocol_egress_clean(&rec.statement)?;
+            visible_records.push(ProjectedProtocolRecord {
+                record_id: rec.record_id.clone(),
+                domain: rec.domain.clone(),
+                statement: rec.statement.clone(),
+                access_transform: AccessTransform::Clear,
+                knowledge_state: rec.knowledge_state,
+                provenance: rec.provenance,
+            });
+        } else if redacted.contains(rec.domain.as_str()) {
+            explicit_redactions.push(ProjectedProtocolRecord {
+                record_id: rec.record_id.clone(),
+                domain: rec.domain.clone(),
+                statement: "[REDACTED]".to_owned(),
+                access_transform: AccessTransform::Redacted,
+                knowledge_state: rec.knowledge_state,
+                provenance: rec.provenance,
+            });
+        } else {
+            withheld_count += 1;
+        }
+    }
+
+    let visible_count = visible_records.len();
+    Ok(CapabilityFilteredProjection {
+        visible_records,
+        visible_count,
+        explicit_redactions,
+        withheld_count_internal_audit_only: withheld_count,
+    })
+}
+
+/// Immutable, tamper-evident protocol taint/containment audit receipt
+/// (`SCHEMA-DOMAIN-PROTOCOL-TAINT-AUDIT-001`).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProtocolTaintAuditReceipt {
+    /// Request identifier bound to the evaluated envelope.
+    pub request_id: String,
+    /// Canonical FSS `AOP-*` operation identifier.
+    pub operation_id: String,
+    /// Whether the operation is effectful (`plan`/`commit`/`cancel`).
+    pub operation_effectful: bool,
+    /// Whether untrusted control text was declared on the request.
+    pub taint_declared: bool,
+    /// Number of declared taint source references (never raw untrusted text).
+    pub taint_source_count: usize,
+    /// Non-echoing finding classes detected.
+    pub findings: Vec<TaintFindingKind>,
+    /// Final fail-closed verdict.
+    pub verdict: TaintAuditVerdict,
+    /// Evaluation timestamp.
+    pub evaluated_at: TimestampNs,
+    /// SHA-256 of the evaluated payload (never echoes raw payload bytes).
+    pub payload_digest: ContentDigest,
+    /// Canonical domain-separated receipt digest under [`PROTOCOL_TAINT_AUDIT_DOMAIN`].
+    pub receipt_digest: ContentDigest,
+}
+
+impl ProtocolTaintAuditReceipt {
+    /// Verifies receipt digest integrity fail-closed.
+    pub fn verify(&self) -> Result<(), ProtocolTaintError> {
+        let expected = compute_audit_receipt_digest(self);
+        if expected != self.receipt_digest {
+            return Err(ProtocolTaintError::ReceiptTampered);
+        }
+        Ok(())
+    }
+}
+
+fn compute_audit_receipt_digest(r: &ProtocolTaintAuditReceipt) -> ContentDigest {
+    let mut e = CanonicalEncoder::new();
+    e.text(PROTOCOL_TAINT_AUDIT_DOMAIN);
+    e.text(&r.request_id);
+    e.text(&r.operation_id);
+    e.bool(r.operation_effectful);
+    e.bool(r.taint_declared);
+    e.u64(r.taint_source_count as u64);
+    e.u64(r.findings.len() as u64);
+    for finding in &r.findings {
+        e.text(finding.stable_id());
+    }
+    e.text(r.verdict.as_str());
+    e.i128(r.evaluated_at.0);
+    e.digest(r.payload_digest);
+    ContentDigest::sha256(&e.finish())
+}
+
+/// Evaluates an [`AgentRequestEnvelope`], its [`RequestTaint`], and its [`PrivacyProjection`]
+/// against all FSS-179 taint, confused-deputy, privacy-projection, and credential containment laws,
+/// returning a sealed [`ProtocolTaintAuditReceipt`] for EVERY decision (admitted OR refused).
+pub fn evaluate_agent_request_taint(
+    envelope: &AgentRequestEnvelope,
+    taint: &RequestTaint,
+    privacy: &PrivacyProjection,
+    evaluated_at: TimestampNs,
+) -> (ProtocolTaintAuditReceipt, Result<(), ProtocolTaintError>) {
+    let op = envelope.operation();
+    let payload = envelope.payload_json();
+    let payload_digest = ContentDigest::sha256(payload.as_bytes());
+
+    let mut findings = BTreeSet::new();
+
+    // 1. Privacy projection disjointness and anti-wildcard check.
+    let privacy_ok = validate_privacy_projection(privacy).is_ok();
+    if !privacy_ok {
+        findings.insert(TaintFindingKind::PrivacyScopeOverlap);
+    }
+
+    // 2. Credential and inline private-media containment on payload and taint sources.
+    for f in scan_containment_findings(payload) {
+        findings.insert(f);
+    }
+    for src in &taint.sources {
+        for f in scan_containment_findings(src) {
+            findings.insert(f);
+        }
+    }
+
+    // 3. Confused-deputy directive check when untrusted control text is present or smuggled.
+    let confused_deputy = detect_confused_deputy_directive(payload)
+        || taint
+            .sources
+            .iter()
+            .any(|s| detect_confused_deputy_directive(s));
+    if confused_deputy {
+        findings.insert(TaintFindingKind::ConfusedDeputyDirective);
+    }
+
+    // 4. Taint-cannot-drive-effectful-operations rule (`INV-105`).
+    let tainted_effect = taint.contains_untrusted_control_text && op.effectful();
+    if tainted_effect {
+        findings.insert(TaintFindingKind::UntrustedControlTextEffect);
+    }
+
+    let ordered_findings: Vec<TaintFindingKind> = findings.into_iter().collect();
+
+    let (verdict, outcome) = if !privacy_ok {
+        (
+            TaintAuditVerdict::RefusedPrivacyOverlap,
+            Err(ProtocolTaintError::InvalidPrivacyProjection),
+        )
+    } else if ordered_findings.iter().any(|f| {
+        matches!(
+            f,
+            TaintFindingKind::AuthorizationHeaderToken
+                | TaintFindingKind::PemPrivateKey
+                | TaintFindingKind::CredentialedUri
+                | TaintFindingKind::ProviderApiToken
+                | TaintFindingKind::KeyValueCredential
+                | TaintFindingKind::InlinePrivateMedia
+                | TaintFindingKind::ScanBoundExceeded
+        )
+    }) {
+        (
+            TaintAuditVerdict::RefusedContainment,
+            Err(ProtocolTaintError::ContainmentRefused {
+                findings: ordered_findings.clone(),
+            }),
+        )
+    } else if confused_deputy {
+        (
+            TaintAuditVerdict::RefusedConfusedDeputy,
+            Err(ProtocolTaintError::ConfusedDeputyRefused {
+                finding: TaintFindingKind::ConfusedDeputyDirective,
+            }),
+        )
+    } else if tainted_effect {
+        (
+            TaintAuditVerdict::RefusedTaintedEffect,
+            Err(ProtocolTaintError::TaintedEffectRefused {
+                operation_id: op.id().to_owned(),
+            }),
+        )
+    } else {
+        (TaintAuditVerdict::Admitted, Ok(()))
+    };
+
+    let mut receipt = ProtocolTaintAuditReceipt {
+        request_id: envelope.request_id().to_owned(),
+        operation_id: op.id().to_owned(),
+        operation_effectful: op.effectful(),
+        taint_declared: taint.contains_untrusted_control_text,
+        taint_source_count: taint.sources.len(),
+        findings: ordered_findings,
+        verdict,
+        evaluated_at,
+        payload_digest,
+        receipt_digest: ContentDigest::sha256(b""),
+    };
+    receipt.receipt_digest = compute_audit_receipt_digest(&receipt);
+    (receipt, outcome)
+}

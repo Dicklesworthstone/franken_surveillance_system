@@ -13,6 +13,9 @@ use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
 use fss_core::json_input::MAX_INPUT_BYTES;
+use fss_reference::site::payment_zone::{
+    SitePaymentAdmissionReport, evaluate_site_payment_admission, parse_payment_zone_attestations,
+};
 use fss_reference::site::{MAX_SITE_SOURCES, SiteManifest, parse_manifest, parse_probe_receipts};
 
 use crate::agent_json::{array, object, string};
@@ -24,6 +27,8 @@ use crate::token::ArgToken;
 
 /// Schema of the bounded, non-disclosing manifest validation summary.
 pub const SITE_VALIDATION_SCHEMA: &str = "fss.site_validation.v1";
+/// Schema of the bounded, non-disclosing payment-zone floor admission summary (`VIT-011`).
+pub const SITE_PAYMENT_ADMISSION_SCHEMA: &str = "fss.site_payment_admission.v1";
 /// Complete site command output ceiling; results are refused rather than truncated.
 pub const MAX_SITE_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
 const MAX_INPUT_OPERATIONS: usize = 1024;
@@ -62,6 +67,17 @@ pub enum SiteCommand {
         /// Explicit identity epoch, output destinations, principal and picture budget.
         options: SitePlanOptions,
     },
+    /// Verify source-side payment-zone mask attestations against the manifest (`VIT-011`).
+    PaymentCheck {
+        /// Exact manifest file to read.
+        manifest: PathBuf,
+        /// Exact file containing the bounded JSON array of payment-zone attestations.
+        attestations: PathBuf,
+        /// Explicit caller-supplied UTC Unix nanoseconds for expiry checks.
+        now_unix_ns: u64,
+        /// Explicit source subset, or the complete manifest inventory when omitted.
+        source_ids: Option<Vec<String>>,
+    },
 }
 
 /// Parse site validation, recorded/native probing or planning with exact exhaustion.
@@ -82,6 +98,7 @@ pub fn parse_site_args(tokens: &[ArgToken]) -> Result<SiteCommand, CliError> {
     let command = match action.as_str() {
         "validate" => "site validate",
         "plan" => "site plan",
+        "check-payment" => "site check-payment",
         _ => {
             return Err(CliError::UnknownCommand {
                 command: "site: unsupported subcommand".to_owned(),
@@ -92,6 +109,8 @@ pub fn parse_site_args(tokens: &[ArgToken]) -> Result<SiteCommand, CliError> {
     };
     let allowed: &[&str] = if action.as_str() == "validate" {
         &["--manifest"]
+    } else if action.as_str() == "check-payment" {
+        &["--manifest", "--attestations", "--now-unix-ns", "--source"]
     } else {
         &[
             "--manifest",
@@ -145,6 +164,14 @@ pub fn parse_site_args(tokens: &[ArgToken]) -> Result<SiteCommand, CliError> {
         .filter(|(name, _, _)| name == "--source")
         .map(|(_, value, _)| value.clone())
         .collect();
+    if action.as_str() == "check-payment" {
+        return Ok(SiteCommand::PaymentCheck {
+            manifest,
+            attestations: PathBuf::from(required("--attestations")?),
+            now_unix_ns: number("--now-unix-ns")?,
+            source_ids: (!source_ids.is_empty()).then_some(source_ids),
+        });
+    }
     Ok(SiteCommand::Plan {
         manifest,
         probes: PathBuf::from(required("--probes")?),
@@ -204,6 +231,14 @@ impl InputAuthority {
                 Self::for_inputs(&inputs)
             }
             SiteCommand::ProbeFile(args) => Self::for_inputs(&args.input_scopes()),
+            SiteCommand::PaymentCheck {
+                manifest,
+                attestations,
+                ..
+            } => Self::for_inputs(&[
+                (manifest.as_path(), MAX_INPUT_BYTES),
+                (attestations.as_path(), MAX_INPUT_BYTES),
+            ]),
         }
     }
 
@@ -334,7 +369,8 @@ pub fn execute_site(command: &SiteCommand) -> (String, ExitIdentity) {
     let manifest_path = match command {
         SiteCommand::Validate { manifest }
         | SiteCommand::Plan { manifest, .. }
-        | SiteCommand::Probe { manifest, .. } => manifest,
+        | SiteCommand::Probe { manifest, .. }
+        | SiteCommand::PaymentCheck { manifest, .. } => manifest,
         SiteCommand::ProbeFile(args) => &args.manifest,
     };
     let bytes = match authority.read(manifest_path) {
@@ -358,6 +394,36 @@ pub fn execute_site(command: &SiteCommand) -> (String, ExitIdentity) {
             Ok(output) => output,
             Err(error) => return refusal(error.code(), &error.to_string(), None),
         },
+        SiteCommand::PaymentCheck {
+            attestations,
+            now_unix_ns,
+            source_ids,
+            ..
+        } => {
+            let att_bytes = match authority.read(attestations) {
+                Ok(bytes) => bytes,
+                Err(code) => {
+                    return refusal(
+                        code,
+                        "payment attestation input could not be read within its bounds",
+                        None,
+                    );
+                }
+            };
+            let parsed = match parse_payment_zone_attestations(&att_bytes) {
+                Ok(parsed) => parsed,
+                Err(error) => return refusal(error.code(), &error.to_string(), None),
+            };
+            match evaluate_site_payment_admission(
+                &manifest,
+                &parsed,
+                *now_unix_ns,
+                source_ids.as_deref(),
+            ) {
+                Ok(report) => render_payment_admission(&report),
+                Err((idx, error)) => return refusal(error.code(), &error.to_string(), idx),
+            }
+        }
         SiteCommand::Plan {
             probes,
             unifi_bindings,
@@ -478,6 +544,64 @@ fn render_validation(manifest: &SiteManifest) -> Result<String, fss_reference::s
         ("rights_verdict_verified", "false".to_owned()),
         ("capture_authorized", "false".to_owned()),
     ]))
+}
+
+fn render_payment_admission(report: &SitePaymentAdmissionReport) -> String {
+    let sources: Vec<_> = report
+        .admitted_sources
+        .iter()
+        .map(|s| {
+            object(&[
+                ("source_id", string(&s.source_id)),
+                ("source_generation", s.source_generation.to_string()),
+                (
+                    "payment_floor_required",
+                    if s.payment_floor_required {
+                        "true".to_owned()
+                    } else {
+                        "false".to_owned()
+                    },
+                ),
+                (
+                    "attestation_digest",
+                    s.attestation_digest
+                        .map_or_else(|| "null".to_owned(), |d| string(&d.to_text())),
+                ),
+                (
+                    "fldt_permit_id",
+                    s.fldt_permit_id
+                        .as_deref()
+                        .map_or_else(|| "null".to_owned(), string),
+                ),
+                ("decode_mask_count", s.decode_mask_count.to_string()),
+                (
+                    "expires_at_unix_ns",
+                    s.expires_at_unix_ns
+                        .map_or_else(|| "null".to_owned(), |v| v.to_string()),
+                ),
+            ])
+        })
+        .collect();
+    object(&[
+        ("schema", string(SITE_PAYMENT_ADMISSION_SCHEMA)),
+        ("status", string("admitted")),
+        ("site_id", string(&report.site_id)),
+        (
+            "manifest_generation",
+            report.manifest_generation.to_string(),
+        ),
+        ("manifest_digest", string(&report.manifest_digest.to_text())),
+        (
+            "evaluated_at_unix_ns",
+            report.evaluated_at_unix_ns.to_string(),
+        ),
+        ("decision_digest", string(&report.decision_digest.to_text())),
+        ("admitted_sources", array(&sources)),
+        ("device_contacted", "false".to_owned()),
+        ("credentials_read", "false".to_owned()),
+        ("grants_capture_authority", "false".to_owned()),
+        ("decode_masks_satisfy_floor", "false".to_owned()),
+    ])
 }
 
 pub(crate) fn refusal(

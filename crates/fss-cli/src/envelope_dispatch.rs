@@ -1,0 +1,1788 @@
+#![forbid(unsafe_code)]
+//! Universal `AgentRequestEnvelope`/`AgentResponseEnvelope` dispatcher with
+//! operation-registry-owned typed payload validation and cross-surface transcript equivalence
+//! (`FSS-242`, `fss-x4a.24.42`; `INV-083..116`).
+//!
+//! ## Architectural guarantees
+//!
+//! - **Single semantic protocol (`fss/1`):** Every incoming [`AgentRequestEnvelope`] is negotiated
+//!   against the server's pinned [`ContractBasis`] via [`negotiate_basis_with_superseded`],
+//!   refusing superseded/tombstoned generations (`ERR-AGENT-SESSION-STALE-001`) and protocol or
+//!   registry mismatches (`ERR-AGENT-PROTOCOL-001`) fail-closed before touching native state.
+//! - **Anchor & workspace revision fencing:** Optional [`LedgerAnchor`] preconditions are enforced
+//!   strictly via [`refuse_stale_anchor`]; concurrent workspace revision drift fails closed with
+//!   `ERR-PRECONDITION-STALE-001` and `resnapshotRequired = true`.
+//! - **Capability, privacy & taint firewall (`INV-105`, `FSS-179`):** Enforces launcher-fixed
+//!   principal and deployment root isolation (preventing confused-deputy overrides), required
+//!   `CAP-*` capabilities from [`AgentOperation::required_capabilities`], disjoint non-wildcard
+//!   [`fss_core::agent_request::PrivacyProjection`], untrusted-control-text refusal on
+//!   effectful/plan operations, and non-echoing credential/private-media containment on both
+//!   ingress and egress.
+//! - **Operation-registry-owned typed payload validation (`AOP-001`..`AOP-014`):** Parses every
+//!   request payload under strict bounded JSON (`fss_cli::json_input::parse`), verifies its
+//!   `schema` field equals `operation.request_payload_schema()`, refuses forbidden scope-override
+//!   and unknown keys, and compiles the validated payload into exact canonical CLI tokens matching
+//!   [`crate::crosswalk::REGISTERED_OPERATION_CROSSWALK`] so Rust API, CLI, MCP, and universal
+//!   envelope dispatch execute through the exact same native engine.
+//! - **Structured request-region ownership (`FORMAL-001`, `FSS-177`):** Every live dispatch runs
+//!   inside a bounded [`McpRequestRegionManager`] region and seals a tamper-evident
+//!   [`EnvelopeDispatchReceipt`] under [`ENVELOPE_DISPATCH_RECEIPT_DOMAIN`].
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use fss_core::agent_operation::AgentOperation;
+use fss_core::agent_request::AgentRequestEnvelope;
+use fss_core::agent_response::{
+    AgentResponseEnvelope, ExecutionBoundary, ResponseOutcome, ResponseSafeRetry, ResponseTaskState,
+};
+use fss_core::contract_basis::{
+    ContractBasisError, negotiate_basis_with_superseded, reference_contract_basis,
+    refuse_stale_anchor, superseded_registry_digests,
+};
+use fss_core::{
+    BudgetVector, CanonicalEncoder, Completeness, ContentDigest, ContractBasis, KnowledgeState,
+    LedgerAnchor, StaleBasis, TimestampNs,
+};
+
+use crate::agent_json;
+use crate::crosswalk::lookup_by_operation_id;
+use crate::error::ExitIdentity;
+use crate::fss_cmd::{execute_live_fss_with_exit, parse_fss_args};
+use crate::json_input::{Value, parse};
+use crate::mcp_region::{
+    DEFAULT_REQUEST_DRAIN_TIMEOUT_NS, McpExecutionOutcome, McpRequestRegionManager,
+    default_request_budget, default_server_budget,
+};
+use crate::protocol_taint::{
+    EGRESS_CONTAINMENT_REFUSAL, detect_confused_deputy_directive, validate_privacy_projection,
+    verify_protocol_egress_clean,
+};
+use crate::transcript_equivalence::{
+    CanonicalStepProjection, EquivalenceMode, SurfaceExecution, SurfaceKind,
+    TranscriptEquivalenceError, VerifiedEquivalenceStep, project_surface_step,
+    verify_three_surface_step,
+};
+
+/// Registered digest domain for universal envelope dispatch proof receipts
+/// (`SCHEMA-DOMAIN-ENVELOPE-DISPATCH-001`).
+pub const ENVELOPE_DISPATCH_RECEIPT_DOMAIN: &str = "fss.agent.envelope_dispatch_receipt.v1";
+
+/// Keys that no request payload may ever smuggle because scope belongs to the launcher/operator.
+const FORBIDDEN_LAUNCHER_SCOPE_KEYS: &[&str] = &[
+    "root",
+    "deployment_root",
+    "deploymentRoot",
+    "principal",
+    "principal_id",
+    "principalId",
+    "archive_root",
+    "archiveRoot",
+    "allow_replay_source_verification",
+    "allow_qsr_source_verification",
+    "allow_tracks_source_verification",
+];
+
+/// Operator- and runtime-owned execution context for universal envelope dispatch.
+///
+/// The request envelope can never widen `deployment_root`, `principal_override`,
+/// `granted_capabilities`, or `server_basis`.
+#[derive(Clone, Debug)]
+pub struct DispatchContext {
+    /// Fixed deployment root directory owned by the launcher.
+    pub deployment_root: PathBuf,
+    /// Server-pinned `fss/1` contract basis governing compatibility negotiation.
+    pub server_basis: ContractBasis,
+    /// Historical/tombstoned registry digests refused as stale (`ERR-AGENT-SESSION-STALE-001`).
+    pub superseded_digests: Vec<ContentDigest>,
+    /// Optional authoritative current head anchor for strict anchor freshness checks.
+    pub current_anchor: Option<LedgerAnchor>,
+    /// Optional current workspace revision for concurrent-mutation fencing.
+    pub current_workspace_revision: Option<u64>,
+    /// Explicit capabilities granted to the caller (checked against `operation.required_capabilities()`).
+    pub granted_capabilities: BTreeSet<String>,
+    /// Optional launcher-pinned principal; if set, requests claiming another principal fail closed.
+    pub principal_override: Option<String>,
+    /// Explicit deterministic wall-clock timestamp in nanoseconds (zero ambient clocks).
+    pub now_ns: TimestampNs,
+    /// Explicit cooperative cancellation signal checked before dispatch.
+    pub cancelled: bool,
+}
+
+impl DispatchContext {
+    /// Builds a context against `deployment_root` granting every registered `AOP-001..AOP-014`
+    /// capability under the canonical reference `ContractBasis`.
+    #[must_use]
+    pub fn with_full_agent_capabilities(
+        deployment_root: impl Into<PathBuf>,
+        principal: impl Into<String>,
+        now_ns: TimestampNs,
+    ) -> Self {
+        let mut granted_capabilities = BTreeSet::new();
+        for op in AgentOperation::ALL_OPERATIONS {
+            for cap in op.required_capabilities() {
+                granted_capabilities.insert((*cap).to_owned());
+            }
+        }
+        Self {
+            deployment_root: deployment_root.into(),
+            server_basis: reference_contract_basis(),
+            superseded_digests: superseded_registry_digests(),
+            current_anchor: None,
+            current_workspace_revision: None,
+            granted_capabilities,
+            principal_override: Some(principal.into()),
+            now_ns,
+            cancelled: false,
+        }
+    }
+
+    /// Returns a context with zero granted capabilities (default-deny).
+    #[must_use]
+    pub fn default_deny(
+        deployment_root: impl Into<PathBuf>,
+        principal: impl Into<String>,
+        now_ns: TimestampNs,
+    ) -> Self {
+        Self {
+            deployment_root: deployment_root.into(),
+            server_basis: reference_contract_basis(),
+            superseded_digests: superseded_registry_digests(),
+            current_anchor: None,
+            current_workspace_revision: None,
+            granted_capabilities: BTreeSet::new(),
+            principal_override: Some(principal.into()),
+            now_ns,
+            cancelled: false,
+        }
+    }
+}
+
+/// Typed refusal detail emitted before or during universal envelope dispatch.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DispatchRefusal {
+    /// Stable registered error ID (`ERR-*` from `registries/ERRORS.md`).
+    pub error_id: &'static str,
+    /// Canonical response outcome (`refused`, `cancelled`, `error`).
+    pub outcome: ResponseOutcome,
+    /// Canonical recovery class spelling.
+    pub recovery_class: &'static str,
+    /// Registered safe-retry guidance.
+    pub safe_retry: ResponseSafeRetry,
+    /// Whether the caller must resnapshot before deciding further actions.
+    pub resnapshot_required: bool,
+    /// Secret-free diagnostic explanation.
+    pub detail: String,
+    /// Explicit non-empty invalidated items when drift/staleness caused refusal.
+    pub invalidated: Vec<String>,
+}
+
+/// Typed, registry-validated operation payload compiled to exact native CLI argv tokens.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ValidatedOperationCommand {
+    /// Resolved canonical operation row (`AOP-001`..`AOP-014`).
+    pub operation: AgentOperation,
+    /// Registered request payload schema that validated the payload.
+    pub request_payload_schema: &'static str,
+    /// Exact canonical CLI argv tokens matching `REGISTERED_OPERATION_CROSSWALK`.
+    pub cli_argv: Vec<OsString>,
+    /// Canonical digest of the validated payload bytes.
+    pub payload_digest: ContentDigest,
+}
+
+/// Immutable, tamper-evident universal envelope dispatch receipt
+/// (`SCHEMA-DOMAIN-ENVELOPE-DISPATCH-001`).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EnvelopeDispatchReceipt {
+    /// Negotiated or server-governing `ContractBasis` digest.
+    pub contract_basis_digest: ContentDigest,
+    /// Stable operation ID (`AOP-001`..`AOP-014`).
+    pub operation_id: String,
+    /// Registered request payload schema.
+    pub request_payload_schema: String,
+    /// Canonical digest of the input [`AgentRequestEnvelope`].
+    pub request_envelope_digest: ContentDigest,
+    /// Acting principal identity.
+    pub principal_id: String,
+    /// SHA-256 digest of the operator-fixed deployment root path.
+    pub deployment_root_digest: ContentDigest,
+    /// Evaluation timestamp.
+    pub evaluated_at: TimestampNs,
+    /// Emitted response payload schema (or `fss.doctor.v1` for `AOP-014`).
+    pub response_payload_schema: String,
+    /// Semantic outcome (`ok`, `refused`, `cancelled`, `error`, `indeterminate`, etc.).
+    pub outcome: String,
+    /// Stable error ID when non-ok.
+    pub error_id: Option<String>,
+    /// QuiescenceProof digest from the request-owned region when executed live.
+    pub region_quiescence_digest: Option<ContentDigest>,
+    /// Canonical step projection digest (comparable bit-for-bit across Rust API / CLI / MCP).
+    pub projection_digest: ContentDigest,
+    /// True iff response JSON passed `verify_protocol_egress_clean` with zero secrets/media.
+    pub egress_clean_verified: bool,
+    /// Explicit marker proving dispatch never grants ambient or transport-invented effect authority.
+    pub grants_ambient_effect_authority: bool,
+    /// Domain-separated canonical SHA-256 receipt digest under [`ENVELOPE_DISPATCH_RECEIPT_DOMAIN`].
+    pub receipt_digest: ContentDigest,
+}
+
+impl EnvelopeDispatchReceipt {
+    /// Independently recomputes and verifies [`Self::receipt_digest`] and containment invariants.
+    pub fn verify(&self) -> Result<(), DispatchReceiptError> {
+        if !self.egress_clean_verified {
+            return Err(DispatchReceiptError::EgressUnverified);
+        }
+        if self.grants_ambient_effect_authority {
+            return Err(DispatchReceiptError::AmbientAuthorityViolation);
+        }
+        if compute_dispatch_receipt_digest(self) != self.receipt_digest {
+            return Err(DispatchReceiptError::ReceiptTampered);
+        }
+        Ok(())
+    }
+}
+
+/// Errors returned when verifying an [`EnvelopeDispatchReceipt`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DispatchReceiptError {
+    /// Receipt digest did not match recomputed canonical bytes.
+    ReceiptTampered,
+    /// Receipt did not certify clean secret-free/media-free egress.
+    EgressUnverified,
+    /// Receipt violated zero-ambient-authority invariant.
+    AmbientAuthorityViolation,
+}
+
+impl fmt::Display for DispatchReceiptError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
+impl std::error::Error for DispatchReceiptError {}
+
+/// Complete result of dispatching one [`AgentRequestEnvelope`] through [`UniversalEnvelopeDispatcher`].
+#[derive(Clone, Debug)]
+pub struct UniversalDispatchOutcome {
+    /// Server-governing negotiated contract basis.
+    pub contract_basis: ContractBasis,
+    /// Resolved operation row.
+    pub operation: AgentOperation,
+    /// Whether the operation succeeded (`exit_identity == ExitIdentity::SUCCESS`).
+    pub succeeded: bool,
+    /// Stable CLI/library exit identity.
+    pub exit_identity: ExitIdentity,
+    /// Exact canonical response JSON (`fss.agent_response_envelope.v1` or `fss.doctor.v1`).
+    pub response_json: String,
+    /// Typed [`AgentResponseEnvelope`] when synthesized directly by the pre-dispatch membrane.
+    pub typed_refusal_envelope: Option<AgentResponseEnvelope>,
+    /// Canonical step projection shared with [`crate::transcript_equivalence`].
+    pub projection: CanonicalStepProjection,
+    /// Tamper-evident sealed dispatch receipt.
+    pub dispatch_receipt: EnvelopeDispatchReceipt,
+}
+
+impl UniversalDispatchOutcome {
+    /// Wraps this outcome as a [`SurfaceExecution`] for cross-surface transcript verification.
+    #[must_use]
+    pub fn as_surface_execution(&self) -> SurfaceExecution {
+        SurfaceExecution {
+            surface: SurfaceKind::RustApi,
+            succeeded: self.succeeded,
+            exit_code: Some(i32::from(self.exit_identity.code)),
+            envelope_json: self.response_json.clone(),
+        }
+    }
+}
+
+/// Universal `fss/1` `AgentRequestEnvelope` -> `AgentResponseEnvelope` dispatcher.
+///
+/// Owns a bounded [`McpRequestRegionManager`] so every live execution runs inside a canonical
+/// `Process -> Property -> Operations` region with zero leaked obligations.
+pub struct UniversalEnvelopeDispatcher {
+    region_manager: McpRequestRegionManager,
+    deployment_root_digest: ContentDigest,
+    next_response_revision: u64,
+}
+
+impl UniversalEnvelopeDispatcher {
+    /// Creates a new universal envelope dispatcher bound to one fixed deployment root and principal.
+    #[must_use]
+    pub fn new(deployment_root: &Path, principal: impl Into<String>) -> Self {
+        let root_digest = ContentDigest::sha256(deployment_root.to_string_lossy().as_bytes());
+        let region_manager = McpRequestRegionManager::new(
+            root_digest,
+            principal.into(),
+            default_server_budget(),
+            DEFAULT_REQUEST_DRAIN_TIMEOUT_NS,
+        );
+        Self {
+            region_manager,
+            deployment_root_digest: root_digest,
+            next_response_revision: 1,
+        }
+    }
+
+    /// Number of currently open request regions (always `0` between synchronous dispatches).
+    #[must_use]
+    pub fn active_regions(&self) -> usize {
+        self.region_manager.active_request_count()
+    }
+
+    /// Dispatches one validated [`AgentRequestEnvelope`] under `ctx` and returns a complete,
+    /// verified [`UniversalDispatchOutcome`] carrying canonical `AgentResponseEnvelope` JSON and a
+    /// sealed [`EnvelopeDispatchReceipt`].
+    ///
+    /// Never panics on invalid/hostile input; every admission, basis, anchor, capability, privacy,
+    /// taint, budget, cancellation, and payload failure yields a typed fail-closed response
+    /// envelope.
+    pub fn dispatch(
+        &mut self,
+        request: &AgentRequestEnvelope,
+        ctx: &DispatchContext,
+        equivalence_mode: EquivalenceMode,
+    ) -> UniversalDispatchOutcome {
+        let response_rev = self.next_response_revision;
+        self.next_response_revision = self.next_response_revision.saturating_add(1);
+
+        // Stage 1: ContractBasis negotiation, superseded-generation freshness, anchor & workspace fence.
+        let agreed_basis = match negotiate_basis_with_superseded(
+            &ctx.server_basis,
+            request.contract_basis(),
+            &ctx.superseded_digests,
+        ) {
+            Ok(basis) => basis,
+            Err(err) => {
+                let refusal = classify_basis_error(&err);
+                return self.build_refusal_outcome(
+                    request,
+                    ctx,
+                    &ctx.server_basis,
+                    response_rev,
+                    refusal,
+                    equivalence_mode,
+                );
+            }
+        };
+
+        if let (Some(req_anchor), Some(head_anchor)) =
+            (request.input_anchor(), ctx.current_anchor.as_ref())
+            && let Err(err) = refuse_stale_anchor(req_anchor, head_anchor)
+        {
+            let refusal = classify_basis_error(&err);
+            return self.build_refusal_outcome(
+                request,
+                ctx,
+                &agreed_basis,
+                response_rev,
+                refusal,
+                equivalence_mode,
+            );
+        }
+
+        if let (Some(expected_rev), Some(current_rev)) = (
+            request.expected_workspace_revision(),
+            ctx.current_workspace_revision,
+        ) && expected_rev != current_rev
+        {
+            return self.build_refusal_outcome(
+                request,
+                ctx,
+                &agreed_basis,
+                response_rev,
+                DispatchRefusal {
+                    error_id: "ERR-PRECONDITION-STALE-001",
+                    outcome: ResponseOutcome::Refused,
+                    recovery_class: "rebase_required",
+                    safe_retry: ResponseSafeRetry::YesAfterRefresh,
+                    resnapshot_required: true,
+                    detail: format!(
+                        "workspace revision precondition stale: expected {expected_rev}, current {current_rev}"
+                    ),
+                    invalidated: vec![format!("workspace_revision:{expected_rev}")],
+                },
+                equivalence_mode,
+            );
+        }
+
+        // Stage 2: Cancellation drain, deadline expiry, and budget validation.
+        if ctx.cancelled {
+            return self.build_refusal_outcome(
+                request,
+                ctx,
+                &agreed_basis,
+                response_rev,
+                DispatchRefusal {
+                    error_id: "ERR-QUIESCENCE-001",
+                    outcome: ResponseOutcome::Cancelled,
+                    recovery_class: "safe_read_retry",
+                    safe_retry: if request.operation().effectful() {
+                        ResponseSafeRetry::YesAfterReconcile
+                    } else {
+                        ResponseSafeRetry::YesSameRequest
+                    },
+                    resnapshot_required: false,
+                    detail: "request cancelled cleanly before native execution; zero side effects occurred".to_owned(),
+                    invalidated: Vec::new(),
+                },
+                equivalence_mode,
+            );
+        }
+
+        if let Some(deadline_ns) = request.deadline_ns()
+            && ctx.now_ns.0 >= deadline_ns
+        {
+            return self.build_refusal_outcome(
+                request,
+                ctx,
+                &agreed_basis,
+                response_rev,
+                DispatchRefusal {
+                    error_id: "ERR-OP-TIMEOUT-001",
+                    outcome: ResponseOutcome::Refused,
+                    recovery_class: "backoff",
+                    safe_retry: ResponseSafeRetry::YesAfterRefresh,
+                    resnapshot_required: false,
+                    detail: format!(
+                        "request deadline exceeded before execution (now={} >= deadline={deadline_ns})",
+                        ctx.now_ns.0
+                    ),
+                    invalidated: Vec::new(),
+                },
+                equivalence_mode,
+            );
+        }
+
+        if request.budget().tokens == 0 {
+            return self.build_refusal_outcome(
+                request,
+                ctx,
+                &agreed_basis,
+                response_rev,
+                DispatchRefusal {
+                    error_id: "ERR-BUDGET-EXHAUSTED-001",
+                    outcome: ResponseOutcome::Refused,
+                    recovery_class: "operator_action_required",
+                    safe_retry: ResponseSafeRetry::No,
+                    resnapshot_required: false,
+                    detail: "request budget has zero remaining tokens".to_owned(),
+                    invalidated: Vec::new(),
+                },
+                equivalence_mode,
+            );
+        }
+
+        // Stage 3: Launcher principal isolation, capability grants, privacy projection, taint firewall.
+        if let Some(fixed_principal) = ctx.principal_override.as_deref()
+            && request.principal_id().as_str() != fixed_principal
+        {
+            return self.build_refusal_outcome(
+                request,
+                ctx,
+                &agreed_basis,
+                response_rev,
+                DispatchRefusal {
+                    error_id: "ERR-AUTH-DENIED-001",
+                    outcome: ResponseOutcome::Refused,
+                    recovery_class: "operator_action_required",
+                    safe_retry: ResponseSafeRetry::No,
+                    resnapshot_required: false,
+                    detail: "request principal disagrees with operator-fixed launcher principal"
+                        .to_owned(),
+                    invalidated: Vec::new(),
+                },
+                equivalence_mode,
+            );
+        }
+
+        let missing_caps: Vec<&str> = request
+            .operation()
+            .required_capabilities()
+            .iter()
+            .copied()
+            .filter(|cap| !ctx.granted_capabilities.contains(*cap))
+            .collect();
+        if !missing_caps.is_empty() {
+            return self.build_refusal_outcome(
+                request,
+                ctx,
+                &agreed_basis,
+                response_rev,
+                DispatchRefusal {
+                    error_id: "ERR-AUTH-DENIED-001",
+                    outcome: ResponseOutcome::Refused,
+                    recovery_class: "operator_action_required",
+                    safe_retry: ResponseSafeRetry::No,
+                    resnapshot_required: false,
+                    detail: format!(
+                        "missing required capability grant(s) for {}: {}",
+                        request.operation().id(),
+                        missing_caps.join(", ")
+                    ),
+                    invalidated: Vec::new(),
+                },
+                equivalence_mode,
+            );
+        }
+
+        if let Err(err) = validate_privacy_projection(request.privacy()) {
+            return self.build_refusal_outcome(
+                request,
+                ctx,
+                &agreed_basis,
+                response_rev,
+                DispatchRefusal {
+                    error_id: err.stable_id(),
+                    outcome: ResponseOutcome::Refused,
+                    recovery_class: "operator_action_required",
+                    safe_retry: ResponseSafeRetry::No,
+                    resnapshot_required: false,
+                    detail: "privacy projection refused: overlapping or wildcard domains"
+                        .to_owned(),
+                    invalidated: Vec::new(),
+                },
+                equivalence_mode,
+            );
+        }
+
+        if verify_protocol_egress_clean(request.payload_json()).is_err() {
+            return self.build_refusal_outcome(
+                request,
+                ctx,
+                &agreed_basis,
+                response_rev,
+                DispatchRefusal {
+                    error_id: "ERR-AUTH-DENIED-001",
+                    outcome: ResponseOutcome::Refused,
+                    recovery_class: "operator_action_required",
+                    safe_retry: ResponseSafeRetry::No,
+                    resnapshot_required: false,
+                    detail: EGRESS_CONTAINMENT_REFUSAL.to_owned(),
+                    invalidated: Vec::new(),
+                },
+                equivalence_mode,
+            );
+        }
+
+        if detect_confused_deputy_directive(request.payload_json()) {
+            return self.build_refusal_outcome(
+                request,
+                ctx,
+                &agreed_basis,
+                response_rev,
+                DispatchRefusal {
+                    error_id: "ERR-AUTH-DENIED-001",
+                    outcome: ResponseOutcome::Refused,
+                    recovery_class: "operator_action_required",
+                    safe_retry: ResponseSafeRetry::No,
+                    resnapshot_required: false,
+                    detail: "confused-deputy authority or scope override directive refused"
+                        .to_owned(),
+                    invalidated: Vec::new(),
+                },
+                equivalence_mode,
+            );
+        }
+
+        if request.taint().contains_untrusted_control_text
+            && (request.operation().effectful() || request.operation() == AgentOperation::Plan)
+        {
+            return self.build_refusal_outcome(
+                request,
+                ctx,
+                &agreed_basis,
+                response_rev,
+                DispatchRefusal {
+                    error_id: "ERR-AUTH-DENIED-001",
+                    outcome: ResponseOutcome::Refused,
+                    recovery_class: "operator_action_required",
+                    safe_retry: ResponseSafeRetry::No,
+                    resnapshot_required: false,
+                    detail: format!(
+                        "untrusted control text cannot drive {} ({})",
+                        request.operation().id(),
+                        request.operation().name()
+                    ),
+                    invalidated: Vec::new(),
+                },
+                equivalence_mode,
+            );
+        }
+
+        // Stage 4: Operation-registry-owned typed payload validation -> canonical CLI argv.
+        let effective_principal = ctx
+            .principal_override
+            .as_deref()
+            .unwrap_or_else(|| request.principal_id().as_str());
+        let validated_cmd = match validate_and_compile_operation_payload(
+            request.operation(),
+            request.payload_schema(),
+            request.payload_json(),
+            &ctx.deployment_root,
+            effective_principal,
+        ) {
+            Ok(cmd) => cmd,
+            Err(detail) => {
+                return self.build_refusal_outcome(
+                    request,
+                    ctx,
+                    &agreed_basis,
+                    response_rev,
+                    DispatchRefusal {
+                        error_id: "ERR-AGENT-PROTOCOL-001",
+                        outcome: ResponseOutcome::Refused,
+                        recovery_class: "never_unchanged",
+                        safe_retry: ResponseSafeRetry::No,
+                        resnapshot_required: false,
+                        detail,
+                        invalidated: Vec::new(),
+                    },
+                    equivalence_mode,
+                );
+            }
+        };
+
+        // Stage 5: Execute inside a canonical request-owned region through the exact native engine.
+        let crosswalk_entry = lookup_by_operation_id(request.operation().id())
+            .expect("every AgentOperation has a canonical crosswalk row");
+        let region_key = format!("env-req:{}:{response_rev}", request.request_id());
+        let region = match self.region_manager.open_request_region(
+            &region_key,
+            crosswalk_entry.mcp_tool_name,
+            default_request_budget(),
+            ctx.now_ns,
+        ) {
+            Ok(region) => region,
+            Err(err) => {
+                return self.build_refusal_outcome(
+                    request,
+                    ctx,
+                    &agreed_basis,
+                    response_rev,
+                    DispatchRefusal {
+                        error_id: "ERR-OP-EXECUTION-FAILED-001",
+                        outcome: ResponseOutcome::Error,
+                        recovery_class: "backoff",
+                        safe_retry: ResponseSafeRetry::YesAfterRefresh,
+                        resnapshot_required: false,
+                        detail: format!("request region admission refused: {err}"),
+                        invalidated: Vec::new(),
+                    },
+                    equivalence_mode,
+                );
+            }
+        };
+
+        let command = match parse_fss_args(validated_cmd.cli_argv.iter().cloned()) {
+            Ok(cmd) => cmd,
+            Err(err) => {
+                let _ = self.region_manager.close_request_region(
+                    region,
+                    McpExecutionOutcome::Failed {
+                        reason: err.error_id().to_owned(),
+                        panic_quarantined: false,
+                    },
+                    0,
+                    false,
+                    ctx.now_ns,
+                );
+                return self.build_refusal_outcome(
+                    request,
+                    ctx,
+                    &agreed_basis,
+                    response_rev,
+                    DispatchRefusal {
+                        error_id: "ERR-AGENT-PROTOCOL-001",
+                        outcome: ResponseOutcome::Refused,
+                        recovery_class: "never_unchanged",
+                        safe_retry: ResponseSafeRetry::No,
+                        resnapshot_required: false,
+                        detail: format!(
+                            "compiled command rejected by native parser: {}",
+                            err.error_id()
+                        ),
+                        invalidated: Vec::new(),
+                    },
+                    equivalence_mode,
+                );
+            }
+        };
+
+        let (stdout, exit_identity) = execute_live_fss_with_exit(command);
+        let succeeded = exit_identity == ExitIdentity::SUCCESS;
+
+        // Enforce egress containment strictly before emitting any bytes!
+        if verify_protocol_egress_clean(&stdout).is_err() {
+            let _ = self.region_manager.close_request_region(
+                region,
+                McpExecutionOutcome::Failed {
+                    reason: "egress_containment_refused".to_owned(),
+                    panic_quarantined: false,
+                },
+                stdout.len(),
+                false,
+                ctx.now_ns,
+            );
+            return self.build_refusal_outcome(
+                request,
+                ctx,
+                &agreed_basis,
+                response_rev,
+                DispatchRefusal {
+                    error_id: "ERR-AUTH-DENIED-001",
+                    outcome: ResponseOutcome::Refused,
+                    recovery_class: "operator_action_required",
+                    safe_retry: ResponseSafeRetry::No,
+                    resnapshot_required: false,
+                    detail: EGRESS_CONTAINMENT_REFUSAL.to_owned(),
+                    invalidated: Vec::new(),
+                },
+                equivalence_mode,
+            );
+        }
+
+        let region_outcome = if succeeded {
+            McpExecutionOutcome::Completed
+        } else {
+            McpExecutionOutcome::Failed {
+                reason: format!("exit_code_{}", exit_identity.code),
+                panic_quarantined: false,
+            }
+        };
+        let region_receipt = self
+            .region_manager
+            .close_request_region(region, region_outcome, stdout.len(), false, ctx.now_ns)
+            .expect("closed request region must satisfy zero-leak quiescence");
+
+        let exec = SurfaceExecution {
+            surface: SurfaceKind::RustApi,
+            succeeded,
+            exit_code: Some(i32::from(exit_identity.code)),
+            envelope_json: stdout.clone(),
+        };
+        let (_parsed_val, projection) =
+            project_surface_step(request.request_id(), &exec, equivalence_mode)
+                .expect("native CLI JSON envelope must project cleanly");
+
+        let response_payload_schema = projection
+            .payload_schema
+            .clone()
+            .unwrap_or_else(|| projection.schema.clone());
+        let outcome_str = projection
+            .outcome
+            .clone()
+            .or_else(|| projection.doctor_verdict.clone())
+            .unwrap_or_else(|| if succeeded { "ok" } else { "error" }.to_owned());
+
+        let receipt = seal_dispatch_receipt(
+            agreed_basis.basis_digest(),
+            request.operation(),
+            request.payload_schema(),
+            request.request_digest(),
+            effective_principal,
+            self.deployment_root_digest,
+            ctx.now_ns,
+            &response_payload_schema,
+            &outcome_str,
+            projection.error_id.clone(),
+            Some(region_receipt.quiescence_proof_digest),
+            projection.canonical_digest(),
+        );
+
+        UniversalDispatchOutcome {
+            contract_basis: agreed_basis,
+            operation: request.operation(),
+            succeeded,
+            exit_identity,
+            response_json: stdout,
+            typed_refusal_envelope: None,
+            projection,
+            dispatch_receipt: receipt,
+        }
+    }
+
+    fn build_refusal_outcome(
+        &self,
+        request: &AgentRequestEnvelope,
+        ctx: &DispatchContext,
+        basis: &ContractBasis,
+        response_revision: u64,
+        refusal: DispatchRefusal,
+        equivalence_mode: EquivalenceMode,
+    ) -> UniversalDispatchOutcome {
+        let anchor = ctx
+            .current_anchor
+            .clone()
+            .or_else(|| request.input_anchor().cloned())
+            .unwrap_or_else(|| LedgerAnchor {
+                site_lineage: "site:universal-dispatch".to_owned(),
+                ledger_epoch: 1,
+                commit_sequence: 0,
+                state_root: self.deployment_root_digest,
+                adapter_registry_epoch: 1,
+                schema_epoch: 1,
+                policy_epoch: 1,
+                privacy_epoch: 1,
+            });
+        let payload_schema = request.operation().response_payload_schemas()[0];
+        let payload_json = agent_json::object(&[
+            ("schema", agent_json::string(payload_schema)),
+            ("status", agent_json::string(refusal.outcome.as_str())),
+            ("errorId", agent_json::string(refusal.error_id)),
+            ("detail", agent_json::string(&refusal.detail)),
+            ("epistemicState", agent_json::string("unknown")),
+            ("provenanceClass", agent_json::string("policy")),
+            (
+                "invalidatedAssumptions",
+                agent_json::strings(&refusal.invalidated),
+            ),
+        ]);
+        let payload_digest = ContentDigest::sha256(payload_json.as_bytes());
+        let decision_fingerprint = ContentDigest::sha256(
+            format!(
+                "refusal:{}:{}:{}",
+                request.request_digest(),
+                refusal.error_id,
+                payload_digest
+            )
+            .as_bytes(),
+        );
+        let privacy_json = agent_json::object(&[
+            ("purpose", agent_json::string(&request.privacy().purpose)),
+            (
+                "policyGenerationId",
+                agent_json::string(&request.privacy().policy_generation_id),
+            ),
+            (
+                "allowedDomains",
+                agent_json::strings(&request.privacy().allowed_domains),
+            ),
+            (
+                "redactedDomains",
+                agent_json::strings(&request.privacy().redacted_domains),
+            ),
+        ]);
+        let zero_budget = BudgetVector::default();
+        let budgets_json = agent_json::object(&[
+            ("requested", agent_json::budget(&request.budget())),
+            ("consumed", agent_json::budget(&zero_budget)),
+            (
+                "remaining",
+                agent_json::remaining(&request.budget(), &zero_budget),
+            ),
+        ]);
+        let effective_caps: Vec<String> = ctx.granted_capabilities.iter().cloned().collect();
+        let boundary = ExecutionBoundary {
+            completed: Vec::new(),
+            not_started: vec![request.operation().id().to_owned()],
+            possibly_occurred: Vec::new(),
+            preserved_truth: vec!["authority_root_unchanged".to_owned()],
+            invalidated: refusal.invalidated.clone(),
+        };
+        let trace_id = format!("trace:env-refusal:{response_revision}");
+        let task_state = if refusal.outcome == ResponseOutcome::Cancelled {
+            Some(ResponseTaskState::Terminal)
+        } else {
+            Some(ResponseTaskState::Blocked)
+        };
+        let completeness = match refusal.error_id {
+            "ERR-AUTH-DENIED-001" => Completeness::Unauthorized,
+            "ERR-AGENT-SESSION-STALE-001" | "ERR-PRECONDITION-STALE-001" => Completeness::Stale,
+            _ => Completeness::Unknown,
+        };
+        let envelope = AgentResponseEnvelope::new(
+            basis.clone(),
+            request.operation().name(),
+            request.request_id(),
+            response_revision,
+            request.principal_id().as_str(),
+            Some(request.session_id().as_str().to_owned()),
+            Some(request.mission_id().as_str().to_owned()),
+            trace_id,
+            anchor,
+            None,
+            ctx.current_workspace_revision,
+            request.view(),
+            effective_caps,
+            privacy_json,
+            refusal.outcome,
+            None,
+            task_state,
+            Some(refusal.error_id.to_owned()),
+            payload_schema,
+            payload_json,
+            payload_digest,
+            KnowledgeState::Unknown,
+            completeness,
+            vec![refusal.detail.clone()],
+            Vec::new(),
+            Vec::new(),
+            budgets_json,
+            Vec::new(),
+            Vec::new(),
+            decision_fingerprint,
+            None,
+            None,
+            None,
+            request.idempotency_key().map(ToOwned::to_owned),
+            refusal.recovery_class,
+            refusal.safe_retry,
+            refusal.resnapshot_required,
+            boundary,
+            ctx.now_ns.0,
+        )
+        .expect("synthesized refusal envelope must satisfy fss/1 invariants");
+        envelope
+            .validate()
+            .expect("synthesized refusal envelope must validate");
+
+        let rendered = agent_json::response_envelope(&envelope, &[])
+            .expect("rendered refusal envelope must succeed");
+        let exec = SurfaceExecution {
+            surface: SurfaceKind::RustApi,
+            succeeded: false,
+            exit_code: Some(i32::from(ExitIdentity::RUNTIME_FAILURE.code)),
+            envelope_json: rendered.clone(),
+        };
+        let (_val, projection) =
+            project_surface_step(request.request_id(), &exec, equivalence_mode)
+                .expect("rendered refusal envelope must pass egress check and projection");
+        let receipt = seal_dispatch_receipt(
+            basis.basis_digest(),
+            request.operation(),
+            request.payload_schema(),
+            request.request_digest(),
+            request.principal_id().as_str(),
+            self.deployment_root_digest,
+            ctx.now_ns,
+            payload_schema,
+            refusal.outcome.as_str(),
+            Some(refusal.error_id.to_owned()),
+            None,
+            projection.canonical_digest(),
+        );
+
+        UniversalDispatchOutcome {
+            contract_basis: basis.clone(),
+            operation: request.operation(),
+            succeeded: false,
+            exit_identity: ExitIdentity::RUNTIME_FAILURE,
+            response_json: rendered,
+            typed_refusal_envelope: Some(envelope),
+            projection,
+            dispatch_receipt: receipt,
+        }
+    }
+}
+
+/// Verifies four-surface equivalence: Universal `AgentRequestEnvelope` Dispatch == Direct Rust API
+/// == CLI binary (`fss`) == MCP stdio (`fss-mcp`).
+pub fn verify_four_surface_step(
+    step_label: &str,
+    mode: EquivalenceMode,
+    envelope_outcome: &UniversalDispatchOutcome,
+    rust_exec: &SurfaceExecution,
+    cli_exec: &SurfaceExecution,
+    mcp_exec: &SurfaceExecution,
+) -> Result<(Value, Value, Value, VerifiedEquivalenceStep), TranscriptEquivalenceError> {
+    envelope_outcome.dispatch_receipt.verify().map_err(|err| {
+        TranscriptEquivalenceError::InvalidEnvelope {
+            surface: SurfaceKind::RustApi,
+            step: step_label.to_owned(),
+            detail: format!("envelope dispatch receipt verification failed: {err}"),
+        }
+    })?;
+    let (rust_val, cli_val, mcp_val, step) =
+        verify_three_surface_step(step_label, mode, rust_exec, cli_exec, mcp_exec)?;
+    let env_exec = envelope_outcome.as_surface_execution();
+    let (_env_val, env_proj) = project_surface_step(step_label, &env_exec, mode)?;
+    if env_proj.canonical_digest() != step.agreed_projection_digest {
+        return Err(TranscriptEquivalenceError::SurfaceSemanticDivergence {
+            step: step_label.to_owned(),
+            detail: format!(
+                "UniversalEnvelopeDispatch diverged from 3-surface projection: env={} vs agreed={}",
+                env_proj.canonical_digest(),
+                step.agreed_projection_digest
+            ),
+        });
+    }
+    if env_exec.exit_code != rust_exec.exit_code {
+        return Err(TranscriptEquivalenceError::SurfaceSemanticDivergence {
+            step: step_label.to_owned(),
+            detail: format!(
+                "UniversalEnvelopeDispatch exit {:?} != Rust API exit {:?}",
+                env_exec.exit_code, rust_exec.exit_code
+            ),
+        });
+    }
+    Ok((rust_val, cli_val, mcp_val, step))
+}
+
+/// Validates a typed request payload against the owning operation row in `AOP-001`..`AOP-014` and
+/// compiles it into canonical `fss` CLI argv tokens without permitting launcher scope overrides.
+pub fn validate_and_compile_operation_payload(
+    operation: AgentOperation,
+    declared_schema: &str,
+    payload_json: &str,
+    deployment_root: &Path,
+    principal: &str,
+) -> Result<ValidatedOperationCommand, String> {
+    let expected_schema = operation.request_payload_schema();
+    if declared_schema != expected_schema {
+        return Err(format!(
+            "payload schema mismatch for {}: expected '{expected_schema}', got '{declared_schema}'",
+            operation.id()
+        ));
+    }
+
+    let val = parse(payload_json)
+        .map_err(|err| format!("request payload is not valid strict JSON: {err}"))?;
+    let obj = val
+        .object()
+        .ok_or_else(|| "request payload must be a JSON object".to_owned())?;
+
+    for forbidden in FORBIDDEN_LAUNCHER_SCOPE_KEYS {
+        if obj.contains_key(*forbidden) {
+            return Err(format!(
+                "forbidden launcher-scope override key '{forbidden}' refused in payload"
+            ));
+        }
+    }
+
+    let embedded_schema = req_str(obj, "schema")?;
+    if embedded_schema != expected_schema {
+        return Err(format!(
+            "embedded payload.schema '{embedded_schema}' does not match registry schema '{expected_schema}'"
+        ));
+    }
+
+    let root_os = OsString::from(deployment_root.as_os_str());
+    let mut argv: Vec<OsString> = Vec::new();
+
+    match operation {
+        AgentOperation::SessionOpen => {
+            check_allowed_keys(
+                obj,
+                &["schema", "mission", "objective", "view", "budgetTokens"],
+            )?;
+            let mission = req_str(obj, "mission")?;
+            let objective = req_str(obj, "objective")?;
+            argv.extend([
+                OsString::from("session"),
+                OsString::from("open"),
+                OsString::from("--json"),
+                OsString::from("--root"),
+                root_os,
+                OsString::from("--mission-text"),
+                OsString::from(mission),
+                OsString::from("--objective"),
+                OsString::from(objective),
+                OsString::from("--principal"),
+                OsString::from(principal),
+            ]);
+            if let Some(view) = opt_str(obj, "view")? {
+                argv.extend([OsString::from("--view"), OsString::from(view)]);
+            }
+            if let Some(budget) = opt_u64(obj, "budgetTokens")? {
+                argv.extend([
+                    OsString::from("--budget-tokens"),
+                    OsString::from(budget.to_string()),
+                ]);
+            }
+        }
+        AgentOperation::SessionResume => {
+            check_allowed_keys(obj, &["schema", "handoffId"])?;
+            let handoff_id = req_str(obj, "handoffId")?;
+            argv.extend([
+                OsString::from("session"),
+                OsString::from("resume"),
+                OsString::from("--json"),
+                OsString::from("--root"),
+                root_os,
+                OsString::from("--handoff"),
+                OsString::from(handoff_id),
+                OsString::from("--principal"),
+                OsString::from(principal),
+            ]);
+        }
+        AgentOperation::SessionOrient => {
+            check_allowed_keys(obj, &["schema", "sessionId", "view", "budgetTokens"])?;
+            argv.extend([
+                OsString::from("session"),
+                OsString::from("orient"),
+                OsString::from("--json"),
+                OsString::from("--root"),
+                root_os,
+                OsString::from("--principal"),
+                OsString::from(principal),
+            ]);
+            if let Some(session_id) = opt_str(obj, "sessionId")? {
+                argv.extend([OsString::from("--session"), OsString::from(session_id)]);
+            }
+            if let Some(view) = opt_str(obj, "view")? {
+                argv.extend([OsString::from("--view"), OsString::from(view)]);
+            }
+            if let Some(budget) = opt_u64(obj, "budgetTokens")? {
+                argv.extend([
+                    OsString::from("--budget-tokens"),
+                    OsString::from(budget.to_string()),
+                ]);
+            }
+        }
+        AgentOperation::SessionFollow => {
+            check_allowed_keys(
+                obj,
+                &[
+                    "schema",
+                    "since",
+                    "view",
+                    "maxEntries",
+                    "continuation",
+                    "waitMs",
+                    "sessionId",
+                    "subscriptionId",
+                    "acknowledge",
+                ],
+            )?;
+            let since = req_str(obj, "since")?;
+            argv.extend([
+                OsString::from("session"),
+                OsString::from("follow"),
+                OsString::from("--json"),
+                OsString::from("--root"),
+                root_os,
+                OsString::from("--since"),
+                OsString::from(since),
+                OsString::from("--principal"),
+                OsString::from(principal),
+            ]);
+            if let Some(view) = opt_str(obj, "view")? {
+                argv.extend([OsString::from("--view"), OsString::from(view)]);
+            }
+            if let Some(n) = opt_u64(obj, "maxEntries")? {
+                argv.extend([
+                    OsString::from("--max-entries"),
+                    OsString::from(n.to_string()),
+                ]);
+            }
+            if let Some(cont) = opt_str(obj, "continuation")? {
+                argv.extend([OsString::from("--continuation"), OsString::from(cont)]);
+            }
+            if let Some(w) = opt_u64(obj, "waitMs")? {
+                argv.extend([OsString::from("--wait-ms"), OsString::from(w.to_string())]);
+            }
+            if let Some(sid) = opt_str(obj, "sessionId")? {
+                argv.extend([OsString::from("--session"), OsString::from(sid)]);
+            }
+            if let Some(sub) = opt_str(obj, "subscriptionId")? {
+                argv.extend([OsString::from("--subscription"), OsString::from(sub)]);
+            }
+            if let Some(ack) = opt_str(obj, "acknowledge")? {
+                argv.extend([OsString::from("--acknowledge"), OsString::from(ack)]);
+            }
+        }
+        AgentOperation::Query => {
+            check_allowed_keys(
+                obj,
+                &[
+                    "schema",
+                    "target",
+                    "eventId",
+                    "kind",
+                    "state",
+                    "zone",
+                    "sensor",
+                    "stream",
+                    "fromNs",
+                    "throughNs",
+                    "maxEntries",
+                    "anchor",
+                    "at",
+                    "continuation",
+                ],
+            )?;
+            argv.extend([
+                OsString::from("query"),
+                OsString::from("--json"),
+                OsString::from("--root"),
+                root_os,
+                OsString::from("--principal"),
+                OsString::from(principal),
+            ]);
+            if let Some(target) = opt_str(obj, "target")? {
+                argv.extend([OsString::from("--target"), OsString::from(target)]);
+            }
+            if let Some(v) = opt_str(obj, "eventId")? {
+                argv.extend([OsString::from("--event-id"), OsString::from(v)]);
+            }
+            if let Some(v) = opt_str(obj, "kind")? {
+                argv.extend([OsString::from("--kind"), OsString::from(v)]);
+            }
+            if let Some(v) = opt_str(obj, "state")? {
+                argv.extend([OsString::from("--state"), OsString::from(v)]);
+            }
+            if let Some(v) = opt_str(obj, "zone")? {
+                argv.extend([OsString::from("--zone"), OsString::from(v)]);
+            }
+            if let Some(v) = opt_str(obj, "sensor")? {
+                argv.extend([OsString::from("--sensor"), OsString::from(v)]);
+            }
+            if let Some(v) = opt_str(obj, "stream")? {
+                argv.extend([OsString::from("--stream"), OsString::from(v)]);
+            }
+            if let Some(v) = opt_i128(obj, "fromNs")? {
+                argv.extend([OsString::from("--from-ns"), OsString::from(v.to_string())]);
+            }
+            if let Some(v) = opt_i128(obj, "throughNs")? {
+                argv.extend([
+                    OsString::from("--through-ns"),
+                    OsString::from(v.to_string()),
+                ]);
+            }
+            if let Some(v) = opt_u64(obj, "maxEntries")? {
+                argv.extend([
+                    OsString::from("--max-entries"),
+                    OsString::from(v.to_string()),
+                ]);
+            }
+            if let Some(v) = opt_str(obj, "anchor")? {
+                argv.extend([OsString::from("--anchor"), OsString::from(v)]);
+            }
+            if let Some(v) = opt_str(obj, "at")? {
+                argv.extend([OsString::from("--at"), OsString::from(v)]);
+            }
+            if let Some(v) = opt_str(obj, "continuation")? {
+                argv.extend([OsString::from("--continuation"), OsString::from(v)]);
+            }
+        }
+        AgentOperation::Investigate => {
+            check_allowed_keys(
+                obj,
+                &[
+                    "schema",
+                    "sessionId",
+                    "transition",
+                    "caseId",
+                    "question",
+                    "stopRule",
+                    "hypothesisId",
+                    "statement",
+                    "side",
+                    "evidence",
+                    "disposition",
+                    "reason",
+                    "expectedDigest",
+                ],
+            )?;
+            let session_id = req_str(obj, "sessionId")?;
+            let transition = req_str(obj, "transition")?;
+            argv.extend([
+                OsString::from("investigate"),
+                OsString::from("--json"),
+                OsString::from("--root"),
+                root_os,
+                OsString::from("--session"),
+                OsString::from(session_id),
+                OsString::from("--transition"),
+                OsString::from(transition),
+                OsString::from("--principal"),
+                OsString::from(principal),
+            ]);
+            if let Some(v) = opt_str(obj, "caseId")? {
+                argv.extend([OsString::from("--case"), OsString::from(v)]);
+            }
+            if let Some(v) = opt_str(obj, "question")? {
+                argv.extend([OsString::from("--question"), OsString::from(v)]);
+            }
+            if let Some(v) = opt_str(obj, "stopRule")? {
+                argv.extend([OsString::from("--stop-rule"), OsString::from(v)]);
+            }
+            if let Some(v) = opt_str(obj, "hypothesisId")? {
+                argv.extend([OsString::from("--hypothesis"), OsString::from(v)]);
+            }
+            if let Some(v) = opt_str(obj, "statement")? {
+                argv.extend([OsString::from("--statement"), OsString::from(v)]);
+            }
+            if let Some(v) = opt_str(obj, "side")? {
+                argv.extend([OsString::from("--side"), OsString::from(v)]);
+            }
+            if let Some(v) = opt_str(obj, "evidence")? {
+                argv.extend([OsString::from("--evidence"), OsString::from(v)]);
+            }
+            if let Some(v) = opt_str(obj, "disposition")? {
+                argv.extend([OsString::from("--disposition"), OsString::from(v)]);
+            }
+            if let Some(v) = opt_str(obj, "reason")? {
+                argv.extend([OsString::from("--reason"), OsString::from(v)]);
+            }
+            if let Some(v) = opt_str(obj, "expectedDigest")? {
+                argv.extend([OsString::from("--expected"), OsString::from(v)]);
+            }
+        }
+        AgentOperation::Plan => {
+            check_allowed_keys(
+                obj,
+                &[
+                    "schema",
+                    "sessionId",
+                    "closePlanId",
+                    "intent",
+                    "eventId",
+                    "relay",
+                    "path",
+                    "plaintextApproval",
+                    "deadlineMs",
+                    "caseId",
+                    "approve",
+                ],
+            )?;
+            let session_id = req_str(obj, "sessionId")?;
+            argv.extend([
+                OsString::from("plan"),
+                OsString::from("--json"),
+                OsString::from("--root"),
+                root_os,
+                OsString::from("--session"),
+                OsString::from(session_id),
+                OsString::from("--principal"),
+                OsString::from(principal),
+            ]);
+            if let Some(close_id) = opt_str(obj, "closePlanId")? {
+                argv.extend([OsString::from("--close"), OsString::from(close_id)]);
+            } else {
+                let intent = req_str(obj, "intent")?;
+                let event_id = req_str(obj, "eventId")?;
+                let relay = req_str(obj, "relay")?;
+                let path = req_str(obj, "path")?;
+                let plaintext = req_str(obj, "plaintextApproval")?;
+                let deadline_ms = req_u64(obj, "deadlineMs")?;
+                argv.extend([
+                    OsString::from("--intent"),
+                    OsString::from(intent),
+                    OsString::from("--event-id"),
+                    OsString::from(event_id),
+                    OsString::from("--relay"),
+                    OsString::from(relay),
+                    OsString::from("--path"),
+                    OsString::from(path),
+                    OsString::from("--plaintext-approval"),
+                    OsString::from(plaintext),
+                    OsString::from("--deadline-ms"),
+                    OsString::from(deadline_ms.to_string()),
+                ]);
+                if let Some(case_id) = opt_str(obj, "caseId")? {
+                    argv.extend([OsString::from("--case"), OsString::from(case_id)]);
+                }
+                if let Some(approve) = opt_str(obj, "approve")? {
+                    argv.extend([OsString::from("--approve"), OsString::from(approve)]);
+                }
+            }
+        }
+        AgentOperation::Commit => {
+            check_allowed_keys(
+                obj,
+                &[
+                    "schema",
+                    "planId",
+                    "approve",
+                    "reconcile",
+                    "operationId",
+                    "evidence",
+                    "statement",
+                ],
+            )?;
+            argv.extend([
+                OsString::from("commit"),
+                OsString::from("--json"),
+                OsString::from("--root"),
+                root_os,
+                OsString::from("--principal"),
+                OsString::from(principal),
+            ]);
+            if let Some(reconcile) = opt_str(obj, "reconcile")? {
+                let op_id = req_str(obj, "operationId")?;
+                let evidence = req_str(obj, "evidence")?;
+                let statement = req_str(obj, "statement")?;
+                argv.extend([
+                    OsString::from("--reconcile"),
+                    OsString::from(reconcile),
+                    OsString::from("--operation"),
+                    OsString::from(op_id),
+                    OsString::from("--evidence"),
+                    OsString::from(evidence),
+                    OsString::from("--statement"),
+                    OsString::from(statement),
+                ]);
+                if let Some(approve) = opt_str(obj, "approve")? {
+                    argv.extend([OsString::from("--approve"), OsString::from(approve)]);
+                }
+            } else {
+                let plan_id = req_str(obj, "planId")?;
+                let approve = req_str(obj, "approve")?;
+                argv.extend([
+                    OsString::from("--plan"),
+                    OsString::from(plan_id),
+                    OsString::from("--approve"),
+                    OsString::from(approve),
+                ]);
+            }
+        }
+        AgentOperation::Wait => {
+            check_allowed_keys(obj, &["schema", "operationId", "deadlineMs"])?;
+            let op_id = req_str(obj, "operationId")?;
+            let deadline_ms = req_u64(obj, "deadlineMs")?;
+            argv.extend([
+                OsString::from("wait"),
+                OsString::from("--json"),
+                OsString::from("--root"),
+                root_os,
+                OsString::from("--operation"),
+                OsString::from(op_id),
+                OsString::from("--deadline-ms"),
+                OsString::from(deadline_ms.to_string()),
+                OsString::from("--principal"),
+                OsString::from(principal),
+            ]);
+        }
+        AgentOperation::Cancel => {
+            check_allowed_keys(obj, &["schema", "operationId", "sessionId", "approve"])?;
+            argv.extend([
+                OsString::from("cancel"),
+                OsString::from("--json"),
+                OsString::from("--root"),
+                root_os,
+                OsString::from("--principal"),
+                OsString::from(principal),
+            ]);
+            match (opt_str(obj, "operationId")?, opt_str(obj, "sessionId")?) {
+                (Some(op_id), None) => {
+                    argv.extend([OsString::from("--operation"), OsString::from(op_id)]);
+                }
+                (None, Some(sid)) => {
+                    argv.extend([OsString::from("--session"), OsString::from(sid)]);
+                }
+                _ => {
+                    return Err(
+                        "cancel payload must specify exactly one of 'operationId' or 'sessionId'"
+                            .to_owned(),
+                    );
+                }
+            }
+            if let Some(approve) = opt_str(obj, "approve")? {
+                argv.extend([OsString::from("--approve"), OsString::from(approve)]);
+            }
+        }
+        AgentOperation::Explain => {
+            check_allowed_keys(
+                obj,
+                &[
+                    "schema",
+                    "eventId",
+                    "sessionId",
+                    "learningRoot",
+                    "question",
+                    "fromRevisionDigest",
+                    "toRevisionDigest",
+                    "view",
+                    "budgetTokens",
+                    "custody",
+                    "at",
+                ],
+            )?;
+            argv.extend([
+                OsString::from("explain"),
+                OsString::from("--json"),
+                OsString::from("--root"),
+                root_os,
+                OsString::from("--principal"),
+                OsString::from(principal),
+            ]);
+            if let Some(event_id) = opt_str(obj, "eventId")? {
+                argv.extend([OsString::from("--event-id"), OsString::from(event_id)]);
+                if let Some(q) = opt_str(obj, "question")? {
+                    argv.extend([OsString::from("--question"), OsString::from(q)]);
+                }
+                if let Some(f) = opt_str(obj, "fromRevisionDigest")? {
+                    argv.extend([OsString::from("--from-revision-digest"), OsString::from(f)]);
+                }
+                if let Some(t) = opt_str(obj, "toRevisionDigest")? {
+                    argv.extend([OsString::from("--to-revision-digest"), OsString::from(t)]);
+                }
+                if let Some(c) = opt_str(obj, "custody")? {
+                    argv.extend([OsString::from("--custody"), OsString::from(c)]);
+                }
+                if let Some(at) = opt_str(obj, "at")? {
+                    argv.extend([OsString::from("--at"), OsString::from(at)]);
+                }
+            } else {
+                let sid = req_str(obj, "sessionId")?;
+                let lr = req_str(obj, "learningRoot")?;
+                argv.extend([
+                    OsString::from("--session"),
+                    OsString::from(sid),
+                    OsString::from("--learning-root"),
+                    OsString::from(lr),
+                ]);
+            }
+            if let Some(v) = opt_str(obj, "view")? {
+                argv.extend([OsString::from("--view"), OsString::from(v)]);
+            }
+            if let Some(b) = opt_u64(obj, "budgetTokens")? {
+                argv.extend([
+                    OsString::from("--budget-tokens"),
+                    OsString::from(b.to_string()),
+                ]);
+            }
+        }
+        AgentOperation::Handoff => {
+            check_allowed_keys(obj, &["schema", "sessionId", "note"])?;
+            let sid = req_str(obj, "sessionId")?;
+            argv.extend([
+                OsString::from("handoff"),
+                OsString::from("--json"),
+                OsString::from("--root"),
+                root_os,
+                OsString::from("--session"),
+                OsString::from(sid),
+                OsString::from("--principal"),
+                OsString::from(principal),
+            ]);
+            if let Some(note) = opt_str(obj, "note")? {
+                argv.extend([OsString::from("--note"), OsString::from(note)]);
+            }
+        }
+        AgentOperation::Feedback => {
+            check_allowed_keys(
+                obj,
+                &[
+                    "schema",
+                    "sessionId",
+                    "target",
+                    "kind",
+                    "statement",
+                    "supporting",
+                    "contradicting",
+                    "disposition",
+                ],
+            )?;
+            let sid = req_str(obj, "sessionId")?;
+            let target = req_str(obj, "target")?;
+            let kind = req_str(obj, "kind")?;
+            let statement = req_str(obj, "statement")?;
+            argv.extend([
+                OsString::from("feedback"),
+                OsString::from("--json"),
+                OsString::from("--root"),
+                root_os,
+                OsString::from("--session"),
+                OsString::from(sid),
+                OsString::from("--target"),
+                OsString::from(target),
+                OsString::from("--kind"),
+                OsString::from(kind),
+                OsString::from("--statement"),
+                OsString::from(statement),
+                OsString::from("--principal"),
+                OsString::from(principal),
+            ]);
+            if let Some(sup) = opt_str(obj, "supporting")? {
+                argv.extend([OsString::from("--supporting"), OsString::from(sup)]);
+            }
+            if let Some(con) = opt_str(obj, "contradicting")? {
+                argv.extend([OsString::from("--contradicting"), OsString::from(con)]);
+            }
+            if let Some(disp) = opt_str(obj, "disposition")? {
+                argv.extend([OsString::from("--disposition"), OsString::from(disp)]);
+            }
+        }
+        AgentOperation::Doctor => {
+            check_allowed_keys(obj, &["schema", "diagnosticsScope"])?;
+            argv.extend([
+                OsString::from("doctor"),
+                OsString::from("--json"),
+                OsString::from("--root"),
+                root_os,
+            ]);
+        }
+    }
+
+    Ok(ValidatedOperationCommand {
+        operation,
+        request_payload_schema: expected_schema,
+        cli_argv: argv,
+        payload_digest: ContentDigest::sha256(payload_json.as_bytes()),
+    })
+}
+
+fn check_allowed_keys(obj: &BTreeMap<String, Value>, allowed: &[&str]) -> Result<(), String> {
+    for key in obj.keys() {
+        if !allowed.contains(&key.as_str()) {
+            return Err(format!("unknown payload field '{key}' refused fail-closed"));
+        }
+    }
+    Ok(())
+}
+
+fn req_str<'a>(obj: &'a BTreeMap<String, Value>, key: &str) -> Result<&'a str, String> {
+    let text = obj
+        .get(key)
+        .and_then(Value::text)
+        .ok_or_else(|| format!("missing or non-string required payload field '{key}'"))?;
+    if text.is_empty() {
+        return Err(format!("required payload field '{key}' must be non-empty"));
+    }
+    Ok(text)
+}
+
+fn opt_str<'a>(obj: &'a BTreeMap<String, Value>, key: &str) -> Result<Option<&'a str>, String> {
+    match obj.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .text()
+            .filter(|s| !s.is_empty())
+            .map(Some)
+            .ok_or_else(|| format!("optional payload field '{key}' must be a non-empty string")),
+    }
+}
+
+fn req_u64(obj: &BTreeMap<String, Value>, key: &str) -> Result<u64, String> {
+    let n = obj
+        .get(key)
+        .and_then(Value::integer)
+        .ok_or_else(|| format!("missing or non-integer required payload field '{key}'"))?;
+    u64::try_from(n).map_err(|_| format!("required payload field '{key}' out of u64 range"))
+}
+
+fn opt_u64(obj: &BTreeMap<String, Value>, key: &str) -> Result<Option<u64>, String> {
+    match obj.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .integer()
+            .and_then(|n| u64::try_from(n).ok())
+            .map(Some)
+            .ok_or_else(|| {
+                format!("optional payload field '{key}' must be a non-negative integer")
+            }),
+    }
+}
+
+fn opt_i128(obj: &BTreeMap<String, Value>, key: &str) -> Result<Option<i128>, String> {
+    match obj.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .integer()
+            .map(Some)
+            .ok_or_else(|| format!("optional payload field '{key}' must be an integer")),
+    }
+}
+
+fn classify_basis_error(err: &ContractBasisError) -> DispatchRefusal {
+    match err {
+        ContractBasisError::StaleBasis { reason } => DispatchRefusal {
+            error_id: "ERR-AGENT-SESSION-STALE-001",
+            outcome: ResponseOutcome::Refused,
+            recovery_class: "rebase_required",
+            safe_retry: ResponseSafeRetry::YesAfterRefresh,
+            resnapshot_required: true,
+            detail: format!("stale contract basis or anchor refused: {reason}"),
+            invalidated: vec![format!("stale_basis:{reason}")],
+        },
+        ContractBasisError::IncompatibleBasis { refusal } => DispatchRefusal {
+            error_id: refusal.error_code(),
+            outcome: ResponseOutcome::Refused,
+            recovery_class: "operator_action_required",
+            safe_retry: ResponseSafeRetry::No,
+            resnapshot_required: refusal.error_code() == "ERR-AGENT-SESSION-STALE-001",
+            detail: format!("{refusal}; guidance: {}", refusal.remediation_guidance()),
+            invalidated: vec![format!("incompatible_basis:{refusal}")],
+        },
+        other => DispatchRefusal {
+            error_id: "ERR-AGENT-PROTOCOL-001",
+            outcome: ResponseOutcome::Refused,
+            recovery_class: "never_unchanged",
+            safe_retry: ResponseSafeRetry::No,
+            resnapshot_required: false,
+            detail: format!("contract basis validation refused: {other}"),
+            invalidated: Vec::new(),
+        },
+    }
+}
+
+/// Helper verifying whether a `StaleBasis` marker still witnesses anchor or generation drift.
+#[must_use]
+pub fn stale_basis_is_superseded(marker: &StaleBasis) -> bool {
+    match marker {
+        StaleBasis::OlderAnchor { valid_at, current } => valid_at != current,
+        StaleBasis::OlderGeneration { valid_at, current } => valid_at != current,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn seal_dispatch_receipt(
+    contract_basis_digest: ContentDigest,
+    operation: AgentOperation,
+    request_payload_schema: &str,
+    request_envelope_digest: ContentDigest,
+    principal_id: &str,
+    deployment_root_digest: ContentDigest,
+    evaluated_at: TimestampNs,
+    response_payload_schema: &str,
+    outcome: &str,
+    error_id: Option<String>,
+    region_quiescence_digest: Option<ContentDigest>,
+    projection_digest: ContentDigest,
+) -> EnvelopeDispatchReceipt {
+    let mut receipt = EnvelopeDispatchReceipt {
+        contract_basis_digest,
+        operation_id: operation.id().to_owned(),
+        request_payload_schema: request_payload_schema.to_owned(),
+        request_envelope_digest,
+        principal_id: principal_id.to_owned(),
+        deployment_root_digest,
+        evaluated_at,
+        response_payload_schema: response_payload_schema.to_owned(),
+        outcome: outcome.to_owned(),
+        error_id,
+        region_quiescence_digest,
+        projection_digest,
+        egress_clean_verified: true,
+        grants_ambient_effect_authority: false,
+        receipt_digest: ContentDigest::sha256(b""),
+    };
+    receipt.receipt_digest = compute_dispatch_receipt_digest(&receipt);
+    receipt
+}
+
+fn compute_dispatch_receipt_digest(r: &EnvelopeDispatchReceipt) -> ContentDigest {
+    let mut e = CanonicalEncoder::new();
+    e.text(ENVELOPE_DISPATCH_RECEIPT_DOMAIN);
+    e.digest(r.contract_basis_digest);
+    e.text(&r.operation_id);
+    e.text(&r.request_payload_schema);
+    e.digest(r.request_envelope_digest);
+    e.text(&r.principal_id);
+    e.digest(r.deployment_root_digest);
+    e.i128(r.evaluated_at.0);
+    e.text(&r.response_payload_schema);
+    e.text(&r.outcome);
+    match r.error_id.as_deref() {
+        Some(err) => {
+            e.bool(true);
+            e.text(err);
+        }
+        None => e.bool(false),
+    }
+    match r.region_quiescence_digest {
+        Some(dig) => {
+            e.bool(true);
+            e.digest(dig);
+        }
+        None => e.bool(false),
+    }
+    e.digest(r.projection_digest);
+    e.bool(r.egress_clean_verified);
+    e.bool(r.grants_ambient_effect_authority);
+    ContentDigest::sha256(&e.finish())
+}

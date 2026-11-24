@@ -22,6 +22,7 @@ use fss_core::{BudgetVector, ContentDigest, OperationId, SensorId, StreamId, Tim
 use fss_reference::ingest::retained::{MAX_RETAINED_ENTRIES, MAX_RETAINED_PAYLOAD_BYTES};
 use fss_reference::ingest::rtpdump::import::{ImportEnd, RtpFileImportReceipt, load_rtp_import};
 use fss_reference::ingest::rtpdump::replay::{H264Mode, RtpReplayConfig};
+use fss_reference::ingest::rtsp_transcript::{RtspTranscriptReceipt, rtcp_mode_str};
 use fss_reference::ingest::{
     CaptureHint, FileFormatHint, FileImport, FileIngestAdapter, FileIngestLimits,
     FileIngestRequest, RetainedFileImport, RetainedReadLimits,
@@ -53,7 +54,7 @@ const HELP: &str = "fss-file <import|import-ts|inspect|verify|extract|select-mov
   Query retained recorder timestamps without the archive: fss-file query-replay-utc --help.\n\
   Source commands also accept --manifest-out FILE.\n\
   import: --input FILE --sensor ID --stream ID --receive-time-ns N\n\
-          [--media-format auto|mjpeg|annexb|hevc|mp4avc|mp4hevc|mkvavc|mkvhevc|rtpplay]\n\
+          [--media-format auto|mjpeg|annexb|hevc|mp4avc|mp4hevc|mkvavc|mkvhevc|rtpplay|rtsp-transcript]\n\
           (annexb is H.264, hevc is H.265, mp4avc/mp4hevc an MP4/MOV with one H.264 avc1 /\n\
           H.265 hvc1 track, mkvavc/mkvhevc a Matroska/WebM file with one H.264 / H.265 track;\n\
           auto reads the container's video track and refuses an Annex-B stream whose first NAL\n\
@@ -415,13 +416,14 @@ fn parse(args: &[OsString]) -> ParseResult<Option<Options>> {
                 "annexb" => Some(FileFormatHint::AnnexB),
                 "hevc" => Some(FileFormatHint::Hevc),
                 "rtpplay" => Some(FileFormatHint::RtpPlay),
+                "rtsp-transcript" => Some(FileFormatHint::RtspTranscript),
                 "mp4avc" => Some(FileFormatHint::Mp4Avc),
                 "mp4hevc" => Some(FileFormatHint::Mp4Hevc),
                 "mkvavc" => Some(FileFormatHint::MkvAvc),
                 "mkvhevc" => Some(FileFormatHint::MkvHevc),
                 _ => {
                     return Err(malformed(
-                        "media format must be auto, mjpeg, annexb, hevc, mp4avc, mp4hevc, mkvavc, mkvhevc or rtpplay",
+                        "media format must be auto, mjpeg, annexb, hevc, mp4avc, mp4hevc, mkvavc, mkvhevc, rtpplay or rtsp-transcript",
                     ));
                 }
             };
@@ -476,9 +478,14 @@ fn parse(args: &[OsString]) -> ParseResult<Option<Options>> {
             .iter()
             .filter(|k| values.contains_key(**k))
             .count();
-        if supplied != 0 && request.format_hint == Some(FileFormatHint::RtpPlay) {
+        if supplied != 0
+            && matches!(
+                request.format_hint,
+                Some(FileFormatHint::RtpPlay | FileFormatHint::RtspTranscript)
+            )
+        {
             return Err(malformed(
-                "recorded RTP has no per-frame capture hint: its capture time stays unknown",
+                "recorded RTP/RTSP has no per-frame capture hint: its capture time stays unknown",
             ));
         }
         if supplied != 0 && supplied != hint_keys.len() {
@@ -650,6 +657,16 @@ fn run(options: Options, out: &mut impl Write) -> RunResult<()> {
                             out,
                         );
                     }
+                    FileImport::RtspTranscript(receipt) => {
+                        return report_rtsp_transcript_import(
+                            &receipt,
+                            &deployment,
+                            options.manifest_output.as_deref(),
+                            &options.root,
+                            &cx,
+                            out,
+                        );
+                    }
                 }
             }
             Action::Inspect(_)
@@ -772,6 +789,166 @@ fn report_rtp_import(
     )?;
     if let Some(path) = report_output {
         write_new(path, receipt.report_bytes(), deployment_root, cx)?;
+        writeln!(out, "canonical_report_written=true")?;
+    }
+    Ok(())
+}
+
+/// Prints a recorded RTSP transcript import after re-reading and re-verifying the published RTP
+/// archive, along with the RTSP state trace, SDP/RTCP summary, SR presence, RTCP findings,
+/// acquisition history, and continuity verdict.
+fn report_rtsp_transcript_import(
+    receipt: &RtspTranscriptReceipt,
+    deployment: &ReferenceDeployment,
+    report_output: Option<&Path>,
+    deployment_root: &Path,
+    cx: &ReplayCx,
+    out: &mut impl Write,
+) -> RunResult<()> {
+    let verified = load_rtp_import(&receipt.rtp_receipt, cx, deployment)?;
+    let report = verified.report();
+    let session = &receipt.session;
+    writeln!(out, "operation=rtsp_transcript_import")?;
+    writeln!(out, "media_format=rtsp-transcript")?;
+    writeln!(out, "format=rtsp-transcript")?;
+    writeln!(out, "input_sha256={}", receipt.transcript_sha256)?;
+    writeln!(out, "input_bytes={}", receipt.transcript_bytes)?;
+    writeln!(out, "rtp_stream_sha256={}", report.input_digest())?;
+    writeln!(out, "rtp_stream_bytes={}", report.input_bytes())?;
+    writeln!(out, "import_root={}", receipt.rtp_receipt.root())?;
+    writeln!(out, "import_slot={}", receipt.rtp_receipt.slot().as_str())?;
+    writeln!(
+        out,
+        "authority_sequence={}",
+        receipt.rtp_receipt.anchor().commit_sequence
+    )?;
+    let state_trace = session
+        .state_trace
+        .iter()
+        .map(|s| s.as_str())
+        .collect::<Vec<_>>()
+        .join(",");
+    writeln!(out, "rtsp_state_trace={state_trace}")?;
+    writeln!(
+        out,
+        "rtsp_terminal_state={}",
+        session.terminal_state.as_str()
+    )?;
+    match session.session_timeout_seconds {
+        Some(secs) => writeln!(out, "rtsp_session_timeout_seconds={secs}")?,
+        None => writeln!(out, "rtsp_session_timeout_seconds=none")?,
+    }
+    writeln!(
+        out,
+        "rtsp_keepalive_obligation={}",
+        session.keepalive_obligation
+    )?;
+    writeln!(
+        out,
+        "rtsp_keepalive_requests={}",
+        session.keepalive_requests
+    )?;
+    writeln!(out, "rtsp_keepalive_acked={}", session.keepalive_acked)?;
+    writeln!(out, "rtsp_sdp_codec={}", session.sdp.codec)?;
+    writeln!(out, "rtsp_sdp_payload_type={}", session.sdp.payload_type)?;
+    writeln!(out, "rtsp_sdp_clock_rate_hz={}", session.sdp.clock_rate_hz)?;
+    writeln!(
+        out,
+        "rtsp_sdp_packetization_mode={}",
+        session.sdp.packetization_mode
+    )?;
+    writeln!(out, "rtsp_sdp_has_sps={}", session.sdp.has_sps)?;
+    writeln!(out, "rtsp_sdp_has_pps={}", session.sdp.has_pps)?;
+    writeln!(out, "rtsp_rtp_channel={}", session.rtp_channel)?;
+    writeln!(out, "rtsp_rtcp_channel={}", session.rtcp_channel)?;
+    writeln!(out, "rtsp_ssrc={:08x}", session.ssrc)?;
+    writeln!(out, "rtsp_rtcp_mode={}", rtcp_mode_str(session.rtcp_mode))?;
+    writeln!(out, "rtsp_rtcp_packet_count={}", session.rtcp_packet_count)?;
+    writeln!(out, "rtsp_sr_count={}", session.sr_count)?;
+    writeln!(out, "rtsp_sr_present={}", session.sr_present)?;
+    writeln!(out, "rtsp_sr_clock_bound={}", session.sr_clock_bound)?;
+    writeln!(
+        out,
+        "rtsp_rtcp_finding_count={}",
+        session.rtcp_findings.len()
+    )?;
+    for (idx, finding) in session.rtcp_findings.iter().enumerate() {
+        writeln!(
+            out,
+            "rtsp_rtcp_finding={idx} kind={} span={}..{} offset_ms={}",
+            finding.kind, finding.byte_span.start, finding.byte_span.end, finding.offset_ms
+        )?;
+    }
+    writeln!(out, "rtp_packet_count={}", session.rtp_packet_count)?;
+    writeln!(out, "record_count={}", report.records().len())?;
+    writeln!(out, "nal_count={}", report.nals().len())?;
+    let units = report.access_units();
+    writeln!(out, "access_unit_count={}", units.len())?;
+    writeln!(out, "capsule_count={}", units.len())?;
+    let gapped = units.iter().filter(|u| u.capsule.gap_before).count();
+    writeln!(out, "gap_before_capsules={gapped}")?;
+    let mut generations: Vec<u64> = report.records().iter().map(|r| r.generation).collect();
+    generations.dedup();
+    writeln!(out, "stream_generations={}", generations.len())?;
+    writeln!(out, "sequence_missing={}", report.stats().missing)?;
+    let acq_kinds = receipt.continuity.kinds();
+    let acq_states = acq_kinds
+        .iter()
+        .map(|k| k.as_str())
+        .collect::<Vec<_>>()
+        .join(",");
+    let acq_terminal = acq_kinds.last().map_or("none", |k| k.as_str());
+    writeln!(out, "acquisition_states={acq_states}")?;
+    writeln!(out, "acquisition_terminal={acq_terminal}")?;
+    writeln!(out, "continuity={}", receipt.continuity_verdict)?;
+    writeln!(
+        out,
+        "continuity_verified_windows={}",
+        receipt.verified_windows
+    )?;
+    writeln!(
+        out,
+        "continuity_degraded_windows={}",
+        receipt.degraded_windows
+    )?;
+    match receipt.continuity_witness_digest {
+        Some(digest) => writeln!(out, "continuity_witness_digest={digest}")?,
+        None => writeln!(out, "continuity_witness_digest=none")?,
+    }
+    writeln!(out, "first_frame_verified={}", receipt.first_frame_verified)?;
+    for (index, unit) in units.iter().enumerate() {
+        writeln!(
+            out,
+            "access_unit={index} capsule={} nals={} generation={} end={} gap_before={} source_sha256={}",
+            unit.capsule.capsule_id.as_str(),
+            unit.nals.len(),
+            unit.generation,
+            unit.end.as_str(),
+            unit.capsule.gap_before,
+            unit.capsule.source_digest
+        )?;
+    }
+    writeln!(out, "clock_basis=estimated")?;
+    writeln!(out, "capture_time_class=unknown")?;
+    writeln!(out, "decoded_frames=0")?;
+    writeln!(out, "absence_certifiable={}", receipt.absence_certifiable)?;
+    writeln!(
+        out,
+        "verified_source_sha256={}",
+        ContentDigest::sha256(verified.source())
+    )?;
+    writeln!(
+        out,
+        "verified_transcript_sha256={}",
+        receipt.transcript_sha256
+    )?;
+    if let Some(path) = report_output {
+        write_new(
+            path,
+            receipt.rtp_receipt.report_bytes(),
+            deployment_root,
+            cx,
+        )?;
         writeln!(out, "canonical_report_written=true")?;
     }
     Ok(())
@@ -915,6 +1092,20 @@ mod tests {
                 "non-interleaved",
             ]))
             .is_ok()
+        );
+        assert!(parse(&args(&["--media-format", "rtsp-transcript"])).is_ok());
+        assert!(
+            parse(&args(&[
+                "--media-format",
+                "rtsp-transcript",
+                "--capture-start-ns",
+                "0",
+                "--capture-uncertainty-ns",
+                "1000",
+                "--assumed-fps",
+                "30",
+            ]))
+            .is_err()
         );
         let mut missing_time = args(&[]);
         missing_time.truncate(missing_time.len() - 2);

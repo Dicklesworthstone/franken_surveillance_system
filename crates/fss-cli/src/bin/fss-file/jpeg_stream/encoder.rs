@@ -118,8 +118,13 @@ impl<W: Write> Encoder<W> {
             .map_err(io::Error::other)?;
             check()?;
             let receipt = encoded.receipt();
-            if self.encoder.is_some_and(|identity| identity != receipt.encoder) {
-                return Err(refused("MJPEG encoder generation changed within the stream"));
+            if self
+                .encoder
+                .is_some_and(|identity| identity != receipt.encoder)
+            {
+                return Err(refused(
+                    "MJPEG encoder generation changed within the stream",
+                ));
             }
             if encoded.bytes().len() as u64 > remaining {
                 return Err(refused("MJPEG encoder exceeded reserved output allowance"));
@@ -207,7 +212,9 @@ impl<W: Write> Encoder<W> {
         check()?;
         // Reuse the identity already measured and sealed by the codec under the shared
         // work budget. Finalizing the stream performs no additional encoder-source hash.
-        let encoder = self.encoder.ok_or_else(|| refused("missing MJPEG encoder identity"))?;
+        let encoder = self
+            .encoder
+            .ok_or_else(|| refused("missing MJPEG encoder identity"))?;
         let mut writer = self
             .writer
             .take()

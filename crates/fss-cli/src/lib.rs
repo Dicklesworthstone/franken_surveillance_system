@@ -35,6 +35,8 @@ pub mod custody_review;
 pub mod diagnostic;
 /// `fss plan` / `commit` / `wait` / `cancel` (AOP-007..010): the canonical effect grammar.
 pub mod effect_cmd;
+/// Universal `AgentRequestEnvelope`/`AgentResponseEnvelope` dispatch with registry payload validation (FSS-242).
+pub mod envelope_dispatch;
 /// `fss plan --close`: the immutable execution episode of a terminal plan (AOP-007 `close`).
 pub mod episode_cmd;
 pub mod error;
@@ -65,6 +67,8 @@ pub mod json_output;
 pub mod lab_cmd;
 /// Canonical bounded discovery of retained recorded-localization metadata.
 pub mod localizations_query_cmd;
+/// Request-owned MCP runtime regions, cooperative cancellation, and non-truncating output bounds (FSS-177).
+pub mod mcp_region;
 /// Explicit, proof-backed plan-outcome mission contracts under AOP-007.
 pub mod mission_cmd;
 /// Explicitly owned bounded local-daemon synchronization for native source clocks.
@@ -80,6 +84,8 @@ pub mod onvif_replay_plan;
 pub mod orient_cmd;
 /// AOP-006 bounded retained-source probes over existing owned subscriptions.
 pub mod probe_cmd;
+/// Protocol taint firewall, credential containment, and capability-before-projection redaction (FSS-179).
+pub mod protocol_taint;
 /// Canonical source-verified sampled QSR reads shared by CLI and MCP.
 pub mod qsr_query_cmd;
 /// Read-only AOP-005 projection of the verified event-record query engine.
@@ -119,6 +125,8 @@ pub mod supervisor;
 pub mod token;
 /// Canonical source-verified detector track reads shared by CLI and MCP.
 pub mod tracks_query_cmd;
+/// Direct Rust API, CLI binary, and MCP stdio transcript-equivalence harness (FSS-235).
+pub mod transcript_equivalence;
 /// Pure native UniFi selection, private argument composition and outer approval.
 pub mod unifi_plan;
 

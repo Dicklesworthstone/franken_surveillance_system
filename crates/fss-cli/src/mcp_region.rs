@@ -1,0 +1,963 @@
+#![forbid(unsafe_code)]
+//! Request-owned MCP runtime regions, cooperative cancellation, and non-truncating output bounds
+//! (`FSS-177`, `fss-x4a.25.2`; invariants `INV-099`, `INV-105`, `INV-108`, `INV-115`).
+//!
+//! Every MCP `tools/call` executes inside an explicit canonical `Process -> Property -> Operations`
+//! [`RegionTree`] owned by [`AuthorityCx`] with a monotonically narrowed [`BudgetVector`], a
+//! registered canonical [`fss_core::effect::Obligation`], and a deterministic four-valued
+//! [`CancellationLifecycle`] (`Completed | Cancelled | Failed | Indeterminate`).
+//!
+//! Guarantees:
+//! - **Single semantic operation registry (`INV-099`, `INV-115`):** only MCP tool names present in
+//!   [`crate::crosswalk::lookup_by_mcp_tool_name`] are admitted; transports cannot invent or
+//!   redefine verbs.
+//! - **Zero transport-granted effect authority:** request regions hold an empty capability grant
+//!   set; authority always stays with the native owner.
+//! - **Cooperative cancellation & drain (`notifications/cancelled`):** bounded cancellation
+//!   tracking prevents pre-cancelled requests from executing and signals active requests through
+//!   [`McpCancelToken`]; non-cooperative drains surface honest [`CancelOutcome::Indeterminate`]
+//!   with explicit reconciliation guidance rather than silent cancellation or fake completion.
+//! - **Non-truncating bounded outputs (`INV-108`):** responses exceeding
+//!   [`MAX_MCP_TOOL_OUTPUT_BYTES`] or [`MAX_MCP_WIRE_RESPONSE_BYTES`] are refused cleanly without
+//!   mid-object truncation, preserving explicit state uncertainty and `wait` reconciliation
+//!   guidance.
+//! - **Zero leaked obligations / zero orphan regions (`FORMAL-001`, `INV-006`):** every closed
+//!   request region verifies subtree quiescence via [`QuiescenceProof`] and zero leaked
+//!   obligations before sealing its canonical [`McpRequestRegionReceipt`].
+
+use std::collections::{BTreeMap, VecDeque};
+use std::fmt;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use fss_core::json_input::MAX_MCP_TOOL_OUTPUT_BYTES;
+use fss_core::{
+    BudgetVector, BudgetVectorSpec, CanonicalEncoder, ContentDigest, OperationId, RegionId,
+    RegionKind, RegionTree, RootAuthoritySpec, TimestampNs,
+};
+use fss_runtime::authority::{AuthorityCx, AuthorityError};
+use fss_runtime::cancellation::{CancelOutcome, CancellationLifecycle, DrainStep};
+use fss_runtime::obligation::{ObligationTerminal, new_obligation, tree_report};
+
+use crate::crosswalk::lookup_by_mcp_tool_name;
+
+/// Registered digest domain for closed MCP request-region receipts
+/// (`SCHEMA-DOMAIN-MCP-REQUEST-REGION-001`).
+pub const MCP_REQUEST_REGION_RECEIPT_DOMAIN: &str = "fss.mcp.request_region_receipt.v1";
+
+/// Maximum concurrently open MCP request regions owned by one server instance.
+pub const MAX_MCP_CONCURRENT_REQUESTS: usize = 64;
+
+/// Maximum cancellation notifications retained in the bounded FIFO ring.
+pub const MAX_TRACKED_CANCELLED_REQUEST_IDS: usize = 1024;
+
+/// Maximum closed request-region receipts retained in memory for audit/inspection.
+pub const MAX_RETAINED_REQUEST_RECEIPTS: usize = 256;
+
+/// Maximum serialized JSON-RPC response wire frame size in bytes (8 MiB, covers JSON escaping of
+/// 4 MiB semantic output while bounding worst-case wire amplification).
+pub const MAX_MCP_WIRE_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+
+/// Maximum byte length of a bounded JSON-RPC request ID key (accommodates worst-case JSON escaping
+/// of a 128-byte JSON-RPC string ID without spuriously rejecting valid caller IDs).
+pub const MAX_REQUEST_ID_KEY_BYTES: usize = 1024;
+
+/// Maximum byte length of a bounded cancellation or failure reason string.
+pub const MAX_MCP_REASON_BYTES: usize = 512;
+
+/// Default cooperative drain timeout for one MCP request region (5 seconds in nanoseconds).
+pub const DEFAULT_REQUEST_DRAIN_TIMEOUT_NS: u64 = 5_000_000_000;
+
+/// Canonical non-truncating refusal body emitted when tool output exceeds `MAX_MCP_TOOL_OUTPUT_BYTES`.
+pub const OUTPUT_CEILING_REFUSAL_TEXT: &str = "FSS response exceeded the MCP byte ceiling. No response was truncated. Native state or an effect may already be committed. Inspect retained operations with wait and follow native reconciliation or retry guidance before further action. Request a smaller view or page.";
+
+/// Default per-server cumulative budget envelope for MCP request-region scoping.
+#[must_use]
+pub fn default_server_budget() -> BudgetVector {
+    BudgetVector::new(BudgetVectorSpec {
+        latency_ms: 600_000,
+        tokens: 1_000_000,
+        bytes: 64 * 1024 * 1024,
+        model_calls: 1_000,
+        cpu_millis: 600_000,
+        accelerator_millis: 0,
+        energy_millijoules: 1_000_000,
+        network_bytes: 0,
+        storage_operations: 100_000,
+        ..BudgetVectorSpec::ZERO
+    })
+    .expect("static MCP server budget spec is valid")
+}
+
+/// Default per-request budget envelope narrowed from [`default_server_budget`].
+#[must_use]
+pub fn default_request_budget() -> BudgetVector {
+    BudgetVector::new(BudgetVectorSpec {
+        latency_ms: 60_000,
+        tokens: 16_000,
+        bytes: MAX_MCP_TOOL_OUTPUT_BYTES as u64,
+        model_calls: 32,
+        cpu_millis: 60_000,
+        accelerator_millis: 0,
+        energy_millijoules: 100_000,
+        network_bytes: 0,
+        storage_operations: 4_096,
+        ..BudgetVectorSpec::ZERO
+    })
+    .expect("static MCP request budget spec is valid")
+}
+
+/// Cooperative cancellation signal shared between the MCP transport and an in-flight request region.
+#[derive(Clone, Debug)]
+pub struct McpCancelToken {
+    cancelled: Arc<AtomicBool>,
+}
+
+impl McpCancelToken {
+    #[must_use]
+    fn new() -> Self {
+        Self {
+            cancelled: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// Signals cooperative cancellation.
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+    }
+
+    /// Returns `true` if cooperative cancellation has been requested.
+    #[must_use]
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+}
+
+/// Typed fail-closed errors returned by MCP request-region management.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum McpRegionError {
+    /// Tool name is not present in the canonical FSS operation crosswalk (`INV-099`, `INV-115`).
+    UnregisteredTool {
+        /// Rejected tool name.
+        tool_name: String,
+    },
+    /// Request ID was empty or exceeded `MAX_REQUEST_ID_KEY_BYTES`.
+    InvalidRequestId,
+    /// A request with the same JSON-RPC ID is already active.
+    DuplicateActiveRequestId {
+        /// Colliding request ID key.
+        request_id: String,
+    },
+    /// Active request regions reached `MAX_MCP_CONCURRENT_REQUESTS`.
+    RequestCapacityExhausted {
+        /// Active count at refusal.
+        active: usize,
+        /// Hard maximum.
+        limit: usize,
+    },
+    /// A `notifications/cancelled` frame cancelled this request before dispatch.
+    PreCancelled {
+        /// Cancelled request ID key.
+        request_id: String,
+        /// Bounded cancellation reason supplied by client or default.
+        reason: String,
+    },
+    /// Requested budget exceeded server allowance or underlying region authority refused scope.
+    AuthorityRefused(String),
+    /// Region closure failed or detected leaked obligations/children.
+    ClosureFailed(String),
+    /// Receipt digest verification detected tampering or corruption.
+    ReceiptTampered,
+}
+
+impl fmt::Display for McpRegionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnregisteredTool { tool_name } => {
+                write!(f, "unregistered MCP tool '{tool_name}'")
+            }
+            Self::InvalidRequestId => write!(f, "invalid or over-bound MCP request id"),
+            Self::DuplicateActiveRequestId { request_id } => {
+                write!(f, "duplicate active MCP request id '{request_id}'")
+            }
+            Self::RequestCapacityExhausted { active, limit } => {
+                write!(
+                    f,
+                    "MCP active request capacity exhausted ({active}/{limit})"
+                )
+            }
+            Self::PreCancelled { request_id, reason } => {
+                write!(
+                    f,
+                    "MCP request '{request_id}' cancelled before execution: {reason}"
+                )
+            }
+            Self::AuthorityRefused(msg) => write!(f, "MCP request region authority refused: {msg}"),
+            Self::ClosureFailed(msg) => write!(f, "MCP request region closure failed: {msg}"),
+            Self::ReceiptTampered => write!(f, "MCP request region receipt digest mismatch"),
+        }
+    }
+}
+
+impl std::error::Error for McpRegionError {}
+
+/// Execution outcome reported by the request handler when closing its owned region.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum McpExecutionOutcome {
+    /// Request completed normally and returned a valid response envelope.
+    Completed,
+    /// Request observed cooperative cancellation and drained cleanly before returning.
+    Cancelled {
+        /// Bounded cancellation reason.
+        reason: String,
+    },
+    /// Request failed with an expected domain error or contained panic quarantine.
+    Failed {
+        /// Bounded failure reason (never secret-bearing).
+        reason: String,
+        /// Whether this failure came from a quarantined panic unwind.
+        panic_quarantined: bool,
+    },
+    /// Request work did not drain cooperatively before the deadline or left an ambiguous effect.
+    Indeterminate {
+        /// Bounded uncertainty explanation.
+        reason: String,
+    },
+}
+
+/// Non-truncating bounded output projection over a tool's semantic response bytes.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum BoundedToolOutput {
+    /// Semantic response fit within `MAX_MCP_TOOL_OUTPUT_BYTES` unchanged.
+    WithinBounds {
+        /// Unchanged native semantic response bytes.
+        text: String,
+        /// Preserved error flag from native exit identity.
+        is_error: bool,
+        /// Observed semantic payload length in bytes.
+        actual_bytes: usize,
+    },
+    /// Semantic response exceeded `MAX_MCP_TOOL_OUTPUT_BYTES` and was refused whole without
+    /// mid-object truncation.
+    BudgetExceeded {
+        /// Concise non-truncated refusal guidance (`< 1024` bytes).
+        text: String,
+        /// Observed semantic payload length in bytes.
+        actual_bytes: usize,
+        /// Enforced ceiling in bytes.
+        max_bytes: usize,
+    },
+}
+
+impl BoundedToolOutput {
+    /// Enforces `MAX_MCP_TOOL_OUTPUT_BYTES` without ever truncating mid-object.
+    #[must_use]
+    pub fn enforce(output: &str, failed: bool) -> Self {
+        Self::enforce_with_limit(output, failed, MAX_MCP_TOOL_OUTPUT_BYTES)
+    }
+
+    /// Enforces an explicit caller ceiling (clamped to `<= MAX_MCP_TOOL_OUTPUT_BYTES`) without
+    /// ever truncating mid-object.
+    #[must_use]
+    pub fn enforce_with_limit(output: &str, failed: bool, limit_bytes: usize) -> Self {
+        let effective_limit = limit_bytes.min(MAX_MCP_TOOL_OUTPUT_BYTES);
+        let actual_bytes = output.len();
+        if actual_bytes > effective_limit {
+            Self::BudgetExceeded {
+                text: OUTPUT_CEILING_REFUSAL_TEXT.to_owned(),
+                actual_bytes,
+                max_bytes: effective_limit,
+            }
+        } else {
+            Self::WithinBounds {
+                text: output.to_owned(),
+                is_error: failed,
+                actual_bytes,
+            }
+        }
+    }
+
+    /// Returns the bounded output text to place into MCP tool content.
+    #[must_use]
+    pub fn text(&self) -> &str {
+        match self {
+            Self::WithinBounds { text, .. } | Self::BudgetExceeded { text, .. } => text,
+        }
+    }
+
+    /// Returns `true` if MCP `isError` must be set.
+    #[must_use]
+    pub const fn is_error(&self) -> bool {
+        match self {
+            Self::WithinBounds { is_error, .. } => *is_error,
+            Self::BudgetExceeded { .. } => true,
+        }
+    }
+
+    /// Returns `true` if the semantic byte ceiling was exceeded.
+    #[must_use]
+    pub const fn budget_exceeded(&self) -> bool {
+        matches!(self, Self::BudgetExceeded { .. })
+    }
+
+    /// Returns the original semantic output byte count prior to bounding.
+    #[must_use]
+    pub const fn actual_bytes(&self) -> usize {
+        match self {
+            Self::WithinBounds { actual_bytes, .. } | Self::BudgetExceeded { actual_bytes, .. } => {
+                *actual_bytes
+            }
+        }
+    }
+}
+
+/// Checks whether a complete serialized JSON-RPC wire response fits within
+/// [`MAX_MCP_WIRE_RESPONSE_BYTES`]. Returns `false` if wire escaping pushed the frame over limit.
+#[must_use]
+pub const fn wire_frame_within_ceiling(wire_bytes: usize) -> bool {
+    wire_bytes <= MAX_MCP_WIRE_RESPONSE_BYTES
+}
+
+/// Live request-owned canonical region scope (`Process -> Property -> Operations`).
+pub struct McpRequestRegion {
+    sequence: u64,
+    request_id_key: String,
+    tool_name: String,
+    operation_id: String,
+    opened_at: TimestampNs,
+    cancel_token: McpCancelToken,
+    tree: RegionTree,
+    process_cx: AuthorityCx,
+    property_cx: AuthorityCx,
+    request_cx: AuthorityCx,
+    obligation_id: fss_core::ObligationId,
+    worker_id: String,
+    lifecycle: CancellationLifecycle,
+}
+
+impl McpRequestRegion {
+    /// Monotone request sequence number within the owning server.
+    #[must_use]
+    pub const fn sequence(&self) -> u64 {
+        self.sequence
+    }
+
+    /// Canonical request region identifier.
+    #[must_use]
+    pub fn region_id(&self) -> &RegionId {
+        self.request_cx.region()
+    }
+
+    /// JSON-RPC request ID key bound to this region.
+    #[must_use]
+    pub fn request_id_key(&self) -> &str {
+        &self.request_id_key
+    }
+
+    /// Registered MCP tool name bound to this region.
+    #[must_use]
+    pub fn tool_name(&self) -> &str {
+        &self.tool_name
+    }
+
+    /// Canonical FSS `AOP-*` operation ID mapped from the crosswalk.
+    #[must_use]
+    pub fn operation_id(&self) -> &str {
+        &self.operation_id
+    }
+
+    /// Clones the cooperative cancellation token for passing into request execution.
+    #[must_use]
+    pub fn cancel_token(&self) -> McpCancelToken {
+        self.cancel_token.clone()
+    }
+
+    /// Checks whether cooperative cancellation has been requested on either the token or canonical
+    /// `AuthorityCx`.
+    #[must_use]
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel_token.is_cancelled()
+            || self
+                .request_cx
+                .is_cancel_requested(&self.tree)
+                .unwrap_or(true)
+    }
+
+    /// Requests cooperative cancellation of this request's canonical region and lifecycle.
+    pub fn request_cancel(&mut self, now: TimestampNs) {
+        self.cancel_token.cancel();
+        let _ = self.request_cx.request_cancellation(&mut self.tree, now);
+        self.lifecycle.request(timestamp_to_u64(now));
+    }
+
+    /// Returns the number of currently pending (non-terminal) obligations in the request tree.
+    #[must_use]
+    pub fn pending_obligations(&self) -> usize {
+        tree_report(&self.tree).iter().map(|r| r.leaked.len()).sum()
+    }
+}
+
+/// Immutable, tamper-evident receipt sealed when an MCP request region closes cleanly.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct McpRequestRegionReceipt {
+    /// Monotone request sequence within the server instance.
+    pub sequence: u64,
+    /// JSON-RPC request ID key.
+    pub request_id_key: String,
+    /// Canonical request `RegionId`.
+    pub region_id: String,
+    /// Registered MCP tool name.
+    pub tool_name: String,
+    /// Canonical `AOP-*` operation ID from `fss_cli::crosswalk`.
+    pub operation_id: String,
+    /// Fixed launcher principal audit label.
+    pub principal: String,
+    /// SHA-256 digest of the launcher-fixed deployment root path.
+    pub deployment_root_digest: ContentDigest,
+    /// Request open timestamp.
+    pub opened_at: TimestampNs,
+    /// Request region finalize timestamp.
+    pub closed_at: TimestampNs,
+    /// Terminal four-valued cancellation lifecycle outcome.
+    pub terminal_outcome: CancelOutcome,
+    /// Whether a panic unwind was quarantined inside this request region.
+    pub panic_quarantined: bool,
+    /// Original semantic output byte length.
+    pub output_bytes: usize,
+    /// Whether the semantic output ceiling was exceeded (non-truncating refusal).
+    pub output_budget_exceeded: bool,
+    /// Number of leaked obligations detected at finalize (always `0` for closed regions).
+    pub leaked_obligations_count: usize,
+    /// Canonical digest of the root `QuiescenceProof` emitted on subtree closure.
+    pub quiescence_proof_digest: ContentDigest,
+    /// Domain-separated canonical receipt digest under [`MCP_REQUEST_REGION_RECEIPT_DOMAIN`].
+    pub receipt_digest: ContentDigest,
+}
+
+impl McpRequestRegionReceipt {
+    /// Independently recomputes and verifies [`Self::receipt_digest`] and zero-leak invariants.
+    pub fn verify(&self) -> Result<(), McpRegionError> {
+        if self.leaked_obligations_count != 0 {
+            return Err(McpRegionError::ClosureFailed(
+                "closed request receipt reported non-zero leaked obligations".to_owned(),
+            ));
+        }
+        let expected = compute_receipt_digest(self);
+        if expected != self.receipt_digest {
+            return Err(McpRegionError::ReceiptTampered);
+        }
+        Ok(())
+    }
+}
+
+fn compute_receipt_digest(r: &McpRequestRegionReceipt) -> ContentDigest {
+    let mut e = CanonicalEncoder::new();
+    e.text(MCP_REQUEST_REGION_RECEIPT_DOMAIN);
+    e.u64(r.sequence);
+    e.text(&r.request_id_key);
+    e.text(&r.region_id);
+    e.text(&r.tool_name);
+    e.text(&r.operation_id);
+    e.text(&r.principal);
+    e.digest(r.deployment_root_digest);
+    e.i128(r.opened_at.0);
+    e.i128(r.closed_at.0);
+    match &r.terminal_outcome {
+        CancelOutcome::Completed => {
+            e.text("completed");
+            e.text("");
+        }
+        CancelOutcome::Cancelled => {
+            e.text("cancelled");
+            e.text("");
+        }
+        CancelOutcome::Failed { reason } => {
+            e.text("failed");
+            e.text(reason);
+        }
+        CancelOutcome::Indeterminate { reason } => {
+            e.text("indeterminate");
+            e.text(reason);
+        }
+    }
+    e.bool(r.panic_quarantined);
+    e.u64(r.output_bytes as u64);
+    e.bool(r.output_budget_exceeded);
+    e.u64(r.leaked_obligations_count as u64);
+    e.digest(r.quiescence_proof_digest);
+    ContentDigest::sha256(&e.finish())
+}
+
+fn timestamp_to_u64(ts: TimestampNs) -> u64 {
+    u64::try_from(ts.0).unwrap_or(0)
+}
+
+fn bound_reason(reason: &str) -> String {
+    if reason.len() <= MAX_MCP_REASON_BYTES {
+        reason.to_owned()
+    } else {
+        let mut end = MAX_MCP_REASON_BYTES;
+        while end > 0 && !reason.is_char_boundary(end) {
+            end -= 1;
+        }
+        reason[..end].to_owned()
+    }
+}
+
+/// Bounded owner of all MCP request regions, cancellation notifications, and closed region receipts.
+pub struct McpRequestRegionManager {
+    deployment_root_digest: ContentDigest,
+    principal: String,
+    server_budget: BudgetVector,
+    drain_timeout_ns: u64,
+    next_sequence: u64,
+    active_tokens: BTreeMap<String, McpCancelToken>,
+    cancelled_order: VecDeque<String>,
+    cancelled_reasons: BTreeMap<String, String>,
+    retained_receipts: VecDeque<McpRequestRegionReceipt>,
+    total_cancelled_notifications: u64,
+}
+
+impl McpRequestRegionManager {
+    /// Creates a new bounded request-region manager for one fixed MCP server scope.
+    #[must_use]
+    pub fn new(
+        deployment_root_digest: ContentDigest,
+        principal: String,
+        server_budget: BudgetVector,
+        drain_timeout_ns: u64,
+    ) -> Self {
+        Self {
+            deployment_root_digest,
+            principal,
+            server_budget,
+            drain_timeout_ns: drain_timeout_ns.max(1),
+            next_sequence: 1,
+            active_tokens: BTreeMap::new(),
+            cancelled_order: VecDeque::new(),
+            cancelled_reasons: BTreeMap::new(),
+            retained_receipts: VecDeque::new(),
+            total_cancelled_notifications: 0,
+        }
+    }
+
+    /// Number of currently active (open, unclosed) request regions.
+    #[must_use]
+    pub fn active_request_count(&self) -> usize {
+        self.active_tokens.len()
+    }
+
+    /// Total `notifications/cancelled` records admitted by this server.
+    #[must_use]
+    pub const fn cancelled_notification_count(&self) -> u64 {
+        self.total_cancelled_notifications
+    }
+
+    /// Retained closed request-region receipts (bounded by [`MAX_RETAINED_REQUEST_RECEIPTS`]).
+    #[must_use]
+    pub fn retained_receipts(&self) -> &VecDeque<McpRequestRegionReceipt> {
+        &self.retained_receipts
+    }
+
+    /// Most recently closed request-region receipt, if any.
+    #[must_use]
+    pub fn last_receipt(&self) -> Option<&McpRequestRegionReceipt> {
+        self.retained_receipts.back()
+    }
+
+    /// Records a bounded MCP `notifications/cancelled` signal.
+    ///
+    /// If `request_id_key` is currently active, signals its cooperative [`McpCancelToken`]
+    /// immediately. Otherwise stores it in the bounded FIFO ring so a pipelined or reordered
+    /// request with the same ID refuses execution fail-closed.
+    pub fn record_cancel_notification(&mut self, request_id_key: &str, reason: Option<&str>) {
+        if request_id_key.is_empty() || request_id_key.len() > MAX_REQUEST_ID_KEY_BYTES {
+            return;
+        }
+        let reason_text = bound_reason(reason.unwrap_or("client requested cancellation"));
+        self.total_cancelled_notifications = self.total_cancelled_notifications.saturating_add(1);
+        if let Some(token) = self.active_tokens.get(request_id_key) {
+            token.cancel();
+        }
+        if !self.cancelled_reasons.contains_key(request_id_key) {
+            while self.cancelled_order.len() >= MAX_TRACKED_CANCELLED_REQUEST_IDS {
+                if let Some(oldest) = self.cancelled_order.pop_front() {
+                    self.cancelled_reasons.remove(&oldest);
+                }
+            }
+            self.cancelled_order.push_back(request_id_key.to_owned());
+        }
+        self.cancelled_reasons
+            .insert(request_id_key.to_owned(), reason_text);
+    }
+
+    /// Returns whether `request_id_key` has a pending cancellation notification.
+    #[must_use]
+    pub fn cancellation_reason(&self, request_id_key: &str) -> Option<&str> {
+        self.cancelled_reasons
+            .get(request_id_key)
+            .map(String::as_str)
+    }
+
+    /// Opens an isolated canonical `Process -> Property -> Operations` region for one admitted MCP
+    /// tool call.
+    ///
+    /// Fails closed on unregistered tool verbs, invalid/duplicate active request IDs, pre-cancelled
+    /// requests, exhausted request capacity, or budget widening beyond `server_budget`.
+    pub fn open_request_region(
+        &mut self,
+        request_id_key: &str,
+        tool_name: &str,
+        request_budget: BudgetVector,
+        now: TimestampNs,
+    ) -> Result<McpRequestRegion, McpRegionError> {
+        if request_id_key.is_empty() || request_id_key.len() > MAX_REQUEST_ID_KEY_BYTES {
+            return Err(McpRegionError::InvalidRequestId);
+        }
+        let entry =
+            lookup_by_mcp_tool_name(tool_name).ok_or_else(|| McpRegionError::UnregisteredTool {
+                tool_name: tool_name.to_owned(),
+            })?;
+        if let Some(reason) = self.cancelled_reasons.remove(request_id_key) {
+            self.cancelled_order.retain(|id| id != request_id_key);
+            return Err(McpRegionError::PreCancelled {
+                request_id: request_id_key.to_owned(),
+                reason,
+            });
+        }
+        if self.active_tokens.contains_key(request_id_key) {
+            return Err(McpRegionError::DuplicateActiveRequestId {
+                request_id: request_id_key.to_owned(),
+            });
+        }
+        if self.active_tokens.len() >= MAX_MCP_CONCURRENT_REQUESTS {
+            return Err(McpRegionError::RequestCapacityExhausted {
+                active: self.active_tokens.len(),
+                limit: MAX_MCP_CONCURRENT_REQUESTS,
+            });
+        }
+
+        let seq = self.next_sequence;
+        let trace_id = format!("trace:mcp-req-{seq}");
+        let op_id_str = format!("op:mcp-{}-{seq}", entry.operation_id.to_ascii_lowercase());
+        let op_id = OperationId::parse(op_id_str)
+            .map_err(|e| McpRegionError::AuthorityRefused(e.to_string()))?;
+
+        // Transport regions intentionally hold ZERO capabilities: no transport grants effect
+        // authority (`INV-099`). Native handlers enforce exact deployment/session authority.
+        let make_spec = |budgets: BudgetVector| RootAuthoritySpec {
+            trace_id: trace_id.clone(),
+            operation_id: op_id.clone(),
+            principal: self.principal.clone(),
+            capabilities: Vec::new(),
+            deadline: Some(TimestampNs(
+                now.0.saturating_add(i128::from(self.drain_timeout_ns)),
+            )),
+            priority: 10,
+            budgets,
+            privacy_scope: "privacy:mcp-transport".to_owned(),
+            retention_scope: "retention:mcp-request-ephemeral".to_owned(),
+            anchor_universe: self.deployment_root_digest,
+            generation: seq,
+        };
+
+        let proc_id = RegionId::new(format!("region:mcp-proc-{seq}"))
+            .map_err(|e| McpRegionError::AuthorityRefused(e.to_string()))?;
+        let prop_id = RegionId::new(format!("region:mcp-prop-{seq}"))
+            .map_err(|e| McpRegionError::AuthorityRefused(e.to_string()))?;
+        let req_id = RegionId::new(format!("region:mcp-req-{seq}"))
+            .map_err(|e| McpRegionError::AuthorityRefused(e.to_string()))?;
+
+        let (mut process_cx, mut tree) = AuthorityCx::root(
+            make_spec(self.server_budget),
+            proc_id,
+            RegionKind::Process,
+            self.server_budget,
+            now,
+        )
+        .map_err(|e: AuthorityError| McpRegionError::AuthorityRefused(e.to_string()))?;
+
+        let mut property_cx = process_cx
+            .scope_down(
+                &mut tree,
+                prop_id,
+                RegionKind::Property,
+                self.server_budget,
+                make_spec(self.server_budget),
+                now,
+            )
+            .map_err(|e: AuthorityError| McpRegionError::AuthorityRefused(e.to_string()))?;
+
+        let request_cx = property_cx
+            .scope_down(
+                &mut tree,
+                req_id,
+                RegionKind::Operations,
+                request_budget,
+                make_spec(request_budget),
+                now,
+            )
+            .map_err(|e: AuthorityError| McpRegionError::AuthorityRefused(e.to_string()))?;
+
+        let obligation = new_obligation(
+            format!("obligation:mcp-req-{seq}"),
+            op_id,
+            format!("MCP request {request_id_key} ({tool_name}) reaches terminal bounded response or explicit reconciliation"),
+        )
+        .map_err(|e| McpRegionError::AuthorityRefused(e.to_string()))?;
+        let obligation_id = obligation.obligation_id.clone();
+        request_cx
+            .register_obligation(&mut tree, obligation)
+            .map_err(|e| McpRegionError::AuthorityRefused(e.to_string()))?;
+
+        let worker_id = format!("worker:mcp-req-{seq}");
+        let lifecycle = CancellationLifecycle::new([worker_id.clone()], self.drain_timeout_ns);
+        let cancel_token = McpCancelToken::new();
+
+        self.next_sequence = seq.saturating_add(1);
+        self.active_tokens
+            .insert(request_id_key.to_owned(), cancel_token.clone());
+
+        Ok(McpRequestRegion {
+            sequence: seq,
+            request_id_key: request_id_key.to_owned(),
+            tool_name: tool_name.to_owned(),
+            operation_id: entry.operation_id.to_owned(),
+            opened_at: now,
+            cancel_token,
+            tree,
+            process_cx,
+            property_cx,
+            request_cx,
+            obligation_id,
+            worker_id,
+            lifecycle,
+        })
+    }
+
+    /// Finalizes a request region through canonical `request_drain -> begin_drain -> finalize`
+    /// subtree closure, verifying zero leaked obligations and sealing a verifiable
+    /// [`McpRequestRegionReceipt`].
+    pub fn close_request_region(
+        &mut self,
+        mut region: McpRequestRegion,
+        outcome: McpExecutionOutcome,
+        output_bytes: usize,
+        output_budget_exceeded: bool,
+        now: TimestampNs,
+    ) -> Result<McpRequestRegionReceipt, McpRegionError> {
+        let close_ts = TimestampNs(now.0.max(region.opened_at.0));
+        let close_u64 = timestamp_to_u64(close_ts);
+
+        let (panic_quarantined, terminal_outcome, obligation_terminal, proof_digest, recon_note) =
+            match outcome {
+                McpExecutionOutcome::Completed => {
+                    region.lifecycle.work_completed();
+                    region.lifecycle.begin_drain(close_u64);
+                    region
+                        .lifecycle
+                        .worker_done(&region.worker_id)
+                        .map_err(|e| McpRegionError::ClosureFailed(e.to_string()))?;
+                    let final_out = match region.lifecycle.drive(close_u64) {
+                        DrainStep::Finalized(out) => out,
+                        _ => region
+                            .lifecycle
+                            .outcome()
+                            .cloned()
+                            .unwrap_or(CancelOutcome::Completed),
+                    };
+                    (
+                        false,
+                        final_out,
+                        ObligationTerminal::Completed,
+                        Some(ContentDigest::sha256(
+                            format!("mcp:completed:{}:{output_bytes}", region.sequence).as_bytes(),
+                        )),
+                        None,
+                    )
+                }
+                McpExecutionOutcome::Cancelled { reason } => {
+                    let _ = bound_reason(&reason);
+                    region.lifecycle.request(close_u64);
+                    region.lifecycle.begin_drain(close_u64);
+                    region
+                        .lifecycle
+                        .worker_done(&region.worker_id)
+                        .map_err(|e| McpRegionError::ClosureFailed(e.to_string()))?;
+                    let final_out = match region.lifecycle.drive(close_u64) {
+                        DrainStep::Finalized(out) => out,
+                        _ => region
+                            .lifecycle
+                            .outcome()
+                            .cloned()
+                            .unwrap_or(CancelOutcome::Cancelled),
+                    };
+                    (false, final_out, ObligationTerminal::Drained, None, None)
+                }
+                McpExecutionOutcome::Failed {
+                    reason,
+                    panic_quarantined,
+                } => {
+                    let bounded = bound_reason(&reason);
+                    region.lifecycle.work_failed(bounded.clone());
+                    region.lifecycle.begin_drain(close_u64);
+                    region
+                        .lifecycle
+                        .worker_done(&region.worker_id)
+                        .map_err(|e| McpRegionError::ClosureFailed(e.to_string()))?;
+                    let final_out = match region.lifecycle.drive(close_u64) {
+                        DrainStep::Finalized(out) => out,
+                        _ => region
+                            .lifecycle
+                            .outcome()
+                            .cloned()
+                            .unwrap_or(CancelOutcome::Failed { reason: bounded }),
+                    };
+                    (
+                        panic_quarantined,
+                        final_out,
+                        ObligationTerminal::Failed,
+                        None,
+                        None,
+                    )
+                }
+                McpExecutionOutcome::Indeterminate { reason } => {
+                    let bounded = bound_reason(&reason);
+                    // Simulate/drive non-cooperative drain expiry past drain_timeout_ns so the
+                    // cancellation machine honestly finalizes as `CancelOutcome::Indeterminate`.
+                    region.lifecycle.request(close_u64);
+                    region.lifecycle.begin_drain(close_u64);
+                    let deadline_u64 = close_u64.saturating_add(self.drain_timeout_ns);
+                    let final_out = match region.lifecycle.drive(deadline_u64) {
+                        DrainStep::Finalized(CancelOutcome::Indeterminate { reason: stranded }) => {
+                            CancelOutcome::Indeterminate {
+                                reason: bound_reason(&format!("{bounded}; {stranded}")),
+                            }
+                        }
+                        _ => CancelOutcome::Indeterminate {
+                            reason: bounded.clone(),
+                        },
+                    };
+                    (
+                        false,
+                        final_out,
+                        ObligationTerminal::Indeterminate,
+                        None,
+                        Some(bound_reason(&format!(
+                            "reconciliation required: {bounded}; inspect retained operations with wait"
+                        ))),
+                    )
+                }
+            };
+
+        region
+            .request_cx
+            .resolve_obligation(
+                &mut region.tree,
+                &region.obligation_id,
+                obligation_terminal,
+                proof_digest,
+                recon_note.as_deref(),
+            )
+            .map_err(|e| McpRegionError::ClosureFailed(e.to_string()))?;
+
+        // Close leaf Operations -> Property -> Process through canonical request -> drain -> finalize.
+        let req_id = region.request_cx.region().clone();
+        let prop_id = region.property_cx.region().clone();
+        let proc_id = region.process_cx.region().clone();
+
+        let close_node = |tree: &mut RegionTree,
+                          id: &RegionId|
+         -> Result<fss_core::QuiescenceProof, McpRegionError> {
+            let state = tree
+                .get(id)
+                .map_err(|e| McpRegionError::ClosureFailed(e.to_string()))?
+                .state;
+            if state == fss_core::RegionState::Active {
+                tree.request_drain(id, Some("mcp request complete"), close_ts)
+                    .map_err(|e| McpRegionError::ClosureFailed(e.to_string()))?;
+            }
+            let state = tree
+                .get(id)
+                .map_err(|e| McpRegionError::ClosureFailed(e.to_string()))?
+                .state;
+            if state == fss_core::RegionState::DrainRequested {
+                tree.begin_drain(id, close_ts)
+                    .map_err(|e| McpRegionError::ClosureFailed(e.to_string()))?;
+            }
+            let state = tree
+                .get(id)
+                .map_err(|e| McpRegionError::ClosureFailed(e.to_string()))?
+                .state;
+            if state == fss_core::RegionState::Draining {
+                tree.begin_finalize(id, close_ts)
+                    .map_err(|e| McpRegionError::ClosureFailed(e.to_string()))?;
+            }
+            tree.finalize(id, close_ts)
+                .map_err(|e| McpRegionError::ClosureFailed(e.to_string()))
+        };
+
+        let _req_proof = close_node(&mut region.tree, &req_id)?;
+        let _ = region
+            .property_cx
+            .release_scope_reservation(&region.tree, &mut region.request_cx)
+            .map_err(|e| McpRegionError::ClosureFailed(e.to_string()))?;
+
+        let _prop_proof = close_node(&mut region.tree, &prop_id)?;
+        let _ = region
+            .process_cx
+            .release_scope_reservation(&region.tree, &mut region.property_cx)
+            .map_err(|e| McpRegionError::ClosureFailed(e.to_string()))?;
+
+        let root_proof = close_node(&mut region.tree, &proc_id)?;
+
+        let leaked_count: usize = tree_report(&region.tree)
+            .iter()
+            .map(|r| r.leaked.len())
+            .sum();
+        if leaked_count != 0 {
+            return Err(McpRegionError::ClosureFailed(format!(
+                "request region closed with {leaked_count} leaked obligations"
+            )));
+        }
+
+        self.active_tokens.remove(&region.request_id_key);
+
+        let quiescence_proof_digest = root_proof.proof_digest;
+
+        let mut receipt = McpRequestRegionReceipt {
+            sequence: region.sequence,
+            request_id_key: region.request_id_key,
+            region_id: req_id.as_str().to_owned(),
+            tool_name: region.tool_name,
+            operation_id: region.operation_id,
+            principal: self.principal.clone(),
+            deployment_root_digest: self.deployment_root_digest,
+            opened_at: region.opened_at,
+            closed_at: close_ts,
+            terminal_outcome,
+            panic_quarantined,
+            output_bytes,
+            output_budget_exceeded,
+            leaked_obligations_count: leaked_count,
+            quiescence_proof_digest,
+            receipt_digest: ContentDigest::sha256(b""),
+        };
+        receipt.receipt_digest = compute_receipt_digest(&receipt);
+
+        while self.retained_receipts.len() >= MAX_RETAINED_REQUEST_RECEIPTS {
+            self.retained_receipts.pop_front();
+        }
+        self.retained_receipts.push_back(receipt.clone());
+        Ok(receipt)
+    }
+
+    /// Signals cancellation on any active tokens during transport EOF/shutdown drain.
+    pub fn cancel_all_active_on_eof(&mut self) -> usize {
+        let count = self.active_tokens.len();
+        for token in self.active_tokens.values() {
+            token.cancel();
+        }
+        count
+    }
+}

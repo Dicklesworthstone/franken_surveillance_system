@@ -59,9 +59,15 @@ impl CustodyReviewError {
     pub const fn reason(&self) -> &'static str {
         match self {
             Self::InvalidBinding => "custody event is not bound to the verified current lineage",
-            Self::BasisChanged => "custody authority or deletion basis changed; reorient before retry",
-            Self::RecheckFailed => "custody authority could not be revalidated; no checked answer is served",
-            Self::ContextBound => "complete custody context or recheck accounting exceeds its bound",
+            Self::BasisChanged => {
+                "custody authority or deletion basis changed; reorient before retry"
+            }
+            Self::RecheckFailed => {
+                "custody authority could not be revalidated; no checked answer is served"
+            }
+            Self::ContextBound => {
+                "complete custody context or recheck accounting exceeds its bound"
+            }
             Self::Cancelled => "custody check cancelled or deadline reached",
             Self::Audit(error) => error.reason(),
             Self::SupportGraph => "availability-conditioned support failed its graph contract",
@@ -92,10 +98,14 @@ impl CustodyReview {
     /// Full authority anchor whose event and deletion basis survived the fresh recheck.
     /// This is not a fresh filesystem snapshot or a grant to read additional objects.
     #[must_use]
-    pub const fn basis_anchor(&self) -> &LedgerAnchor { &self.anchor }
+    pub const fn basis_anchor(&self) -> &LedgerAnchor {
+        &self.anchor
+    }
     /// Immutable full publication-owner observations, including every discovered fault.
     #[must_use]
-    pub const fn audit(&self) -> &LocalCustodyAudit { &self.audit }
+    pub const fn audit(&self) -> &LocalCustodyAudit {
+        &self.audit
+    }
     /// Exact direct references outside the audited manifest closure denied by current authority.
     /// Values are verified deletion-plan digests. No denied payload was opened by this review.
     #[must_use]
@@ -104,17 +114,25 @@ impl CustodyReview {
     }
     /// Counts, every faulty object, and every direct reference outside the audited closure.
     #[must_use]
-    pub fn propositions(&self) -> &[EnvelopeProposition] { &self.propositions }
+    pub fn propositions(&self) -> &[EnvelopeProposition] {
+        &self.propositions
+    }
     /// Non-durable receipt over the exact emitted observations and committed event identity.
     /// It is not a retained proof object or a certificate for arbitrary embedded provenance.
     #[must_use]
-    pub const fn receipt(&self) -> &ExplainReceipt { &self.receipt }
+    pub const fn receipt(&self) -> &ExplainReceipt {
+        &self.receipt
+    }
     /// Bytes reported by the revalidation reader; its doctor preflight is not included.
     #[must_use]
-    pub const fn recheck_bytes(&self) -> u64 { self.recheck_bytes }
+    pub const fn recheck_bytes(&self) -> u64 {
+        self.recheck_bytes
+    }
     /// File reads reported by the revalidation reader, not a complete syscall measurement.
     #[must_use]
-    pub const fn recheck_files(&self) -> u64 { self.recheck_files }
+    pub const fn recheck_files(&self) -> u64 {
+        self.recheck_files
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -132,7 +150,9 @@ struct Basis {
 }
 
 fn binding(snapshot: &DeploymentSnapshot, event_id: &EventId) -> Result<Basis, CustodyReviewError> {
-    let retained = snapshot.event(event_id).ok_or(CustodyReviewError::InvalidBinding)?;
+    let retained = snapshot
+        .event(event_id)
+        .ok_or(CustodyReviewError::InvalidBinding)?;
     if snapshot.anchor.site_lineage != snapshot.site_lineage
         || snapshot.position.commit_sequence != snapshot.anchor.commit_sequence
         || retained.event.event_id != *event_id
@@ -154,17 +174,28 @@ fn binding(snapshot: &DeploymentSnapshot, event_id: &EventId) -> Result<Basis, C
         }
     }
     Ok(Basis {
-        site: snapshot.site_lineage.clone(), anchor: snapshot.anchor.clone(),
-        position: snapshot.position, ledger: snapshot.ledger_root,
+        site: snapshot.site_lineage.clone(),
+        anchor: snapshot.anchor.clone(),
+        position: snapshot.position,
+        ledger: snapshot.ledger_root,
         effects: snapshot.effect_journal_root,
-        tails: (snapshot.ledger_tail_uncommitted, snapshot.effect_tail_uncommitted),
-        event: retained.event.clone(), root: retained.event_root,
-        revision: retained.revision_digest, denied,
+        tails: (
+            snapshot.ledger_tail_uncommitted,
+            snapshot.effect_tail_uncommitted,
+        ),
+        event: retained.event.clone(),
+        root: retained.event_root,
+        revision: retained.revision_digest,
+        denied,
     })
 }
 
 fn checkpoint(cancelled: &(impl Fn() -> bool + Sync)) -> Result<(), CustodyReviewError> {
-    if cancelled() { Err(CustodyReviewError::Cancelled) } else { Ok(()) }
+    if cancelled() {
+        Err(CustodyReviewError::Cancelled)
+    } else {
+        Ok(())
+    }
 }
 
 /// Check one event from an already verified and authorized deployment snapshot.
@@ -182,8 +213,15 @@ pub fn check_event(
     limits: CustodyAuditLimits,
     cancelled: &(impl Fn() -> bool + Sync),
 ) -> Result<CustodyReview, CustodyReviewError> {
-    check_with(root, before, event_id, limits, &HostSpoolIo,
-        || crate::orient_cmd::read_orientation_snapshot(root, &OrientLimits::default()), cancelled)
+    check_with(
+        root,
+        before,
+        event_id,
+        limits,
+        &HostSpoolIo,
+        || crate::orient_cmd::read_orientation_snapshot(root, &OrientLimits::default()),
+        cancelled,
+    )
 }
 
 /// Check the currently observed bytes of one explicitly selected historical event revision.
@@ -200,8 +238,15 @@ pub(crate) fn check_event_at(
     if fss_reference::agent_follow::snapshot_anchor_token(before) != scope.selected.as_str() {
         return Err(CustodyReviewError::InvalidBinding);
     }
-    check_with(root, before, event_id, limits, &HostSpoolIo,
-        || scope.recheck(root), cancelled)
+    check_with(
+        root,
+        before,
+        event_id,
+        limits,
+        &HostSpoolIo,
+        || scope.recheck(root),
+        cancelled,
+    )
 }
 
 fn check_with(
@@ -216,8 +261,15 @@ fn check_with(
     checkpoint(cancelled)?;
     let basis = binding(before, event_id)?;
     checkpoint(cancelled)?;
-    let audit = audit_authority_roots(io, &root.join(RELATIVE_PATH_OBJECTS), &[basis.root],
-        &basis.denied, limits, cancelled).map_err(CustodyReviewError::Audit)?;
+    let audit = audit_authority_roots(
+        io,
+        &root.join(RELATIVE_PATH_OBJECTS),
+        &[basis.root],
+        &basis.denied,
+        limits,
+        cancelled,
+    )
+    .map_err(CustodyReviewError::Audit)?;
     checkpoint(cancelled)?;
     let after = recheck().map_err(|_| CustodyReviewError::RecheckFailed)?;
     checkpoint(cancelled)?;
@@ -228,70 +280,138 @@ fn check_with(
     if after_basis != basis {
         return Err(CustodyReviewError::BasisChanged);
     }
-    if after.bytes_read > MAX_RECHECK_ACCOUNTED_BYTES || after.files_read > MAX_RECHECK_ACCOUNTED_FILES {
+    if after.bytes_read > MAX_RECHECK_ACCOUNTED_BYTES
+        || after.files_read > MAX_RECHECK_ACCOUNTED_FILES
+    {
         return Err(CustodyReviewError::ContextBound);
     }
     let denied_references = denied_references(&basis, &audit);
     let propositions = project(&basis, &audit, &denied_references)?;
     // This is a hash of exact non-durable JSON projection bytes, not a new durable schema.
     // Every fault identity and denial reference participates; physical event state is untouched.
-    let projected = array(&propositions.iter().map(|p| object(&[
-        ("id", string(&p.id)), ("statement", string(&p.statement)),
-        ("state", string(p.state.as_str())), ("provenance", string(&p.provenance)),
-        ("evidence", strings(&p.evidence)),
-    ])).collect::<Vec<_>>());
-    let receipt = ExplainReceipt::compile(ExplainQuestion::Why, basis.revision,
-        vec![basis.root, basis.anchor.state_root, ContentDigest::sha256(projected.as_bytes())],
-        Vec::new(), 0).map_err(|_| CustodyReviewError::InvalidBinding)?;
+    let projected = array(
+        &propositions
+            .iter()
+            .map(|p| {
+                object(&[
+                    ("id", string(&p.id)),
+                    ("statement", string(&p.statement)),
+                    ("state", string(p.state.as_str())),
+                    ("provenance", string(&p.provenance)),
+                    ("evidence", strings(&p.evidence)),
+                ])
+            })
+            .collect::<Vec<_>>(),
+    );
+    let receipt = ExplainReceipt::compile(
+        ExplainQuestion::Why,
+        basis.revision,
+        vec![
+            basis.root,
+            basis.anchor.state_root,
+            ContentDigest::sha256(projected.as_bytes()),
+        ],
+        Vec::new(),
+        0,
+    )
+    .map_err(|_| CustodyReviewError::InvalidBinding)?;
     checkpoint(cancelled)?;
-    Ok(CustodyReview { anchor: basis.anchor, audit, denied_references, propositions, receipt,
-        recheck_bytes: after.bytes_read, recheck_files: after.files_read })
+    Ok(CustodyReview {
+        anchor: basis.anchor,
+        audit,
+        denied_references,
+        propositions,
+        receipt,
+        recheck_bytes: after.bytes_read,
+        recheck_files: after.files_read,
+    })
 }
 
-fn proposition(basis: &Basis, suffix: &str, statement: String, state: KnowledgeState,
-    evidence: Vec<String>) -> EnvelopeProposition {
+fn proposition(
+    basis: &Basis,
+    suffix: &str,
+    statement: String,
+    state: KnowledgeState,
+    evidence: Vec<String>,
+) -> EnvelopeProposition {
     EnvelopeProposition {
         id: format!("claim:event-custody:{}:{suffix}", basis.revision),
-        statement, state, provenance: "derived".to_owned(), evidence,
+        statement,
+        state,
+        provenance: "derived".to_owned(),
+        evidence,
     }
 }
 
 fn direct_references(basis: &Basis) -> BTreeSet<ContentDigest> {
-    basis.event.evidence.iter().flat_map(|edge| {
-        std::iter::once(edge.digest).chain(edge.capsule_digest).chain(edge.identity_digest)
-    }).chain(basis.event.model_receipts.iter().copied()).collect()
+    basis
+        .event
+        .evidence
+        .iter()
+        .flat_map(|edge| {
+            std::iter::once(edge.digest)
+                .chain(edge.capsule_digest)
+                .chain(edge.identity_digest)
+        })
+        .chain(basis.event.model_receipts.iter().copied())
+        .collect()
 }
 
 // Current deletion authority can deny a named reference without granting a payload read.
 // Restrict this projection to references the event already discloses; unrelated denials stay private.
-fn denied_references(basis: &Basis, audit: &LocalCustodyAudit) -> BTreeMap<ContentDigest, ContentDigest> {
+fn denied_references(
+    basis: &Basis,
+    audit: &LocalCustodyAudit,
+) -> BTreeMap<ContentDigest, ContentDigest> {
     let observed: BTreeSet<_> = audit.objects().iter().map(|row| row.digest).collect();
-    direct_references(basis).difference(&observed)
+    direct_references(basis)
+        .difference(&observed)
         .filter_map(|digest| basis.denied.get(digest).map(|plan| (*digest, *plan)))
         .collect()
 }
 
-fn project(basis: &Basis, audit: &LocalCustodyAudit,
+fn project(
+    basis: &Basis,
+    audit: &LocalCustodyAudit,
     denied_references: &BTreeMap<ContentDigest, ContentDigest>,
 ) -> Result<Vec<EnvelopeProposition>, CustodyReviewError> {
-    if audit.roots() != [basis.root] { return Err(CustodyReviewError::InvalidBinding); }
+    if audit.roots() != [basis.root] {
+        return Err(CustodyReviewError::InvalidBinding);
+    }
     let observed: BTreeSet<_> = audit.objects().iter().map(|row| row.digest).collect();
     // These are referenced identities, not permission to read beyond the published closure.
     let direct = direct_references(basis);
     let outside: Vec<_> = direct.difference(&observed).copied().collect();
-    let faults: Vec<_> = audit.objects().iter()
-        .filter(|row| row.state != CustodyObjectState::Verified).collect();
+    let faults: Vec<_> = audit
+        .objects()
+        .iter()
+        .filter(|row| row.state != CustodyObjectState::Verified)
+        .collect();
     if faults.len().saturating_add(outside.len()) > MAX_CUSTODY_DETAILS {
         return Err(CustodyReviewError::ContextBound);
     }
     let mut counts = BTreeMap::new();
-    for row in audit.objects() { *counts.entry(row.state.as_str()).or_insert(0_usize) += 1; }
-    let counts = counts.iter().map(|(state, count)| format!("{state}={count}"))
-        .collect::<Vec<_>>().join(", ");
-    let mut result = vec![proposition(basis, "publication-closure", format!(
-        "Current event publication closure: {counts}; {} discovered objects, {} manifest edges; all_verified={}, manifest_expansion_complete={}. Sequential byte observations only, not event truth, independence, future availability or complete embedded provenance.",
-        audit.objects().len(), audit.edges(), audit.all_verified(), audit.manifest_expansion_complete(),
-    ), KnowledgeState::Known, vec![basis.root.to_text()])];
+    for row in audit.objects() {
+        *counts.entry(row.state.as_str()).or_insert(0_usize) += 1;
+    }
+    let counts = counts
+        .iter()
+        .map(|(state, count)| format!("{state}={count}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut result = vec![proposition(
+        basis,
+        "publication-closure",
+        format!(
+            "Current event publication closure: {counts}; {} discovered objects, {} manifest edges; all_verified={}, manifest_expansion_complete={}. Sequential byte observations only, not event truth, independence, future availability or complete embedded provenance.",
+            audit.objects().len(),
+            audit.edges(),
+            audit.all_verified(),
+            audit.manifest_expansion_complete(),
+        ),
+        KnowledgeState::Known,
+        vec![basis.root.to_text()],
+    )];
     for row in faults {
         let mut evidence = vec![row.digest.to_text()];
         evidence.extend(row.denial_digest.map(ContentDigest::to_text));
@@ -312,8 +432,11 @@ fn project(basis: &Basis, audit: &LocalCustodyAudit,
         ), KnowledgeState::Known, std::iter::once(plan.to_text())
             .chain(references.into_iter().map(ContentDigest::to_text)).collect()));
     }
-    let unexamined: Vec<_> = outside.iter()
-        .filter(|digest| !denied_references.contains_key(*digest)).copied().collect();
+    let unexamined: Vec<_> = outside
+        .iter()
+        .filter(|digest| !denied_references.contains_key(*digest))
+        .copied()
+        .collect();
     if !unexamined.is_empty() {
         result.push(proposition(basis, "unexamined-references", format!(
             "{} direct evidence, capsule, identity or model references are outside the discoverable publication closure and have no observed current deletion denial. All are listed here; their availability remains unexamined. Historical support roots are not included unless actually reached in this closure.", unexamined.len(),
