@@ -1,0 +1,13 @@
+{
+  "schema": "fss.website.private_export_refusal.v1",
+  "operation": "fss-file extract",
+  "sensorId": "sensor:porch",
+  "importIdentity": "sha256:801f311515fad749e37a77c1242dafdc4e450b265aa154c2fdbea413b2af9e44",
+  "segment": 20,
+  "privacyMaskPolicy": "sha256:05660a1bc54225baabf11c4a38a6d4006e6afd9b04b03ab49660b5d8b0abb857",
+  "exitCode": 1,
+  "refusalId": "ERR-PRIVACY-UNMASKED-ACCESS-REFUSED-001",
+  "outputCreated": false,
+  "outputBytes": 0,
+  "stderr": "ERR-CLI-RUNTIME-FAILURE-001: unmasked access refused: the sensor has a retained privacy mask policy and this request would serve pixels not masked by it (no override capability exists)\nrefusal_id=ERR-PRIVACY-UNMASKED-ACCESS-REFUSED-001\nCompleted imports and decoded frames are not rolled back by later analysis/export failure. An incomplete export may remain."
+}

@@ -1,0 +1,49 @@
+{
+  "schema": "fss.website.private_export.v1",
+  "site": "site:juniper-house",
+  "sensorId": "sensor:porch",
+  "sceneSha256": "094e0ccabd9bc09b67876e15d3f6191a0a0b32f5c6d4d1f804bb3a2a14a4c35d",
+  "model": "ea6e5256acbc2915ed4c751c898f49d85b3c9d4322eea048cc5be0ae75e235d7",
+  "sourceMovieSha256": "97780553d90064ec73aac74a84a62a82c2ff87d13bde3f839041bd993cd65803",
+  "sourceMovieBytes": 2529209,
+  "importIdentity": "sha256:801f311515fad749e37a77c1242dafdc4e450b265aa154c2fdbea413b2af9e44",
+  "frameSegment": 20,
+  "frameSeconds": 2.5,
+  "width": 640,
+  "height": 360,
+  "maskRect": [
+    430,
+    20,
+    190,
+    150
+  ],
+  "fillLuma": 16,
+  "pixelAudit": {
+    "maskedAreaPixels": 28500,
+    "outsideAreaPixels": 201900,
+    "originalDistinctFromFillInMask": 28160,
+    "maskedNonFillInMask": 0,
+    "outsideMaskPixelDiffs": 0,
+    "embeddedSourceHandlesFound": 0
+  },
+  "policyDigest": "sha256:05660a1bc54225baabf11c4a38a6d4006e6afd9b04b03ab49660b5d8b0abb857",
+  "bindingDigest": "sha256:7a0f630aeaa2efec3b66a75df3881db621d1def81cd550a460add2f51224e3de",
+  "redactionTransform": "transform:bounding_box_redact",
+  "originalLineageDigest": "sha256:e11857c41b0986441da1245ac5fb1e822c5161bc7566f9b1c27859095951cbe5",
+  "maskedLineageDigest": "sha256:30ea9d28406826597e80da7f5c054777afd2c35f38145e910b6e89d107d486f2",
+  "agentAnchorSequence": 4,
+  "files": {
+    "agent-orient.json": "6cd725efdb4efa1c945abf91eb85bfe94a9f1813cd2623fa5a20ec9dbf17e75d",
+    "extract-refused.json": "263e84812a0a04e7cebfcd344b0743713ba39d57dbf3c2e0a41528e39e92c281",
+    "masked-20-jpg.txt": "78c178eb6b02f465285160f3a3744e5e2b41f10359f65f9a0fce36272c1fdc41",
+    "masked-20-pgm.txt": "defd228fdbe6ea0b953c39c3e362b59520fc5fce7345bcb439a1ddc9fc7924c7",
+    "masked-20.jpg": "ed546b4c176f1e9d98cc3e16b589717cecfdf857e941e680d0c2300fd68a28fb",
+    "masked-20.pgm": "fb6041e2dd87efe6cc745e9eae2769d24d6318b04162a4601e3011689775b5c0",
+    "original-20-jpg.txt": "7b07e44a70d9a1c78c9bdd84d8748f73b0a93418e0bdf7da6473c75ecfc732b9",
+    "original-20-pgm.txt": "24371c2fed7c84d4c240b6d6aed043fbd4ce5abfc7d4b895903a8f73bd3ec15e",
+    "original-20.jpg": "06430930d914c67ad0bff70725e8f0bdcea6e3fed67392c8d799fe688ec674a2",
+    "porch-import.txt": "083d317f492c95f8b6184716356a3b57c869eb40247dcf9ec79c9820f4655a33",
+    "privacy-mask-declare.json": "3204b58a0ffc8dcb8b289cd873668f70ca28f164cb5a132934bc6a9fdcf6a90b",
+    "privacy-mask-show.json": "3e8810f9588554ad68d3138f3569f11bf0bd527f725d73742508d283c28f0bc0"
+  }
+}

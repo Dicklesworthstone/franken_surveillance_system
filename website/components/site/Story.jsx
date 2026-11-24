@@ -3,6 +3,7 @@ import { readDeliveryDropout } from "../../lib/watch/delivery-dropout.mjs";
 import { readEvidenceRead } from "../../lib/watch/evidence-read.mjs";
 import { readHandoffChange } from "../../lib/watch/handoff-change.mjs";
 import { readNightDigest } from "../../lib/watch/night-digest.mjs";
+import { readPrivateExport } from "../../lib/watch/private-export.mjs";
 import { stamp } from "../../lib/watch/take";
 import { BeliefSum, ByteCheck, ClockStrip, FusionBench, SeekLink } from "./Benches";
 import { CHAPTERS } from "./chapters";
@@ -13,6 +14,7 @@ import HandoffChange from "./HandoffChange";
 import LightsWipe from "./LightsWipe";
 import { AlertRun, Briefing, CoverageRuns, Custody, Detector, FusionRuns, Matches } from "./Measured";
 import NightDigest from "./NightDigest";
+import PrivateExport from "./PrivateExport";
 import { Badge, Chapter, Drawer, Figure, Section, standingLabel } from "./ui";
 import ViewZoomBench from "./ViewZoomBench";
 
@@ -539,6 +541,14 @@ export default function Story({ summary, story, native, architecture, status }) 
             {native && <Custody native={native} names={names} />}
           </div>
         </Section>
+
+        <PrivateExport
+          replay={readPrivateExport(
+            join(process.cwd(), "public/watch/private-export"),
+            join(process.cwd(), "public/watch/delivery-dropout"),
+            join(process.cwd(), "public/watch/intrusion"),
+          )}
+        />
         {architecture}
         {status}
       </Chapter>

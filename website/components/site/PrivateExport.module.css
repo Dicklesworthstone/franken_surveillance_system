@@ -1,0 +1,371 @@
+.exhibit {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.compareStage {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  margin-bottom: 18px;
+}
+
+.wipeFrame {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 14px;
+  overflow: hidden;
+  border: 1px solid var(--line-strong);
+  background: #000;
+}
+
+.imgBase {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  user-select: none;
+}
+
+.imgOverlayWrap {
+  position: absolute;
+  inset: 0;
+}
+
+.maskOutline {
+  position: absolute;
+  border: 1.5px dashed rgb(255 154 92 / 0.85);
+  border-radius: 4px;
+  pointer-events: none;
+}
+
+.maskOutline span {
+  position: absolute;
+  top: 4px;
+  left: 6px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: rgb(5 7 10 / 0.82);
+  font-family: var(--mono);
+  font-size: 0.68rem;
+  color: #ffd5b8;
+}
+
+.divider {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: #fff;
+  box-shadow: 0 0 12px rgb(0 0 0 / 0.85);
+  pointer-events: none;
+}
+
+.tagLeft,
+.tagRight {
+  position: absolute;
+  bottom: 10px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgb(5 7 10 / 0.84);
+  border: 1px solid rgb(255 255 255 / 0.16);
+  font-family: var(--mono);
+  font-size: 0.7rem;
+  color: #fff;
+  max-width: 46%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tagLeft {
+  left: 10px;
+}
+
+.tagRight {
+  right: 10px;
+}
+
+.controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  border: 1px solid var(--line-strong);
+  background: #05070a;
+}
+
+.sliderLabel {
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  color: var(--soft);
+  overflow-wrap: anywhere;
+}
+
+.sliderLabel strong {
+  color: #fff;
+}
+
+.range {
+  width: 100%;
+  accent-color: var(--chapter, #7ef2a6);
+}
+
+.presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.presets button {
+  min-height: 36px;
+  max-width: 100%;
+  padding: 6px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--line-strong);
+  background: #080c12;
+  color: var(--text);
+  font-size: 0.82rem;
+  font-weight: 600;
+  white-space: normal;
+  cursor: pointer;
+}
+
+.presets button[aria-pressed="true"] {
+  border-color: var(--chapter, #7ef2a6);
+  background: rgb(126 242 166 / 0.14);
+  color: #fff;
+}
+
+.cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: 16px;
+}
+
+.card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  align-content: start;
+  min-width: 0;
+  padding: 15px 16px;
+  border-radius: 16px;
+  border: 1px solid var(--line-strong);
+  background: #05070a;
+}
+
+.cardHead {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.cardHead h4 {
+  margin: 0;
+  font-size: 0.94rem;
+  color: #fff;
+}
+
+.pillOk,
+.pillWarn {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-family: var(--mono);
+  font-size: 0.68rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.pillOk {
+  background: rgb(126 242 166 / 0.16);
+  color: #a4f7c1;
+}
+
+.pillWarn {
+  background: rgb(255 154 92 / 0.2);
+  color: #ffd5b8;
+}
+
+.kvList {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+}
+
+.kvRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  min-width: 0;
+  padding-top: 6px;
+  border-top: 1px solid rgb(255 255 255 / 0.08);
+}
+
+.kvRow:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.kvRow dt {
+  font-family: var(--mono);
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--soft);
+  overflow-wrap: anywhere;
+}
+
+.kvRow dd {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--text);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.kvRow code {
+  font-family: var(--mono);
+  font-size: 0.74rem;
+  color: #fff;
+}
+
+.lineage {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  min-width: 0;
+  padding: 15px 16px;
+  border-radius: 16px;
+  border: 1px solid var(--line-strong);
+  background: #05070a;
+}
+
+.lineage h4 {
+  margin: 0;
+  font-size: 0.92rem;
+  color: #fff;
+}
+
+.lineageGrid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.lineageStep {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+  min-width: 0;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid rgb(255 255 255 / 0.08);
+  background: #080c12;
+}
+
+.lineageStep span {
+  font-family: var(--mono);
+  font-size: 0.68rem;
+  color: var(--chapter, #7ef2a6);
+}
+
+.lineageStep code {
+  font-family: var(--mono);
+  font-size: 0.76rem;
+  color: #fff;
+  overflow-wrap: anywhere;
+}
+
+.lineageStep small {
+  font-family: var(--mono);
+  font-size: 0.7rem;
+  color: var(--soft);
+  overflow-wrap: anywhere;
+}
+
+.proofLink {
+  font-family: var(--mono);
+  font-size: 0.76rem;
+  color: var(--chapter, #7ef2a6);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  overflow-wrap: anywhere;
+}
+
+.receipts {
+  min-width: 0;
+  max-width: 100%;
+  margin-top: 18px;
+  border-top: 1px solid var(--line-strong);
+  padding-top: 14px;
+}
+
+.receipts summary {
+  cursor: pointer;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: #fff;
+  overflow-wrap: anywhere;
+}
+
+.receipts p {
+  margin: 10px 0;
+  font-size: 0.86rem;
+  color: var(--soft);
+  overflow-wrap: anywhere;
+}
+
+.receipts code {
+  font-family: var(--mono);
+  font-size: 0.76rem;
+  color: #fff;
+}
+
+.receipts ul {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  min-width: 0;
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.receipts li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: baseline;
+  min-width: 0;
+  font-size: 0.84rem;
+  color: var(--soft);
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 960px) {
+  .cards {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .lineageGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 520px) {
+  .lineageGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

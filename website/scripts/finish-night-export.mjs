@@ -8,6 +8,7 @@ import { readDeliveryDropout } from "../lib/watch/delivery-dropout.mjs";
 import { readEvidenceRead } from "../lib/watch/evidence-read.mjs";
 import { readHandoffChange } from "../lib/watch/handoff-change.mjs";
 import { readNightDigest } from "../lib/watch/night-digest.mjs";
+import { readPrivateExport } from "../lib/watch/private-export.mjs";
 import assert from "node:assert/strict";
 const web = fileURLToPath(new URL("../", import.meta.url));
 const live = new Set(["watch"]);
@@ -32,6 +33,10 @@ const nightDigest = readNightDigest(join(out, "watch/night-digest"), join(out, "
 const digestPanels = (html.match(/<section\b[^>]*>/g) ?? []).filter(tag => tag.includes(' id="night-digest"'));
 assert.ok(digestPanels.length === 1 && digestPanels[0].includes(` data-night-digest="${nightDigest.digest}"`),
   "Rendered night-digest exhibit and exported native receipts belong to different generations");
+const privateExport = readPrivateExport(join(out, "watch/private-export"), join(out, "watch/delivery-dropout"), take);
+const privatePanels = (html.match(/<section\b[^>]*>/g) ?? []).filter(tag => tag.includes(' id="private-export"'));
+assert.ok(privatePanels.length === 1 && privatePanels[0].includes(` data-private-export-digest="${privateExport.digest}"`),
+  "Rendered private-export exhibit and exported native receipts belong to different generations");
 console.log("Verified", verified.cameras, "replay cameras and", verified.frames, "native frames in the export.");
 const retired = (await readdir(join(web, "public"))).filter(
   (name) => !live.has(name),
