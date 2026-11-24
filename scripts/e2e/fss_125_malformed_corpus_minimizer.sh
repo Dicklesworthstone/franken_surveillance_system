@@ -22,10 +22,14 @@ e2e_step "pure_rust_three_codec_corpus_and_ddmin_tests" \
     bash -c '
 set -euo pipefail
 JOBS="${FSS_E2E_CARGO_JOBS:-1}"
-RCH_REQUIRE_REMOTE=1 rch exec -- cargo test -j "$JOBS" \
+RCH_REQUIRE_REMOTE=1 \
+RCH_MAX_REMOTE_ATTEMPTS="${RCH_MAX_REMOTE_ATTEMPTS:-8}" \
+RCH_QUEUE_WHEN_BUSY="${RCH_QUEUE_WHEN_BUSY:-1}" \
+RCH_TEST_SLOTS="${RCH_TEST_SLOTS:-1}" \
+    rch exec -- cargo test -j "$JOBS" \
     -p fss-codec-h264 -p fss-codec-h265 -p fss-codec-mjpeg \
     --test fss_125_adversarial_corpus_minimizer \
-    --locked --offline -- --nocapture | tee "'"$RUST_OUT"'"
+    --locked --offline -- --nocapture 2>&1 | tee "'"$RUST_OUT"'"
 python3 - "'"$RUST_OUT"'" <<'\''PY'\''
 import json, pathlib, sys
 text = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace")
@@ -53,9 +57,11 @@ assert not missing, f"missing CAPLOG steps: {missing}"
 print(f"verified_rust_caplog_steps={len(seen)}/6")
 PY
 '
+e2e_expect_exit "pure_rust_three_codec_corpus_and_ddmin_tests" 0
 
 e2e_step "python_corpus_and_ddmin_unit_suite" \
     python3 -m unittest -v tests/test_fss_125_malformed_corpus_minimizer.py
+e2e_expect_exit "python_corpus_and_ddmin_unit_suite" 0
 
 e2e_step "corpus_audit_and_root_last_bundle_publish" \
     python3 scripts/malformed_media_corpus_minimizer.py audit \
@@ -63,8 +69,11 @@ e2e_step "corpus_audit_and_root_last_bundle_publish" \
         --generation 125 \
         --bundle-dir "$BUNDLE_DIR" \
         --surface cli
+e2e_expect_exit "corpus_audit_and_root_last_bundle_publish" 0
 
 e2e_step "offline_verify_bundle" \
     python3 scripts/malformed_media_corpus_minimizer.py verify-bundle "$BUNDLE_DIR"
+e2e_expect_exit "offline_verify_bundle" 0
+e2e_expect_json_field "published_bundle_verdict_pass" "$BUNDLE_DIR/manifest.json" ".verdict" '"pass"'
 
 e2e_summary
