@@ -1,7 +1,7 @@
 # ADR-0014 — Admit TLS for camera-facing sources through `rustls` with the pure-Rust provider
 
-**Status:** Accepted (policy); admission gate not yet satisfied — see Consequences
-**Date:** 2026-11-04
+**Status:** Reopened by VIT-026 (2026-11-23 UTC) — policy accepted; `DEP-TLS-001` offline resolution **returned to ADR-0014 (not admitted)** — see Resolution Return below
+**Date:** 2026-11-04 (VIT-026 return recorded 2026-11-23)
 
 ## Context
 
@@ -101,3 +101,39 @@ because the owner's D2 ruling already set the policy to "admit TLS," and the pla
 (VIT-016, step 8) is sequenced after D2; sitting on the provider question would leave that step
 blocked on nothing citable. The experimental status is recorded as a tracked risk instead, per the
 Decision section above, rather than used to defer the whole question.
+
+## Resolution Return (VIT-026, 2026-11-23 UTC)
+
+The real offline cargo resolution for `DEP-TLS-001` (`fss-vit026-dep-tls-001-resolution-4gm7h`) ran on
+2026-11-23 UTC against the pinned toolchain (`nightly-2026-08-31`, `rustc 1.100.0-nightly (908501772 2026-08-30)`),
+resolving `rustls = 0.23.46`, `rustls-rustcrypto = 0.1.0-pre.0`, and `webpki-roots = 1.0.12`. Full
+machine-readable evidence is attached at
+[`architecture/dep_records/DEP-TLS-001-rustls-resolution-2026-11-23.json`](../../architecture/dep_records/DEP-TLS-001-rustls-resolution-2026-11-23.json)
+and summarized in [`architecture/dep_records/DEP-TLS-001-rustls.md`](../../architecture/dep_records/DEP-TLS-001-rustls.md).
+
+Per `DEPENDENCY_CONSTITUTION.md` §2.4, §5.3, §8, and VIT-026's fail-closed contract, **`DEP-TLS-001` is
+returned to ADR-0014 and NOT admitted** (`rustls` and `webpki-roots` remain in
+`architecture/dependency_allowlist.toml` `[exception_candidates]`) due to four empirically observed blockers:
+
+1. **`BLK-TLS-001` (weak-feature `ring@0.17.14` in `Cargo.lock` / `cargo metadata`):** `rustls-webpki@0.103.17`
+   declares `alloc = ["ring?/alloc", "pki-types/alloc"]`, causing Cargo to place `ring@0.17.14`
+   (`links = "ring_core_0_17_14_"`, 152 native C/asm files, `cc`, `find-msvc-tools`, 8 `windows_*@0.52.6`
+   import-lib crates) into `Cargo.lock` and emit a normal (`kind: null`) `rustls-webpki -> ring` edge in
+   `cargo metadata --locked --offline --format-version 1` even when `ring` is disabled and uncompiled by
+   `cargo tree`. This directly trips `scripts/dependency_constitution_checker.py`.
+2. **`BLK-TLS-002` (ambient entropy in released `rustls-rustcrypto@0.1.0-pre.0`):** Direct `getrandom::SysRng`
+   calls appear in `src/lib.rs:67`, `src/kx.rs:19,66`, and `src/sign.rs:32`, violating `DEP-INV-005`, while
+   `rustls@0.23.46` binds `SecureRandom`/`SupportedKxGroup` as `&'static` process-lifetime hooks with no `Cx`.
+3. **`BLK-TLS-003` (closure size, build scripts, archived proc-macro):** Compiled Linux closure is 74 crates
+   (25 new beyond `asupersync_closure`; 97 in `cargo metadata`), unchanged even when disabling `tls12` via
+   `default-features = false` on `rustls-rustcrypto`. Pulls 2 new `build.rs` crates (`rustls@0.23.46`,
+   `paste@1.0.15`), 5 new crates with 25 `unsafe` sites, and archived/unmaintained proc-macro `paste@1.0.15`
+   (`RUSTSEC-2024-0436`).
+4. **`BLK-TLS-004` (pre-release provider warning & license discrepancy):** `rustls-rustcrypto@0.1.0-pre.0`
+   explicitly warns *"DO NOT USE THIS IN PRODUCTION"* in its packaged `README.md`, and `webpki-roots@1.0.12`
+   is licensed `CDLA-Permissive-2.0` (not Apache-2.0/MIT dual).
+
+ADR-0014 must be amended before VIT-016 can admit production TLS crates — either choosing an FSS-owned
+scoped pure-Rust `CryptoProvider` over already-audited primitives (dropping `rustls-rustcrypto`, `paste`,
+`rsa`, and ambient `SysRng`) plus a constitution-enforced resolution for `rustls-webpki`'s `ring?/alloc`
+weak edge, or waiting for an audited stable `rustls-rustcrypto` release with scoped entropy and no `paste`.

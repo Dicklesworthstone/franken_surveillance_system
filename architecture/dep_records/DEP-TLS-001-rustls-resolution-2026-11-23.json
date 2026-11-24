@@ -1,0 +1,4996 @@
+{
+  "schema": "fss.dep_resolution_audit.v1",
+  "dependency_id": "DEP-TLS-001",
+  "bead_id": "fss-vit026-dep-tls-001-resolution-4gm7h",
+  "adr": "ADR-0014",
+  "recorded_at_utc": "2026-11-23T23:57:31Z",
+  "verdict": "returned_to_adr_0014_not_admitted",
+  "allowlist_mutation": "none (rustls and webpki-roots remain in architecture/dependency_allowlist.toml [exception_candidates])",
+  "toolchain": {
+    "channel": "nightly-2026-08-31",
+    "rustc_release": "1.100.0-nightly",
+    "rustc_commit_hash": "90850177249efe0321573c569aec5d12b257f8d6",
+    "rustc_commit_date": "2026-08-30",
+    "host": "x86_64-unknown-linux-gnu",
+    "cargo": "cargo 1.100.0-nightly (e8cb624d5 2026-08-22)"
+  },
+  "commands": {
+    "variant_a_literal_vit026": [
+      "rustup run nightly-2026-08-31 cargo init --lib --edition 2024 --name dep-tls-001-qual",
+      "rustup run nightly-2026-08-31 cargo add rustls --no-default-features --features std",
+      "rustup run nightly-2026-08-31 cargo add rustls-rustcrypto",
+      "rustup run nightly-2026-08-31 cargo add webpki-roots",
+      "rustup run nightly-2026-08-31 cargo fetch",
+      "rustup run nightly-2026-08-31 cargo metadata --locked --offline --format-version 1",
+      "rustup run nightly-2026-08-31 cargo tree --locked --offline --target x86_64-unknown-linux-gnu -e normal,build --prefix none --no-dedupe"
+    ],
+    "variant_b_no_default_features": [
+      "rustup run nightly-2026-08-31 cargo add --offline rustls@0.23.46 --no-default-features --features std",
+      "rustup run nightly-2026-08-31 cargo add --offline rustls-rustcrypto@0.1.0-pre.0 --no-default-features --features std,zeroize",
+      "rustup run nightly-2026-08-31 cargo add --offline webpki-roots@1.0.12 --no-default-features",
+      "rustup run nightly-2026-08-31 cargo metadata --locked --offline --format-version 1"
+    ]
+  },
+  "offline_resolution_verified": true,
+  "direct_crates": [
+    {
+      "name": "rustls",
+      "version": "0.23.46",
+      "checksum": "48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf",
+      "license": "Apache-2.0 OR ISC OR MIT",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "preview": "Apache License | Version 2.0, January 2004 | http://www.apache.org/licenses/ | TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION"
+        },
+        {
+          "file": "LICENSE-ISC",
+          "sha256": "7cfafc877eccc46c0e346ccbaa5c51bb6b894d2b818e617d970211e232785ad4",
+          "preview": "ISC License (ISC) | Copyright (c) 2016, Joseph Birr-Pixton <jpixton@gmail.com> | Permission to use, copy, modify, and/or distribute this software for | any purp"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "709e3175b4212f7b13aa93971c9f62ff8c69ec45ad8c6532a7e0c41d7a7d6f8c",
+          "preview": "Copyright (c) 2016 Joseph Birr-Pixton <jpixton@gmail.com> | Permission is hereby granted, free of charge, to any | person obtaining a copy of this software and "
+        }
+      ],
+      "features": [
+        "std",
+        "tls12"
+      ],
+      "src_unsafe_count": 0,
+      "src_forbid_unsafe": false,
+      "src_authority_hits": {
+        "std_net": [
+          "src/stream.rs:286: use std::net::TcpStream;"
+        ],
+        "std_fs": [
+          "src/key_log_file.rs:5: use std::fs::{File, OpenOptions};",
+          "src/crypto/aws_lc_rs/hpke.rs:1064: use std::fs::File;"
+        ],
+        "std_time": [
+          "src/error.rs:1382: use std::time::SystemTime;",
+          "src/ticketer.rs:56: next_switch_time: UnixTime::now()",
+          "src/ticketer.rs:186: let now = UnixTime::now();",
+          "src/ticketer.rs:200: let now = UnixTime::now();",
+          "src/ticketer.rs:270: next_switch_time: UnixTime::now()",
+          "src/ticketer.rs:338: self.maybe_roll(UnixTime::now())?",
+          "src/ticketer.rs:344: let state = self.maybe_roll(UnixTime::now())?;",
+          "src/time_provider.rs:28: Some(UnixTime::now())",
+          "src/client/handy.rs:295: let now = UnixTime::now();",
+          "src/client/handy.rs:418: c.insert_tls13_ticket(name.clone(), tls13_session(UnixTime::now()));",
+          "src/crypto/aws_lc_rs/ticketer.rs:266: let now = UnixTime::now();",
+          "src/crypto/aws_lc_rs/ticketer.rs:293: let now = UnixTime::now();",
+          "src/crypto/aws_lc_rs/ticketer.rs:327: let now = UnixTime::now();",
+          "src/crypto/aws_lc_rs/ticketer.rs:355: let now = UnixTime::now();",
+          "src/crypto/ring/ticketer.rs:234: let now = UnixTime::now();",
+          "src/crypto/ring/ticketer.rs:261: let now = UnixTime::now();",
+          "src/crypto/ring/ticketer.rs:295: let now = UnixTime::now();",
+          "src/crypto/ring/ticketer.rs:323: let now = UnixTime::now();",
+          "src/msgs/persist.rs:538: UnixTime::now(),"
+        ]
+      },
+      "build_script": {
+        "path": "build.rs",
+        "sha256": "380b9a051325baa7d4957bd9a4f1a637c27a663610b1b502f9524530f6995f4d",
+        "line_count": 13,
+        "link_directives": [],
+        "directives_sample": [
+          "println!(\"cargo:rustc-cfg=read_buf\");"
+        ]
+      }
+    },
+    {
+      "name": "rustls-rustcrypto",
+      "version": "0.1.0-pre.0",
+      "checksum": "c2856ab13701744c79101d343f8cebb5164eec3aafcf3ee1867b5b6033587daa",
+      "license": "MIT OR Apache-2.0",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5",
+          "preview": "Apache License | Version 2.0, January 2004 | http://www.apache.org/licenses/ | TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "f993a0be1f778e0a4bfdb8403fd5315b9c8333e6ad08b57afcb2c64517891e25",
+          "preview": "Copyright (c) 2023-2026 Steve Fan, ctz | Permission is hereby granted, free of charge, to any person obtaining a copy | of this software and associated document"
+        }
+      ],
+      "features": [
+        "alloc",
+        "default",
+        "std",
+        "tls12",
+        "zeroize"
+      ],
+      "src_unsafe_count": 1,
+      "src_forbid_unsafe": false,
+      "src_authority_hits": {
+        "getrandom_or_osrng": [
+          "src/kx.rs:6: use getrandom::rand_core::UnwrapErr;",
+          "src/kx.rs:19: let mut rng = UnwrapErr(getrandom::SysRng);",
+          "src/kx.rs:66: let mut rng = UnwrapErr(getrandom::SysRng);",
+          "src/lib.rs:66: use getrandom::rand_core::TryRng;",
+          "src/lib.rs:67: let mut rng = getrandom::SysRng;",
+          "src/sign.rs:9: use getrandom::rand_core::UnwrapErr;",
+          "src/sign.rs:32: let mut rng = UnwrapErr(getrandom::SysRng);"
+        ]
+      },
+      "build_script": null
+    },
+    {
+      "name": "webpki-roots",
+      "version": "1.0.12",
+      "checksum": "7265c9301c16a8711c992c2d8da90ee77ef54b1ed51482d6dfeb00dc756b1297",
+      "license": "CDLA-Permissive-2.0",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE",
+          "sha256": "e271993808fec50ab29350b39539cdec611a9103f827e0aa26d61da70e2d33f8",
+          "preview": "# Community Data License Agreement - Permissive - Version 2.0 | This is the Community Data License Agreement - Permissive, Version | 2.0 (the \"agreement\"). Data"
+        }
+      ],
+      "features": [],
+      "src_unsafe_count": 0,
+      "src_forbid_unsafe": false,
+      "src_authority_hits": {},
+      "build_script": null
+    }
+  ],
+  "variants": {
+    "variant_a_literal_vit026": {
+      "cargo_toml_dependencies": {
+        "rustls": {
+          "version": "0.23.46",
+          "default-features": false,
+          "features": [
+            "std"
+          ]
+        },
+        "rustls-rustcrypto": "0.1.0-pre.0",
+        "webpki-roots": "1.0.12"
+      },
+      "resolved_direct_features": {
+        "rustls": [
+          "std",
+          "tls12"
+        ],
+        "rustls-rustcrypto": [
+          "alloc",
+          "default",
+          "std",
+          "tls12",
+          "zeroize"
+        ],
+        "webpki-roots": []
+      },
+      "cargo_lock_sha256": "sha256:e9244a424ed1589cc7eb1b83351f7eba2524c2bf48527a14ab78bfee0b86d1e7",
+      "metadata_json_sha256": "sha256:3655706d61a59cf1cd6c5a0de8a4cc152e84d847b0be7df680f6c8525067c52e",
+      "weak_feature_resolved_not_compiled": [
+        "cc@1.11.3",
+        "find-msvc-tools@0.1.15",
+        "getrandom@0.2.17",
+        "ring@0.17.14",
+        "serde@1.0.229",
+        "serde_core@1.0.229",
+        "serde_derive@1.0.229",
+        "serdect@0.4.3",
+        "shlex@2.0.1",
+        "syn@3.0.10",
+        "wasi@0.11.1+wasi-snapshot-preview1",
+        "windows-sys@0.52.0",
+        "windows-targets@0.52.6",
+        "windows_aarch64_gnullvm@0.52.6",
+        "windows_aarch64_msvc@0.52.6",
+        "windows_i686_gnu@0.52.6",
+        "windows_i686_gnullvm@0.52.6",
+        "windows_i686_msvc@0.52.6",
+        "windows_x86_64_gnu@0.52.6",
+        "windows_x86_64_gnullvm@0.52.6",
+        "windows_x86_64_msvc@0.52.6"
+      ],
+      "non_linux_compiled_only": [
+        "fiat-crypto@0.3.0",
+        "r-efi@6.0.0"
+      ],
+      "metadata_all": {
+        "label": "cargo_metadata_all_targets",
+        "count": 97,
+        "new_beyond_asupersync_count": 39,
+        "new_beyond_asupersync": [
+          "base16ct",
+          "cc",
+          "crypto-bigint",
+          "crypto-primes",
+          "ecdsa",
+          "elliptic-curve",
+          "ff",
+          "find-msvc-tools",
+          "group",
+          "hkdf",
+          "p256",
+          "p384",
+          "paste",
+          "pkcs1",
+          "primefield",
+          "primeorder",
+          "rfc6979",
+          "ring",
+          "rsa",
+          "rustls",
+          "rustls-pki-types",
+          "rustls-rustcrypto",
+          "rustls-webpki",
+          "sec1",
+          "serdect",
+          "shlex",
+          "untrusted",
+          "webpki-roots",
+          "windows-targets",
+          "windows_aarch64_gnullvm",
+          "windows_aarch64_msvc",
+          "windows_i686_gnu",
+          "windows_i686_gnullvm",
+          "windows_i686_msvc",
+          "windows_x86_64_gnu",
+          "windows_x86_64_gnullvm",
+          "windows_x86_64_msvc",
+          "wnaf",
+          "x25519-dalek"
+        ],
+        "closure_digest": "sha256:2263ca68b178c6ecdd4c76cdc5f2e40378c0f9e272dabc09dedb061e598d00bc",
+        "license_digest": "sha256:b0abba182c978ef19a65a266856bb679a8261317a7305f609f6822a15a9eaf09",
+        "license_summary": {
+          "(MIT OR Apache-2.0) AND Unicode-3.0": 1,
+          "Apache-2.0 AND ISC": 1,
+          "Apache-2.0 OR ISC OR MIT": 1,
+          "Apache-2.0 OR MIT": 31,
+          "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT": 1,
+          "BSD-3-Clause": 4,
+          "CDLA-Permissive-2.0": 1,
+          "ISC": 2,
+          "MIT OR Apache-2.0": 50,
+          "MIT OR Apache-2.0 OR BSD-1-Clause": 1,
+          "MIT OR Apache-2.0 OR LGPL-2.1-or-later": 1,
+          "MIT/Apache-2.0": 3
+        },
+        "build_scripts": [
+          "curve25519-dalek@5.0.0",
+          "getrandom@0.4.3",
+          "libc@0.2.191",
+          "num-traits@0.2.19",
+          "paste@1.0.15",
+          "proc-macro2@1.0.107",
+          "quote@1.0.47",
+          "ring@0.17.14",
+          "rustls@0.23.46",
+          "serde@1.0.229",
+          "serde_core@1.0.229",
+          "windows_aarch64_gnullvm@0.52.6",
+          "windows_aarch64_msvc@0.52.6",
+          "windows_i686_gnu@0.52.6",
+          "windows_i686_gnullvm@0.52.6",
+          "windows_i686_msvc@0.52.6",
+          "windows_x86_64_gnu@0.52.6",
+          "windows_x86_64_gnullvm@0.52.6",
+          "windows_x86_64_msvc@0.52.6"
+        ],
+        "build_scripts_new": [
+          "paste@1.0.15",
+          "ring@0.17.14",
+          "rustls@0.23.46",
+          "windows_aarch64_gnullvm@0.52.6",
+          "windows_aarch64_msvc@0.52.6",
+          "windows_i686_gnu@0.52.6",
+          "windows_i686_gnullvm@0.52.6",
+          "windows_i686_msvc@0.52.6",
+          "windows_x86_64_gnu@0.52.6",
+          "windows_x86_64_gnullvm@0.52.6",
+          "windows_x86_64_msvc@0.52.6"
+        ],
+        "proc_macros": [
+          "curve25519-dalek-derive@0.1.1",
+          "paste@1.0.15",
+          "serde_derive@1.0.229"
+        ],
+        "proc_macros_new": [
+          "paste@1.0.15"
+        ],
+        "unsafe_crates_count": 42,
+        "unsafe_total_sites": 5630,
+        "unsafe_new_crates": [
+          {
+            "crate": "base16ct@1.0.0",
+            "unsafe": 4,
+            "asm": 0,
+            "extern_c": 0,
+            "link_attr": 0
+          },
+          {
+            "crate": "cc@1.11.3",
+            "unsafe": 34,
+            "asm": 0,
+            "extern_c": 0,
+            "link_attr": 0
+          },
+          {
+            "crate": "crypto-bigint@0.7.11",
+            "unsafe": 14,
+            "asm": 0,
+            "extern_c": 0,
+            "link_attr": 0
+          },
+          {
+            "crate": "elliptic-curve@0.14.3",
+            "unsafe": 4,
+            "asm": 0,
+            "extern_c": 0,
+            "link_attr": 0
+          },
+          {
+            "crate": "find-msvc-tools@0.1.15",
+            "unsafe": 55,
+            "asm": 0,
+            "extern_c": 9,
+            "link_attr": 4
+          },
+          {
+            "crate": "ring@0.17.14",
+            "unsafe": 210,
+            "asm": 0,
+            "extern_c": 35,
+            "link_attr": 1
+          },
+          {
+            "crate": "rustls-pki-types@1.16.0",
+            "unsafe": 2,
+            "asm": 0,
+            "extern_c": 0,
+            "link_attr": 0
+          },
+          {
+            "crate": "rustls-rustcrypto@0.1.0-pre.0",
+            "unsafe": 1,
+            "asm": 0,
+            "extern_c": 0,
+            "link_attr": 0
+          },
+          {
+            "crate": "shlex@2.0.1",
+            "unsafe": 6,
+            "asm": 0,
+            "extern_c": 0,
+            "link_attr": 0
+          },
+          {
+            "crate": "windows-targets@0.52.6",
+            "unsafe": 0,
+            "asm": 0,
+            "extern_c": 1,
+            "link_attr": 3
+          }
+        ],
+        "asm_crates": [
+          "cmov@0.5.4:3",
+          "cpufeatures@0.3.1:1",
+          "getrandom@0.4.3:9",
+          "sha2@0.11.1:6",
+          "zeroize@1.9.2:1"
+        ],
+        "links_field_non_null": [
+          "ring@0.17.14:ring_core_0_17_14_"
+        ],
+        "native_files_crates": [
+          "cc@1.11.3:2",
+          "ring@0.17.14:152",
+          "windows_aarch64_gnullvm@0.52.6:1",
+          "windows_aarch64_msvc@0.52.6:1",
+          "windows_i686_gnu@0.52.6:1",
+          "windows_i686_gnullvm@0.52.6:1",
+          "windows_i686_msvc@0.52.6:1",
+          "windows_x86_64_gnu@0.52.6:1",
+          "windows_x86_64_gnullvm@0.52.6:1",
+          "windows_x86_64_msvc@0.52.6:1"
+        ],
+        "build_link_directives_crates": [
+          "ring@0.17.14",
+          "windows_aarch64_gnullvm@0.52.6",
+          "windows_aarch64_msvc@0.52.6",
+          "windows_i686_gnu@0.52.6",
+          "windows_i686_gnullvm@0.52.6",
+          "windows_i686_msvc@0.52.6",
+          "windows_x86_64_gnu@0.52.6",
+          "windows_x86_64_gnullvm@0.52.6",
+          "windows_x86_64_msvc@0.52.6"
+        ],
+        "duplicates": {
+          "getrandom": [
+            "0.2.17",
+            "0.4.3"
+          ],
+          "syn": [
+            "2.0.119",
+            "3.0.10"
+          ]
+        },
+        "no_license_file_on_disk": [
+          "r-efi@6.0.0(MIT OR Apache-2.0 OR LGPL-2.1-or-later)"
+        ]
+      },
+      "compiled_all": {
+        "label": "cargo_tree_compiled_all_targets",
+        "count": 76,
+        "new_beyond_asupersync_count": 25,
+        "new_beyond_asupersync": [
+          "base16ct",
+          "crypto-bigint",
+          "crypto-primes",
+          "ecdsa",
+          "elliptic-curve",
+          "ff",
+          "group",
+          "hkdf",
+          "p256",
+          "p384",
+          "paste",
+          "pkcs1",
+          "primefield",
+          "primeorder",
+          "rfc6979",
+          "rsa",
+          "rustls",
+          "rustls-pki-types",
+          "rustls-rustcrypto",
+          "rustls-webpki",
+          "sec1",
+          "untrusted",
+          "webpki-roots",
+          "wnaf",
+          "x25519-dalek"
+        ],
+        "closure_digest": "sha256:39aed0d6ebbe037d8df61e6d10d4b21f16a44876bc314a95fca98db32086bc8f",
+        "license_digest": "sha256:b1ef8acbd23eeac6d3d9e336b8bce4a62392c1cb34fc491be49647e82a8186d4",
+        "license_summary": {
+          "(MIT OR Apache-2.0) AND Unicode-3.0": 1,
+          "Apache-2.0 OR ISC OR MIT": 1,
+          "Apache-2.0 OR MIT": 30,
+          "BSD-3-Clause": 4,
+          "CDLA-Permissive-2.0": 1,
+          "ISC": 2,
+          "MIT OR Apache-2.0": 32,
+          "MIT OR Apache-2.0 OR BSD-1-Clause": 1,
+          "MIT OR Apache-2.0 OR LGPL-2.1-or-later": 1,
+          "MIT/Apache-2.0": 3
+        },
+        "build_scripts": [
+          "curve25519-dalek@5.0.0",
+          "getrandom@0.4.3",
+          "libc@0.2.191",
+          "num-traits@0.2.19",
+          "paste@1.0.15",
+          "proc-macro2@1.0.107",
+          "quote@1.0.47",
+          "rustls@0.23.46"
+        ],
+        "build_scripts_new": [
+          "paste@1.0.15",
+          "rustls@0.23.46"
+        ],
+        "proc_macros": [
+          "curve25519-dalek-derive@0.1.1",
+          "paste@1.0.15"
+        ],
+        "proc_macros_new": [
+          "paste@1.0.15"
+        ],
+        "unsafe_crates_count": 32,
+        "unsafe_total_sites": 1759,
+        "unsafe_new_crates": [
+          {
+            "crate": "base16ct@1.0.0",
+            "unsafe": 4,
+            "asm": 0,
+            "extern_c": 0,
+            "link_attr": 0
+          },
+          {
+            "crate": "crypto-bigint@0.7.11",
+            "unsafe": 14,
+            "asm": 0,
+            "extern_c": 0,
+            "link_attr": 0
+          },
+          {
+            "crate": "elliptic-curve@0.14.3",
+            "unsafe": 4,
+            "asm": 0,
+            "extern_c": 0,
+            "link_attr": 0
+          },
+          {
+            "crate": "rustls-pki-types@1.16.0",
+            "unsafe": 2,
+            "asm": 0,
+            "extern_c": 0,
+            "link_attr": 0
+          },
+          {
+            "crate": "rustls-rustcrypto@0.1.0-pre.0",
+            "unsafe": 1,
+            "asm": 0,
+            "extern_c": 0,
+            "link_attr": 0
+          }
+        ],
+        "asm_crates": [
+          "cmov@0.5.4:3",
+          "cpufeatures@0.3.1:1",
+          "getrandom@0.4.3:9",
+          "sha2@0.11.1:6",
+          "zeroize@1.9.2:1"
+        ],
+        "links_field_non_null": [],
+        "native_files_crates": [],
+        "build_link_directives_crates": [],
+        "duplicates": {},
+        "no_license_file_on_disk": [
+          "r-efi@6.0.0(MIT OR Apache-2.0 OR LGPL-2.1-or-later)"
+        ]
+      },
+      "compiled_linux": {
+        "label": "cargo_tree_compiled_x86_64_linux",
+        "count": 74,
+        "new_beyond_asupersync_count": 25,
+        "new_beyond_asupersync": [
+          "base16ct",
+          "crypto-bigint",
+          "crypto-primes",
+          "ecdsa",
+          "elliptic-curve",
+          "ff",
+          "group",
+          "hkdf",
+          "p256",
+          "p384",
+          "paste",
+          "pkcs1",
+          "primefield",
+          "primeorder",
+          "rfc6979",
+          "rsa",
+          "rustls",
+          "rustls-pki-types",
+          "rustls-rustcrypto",
+          "rustls-webpki",
+          "sec1",
+          "untrusted",
+          "webpki-roots",
+          "wnaf",
+          "x25519-dalek"
+        ],
+        "closure_digest": "sha256:55f71f30f87d2e8f00c6595d1da6300ca6f43379779f144840e2cfd7bb7aba12",
+        "license_digest": "sha256:a9042d4933b1943bdc4d17bd65a97d256d4d05ef59a0135dfc0cc0e6b2c4733a",
+        "license_summary": {
+          "(MIT OR Apache-2.0) AND Unicode-3.0": 1,
+          "Apache-2.0 OR ISC OR MIT": 1,
+          "Apache-2.0 OR MIT": 30,
+          "BSD-3-Clause": 4,
+          "CDLA-Permissive-2.0": 1,
+          "ISC": 2,
+          "MIT OR Apache-2.0": 32,
+          "MIT/Apache-2.0": 3
+        },
+        "build_scripts": [
+          "curve25519-dalek@5.0.0",
+          "getrandom@0.4.3",
+          "libc@0.2.191",
+          "num-traits@0.2.19",
+          "paste@1.0.15",
+          "proc-macro2@1.0.107",
+          "quote@1.0.47",
+          "rustls@0.23.46"
+        ],
+        "build_scripts_new": [
+          "paste@1.0.15",
+          "rustls@0.23.46"
+        ],
+        "proc_macros": [
+          "curve25519-dalek-derive@0.1.1",
+          "paste@1.0.15"
+        ],
+        "proc_macros_new": [
+          "paste@1.0.15"
+        ],
+        "unsafe_crates_count": 31,
+        "unsafe_total_sites": 1436,
+        "unsafe_new_crates": [
+          {
+            "crate": "base16ct@1.0.0",
+            "unsafe": 4,
+            "asm": 0,
+            "extern_c": 0,
+            "link_attr": 0
+          },
+          {
+            "crate": "crypto-bigint@0.7.11",
+            "unsafe": 14,
+            "asm": 0,
+            "extern_c": 0,
+            "link_attr": 0
+          },
+          {
+            "crate": "elliptic-curve@0.14.3",
+            "unsafe": 4,
+            "asm": 0,
+            "extern_c": 0,
+            "link_attr": 0
+          },
+          {
+            "crate": "rustls-pki-types@1.16.0",
+            "unsafe": 2,
+            "asm": 0,
+            "extern_c": 0,
+            "link_attr": 0
+          },
+          {
+            "crate": "rustls-rustcrypto@0.1.0-pre.0",
+            "unsafe": 1,
+            "asm": 0,
+            "extern_c": 0,
+            "link_attr": 0
+          }
+        ],
+        "asm_crates": [
+          "cmov@0.5.4:3",
+          "cpufeatures@0.3.1:1",
+          "getrandom@0.4.3:9",
+          "sha2@0.11.1:6",
+          "zeroize@1.9.2:1"
+        ],
+        "links_field_non_null": [],
+        "native_files_crates": [],
+        "build_link_directives_crates": [],
+        "duplicates": {},
+        "no_license_file_on_disk": []
+      }
+    },
+    "variant_b_no_default_features": {
+      "cargo_toml_dependencies": {
+        "rustls": {
+          "version": "0.23.46",
+          "default-features": false,
+          "features": [
+            "std"
+          ]
+        },
+        "rustls-rustcrypto": {
+          "version": "0.1.0-pre.0",
+          "default-features": false,
+          "features": [
+            "std",
+            "zeroize"
+          ]
+        },
+        "webpki-roots": {
+          "version": "1.0.12",
+          "default-features": false
+        }
+      },
+      "resolved_direct_features": {
+        "rustls": [
+          "std"
+        ],
+        "rustls-rustcrypto": [
+          "alloc",
+          "std",
+          "zeroize"
+        ],
+        "webpki-roots": []
+      },
+      "cargo_lock_sha256": "sha256:573395867397be28711a2ca92b6e7f69283cb4f802b0eecaae535a7063a083aa",
+      "metadata_json_sha256": "sha256:f996e45a2425ac5b4c34f9f05ff44f4c6fa9db4d0655ec6f2fe9d4f9a6e9ff41",
+      "metadata_all": {
+        "label": "cargo_metadata_all_targets",
+        "count": 97,
+        "new_beyond_asupersync_count": 39,
+        "new_beyond_asupersync": [
+          "base16ct",
+          "cc",
+          "crypto-bigint",
+          "crypto-primes",
+          "ecdsa",
+          "elliptic-curve",
+          "ff",
+          "find-msvc-tools",
+          "group",
+          "hkdf",
+          "p256",
+          "p384",
+          "paste",
+          "pkcs1",
+          "primefield",
+          "primeorder",
+          "rfc6979",
+          "ring",
+          "rsa",
+          "rustls",
+          "rustls-pki-types",
+          "rustls-rustcrypto",
+          "rustls-webpki",
+          "sec1",
+          "serdect",
+          "shlex",
+          "untrusted",
+          "webpki-roots",
+          "windows-targets",
+          "windows_aarch64_gnullvm",
+          "windows_aarch64_msvc",
+          "windows_i686_gnu",
+          "windows_i686_gnullvm",
+          "windows_i686_msvc",
+          "windows_x86_64_gnu",
+          "windows_x86_64_gnullvm",
+          "windows_x86_64_msvc",
+          "wnaf",
+          "x25519-dalek"
+        ],
+        "closure_digest": "sha256:9a1030a3e197596690849175185eff5f057558f1fa63655a32b34e62fc5e7260",
+        "license_digest": "sha256:b0abba182c978ef19a65a266856bb679a8261317a7305f609f6822a15a9eaf09",
+        "license_summary": {
+          "(MIT OR Apache-2.0) AND Unicode-3.0": 1,
+          "Apache-2.0 AND ISC": 1,
+          "Apache-2.0 OR ISC OR MIT": 1,
+          "Apache-2.0 OR MIT": 31,
+          "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT": 1,
+          "BSD-3-Clause": 4,
+          "CDLA-Permissive-2.0": 1,
+          "ISC": 2,
+          "MIT OR Apache-2.0": 50,
+          "MIT OR Apache-2.0 OR BSD-1-Clause": 1,
+          "MIT OR Apache-2.0 OR LGPL-2.1-or-later": 1,
+          "MIT/Apache-2.0": 3
+        },
+        "build_scripts": [
+          "curve25519-dalek@5.0.0",
+          "getrandom@0.4.3",
+          "libc@0.2.191",
+          "num-traits@0.2.19",
+          "paste@1.0.15",
+          "proc-macro2@1.0.107",
+          "quote@1.0.47",
+          "ring@0.17.14",
+          "rustls@0.23.46",
+          "serde@1.0.229",
+          "serde_core@1.0.229",
+          "windows_aarch64_gnullvm@0.52.6",
+          "windows_aarch64_msvc@0.52.6",
+          "windows_i686_gnu@0.52.6",
+          "windows_i686_gnullvm@0.52.6",
+          "windows_i686_msvc@0.52.6",
+          "windows_x86_64_gnu@0.52.6",
+          "windows_x86_64_gnullvm@0.52.6",
+          "windows_x86_64_msvc@0.52.6"
+        ],
+        "build_scripts_new": [
+          "paste@1.0.15",
+          "ring@0.17.14",
+          "rustls@0.23.46",
+          "windows_aarch64_gnullvm@0.52.6",
+          "windows_aarch64_msvc@0.52.6",
+          "windows_i686_gnu@0.52.6",
+          "windows_i686_gnullvm@0.52.6",
+          "windows_i686_msvc@0.52.6",
+          "windows_x86_64_gnu@0.52.6",
+          "windows_x86_64_gnullvm@0.52.6",
+          "windows_x86_64_msvc@0.52.6"
+        ],
+        "proc_macros": [
+          "curve25519-dalek-derive@0.1.1",
+          "paste@1.0.15",
+          "serde_derive@1.0.229"
+        ],
+        "proc_macros_new": [
+          "paste@1.0.15"
+        ],
+        "unsafe_crates_count": 42,
+        "unsafe_total_sites": 5630,
+        "unsafe_new_crates": [
+          {
+            "crate": "base16ct@1.0.0",
+            "unsafe": 4,
+            "asm": 0,
+            "extern_c": 0,
+            "link_attr": 0
+          },
+          {
+            "crate": "cc@1.11.3",
+            "unsafe": 34,
+            "asm": 0,
+            "extern_c": 0,
+            "link_attr": 0
+          },
+          {
+            "crate": "crypto-bigint@0.7.11",
+            "unsafe": 14,
+            "asm": 0,
+            "extern_c": 0,
+            "link_attr": 0
+          },
+          {
+            "crate": "elliptic-curve@0.14.3",
+            "unsafe": 4,
+            "asm": 0,
+            "extern_c": 0,
+            "link_attr": 0
+          },
+          {
+            "crate": "find-msvc-tools@0.1.15",
+            "unsafe": 55,
+            "asm": 0,
+            "extern_c": 9,
+            "link_attr": 4
+          },
+          {
+            "crate": "ring@0.17.14",
+            "unsafe": 210,
+            "asm": 0,
+            "extern_c": 35,
+            "link_attr": 1
+          },
+          {
+            "crate": "rustls-pki-types@1.16.0",
+            "unsafe": 2,
+            "asm": 0,
+            "extern_c": 0,
+            "link_attr": 0
+          },
+          {
+            "crate": "rustls-rustcrypto@0.1.0-pre.0",
+            "unsafe": 1,
+            "asm": 0,
+            "extern_c": 0,
+            "link_attr": 0
+          },
+          {
+            "crate": "shlex@2.0.1",
+            "unsafe": 6,
+            "asm": 0,
+            "extern_c": 0,
+            "link_attr": 0
+          },
+          {
+            "crate": "windows-targets@0.52.6",
+            "unsafe": 0,
+            "asm": 0,
+            "extern_c": 1,
+            "link_attr": 3
+          }
+        ],
+        "asm_crates": [
+          "cmov@0.5.4:3",
+          "cpufeatures@0.3.1:1",
+          "getrandom@0.4.3:9",
+          "sha2@0.11.1:6",
+          "zeroize@1.9.2:1"
+        ],
+        "links_field_non_null": [
+          "ring@0.17.14:ring_core_0_17_14_"
+        ],
+        "native_files_crates": [
+          "cc@1.11.3:2",
+          "ring@0.17.14:152",
+          "windows_aarch64_gnullvm@0.52.6:1",
+          "windows_aarch64_msvc@0.52.6:1",
+          "windows_i686_gnu@0.52.6:1",
+          "windows_i686_gnullvm@0.52.6:1",
+          "windows_i686_msvc@0.52.6:1",
+          "windows_x86_64_gnu@0.52.6:1",
+          "windows_x86_64_gnullvm@0.52.6:1",
+          "windows_x86_64_msvc@0.52.6:1"
+        ],
+        "build_link_directives_crates": [
+          "ring@0.17.14",
+          "windows_aarch64_gnullvm@0.52.6",
+          "windows_aarch64_msvc@0.52.6",
+          "windows_i686_gnu@0.52.6",
+          "windows_i686_gnullvm@0.52.6",
+          "windows_i686_msvc@0.52.6",
+          "windows_x86_64_gnu@0.52.6",
+          "windows_x86_64_gnullvm@0.52.6",
+          "windows_x86_64_msvc@0.52.6"
+        ],
+        "duplicates": {
+          "getrandom": [
+            "0.2.17",
+            "0.4.3"
+          ],
+          "syn": [
+            "2.0.119",
+            "3.0.10"
+          ]
+        },
+        "no_license_file_on_disk": [
+          "r-efi@6.0.0(MIT OR Apache-2.0 OR LGPL-2.1-or-later)"
+        ]
+      },
+      "compiled_all": {
+        "label": "cargo_tree_compiled_all_targets",
+        "count": 76,
+        "new_beyond_asupersync_count": 25,
+        "new_beyond_asupersync": [
+          "base16ct",
+          "crypto-bigint",
+          "crypto-primes",
+          "ecdsa",
+          "elliptic-curve",
+          "ff",
+          "group",
+          "hkdf",
+          "p256",
+          "p384",
+          "paste",
+          "pkcs1",
+          "primefield",
+          "primeorder",
+          "rfc6979",
+          "rsa",
+          "rustls",
+          "rustls-pki-types",
+          "rustls-rustcrypto",
+          "rustls-webpki",
+          "sec1",
+          "untrusted",
+          "webpki-roots",
+          "wnaf",
+          "x25519-dalek"
+        ],
+        "closure_digest": "sha256:25fb5ecff745509d0e7b280df9c7c5a7449d914e1cbe272436ee1a3168aee3e5",
+        "license_digest": "sha256:b1ef8acbd23eeac6d3d9e336b8bce4a62392c1cb34fc491be49647e82a8186d4",
+        "license_summary": {
+          "(MIT OR Apache-2.0) AND Unicode-3.0": 1,
+          "Apache-2.0 OR ISC OR MIT": 1,
+          "Apache-2.0 OR MIT": 30,
+          "BSD-3-Clause": 4,
+          "CDLA-Permissive-2.0": 1,
+          "ISC": 2,
+          "MIT OR Apache-2.0": 32,
+          "MIT OR Apache-2.0 OR BSD-1-Clause": 1,
+          "MIT OR Apache-2.0 OR LGPL-2.1-or-later": 1,
+          "MIT/Apache-2.0": 3
+        },
+        "build_scripts": [
+          "curve25519-dalek@5.0.0",
+          "getrandom@0.4.3",
+          "libc@0.2.191",
+          "num-traits@0.2.19",
+          "paste@1.0.15",
+          "proc-macro2@1.0.107",
+          "quote@1.0.47",
+          "rustls@0.23.46"
+        ],
+        "build_scripts_new": [
+          "paste@1.0.15",
+          "rustls@0.23.46"
+        ],
+        "proc_macros": [
+          "curve25519-dalek-derive@0.1.1",
+          "paste@1.0.15"
+        ],
+        "proc_macros_new": [
+          "paste@1.0.15"
+        ],
+        "unsafe_crates_count": 32,
+        "unsafe_total_sites": 1759,
+        "unsafe_new_crates": [
+          {
+            "crate": "base16ct@1.0.0",
+            "unsafe": 4,
+            "asm": 0,
+            "extern_c": 0,
+            "link_attr": 0
+          },
+          {
+            "crate": "crypto-bigint@0.7.11",
+            "unsafe": 14,
+            "asm": 0,
+            "extern_c": 0,
+            "link_attr": 0
+          },
+          {
+            "crate": "elliptic-curve@0.14.3",
+            "unsafe": 4,
+            "asm": 0,
+            "extern_c": 0,
+            "link_attr": 0
+          },
+          {
+            "crate": "rustls-pki-types@1.16.0",
+            "unsafe": 2,
+            "asm": 0,
+            "extern_c": 0,
+            "link_attr": 0
+          },
+          {
+            "crate": "rustls-rustcrypto@0.1.0-pre.0",
+            "unsafe": 1,
+            "asm": 0,
+            "extern_c": 0,
+            "link_attr": 0
+          }
+        ],
+        "asm_crates": [
+          "cmov@0.5.4:3",
+          "cpufeatures@0.3.1:1",
+          "getrandom@0.4.3:9",
+          "sha2@0.11.1:6",
+          "zeroize@1.9.2:1"
+        ],
+        "links_field_non_null": [],
+        "native_files_crates": [],
+        "build_link_directives_crates": [],
+        "duplicates": {},
+        "no_license_file_on_disk": [
+          "r-efi@6.0.0(MIT OR Apache-2.0 OR LGPL-2.1-or-later)"
+        ]
+      },
+      "compiled_linux": {
+        "label": "cargo_tree_compiled_x86_64_linux",
+        "count": 74,
+        "new_beyond_asupersync_count": 25,
+        "new_beyond_asupersync": [
+          "base16ct",
+          "crypto-bigint",
+          "crypto-primes",
+          "ecdsa",
+          "elliptic-curve",
+          "ff",
+          "group",
+          "hkdf",
+          "p256",
+          "p384",
+          "paste",
+          "pkcs1",
+          "primefield",
+          "primeorder",
+          "rfc6979",
+          "rsa",
+          "rustls",
+          "rustls-pki-types",
+          "rustls-rustcrypto",
+          "rustls-webpki",
+          "sec1",
+          "untrusted",
+          "webpki-roots",
+          "wnaf",
+          "x25519-dalek"
+        ],
+        "closure_digest": "sha256:5085902c4a0e9ec20c32e5e691c87e2e4c298a793dcbc3b2d00a7ba7b4b14d0e",
+        "license_digest": "sha256:a9042d4933b1943bdc4d17bd65a97d256d4d05ef59a0135dfc0cc0e6b2c4733a",
+        "license_summary": {
+          "(MIT OR Apache-2.0) AND Unicode-3.0": 1,
+          "Apache-2.0 OR ISC OR MIT": 1,
+          "Apache-2.0 OR MIT": 30,
+          "BSD-3-Clause": 4,
+          "CDLA-Permissive-2.0": 1,
+          "ISC": 2,
+          "MIT OR Apache-2.0": 32,
+          "MIT/Apache-2.0": 3
+        },
+        "build_scripts": [
+          "curve25519-dalek@5.0.0",
+          "getrandom@0.4.3",
+          "libc@0.2.191",
+          "num-traits@0.2.19",
+          "paste@1.0.15",
+          "proc-macro2@1.0.107",
+          "quote@1.0.47",
+          "rustls@0.23.46"
+        ],
+        "build_scripts_new": [
+          "paste@1.0.15",
+          "rustls@0.23.46"
+        ],
+        "proc_macros": [
+          "curve25519-dalek-derive@0.1.1",
+          "paste@1.0.15"
+        ],
+        "proc_macros_new": [
+          "paste@1.0.15"
+        ],
+        "unsafe_crates_count": 31,
+        "unsafe_total_sites": 1436,
+        "unsafe_new_crates": [
+          {
+            "crate": "base16ct@1.0.0",
+            "unsafe": 4,
+            "asm": 0,
+            "extern_c": 0,
+            "link_attr": 0
+          },
+          {
+            "crate": "crypto-bigint@0.7.11",
+            "unsafe": 14,
+            "asm": 0,
+            "extern_c": 0,
+            "link_attr": 0
+          },
+          {
+            "crate": "elliptic-curve@0.14.3",
+            "unsafe": 4,
+            "asm": 0,
+            "extern_c": 0,
+            "link_attr": 0
+          },
+          {
+            "crate": "rustls-pki-types@1.16.0",
+            "unsafe": 2,
+            "asm": 0,
+            "extern_c": 0,
+            "link_attr": 0
+          },
+          {
+            "crate": "rustls-rustcrypto@0.1.0-pre.0",
+            "unsafe": 1,
+            "asm": 0,
+            "extern_c": 0,
+            "link_attr": 0
+          }
+        ],
+        "asm_crates": [
+          "cmov@0.5.4:3",
+          "cpufeatures@0.3.1:1",
+          "getrandom@0.4.3:9",
+          "sha2@0.11.1:6",
+          "zeroize@1.9.2:1"
+        ],
+        "links_field_non_null": [],
+        "native_files_crates": [],
+        "build_link_directives_crates": [],
+        "duplicates": {},
+        "no_license_file_on_disk": []
+      }
+    }
+  },
+  "constitutional_blockers": [
+    {
+      "id": "BLK-TLS-001",
+      "rule": "DEPENDENCY_CONSTITUTION.md \u00a70, \u00a72.4(5), scripts/dependency_constitution_checker.py",
+      "summary": "Weak-feature Cargo.lock and cargo metadata contamination by ring@0.17.14 (native C/asm crate)",
+      "detail": "rustls-webpki@0.103.17 declares alloc = [\"ring?/alloc\", \"pki-types/alloc\"]. Even with rustls default-features = false and features = [\"std\"], Cargo places ring@0.17.14 (links = \"ring_core_0_17_14_\", 152 C/asm/header files, 1044-line build.rs), cc@1.11.3, find-msvc-tools@0.1.15, shlex@2.0.1, getrandom@0.2.17, wasi@0.11.1, windows-sys@0.52.0, windows-targets@0.52.6, and 8 windows_*@0.52.6 import-lib crates into Cargo.lock and emits a normal (kind: null) resolve edge rustls-webpki -> ring in `cargo metadata --locked --offline --format-version 1` (even with --filter-platform x86_64-unknown-linux-gnu). Although `cargo tree -e normal,build` proves ring is not compiled, scripts/dependency_constitution_checker.py fails closed on metadata packages with links != null, custom-build, or unallowlisted status."
+    },
+    {
+      "id": "BLK-TLS-002",
+      "rule": "DEPENDENCY_CONSTITUTION.md DEP-INV-005 (explicit Cx-scoped entropy authority)",
+      "summary": "Released rustls-rustcrypto@0.1.0-pre.0 invokes ambient getrandom::SysRng across 3 paths",
+      "detail": "Verified in rustls-rustcrypto@0.1.0-pre.0: src/lib.rs:67 (Provider::fill), src/kx.rs:19 (X25519::start), src/kx.rs:66 (SecP256R1/SecP384R1 impl_kx!), and src/sign.rs:32 (GenericRandomizedSigner::sign) all call getrandom::SysRng directly. In addition, rustls@0.23.46 stores SecureRandom and SupportedKxGroup as &'static process-lifetime trait objects with no per-connection/task Cx parameter."
+    },
+    {
+      "id": "BLK-TLS-003",
+      "rule": "DEPENDENCY_CONSTITUTION.md \u00a72.4(5), \u00a75.3 (small closure, build-script & proc-macro limits)",
+      "summary": "74 compiled Linux crates (25 new), 2 new build scripts, and archived proc-macro crate paste@1.0.15",
+      "detail": "Even with default-features = false on rustls-rustcrypto (disabling tls12), the compiled Linux closure remains 74 crates (25 new beyond asupersync_closure; 97 total in cargo metadata). It unconditionally introduces rsa, crypto-bigint, crypto-primes, p256, p384, ed25519-dalek, x25519-dalek, 2 new build.rs crates (rustls@0.23.46 and paste@1.0.15), and 1 new proc-macro crate (paste@1.0.15, archived/unmaintained upstream per RUSTSEC-2024-0436). 5 new compiled crates contain 25 unsafe sites (crypto-bigint: 14, base16ct: 4, elliptic-curve: 4, rustls-pki-types: 2, rustls-rustcrypto: 1 at src/misc.rs:9)."
+    },
+    {
+      "id": "BLK-TLS-004",
+      "rule": "ADR-0014 risk tracking & license verification",
+      "summary": "Pre-release do-not-use-in-production provider and non-Apache/MIT webpki-roots license",
+      "detail": "The only crates.io release of rustls-rustcrypto is 0.1.0-pre.0, whose packaged README.md states 'USE THIS AT YOUR OWN RISK! DO NOT USE THIS IN PRODUCTION' and reports incomplete cipher-suite coverage and no formal audit. Additionally, webpki-roots@1.0.12 is licensed under CDLA-Permissive-2.0 (verified on disk in LICENSE), not the Apache-2.0/MIT dual license previously anticipated in DEP-TLS-001; rustls@0.23.46 is triple-licensed Apache-2.0 OR ISC OR MIT."
+    }
+  ],
+  "packages": [
+    {
+      "name": "aead",
+      "version": "0.6.1",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "1973cfbc1a2daf9cf550e74e1f088c28e7f7d8c1e1418fb6c9dc5184b7e84c99",
+      "edition": "2024",
+      "license_spdx": "MIT OR Apache-2.0",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "b1cf9a3333ca78152b859012cd4a804156e5243e9ca20ad1df7327ba5ea7405c"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "33b32a251d445c5c03a634e64c53314c55540fc367fabdd45d9b6c8f260c028c"
+        }
+      ],
+      "features_variant_default": [
+        "alloc"
+      ],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 0,
+      "src_forbid_unsafe": true,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "aes",
+      "version": "0.9.4",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "fc0fc36d7440d015b45468ba08a21e80e056ebbd014c611c6298bb7503e04bd1",
+      "edition": "2024",
+      "license_spdx": "MIT OR Apache-2.0",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "25f77efa393854f7c15eaf6a2589a2071db2d7337642742763adb12bdecf0445"
+        }
+      ],
+      "features_variant_default": [],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 60,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "aes-gcm",
+      "version": "0.11.1",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "7f2b8006a0c83f52b62ba44a97b58bf76fe2f70a329e588f67f89691d93d498f",
+      "edition": "2024",
+      "license_spdx": "Apache-2.0 OR MIT",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "b8c6939380a400f53e11923d50fcc4dd2fa1ba8339fd9d04cda38a0251b6c9b0"
+        }
+      ],
+      "features_variant_default": [
+        "aes",
+        "alloc"
+      ],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 0,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": [
+        "getrandom_or_osrng"
+      ]
+    },
+    {
+      "name": "autocfg",
+      "version": "1.5.1",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53",
+      "edition": "2015",
+      "license_spdx": "Apache-2.0 OR MIT",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "27995d58ad5c1145c1a8cd86244ce844886958a35eb2b78c6b772748669999ac"
+        }
+      ],
+      "features_variant_default": [],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 0,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": [
+        "std_fs",
+        "std_process"
+      ]
+    },
+    {
+      "name": "base16ct",
+      "version": "1.0.0",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": false,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "fd307490d624467aa6f74b0eabb77633d1f758a7b25f12bceb0b22e08d9726f6",
+      "edition": "2024",
+      "license_spdx": "Apache-2.0 OR MIT",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "54fb6dfe99a6906f862aa40282f0e8e9d9d0f22d57d99ab8acbaf4c8ceaa70e0"
+        }
+      ],
+      "features_variant_default": [
+        "alloc"
+      ],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 4,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "base64ct",
+      "version": "1.8.3",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06",
+      "edition": "2024",
+      "license_spdx": "Apache-2.0 OR MIT",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "2d1c57bff28344b9e698f51063bc8509799cc4c99a4e0cf2aa3f7e7c3e1f9a9d"
+        }
+      ],
+      "features_variant_default": [
+        "alloc"
+      ],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 4,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "block-buffer",
+      "version": "0.12.1",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "d2f6c7dbe95a6ed67ad9f18e57daf93a2f034c524b99fd2b76d18fdfeb6660aa",
+      "edition": "2024",
+      "license_spdx": "MIT OR Apache-2.0",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "98181e7249d0c01737645ec982499ce99a0f07eb8f7d625b8840d799d10dbc01"
+        }
+      ],
+      "features_variant_default": [
+        "zeroize"
+      ],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 21,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "cc",
+      "version": "1.11.3",
+      "direct": false,
+      "compiled_linux": false,
+      "compiled_all_targets": false,
+      "weak_feature_lockfile_only": true,
+      "in_asupersync_closure": false,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "02f0e023adb368345ce0ca6cdfc0f24a06554468d0e8503e14a0841de79bfa69",
+      "edition": "2021",
+      "license_spdx": "MIT OR Apache-2.0",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "378f5840b258e2779c39418f3f2d7b2ba96f1c7917dd6be0713f88305dbda397"
+        }
+      ],
+      "features_variant_default": [],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 34,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 2,
+      "src_authority_hits_keys": [
+        "std_fs",
+        "std_process",
+        "std_thread"
+      ]
+    },
+    {
+      "name": "cfg-if",
+      "version": "1.0.5",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600",
+      "edition": "2018",
+      "license_spdx": "MIT OR Apache-2.0",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "378f5840b258e2779c39418f3f2d7b2ba96f1c7917dd6be0713f88305dbda397"
+        }
+      ],
+      "features_variant_default": [],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 0,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "chacha20",
+      "version": "0.10.2",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "65c35e4b699c7e15ccbe7ee35c005e4fc0a278d22238a2857e6ce2dadeda1b06",
+      "edition": "2024",
+      "license_spdx": "MIT OR Apache-2.0",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "b8c6939380a400f53e11923d50fcc4dd2fa1ba8339fd9d04cda38a0251b6c9b0"
+        }
+      ],
+      "features_variant_default": [
+        "cipher",
+        "xchacha"
+      ],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 66,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "chacha20poly1305",
+      "version": "0.11.0",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "9b89e1c441e926b9c82a8d023f6e1b7ae0adcfaa7d621814e4d60789bac751cb",
+      "edition": "2024",
+      "license_spdx": "Apache-2.0 OR MIT",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "b8c6939380a400f53e11923d50fcc4dd2fa1ba8339fd9d04cda38a0251b6c9b0"
+        }
+      ],
+      "features_variant_default": [],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 0,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": [
+        "getrandom_or_osrng"
+      ]
+    },
+    {
+      "name": "cipher",
+      "version": "0.5.2",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "e8cf2a2c93cd704877c0858356ed03480ff301ee950b43f1cbe4573b088bfa6c",
+      "edition": "2024",
+      "license_spdx": "MIT OR Apache-2.0",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "950d712c518a02fcb7cff96950aee304a1cc5283361712c980ea21e8d6d669a5"
+        }
+      ],
+      "features_variant_default": [
+        "block-buffer",
+        "stream-wrapper"
+      ],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 0,
+      "src_forbid_unsafe": true,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "cmov",
+      "version": "0.5.4",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a",
+      "edition": "2024",
+      "license_spdx": "Apache-2.0 OR MIT",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "70c9d40f1f9545c3f133b8a67206e89da850f6468eed072281bb3701514114a9"
+        }
+      ],
+      "features_variant_default": [],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 25,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 3,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "const-oid",
+      "version": "0.10.3",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a",
+      "edition": "2024",
+      "license_spdx": "Apache-2.0 OR MIT",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "73b9dc2e79c7308998dd30296e073aefaefb944a68fb89aa412c23c0edcabcaa"
+        }
+      ],
+      "features_variant_default": [],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 1,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "cpubits",
+      "version": "0.1.1",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "15b85f9c39137c3a891689859392b1bd49812121d0d61c9caf00d46ed5ce06ae",
+      "edition": "2024",
+      "license_spdx": "MIT OR Apache-2.0",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "003736bc98408b53511b9cc8ff5d1af3bf0a8f17d53841cc39d8ab1b96a195b0"
+        }
+      ],
+      "features_variant_default": [],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 0,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "cpufeatures",
+      "version": "0.3.1",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "5ca28b0ae3115b884660db4118d803791fd6756b6e88f39c0f3f7859060d7566",
+      "edition": "2024",
+      "license_spdx": "MIT OR Apache-2.0",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "73b9dc2e79c7308998dd30296e073aefaefb944a68fb89aa412c23c0edcabcaa"
+        }
+      ],
+      "features_variant_default": [],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 11,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 1,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "crypto-bigint",
+      "version": "0.7.11",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": false,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "914c195c4d7fbc5ed7f88d14cbf85914d5c664967658d43404b263913a477e82",
+      "edition": "2024",
+      "license_spdx": "Apache-2.0 OR MIT",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "57a4d75c1d095bb94754a478f3cd15e60ac66a5c5627d844be01a918eea5fe88"
+        }
+      ],
+      "features_variant_default": [
+        "alloc",
+        "hybrid-array",
+        "rand_core",
+        "subtle",
+        "zeroize"
+      ],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 14,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": [
+        "getrandom_or_osrng"
+      ]
+    },
+    {
+      "name": "crypto-common",
+      "version": "0.2.2",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "ce6e4c961d6cd6c9a86db418387425e8bdeaf05b3c8bc1411e6dca4c252f1453",
+      "edition": "2024",
+      "license_spdx": "MIT OR Apache-2.0",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "d2e7ec5355c96eeade56b09187ceb48a6a30299da3ce7531a66d3d11405ab963"
+        }
+      ],
+      "features_variant_default": [
+        "rand_core"
+      ],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 0,
+      "src_forbid_unsafe": true,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": [
+        "getrandom_or_osrng"
+      ]
+    },
+    {
+      "name": "crypto-primes",
+      "version": "0.7.2",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": false,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "3633a51a39c69ebbaa4feaa694bd83d241e4093901c84a0963b19d9bb3f0cf8f",
+      "edition": "2024",
+      "license_spdx": "Apache-2.0 OR MIT",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "1e860b66ad4646c4f188d5ee6f0be5192089c1c066cb42a6d25285c250543444"
+        }
+      ],
+      "features_variant_default": [],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 0,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": [
+        "async_runtime"
+      ]
+    },
+    {
+      "name": "ctr",
+      "version": "0.10.1",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "baaca1c4b237092596f64d571e9db6ce4109c4ef9742e27590f1709594461f21",
+      "edition": "2024",
+      "license_spdx": "MIT OR Apache-2.0",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "63af4bea227c94d021e99427f6ca3a4b8efddadcca93ab6130f708cf6138cf68"
+        }
+      ],
+      "features_variant_default": [],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 0,
+      "src_forbid_unsafe": true,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "ctutils",
+      "version": "0.4.8",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "261af4dc7a06ea8a527a8717d8cbba3417530d6ea14e1edb3de6b67806be474f",
+      "edition": "2024",
+      "license_spdx": "Apache-2.0 OR MIT",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "91585c36e4fb9ab4ca0d3dfac5d66d3c0c62cc51f640a0e1196542daf2267eae"
+        }
+      ],
+      "features_variant_default": [
+        "subtle"
+      ],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 0,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "curve25519-dalek",
+      "version": "5.0.0",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "b5eed333089e2e1c1ac8c6c0398e5e2497b4c9926ca6d0365ed1e099afa5bc23",
+      "edition": "2024",
+      "license_spdx": "BSD-3-Clause",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE",
+          "sha256": "403c53069750101aeb9df7e15f127056ceaf7e4e92d0b919a1f4c084afd5f1d4"
+        }
+      ],
+      "features_variant_default": [
+        "alloc",
+        "digest",
+        "zeroize"
+      ],
+      "links": null,
+      "has_build_script": true,
+      "build_script_lines": 162,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 33,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": [
+        "getrandom_or_osrng"
+      ]
+    },
+    {
+      "name": "curve25519-dalek-derive",
+      "version": "0.1.1",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "f46882e17999c6cc590af592290432be3bce0428cb0d5f8b6715e4dc7b383eb3",
+      "edition": "2021",
+      "license_spdx": "MIT/Apache-2.0",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ],
+      "features_variant_default": [],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": true,
+      "src_unsafe_count": 5,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "der",
+      "version": "0.8.3",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "6a996a108feb8b427a6e12fcf6af4aa83409b79d72c15337d7741368131ee004",
+      "edition": "2024",
+      "license_spdx": "Apache-2.0 OR MIT",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "73b9dc2e79c7308998dd30296e073aefaefb944a68fb89aa412c23c0edcabcaa"
+        }
+      ],
+      "features_variant_default": [
+        "alloc",
+        "oid",
+        "pem",
+        "zeroize"
+      ],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 4,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": [
+        "std_time"
+      ]
+    },
+    {
+      "name": "digest",
+      "version": "0.11.3",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "f1dd6dbb5841937940781866fa1281a1ff7bd3bf827091440879f9994983d5c2",
+      "edition": "2024",
+      "license_spdx": "MIT OR Apache-2.0",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "af59cea35d7f5e2777a713b8d155d65efa2c339eb43f3c14e868c6ac8506edad"
+        }
+      ],
+      "features_variant_default": [
+        "alloc",
+        "block-api",
+        "default",
+        "mac",
+        "oid",
+        "zeroize"
+      ],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 0,
+      "src_forbid_unsafe": true,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "ecdsa",
+      "version": "0.17.0",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": false,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "c0681a4fc24c767085329728d8dfba959af91228aa4610cca4f8ce317ba46ae0",
+      "edition": "2024",
+      "license_spdx": "Apache-2.0 OR MIT",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "78779d420019e6b4630376af8e86b6b335ee8a2f89ede6e0411e0469a326aaa4"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "9aa4f92bfcde293ebeca9e2379fa18d1d61f000977da144c7b74c2986c9b6466"
+        }
+      ],
+      "features_variant_default": [
+        "algorithm",
+        "alloc",
+        "der",
+        "digest",
+        "pem",
+        "pkcs8",
+        "spki"
+      ],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 0,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "ed25519",
+      "version": "3.0.0",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "29fcf32e6c73d1079f83ab4d782de2d81620346a5f38c6237a86a22f8368980a",
+      "edition": "2024",
+      "license_spdx": "Apache-2.0 OR MIT",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "78779d420019e6b4630376af8e86b6b335ee8a2f89ede6e0411e0469a326aaa4"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "9aa4f92bfcde293ebeca9e2379fa18d1d61f000977da144c7b74c2986c9b6466"
+        }
+      ],
+      "features_variant_default": [
+        "alloc",
+        "pkcs8"
+      ],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 0,
+      "src_forbid_unsafe": true,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "ed25519-dalek",
+      "version": "3.0.0",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "6ebaa1a2bf1290ab3bfe5a7b771d050ebffab2711c19a81691c683a5144a25de",
+      "edition": "2024",
+      "license_spdx": "BSD-3-Clause",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE",
+          "sha256": "7a313964a6e050794d2ad57f4863c11f6bbe055c0ae6ce2cf3b9fc45150bada3"
+        }
+      ],
+      "features_variant_default": [
+        "alloc",
+        "pkcs8",
+        "signature",
+        "zeroize"
+      ],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 0,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": [
+        "getrandom_or_osrng"
+      ]
+    },
+    {
+      "name": "elliptic-curve",
+      "version": "0.14.3",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": false,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "900f37e7e18d74a2347389af6cd69e3a30d5cc9e697f40004865679aa75e9c7c",
+      "edition": "2024",
+      "license_spdx": "Apache-2.0 OR MIT",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "d8c4ab431f20da8452c9a217084163822e5fd9d134e1343903c929f2859fc8fd"
+        }
+      ],
+      "features_variant_default": [
+        "alloc",
+        "arithmetic",
+        "digest",
+        "ecdh",
+        "ff",
+        "group",
+        "pem",
+        "pkcs8",
+        "sec1"
+      ],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 4,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": [
+        "getrandom_or_osrng"
+      ]
+    },
+    {
+      "name": "ff",
+      "version": "0.14.0",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": false,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "a1f686ab92a9fb0eaf188f6c6c87b89490baa6fdb0db4544ba4dc47f7942489f",
+      "edition": "2021",
+      "license_spdx": "MIT/Apache-2.0",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "8d0c1d1d4b2bebf5b9211f0e883d5a482b7808f3ed31320da14ddee95811f4ef"
+        }
+      ],
+      "features_variant_default": [
+        "alloc"
+      ],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 0,
+      "src_forbid_unsafe": true,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "fiat-crypto",
+      "version": "0.3.0",
+      "direct": false,
+      "compiled_linux": false,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "64cd1e32ddd350061ae6edb1b082d7c54915b5c672c389143b9a63403a109f24",
+      "edition": "2021",
+      "license_spdx": "MIT OR Apache-2.0 OR BSD-1-Clause",
+      "license_files_on_disk": [
+        {
+          "file": "COPYRIGHT",
+          "sha256": "6c935d087a2992d0f092665400a2fa99c98db58d96fbe29368f8f48182bed9aa"
+        },
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "9eacbcb81be660840c714a560a9d65ba07913db98dd4baf969f78dd499fdd60f"
+        },
+        {
+          "file": "LICENSE-BSD-1",
+          "sha256": "0c1240e29b4a2c528bcc3ccc38a98b1dba5e3e6b465da910208935f082e2ced6"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "0034712d5e97a4f5b900a160a5c19d582b740d8e0638b4e44fd07e7b492dcd13"
+        }
+      ],
+      "features_variant_default": [],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 0,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "find-msvc-tools",
+      "version": "0.1.15",
+      "direct": false,
+      "compiled_linux": false,
+      "compiled_all_targets": false,
+      "weak_feature_lockfile_only": true,
+      "in_asupersync_closure": false,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "1c66915cc5391097de7a2b0b972e8505aa33c0df401fd3a6811dbdb32881ba48",
+      "edition": "2021",
+      "license_spdx": "MIT OR Apache-2.0",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "378f5840b258e2779c39418f3f2d7b2ba96f1c7917dd6be0713f88305dbda397"
+        }
+      ],
+      "features_variant_default": [],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 55,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 9,
+      "src_link_attr_count": 4,
+      "native_file_count": 0,
+      "src_authority_hits_keys": [
+        "std_fs",
+        "std_process"
+      ]
+    },
+    {
+      "name": "getrandom",
+      "version": "0.2.17",
+      "direct": false,
+      "compiled_linux": false,
+      "compiled_all_targets": false,
+      "weak_feature_lockfile_only": true,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "ff2abc00be7fca6ebc474524697ae276ad847ad0a6b3faa4bcb027e9a4614ad0",
+      "edition": "2018",
+      "license_spdx": "MIT OR Apache-2.0",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "aaff376532ea30a0cd5330b9502ad4a4c8bf769c539c87ffe78819d188a18ebf"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "42fa16951ce7f24b5a467a40e5b449a1d41e662f97ca779864f053f39e097737"
+        }
+      ],
+      "features_variant_default": [],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 54,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 10,
+      "src_link_attr_count": 3,
+      "native_file_count": 0,
+      "src_authority_hits_keys": [
+        "dynamic_loading",
+        "getrandom_or_osrng"
+      ]
+    },
+    {
+      "name": "getrandom",
+      "version": "0.4.3",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "300e883d756b2e4ec94e02791f39b04b522276138852cfc41d9fb7e904106099",
+      "edition": "2024",
+      "license_spdx": "MIT OR Apache-2.0",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "aaff376532ea30a0cd5330b9502ad4a4c8bf769c539c87ffe78819d188a18ebf"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "523a42c25d245dde9c015f882cec7f4555aad883382a6cf19b4b7d9b2cd5419b"
+        }
+      ],
+      "features_variant_default": [
+        "sys_rng"
+      ],
+      "links": null,
+      "has_build_script": true,
+      "build_script_lines": 11,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 106,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 9,
+      "src_extern_c_count": 14,
+      "src_link_attr_count": 3,
+      "native_file_count": 0,
+      "src_authority_hits_keys": [
+        "dynamic_loading",
+        "getrandom_or_osrng"
+      ]
+    },
+    {
+      "name": "ghash",
+      "version": "0.6.0",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "2eecf2d5dc9b66b732b97707a0210906b1d30523eb773193ab777c0c84b3e8d5",
+      "edition": "2024",
+      "license_spdx": "Apache-2.0 OR MIT",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "b8c6939380a400f53e11923d50fcc4dd2fa1ba8339fd9d04cda38a0251b6c9b0"
+        }
+      ],
+      "features_variant_default": [],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 0,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "group",
+      "version": "0.14.0",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": false,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "7fd1a1c7a5206c5b7a3f5a0d7ccd3ff85d0c8f5133d62a02680255b0004af5f4",
+      "edition": "2021",
+      "license_spdx": "MIT/Apache-2.0",
+      "license_files_on_disk": [
+        {
+          "file": "COPYRIGHT",
+          "sha256": "7429802d3e67e3308471b91fbea341e484c4e0a23d0fb230a8636c38184cec79"
+        },
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ],
+      "features_variant_default": [
+        "alloc"
+      ],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 0,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "hkdf",
+      "version": "0.13.0",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": false,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "4aaa26c720c68b866f2c96ef5c1264b3e6f473fe5d4ce61cd44bbe913e553018",
+      "edition": "2024",
+      "license_spdx": "MIT OR Apache-2.0",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "59013a5c8d3a19c26a457579105915a5d51bb0c09d579f8cdedf12e4203c3018"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "d288f9c9b4590446ec18c22ead8f8b5a12a3d4025b68f62dc9015063eb9cca69"
+        }
+      ],
+      "features_variant_default": [],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 0,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "hmac",
+      "version": "0.13.0",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "6303bc9732ae41b04cb554b844a762b4115a61bfaa81e3e83050991eeb56863f",
+      "edition": "2024",
+      "license_spdx": "MIT OR Apache-2.0",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "9e0dfd2dd4173a530e238cb6adb37aa78c34c6bc7444e0e10c1ab5d8881f63ba"
+        }
+      ],
+      "features_variant_default": [
+        "zeroize"
+      ],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 0,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "hybrid-array",
+      "version": "0.4.15",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "27f864f10dfb56725ce5ce5472bc52252c8f93a4ab86327122cebf62c5f59a17",
+      "edition": "2024",
+      "license_spdx": "MIT OR Apache-2.0",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "70c9d40f1f9545c3f133b8a67206e89da850f6468eed072281bb3701514114a9"
+        }
+      ],
+      "features_variant_default": [
+        "alloc",
+        "subtle",
+        "zeroize"
+      ],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 37,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "inout",
+      "version": "0.2.6",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "3a580c13f0ffc335ef42dd3f6b1a41b726051c5e1656d9a3aa6fddb3c5dfbbf9",
+      "edition": "2024",
+      "license_spdx": "MIT OR Apache-2.0",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "a07fcacc3c60de4dc0fab10ac9d6aaba7379974e28451c99da7f7df09c25b28c"
+        }
+      ],
+      "features_variant_default": [],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 30,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "libc",
+      "version": "0.2.191",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a",
+      "edition": "2021",
+      "license_spdx": "MIT OR Apache-2.0",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "123a331b5dbf04c30097fa43b8f858bc85df671fe776de498d01f3d6b7c1f69e"
+        }
+      ],
+      "features_variant_default": [],
+      "links": null,
+      "has_build_script": true,
+      "build_script_lines": 630,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 735,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 474,
+      "src_link_attr_count": 68,
+      "native_file_count": 0,
+      "src_authority_hits_keys": [
+        "dynamic_loading",
+        "getrandom_or_osrng"
+      ]
+    },
+    {
+      "name": "num-traits",
+      "version": "0.2.19",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841",
+      "edition": "2021",
+      "license_spdx": "MIT OR Apache-2.0",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "6485b8ed310d3f0340bf1ad1f47645069ce4069dcc6bb46c7d5c6faf41de1fdb"
+        }
+      ],
+      "features_variant_default": [],
+      "links": null,
+      "has_build_script": true,
+      "build_script_lines": 7,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 1,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "once_cell",
+      "version": "1.21.4",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50",
+      "edition": "2021",
+      "license_spdx": "MIT OR Apache-2.0",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ],
+      "features_variant_default": [
+        "alloc",
+        "race",
+        "std"
+      ],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 47,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "p256",
+      "version": "0.14.0",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": false,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "d2c9239b2dbc807adbbe147e8cf72ea7450c3a0aabe62cb8e75ff4ec22e1f72a",
+      "edition": "2024",
+      "license_spdx": "Apache-2.0 OR MIT",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "d8c4ab431f20da8452c9a217084163822e5fd9d134e1343903c929f2859fc8fd"
+        }
+      ],
+      "features_variant_default": [
+        "arithmetic",
+        "digest",
+        "ecdh",
+        "ecdsa",
+        "ecdsa-core",
+        "pem",
+        "pkcs8",
+        "sha2",
+        "sha256"
+      ],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 0,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": [
+        "getrandom_or_osrng"
+      ]
+    },
+    {
+      "name": "p384",
+      "version": "0.14.0",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": false,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "d17b851e6b3e378ab4ecb07fa2ed23f4d15f075735f8fec9fa1e7bdce5f8301f",
+      "edition": "2024",
+      "license_spdx": "Apache-2.0 OR MIT",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "02168781a5b59970e3da1784d2eb69f432598a3757f283dbffdafd9d483a9113"
+        }
+      ],
+      "features_variant_default": [
+        "arithmetic",
+        "digest",
+        "ecdh",
+        "ecdsa",
+        "ecdsa-core",
+        "pem",
+        "pkcs8",
+        "sha2",
+        "sha384"
+      ],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 0,
+      "src_forbid_unsafe": true,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": [
+        "getrandom_or_osrng"
+      ]
+    },
+    {
+      "name": "paste",
+      "version": "1.0.15",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": false,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a",
+      "edition": "2018",
+      "license_spdx": "MIT OR Apache-2.0",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ],
+      "features_variant_default": [],
+      "links": null,
+      "has_build_script": true,
+      "build_script_lines": 38,
+      "build_script_link_directives": [],
+      "is_proc_macro": true,
+      "src_unsafe_count": 0,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "pem-rfc7468",
+      "version": "1.0.0",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "a6305423e0e7738146434843d1694d621cce767262b2a86910beab705e4493d9",
+      "edition": "2024",
+      "license_spdx": "Apache-2.0 OR MIT",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "4148e7b027fba018131f297b4fe27995386ba317018d6855e182fd0e86cd754f"
+        }
+      ],
+      "features_variant_default": [
+        "alloc"
+      ],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 1,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "pkcs1",
+      "version": "0.8.0",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": false,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "6250dd7321adbe93d12b750aee0ced159fd13e77f625edcdf1cb6f83cd99f650",
+      "edition": "2024",
+      "license_spdx": "Apache-2.0 OR MIT",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "57a4d75c1d095bb94754a478f3cd15e60ac66a5c5627d844be01a918eea5fe88"
+        }
+      ],
+      "features_variant_default": [
+        "alloc",
+        "pem",
+        "zeroize"
+      ],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 0,
+      "src_forbid_unsafe": true,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "pkcs8",
+      "version": "0.11.0",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "451913da69c775a56034ea8d9003d27ee8948e12443eae7c038ba100a4f21cb7",
+      "edition": "2024",
+      "license_spdx": "Apache-2.0 OR MIT",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "73b9dc2e79c7308998dd30296e073aefaefb944a68fb89aa412c23c0edcabcaa"
+        }
+      ],
+      "features_variant_default": [
+        "alloc",
+        "pem"
+      ],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 0,
+      "src_forbid_unsafe": true,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": [
+        "getrandom_or_osrng"
+      ]
+    },
+    {
+      "name": "poly1305",
+      "version": "0.9.1",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "6e2d0073b297041425c7c3df6eb4792d598a15323fe63346852b092eca02904c",
+      "edition": "2024",
+      "license_spdx": "Apache-2.0 OR MIT",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "b67acfaaf787b346e1d3bf7654b4fabfd20360fdeb4351cc5e9d624147824527"
+        }
+      ],
+      "features_variant_default": [],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 50,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "polyval",
+      "version": "0.7.3",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "f0fa31d631f2b2cb2a544d0aa321ce847a94764d701ca2becc411138b93d49cd",
+      "edition": "2024",
+      "license_spdx": "Apache-2.0 OR MIT",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "b8c6939380a400f53e11923d50fcc4dd2fa1ba8339fd9d04cda38a0251b6c9b0"
+        }
+      ],
+      "features_variant_default": [
+        "hazmat"
+      ],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 24,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "primefield",
+      "version": "0.14.0",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": false,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "c555a6e4eb7d4e158fcb028c835c3b8642206ddc279b5c6b202ef9a8bdb592f4",
+      "edition": "2024",
+      "license_spdx": "Apache-2.0 OR MIT",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "4621bda86773a67b5645bbd25cf1bf8b6820d4fcec3885b23b9ceec612007f63"
+        }
+      ],
+      "features_variant_default": [],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 0,
+      "src_forbid_unsafe": true,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "primeorder",
+      "version": "0.14.0",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": false,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "5c9f42978c78a00e3d68f69fc03e57a234debae69da4020a4fb588fcdcd07b06",
+      "edition": "2024",
+      "license_spdx": "Apache-2.0 OR MIT",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "233b95ccbf90dc67e32f3e8995c489f6312d9191ebd141a931c3b684f1e3be6d"
+        }
+      ],
+      "features_variant_default": [],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 0,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "proc-macro2",
+      "version": "1.0.107",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9",
+      "edition": "2021",
+      "license_spdx": "MIT OR Apache-2.0",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ],
+      "features_variant_default": [
+        "default",
+        "proc-macro"
+      ],
+      "links": null,
+      "has_build_script": true,
+      "build_script_lines": 267,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 6,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "quote",
+      "version": "1.0.47",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001",
+      "edition": "2021",
+      "license_spdx": "MIT OR Apache-2.0",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ],
+      "features_variant_default": [
+        "default",
+        "proc-macro"
+      ],
+      "links": null,
+      "has_build_script": true,
+      "build_script_lines": 32,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 0,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "r-efi",
+      "version": "6.0.0",
+      "direct": false,
+      "compiled_linux": false,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf",
+      "edition": "2018",
+      "license_spdx": "MIT OR Apache-2.0 OR LGPL-2.1-or-later",
+      "license_files_on_disk": [],
+      "features_variant_default": [],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 323,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "rand_core",
+      "version": "0.10.1",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69",
+      "edition": "2024",
+      "license_spdx": "MIT OR Apache-2.0",
+      "license_files_on_disk": [
+        {
+          "file": "COPYRIGHT",
+          "sha256": "92b81db30f7ab6d693e0af5661a40d273ca1947e891123ed823924192c10cbc7"
+        },
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "6df43f6f4b5d4587f3d8d71e45532c688fd168afa5fe89d571cb32fa09c4ef51"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "8b6e9feec03e7c9a5facb26855cecd31662bf989b636bcfe79521bdf8ac863f0"
+        }
+      ],
+      "features_variant_default": [],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 0,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "rfc6979",
+      "version": "0.6.0",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": false,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "b4a459cddafb3fe76b31fd8f1108007566c40301feb64dc7b54656eb7388172b",
+      "edition": "2024",
+      "license_spdx": "Apache-2.0 OR MIT",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "78779d420019e6b4630376af8e86b6b335ee8a2f89ede6e0411e0469a326aaa4"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "9aa4f92bfcde293ebeca9e2379fa18d1d61f000977da144c7b74c2986c9b6466"
+        }
+      ],
+      "features_variant_default": [],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 0,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "ring",
+      "version": "0.17.14",
+      "direct": false,
+      "compiled_linux": false,
+      "compiled_all_targets": false,
+      "weak_feature_lockfile_only": true,
+      "in_asupersync_closure": false,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "a4689e6c2294d81e88dc6261c768b63bc4fcdb852be6d1352498b114f61383b7",
+      "edition": "2021",
+      "license_spdx": "Apache-2.0 AND ISC",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE",
+          "sha256": "b3d734001a94efff3579978d953391aa7115f877657d25eb54037a43875d078a"
+        },
+        {
+          "file": "LICENSE-BoringSSL",
+          "sha256": "005fc765ddc5115da796cca915baa9557abae13ff35e0a47c47affc56f6c414d"
+        },
+        {
+          "file": "LICENSE-other-bits",
+          "sha256": "f025ccfb7dfb6bdfedc75ca0f67acc69e6fb4998143d834f7c2f38a29989680f"
+        }
+      ],
+      "features_variant_default": [
+        "alloc"
+      ],
+      "links": "ring_core_0_17_14_",
+      "has_build_script": true,
+      "build_script_lines": 1044,
+      "build_script_link_directives": [
+        "\"cargo:rustc-link-search=native={}\",",
+        "println!(\"cargo:rustc-link-lib=static={}\", lib_name);"
+      ],
+      "is_proc_macro": false,
+      "src_unsafe_count": 210,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 35,
+      "src_link_attr_count": 1,
+      "native_file_count": 152,
+      "src_authority_hits_keys": [
+        "getrandom_or_osrng"
+      ]
+    },
+    {
+      "name": "rsa",
+      "version": "0.10.0",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": false,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "23e77fd77e0dea28b3011fd62d15445b7de7959333b0276d930e03be0f755699",
+      "edition": "2024",
+      "license_spdx": "MIT OR Apache-2.0",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "769f80b5bcb42ed0af4e4d2fd74e1ac9bf843cb80c5a29219d1ef3544428a6bb"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "30fefc3a7d6a0041541858293bcbea2dde4caa4c0a5802f996a7f7e8c0085652"
+        }
+      ],
+      "features_variant_default": [
+        "encoding",
+        "pkcs1v15"
+      ],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 0,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": [
+        "getrandom_or_osrng"
+      ]
+    },
+    {
+      "name": "rustc_version",
+      "version": "0.4.1",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "cfcb3a22ef46e85b45de6ee7e79d063319ebb6594faafcf1c225ea92ab6e9b92",
+      "edition": "2018",
+      "license_spdx": "MIT OR Apache-2.0",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "c9a75f18b9ab2927829a208fc6aa2cf4e63b8420887ba29cdb265d6619ae82d5"
+        }
+      ],
+      "features_variant_default": [],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 0,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": [
+        "std_process"
+      ]
+    },
+    {
+      "name": "rustls",
+      "version": "0.23.46",
+      "direct": true,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": false,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf",
+      "edition": "2021",
+      "license_spdx": "Apache-2.0 OR ISC OR MIT",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "file": "LICENSE-ISC",
+          "sha256": "7cfafc877eccc46c0e346ccbaa5c51bb6b894d2b818e617d970211e232785ad4"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "709e3175b4212f7b13aa93971c9f62ff8c69ec45ad8c6532a7e0c41d7a7d6f8c"
+        }
+      ],
+      "features_variant_default": [
+        "std",
+        "tls12"
+      ],
+      "links": null,
+      "has_build_script": true,
+      "build_script_lines": 13,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 0,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": [
+        "std_fs",
+        "std_net",
+        "std_time"
+      ]
+    },
+    {
+      "name": "rustls-pki-types",
+      "version": "1.16.0",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": false,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "102f35f7de7b06d8c61f1cff6592f5253e0dea431c74867aad5dfd70f44663fb",
+      "edition": "2021",
+      "license_spdx": "MIT OR Apache-2.0",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "45fd05c4865e7c350b98ad7ac50e1b15462d49af4a91e9b0c9dd933dc9a69742"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "9117d922e667125508dde62b02c1f57ed22f5ad21eb536aa2e2d99e1c796e639"
+        }
+      ],
+      "features_variant_default": [
+        "alloc",
+        "default",
+        "std"
+      ],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 2,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": [
+        "std_fs",
+        "std_net",
+        "std_time"
+      ]
+    },
+    {
+      "name": "rustls-rustcrypto",
+      "version": "0.1.0-pre.0",
+      "direct": true,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": false,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "c2856ab13701744c79101d343f8cebb5164eec3aafcf3ee1867b5b6033587daa",
+      "edition": "2024",
+      "license_spdx": "MIT OR Apache-2.0",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "f993a0be1f778e0a4bfdb8403fd5315b9c8333e6ad08b57afcb2c64517891e25"
+        }
+      ],
+      "features_variant_default": [
+        "alloc",
+        "default",
+        "std",
+        "tls12",
+        "zeroize"
+      ],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 1,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": [
+        "getrandom_or_osrng"
+      ]
+    },
+    {
+      "name": "rustls-webpki",
+      "version": "0.103.17",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": false,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "e3a0760a887c14823fca5a1c970b01d47c328c696c0c64829d1df50e8f853fd5",
+      "edition": "2021",
+      "license_spdx": "ISC",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE",
+          "sha256": "5b698ca13897be3afdb7174256fa1574f8c6892b8bea1a66dd6469d3fe27885a"
+        }
+      ],
+      "features_variant_default": [
+        "alloc",
+        "std"
+      ],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 0,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": [
+        "std_net"
+      ]
+    },
+    {
+      "name": "sec1",
+      "version": "0.8.1",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": false,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "d56d437c2f19203ce5f7122e507831de96f3d2d4d3be5af44a0b0a09d8a80e4d",
+      "edition": "2024",
+      "license_spdx": "Apache-2.0 OR MIT",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "57a4d75c1d095bb94754a478f3cd15e60ac66a5c5627d844be01a918eea5fe88"
+        }
+      ],
+      "features_variant_default": [
+        "alloc",
+        "ctutils",
+        "default",
+        "der",
+        "pem",
+        "point",
+        "subtle",
+        "zeroize"
+      ],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 0,
+      "src_forbid_unsafe": true,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "semver",
+      "version": "1.0.28",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd",
+      "edition": "2021",
+      "license_spdx": "MIT OR Apache-2.0",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ],
+      "features_variant_default": [
+        "default",
+        "std"
+      ],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 47,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "serde",
+      "version": "1.0.229",
+      "direct": false,
+      "compiled_linux": false,
+      "compiled_all_targets": false,
+      "weak_feature_lockfile_only": true,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba",
+      "edition": "2021",
+      "license_spdx": "MIT OR Apache-2.0",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ],
+      "features_variant_default": [
+        "alloc"
+      ],
+      "links": null,
+      "has_build_script": true,
+      "build_script_lines": 69,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 2,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": [
+        "std_net"
+      ]
+    },
+    {
+      "name": "serde_core",
+      "version": "1.0.229",
+      "direct": false,
+      "compiled_linux": false,
+      "compiled_all_targets": false,
+      "weak_feature_lockfile_only": true,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48",
+      "edition": "2021",
+      "license_spdx": "MIT OR Apache-2.0",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ],
+      "features_variant_default": [
+        "alloc",
+        "result"
+      ],
+      "links": null,
+      "has_build_script": true,
+      "build_script_lines": 113,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 2,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": [
+        "std_net"
+      ]
+    },
+    {
+      "name": "serde_derive",
+      "version": "1.0.229",
+      "direct": false,
+      "compiled_linux": false,
+      "compiled_all_targets": false,
+      "weak_feature_lockfile_only": true,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348",
+      "edition": "2021",
+      "license_spdx": "MIT OR Apache-2.0",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ],
+      "features_variant_default": [
+        "default"
+      ],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": true,
+      "src_unsafe_count": 0,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": [
+        "std_thread"
+      ]
+    },
+    {
+      "name": "serdect",
+      "version": "0.4.3",
+      "direct": false,
+      "compiled_linux": false,
+      "compiled_all_targets": false,
+      "weak_feature_lockfile_only": true,
+      "in_asupersync_closure": false,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "66cf8fedced2fcf12406bcb34223dffb92eaf34908ede12fed414c82b7f00b3e",
+      "edition": "2024",
+      "license_spdx": "Apache-2.0 OR MIT",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "2ca9996043628ad4dea1408974e1d92d3932f6acf9db8ffb7faecbfa6d928997"
+        }
+      ],
+      "features_variant_default": [
+        "alloc"
+      ],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 0,
+      "src_forbid_unsafe": true,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "sha2",
+      "version": "0.11.1",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "47d7069beb7d6ac7b9acd1039986e73443f24234f41074da099d6f994ac9ad19",
+      "edition": "2024",
+      "license_spdx": "MIT OR Apache-2.0",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "831e0f43ad0bf014c1c4fec5767aae470434c1d66d6e671be2d823e729063e25"
+        }
+      ],
+      "features_variant_default": [
+        "oid",
+        "zeroize"
+      ],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 39,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 6,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "shlex",
+      "version": "2.0.1",
+      "direct": false,
+      "compiled_linux": false,
+      "compiled_all_targets": false,
+      "weak_feature_lockfile_only": true,
+      "in_asupersync_closure": false,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba",
+      "edition": "2018",
+      "license_spdx": "MIT OR Apache-2.0",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "553fffcd9b1cb158bc3e9edc35da85ca5c3b3d7d2e61c883ebcfa8a65814b583"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "4455bf75a91154108304cb283e0fea9948c14f13e20d60887cf2552449dea3b1"
+        }
+      ],
+      "features_variant_default": [
+        "default",
+        "std"
+      ],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 6,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "signature",
+      "version": "3.0.0",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "28d567dcbaf0049cb8ac2608a76cd95ff9e4412e1899d389ee400918ca7537f5",
+      "edition": "2024",
+      "license_spdx": "Apache-2.0 OR MIT",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "9aa4f92bfcde293ebeca9e2379fa18d1d61f000977da144c7b74c2986c9b6466"
+        }
+      ],
+      "features_variant_default": [
+        "alloc",
+        "digest",
+        "rand_core"
+      ],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 0,
+      "src_forbid_unsafe": true,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "spki",
+      "version": "0.8.1",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "7ef958a98b9d5da290cfc78946e9f3e61e1e62a18db0d92cac0b83cc161491a9",
+      "edition": "2024",
+      "license_spdx": "Apache-2.0 OR MIT",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "57a4d75c1d095bb94754a478f3cd15e60ac66a5c5627d844be01a918eea5fe88"
+        }
+      ],
+      "features_variant_default": [
+        "alloc",
+        "pem"
+      ],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 0,
+      "src_forbid_unsafe": true,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "subtle",
+      "version": "2.6.1",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292",
+      "edition": "2018",
+      "license_spdx": "BSD-3-Clause",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE",
+          "sha256": "d1fc1bc0d155df60b2e7705b6b2ae02a05c96f948e1cec6e2fb86360b09f346b"
+        }
+      ],
+      "features_variant_default": [
+        "const-generics",
+        "i128"
+      ],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 2,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "syn",
+      "version": "2.0.119",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "872831b642d1a07999a962a351ed35b955ea2cfc8f3862091e2a240a84f17297",
+      "edition": "2021",
+      "license_spdx": "MIT OR Apache-2.0",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ],
+      "features_variant_default": [
+        "clone-impls",
+        "default",
+        "derive",
+        "full",
+        "parsing",
+        "printing",
+        "proc-macro"
+      ],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 36,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": [
+        "std_thread"
+      ]
+    },
+    {
+      "name": "syn",
+      "version": "3.0.10",
+      "direct": false,
+      "compiled_linux": false,
+      "compiled_all_targets": false,
+      "weak_feature_lockfile_only": true,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "4ae9ccbea3a7b0b09443036490c8f34a8b1b760fd345e5c0dae0aac718faea79",
+      "edition": "2021",
+      "license_spdx": "MIT OR Apache-2.0",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ],
+      "features_variant_default": [
+        "clone-impls",
+        "derive",
+        "parsing",
+        "printing",
+        "proc-macro"
+      ],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 37,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": [
+        "std_thread"
+      ]
+    },
+    {
+      "name": "typenum",
+      "version": "1.20.1",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20",
+      "edition": "2018",
+      "license_spdx": "MIT OR Apache-2.0",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE",
+          "sha256": "db11fec9946737df39ca3898d9cd8c10ec6f6c3a884a6802b0ad0b81b4e8f23a"
+        },
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "516b24e051bf5630880ebbd55c40a25ce9552ebaf8970a53e8976eb70e522406"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "a825bd853ab71619a4923d7b4311221427848070ff44d990da39b0b274c1683f"
+        }
+      ],
+      "features_variant_default": [
+        "const-generics"
+      ],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 0,
+      "src_forbid_unsafe": true,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "unicode-ident",
+      "version": "1.0.27",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563",
+      "edition": "2021",
+      "license_spdx": "(MIT OR Apache-2.0) AND Unicode-3.0",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        },
+        {
+          "file": "LICENSE-UNICODE",
+          "sha256": "f7db81051789b729fea528a63ec4c938fdcb93d9d61d97dc8cc2e9df6d47f2a1"
+        }
+      ],
+      "features_variant_default": [],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 2,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "universal-hash",
+      "version": "0.6.1",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "f4987bdc12753382e0bec4a65c50738ffaabc998b9cdd1f952fb5f39b0048a96",
+      "edition": "2024",
+      "license_spdx": "MIT OR Apache-2.0",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "efa52eb70a774b62c50cf50f5e57e2625c29d375d09b91132f4f020e47b9944e"
+        }
+      ],
+      "features_variant_default": [],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 0,
+      "src_forbid_unsafe": true,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "untrusted",
+      "version": "0.9.0",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": false,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1",
+      "edition": "2018",
+      "license_spdx": "ISC",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE.txt",
+          "sha256": "7abd9b6960dcf7d4d0a48606a5b71bfe37d472db68d70637f3a58a56785f1621"
+        }
+      ],
+      "features_variant_default": [],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 0,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "wasi",
+      "version": "0.11.1+wasi-snapshot-preview1",
+      "direct": false,
+      "compiled_linux": false,
+      "compiled_all_targets": false,
+      "weak_feature_lockfile_only": true,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "ccf3ec651a847eb01de73ccad15eb7d99f80485de043efb2f370cd654f4ea44b",
+      "edition": "2018",
+      "license_spdx": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "file": "LICENSE-Apache-2.0_WITH_LLVM-exception",
+          "sha256": "268872b9816f90fd8e85db5a28d33f8150ebb8dd016653fb39ef1f94f2686bc5"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ],
+      "features_variant_default": [],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 62,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 1,
+      "src_link_attr_count": 1,
+      "native_file_count": 0,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "webpki-roots",
+      "version": "1.0.12",
+      "direct": true,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": false,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "7265c9301c16a8711c992c2d8da90ee77ef54b1ed51482d6dfeb00dc756b1297",
+      "edition": "2021",
+      "license_spdx": "CDLA-Permissive-2.0",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE",
+          "sha256": "e271993808fec50ab29350b39539cdec611a9103f827e0aa26d61da70e2d33f8"
+        }
+      ],
+      "features_variant_default": [],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 0,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "windows-sys",
+      "version": "0.52.0",
+      "direct": false,
+      "compiled_linux": false,
+      "compiled_all_targets": false,
+      "weak_feature_lockfile_only": true,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "282be5f36a8ce781fad8c8ae18fa3f9beff57ec1b52cb3de0789201425d9a33d",
+      "edition": "2021",
+      "license_spdx": "MIT OR Apache-2.0",
+      "license_files_on_disk": [
+        {
+          "file": "license-apache-2.0",
+          "sha256": "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b"
+        },
+        {
+          "file": "license-mit",
+          "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
+        }
+      ],
+      "features_variant_default": [
+        "Win32",
+        "Win32_Foundation",
+        "Win32_System",
+        "Win32_System_Threading",
+        "default"
+      ],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 3409,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 3409,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": [
+        "getrandom_or_osrng"
+      ]
+    },
+    {
+      "name": "windows-targets",
+      "version": "0.52.6",
+      "direct": false,
+      "compiled_linux": false,
+      "compiled_all_targets": false,
+      "weak_feature_lockfile_only": true,
+      "in_asupersync_closure": false,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "9b724f72796e036ab90c1021d4780d4d3d648aca59e491e6b98e725b84e99973",
+      "edition": "2021",
+      "license_spdx": "MIT OR Apache-2.0",
+      "license_files_on_disk": [
+        {
+          "file": "license-apache-2.0",
+          "sha256": "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b"
+        },
+        {
+          "file": "license-mit",
+          "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
+        }
+      ],
+      "features_variant_default": [],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 0,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 1,
+      "src_link_attr_count": 3,
+      "native_file_count": 0,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "windows_aarch64_gnullvm",
+      "version": "0.52.6",
+      "direct": false,
+      "compiled_linux": false,
+      "compiled_all_targets": false,
+      "weak_feature_lockfile_only": true,
+      "in_asupersync_closure": false,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "32a4622180e7a0ec044bb555404c800bc9fd9ec262ec147edd5989ccd0c02cd3",
+      "edition": "2021",
+      "license_spdx": "MIT OR Apache-2.0",
+      "license_files_on_disk": [
+        {
+          "file": "license-apache-2.0",
+          "sha256": "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b"
+        },
+        {
+          "file": "license-mit",
+          "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
+        }
+      ],
+      "features_variant_default": [],
+      "links": null,
+      "has_build_script": true,
+      "build_script_lines": 8,
+      "build_script_link_directives": [
+        "\"cargo:rustc-link-search=native={}\","
+      ],
+      "is_proc_macro": false,
+      "src_unsafe_count": 0,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 1,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "windows_aarch64_msvc",
+      "version": "0.52.6",
+      "direct": false,
+      "compiled_linux": false,
+      "compiled_all_targets": false,
+      "weak_feature_lockfile_only": true,
+      "in_asupersync_closure": false,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "09ec2a7bb152e2252b53fa7803150007879548bc709c039df7627cabbd05d469",
+      "edition": "2021",
+      "license_spdx": "MIT OR Apache-2.0",
+      "license_files_on_disk": [
+        {
+          "file": "license-apache-2.0",
+          "sha256": "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b"
+        },
+        {
+          "file": "license-mit",
+          "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
+        }
+      ],
+      "features_variant_default": [],
+      "links": null,
+      "has_build_script": true,
+      "build_script_lines": 8,
+      "build_script_link_directives": [
+        "\"cargo:rustc-link-search=native={}\","
+      ],
+      "is_proc_macro": false,
+      "src_unsafe_count": 0,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 1,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "windows_i686_gnu",
+      "version": "0.52.6",
+      "direct": false,
+      "compiled_linux": false,
+      "compiled_all_targets": false,
+      "weak_feature_lockfile_only": true,
+      "in_asupersync_closure": false,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "8e9b5ad5ab802e97eb8e295ac6720e509ee4c243f69d781394014ebfe8bbfa0b",
+      "edition": "2021",
+      "license_spdx": "MIT OR Apache-2.0",
+      "license_files_on_disk": [
+        {
+          "file": "license-apache-2.0",
+          "sha256": "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b"
+        },
+        {
+          "file": "license-mit",
+          "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
+        }
+      ],
+      "features_variant_default": [],
+      "links": null,
+      "has_build_script": true,
+      "build_script_lines": 8,
+      "build_script_link_directives": [
+        "\"cargo:rustc-link-search=native={}\","
+      ],
+      "is_proc_macro": false,
+      "src_unsafe_count": 0,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 1,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "windows_i686_gnullvm",
+      "version": "0.52.6",
+      "direct": false,
+      "compiled_linux": false,
+      "compiled_all_targets": false,
+      "weak_feature_lockfile_only": true,
+      "in_asupersync_closure": false,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "0eee52d38c090b3caa76c563b86c3a4bd71ef1a819287c19d586d7334ae8ed66",
+      "edition": "2021",
+      "license_spdx": "MIT OR Apache-2.0",
+      "license_files_on_disk": [
+        {
+          "file": "license-apache-2.0",
+          "sha256": "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b"
+        },
+        {
+          "file": "license-mit",
+          "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
+        }
+      ],
+      "features_variant_default": [],
+      "links": null,
+      "has_build_script": true,
+      "build_script_lines": 8,
+      "build_script_link_directives": [
+        "\"cargo:rustc-link-search=native={}\","
+      ],
+      "is_proc_macro": false,
+      "src_unsafe_count": 0,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 1,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "windows_i686_msvc",
+      "version": "0.52.6",
+      "direct": false,
+      "compiled_linux": false,
+      "compiled_all_targets": false,
+      "weak_feature_lockfile_only": true,
+      "in_asupersync_closure": false,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "240948bc05c5e7c6dabba28bf89d89ffce3e303022809e73deaefe4f6ec56c66",
+      "edition": "2021",
+      "license_spdx": "MIT OR Apache-2.0",
+      "license_files_on_disk": [
+        {
+          "file": "license-apache-2.0",
+          "sha256": "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b"
+        },
+        {
+          "file": "license-mit",
+          "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
+        }
+      ],
+      "features_variant_default": [],
+      "links": null,
+      "has_build_script": true,
+      "build_script_lines": 8,
+      "build_script_link_directives": [
+        "\"cargo:rustc-link-search=native={}\","
+      ],
+      "is_proc_macro": false,
+      "src_unsafe_count": 0,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 1,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "windows_x86_64_gnu",
+      "version": "0.52.6",
+      "direct": false,
+      "compiled_linux": false,
+      "compiled_all_targets": false,
+      "weak_feature_lockfile_only": true,
+      "in_asupersync_closure": false,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "147a5c80aabfbf0c7d901cb5895d1de30ef2907eb21fbbab29ca94c5b08b1a78",
+      "edition": "2021",
+      "license_spdx": "MIT OR Apache-2.0",
+      "license_files_on_disk": [
+        {
+          "file": "license-apache-2.0",
+          "sha256": "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b"
+        },
+        {
+          "file": "license-mit",
+          "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
+        }
+      ],
+      "features_variant_default": [],
+      "links": null,
+      "has_build_script": true,
+      "build_script_lines": 8,
+      "build_script_link_directives": [
+        "\"cargo:rustc-link-search=native={}\","
+      ],
+      "is_proc_macro": false,
+      "src_unsafe_count": 0,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 1,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "windows_x86_64_gnullvm",
+      "version": "0.52.6",
+      "direct": false,
+      "compiled_linux": false,
+      "compiled_all_targets": false,
+      "weak_feature_lockfile_only": true,
+      "in_asupersync_closure": false,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "24d5b23dc417412679681396f2b49f3de8c1473deb516bd34410872eff51ed0d",
+      "edition": "2021",
+      "license_spdx": "MIT OR Apache-2.0",
+      "license_files_on_disk": [
+        {
+          "file": "license-apache-2.0",
+          "sha256": "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b"
+        },
+        {
+          "file": "license-mit",
+          "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
+        }
+      ],
+      "features_variant_default": [],
+      "links": null,
+      "has_build_script": true,
+      "build_script_lines": 8,
+      "build_script_link_directives": [
+        "\"cargo:rustc-link-search=native={}\","
+      ],
+      "is_proc_macro": false,
+      "src_unsafe_count": 0,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 1,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "windows_x86_64_msvc",
+      "version": "0.52.6",
+      "direct": false,
+      "compiled_linux": false,
+      "compiled_all_targets": false,
+      "weak_feature_lockfile_only": true,
+      "in_asupersync_closure": false,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec",
+      "edition": "2021",
+      "license_spdx": "MIT OR Apache-2.0",
+      "license_files_on_disk": [
+        {
+          "file": "license-apache-2.0",
+          "sha256": "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b"
+        },
+        {
+          "file": "license-mit",
+          "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
+        }
+      ],
+      "features_variant_default": [],
+      "links": null,
+      "has_build_script": true,
+      "build_script_lines": 8,
+      "build_script_link_directives": [
+        "\"cargo:rustc-link-search=native={}\","
+      ],
+      "is_proc_macro": false,
+      "src_unsafe_count": 0,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 1,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "wnaf",
+      "version": "0.14.1",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": false,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "795ca18b3fdb5e62bf982199278341ddcf7ebf7d32e25e212ad05d496e95f6fa",
+      "edition": "2024",
+      "license_spdx": "Apache-2.0 OR MIT",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "c1c9d5ca65122bab96e368709f8cfe9b92b443a3c21306c3260fc98eaac7e5fc"
+        }
+      ],
+      "features_variant_default": [],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 0,
+      "src_forbid_unsafe": true,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": []
+    },
+    {
+      "name": "x25519-dalek",
+      "version": "3.0.0",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": false,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "e7e8131a03190127fb2263afc72b322ecadae46b6ff8c6f399ff5d02f5559af6",
+      "edition": "2024",
+      "license_spdx": "BSD-3-Clause",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE",
+          "sha256": "bebc725b8cb1ba1ed1798cb505cf31bf9bce4cbe942baf358b642666ba8186bd"
+        }
+      ],
+      "features_variant_default": [
+        "zeroize"
+      ],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 0,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 0,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": [
+        "getrandom_or_osrng"
+      ]
+    },
+    {
+      "name": "zeroize",
+      "version": "1.9.2",
+      "direct": false,
+      "compiled_linux": true,
+      "compiled_all_targets": true,
+      "weak_feature_lockfile_only": false,
+      "in_asupersync_closure": true,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "cargo_lock_checksum": "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa",
+      "edition": "2024",
+      "license_spdx": "Apache-2.0 OR MIT",
+      "license_files_on_disk": [
+        {
+          "file": "LICENSE-APACHE",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "sha256": "8c7516d4b27b1e495be5e38b612298b63de48d05f49cdac94f70f3cd70f8864b"
+        }
+      ],
+      "features_variant_default": [
+        "alloc",
+        "default"
+      ],
+      "links": null,
+      "has_build_script": false,
+      "build_script_lines": 0,
+      "build_script_link_directives": [],
+      "is_proc_macro": false,
+      "src_unsafe_count": 18,
+      "src_forbid_unsafe": false,
+      "src_asm_count": 1,
+      "src_extern_c_count": 0,
+      "src_link_attr_count": 0,
+      "native_file_count": 0,
+      "src_authority_hits_keys": []
+    }
+  ]
+}

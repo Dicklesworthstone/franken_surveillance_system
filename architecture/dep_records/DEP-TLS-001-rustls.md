@@ -2,37 +2,90 @@
 
 **Class:** F3 — fundamental external Rust crate (`DEPENDENCY_CONSTITUTION.md` §2.4)
 **Opened by:** ADR-0014
-**Status:** OPEN — policy decided; admission-gate evidence below is not yet collected
+**Status:** RETURNED TO ADR-0014 — VIT-026 offline cargo resolution completed (2026-11-23 UTC); **not admitted** (`rustls` and `webpki-roots` remain in `architecture/dependency_allowlist.toml` `[exception_candidates]`). See `## VIT-026 Offline Resolution Audit & Constitutional Verdict (2026-11-23 UTC)` below.
 
-This record follows the exact field list in `DEPENDENCY_CONSTITUTION.md` §4. Every field below is
-either a verified fact with its source, or marked `PENDING` with the exact command that will fill
-it. No field is estimated or invented; a `PENDING` field must stay `PENDING` until that command has
-actually run on a qualification branch and its output is attached here.
+This record follows the exact field list in `DEPENDENCY_CONSTITUTION.md` §4. Every resolution field
+below was populated directly from the real offline qualification run executed on 2026-11-23 UTC on
+the pinned toolchain (`rustc 1.100.0-nightly (908501772 2026-08-30)`, `cargo 1.100.0-nightly (e8cb624d5 2026-08-22)`,
+channel `nightly-2026-08-31`, host `x86_64-unknown-linux-gnu`) and cross-checked against the retained
+machine-readable evidence bundle [`DEP-TLS-001-rustls-resolution-2026-11-23.json`](./DEP-TLS-001-rustls-resolution-2026-11-23.json).
+No field was estimated or invented.
 
 | Field | Value |
 |---|---|
 | `dependency_id` | `DEP-TLS-001` |
 | `class` | `DEP-CLASS-F3` (fundamental-rust-data-shape) |
 | `name` | `rustls` (primary crate); companions `rustls-rustcrypto` (provider), `webpki-roots` (fallback trust anchors) |
-| `source_repository_or_distribution` | `https://github.com/rustls/rustls` (crates.io: `rustls`); `https://github.com/RustCrypto/rustls-rustcrypto` (crates.io: `rustls-rustcrypto`); `https://github.com/rustls/webpki-roots` (crates.io: `webpki-roots`) — repository identities only; not independently re-verified against a live network fetch in this sandbox |
-| `exact_revision_or_version` | `PENDING` — `cargo add rustls --no-default-features --features std -p <boundary-crate> && cargo add rustls-rustcrypto && cargo add webpki-roots && cargo metadata --locked --offline --format-version 1` on a qualification branch, then pin by `Cargo.lock` |
-| `content_digest` | `PENDING` — from the same offline resolution; recorded as the `Cargo.lock` package checksum, not computed by hand |
-| `license_digest` | `PENDING` — `cargo metadata` license fields for the full transitive closure, cross-checked against each crate's own `LICENSE*` file; expected Apache-2.0/MIT dual for all three primary crates based on their public repositories, but not asserted here as verified |
-| `feature_set` | Target: `rustls` with `default-features = false`, enabling only what the RTSP-over-TLS and HTTPS-ONVIF client paths need (no `aws-lc-rs`, no `ring`, no `logging` unless FSS's own tracing boundary requires it); `rustls-rustcrypto` as the sole `CryptoProvider`; `webpki-roots` for the public-root fallback path only. Exact feature list: `PENDING` the real resolution above. |
-| `transitive_closure_digest` | `PENDING` — same offline resolution; this is the field that actually tells us whether "small, Rust-only" (constitution §2.4 condition 5) holds, so it is also the field most likely to force a return to this record before admission completes |
-| `build_script_presence` | `PENDING` — `cargo metadata` + a census of each transitive crate's `build.rs`. Public knowledge: `ring`/`aws-lc-rs` are known to use build scripts for their native components, which is exactly why they are excluded by this ADR; `rustls-rustcrypto`'s closure is expected to be build-script-light as a pure-Rust provider, but that expectation is not evidence |
-| `proc_macro_presence` | `PENDING` — same census |
-| `unsafe_surface_must_be_none_for_fss_and_audited_for_dependencies` | N/A for FSS's own crates (no FSS code changes with this record alone). For the dependency: `PENDING` an actual `cargo-geiger`-class scan or equivalent manual audit of the resolved closure. Not assumed zero; RustCrypto-family crates have historically used narrow, documented unsafe in a small number of primitives even where the provider crate itself is pure-Rust at the API level — this must be checked, not asserted |
-| `native_link_surface_must_be_none` | Expected `none` for the chosen closure (that is the entire reason `rustls-rustcrypto` was chosen over `ring`/`aws-lc-rs` in ADR-0014); confirmed only by the same offline resolution, `PENDING` |
-| `runtime_or_thread_surface` | None expected — `rustls` is a synchronous, no-I/O TLS state machine; FSS's existing Asupersync-driven RTSP/ONVIF clients own the actual socket I/O and would drive `rustls`'s read/write buffers themselves, not hand it a runtime. This must be confirmed against the real `rustls` API surface at the pinned version when the boundary crate is written, not assumed from this record |
-| `network/filesystem/clock/entropy authority` | `rustls-rustcrypto` needs an entropy source for key generation and nonces (TLS handshake randomness); FSS's existing `Cx`-scoped entropy boundary (see `crates/fss-cli/src/bin/fss-capture-rtsp/authentication.rs`'s Linux entropy backend, and the open gap for macOS, `VIT-007`) is the candidate authority to route this through rather than letting the crate reach `getrandom`/OS entropy ambiently, per `DEP-INV-005`. No filesystem or clock authority expected beyond certificate-file reads, which the FSS credential/manifest boundary already owns the shape of |
-| `semantic_owner` | A new, narrow FSS boundary crate or module (not yet created) that owns "TLS session over a socket FSS already controls," analogous to how `fss_reference::rtsp::client` owns the plaintext RTSP session today. `rustls` itself is never called directly from a capture-plan or CLI binary |
-| `replacement_prohibition` | Camera-facing TLS routes only (RTSPS, HTTPS ONVIF, cloud-VMS HTTPS). This record does not authorize using `rustls`/`rustls-rustcrypto` for Ed25519 lease signing (D2(b)), footage encryption at rest (D2(c)), or any other FSS boundary; each of those needs its own `DEP-*` record even if it reuses a `RustCrypto`-family primitive |
-| `reference_oracle` | A loopback TLS fixture server (to be built alongside the boundary crate) presenting a known certificate, exercised the same way FSS's existing loopback RTSP/ONVIF fixtures are; no vendor camera or live console is a reference oracle for this record |
-| `fault_campaign` | `PENDING` design — expected to mirror the existing RTSP fault lanes (`docs/rtsp_reordered_cadence.md`-style campaigns): handshake failure, certificate mismatch against both the pinned cert and the public-root fallback, mid-session renegotiation refusal (FSS does not need or want renegotiation), truncated/corrupted TLS records, and timeout/cancellation through Asupersync's region ownership |
-| `platform_matrix` | Linux first (matches the site-node deployment target in the plan's Deployment section); macOS only if `VIT-007`'s entropy-backend gap closes first, since this record's entropy authority depends on it |
-| `admission_gate` | `scripts/qualify.sh` once the boundary crate and its tests exist; this record alone does not pass it and is not release evidence |
-| `expiry_or_requalification_trigger` | Any of: a security advisory against `rustls`, `rustls-rustcrypto`, or `webpki-roots`; `rustls-rustcrypto` reaching (or being abandoned short of) a stable release; a version bump in any of the three; discovery of unsafe code, a build script, or a native link in the resolved closure that was not expected above. Per `DEPENDENCY_CONSTITUTION.md` §8, any of these blocks or quarantines — it does not silently upgrade. |
+| `source_repository_or_distribution` | Verified via real `cargo add` + `cargo fetch` + `cargo metadata --locked --offline --format-version 1` from `registry+https://github.com/rust-lang/crates.io-index`: `rustls` (`https://github.com/rustls/rustls`), `rustls-rustcrypto` (`https://github.com/RustCrypto/rustls-rustcrypto`), `webpki-roots` (`https://github.com/rustls/webpki-roots`). |
+| `exact_revision_or_version` | `rustls = 0.23.46`; `rustls-rustcrypto = 0.1.0-pre.0` (only crates.io release; pre-release); `webpki-roots = 1.0.12`. Resolved on `nightly-2026-08-31` (`rustc 1.100.0-nightly (908501772 2026-08-30)`). |
+| `content_digest` | Exact `Cargo.lock` package SHA-256 checksums: `rustls@0.23.46` = `48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf`; `rustls-rustcrypto@0.1.0-pre.0` = `c2856ab13701744c79101d343f8cebb5164eec3aafcf3ee1867b5b6033587daa`; `webpki-roots@1.0.12` = `7265c9301c16a8711c992c2d8da90ee77ef54b1ed51482d6dfeb00dc756b1297`. Full `Cargo.lock` SHA-256: `sha256:e9244a424ed1589cc7eb1b83351f7eba2524c2bf48527a14ab78bfee0b86d1e7` (Variant A: literal VIT-026 `cargo add`); `sha256:573395867397be28711a2ca92b6e7f69283cb4f802b0eecaae535a7063a083aa` (Variant B: `default-features = false` on all three). |
+| `license_digest` | Canonical SHA-256 over sorted `name@version + SPDX + on-disk LICENSE* SHA-256` table: `sha256:b0abba182c978ef19a65a266856bb679a8261317a7305f609f6822a15a9eaf09` (all 97 `cargo metadata` packages); `sha256:a9042d4933b1943bdc4d17bd65a97d256d4d05ef59a0135dfc0cc0e6b2c4733a` (74 compiled `x86_64-unknown-linux-gnu` packages; `sha256:b1ef8acbd23eeac6d3d9e336b8bce4a62392c1cb34fc491be49647e82a8186d4` for 76 compiled all-targets). **Primary licenses (cross-checked against on-disk `LICENSE*` files):** `rustls@0.23.46` = `Apache-2.0 OR ISC OR MIT`; `rustls-rustcrypto@0.1.0-pre.0` = `MIT OR Apache-2.0`; **`webpki-roots@1.0.12` = `CDLA-Permissive-2.0`** (corrects prior unverified expectation of Apache-2.0/MIT dual). Compiled Linux closure distribution (74 crates, zero missing on-disk license files): `MIT OR Apache-2.0` (32), `Apache-2.0 OR MIT` (30), `BSD-3-Clause` (4: `curve25519-dalek`, `ed25519-dalek`, `subtle`, `x25519-dalek`), `MIT/Apache-2.0` (3), `ISC` (2: `rustls-webpki`, `untrusted`), `Apache-2.0 OR ISC OR MIT` (1: `rustls`), `CDLA-Permissive-2.0` (1: `webpki-roots`), `(MIT OR Apache-2.0) AND Unicode-3.0` (1: `unicode-ident`). Non-Linux compiled adds `fiat-crypto` (`MIT OR Apache-2.0 OR BSD-1-Clause`) and `r-efi@6.0.0` (`MIT OR Apache-2.0 OR LGPL-2.1-or-later`, no bundled `LICENSE` file on disk). Weak-feature lockfile-only `ring@0.17.14` adds `Apache-2.0 AND ISC`. |
+| `feature_set` | **Variant A (literal VIT-026 `cargo add`):** `rustls = ["std", "tls12"]` (`tls12` pulled in by `rustls-rustcrypto`'s default feature set), `rustls-rustcrypto = ["alloc", "default", "std", "tls12", "zeroize"]`, `webpki-roots = []`, `rustls-webpki = ["alloc", "std"]`. **Variant B (strict `default-features = false` per §5.2):** `rustls = ["std"]`, `rustls-rustcrypto = ["alloc", "std", "zeroize"]`, `webpki-roots = []`, `rustls-webpki = ["alloc", "std"]`. Disabling `tls12` in Variant B does **not** shrink the crate count (identical 74 compiled Linux / 97 metadata crates). Neither variant enables `rustls/ring`, `rustls/aws-lc-rs`, `rustls/logging`, or `rustls/read_buf`. |
+| `transitive_closure_digest` | **Variant A (`cargo metadata` all-targets, 97 pkgs / 39 new beyond `asupersync_closure`):** `sha256:2263ca68b178c6ecdd4c76cdc5f2e40378c0f9e272dabc09dedb061e598d00bc` (Variant B: `sha256:9a1030a3e197596690849175185eff5f057558f1fa63655a32b34e62fc5e7260`). **Compiled `cargo tree -e normal,build` (`x86_64-unknown-linux-gnu`, 74 pkgs / 25 new beyond `asupersync_closure`):** Variant A `sha256:55f71f30f87d2e8f00c6595d1da6300ca6f43379779f144840e2cfd7bb7aba12` (Variant B: `sha256:5085902c4a0e9ec20c32e5e691c87e2e4c298a793dcbc3b2d00a7ba7b4b14d0e`); **compiled all-targets (76 pkgs / 25 new):** Variant A `sha256:39aed0d6ebbe037d8df61e6d10d4b21f16a44876bc314a95fca98db32086bc8f` (Variant B: `sha256:25fb5ecff745509d0e7b280df9c7c5a7449d914e1cbe272436ee1a3168aee3e5`). **Critical finding:** 21 packages appear in `Cargo.lock` and `cargo metadata` (including `ring@0.17.14`, `cc@1.11.3`, `find-msvc-tools@0.1.15`, `shlex@2.0.1`, `getrandom@0.2.17`, `wasi@0.11.1`, `windows-sys@0.52.0`, `windows-targets@0.52.6`, 8 `windows_*@0.52.6`, `serdect`/`serde*`/`syn@3.0.10`) solely via Cargo weak-feature edges (chiefly `rustls-webpki`'s `alloc = ["ring?/alloc", ...]`) and are not compiled by `cargo tree`. Zero forbidden crates (`tokio`, `openssl`, etc.) appear. **25 new compiled crates:** `base16ct`, `crypto-bigint`, `crypto-primes`, `ecdsa`, `elliptic-curve`, `ff`, `group`, `hkdf`, `p256`, `p384`, `paste`, `pkcs1`, `primefield`, `primeorder`, `rfc6979`, `rsa`, `rustls`, `rustls-pki-types`, `rustls-rustcrypto`, `rustls-webpki`, `sec1`, `untrusted`, `webpki-roots`, `wnaf`, `x25519-dalek`. |
+| `build_script_presence` | **Compiled Linux closure: 8 `build.rs` crates (2 NEW beyond `asupersync_closure`):** `rustls@0.23.46` (13 lines, SHA-256 `380b9a051325baa7d4957bd9a4f1a637c27a663610b1b502f9524530f6995f4d`, emits `cargo:rustc-cfg=read_buf` only under nightly+`read_buf`; no-op under `std`) and **`paste@1.0.15`** (38 lines, `rustc-check-cfg`, pulled unconditionally by `rustls-rustcrypto`); plus 6 already in `asupersync_closure` (`curve25519-dalek@5.0.0`, `getrandom@0.4.3`, `libc@0.2.191`, `num-traits@0.2.19`, `proc-macro2@1.0.107`, `quote@1.0.47`). **`cargo metadata` adds 11 weak-feature-only `build.rs` crates (19 total):** `ring@0.17.14` (1,044 lines, native C/asm builder), `serde@1.0.229`, `serde_core@1.0.229`, and 8 `windows_*@0.52.6` crates. |
+| `proc_macro_presence` | **Compiled Linux closure: 2 `proc-macro` crates (1 NEW beyond `asupersync_closure`):** **`paste@1.0.15`** (archived/unmaintained upstream proc-macro crate, `RUSTSEC-2024-0436`, pulled unconditionally by `rustls-rustcrypto@0.1.0-pre.0` for `impl_kx!` identifier pasting) and `curve25519-dalek-derive@0.1.1` (already in `asupersync_closure`). **`cargo metadata` adds 1 weak-feature-only proc-macro (3 total):** `serde_derive@1.0.229`. |
+| `unsafe_surface_must_be_none_for_fss_and_audited_for_dependencies` | N/A for FSS crates (no workspace crate modified). Empirical scan of every `.rs` file in `src/` across all resolved crates: **primary crates** — `rustls@0.23.46`: `0` `unsafe` (does not declare `#![forbid(unsafe_code)]`), `webpki-roots@1.0.12`: `0` `unsafe`, **`rustls-rustcrypto@0.1.0-pre.0`: `1` `unsafe`** (`src/misc.rs:9` `core::mem::transmute` in `const_concat_slices!`). **25 NEW compiled Linux crates beyond `asupersync_closure`:** 5 crates / 25 total `unsafe` sites, `0` inline `asm!`, `0` `extern "C"`, `0` `#[link]` (`crypto-bigint@0.7.11`: 14, `base16ct@1.0.0`: 4, `elliptic-curve@0.14.3`: 4, `rustls-pki-types@1.16.0`: 2, `rustls-rustcrypto@0.1.0-pre.0`: 1). **All 74 compiled Linux crates:** 31 crates / 1,436 `unsafe` sites (including 5 `asupersync_closure` crates with inline `asm!`: `cmov`: 3, `cpufeatures`: 1, `getrandom@0.4.3`: 9, `sha2`: 6, `zeroize`: 1). **Full 97-pkg `cargo metadata`:** 42 crates / 5,630 `unsafe` sites due to weak-feature-only `windows-sys@0.52.0` (3,409), `ring@0.17.14` (210, 35 `extern "C"`, 1 `#[link]`), `find-msvc-tools@0.1.15` (55), `getrandom@0.2.17` (54), `cc@1.11.3` (34), `shlex@2.0.1` (6). |
+| `native_link_surface_must_be_none` | **BLOCKER (SPLIT BETWEEN COMPILED GRAPH AND `Cargo.lock`/`cargo metadata`):** In the *compiled* graph (`cargo tree -e normal,build`, 74 Linux / 76 all-targets): `none` (`0` `links != null`, `0` `.c`/`.S`/`.asm`/`.a`/`.lib` files, `0` `cargo:rustc-link-*` directives). **However, in `Cargo.lock` and `cargo metadata --locked --offline --format-version 1`** (even with `--filter-platform x86_64-unknown-linux-gnu`), `rustls-webpki@0.103.17`'s weak feature `alloc = ["ring?/alloc", "pki-types/alloc"]` places **`ring@0.17.14`** (`links = "ring_core_0_17_14_"`, 152 native C/asm/header files, `cargo:rustc-link-lib=static`), `cc@1.11.3` (2 C/C++ files), and 8 `windows_*@0.52.6` static import-lib crates into the locked resolution and emits a normal (`kind: null`) `rustls-webpki -> ring` edge. This trips `scripts/dependency_constitution_checker.py` (`ERR-DEP-CONST-METADATA-VIOLATION-001`) immediately. |
+| `runtime_or_thread_surface` | Empirically verified `none` across `src/` of all 3 primary crates and all 25 new compiled crates: `0` async runtimes (`tokio`, `async-std`, `smol`, `rayon`, `glommio`, `monoio`), `0` `std::thread`, `0` `std::process`, `0` dynamic loading (`libloading`/`dlopen`). `rustls@0.23.46` is a synchronous byte-buffer TLS state machine; helper wrappers touching `std::net::TcpStream` (`src/stream.rs:286`) and `std::fs::File` (`src/key_log_file.rs:5`) are unused by a buffer-driven FSS boundary crate. |
+| `network/filesystem/clock/entropy authority` | **BLOCKER (`DEP-INV-005` VIOLATION AS RESOLVED):** Verified directly in released `rustls-rustcrypto@0.1.0-pre.0`: `getrandom::SysRng` is invoked ambiently in **`src/lib.rs:67`** (`Provider::fill`), **`src/kx.rs:19`** (`X25519::start`), **`src/kx.rs:66`** (`SecP256R1`/`SecP384R1` via `impl_kx!`), and **`src/sign.rs:32`** (`GenericRandomizedSigner::sign`). Moreover, `rustls@0.23.46` stores `SecureRandom` and `SupportedKxGroup` as `&'static` process-lifetime trait objects with no per-connection/task `Cx` parameter. `rustls@0.23.46` defaults to ambient `UnixTime::now()` (`std::time::SystemTime`), though it supports explicit `TimeProvider` injection via `with_time_provider`. No unexpected network/filesystem authority in the buffer-driven path. |
+| `semantic_owner` | A new, narrow FSS boundary crate or module (not yet created; blocked on ADR-0014 re-decision) that owns "TLS session over a socket FSS already controls," analogous to how `fss_reference::rtsp::client` owns the plaintext RTSP session today. `rustls` itself is never called directly from a capture-plan or CLI binary. |
+| `replacement_prohibition` | Camera-facing TLS routes only (RTSPS, HTTPS ONVIF, cloud-VMS HTTPS). This record does not authorize using `rustls`/`rustls-rustcrypto` for Ed25519 lease signing (D2(b)), footage encryption at rest (D2(c)), or any other FSS boundary; each of those needs its own `DEP-*` record even if it reuses a `RustCrypto`-family primitive. |
+| `reference_oracle` | A loopback TLS fixture server (to be built alongside the boundary crate after ADR-0014 resolves the blockers below) presenting a known certificate, exercised the same way FSS's existing loopback RTSP/ONVIF fixtures are; no vendor camera or live console is a reference oracle for this record. |
+| `fault_campaign` | Gated on ADR-0014 re-decision and boundary-crate creation (not part of the VIT-026 cargo resolution run). Planned scope mirrors the existing RTSP fault lanes (`docs/rtsp_reordered_cadence.md`): handshake failure, certificate mismatch against pinned cert and public-root fallback, mid-session renegotiation refusal, truncated/corrupted TLS records, entropy exhaustion/revocation, and timeout/cancellation through Asupersync's region ownership. |
+| `platform_matrix` | Linux first (`x86_64-unknown-linux-gnu`, matching the site-node deployment target); macOS only if `VIT-007`'s entropy-backend gap closes first, since this record's entropy authority depends on it. |
+| `admission_gate` | `scripts/qualify.sh` once ADR-0014 resolves the 4 VIT-026 blockers and the boundary crate + tests exist; this record is **not admitted** and is not release evidence. |
+| `expiry_or_requalification_trigger` | Any of: a security advisory against `rustls`, `rustls-rustcrypto`, `webpki-roots`, or transitive crates (note `paste@1.0.15` is already archived/unmaintained upstream under `RUSTSEC-2024-0436`); `rustls-rustcrypto` reaching (or being abandoned short of) a stable release; a version bump in any of the three; discovery of unsafe code, a build script, or a native link in the resolved closure that was not expected above. Per `DEPENDENCY_CONSTITUTION.md` §8, any of these blocks or quarantines — it does not silently upgrade. |
+
+## VIT-026 Offline Resolution Audit & Constitutional Verdict (2026-11-23 UTC)
+
+**Verdict: RETURNED TO ADR-0014 — NOT ADMITTED.**
+
+The real offline cargo resolution required by VIT-026 (`fss-vit026-dep-tls-001-resolution-4gm7h`)
+succeeded with zero network access on `cargo metadata --locked --offline --format-version 1` and
+`cargo tree --locked --offline` on the pinned toolchain (`nightly-2026-08-31`, `rustc 1.100.0-nightly (908501772 2026-08-30)`,
+`cargo 1.100.0-nightly (e8cb624d5 2026-08-22)`). Full machine-readable evidence — including every
+resolved package's version, `Cargo.lock` checksum, SPDX + on-disk `LICENSE*` SHA-256, feature set,
+build-script/proc-macro/unsafe/native-link census, and compiled-vs-metadata diff for both Variant A
+(literal `cargo add`) and Variant B (`default-features = false` on all three crates) — is retained in
+[`DEP-TLS-001-rustls-resolution-2026-11-23.json`](./DEP-TLS-001-rustls-resolution-2026-11-23.json).
+
+Per `DEPENDENCY_CONSTITUTION.md` §2.4, §5.3, §8, and VIT-026's contract ("if the resolved transitive
+closure turns out not to be 'small, Rust-only', or any unexpected unsafe/build-script/native-link
+surface appears, stop and return to ADR-0014 rather than quietly accepting it"), this resolution is
+**not accepted** and is **returned to ADR-0014** for four concrete, empirically proven reasons:
+
+1. **`BLK-TLS-001` — Weak-feature `ring@0.17.14` (C/asm native-link) contamination of `Cargo.lock` and `cargo metadata`:**
+   `rustls-webpki@0.103.17` declares `alloc = ["ring?/alloc", "pki-types/alloc"]`. Even with
+   `rustls` `default-features = false, features = ["std"]`, Cargo places `ring@0.17.14` (`links = "ring_core_0_17_14_"`,
+   152 C/asm/header files, 1,044-line `build.rs`), `cc@1.11.3`, `find-msvc-tools@0.1.15`, `shlex@2.0.1`,
+   `getrandom@0.2.17`, `wasi@0.11.1`, `windows-sys@0.52.0`, `windows-targets@0.52.6`, and 8 `windows_*@0.52.6`
+   import-lib crates into `Cargo.lock` and emits a normal (`kind: null`) `rustls-webpki -> ring` edge
+   in `cargo metadata --locked --offline --format-version 1` (even under `--filter-platform x86_64-unknown-linux-gnu`).
+   Although `cargo tree -e normal,build` confirms `ring` is not compiled, `scripts/dependency_constitution_checker.py`
+   audits `cargo metadata` and fails closed on `links != null`, `custom-build`, and unallowlisted crates.
+2. **`BLK-TLS-002` — Ambient OS entropy in released `rustls-rustcrypto@0.1.0-pre.0` (`DEP-INV-005`):**
+   `getrandom::SysRng` is invoked directly in `src/lib.rs:67`, `src/kx.rs:19,66`, and `src/sign.rs:32`,
+   and `rustls@0.23.46`'s `CryptoProvider` hooks are `&'static` process-lifetime objects without task/`Cx` context.
+3. **`BLK-TLS-003` — Closure size, build scripts, and archived proc-macro (`§2.4(5)`, `§5.3`):**
+   Even with `default-features = false` on `rustls-rustcrypto`, the compiled Linux closure is **74 crates**
+   (**25 new** beyond `asupersync_closure`; **97** in `cargo metadata`), unconditionally pulling `rsa`,
+   `crypto-bigint`, `crypto-primes`, `p256`, `p384`, `ed25519-dalek`, `x25519-dalek`, 2 new `build.rs`
+   crates (`rustls@0.23.46`, `paste@1.0.15`), 5 new crates with 25 `unsafe` sites (including avoidable
+   `core::mem::transmute` in `rustls-rustcrypto/src/misc.rs:9`), and the archived/unmaintained proc-macro
+   crate **`paste@1.0.15`** (`RUSTSEC-2024-0436`).
+4. **`BLK-TLS-004` — Unaudited pre-release provider and license discrepancy:**
+   `rustls-rustcrypto@0.1.0-pre.0` is an unaudited pre-release whose packaged `README.md` states
+   *"USE THIS AT YOUR OWN RISK! DO NOT USE THIS IN PRODUCTION"*. Additionally, `webpki-roots@1.0.12`
+   is licensed `CDLA-Permissive-2.0` (not the previously anticipated Apache-2.0/MIT dual license).
+
+`rustls` and `webpki-roots` therefore remain in `architecture/dependency_allowlist.toml`'s
+`[exception_candidates]` table (no allowlist mutation). Re-opening ADR-0014 should choose explicitly
+between: (a) a minimal FSS-owned scoped pure-Rust `CryptoProvider` over already-audited `asupersync_closure`
+primitives + `p256`/`x25519-dalek`/`hkdf` with `Cx`-scoped entropy (building on the `experiments/unifi_tls_scoped_entropy_lab`
+findings, removing `rustls-rustcrypto`, `paste`, `rsa`, and ambient `SysRng`) paired with a documented
+constitution-checker / `rustls-webpki` resolution for weak-feature `ring?/alloc`; or (b) waiting for a
+stable, audited `rustls-rustcrypto` release with pluggable entropy and no `paste`, plus the `rustls-webpki`
+weak-feature fix.
 
 ## Next concrete step
 
@@ -113,11 +166,12 @@ role with a disposable P-256 certificate and task-owned Asupersync transport;
 this is not an independent client or a camera session. This does not change
 provider admission or the registry decision.
 
-Whoever picks up VIT-016 should start by running the `PENDING` command above on a qualification
-branch, attaching its output to this record, and only then writing the boundary crate against a
-real, pinned closure. This record's job was to make every required field explicit and to make clear
-which of them are already settled by ADR-0014 (the provider choice) versus which need real tooling
-(everything else) — not to shortcut the second group.
+Whoever picks up VIT-016 must first resolve the four blockers returned to `ADR-0014` in
+`## VIT-026 Offline Resolution Audit & Constitutional Verdict (2026-11-23 UTC)` above (either via an
+amended ADR selecting a scoped FSS-owned pure-Rust provider plus resolving `rustls-webpki`'s
+`ring?/alloc` metadata edge, or via a future audited `rustls-rustcrypto` release that eliminates
+ambient `getrandom::SysRng`, `paste`, and the weak-feature metadata violation), and only then
+write the boundary crate against an admitted, pinned closure.
 
 ### Isolated Asupersync 0.6 acceptor observation (2026-11-05)
 
