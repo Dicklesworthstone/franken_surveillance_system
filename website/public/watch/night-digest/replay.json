@@ -1,0 +1,80 @@
+{
+  "schema": "fss.website.night_digest.v1",
+  "site": "site:juniper-house",
+  "fps": 8,
+  "sceneSha256": "094e0ccabd9bc09b67876e15d3f6191a0a0b32f5c6d4d1f804bb3a2a14a4c35d",
+  "model": "ea6e5256acbc2915ed4c751c898f49d85b3c9d4322eea048cc5be0ae75e235d7",
+  "captureSha256": "d8947e0cea5dc2fb58d2f208619cfaa1574735eeb1f32a27d0605c1ce3983bbf",
+  "dropoutReplaySha256": "3391ac7075148082b8847ec7205c56046ffce2f3b09c9b876001289e981a51ac",
+  "dropoutMovieSha256": "0b79469806e80cec396d8f690c6bdb1e677d5b46c8ab07a261005f279328012a",
+  "dropoutMovieBytes": 1900887,
+  "afterHoursSourceSha256": "3bb59dd4335b59a5e774a8de1b89b2918ed961dc313f640138cb95867a45d907",
+  "wildlifeSourceSha256": "7159c0b0939bfd6ab4786c40da68a4c3f30d5d01db4defbf5c54587dc907a714",
+  "morningAnchor": {
+    "schema": "fss.evidence_anchor.v1",
+    "deploymentId": "site:juniper-house",
+    "observationEpoch": 0,
+    "capsuleSequence": 14,
+    "authorityRoot": "sha256:b5f0fc61e4b35daa08a93f217a282626c57fe2406f4a90ae4ad5371d4d9b27ad",
+    "deviceGeneration": "fss-na:79c21592183cb32d7a42ccebf16c485e148930ca29438af0f51c8b71b6214d3c",
+    "streamGeneration": "fss-na:e15acca828a8a061a4f6560b8bd243bb0b1e01b742c27d188366973fd297cd7d",
+    "schemaEpoch": 1,
+    "policyEpoch": 1,
+    "adapterEpoch": 0,
+    "modelGeneration": null,
+    "calibrationGeneration": null,
+    "graphGeneration": null,
+    "searchGeneration": null
+  },
+  "encounters": {
+    "afterHours": {
+      "eventId": "event:watch:debcd630c5eaa5e61d9df9227352446ffbb3369e692ec3982cbb48a66f791b7b",
+      "importIdentity": "sha256:8e1409968181e63154db2085f5d74aa6f7bc74e81b076c120fa91515faed16af",
+      "importSequence": 3,
+      "watchSequence": 5,
+      "stillSeconds": 7.0
+    },
+    "deliveryDropout": {
+      "importIdentity": "sha256:2ffc2e1d2b71918e3edb9bdcb3056c3b7401deba439c1b951175079037972e18",
+      "importSequence": 8,
+      "watchSequence": 9,
+      "stillSeconds": 2.875,
+      "gapStartSeconds": 3.0,
+      "gapEndSeconds": 5.0
+    },
+    "wildlife": {
+      "eventId": "event:watch:7dea177e9c88570751c0f788510da6a9e9a5fcc07beec45469de2d2f29e3ce34",
+      "importIdentity": "sha256:dcc2e37fb1adffe7be2166cf26592eef86a71af3b339726cbb47d2e55bc7ac0e",
+      "importSequence": 12,
+      "watchSequence": 14,
+      "stillSeconds": 1.25
+    }
+  },
+  "reviewBytes": {
+    "morningBriefBytes": 73834,
+    "verifiedStillsBytes": 87971,
+    "digestWithStillsBytes": 161805,
+    "nativeLedgerReadBytes": 142084,
+    "rawThreeEncountersVideoBytes": 4061298
+  },
+  "files": {
+    "after-hours-import.txt": "32c5a19d5d71c49e2e04fc30ac0fff925278b5d893d1e14603b40d12a5ee2477",
+    "after-hours-still.jpg": "70e8cf53fc70ff24db2069f39d3ee11e1b7816b2cc6178c1af5cbc2816317d18",
+    "after-hours-still.txt": "2bca31931cddbca2606dbeb7f58ae7bfc687b5785c34d7c5ce4aae950ff840ff",
+    "after-hours-watch.json": "cab0c85c25bdb7cee762bac403ed74f99e3ce87d14a545a9257c040cd2f58a7c",
+    "after-hours.mp4": "46d6ff6b1c9459e062722f975d80d69515cd35ee8f0dffe4a32ea5129372587d",
+    "delivery-before-gap.jpg": "5bc8398aa341c734afd7371bcd65d204203fb922ac97ae846da98b7cfa446f8e",
+    "delivery-before-gap.txt": "42975d30381723cafd8790992232ed1ba4c0b3b9b406c272b28e14d66fe1e036",
+    "delivery-dropout-import.txt": "121a4ef029dab51b8ddcb97bb7c0b265e99ee5c2f29e6190337c920af5c526ac",
+    "delivery-dropout-movie.txt": "7b5127d15bb352c6cda51c3aab4c6129753cb2393f113845d47b9fc472853cca",
+    "delivery-dropout-watch.json": "c267eafbfb311f36284af5b6ebfb4c7849915e37048cb4042d1a770dee8ae24a",
+    "morning-brief.json": "9d698008ea328d7cde65a3b14c266edc01aebfa033bcfdfdc31e8f043b338369",
+    "morning-doctor.json": "dd04676d6f0d800f58358b6767bf5639c338764b3978c824b143ba1335b5e064",
+    "morning-pulse-refused.json": "2fca9b822cd42d06d777754b93d784bd579f8645c9d03ac569ff0781868c2152",
+    "wildlife-import.txt": "727e6cc304c62aaa466a3ed5c65064d17b012eca1d32c87e7d7255e4118fec9d",
+    "wildlife-still.jpg": "8b70c08be3c6c69ecbc2dfc3d051f63ad27eaca59f379120a016299dafeceb99",
+    "wildlife-still.txt": "3fa52fa9d706f506fd222d3d206daa3adcebc28365eef036d1006e9aa07b1fe6",
+    "wildlife-watch.json": "3e00f200b02b6a4f9abec9e66335c817e2ef5a1bb49b19865e6395324d8752e4",
+    "wildlife.mp4": "073cf747c650966aaf2e11bdea26b5b4705e145a68dc4990e101ae1fd600c201"
+  }
+}

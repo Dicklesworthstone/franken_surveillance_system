@@ -59,6 +59,7 @@ export const CHAPTERS = [
       ["agent", "A briefing with a budget"],
       ["evidence-read", "Spend one evidence read"],
       ["handoff-change", "Return to a changed case"],
+      ["night-digest", "Review a night in three moments"],
       ["effects", "Acting inside its grants"],
     ],
   },

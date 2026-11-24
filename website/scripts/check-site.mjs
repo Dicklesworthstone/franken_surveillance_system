@@ -13,6 +13,7 @@ import { chromium } from "playwright-core";
 import { checkDeliveryDropout } from "./check-delivery-dropout-browser.mjs";
 import { checkEvidenceRead } from "./check-evidence-read-browser.mjs";
 import { checkHandoffChange } from "./check-handoff-change-browser.mjs";
+import { checkNightDigest } from "./check-night-digest-browser.mjs";
 
 const origin = process.argv[2];
 if (!origin) throw Error("Pass the URL of a running copy of the site.");
@@ -65,7 +66,7 @@ try {
     const { page, errors } = await open(context);
     assert.equal(await page.locator("h1").count(), 1, `one h1 at ${width}`);
     assert.ok(await page.locator("h1").isVisible(), `h1 visible at ${width}`);
-    for (const id of ["minute", "how", "inputs", "fusion", "coverage", "belief", "agent", "evidence-read", "handoff-change", "effects", "record", "status"])
+    for (const id of ["minute", "how", "inputs", "fusion", "coverage", "belief", "agent", "evidence-read", "handoff-change", "night-digest", "effects", "record", "status"])
       assert.equal(await page.locator("#" + id).count(), 1, `section #${id}`);
     await page.evaluate(async () => {
       for (let y = 0; y < document.documentElement.scrollHeight; y += 700) {
@@ -690,6 +691,8 @@ try {
   pass("The handoff exhibit displays only changed fields, native invalidations, and valid proof links across both anchors.");
   await checkEvidenceRead(browser, origin);
   pass("The evidence-read exhibit compares charged vs delivered bytes across sufficient and exhausted native budgets.");
+  await checkNightDigest(browser, origin);
+  pass("The night-digest exhibit links all three encounters, the dropout camera gap, explicit unknowns, and review bytes.");
 
   console.log(done.map((line) => "ok  " + line).join("\n"));
 } finally {

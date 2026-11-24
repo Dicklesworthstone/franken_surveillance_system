@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { readDeliveryDropout } from "../../lib/watch/delivery-dropout.mjs";
 import { readEvidenceRead } from "../../lib/watch/evidence-read.mjs";
 import { readHandoffChange } from "../../lib/watch/handoff-change.mjs";
+import { readNightDigest } from "../../lib/watch/night-digest.mjs";
 import { stamp } from "../../lib/watch/take";
 import { BeliefSum, ByteCheck, ClockStrip, FusionBench, SeekLink } from "./Benches";
 import { CHAPTERS } from "./chapters";
@@ -11,6 +12,7 @@ import FilmFrame from "./FilmFrame";
 import HandoffChange from "./HandoffChange";
 import LightsWipe from "./LightsWipe";
 import { AlertRun, Briefing, CoverageRuns, Custody, Detector, FusionRuns, Matches } from "./Measured";
+import NightDigest from "./NightDigest";
 import { Badge, Chapter, Drawer, Figure, Section, standingLabel } from "./ui";
 import ViewZoomBench from "./ViewZoomBench";
 
@@ -439,6 +441,14 @@ export default function Story({ summary, story, native, architecture, status }) 
         <HandoffChange
           replay={readHandoffChange(
             join(process.cwd(), "public/watch/handoff-change"),
+            join(process.cwd(), "public/watch/intrusion"),
+          )}
+        />
+
+        <NightDigest
+          replay={readNightDigest(
+            join(process.cwd(), "public/watch/night-digest"),
+            join(process.cwd(), "public/watch/delivery-dropout"),
             join(process.cwd(), "public/watch/intrusion"),
           )}
         />
