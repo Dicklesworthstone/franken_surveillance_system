@@ -926,8 +926,11 @@ class TestSchemaConstitution(unittest.TestCase):
         # and event revision comparison retain their canonical tags in their schema rows.
         # Add FSS-132 remote provider fault schedule and simulator report domains,
         # canonical ATP lifecycle transfer-id, journal-record, and receipt domains,
-        # and FSS-115 CMAF segment receipt domain.
-        self.assertEqual(result["digestDomainCount"], 1070)
+        # FSS-115 CMAF segment receipt domain, SLO-COST-001/002, SLO-QUERY-001,
+        # SLO-INGEST-001, SLO-QUIESCENCE-001, SLO-CONTINUITY-001, FSS-080 perception eval,
+        # SLO-QUALITY-001, SLO-RECALL-001, SLO-FALSE-ALERT-001, VIT-010 rights leases,
+        # SLO-AGENT-* qualification domains, and TEST-MODEL-QUALITY-001 domains.
+        self.assertEqual(result["digestDomainCount"], 1128)
 
         # Continuation cursor is verified implemented
         implemented_names = {s["name"] for s in result["schemas"] if s["status"] == "implemented"}
@@ -1538,8 +1541,11 @@ class TestSchemaConstitutionCrossReviewRegressions(unittest.TestCase):
         # and event revision comparison retain their canonical tags in their schema rows.
         # Add FSS-132 remote provider fault schedule and simulator report domains,
         # canonical ATP lifecycle transfer-id, journal-record, and receipt domains,
-        # and FSS-115 CMAF segment receipt domain.
-        self.assertEqual(result["digestDomainCount"], 1070)
+        # FSS-115 CMAF segment receipt domain, SLO-COST-001/002, SLO-QUERY-001,
+        # SLO-INGEST-001, SLO-QUIESCENCE-001, SLO-CONTINUITY-001, FSS-080 perception eval,
+        # SLO-QUALITY-001, SLO-RECALL-001, SLO-FALSE-ALERT-001, VIT-010 rights leases,
+        # SLO-AGENT-* qualification domains, and TEST-MODEL-QUALITY-001 domains.
+        self.assertEqual(result["digestDomainCount"], 1128)
         # 36 = 28 + fss.sensor_tamper_status.v1 (owner SensorTamperStatus, fss-2uftm)
         # + fss.agent_operations.v1 / fss.agent_views.v1 / fss.agent_request_envelope.v1
         #   (owners AgentOperation / AgentView / AgentRequestEnvelope, fss-x4a.30.83.17-40)

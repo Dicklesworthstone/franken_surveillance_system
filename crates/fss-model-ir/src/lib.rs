@@ -24,6 +24,8 @@ pub mod invocation;
 /// Model qualification, shadow evaluation, authorized activation, and rollback (FSS-074).
 pub mod lifecycle;
 pub mod memory;
+/// Registered proof family `TEST-MODEL-QUALITY-001` (`fss-x4a.28.11`, mandatory before `GATE-080`).
+pub mod model_quality_proof;
 pub mod node;
 /// Bounded offline ONNX conversion; no external execution, downloads or model activation.
 pub mod onnx;
@@ -34,6 +36,8 @@ pub mod open_vocab_verifier;
 pub mod openset_novelty;
 /// Machine-readable operator dtype/layout/alias/numeric semantics and checked resource formulas (`MODEL-OPERATOR-001`).
 pub mod op_semantics;
+/// Held-out perception cascade evaluation harness (`FSS-080` / `WP-090`).
+pub mod perception_eval_harness;
 pub mod port;
 /// Quantized model generations, pure-Rust weight packing/MatMul, and calibration receipts (FSS-146).
 pub mod quantization;
@@ -44,6 +48,12 @@ pub mod scheduler;
 pub mod shape_inference;
 /// Deterministic `SLO-DETECT-001` first-event-hypothesis cascade qualification & `GATE-060` verifier (`fss-x4a.30.59`).
 pub mod slo_detect_001;
+/// Deterministic `SLO-FALSE-ALERT-001` benign-exposure false-alert qualification & `GATE-080` verifier (`fss-x4a.30.70`).
+pub mod slo_false_alert_001;
+/// Deterministic `SLO-RECALL-001` observable staged-threat recall qualification & `GATE-080` verifier (`fss-x4a.30.69`).
+pub mod slo_recall_001;
+/// Deterministic `SLO-QUALITY-001` sealed-corpus event AUPRC qualification & `GATE-080` verifier (`fss-x4a.30.68`).
+pub mod slo_quality_001;
 /// First pure-Rust multi-object tracker candidate integration contract (FSS-077).
 pub mod tracker_candidate;
 pub mod validator;
