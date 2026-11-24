@@ -14,6 +14,7 @@ mod oracle;
 mod recovery;
 mod repair;
 mod sealed_lineage;
+pub mod slo_ingest_001;
 mod store_pin;
 
 #[cfg(test)]
