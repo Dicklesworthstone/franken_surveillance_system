@@ -419,11 +419,11 @@ fn gate_080_rejects_all_17_quality_floor_tamper_drift_and_overclaim_classes() ->
         )));
 
     // 17. Duplicate trial_id inflation refused.
-    let mut dup_trials = base.raw_trials;
+    let mut dup_trials = base.raw_trials.clone();
     dup_trials[1].trial_id = dup_trials[0].trial_id.clone();
     dup_trials[1].trial_digest = dup_trials[1].compute_digest();
     let m17 = SloQuality001QualificationManifest::seal(
-        spec,
+        spec.clone(),
         dup_trials,
         SloQuality001PublicStatus::QualifiedScopedSealedCorpusFixture,
     )
@@ -435,8 +435,44 @@ fn gate_080_rejects_all_17_quality_floor_tamper_drift_and_overclaim_classes() ->
         Gate080QualityRejection::MetadataMismatch(s) if s.starts_with("duplicate_or_empty_trial_id:")
     )));
 
+    // 18. Per-trial raw-count vs claimed-rate forgery (0 true positives while claiming 1.0 recall
+    //     or impossible true_positives > observable_threat_count) refused fail-closed!
+    let mut forged_rate_trials = base.raw_trials.clone();
+    forged_rate_trials[0].true_positives = 0;
+    forged_rate_trials[0].trial_digest = forged_rate_trials[0].compute_digest();
+    let m18 = SloQuality001QualificationManifest::seal(
+        spec.clone(),
+        forged_rate_trials,
+        SloQuality001PublicStatus::QualifiedScopedSealedCorpusFixture,
+    )
+    .map_err(std::io::Error::other)?;
+    let v18 = verify_gate_080_slo_quality_001(&m18, &expected, VERIFY_NOW_NS);
+    assert!(!v18.is_qualified());
+    assert!(v18.rejections.iter().any(|r| matches!(
+        r,
+        Gate080QualityRejection::StatisticsMismatch(s)
+            if s.starts_with("nominal_trial_count_rate_inconsistency:")
+    )));
+
+    let mut impossible_counts = base.raw_trials;
+    impossible_counts[0].true_positives = impossible_counts[0].observable_threat_count + 1;
+    impossible_counts[0].trial_digest = impossible_counts[0].compute_digest();
+    let m18b = SloQuality001QualificationManifest::seal(
+        spec,
+        impossible_counts,
+        SloQuality001PublicStatus::QualifiedScopedSealedCorpusFixture,
+    )
+    .map_err(std::io::Error::other)?;
+    let v18b = verify_gate_080_slo_quality_001(&m18b, &expected, VERIFY_NOW_NS);
+    assert!(!v18b.is_qualified());
+    assert!(v18b.rejections.iter().any(|r| matches!(
+        r,
+        Gate080QualityRejection::StatisticsMismatch(s)
+            if s.starts_with("nominal_trial_count_rate_inconsistency:")
+    )));
+
     println!(
-        "CAPLOG {{\"step\":\"gate_080_rejects_all_17_quality_floor_tamper_drift_and_overclaim_classes\",\"beadId\":\"{}\",\"sloId\":\"{}\",\"gateId\":\"{}\",\"rejectionClassesVerified\":17,\"outcome\":\"pass\"}}",
+        "CAPLOG {{\"step\":\"gate_080_rejects_all_17_quality_floor_tamper_drift_and_overclaim_classes\",\"beadId\":\"{}\",\"sloId\":\"{}\",\"gateId\":\"{}\",\"rejectionClassesVerified\":18,\"outcome\":\"pass\"}}",
         SLO_QUALITY_001_BEAD_ID, SLO_QUALITY_001_ID, SLO_QUALITY_001_GATE_ID,
     );
     Ok(())

@@ -1141,16 +1141,26 @@ pub fn verify_gate_080_slo_recall_001(
         return Err(SloRecall001Error::SemanticRegressionDetected { count: 1 });
     }
 
-    // Raw trial lab-digest & duplicate clip_id verification.
+    // Raw trial lab-digest, non-empty clip_id, score-range, and duplicate clip_id verification.
     let mut seen_clip_ids = BTreeSet::new();
     let mut slice_counts = std::collections::BTreeMap::<EvalScenarioSlice, (u32, u32)>::new();
     for t in &manifest.held_out_trials {
         if t.cascade_receipt_digest.is_laboratory() {
             return Err(SloRecall001Error::LabDigestRefused);
         }
+        if t.clip_id.trim().is_empty() {
+            return Err(SloRecall001Error::StatisticsMismatch("empty_clip_id"));
+        }
         if t.predicted_score_ppm > SCORE_PPM_SCALE {
             return Err(SloRecall001Error::StatisticsMismatch(
                 "predicted_score_exceeds_ppm_scale",
+            ));
+        }
+        if t.slice == EvalScenarioSlice::OccludedTamperedCameraDegraded
+            && t.ground_truth != ClipGroundTruth::UnobservableDegraded
+        {
+            return Err(SloRecall001Error::StatisticsMismatch(
+                "degraded_slice_ground_truth_mismatch",
             ));
         }
         if !seen_clip_ids.insert(t.clip_id.as_str()) {
@@ -1162,9 +1172,20 @@ pub fn verify_gate_080_slo_recall_001(
             entry.1 += 1;
         }
     }
+    if manifest.fault_trials.len() > RecallFaultRegime::ALL.len() {
+        return Err(SloRecall001Error::StatisticsMismatch(
+            "excess_or_duplicate_fault_regimes",
+        ));
+    }
+    let mut seen_fault_regimes = BTreeSet::new();
     for f in &manifest.fault_trials {
         if f.artifact_digest.is_laboratory() {
             return Err(SloRecall001Error::LabDigestRefused);
+        }
+        if !seen_fault_regimes.insert(f.regime) {
+            return Err(SloRecall001Error::StatisticsMismatch(
+                "duplicate_fault_regime",
+            ));
         }
     }
 
@@ -1186,12 +1207,13 @@ pub fn verify_gate_080_slo_recall_001(
         }
     }
 
-    // Independent statistics recomputation & verification against manifest claims.
+    // Independent statistics recomputation & NaN-safe verification against ALL manifest claims.
     let recomputed = compute_recall_slo_statistics(
         &manifest.release_contract,
         &manifest.held_out_trials,
         &manifest.fault_trials,
     )?;
+    let approx_eq_finite = |a: f64, b: f64| a.is_finite() && b.is_finite() && (a - b).abs() <= 1e-12;
     if recomputed.total_held_out_clips != manifest.statistics.total_held_out_clips
         || recomputed.total_observable_threats != manifest.statistics.total_observable_threats
         || recomputed.true_positives != manifest.statistics.true_positives
@@ -1204,12 +1226,20 @@ pub fn verify_gate_080_slo_recall_001(
             != manifest.statistics.degraded_false_certainty_count
         || recomputed.semantic_regression_count != manifest.statistics.semantic_regression_count
         || recomputed.fault_regimes_passed != manifest.statistics.fault_regimes_passed
-        || (recomputed.recall_clopper_pearson_lcb95
-            - manifest.statistics.recall_clopper_pearson_lcb95)
-            .abs()
-            > 1e-12
-        || (recomputed.recall_wilson_lcb95 - manifest.statistics.recall_wilson_lcb95).abs() > 1e-12
-        || (recomputed.event_auprc - manifest.statistics.event_auprc).abs() > 1e-12
+        || !approx_eq_finite(recomputed.point_recall, manifest.statistics.point_recall)
+        || !approx_eq_finite(
+            recomputed.recall_clopper_pearson_lcb95,
+            manifest.statistics.recall_clopper_pearson_lcb95,
+        )
+        || !approx_eq_finite(
+            recomputed.recall_wilson_lcb95,
+            manifest.statistics.recall_wilson_lcb95,
+        )
+        || !approx_eq_finite(
+            recomputed.benign_false_alert_rate,
+            manifest.statistics.benign_false_alert_rate,
+        )
+        || !approx_eq_finite(recomputed.event_auprc, manifest.statistics.event_auprc)
     {
         return Err(SloRecall001Error::StatisticsMismatch(
             "summary_vs_raw_trials",

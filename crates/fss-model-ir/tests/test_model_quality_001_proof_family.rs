@@ -16,8 +16,9 @@ use std::path::PathBuf;
 use fss_core::{ContentDigest, DigestAlgorithm, Generation};
 use fss_model_ir::model_quality_proof::{
     GATE_080_ID, Gate080ModelQualityExpectedTuple, Gate080ModelQualityProofVerifier,
-    Gate080ModelQualityRejection, ModelQualityProofConfig, QualityProofOutcome,
-    REQUIRED_MODEL_QUALITY_CASE_IDS, TEST_MODEL_QUALITY_001_ID, run_test_model_quality_001_suite,
+    Gate080ModelQualityRejection, MAX_WELL_CALIBRATED_BRIER, ModelQualityProofConfig,
+    ModelQualityProofPhase, QualityProofOutcome, REQUIRED_MODEL_QUALITY_CASE_IDS,
+    TEST_MODEL_QUALITY_001_ID, run_test_model_quality_001_suite,
     verify_secret_and_media_free_quality_logs,
 };
 use fss_model_ir::perception_eval_harness::EvalScenarioSlice;
@@ -74,6 +75,15 @@ fn test_model_quality_001_full_family_and_deterministic_rerun() -> Result<(), Bo
     assert_eq!(
         run_1.raw_slice_snapshots.len(),
         EvalScenarioSlice::ALL.len()
+    );
+
+    // Distinct seed causality: changing the seed genuinely changes semantic artifact & manifest digests.
+    let cfg_other_seed = pinned_repo_config(0x5EED_0809)?;
+    let run_other = run_test_model_quality_001_suite(cfg_other_seed)?;
+    assert_ne!(run_1.manifest_digest, run_other.manifest_digest);
+    assert_ne!(
+        run_1.cases[0].semantic_artifact_hash,
+        run_other.cases[0].semantic_artifact_hash
     );
 
     // GATE-080 accepts the complete, fresh, calibrated, secret-free manifest.
@@ -297,9 +307,113 @@ fn gate080_rejects_expired_partial_skipped_tampered_lab_plane_miscalibrated_and_
         })
     ));
 
+    // 15. Cross-manifest case splicing (mismatched model_generation or seed) rejected.
+    let mut spliced = valid.clone();
+    spliced.cases[0].model_generation = Generation::from_u64(999);
+    spliced.cases[0].deterministic_case_digest = spliced.cases[0].compute_deterministic_digest();
+    spliced.manifest_digest = spliced.compute_digest();
+    assert!(matches!(
+        Gate080ModelQualityProofVerifier::verify(&spliced, now, &expected),
+        Err(Gate080ModelQualityRejection::InvalidManifestMetadata)
+    ));
+
+    let mut wrong_seed_case = valid.clone();
+    wrong_seed_case.cases[1].seed = wrong_seed_case.config.seed.wrapping_add(1);
+    wrong_seed_case.cases[1].deterministic_case_digest =
+        wrong_seed_case.cases[1].compute_deterministic_digest();
+    wrong_seed_case.manifest_digest = wrong_seed_case.compute_digest();
+    assert!(matches!(
+        Gate080ModelQualityProofVerifier::verify(&wrong_seed_case, now, &expected),
+        Err(Gate080ModelQualityRejection::InvalidManifestMetadata)
+    ));
+
+    // 16. Unregistered extra case ID and swapped case phase rejected.
+    let mut extra_case = valid.clone();
+    let mut bogus = valid.cases[0].clone();
+    bogus.case_id = "mq001_unregistered_extra_case".to_owned();
+    bogus.deterministic_case_digest = bogus.compute_deterministic_digest();
+    extra_case.cases.push(bogus);
+    extra_case.manifest_digest = extra_case.compute_digest();
+    assert!(matches!(
+        Gate080ModelQualityProofVerifier::verify(&extra_case, now, &expected),
+        Err(Gate080ModelQualityRejection::InvalidManifestMetadata)
+    ));
+
+    let mut swapped_phase = valid.clone();
+    swapped_phase.cases[0].phase = ModelQualityProofPhase::CalibrationAndMonotonicity;
+    swapped_phase.cases[0].deterministic_case_digest =
+        swapped_phase.cases[0].compute_deterministic_digest();
+    swapped_phase.manifest_digest = swapped_phase.compute_digest();
+    assert!(matches!(
+        Gate080ModelQualityProofVerifier::verify(&swapped_phase, now, &expected),
+        Err(Gate080ModelQualityRejection::InvalidManifestMetadata)
+    ));
+
+    // 17. Passing case with stale failure_id or zero clips_evaluated rejected.
+    let mut stale_fail = valid.clone();
+    stale_fail.cases[2].failure_id = Some("ERR-STALE-LEFTOVER".to_owned());
+    stale_fail.cases[2].deterministic_case_digest =
+        stale_fail.cases[2].compute_deterministic_digest();
+    stale_fail.manifest_digest = stale_fail.compute_digest();
+    assert!(matches!(
+        Gate080ModelQualityProofVerifier::verify(&stale_fail, now, &expected),
+        Err(Gate080ModelQualityRejection::InvalidManifestMetadata)
+    ));
+
+    // 18. Impossible RawSliceMetricSnapshot arithmetic (true_positives > observable_threats
+    //     or degraded slice carrying observable threats) rejected.
+    let mut bad_slice_arith = valid.clone();
+    bad_slice_arith.raw_slice_snapshots[0].true_positives =
+        bad_slice_arith.raw_slice_snapshots[0].observable_threats + 1;
+    bad_slice_arith.manifest_digest = bad_slice_arith.compute_digest();
+    assert!(matches!(
+        Gate080ModelQualityProofVerifier::verify(&bad_slice_arith, now, &expected),
+        Err(Gate080ModelQualityRejection::IncompleteOrInvalidSliceCoverage)
+    ));
+
+    let mut bad_degraded_slice = valid.clone();
+    if let Some(deg) = bad_degraded_slice
+        .raw_slice_snapshots
+        .iter_mut()
+        .find(|s| s.slice == EvalScenarioSlice::OccludedTamperedCameraDegraded)
+    {
+        deg.observable_threats = 1;
+    }
+    bad_degraded_slice.manifest_digest = bad_degraded_slice.compute_digest();
+    assert!(matches!(
+        Gate080ModelQualityProofVerifier::verify(&bad_degraded_slice, now, &expected),
+        Err(Gate080ModelQualityRejection::IncompleteOrInvalidSliceCoverage)
+    ));
+
+    // 19. Out-of-range calibration (Brier above ceiling or miscalibrated ECE > 1.0) &
+    //     calibration reproducibility divergence rejected.
+    let mut bad_brier = valid.clone();
+    bad_brier.calibration_summary.well_calibrated_brier = MAX_WELL_CALIBRATED_BRIER + 0.05;
+    bad_brier.manifest_digest = bad_brier.compute_digest();
+    assert!(matches!(
+        Gate080ModelQualityProofVerifier::verify(&bad_brier, now, &expected),
+        Err(Gate080ModelQualityRejection::CalibrationRegressionDetected)
+    ));
+
+    let mut bad_miscal = valid.clone();
+    bad_miscal.calibration_summary.miscalibrated_ece = 1.5;
+    bad_miscal.manifest_digest = bad_miscal.compute_digest();
+    assert!(matches!(
+        Gate080ModelQualityProofVerifier::verify(&bad_miscal, now, &expected),
+        Err(Gate080ModelQualityRejection::CalibrationRegressionDetected)
+    ));
+
+    let mut cal_diverged = valid.clone();
+    cal_diverged.calibration_summary.well_calibrated_ece += 0.001;
+    cal_diverged.manifest_digest = cal_diverged.compute_digest();
+    assert!(matches!(
+        Gate080ModelQualityProofVerifier::verify_deterministic_reproducibility(&valid, &cal_diverged),
+        Err(Gate080ModelQualityRejection::NonReproducible { case_id }) if case_id == "calibration_summary"
+    ));
+
     emit_caplog(
         "gate080_rejects_invalid_proofs",
-        "{\"checkedRejectionClasses\":14,\"allFailClosed\":true}",
+        "{\"checkedRejectionClasses\":19,\"allFailClosed\":true}",
     );
     Ok(())
 }

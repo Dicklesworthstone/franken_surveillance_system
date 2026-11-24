@@ -37,6 +37,7 @@ use crate::perception_eval_harness::{
     CascadeDecisionStage, ClipGroundTruth, DatasetSplit, EvalError, EvalHarnessState,
     EvalScenarioSlice, HeldOutClipObservation, PerceptionEvalAuthority, PerceptionEvalCheckpoint,
     PerceptionEvalHarness, PerceptionEvalPolicy, PerceptionEvalReport, SplitProvenanceEntry,
+    wilson_ucb95,
 };
 use crate::slo_detect_001::wilson_lcb95;
 
@@ -1323,6 +1324,52 @@ pub fn verify_gate_080_slo_quality_001(
                 "trial_digest:{}",
                 t.trial_id
             )));
+        }
+        if t.regime.is_nominal() {
+            let clip_partition_ok = u64::from(t.observable_threat_count)
+                + u64::from(t.benign_clip_count)
+                + u64::from(t.unobservable_degraded_count)
+                <= u64::from(t.total_clips);
+            let counts_ok = t.observable_threat_count > 0
+                && t.benign_clip_count > 0
+                && t.benign_exposure_property_days.is_finite()
+                && t.benign_exposure_property_days > 0.0
+                && clip_partition_ok
+                && u64::from(t.true_positives) + u64::from(t.cheap_stage_missed_threats)
+                    <= u64::from(t.observable_threat_count)
+                && t.false_alerts <= t.benign_clip_count
+                && t.degraded_false_certainty_count <= t.unobservable_degraded_count;
+            let bounds_ok = [
+                t.candidate_auprc,
+                t.baseline_auprc,
+                t.expected_calibration_error,
+                t.brier_score,
+            ]
+            .into_iter()
+            .all(|v| v.is_finite() && (0.0..=1.0).contains(&v));
+            let rates_ok = if counts_ok {
+                let exp_recall =
+                    f64::from(t.true_positives) / f64::from(t.observable_threat_count);
+                let exp_recall_lcb = wilson_lcb95(t.true_positives, t.observable_threat_count);
+                let exp_far = f64::from(t.false_alerts) / t.benign_exposure_property_days;
+                let exp_far_ucb = wilson_ucb95(t.false_alerts, t.benign_clip_count);
+                t.recall.is_finite()
+                    && (t.recall - exp_recall).abs() <= 1e-9
+                    && t.recall_wilson_lcb_95.is_finite()
+                    && (t.recall_wilson_lcb_95 - exp_recall_lcb).abs() <= 1e-9
+                    && t.false_alerts_per_property_day.is_finite()
+                    && (t.false_alerts_per_property_day - exp_far).abs() <= 1e-9
+                    && t.false_alert_rate_wilson_ucb_95.is_finite()
+                    && (t.false_alert_rate_wilson_ucb_95 - exp_far_ucb).abs() <= 1e-9
+            } else {
+                false
+            };
+            if !counts_ok || !bounds_ok || !rates_ok {
+                rejections.push(Gate080QualityRejection::StatisticsMismatch(format!(
+                    "nominal_trial_count_rate_inconsistency:{}",
+                    t.trial_id
+                )));
+            }
         }
     }
     if manifest.raw_trials_digest != compute_raw_trials_digest(&manifest.raw_trials) {

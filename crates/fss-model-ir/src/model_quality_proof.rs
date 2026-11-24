@@ -104,6 +104,9 @@ pub const REQUIRED_MODEL_QUALITY_CASE_IDS: [&str; 10] = [
 /// Maximum admissible ECE for the well-calibrated held-out corpus verified by `GATE-080`.
 pub const MAX_WELL_CALIBRATED_ECE: f64 = 0.10;
 
+/// Maximum admissible Brier score for the well-calibrated held-out corpus verified by `GATE-080`.
+pub const MAX_WELL_CALIBRATED_BRIER: f64 = 0.10;
+
 /// Forbidden substring patterns that must NEVER appear in emitted secret-free structured logs.
 const FORBIDDEN_LOG_PATTERNS: [&str; 10] = [
     "BEGIN PRIVATE KEY",
@@ -131,6 +134,68 @@ fn encode_f64_canonical(enc: &mut CanonicalEncoder, v: f64) {
 
 fn is_invalid_production_digest(d: ContentDigest) -> bool {
     d.is_laboratory() || d.bytes().iter().all(|&b| b == 0)
+}
+
+const fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn parse_sha256_prefixed_digest(hex_prefixed: &str) -> Result<ContentDigest, Box<dyn Error>> {
+    let hex = hex_prefixed
+        .strip_prefix("sha256:")
+        .ok_or("missing sha256: prefix")?;
+    if hex.len() != 64 {
+        return Err("expected 64 lowercase hex characters".into());
+    }
+    let mut bytes = [0u8; 32];
+    let raw = hex.as_bytes();
+    for (i, slot) in bytes.iter_mut().enumerate() {
+        let hi = hex_nibble(raw[i * 2]).ok_or("invalid hex nibble")?;
+        let lo = hex_nibble(raw[i * 2 + 1]).ok_or("invalid hex nibble")?;
+        *slot = (hi << 4) | lo;
+    }
+    Ok(ContentDigest::new(DigestAlgorithm::Sha256, bytes))
+}
+
+fn expected_phase_for_case_id(case_id: &str) -> Option<ModelQualityProofPhase> {
+    match case_id {
+        id if id == REQUIRED_MODEL_QUALITY_CASE_IDS[0] => {
+            Some(ModelQualityProofPhase::HeldOutSlicesAndRawResults)
+        }
+        id if id == REQUIRED_MODEL_QUALITY_CASE_IDS[1] => {
+            Some(ModelQualityProofPhase::StratifiedRecallAndCheapStage)
+        }
+        id if id == REQUIRED_MODEL_QUALITY_CASE_IDS[2] => {
+            Some(ModelQualityProofPhase::BenignExposureAndFalseAlert)
+        }
+        id if id == REQUIRED_MODEL_QUALITY_CASE_IDS[3] => {
+            Some(ModelQualityProofPhase::CalibrationAndMonotonicity)
+        }
+        id if id == REQUIRED_MODEL_QUALITY_CASE_IDS[4] => {
+            Some(ModelQualityProofPhase::SplitLeakageAndThresholdIsolation)
+        }
+        id if id == REQUIRED_MODEL_QUALITY_CASE_IDS[5] => {
+            Some(ModelQualityProofPhase::CrossGenScoreSpaceAndLabDigest)
+        }
+        id if id == REQUIRED_MODEL_QUALITY_CASE_IDS[6] => {
+            Some(ModelQualityProofPhase::DegradedCameraAbsenceHonesty)
+        }
+        id if id == REQUIRED_MODEL_QUALITY_CASE_IDS[7] => {
+            Some(ModelQualityProofPhase::PrivacyNoninterferenceAndRedaction)
+        }
+        id if id == REQUIRED_MODEL_QUALITY_CASE_IDS[8] => {
+            Some(ModelQualityProofPhase::CancellationCheckpointIdempotency)
+        }
+        id if id == REQUIRED_MODEL_QUALITY_CASE_IDS[9] => {
+            Some(ModelQualityProofPhase::PressureBoundsAndDeterministicRerun)
+        }
+        _ => None,
+    }
 }
 
 fn is_valid_non_latest(s: &str) -> bool {
@@ -1045,8 +1110,10 @@ impl Gate080ModelQualityProofVerifier {
             return Err(Gate080ModelQualityRejection::DigestTampered);
         }
 
-        // Per-case verification: uniqueness, non-lab digests, digest integrity, pass outcome,
-        // zero orphan work, and non-empty redacted priced hydration handles.
+        // Per-case verification: registered roster membership, exact phase binding, cross-manifest
+        // config/generation consistency (anti-splicing), uniqueness, non-lab digests, digest
+        // integrity, pass outcome without stale failure metadata, zero orphan work, and non-empty
+        // redacted priced hydration handles.
         let mut seen_cases = BTreeSet::new();
         for case in &manifest.cases {
             if !seen_cases.insert(case.case_id.as_str()) {
@@ -1054,6 +1121,9 @@ impl Gate080ModelQualityProofVerifier {
                     case_id: case.case_id.clone(),
                 });
             }
+            let Some(expected_phase) = expected_phase_for_case_id(&case.case_id) else {
+                return Err(Gate080ModelQualityRejection::InvalidManifestMetadata);
+            };
             if is_invalid_production_digest(case.evidence_root)
                 || is_invalid_production_digest(case.coverage_root)
                 || is_invalid_production_digest(case.capability_digest)
@@ -1061,6 +1131,22 @@ impl Gate080ModelQualityProofVerifier {
                 || is_invalid_production_digest(case.semantic_artifact_hash)
             {
                 return Err(Gate080ModelQualityRejection::LaboratoryDigestPresent);
+            }
+            if case.phase != expected_phase
+                || case.requirement_id != TEST_MODEL_QUALITY_001_ID
+                || case.seed != manifest.config.seed
+                || case.evidence_root != manifest.config.evidence_root
+                || case.coverage_root != manifest.config.coverage_root
+                || case.capability_digest != manifest.config.capability_digest
+                || case.privacy_policy_digest != manifest.config.privacy_policy_digest
+                || case.source_generation != manifest.config.source_generation
+                || case.model_generation != manifest.config.model_generation
+                || case.device_generation != manifest.config.device_generation
+                || case.config_generation != manifest.config.config_generation
+                || case.schedule_fault_id.trim().is_empty()
+                || case.clips_evaluated == 0
+            {
+                return Err(Gate080ModelQualityRejection::InvalidManifestMetadata);
             }
             if case.hydration_handles.is_empty() {
                 return Err(
@@ -1097,6 +1183,9 @@ impl Gate080ModelQualityProofVerifier {
                     failure_id: case.failure_id.clone(),
                 });
             }
+            if case.failure_id.is_some() || case.remediation_guidance.is_some() {
+                return Err(Gate080ModelQualityRejection::InvalidManifestMetadata);
+            }
             if !case.zero_orphan_work {
                 return Err(Gate080ModelQualityRejection::OrphanWorkDetected {
                     case_id: case.case_id.clone(),
@@ -1109,6 +1198,9 @@ impl Gate080ModelQualityProofVerifier {
                 return Err(Gate080ModelQualityRejection::MissingRequiredCase { case_id: req_id });
             }
         }
+        if manifest.cases.len() != REQUIRED_MODEL_QUALITY_CASE_IDS.len() {
+            return Err(Gate080ModelQualityRejection::InvalidManifestMetadata);
+        }
 
         if manifest.overall_outcome != QualityProofOutcome::Pass {
             return Err(Gate080ModelQualityRejection::NonPassCase {
@@ -1118,17 +1210,49 @@ impl Gate080ModelQualityProofVerifier {
             });
         }
 
-        // Verify all 9 canonical raw held-out slices are retained with positive clip counts and
-        // exact degraded-camera abstention honesty.
+        // Verify all 9 canonical raw held-out slices are retained with positive clip counts,
+        // consistent per-slice arithmetic invariants, and exact degraded-camera abstention honesty.
         let mut seen_slices = BTreeSet::new();
         for snap in &manifest.raw_slice_snapshots {
-            if snap.clip_count == 0 || !seen_slices.insert(snap.slice) {
-                return Err(Gate080ModelQualityRejection::IncompleteOrInvalidSliceCoverage);
-            }
-            if snap.slice == EvalScenarioSlice::OccludedTamperedCameraDegraded
-                && snap.degraded_properly_abstained != snap.clip_count
+            if snap.clip_count == 0
+                || !seen_slices.insert(snap.slice)
+                || snap.observable_threats.saturating_add(snap.benign_clips) > snap.clip_count
+                || snap
+                    .true_positives
+                    .saturating_add(snap.cheap_stage_missed_threats)
+                    > snap.observable_threats
+                || snap.false_alerts > snap.benign_clips
+                || snap.abstained_count > snap.clip_count
+                || snap.degraded_properly_abstained > snap.abstained_count
             {
                 return Err(Gate080ModelQualityRejection::IncompleteOrInvalidSliceCoverage);
+            }
+            match snap.slice {
+                EvalScenarioSlice::DaylightStagedThreat
+                | EvalScenarioSlice::NightIrLowLightThreat
+                | EvalScenarioSlice::AdverseWeatherRainFogThreat
+                | EvalScenarioSlice::TinyDistantCrawlingCovertThreat => {
+                    if snap.observable_threats == 0 {
+                        return Err(Gate080ModelQualityRejection::IncompleteOrInvalidSliceCoverage);
+                    }
+                }
+                EvalScenarioSlice::BenignWildlifeRaccoonDeer
+                | EvalScenarioSlice::BenignSpiderWebNearIrLens
+                | EvalScenarioSlice::BenignFoliageShadowWind
+                | EvalScenarioSlice::AdversarialDisplayPrintReplay => {
+                    if snap.benign_clips == 0 {
+                        return Err(Gate080ModelQualityRejection::IncompleteOrInvalidSliceCoverage);
+                    }
+                }
+                EvalScenarioSlice::OccludedTamperedCameraDegraded => {
+                    if snap.observable_threats != 0
+                        || snap.benign_clips != 0
+                        || snap.abstained_count != snap.clip_count
+                        || snap.degraded_properly_abstained != snap.clip_count
+                    {
+                        return Err(Gate080ModelQualityRejection::IncompleteOrInvalidSliceCoverage);
+                    }
+                }
             }
         }
         for req_slice in EvalScenarioSlice::ALL {
@@ -1137,7 +1261,8 @@ impl Gate080ModelQualityProofVerifier {
             }
         }
 
-        // Verify calibration metrics are finite, bounded, pinned, and separate calibrated vs miscalibrated.
+        // Verify calibration metrics are finite, bounded in [0, 1] and within ceilings, pinned,
+        // and strictly separate well-calibrated vs miscalibrated runs.
         let cal = &manifest.calibration_summary;
         if cal.scored_clips == 0
             || !cal.well_calibrated_ece.is_finite()
@@ -1145,6 +1270,9 @@ impl Gate080ModelQualityProofVerifier {
             || !cal.miscalibrated_ece.is_finite()
             || !cal.miscalibrated_brier.is_finite()
             || !(0.0..=MAX_WELL_CALIBRATED_ECE).contains(&cal.well_calibrated_ece)
+            || !(0.0..=MAX_WELL_CALIBRATED_BRIER).contains(&cal.well_calibrated_brier)
+            || !(0.0..=1.0).contains(&cal.miscalibrated_ece)
+            || !(0.0..=1.0).contains(&cal.miscalibrated_brier)
             || cal.well_calibrated_ece >= cal.miscalibrated_ece
             || cal.well_calibrated_brier >= cal.miscalibrated_brier
             || !cal.calibration_generation_pinned
@@ -1205,6 +1333,11 @@ impl Gate080ModelQualityProofVerifier {
         if run_a.raw_slice_snapshots != run_b.raw_slice_snapshots {
             return Err(Gate080ModelQualityRejection::NonReproducible {
                 case_id: "raw_slice_snapshots".to_owned(),
+            });
+        }
+        if run_a.calibration_summary != run_b.calibration_summary {
+            return Err(Gate080ModelQualityRejection::NonReproducible {
+                case_id: "calibration_summary".to_owned(),
             });
         }
         if run_a.manifest_digest != run_b.manifest_digest {
@@ -1313,7 +1446,9 @@ fn build_eval_policy(
         corpus_generation: format!("corpus:sealed-ref-g{}", config.source_generation.get()),
         calibration_generation: calibration_generation.map(str::to_owned),
         score_space_digest,
-        split_manifest_digest: ContentDigest::sha256(b"mq001:split-manifest:v1"),
+        split_manifest_digest: ContentDigest::sha256(
+            format!("mq001:split-manifest:v1:seed={}", config.seed).as_bytes(),
+        ),
         contract_basis_digest: config.contract_basis_digest,
         privacy_policy_digest: config.privacy_policy_digest,
         pre_registered_threshold_ppm: 550_000,
@@ -1332,10 +1467,11 @@ fn build_eval_authority(config: &ModelQualityProofConfig) -> PerceptionEvalAutho
     }
 }
 
-/// Builds a deterministic 9-slice held-out corpus with controllable calibration sharpness,
-/// cheap-stage miss injection, and degraded false-certainty injection.
+/// Builds a deterministic 9-slice held-out corpus parameterized by `seed`, with controllable
+/// calibration sharpness, cheap-stage miss injection, and degraded false-certainty injection.
 fn build_9_slice_corpus(
     tag: &str,
+    seed: u64,
     score_space_digest: ContentDigest,
     miscalibrated: bool,
     inject_cheap_miss: bool,
@@ -1374,13 +1510,19 @@ fn build_9_slice_corpus(
             clips.push(HeldOutClipObservation {
                 clip_id: cid.clone(),
                 session_id: format!("mq-sess-{tag}-t-{seq:02}"),
-                scene_signature_digest: ContentDigest::sha256(format!("mq-scene:{cid}").as_bytes()),
+                scene_signature_digest: ContentDigest::sha256(
+                    format!("mq-scene:{cid}:s{seed}").as_bytes(),
+                ),
                 split: DatasetSplit::HeldOutSealed,
                 slice,
                 ground_truth: ClipGroundTruth::ObservableThreat,
                 score_space_digest,
-                source_custody_root: ContentDigest::sha256(format!("mq-src:{cid}").as_bytes()),
-                cascade_receipt_digest: ContentDigest::sha256(format!("mq-rcpt:{cid}").as_bytes()),
+                source_custody_root: ContentDigest::sha256(
+                    format!("mq-src:{cid}:s{seed}").as_bytes(),
+                ),
+                cascade_receipt_digest: ContentDigest::sha256(
+                    format!("mq-rcpt:{cid}:s{seed}").as_bytes(),
+                ),
                 decision_stage: stage,
                 predicted_score_ppm: score_ppm,
                 knowledge_state: KnowledgeState::Known,
@@ -1420,13 +1562,19 @@ fn build_9_slice_corpus(
             clips.push(HeldOutClipObservation {
                 clip_id: cid.clone(),
                 session_id: format!("mq-sess-{tag}-b-{seq:02}"),
-                scene_signature_digest: ContentDigest::sha256(format!("mq-scene:{cid}").as_bytes()),
+                scene_signature_digest: ContentDigest::sha256(
+                    format!("mq-scene:{cid}:s{seed}").as_bytes(),
+                ),
                 split: DatasetSplit::HeldOutSealed,
                 slice,
                 ground_truth: ClipGroundTruth::BenignOrHardNegative,
                 score_space_digest,
-                source_custody_root: ContentDigest::sha256(format!("mq-src:{cid}").as_bytes()),
-                cascade_receipt_digest: ContentDigest::sha256(format!("mq-rcpt:{cid}").as_bytes()),
+                source_custody_root: ContentDigest::sha256(
+                    format!("mq-src:{cid}:s{seed}").as_bytes(),
+                ),
+                cascade_receipt_digest: ContentDigest::sha256(
+                    format!("mq-rcpt:{cid}:s{seed}").as_bytes(),
+                ),
                 decision_stage: stage,
                 predicted_score_ppm: score_ppm,
                 knowledge_state: KnowledgeState::Known,
@@ -1446,13 +1594,19 @@ fn build_9_slice_corpus(
         clips.push(HeldOutClipObservation {
             clip_id: cid.clone(),
             session_id: format!("mq-sess-{tag}-d-{seq:02}"),
-            scene_signature_digest: ContentDigest::sha256(format!("mq-scene:{cid}").as_bytes()),
+            scene_signature_digest: ContentDigest::sha256(
+                format!("mq-scene:{cid}:s{seed}").as_bytes(),
+            ),
             split: DatasetSplit::HeldOutSealed,
             slice: EvalScenarioSlice::OccludedTamperedCameraDegraded,
             ground_truth: ClipGroundTruth::UnobservableDegraded,
             score_space_digest,
-            source_custody_root: ContentDigest::sha256(format!("mq-src:{cid}").as_bytes()),
-            cascade_receipt_digest: ContentDigest::sha256(format!("mq-rcpt:{cid}").as_bytes()),
+            source_custody_root: ContentDigest::sha256(
+                format!("mq-src:{cid}:s{seed}").as_bytes(),
+            ),
+            cascade_receipt_digest: ContentDigest::sha256(
+                format!("mq-rcpt:{cid}:s{seed}").as_bytes(),
+            ),
             decision_stage: if false_certainty {
                 CascadeDecisionStage::EvaluatedHypothesisScore
             } else {
@@ -1623,7 +1777,7 @@ fn run_case_01_held_out_slices_and_raw_results(
     let prov = build_dev_cal_provenance("c01");
     let auth = build_eval_authority(config);
     let policy = build_eval_policy("mq001-raw-slices", Some("cal:temp-v1"), space, config, true, true);
-    let clips = build_9_slice_corpus("c01", space, false, false, false);
+    let clips = build_9_slice_corpus("c01", config.seed, space, false, false, false);
     let mut harness = PerceptionEvalHarness::new(policy, &prov, &auth)?;
     for clip in clips {
         let _ = harness.ingest_observation(clip, &auth)?;
@@ -1659,9 +1813,10 @@ fn run_case_01_held_out_slices_and_raw_results(
         && !report.certifies_untested_world_generalization
         && audit.terminal_state == EvalHarnessState::Finalized;
 
-    let slo_digest = ContentDigest::sha256(quality_manifest.manifest_digest.as_bytes());
+    let slo_digest = parse_sha256_prefixed_digest(&quality_manifest.manifest_digest)?;
     let mut enc = CanonicalEncoder::new();
     enc.text("mq001:case01");
+    enc.u64(config.seed);
     enc.digest(slo_digest);
     enc.digest(report.report_root_digest);
     let artifact_hash = ContentDigest::sha256(&enc.finish());
@@ -1728,7 +1883,7 @@ fn run_case_02_stratified_recall_and_cheap_stage(
     let auth = build_eval_authority(config);
     let policy = build_eval_policy("mq001-cheap-miss", Some("cal:v1"), space, config, true, true);
     let mut harness = PerceptionEvalHarness::new(policy, &prov, &auth)?;
-    for clip in build_9_slice_corpus("c02", space, false, true, false) {
+    for clip in build_9_slice_corpus("c02", config.seed, space, false, true, false) {
         let _ = harness.ingest_observation(clip, &auth)?;
     }
     let cheap_miss_report = harness.finalize_report(&auth)?;
@@ -1812,10 +1967,11 @@ fn run_case_03_benign_exposure_and_false_alert(
         && fa_manifest.statistics.false_accept_count == 0
         && fa_manifest.statistics.aggregate_degraded_false_certainty == 0;
 
-    let fa_digest = ContentDigest::sha256(fa_manifest.manifest_digest.as_bytes());
-    let verdict_digest = ContentDigest::sha256(verdict.verdict_digest.as_bytes());
+    let fa_digest = parse_sha256_prefixed_digest(&fa_manifest.manifest_digest)?;
+    let verdict_digest = parse_sha256_prefixed_digest(&verdict.verdict_digest)?;
     let mut enc = CanonicalEncoder::new();
     enc.text("mq001:case03");
+    enc.u64(config.seed);
     enc.digest(fa_digest);
     enc.digest(verdict_digest);
     let artifact_hash = ContentDigest::sha256(&enc.finish());
@@ -1864,7 +2020,7 @@ fn run_case_04_calibration_and_monotonicity(
         true,
     );
     let mut h_cal = PerceptionEvalHarness::new(cal_policy, &prov, &auth)?;
-    for clip in build_9_slice_corpus("c04-cal", space, false, false, false) {
+    for clip in build_9_slice_corpus("c04-cal", config.seed, space, false, false, false) {
         let _ = h_cal.ingest_observation(clip, &auth)?;
     }
     let cal_rep = h_cal.finalize_report(&auth)?;
@@ -1874,7 +2030,7 @@ fn run_case_04_calibration_and_monotonicity(
     //    KnowledgeState::Estimated, and strictly worse 10-bin ECE & Brier!
     let uncal_policy = build_eval_policy("mq001-uncalibrated", None, space, config, true, true);
     let mut h_uncal = PerceptionEvalHarness::new(uncal_policy, &prov, &auth)?;
-    for clip in build_9_slice_corpus("c04-uncal", space, true, false, false) {
+    for clip in build_9_slice_corpus("c04-uncal", config.seed, space, true, false, false) {
         let _ = h_uncal.ingest_observation(clip, &auth)?;
     }
     let uncal_rep = h_uncal.finalize_report(&auth)?;
@@ -1976,7 +2132,7 @@ fn run_case_05_split_leakage_and_threshold_isolation(
         &prov,
         &auth,
     )?;
-    let base_clip = build_9_slice_corpus("c05", space, false, false, false)
+    let base_clip = build_9_slice_corpus("c05", config.seed, space, false, false, false)
         .into_iter()
         .next()
         .ok_or("missing base clip")?;
@@ -2026,6 +2182,7 @@ fn run_case_05_split_leakage_and_threshold_isolation(
 
     let mut enc = CanonicalEncoder::new();
     enc.text("mq001:case05");
+    enc.u64(config.seed);
     enc.bool(unfrozen_refused);
     enc.bool(non_held_out_refused);
     enc.bool(clip_leak_refused);
@@ -2083,7 +2240,7 @@ fn run_case_06_cross_gen_score_space_and_lab_digest(
         &prov,
         &auth,
     )?;
-    let base_clip = build_9_slice_corpus("c06", space_a, false, false, false)
+    let base_clip = build_9_slice_corpus("c06", config.seed, space_a, false, false, false)
         .into_iter()
         .next()
         .ok_or("missing base clip")?;
@@ -2194,6 +2351,7 @@ fn run_case_06_cross_gen_score_space_and_lab_digest(
 
     let mut enc = CanonicalEncoder::new();
     enc.text("mq001:case06");
+    enc.u64(config.seed);
     enc.bool(latest_refused);
     enc.bool(score_space_refused);
     enc.bool(lab_digest_refused);
@@ -2280,7 +2438,7 @@ fn run_case_07_degraded_camera_absence_honesty(
         &prov,
         &auth,
     )?;
-    for clip in build_9_slice_corpus("c07-fc", space, false, false, true) {
+    for clip in build_9_slice_corpus("c07-fc", config.seed, space, false, false, true) {
         let _ = h_bad.ingest_observation(clip, &auth)?;
     }
     let bad_rep = h_bad.finalize_report(&auth)?;
@@ -2292,7 +2450,7 @@ fn run_case_07_degraded_camera_absence_honesty(
         &prov,
         &auth,
     )?;
-    for clip in build_9_slice_corpus("c07-ms", space, false, false, false)
+    for clip in build_9_slice_corpus("c07-ms", config.seed, space, false, false, false)
         .into_iter()
         .filter(|c| c.slice != EvalScenarioSlice::OccludedTamperedCameraDegraded)
     {
@@ -2510,6 +2668,7 @@ fn run_case_08_privacy_prompt_injection_and_redaction(
 
     let mut enc = CanonicalEncoder::new();
     enc.text("mq001:case08");
+    enc.u64(config.seed);
     enc.digest(rcpt.receipt_digest());
     enc.bool(roi_privacy_refused);
     enc.bool(missing_proj_refused);
@@ -2552,7 +2711,7 @@ fn run_case_09_cancellation_checkpoint_idempotency(
     let prov = build_dev_cal_provenance("c09");
     let auth = build_eval_authority(config);
     let policy = build_eval_policy("mq001-cancel-cp", Some("cal:v1"), space, config, true, true);
-    let clips = build_9_slice_corpus("c09", space, false, false, false);
+    let clips = build_9_slice_corpus("c09", config.seed, space, false, false, false);
     let mid = clips.len() / 2;
 
     // 1. Reference unbroken execution.
@@ -2802,7 +2961,7 @@ fn run_case_10_pressure_bounds_and_deterministic_rerun(
     let prov = build_dev_cal_provenance("c10");
     let auth = build_eval_authority(config);
     let pol = build_eval_policy("mq001-rerun", Some("cal:v1"), space, config, true, true);
-    let clips = build_9_slice_corpus("c10", space, false, false, false);
+    let clips = build_9_slice_corpus("c10", config.seed, space, false, false, false);
     let mut r_a = PerceptionEvalHarness::new(pol.clone(), &prov, &auth)?;
     let mut r_b = PerceptionEvalHarness::new(pol, &prov, &auth)?;
     for c in clips {

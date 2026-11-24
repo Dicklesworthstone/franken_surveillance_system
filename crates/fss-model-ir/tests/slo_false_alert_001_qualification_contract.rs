@@ -511,11 +511,11 @@ fn gate_080_rejects_all_18_false_alert_tamper_spike_degeneracy_and_overclaim_cla
     ));
 
     // 18. Duplicate trial_id inflation refused.
-    let mut dup_trials = base.raw_trials;
+    let mut dup_trials = base.raw_trials.clone();
     dup_trials[1].trial_id = dup_trials[0].trial_id.clone();
     dup_trials[1].trial_digest = dup_trials[1].compute_digest();
     let m18 = SloFalseAlert001QualificationManifest::seal(
-        spec,
+        spec.clone(),
         dup_trials,
         SloFalseAlert001PublicStatus::QualifiedScopedBenignExposureCorpus,
     )
@@ -527,8 +527,43 @@ fn gate_080_rejects_all_18_false_alert_tamper_spike_degeneracy_and_overclaim_cla
         Gate080FalseAlertRejection::MetadataMismatch(s) if s.starts_with("duplicate_or_empty_trial_id:")
     )));
 
+    // 19. Per-trial raw-count vs claimed-FAR / Poisson-UCB / worst-slice forgery refused fail-closed!
+    let mut forged_far = base.raw_trials.clone();
+    forged_far[4].observed_far_per_property_day = 0.0; // false_alerts == 1 over 5.0 days != 0.0!
+    forged_far[4].trial_digest = forged_far[4].compute_digest();
+    let m19 = SloFalseAlert001QualificationManifest::seal(
+        spec.clone(),
+        forged_far,
+        SloFalseAlert001PublicStatus::QualifiedScopedBenignExposureCorpus,
+    )
+    .map_err(std::io::Error::other)?;
+    let v19 = verify_gate_080_slo_false_alert_001(&m19, &expected, VERIFY_NOW_NS);
+    assert!(!v19.is_qualified());
+    assert!(v19.rejections.iter().any(|r| matches!(
+        r,
+        Gate080FalseAlertRejection::StatisticsMismatch(s)
+            if s.starts_with("nominal_trial_count_rate_inconsistency:")
+    )));
+
+    let mut forged_worst_slice = base.raw_trials;
+    forged_worst_slice[4].worst_benign_slice_far_per_property_day = 0.0; // < observed_far 0.2!
+    forged_worst_slice[4].trial_digest = forged_worst_slice[4].compute_digest();
+    let m19b = SloFalseAlert001QualificationManifest::seal(
+        spec,
+        forged_worst_slice,
+        SloFalseAlert001PublicStatus::QualifiedScopedBenignExposureCorpus,
+    )
+    .map_err(std::io::Error::other)?;
+    let v19b = verify_gate_080_slo_false_alert_001(&m19b, &expected, VERIFY_NOW_NS);
+    assert!(!v19b.is_qualified());
+    assert!(v19b.rejections.iter().any(|r| matches!(
+        r,
+        Gate080FalseAlertRejection::StatisticsMismatch(s)
+            if s.starts_with("nominal_trial_count_rate_inconsistency:")
+    )));
+
     println!(
-        "CAPLOG {{\"step\":\"gate_080_rejects_all_18_false_alert_tamper_spike_degeneracy_and_overclaim_classes\",\"beadId\":\"{}\",\"sloId\":\"{}\",\"gateId\":\"{}\",\"rejectionClassesVerified\":18,\"outcome\":\"pass\"}}",
+        "CAPLOG {{\"step\":\"gate_080_rejects_all_18_false_alert_tamper_spike_degeneracy_and_overclaim_classes\",\"beadId\":\"{}\",\"sloId\":\"{}\",\"gateId\":\"{}\",\"rejectionClassesVerified\":19,\"outcome\":\"pass\"}}",
         SLO_FALSE_ALERT_001_BEAD_ID, SLO_FALSE_ALERT_001_ID, SLO_FALSE_ALERT_001_GATE_ID,
     );
     Ok(())

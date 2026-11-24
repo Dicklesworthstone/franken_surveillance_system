@@ -39,6 +39,7 @@ use crate::perception_eval_harness::{
     CascadeDecisionStage, ClipGroundTruth, DatasetSplit, EvalError, EvalHarnessState,
     EvalScenarioSlice, HeldOutClipObservation, PerceptionEvalAuthority, PerceptionEvalCheckpoint,
     PerceptionEvalHarness, PerceptionEvalPolicy, PerceptionEvalReport, SplitProvenanceEntry,
+    wilson_ucb95,
 };
 use crate::slo_detect_001::wilson_lcb95;
 
@@ -1388,6 +1389,40 @@ pub fn verify_gate_080_slo_false_alert_001(
                 "trial_digest:{}",
                 t.trial_id
             )));
+        }
+        if t.regime.is_nominal() {
+            let counts_ok = t.benign_clip_count > 0
+                && t.benign_clip_count <= t.total_clips
+                && t.false_alerts <= t.benign_clip_count
+                && t.benign_exposure_property_days.is_finite()
+                && t.benign_exposure_property_days > 0.0
+                && t.concurrent_threat_recall.is_finite()
+                && (0.0..=1.0).contains(&t.concurrent_threat_recall);
+            let rates_ok = if counts_ok {
+                let exp_far = f64::from(t.false_alerts) / t.benign_exposure_property_days;
+                let exp_poisson_ucb = false_alert_rate_poisson_ucb95(
+                    t.false_alerts,
+                    t.benign_exposure_property_days,
+                );
+                let exp_clip_ucb = wilson_ucb95(t.false_alerts, t.benign_clip_count);
+                t.observed_far_per_property_day.is_finite()
+                    && (t.observed_far_per_property_day - exp_far).abs() <= 1e-9
+                    && t.far_poisson_ucb_95_per_property_day.is_finite()
+                    && (t.far_poisson_ucb_95_per_property_day - exp_poisson_ucb).abs() <= 1e-9
+                    && t.far_clip_wilson_ucb_95.is_finite()
+                    && (t.far_clip_wilson_ucb_95 - exp_clip_ucb).abs() <= 1e-9
+                    && t.worst_benign_slice_far_per_property_day.is_finite()
+                    && t.worst_benign_slice_far_per_property_day + 1e-9
+                        >= t.observed_far_per_property_day
+            } else {
+                false
+            };
+            if !counts_ok || !rates_ok {
+                rejections.push(Gate080FalseAlertRejection::StatisticsMismatch(format!(
+                    "nominal_trial_count_rate_inconsistency:{}",
+                    t.trial_id
+                )));
+            }
         }
     }
     if manifest.raw_trials_digest != compute_raw_trials_digest(&manifest.raw_trials) {

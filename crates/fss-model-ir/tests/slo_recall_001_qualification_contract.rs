@@ -369,6 +369,51 @@ fn gate_080_refuses_all_16_invalid_recall_manifest_classes() -> TestResult {
     ));
     refused_classes += 1;
 
+    // 17. IEEE-754 NaN statistics bypass & forged point_recall / benign_false_alert_rate refused!
+    let mut m_nan = base.clone();
+    m_nan.statistics.recall_clopper_pearson_lcb95 = f64::NAN;
+    m_nan.manifest_root_digest = m_nan.compute_root_digest();
+    assert!(matches!(
+        verify_gate_080_slo_recall_001(&m_nan, cfg.contract_basis_digest, verify_ts),
+        Err(SloRecall001Error::StatisticsMismatch("summary_vs_raw_trials"))
+    ));
+
+    let mut m_forged_pr = base.clone();
+    m_forged_pr.statistics.point_recall = 1.0;
+    m_forged_pr.manifest_root_digest = m_forged_pr.compute_root_digest();
+    assert!(matches!(
+        verify_gate_080_slo_recall_001(&m_forged_pr, cfg.contract_basis_digest, verify_ts),
+        Err(SloRecall001Error::StatisticsMismatch("summary_vs_raw_trials"))
+    ));
+
+    let mut m_forged_far = base.clone();
+    m_forged_far.statistics.benign_false_alert_rate = 0.5;
+    m_forged_far.manifest_root_digest = m_forged_far.compute_root_digest();
+    assert!(matches!(
+        verify_gate_080_slo_recall_001(&m_forged_far, cfg.contract_basis_digest, verify_ts),
+        Err(SloRecall001Error::StatisticsMismatch("summary_vs_raw_trials"))
+    ));
+
+    // 18. Empty clip_id, degraded slice ground-truth spoofing, & duplicate fault regime refused!
+    let mut m_empty_id = base.clone();
+    m_empty_id.held_out_trials[0].clip_id = "   ".to_owned();
+    m_empty_id.manifest_root_digest = m_empty_id.compute_root_digest();
+    assert!(matches!(
+        verify_gate_080_slo_recall_001(&m_empty_id, cfg.contract_basis_digest, verify_ts),
+        Err(SloRecall001Error::StatisticsMismatch("empty_clip_id"))
+    ));
+
+    let mut m_dup_fault = base.clone();
+    let dup_f = m_dup_fault.fault_trials[0].clone();
+    m_dup_fault.fault_trials.push(dup_f);
+    m_dup_fault.manifest_root_digest = m_dup_fault.compute_root_digest();
+    assert!(matches!(
+        verify_gate_080_slo_recall_001(&m_dup_fault, cfg.contract_basis_digest, verify_ts),
+        Err(SloRecall001Error::StatisticsMismatch(
+            "excess_or_duplicate_fault_regimes"
+        ))
+    ));
+
     assert_eq!(refused_classes, 16);
     let expected = "{\"refused_invalid_classes\":16}";
     let observed = format!("{{\"refused_invalid_classes\":{refused_classes}}}");
