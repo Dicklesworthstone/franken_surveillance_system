@@ -74,6 +74,16 @@ try {
     await page.waitForLoadState("networkidle");
     const extra = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     assert.equal(extra, 0, `no sideways scroll at ${width}`);
+    // The header and the dock are fixed, so running past the edge of the window would not make the page scroll.
+    const outside = await page.evaluate(() =>
+      [...document.querySelectorAll(".topbar a, .dock a")]
+        .filter((el) => {
+          const r = el.getBoundingClientRect();
+          return r.width > 0 && (r.left < 0 || r.right > document.documentElement.clientWidth);
+        })
+        .map((el) => el.textContent.trim()),
+    );
+    assert.deepEqual(outside, [], `header and dock inside the window at ${width}`);
     if (width < 600) {
       // On a touch screen a tap on the fusion plan places the person there.
       const plan = page.locator(".bench__plan");
@@ -93,6 +103,18 @@ try {
 
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const { page, errors } = await open(context);
+
+  // Supporting figures are folded into drawers. Open each one the way a reader would, so every
+  // check below reads them, page text included.
+  const drawers = page.locator("details.drawer");
+  const drawerCount = await drawers.count();
+  for (let i = 0; i < drawerCount; i++) {
+    const summary = drawers.nth(i).locator(":scope > summary");
+    await summary.scrollIntoViewIfNeeded();
+    await summary.click();
+  }
+  assert.equal(await page.locator("details.drawer[open]").count(), drawerCount, "every drawer opens");
+  pass(`${drawerCount} drawers of supporting figures open.`);
 
   // Copy rules the owner set: no estate name, no dash punctuation in prose.
   const text = await page.evaluate(() => document.body.innerText);
@@ -116,6 +138,20 @@ try {
   }
   assert.equal(scene.cameras.length, 5, "five cameras");
   pass(`${media.length} pictures and ${scene.cameras.length} films are served.`);
+
+  // Every size a picture is offered in is served, and is as wide as the page tells the browser it is.
+  const offered = await page.evaluate(() =>
+    [...document.querySelectorAll("img[srcset]")].flatMap((el) => el.getAttribute("srcset").split(", ").map((entry) => entry.split(" "))),
+  );
+  assert.ok(offered.length > 0, "the chapter pictures are offered in several sizes");
+  for (const [url, descriptor] of offered) {
+    const wide = await page.evaluate(async (u) => {
+      const response = await fetch(u);
+      return response.ok ? (await createImageBitmap(await response.blob())).width : response.status;
+    }, url);
+    assert.equal(descriptor, wide + "w", url);
+  }
+  pass(`${offered.length} picture sizes are as wide as they are offered.`);
 
   // The console: films load into memory, play together, pause, and follow the keyboard.
   await page.locator("#minute").scrollIntoViewIfNeeded();
@@ -604,8 +640,39 @@ try {
   await quiet.page.waitForTimeout(600);
   assert.equal(await quiet.page.locator(".hero__plate video").count(), 0, "no hero loop under reduced motion");
   assert.equal(await quiet.page.locator(".hero__plate img").count(), 1, "hero still present");
+  const readout = (page) => page.evaluate(() => document.querySelector(".hero__hud dl").innerText);
+  const atRest = await readout(quiet.page);
+  // The readout over the picture never covers the words beside it.
+  for (const [width, height] of [[1024, 768], [1280, 720], [1366, 768], [1440, 900], [1920, 1080]]) {
+    await quiet.page.setViewportSize({ width, height });
+    const covered = await quiet.page.evaluate(() => {
+      const hud = document.querySelector(".hero__hud").getBoundingClientRect();
+      const meets = (r) => r.left < hud.right && hud.left < r.right && r.top < hud.bottom && hud.top < r.bottom;
+      return [...document.querySelectorAll(".hero__words h1, .hero__lede, .hero__actions a, .hero__foot")]
+        .filter((el) => {
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          return (el.matches("a") ? [el.getBoundingClientRect()] : [...range.getClientRects()]).some(meets);
+        })
+        .map((el) => el.className || el.tagName);
+    });
+    assert.deepEqual(covered, [], `hero readout clear of the words at ${width} by ${height}`);
+  }
   await calm.close();
-  pass("Reduced motion shows the still and starts no loop.");
+  // Asking for less motion while the loop plays brings back the still, and the still's own readout with it.
+  const turned = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const { page: loop } = await open(turned);
+  await loop.waitForFunction(
+    (still) =>
+      document.querySelector(".hero__plate video")?.hasAttribute("data-shown") &&
+      document.querySelector(".hero__hud dl").innerText !== still,
+    atRest,
+  );
+  await loop.emulateMedia({ reducedMotion: "reduce" });
+  await loop.waitForFunction(() => !document.querySelector(".hero__plate video"));
+  assert.equal(await readout(loop), atRest, "the readout returns to the still's moment");
+  await turned.close();
+  pass("Reduced motion shows the still and starts no loop. The readout agrees with the picture on screen and covers no words.");
 
   // Retired addresses are gone.
   const probe = await browser.newContext();

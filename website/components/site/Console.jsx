@@ -7,6 +7,7 @@ import Feed from "./Feed";
 import SiteTwin from "./SiteTwin";
 import Timeline from "./Timeline";
 import { AgentLog, LedgerLog } from "./Transcript";
+import { Badge } from "./ui";
 
 /** The camera with the largest unobstructed view of the first person it can find. */
 function bestCamera(take, summary, frame) {
@@ -123,10 +124,12 @@ export default function Console({ summary, story, spans, sceneUrl, sceneDigest, 
   // Detector boxes from the project's binaries, when the take has been analysed.
   const detector = useVerifiedJson(boxesUrl, boxesDigest, near, detectorCameras);
 
-  const [selected, setSelected] = useState(summary.cameras[1]?.id ?? summary.cameras[0].id);
+  // Nobody is in view at the start, so the replay opens on the camera that faces the house.
+  const [selected, setSelected] = useState((summary.cameras.find((cam) => cam.id === "entry") ?? summary.cameras[0]).id);
   const [presentation, setPresentation] = useState(null);
   const [follow, setFollow] = useState(true);
   const [view, setView] = useState("model");
+  const [overlayMode, setOverlayMode] = useState("both");
   const pending = useRef({ id: null, frames: 0 });
   useEffect(() => {
     if (!follow || !take) return;
@@ -165,8 +168,17 @@ export default function Console({ summary, story, spans, sceneUrl, sceneDigest, 
   };
   const skew = camera.offset === 0 ? "on time" : `${Math.abs(camera.offset).toFixed(1)} s ${camera.offset > 0 ? "fast" : "slow"}`;
 
+  const onConsoleKeyDown = (event) => {
+    if (event.code !== "Space") return;
+    const tag = event.target?.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "BUTTON" || tag === "A" || tag === "SELECT") return;
+    event.preventDefault();
+    if (clock.playing()) clock.pause();
+    else clock.play();
+  };
+
   return (
-    <div className="console" id="console" ref={root}>
+    <div className="console" id="console" ref={root} tabIndex={-1} onKeyDown={onConsoleKeyDown}>
       {positions.error && (
         <p className="console__error" role="alert">
           Staged positions unavailable. {positions.error} <button type="button" onClick={positions.retry}>Retry positions</button>
@@ -177,6 +189,32 @@ export default function Console({ summary, story, spans, sceneUrl, sceneDigest, 
           Detector results unavailable. {detector.error} <button type="button" onClick={detector.retry}>Retry detector results</button>
         </p>
       )}
+      <div className="console__bar">
+        <div className="console__id">
+          <span className="console__rec" aria-hidden="true" />
+          <p className="micro">Replay, five films on one clock</p>
+        </div>
+        <div className="console__controls-bar">
+          {boxesUrl && (
+            <div className="switch console__overlay-switch" role="group" aria-label="Box overlays">
+              {[
+                ["both", "Both boxes"],
+                ["staged", "Staged"],
+                ["measured", "Detector"],
+              ].map(([mode, label]) => (
+                <button key={mode} type="button" aria-pressed={overlayMode === mode} onClick={() => setOverlayMode(mode)}>
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+          <label className="console__follow">
+            <input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} />
+            Follow the person between cameras
+          </label>
+        </div>
+      </div>
+
       <div className="console__stage">
         <div className="console__feeds" role="group" aria-label="Cameras">
           {summary.cameras.map((cam, i) => (
@@ -189,23 +227,22 @@ export default function Console({ summary, story, spans, sceneUrl, sceneDigest, 
               detections={detector.value?.[cam.id]?.person}
               wanted={near}
               large={cam.id === selected}
+              showStaged={overlayMode !== "measured"}
+              showMeasured={overlayMode !== "staged"}
               setPresentation={cam.id === selected ? setPresentation : undefined}
               style={cam.id === selected ? { gridColumn: "1 / -1", gridRow: 1 } : { gridColumn: i + 1, gridRow: 3 }}
             />
           ))}
-          <p className="console__caption">
-            <span>
+          <div className="console__caption">
+            <p className="console__caption-info">
+              <b className="console__chip" aria-hidden="true">CAM {summary.cameras.indexOf(camera) + 1}</b>
               <strong>{camera.name}.</strong> {camera.product}, {camera.mode === "infrared" ? "infrared night mode" : "colour night mode"}.{" "}
               {picture == null ? <>Its clock is {skew}.</> : <>
                 Its clock reads <span className="data">{stamp(summary, picture / summary.fps, camera.offset)}</span>, {skew}.
               </>}
               {" "}<span className="console__detector-status">{detectorStatus}</span>
-            </span>
-            <label className="console__follow">
-              <input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} />
-              Follow the person between cameras
-            </label>
-          </p>
+            </p>
+          </div>
           {summary.cameras.map((cam, i) => {
             const seen = take ? summary.actors.filter((a) => boxAt(take, cam.id, a.id, frame)) : [];
             return (
@@ -218,7 +255,14 @@ export default function Console({ summary, story, spans, sceneUrl, sceneDigest, 
                 aria-label={`Show the ${cam.name.toLowerCase()} camera`}
                 onClick={() => pick(cam.id)}
               >
-                <span className="slot__frame">{cam.id === selected && <span>On the main screen</span>}</span>
+                <span className="slot__frame">
+                  {cam.id === selected && (
+                    <span className="slot__active">
+                      <b className="data">MAIN</b>
+                      <span>On the main screen</span>
+                    </span>
+                  )}
+                </span>
                 <span className="slot__name">
                   {cam.name}
                   {seen.map((a) => (
@@ -229,15 +273,10 @@ export default function Console({ summary, story, spans, sceneUrl, sceneDigest, 
             );
           })}
         </div>
-        <div className="console__readouts">
-          {people.map((p) => (
-            <Readout key={p.actor.id} {...p} summary={summary} status={take ? "ready" : positions.error ? "failed" : "loading"} />
-          ))}
-        </div>
         <div className="console__site">
           <SiteTwin summary={summary} take={take} frame={frame} selected={selected} onSelect={pick} mode={view} />
           {summary.twin.front && (
-            <div className="console__view" role="group" aria-label="View of the site">
+            <div className="switch console__view" role="group" aria-label="View of the site">
               <button type="button" aria-pressed={view === "model"} onClick={() => setView("model")}>
                 Model
               </button>
@@ -247,24 +286,52 @@ export default function Console({ summary, story, spans, sceneUrl, sceneDigest, 
             </div>
           )}
         </div>
+        <div className="console__readouts">
+          {people.map((p) => (
+            <Readout key={p.actor.id} {...p} summary={summary} status={take ? "ready" : positions.error ? "failed" : "loading"} />
+          ))}
+        </div>
       </div>
 
       <Timeline summary={summary} spans={spans} markers={story.markers} belief={story.belief} clock={clock} frame={frame} />
 
       <div className="console__logs">
         <section aria-labelledby="agent-log">
-          <h3 id="agent-log" className="console__heading">
-            The agent
-          </h3>
+          <div className="console__log-head">
+            <h3 id="agent-log" className="console__heading">
+              The agent
+            </h3>
+            <Badge kind="staged">Staged script</Badge>
+          </div>
           <AgentLog rows={story.agent} t={t} clock={clock} />
         </section>
         <section aria-labelledby="ledger-log">
-          <h3 id="ledger-log" className="console__heading">
-            The ledger
-          </h3>
+          <div className="console__log-head">
+            <h3 id="ledger-log" className="console__heading">
+              The ledger
+            </h3>
+            <Badge kind="staged">Staged script</Badge>
+          </div>
           <LedgerLog rows={story.ledger} t={t} clock={clock} />
         </section>
       </div>
+
+      <ul className="console__key" aria-label="How to read the replay">
+        <li>
+          <Badge kind="staged">Dashed outline</Badge> Staged position of a person.
+        </li>
+        {boxesUrl && (
+          <li>
+            <Badge kind="measured">Solid green outline</Badge> The detector's own box for that frame.
+          </li>
+        )}
+        <li>
+          <Badge kind="browser">Bounds on the model</Badge> Computed in your browser from camera geometry.
+        </li>
+        <li>
+          <Badge kind="staged">Amber fans</Badge> Each lens on open ground, not cut by walls or trees.
+        </li>
+      </ul>
     </div>
   );
 }

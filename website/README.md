@@ -1,20 +1,31 @@
 # Franken Surveillance website
 
-One page at [franken-surveillance.com](https://franken-surveillance.com/). It plays a staged one-minute intrusion at a fictional house as five camera films on one clock, beside a model of the site with the tracked people, a chart of which camera saw whom, the agent's calls and the ledger rows. Seven sections under it explain each capability and state what runs today, what is built but unproven and what is planned.
+One page at [franken-surveillance.com](https://franken-surveillance.com/). It plays a staged one-minute intrusion at a fictional house as five camera films on one clock, beside a model of the site with the tracked people, a chart of which camera saw whom, the agent's calls and the ledger rows. Five chapters explain each capability and state what runs today, what is built but unproven and what is planned.
 
-Every figure on the page carries one of three marks. Staged figures come from the scene script. Measured figures are output of the repository's own binaries run over the five film files. Browser figures are computed on the page from the scene's camera geometry.
+Figures carry one of four marks that say where their contents come from. Staged figures come from the scene script. Measured figures are output of the repository's own binaries run over the five film files. Browser figures are computed on the page from the scene's camera geometry. Design figures list what the project's registries and plan define, or are our own comparison and say so.
 
 ## Layout
 
 | Path | Holds |
 |---|---|
 | `app/page.jsx`, `app/layout.jsx`, `app/styles/` | The route, its metadata and its styles. |
-| `components/site/` | The page: hero, console, walk-through, status. |
+| `components/site/` | The page. `chapters.js` names the chapters and their sections; `ui.jsx` holds the shared parts (headings, chapters, sections, framed figures, provenance badges). |
 | `lib/watch/` | Reading the take, the geometry, the staged account and the reducer for measured output. See its README. |
 | `public/watch/intrusion/` | The films, `scene.json`, site backdrops, hero loop, stills and credits. |
 | `art/estate/` | The Blender source for the house, the people and the films. See its README. |
 | `scripts/watch-evidence.py` | Runs the FSS binaries over the films and writes `native.json` and `native-boxes.json`. |
 | `scripts/check-site.mjs` | Browser check of a running copy of the site. |
+| `scripts/make-plates.mjs` | Resizes renders already in the repository into `public/watch/plates/`. It uses the copy of `sharp` that Next.js installs. |
+| `scripts/make-share-cards.mjs` | Draws `app/opengraph-image.jpg` and `app/twitter-image.jpg` in the page's own type and colours. |
+| `scripts/test-hero-truth.mjs` | Checks the staged outline over the hero loop against the scene file and the loop's lens. Run it with `node --test`. |
+
+## Design
+
+The page is dark throughout, because night footage is only readable against a dark surround. `app/styles/tokens.css` explains the roles: `ink` is the ground, `lamp` is for actions and the one lit phrase in a heading, and each chapter wears one kind of light a night camera has to deal with (sodium, moonlight, infrared, phosphor, dawn). Chapter colours are for numerals, eyebrows and frames. Data colours (`--track-a`, `--track-b`, `--seen`) mean the same thing everywhere and are used for nothing else.
+
+Five films can play at once, so the page adds nothing over them that the browser would have to work out again per frame: no grain layer, no mask on a playing video, no rounded clip round the console, and no blur behind the readout over the hero loop. Over a console film there are only its outlines and their labels. The header and the phone dock are blurred glass and do pass over the films while the page scrolls.
+
+Type is Inter with its optical sizes and JetBrains Mono, both self-hosted from Fontsource through `next/font/local`.
 
 ## Build and check
 

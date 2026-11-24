@@ -1,11 +1,13 @@
 "use client";
+import { Play } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { EVIDENCE, chance as chanceOf } from "../../lib/watch/evidence";
 import { ellipse, information } from "../../lib/watch/geometry";
 import { lensOf, stamp } from "../../lib/watch/take";
+import { Badge, Figure } from "./ui";
 
 /** Moves the console's clock to a moment and brings the console into view. */
-export function SeekLink({ t, children }) {
+export function SeekLink({ t, clock, children }) {
   return (
     <button
       type="button"
@@ -15,7 +17,11 @@ export function SeekLink({ t, children }) {
         (document.getElementById("console") ?? document.getElementById("minute"))?.scrollIntoView({ block: "start" });
       }}
     >
-      {children}
+      <span className="data">
+        <Play aria-hidden="true" />
+        {clock}
+      </span>
+      <span>{children}</span>
     </button>
   );
 }
@@ -23,28 +29,37 @@ export function SeekLink({ t, children }) {
 /** Each camera's own stamp for one instant, and the same instant once aligned. */
 export function ClockStrip({ summary, t }) {
   const [aligned, setAligned] = useState(false);
-  const span = 2.5;
+  const offsets = summary.cameras.map((cam) => cam.offset);
+  const spread = offsets.length ? Math.max(...offsets) - Math.min(...offsets) : 0;
+  const maxAbs = offsets.length ? Math.max(...offsets.map((o) => Math.abs(o))) : 0;
+  const span = Math.max(2.5, Math.ceil(maxAbs * 2) / 2);
   return (
     <div className="clocks">
-      <div className="clocks__switch" role="group" aria-label="Camera clocks">
-        <button type="button" aria-pressed={!aligned} onClick={() => setAligned(false)}>
-          As stamped
-        </button>
-        <button type="button" aria-pressed={aligned} onClick={() => setAligned(true)}>
-          Aligned
-        </button>
+      <div className="clocks__head">
+        <div className="switch" role="group" aria-label="Camera clocks">
+          <button type="button" aria-pressed={!aligned} onClick={() => setAligned(false)}>
+            As stamped
+          </button>
+          <button type="button" aria-pressed={aligned} onClick={() => setAligned(true)}>
+            Aligned
+          </button>
+        </div>
+        <p className="clocks__status" aria-live="polite">
+          <b className="num">{(aligned ? 0 : spread).toFixed(1)} s</b> apart
+        </p>
       </div>
       <ol className="clocks__rows">
         {summary.cameras.map((cam) => {
           const shown = aligned ? 0 : cam.offset;
+          const pos = Math.max(2, Math.min(98, 50 + (shown / span) * 50));
+          const stemLeft = Math.min(50, pos);
+          const stemWidth = Math.abs(pos - 50);
           return (
             <li key={cam.id}>
-              <span className="clocks__name">
-                {cam.name}
-                <small>{cam.product}</small>
-              </span>
+              <span className="clocks__name">{cam.name}</span>
               <span className="clocks__axis" aria-hidden="true">
-                <i style={{ left: `${50 + (shown / span) * 50}%` }} />
+                <b className="clocks__stem" style={{ left: `${stemLeft}%`, width: `${stemWidth}%` }} />
+                <i style={{ left: `${pos}%` }} />
               </span>
               <span className="clocks__read">
                 <span className="data">{stamp(summary, t, shown, true)}</span>
@@ -60,7 +75,12 @@ export function ClockStrip({ summary, t }) {
           );
         })}
       </ol>
-      <p className="source source--staged">
+      <div className="clocks__scale data" aria-hidden="true">
+        <span>−{span.toFixed(1)} s</span>
+        <span>true time</span>
+        <span>+{span.toFixed(1)} s</span>
+      </div>
+      <p className="clocks__note">
         Staged offsets, written into each film's on-screen clock. Aligning clocks from shared events is planned.
       </p>
     </div>
@@ -82,6 +102,18 @@ const BENCH = { x: -30, z: -8, w: 46, h: 54 };
 // house, so the person is kept on the grounds in front of it (z = 0 is the front door).
 const FRONT = 1;
 const compass = (metres, ahead, behind) => `${Math.abs(Math.round(metres))} metres ${metres < 0 ? behind : ahead}`;
+const PIN_LABEL = {
+  gate: [0, 3.2, "middle"],
+  driveway: [-1.8, 0.8, "end"],
+  doorbell: [-1.8, -0.4, "end"],
+  porch: [1.8, 1.2, "start"],
+  entry: [0, 3.2, "middle"],
+};
+const PRESETS = [
+  { id: "overlap", label: "Crossed views", pos: [-5.5, 10], cams: { gate: true, driveway: true, doorbell: true, porch: true, entry: true } },
+  { id: "single", label: "One lens only", pos: [-14.5, 22], cams: { gate: false, driveway: true, doorbell: false, porch: false, entry: false } },
+  { id: "blind", label: "Uncovered spot", pos: [-26.5, 4], cams: { gate: true, driveway: true, doorbell: true, porch: true, entry: true } },
+];
 
 /**
  * Put a person anywhere on the front of the lot and see what the enabled
@@ -126,8 +158,19 @@ export function FusionBench({ summary }) {
       Math.max(FRONT, Math.min(BENCH.z + BENCH.h - 1, z + step[1])),
     ]);
   };
+  const applyPreset = (preset) => {
+    setAt(preset.pos);
+    setOn(Object.fromEntries(summary.cameras.map((cam) => [cam.id, preset.cams[cam.id] ?? true])));
+  };
   return (
-    <div className="bench">
+    <Figure
+      className="fig--flush bench"
+      eyebrow="Position bound, one standard deviation"
+      title="Put a person anywhere on the front of the lot."
+      titleId="bench-title"
+      badge={<Badge kind="browser" />}
+      note="Computed from this scene's camera positions and lenses. Walls, trees and cars are left out, so the amber fans pass through them."
+    >
       <svg
         ref={svg}
         className="bench__plan twin"
@@ -186,19 +229,43 @@ export function FusionBench({ summary }) {
             onKeyDown={nudge}
           />
         </g>
-        {summary.cameras.map((cam) => (
-          <circle
-            key={cam.id}
-            cx={cam.position[0]}
-            cy={cam.position[2]}
-            r="0.8"
-            className={"bench__pin" + (on[cam.id] ? "" : " is-off")}
-          />
-        ))}
+        {summary.cameras.map((cam) => {
+          const [dx, dy, anchor] = PIN_LABEL[cam.id] ?? [0, -1.8, "middle"];
+          return (
+            <g key={cam.id} className={"bench__pin-group" + (on[cam.id] ? "" : " is-off")}>
+              <circle
+                cx={cam.position[0]}
+                cy={cam.position[2]}
+                r="0.8"
+                className={"bench__pin" + (on[cam.id] ? "" : " is-off")}
+              />
+              <text
+                x={cam.position[0] + dx}
+                y={cam.position[2] + dy}
+                textAnchor={anchor}
+                className="bench__pin-label"
+              >
+                {cam.name}
+              </text>
+            </g>
+          );
+        })}
       </svg>
       <div className="bench__side">
+        <div className="switch bench__presets" role="group" aria-label="Geometry presets">
+          {PRESETS.map((preset) => {
+            const active =
+              Math.hypot(at[0] - preset.pos[0], at[1] - preset.pos[1]) < 0.05 &&
+              summary.cameras.every((cam) => Boolean(on[cam.id]) === Boolean(preset.cams[cam.id] ?? true));
+            return (
+              <button key={preset.id} type="button" aria-pressed={active} onClick={() => applyPreset(preset)}>
+                {preset.label}
+              </button>
+            );
+          })}
+        </div>
         <fieldset className="bench__cameras">
-          <legend>Cameras</legend>
+          <legend className="micro">Cameras</legend>
           {summary.cameras.map((cam) => (
             <label key={cam.id}>
               <input
@@ -210,15 +277,36 @@ export function FusionBench({ summary }) {
             </label>
           ))}
         </fieldset>
-        <p className="bench__verdict" aria-live="polite">
+        <dl className="bench__metrics" aria-hidden="true">
+          <div>
+            <dt className="micro">Lenses on them</dt>
+            <dd>
+              {seeing.length}
+              <small> of {summary.cameras.length}</small>
+            </dd>
+          </div>
+          <div>
+            <dt className="micro">Position bound</dt>
+            <dd>
+              {bound ? (
+                <>
+                  {bound.major.toFixed(1)}
+                  <small> × </small>
+                  {bound.minor.toFixed(1)}
+                  <small> m</small>
+                </>
+              ) : (
+                <small className="bench__none">unbounded</small>
+              )}
+            </dd>
+          </div>
+        </dl>
+        <p className={"bench__verdict bench__verdict--" + verdict[0]} aria-live="polite">
           <strong className="data">{verdict[0]}</strong>
           {verdict[1]}
         </p>
-        <p className="source source--browser">
-          Computed in your browser from this scene's camera positions and lenses. Walls, trees and cars are left out.
-        </p>
       </div>
-    </div>
+    </Figure>
   );
 }
 
@@ -236,7 +324,23 @@ export function BeliefSum() {
   const chance = chanceOf(total);
   const scale = 2000;
   return (
-    <div className="belief">
+    <Figure
+      className="belief"
+      eyebrow="Weight of evidence, in millibans"
+      title="Untick a sighting and the conclusion is worked out again without it."
+      titleId="belief-fig"
+      badge={<Badge kind="staged">Example weights</Badge>}
+      note="These weights are invented for the example. The software adds its own the same way. A thousand millibans multiplies the odds by ten."
+    >
+      <div className="belief__axis-head data" aria-hidden="true">
+        <span>Evidence item</span>
+        <span className="belief__axis-marks">
+          <span>−2000</span>
+          <span>0</span>
+          <span>+2000</span>
+        </span>
+        <span>mB</span>
+      </div>
       <ol className="belief__rows">
         {rows.map((r) => (
           <li key={r.id} className={r.active ? "" : "is-off"}>
@@ -247,7 +351,10 @@ export function BeliefSum() {
                 disabled={r.fixed || r.blocked}
                 onChange={(event) => setOff({ ...off, [r.id]: !event.target.checked })}
               />
-              <span>{r.label}</span>
+              <span>
+                {r.label}
+                {r.blocked && <small className="belief__hint">Applies only when both cameras are active.</small>}
+              </span>
             </label>
             <span className="belief__bar" aria-hidden="true">
               <i
@@ -265,19 +372,42 @@ export function BeliefSum() {
           </li>
         ))}
       </ol>
-      <p className="belief__total" aria-live="polite">
-        <span>
-          Sum <span className="data">{total > 0 ? "+" : total < 0 ? "−" : ""}{Math.abs(total)} mB</span>
-        </span>
-        <strong>{(chance * 100).toFixed(chance > 0.995 || chance < 0.005 ? 1 : 0)}%</strong>
-        <span>that a stranger is on the property</span>
-      </p>
-      <p className="source source--staged">These weights are invented for the example. The software adds its own the same way.</p>
-    </div>
+      <div className="belief__foot">
+        <p className="belief__total" aria-live="polite">
+          <strong>{(chance * 100).toFixed(chance > 0.995 || chance < 0.005 ? 1 : 0)}%</strong>
+          <span>
+            that a stranger is on the property, from a sum of{" "}
+            <span className="data">
+              {total > 0 ? "+" : total < 0 ? "−" : ""}
+              {Math.abs(total)} mB
+            </span>
+          </span>
+        </p>
+        <div className="belief__gauge" aria-hidden="true">
+          <i style={{ width: `${Math.max(chance * 100, 1)}%` }} />
+        </div>
+      </div>
+    </Figure>
   );
 }
 
 const hex = (buffer) => [...new Uint8Array(buffer)].map((b) => b.toString(16).padStart(2, "0")).join("");
+
+function DiffHash({ value, baseline }) {
+  if (!value) return null;
+  const shown = value.slice(0, 40);
+  const base = baseline.slice(0, 40);
+  if (shown === base) return <>{shown}</>;
+  return (
+    <>
+      {[...shown].map((ch, i) => (
+        <span key={i} className={ch === base[i] ? "bytes__same" : "bytes__diff"}>
+          {ch}
+        </span>
+      ))}
+    </>
+  );
+}
 
 /** Change one character of a stored object and compare its digest with the one the root names. */
 export function ByteCheck({ text }) {
@@ -299,28 +429,44 @@ export function ByteCheck({ text }) {
       live = false;
     };
   }, [text, value]);
+  const known = digests.root !== "";
   const same = digests.root === digests.now;
+  const tamperOneByte = () => {
+    const mutated = value.replace(/("at": "\d\d:\d\d:\d\d\.)(\d)(")/, (_, p, d, s) => `${p}${(Number(d) + 1) % 10}${s}`);
+    if (mutated !== value) setValue(mutated);
+    else setValue(value.replace(/\d/, (d) => String((Number(d) + 1) % 10)));
+  };
   if (!able)
     return (
-      <div className="bytes">
-        <p className="bytes__label">A stored object and its digest.</p>
+      <Figure className="bytes" title="A stored object and its digest." titleId="bytes-title">
         <p className="soft">
           This browser will not compute SHA-256 for a page loaded over plain HTTP, so the check cannot run here.
         </p>
-      </div>
+      </Figure>
     );
   return (
-    <div className={"bytes" + (same ? "" : " is-changed")}>
-      <label className="bytes__label" htmlFor="bytes-object">
-        A stored object. Change any character.
-      </label>
+    <Figure
+      className={"bytes" + (same ? "" : " is-changed")}
+      eyebrow="A stored object"
+      title="Change any character and the digest no longer matches the root."
+      titleId="bytes-title"
+      badge={<Badge kind="browser" />}
+    >
+      <div className="bytes__head">
+        <label className="bytes__label micro" htmlFor="bytes-object">
+          The object's bytes
+        </label>
+        <button type="button" className="bytes__tamper" disabled={!known} onClick={same ? tamperOneByte : () => setValue(text)}>
+          {same ? "Flip 1 character" : "Restore original"}
+        </button>
+      </div>
       <textarea
         id="bytes-object"
         className="data"
         value={value}
         onChange={(event) => setValue(event.target.value)}
         spellCheck="false"
-        rows={7}
+        rows={8}
       />
       <dl>
         <div>
@@ -329,18 +475,18 @@ export function ByteCheck({ text }) {
         </div>
         <div>
           <dt>These bytes hash to</dt>
-          <dd className="data">{digests.now.slice(0, 40)}</dd>
+          <dd className="data">
+            <DiffHash value={digests.now} baseline={digests.root} />
+          </dd>
         </div>
       </dl>
-      <p className="bytes__verdict" aria-live="polite">
-        {same ? "Match. This is the object the root points at." : "No match. A reader checking the root would reject this copy."}
-        {!same && (
-          <button type="button" onClick={() => setValue(text)}>
-            Restore
-          </button>
-        )}
+      <p className={"bytes__verdict" + (known ? "" : " is-unknown")} aria-live="polite">
+        {!known
+          ? "Not checked yet. The digest is worked out in this browser."
+          : same
+            ? "Match. This is the object the root points at."
+            : "No match. A reader checking the root would reject this copy."}
       </p>
-      <p className="source source--browser">SHA-256 computed in your browser</p>
-    </div>
+    </Figure>
   );
 }

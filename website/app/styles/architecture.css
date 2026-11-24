@@ -1,0 +1,366 @@
+.substrate {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  border-block: 1px solid var(--line);
+}
+.substrate__item {
+  padding: 26px 18px 28px 0;
+}
+.substrate__item + .substrate__item {
+  padding-left: 20px;
+  border-left: 1px solid var(--line);
+}
+.substrate__val {
+  font-size: clamp(1.8rem, 1.2rem + 1.4vw, 2.8rem);
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: -0.055em;
+  color: #fff;
+}
+.substrate dd strong {
+  display: block;
+  margin-top: 12px;
+  font-size: 0.92rem;
+  font-weight: 700;
+  color: color-mix(in srgb, var(--chapter) 75%, #fff);
+}
+.substrate dd span {
+  display: block;
+  margin-top: 6px;
+  font-size: 0.8rem;
+  line-height: 1.5;
+  color: var(--faint);
+}
+
+/* Planes */
+.planes__layout {
+  display: grid;
+  grid-template-columns: minmax(0, 4fr) minmax(0, 7fr);
+  border-top: 1px solid var(--line);
+}
+.planes__tabs {
+  display: flex;
+  flex-direction: column;
+  padding: 14px;
+  gap: 4px;
+}
+.planes__tab {
+  position: relative;
+  display: grid;
+  flex: 1;
+  align-content: center;
+  gap: 3px;
+  padding: 16px 18px 17px 24px;
+  border-radius: 16px;
+  text-align: left;
+  transition: background-color 200ms;
+}
+.planes__tab::before {
+  content: "";
+  position: absolute;
+  inset: 16px auto 16px 9px;
+  width: 3px;
+  border-radius: 3px;
+  background: rgb(255 255 255 / 0.13);
+  transition: background-color 200ms;
+}
+.planes__tab:hover {
+  background: rgb(255 255 255 / 0.03);
+}
+.planes__tab.is-active {
+  background: color-mix(in srgb, var(--chapter) 9%, transparent);
+}
+.planes__tab.is-active::before {
+  background: var(--chapter);
+  box-shadow: 0 0 14px color-mix(in srgb, var(--chapter) 70%, transparent);
+}
+.planes__code {
+  font-size: 0.68rem;
+  letter-spacing: 0.08em;
+  color: color-mix(in srgb, var(--chapter) 80%, #fff);
+}
+.planes__name {
+  font-size: 1.1rem;
+  font-weight: 720;
+  letter-spacing: -0.028em;
+  color: #fff;
+}
+.planes__role {
+  font-size: 0.84rem;
+  line-height: 1.42;
+  color: var(--soft);
+}
+.planes__panel {
+  min-width: 0;
+  padding: clamp(22px, 2.6vw, 38px);
+  border-left: 1px solid var(--line);
+  background: rgb(0 0 0 / 0.2);
+}
+.planes__panel-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px 20px;
+  margin-bottom: 20px;
+}
+.planes__panel h4 {
+  margin-top: 4px;
+  font-size: clamp(1.5rem, 1.2rem + 1vw, 2.2rem);
+  font-weight: 800;
+  letter-spacing: -0.04em;
+}
+.planes__standing {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 13px;
+  border: 1px solid color-mix(in srgb, var(--tone) 45%, transparent);
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 620;
+  color: var(--tone);
+}
+.planes__standing--runs {
+  --tone: var(--seen);
+}
+.planes__standing--built {
+  --tone: var(--lamp);
+}
+.planes__standing--planned {
+  --tone: var(--unseen);
+}
+.planes__facts > div {
+  display: grid;
+  grid-template-columns: 148px minmax(0, 1fr);
+  gap: 8px 24px;
+  padding: 17px 0;
+  border-top: 1px solid var(--line);
+}
+.planes__facts dt {
+  font-size: 0.84rem;
+  font-weight: 620;
+  color: var(--faint);
+}
+.planes__facts dd {
+  font-size: 0.94rem;
+  line-height: 1.58;
+  color: #d9e0ea;
+}
+.planes__forbids dd {
+  color: #ffc4c4;
+}
+.planes__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* Beside ordinary setups */
+.compare__scroll {
+  overflow-x: auto;
+  border-top: 1px solid var(--line);
+  scrollbar-width: thin;
+  scrollbar-color: #27303e transparent;
+}
+.compare__table {
+  width: 100%;
+  min-width: 980px;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: 0.87rem;
+  line-height: 1.52;
+}
+.compare__table th,
+.compare__table td {
+  padding: 17px 20px;
+  border-top: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+  color: var(--soft);
+}
+.compare__table thead th {
+  border-top: 0;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--faint);
+}
+.compare__table tbody th {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--ink-1);
+  font-weight: 680;
+  color: #fff;
+}
+.compare__table .is-fss {
+  background: color-mix(in srgb, var(--chapter) 7%, transparent);
+  border-left: 1px solid color-mix(in srgb, var(--chapter) 32%, transparent);
+  color: #fff;
+}
+.compare__table thead .is-fss {
+  font-weight: 750;
+  color: var(--chapter);
+}
+
+@media (max-width: 1080px) {
+  .substrate {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .substrate__item:nth-child(3n + 1) {
+    padding-left: 0;
+    border-left: 0;
+  }
+  .substrate__item:nth-child(n + 4) {
+    border-top: 1px solid var(--line);
+  }
+  .planes__layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .planes__panel {
+    border-left: 0;
+    border-top: 1px solid var(--line);
+  }
+}
+@media (max-width: 640px) {
+  .substrate {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .substrate__item,
+  .substrate__item:nth-child(3n + 1) {
+    padding: 20px 12px 22px;
+    border-left: 1px solid var(--line);
+  }
+  .substrate__item:nth-child(odd) {
+    padding-left: 0;
+    border-left: 0;
+  }
+  .substrate__item:nth-child(n + 3) {
+    border-top: 1px solid var(--line);
+  }
+  .planes__facts > div {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .planes__tab {
+    padding-block: 13px;
+  }
+  .compare__table tbody th {
+    width: 104px;
+    font-size: 0.8rem;
+  }
+  .compare__table thead th:first-child {
+    width: 104px;
+  }
+}
+
+/* The plane's role is in its tab on wide screens and under its name in the panel on narrow ones. */
+.planes__panel-role {
+  display: none;
+}
+/* The comparison shows every setup at once on wide screens; the switch is for phones. */
+.compare__pick {
+  display: none;
+}
+@media (max-width: 1080px) {
+  .planes__tabs {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+    padding: 12px;
+  }
+  .planes__tab {
+    padding: 12px 14px 13px 22px;
+  }
+  .planes__tab:last-child {
+    grid-column: 1 / -1;
+  }
+  .planes__tab::before {
+    inset-block: 12px;
+  }
+  .planes__name {
+    font-size: 1rem;
+  }
+  .planes__role {
+    display: none;
+  }
+  .planes__panel-role {
+    display: block;
+    max-width: 40rem;
+    margin-top: 8px;
+    font-size: 0.94rem;
+    line-height: 1.5;
+    color: var(--soft);
+  }
+}
+/* Phones: one block per dimension, the chosen setup above this one, each with its name. */
+@media (max-width: 760px) {
+  .compare__pick {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    margin: 0 20px 16px;
+  }
+  .compare__pick button {
+    padding: 5px 6px;
+    font-size: 0.76rem;
+  }
+  .compare__scroll {
+    overflow-x: visible;
+  }
+  .compare__table,
+  .compare__table tbody,
+  .compare__table tr,
+  .compare__table th,
+  .compare__table td {
+    display: block;
+    width: auto;
+    min-width: 0;
+  }
+  .compare__table thead {
+    display: none;
+  }
+  .compare__table tr {
+    padding: 18px 20px 20px;
+    border-top: 1px solid var(--line);
+  }
+  .compare__table th,
+  .compare__table td {
+    padding: 0;
+    border-top: 0;
+  }
+  .compare__table tbody th {
+    position: static;
+    width: auto;
+    margin-bottom: 12px;
+    background: none;
+    font-size: 0.98rem;
+  }
+  .compare__table td {
+    margin-top: 10px;
+    padding-left: 13px;
+    border-left: 2px solid var(--line-strong);
+    font-size: 0.88rem;
+    line-height: 1.5;
+  }
+  .compare__table td::before {
+    content: attr(data-label);
+    display: block;
+    margin-bottom: 3px;
+    font-family: var(--mono);
+    font-size: 0.66rem;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--faint);
+  }
+  .compare__table td.is-fss {
+    background: none;
+    border-left: 2px solid var(--chapter);
+  }
+  .compare__table td.is-fss::before {
+    color: var(--chapter);
+  }
+  .compare__table[data-against="nvr"] :is(.is-homelab, .is-vlm),
+  .compare__table[data-against="homelab"] :is(.is-nvr, .is-vlm),
+  .compare__table[data-against="vlm"] :is(.is-nvr, .is-homelab) {
+    display: none;
+  }
+}

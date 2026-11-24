@@ -1,60 +1,308 @@
+/* The first screen is a security room: the words on the left, and on the right one main monitor
+   with the house's five cameras under it, each lit while the man is in its view. */
 .hero {
   position: relative;
-  min-height: min(100svh, 940px);
-  display: grid;
-  align-items: end;
   isolation: isolate;
   overflow: clip;
+  background:
+    radial-gradient(60rem 40rem at 78% 34%, rgb(255 194 77 / 0.09), transparent 62%),
+    radial-gradient(40rem 30rem at 6% 6%, rgb(255 194 77 / 0.07), transparent 64%),
+    var(--ink);
 }
-.hero__plate {
+.hero__grid {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+  align-items: center;
+  gap: clamp(36px, 4.4vw, 80px);
+  width: min(100% - 2 * var(--gutter), 1440px);
+  min-height: min(100svh, 1000px);
+  margin-inline: auto;
+  padding: 112px 0 64px;
+}
+/* The surveyor's grid, faded at its edges. */
+.hero::before {
+  content: "";
   position: absolute;
-  inset: 0;
-  z-index: -2;
+  inset: 0 50% 0 0;
+  z-index: 0;
+  pointer-events: none;
+  background-image:
+    linear-gradient(rgb(196 214 255 / 0.04) 1px, transparent 1px),
+    linear-gradient(90deg, rgb(196 214 255 / 0.04) 1px, transparent 1px);
+  background-size: 52px 52px;
+  mask-image: radial-gradient(ellipse at 22% 30%, black 10%, transparent 66%);
+  -webkit-mask-image: radial-gradient(ellipse at 22% 30%, black 10%, transparent 66%);
 }
-.hero__plate img,
-.hero__plate video {
+.hero__media {
+  position: relative;
+  min-width: 0;
+}
+/* The main monitor. The film fills it edge to edge (--from: 0 leaves no share of it to words). */
+.hero__plate {
+  --from: 0;
+  position: relative;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  container-type: size;
+  border: 1px solid rgb(255 255 255 / 0.14);
+  border-radius: 20px;
+  background: #000;
+  box-shadow:
+    0 50px 120px -40px rgb(0 0 0 / 0.95),
+    0 0 90px -34px rgb(255 194 77 / 0.45);
+}
+/* The film's own 16:9 frame, sized to cover the right of the hero, so the outline drawn in it lands on the man. */
+.hero__frame {
+  --room: calc((100 - var(--from)) * 1cqw);
+  --w: max(var(--room), 177.78cqh);
+  --h: max(100cqh, calc(var(--room) * 0.5625));
+  position: absolute;
+  width: var(--w);
+  height: var(--h);
+  left: calc(var(--from) * 1cqw + (var(--room) - var(--w)) * 0.66);
+  top: calc((100cqh - var(--h)) * 0.5);
+}
+.hero__frame img,
+.hero__frame video {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
   object-fit: cover;
-  object-position: var(--focus, 50% 45%);
 }
-.hero__plate video {
+.hero__frame video {
   opacity: 0;
-  transition: opacity 700ms;
 }
-.hero__plate video.is-ready {
+.hero__frame video[data-shown] {
   opacity: 1;
 }
-/* Darken only where the type sits; the rest of the frame stays as rendered. */
-.hero::after {
+.hero__box {
+  position: absolute;
+  border: 2px dashed var(--track-a);
+  border-radius: 2px;
+  box-shadow: 0 0 34px -4px rgb(255 122 77 / 0.65);
+}
+.hero__box b {
+  position: absolute;
+  left: -2px;
+  bottom: 100%;
+  padding: 1px 7px;
+  background: var(--track-a);
+  color: #170500;
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  font-weight: 700;
+  line-height: 1.5;
+  letter-spacing: 0;
+}
+/* A monitor's vignette. Paint over the film, not a mask on it: a mask is applied again to every frame. */
+.hero__plate::after {
   content: "";
   position: absolute;
   inset: 0;
-  z-index: -1;
+  pointer-events: none;
   background:
-    linear-gradient(to top, rgb(8 11 16 / 0.96) 0%, rgb(8 11 16 / 0.74) 28%, rgb(8 11 16 / 0) 62%),
-    linear-gradient(to right, rgb(8 11 16 / 0.62) 0%, rgb(8 11 16 / 0) 58%),
-    linear-gradient(to bottom, rgb(8 11 16 / 0.6) 0%, rgb(8 11 16 / 0) 20%);
+    radial-gradient(ellipse at 50% 45%, transparent 58%, rgb(0 0 0 / 0.38) 100%),
+    linear-gradient(to bottom, rgb(5 7 11 / 0.45) 0%, transparent 16%);
 }
-.hero__body {
-  padding: 150px 0 44px;
+.hero .hero__reticle {
+  --reticle: rgb(255 255 255 / 0.55);
+  inset: 12px;
+}
+.hero .hero__reticle i {
+  width: 18px;
+  height: 18px;
+}
+/* The other screens of the room: one per camera, lit in the track's colour while the script has the
+   man in that camera's view. No transition, for the same reason as the lamps below. */
+.hero__wall {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: end;
-  gap: 32px 48px;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 10px;
+}
+.hero__wall li {
+  position: relative;
+  overflow: hidden;
+  aspect-ratio: 16 / 10;
+  border: 1px solid rgb(255 255 255 / 0.12);
+  border-radius: 12px;
+  background: #000;
+}
+.hero__wall img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  filter: brightness(0.62) saturate(0.6);
+}
+.hero__wall li::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(to top, rgb(5 7 11 / 0.9), transparent 58%);
+}
+.hero__wall span {
+  position: absolute;
+  left: 9px;
+  right: 6px;
+  bottom: 6px;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+  font-size: 0.7rem;
+  font-weight: 650;
+  line-height: 1.2;
+  white-space: nowrap;
+  color: #aeb8c7;
+}
+.hero__wall span::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #4a5361;
+}
+.hero__wall li[data-on] {
+  border-color: rgb(255 122 77 / 0.9);
+  box-shadow:
+    inset 0 0 0 1px rgb(255 122 77 / 0.55),
+    0 0 26px -6px rgb(255 122 77 / 0.75);
+}
+.hero__wall li[data-on] img {
+  filter: none;
+}
+.hero__wall li[data-on] span {
+  color: #fff;
+}
+.hero__wall li[data-on] span::before {
+  background: var(--track-a);
+  box-shadow: 0 0 8px var(--track-a);
+}
+.hero__hud {
+  position: relative;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  margin-top: 10px;
+  padding: 12px 12px 12px 20px;
+  border: 1px solid rgb(255 255 255 / 0.1);
+  border-radius: 20px;
+  /* Not glass: a blur over the film would be worked out again for every frame of it. */
+  background: rgb(7 10 15 / 0.86);
+  box-shadow: 0 10px 40px -10px rgb(0 0 0 / 0.75);
+}
+.hero__hud dl {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 26px;
+}
+.hero__hud dt {
+  font-size: 0.62rem;
+}
+.hero__hud dd {
+  margin-top: 5px;
+  font-size: 0.95rem;
+  font-weight: 600;
+  line-height: 1.25;
+  color: #fff;
+  white-space: nowrap;
+}
+.hero__hud dd.data {
+  font-weight: 500;
+}
+.hero__lights {
+  min-width: 3.2ch;
+}
+.hero__lights[data-on] {
+  color: var(--lamp);
+  text-shadow: 0 0 16px rgb(255 194 77 / 0.8);
+}
+.hero__action {
+  min-width: 14.5ch;
+}
+.hero__action::first-letter {
+  text-transform: uppercase;
+}
+.hero__seen ol {
+  display: flex;
+  gap: 5px;
+}
+.hero__seen li {
+  padding: 2px 9px;
+  border: 1px solid rgb(255 255 255 / 0.12);
+  border-radius: 8px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  line-height: 1.45;
+  /* No transition: a lamp that fades would disagree with the clock beside it. */
+  color: #8f9bad;
+}
+.hero__seen li[data-on] {
+  color: #ffd9cb;
+  border-color: rgb(255 122 77 / 0.7);
+  background: rgb(255 122 77 / 0.2);
+}
+.hero__pause {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border: 1px solid rgb(255 255 255 / 0.14);
+  border-radius: 14px;
+  color: #fff;
+  transition:
+    border-color 180ms,
+    color 180ms;
+}
+.hero__pause:hover {
+  border-color: rgb(255 194 77 / 0.6);
+  color: var(--lamp-hot);
+}
+.hero__pause svg {
+  width: 17px;
+  height: 17px;
+  fill: currentColor;
+}
+.hero__credit {
+  position: absolute;
+  top: 18px;
+  left: 38px;
+  z-index: 5;
+}
+.hero__credit .badge {
+  background: rgb(5 7 11 / 0.74);
+  border-color: rgb(255 255 255 / 0.16);
+}
+.hero__words {
+  position: relative;
+  min-width: 0;
+}
+.hero__eyebrow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.hero__eyebrow .micro {
+  color: var(--lamp-hot);
 }
 .hero h1 {
-  max-width: 15ch;
+  margin-top: 22px;
+  font-size: clamp(2.6rem, 0.5rem + 3.7vw, 4.9rem);
 }
 .hero__lede {
-  margin-top: 22px;
-  max-width: 54ch;
-  font-size: clamp(1.06rem, 0.95rem + 0.5vw, 1.3rem);
-  line-height: 1.45;
-  color: color-mix(in srgb, var(--night-text) 92%, transparent);
-  text-wrap: pretty;
+  max-width: 34rem;
+  margin-top: 24px;
+  font-size: clamp(1.04rem, 0.98rem + 0.22vw, 1.18rem);
 }
 .hero__actions {
   display: flex;
@@ -62,121 +310,230 @@
   gap: 12px;
   margin-top: 30px;
 }
-/* The caption is the camera's own stamp for the frame behind the headline. */
-.hero__stamp {
-  text-align: right;
-  font-size: 0.8rem;
-  line-height: 1.5;
-  color: color-mix(in srgb, var(--night-text) 78%, transparent);
+.hero__foot {
+  max-width: 34rem;
+  margin-top: 22px;
+  font-size: 0.87rem;
+  line-height: 1.55;
+  color: #a5b0c0;
 }
-.hero__stamp strong {
-  display: block;
-  font-family: var(--mono);
-  font-stretch: 87.5%;
-  font-weight: 500;
-  font-size: 0.86rem;
-  color: var(--night-text);
-  font-variant-numeric: tabular-nums;
-}
-.hero__status {
-  border-top: 1px solid rgb(255 255 255 / 0.14);
-  background: rgb(8 11 16 / 0.72);
-}
-.hero__status p {
-  padding: 14px 0;
-  font-size: 0.94rem;
-  color: var(--night-soft);
-  max-width: none;
-}
-.hero__status a {
-  color: var(--night-text);
-}
-/* On a phone the picture sits above the words so neither has to fight the other. */
-@media (max-width: 860px) {
-  .hero {
-    min-height: 0;
-    display: block;
-  }
-  .hero__plate {
-    position: relative;
-    height: 52svh;
-    min-height: 300px;
-    max-height: 520px;
-  }
-  .hero::after {
-    bottom: auto;
-    height: 52svh;
-    min-height: 300px;
-    max-height: 520px;
-    background:
-      linear-gradient(to top, rgb(8 11 16 / 1) 0%, rgb(8 11 16 / 0) 34%),
-      linear-gradient(to bottom, rgb(8 11 16 / 0.62) 0%, rgb(8 11 16 / 0) 26%);
-  }
-  .hero__body {
-    grid-template-columns: minmax(0, 1fr);
-    padding: 4px 0 32px;
-    gap: 22px;
-  }
-  .hero__stamp {
-    text-align: left;
-  }
+.hero__foot a {
+  color: var(--lamp-hot);
 }
 
-/* The claim, in three sentences, between the picture and the demonstration. */
-.pitch {
-  padding: clamp(48px, 7vw, 96px) 0 0;
+/* Four facts, each with its own qualification. */
+.specs {
+  position: relative;
+  border-block: 1px solid var(--line);
+  background: rgb(0 0 0 / 0.25);
 }
-.pitch__grid {
+.specs dl {
   display: grid;
-  grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
-  gap: 36px clamp(32px, 5.5vw, 88px);
-  align-items: start;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  width: min(100%, 1400px);
+  margin-inline: auto;
 }
-.pitch h2 {
-  padding-bottom: 12px;
-  font-size: 0.95rem;
-  font-weight: 620;
-  color: var(--night-soft);
+.specs dl > div {
+  padding: 34px 30px 36px;
 }
-.pitch ol {
-  counter-reset: step;
+.specs dl > div + div {
+  border-left: 1px solid var(--line);
 }
-.pitch li {
-  counter-increment: step;
-  border-top: 1px solid var(--night-line);
+.specs dt {
+  color: var(--lamp);
+  font-size: 0.64rem;
 }
-.pitch li a {
-  display: grid;
-  grid-template-columns: 1.6em minmax(0, 1fr);
-  gap: 8px;
-  padding: 12px 0;
-  line-height: 1.35;
-  text-decoration: none;
-}
-.pitch li a::before {
-  content: counter(step);
+.specs dd b {
+  display: block;
+  margin-top: 10px;
+  font-size: clamp(1.7rem, 1.2rem + 1.2vw, 2.4rem);
+  font-weight: 800;
+  line-height: 1.05;
+  letter-spacing: -0.045em;
+  color: #fff;
   font-variant-numeric: tabular-nums;
-  color: var(--sign);
-  font-weight: 640;
 }
-.pitch li a:hover {
-  color: var(--sign);
-}
-@media (max-width: 980px) {
-  .pitch__grid {
-    grid-template-columns: minmax(0, 1fr);
+/* At 320 px the word "operations" at the usual minimum is wider than its column. */
+@media (max-width: 360px) {
+  .specs dd b {
+    font-size: 1.5rem;
   }
 }
-.pitch p {
-  max-width: 26ch;
-  font-size: clamp(1.45rem, 1rem + 2vw, 2.5rem);
-  font-stretch: 108%;
-  font-weight: 560;
-  line-height: 1.18;
-  letter-spacing: -0.015em;
-  text-wrap: balance;
+.specs dd span {
+  display: block;
+  margin-top: 10px;
+  font-size: 0.86rem;
+  line-height: 1.5;
+  color: var(--soft);
 }
-.pitch em {
-  font-style: normal;
-  color: var(--night-soft);
+
+/* Beside the wall of screens the camera names would be said twice, so the readout keeps them for
+   screen readers only. Phones have no wall and show them. */
+.hero__seen {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+@media (max-width: 1180px) {
+  .hero__grid {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 36px;
+  }
+  .hero__wall {
+    gap: 7px;
+  }
+  .hero__wall span {
+    left: 7px;
+    font-size: 0.62rem;
+  }
+  .hero__wall span::before {
+    display: none;
+  }
+}
+@media (max-width: 899px) {
+  /* The headline, then the monitor across the full width with its readout, then the rest of the
+     words. The words' box steps aside (display: contents) so its parts and the monitor share one
+     column; the reading order in the page stays words first. */
+  .hero__grid {
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    min-height: 0;
+    padding: 100px 0 8px;
+  }
+  /* The readout overlaps the foot of the picture, so the frame's lower corners sit above it. */
+  .hero .hero__reticle {
+    inset: 12px 12px 58px;
+  }
+  .hero__words {
+    display: contents;
+  }
+  .hero__eyebrow {
+    order: 1;
+  }
+  .hero h1 {
+    order: 2;
+  }
+  .hero__media {
+    order: 3;
+    margin: 26px calc(-1 * var(--gutter)) 0;
+  }
+  .hero__lede {
+    order: 4;
+  }
+  .hero__actions {
+    order: 5;
+  }
+  .hero__foot {
+    order: 6;
+    margin-bottom: 48px;
+  }
+  .hero__plate {
+    aspect-ratio: auto;
+    height: clamp(260px, 62vw, 470px);
+    border-width: 1px 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+  .hero__frame {
+    left: calc((100cqw - var(--w)) * 0.62);
+  }
+  .hero__wall {
+    display: none;
+  }
+  .hero__credit {
+    top: 14px;
+    right: var(--gutter);
+    left: var(--gutter);
+  }
+  .hero__credit .badge {
+    flex-shrink: 1;
+    border-radius: 12px;
+    font-size: 0.62rem;
+  }
+  .hero__hud {
+    position: relative;
+    right: auto;
+    bottom: auto;
+    max-width: none;
+    margin: -46px var(--gutter) 0;
+    padding: 12px 12px 12px 16px;
+    gap: 10px;
+    align-items: flex-start;
+    justify-content: space-between;
+    border-radius: 18px;
+  }
+  .hero__hud dl {
+    flex: 1;
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: 11px 22px;
+  }
+  .hero__hud dt {
+    letter-spacing: 0.12em;
+  }
+  .hero__hud dd {
+    margin-top: 3px;
+    font-size: 0.88rem;
+  }
+  /* What he is doing gets a line of its own, so it is never cut short. */
+  .hero__hud dl > div:nth-child(3) {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+  }
+  .hero__action {
+    min-width: 0;
+  }
+  .hero__seen {
+    position: static;
+    display: block;
+    width: auto;
+    height: auto;
+    overflow: visible;
+    clip-path: none;
+    white-space: normal;
+    grid-column: 1 / -1;
+    margin-right: -54px;
+  }
+  .hero__seen ol {
+    flex-wrap: wrap;
+    margin-top: 3px;
+  }
+  .hero__seen li {
+    padding: 2px 8px;
+    font-size: 0.7rem;
+  }
+  .hero h1 {
+    max-width: 13ch;
+    margin-top: 16px;
+  }
+  .hero__lede {
+    margin-top: 28px;
+  }
+  .hero__actions {
+    margin-top: 26px;
+  }
+  .hero__actions .button {
+    flex: 1 1 auto;
+  }
+  .specs dl {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .specs dl > div {
+    padding: 22px var(--gutter) 24px;
+  }
+  .specs dl > div:nth-child(odd) {
+    border-left: 0;
+  }
+  .specs dl > div:nth-child(n + 3) {
+    border-top: 1px solid var(--line);
+  }
+  .specs dd span {
+    font-size: 0.8rem;
+  }
 }
