@@ -17,6 +17,8 @@ pub mod agent_json;
 pub mod alert_effect;
 /// Explicit operator access to existing local AVC/HEVC archives; not an agent operation.
 pub mod archive_cmd;
+/// Manual drone-assisted calibration North Star `NS-5` proof publisher and standalone verifier (`fss-x4a.5.58.5`).
+pub mod calibration_cmd;
 /// Pure planning through the same source used by the native RTSP capture command.
 pub mod capture_plan;
 /// Work claims (FSS-226): the work-claiming intent family of `fss investigate` (AOP-006).

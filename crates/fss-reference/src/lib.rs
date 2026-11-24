@@ -14,6 +14,8 @@ mod adapter_aosu;
 pub mod adapter_compatibility;
 /// North Star Scenario `NS-4` (`fss-x4a.5.58.4`): exact-tuple firmware drift proof matrix, root-last bundle publisher, and standalone verifier.
 pub mod ns_4_exact_tuple_drift;
+/// North Star Scenario `NS-5` (`fss-x4a.5.58.5`): manual drone-assisted calibration optimizer, 20-step proof matrix, root-last bundle publisher, and standalone verifier.
+pub mod ns_5_manual_drone_calibration;
 mod adapter_dji_flip;
 mod adapter_insta_link;
 mod adapter_onvif_m;
