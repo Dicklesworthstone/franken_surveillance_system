@@ -1425,7 +1425,11 @@ e2e_cargo_test() {
     start_ms=$(_e2e_now_ms)
 
     local test_exit=0
-    local cmd_args=(rch exec -- cargo test -p "$crate" --test "$target" --locked --offline -- --nocapture)
+    local cmd_args=(rch exec -- cargo test)
+    if [[ -n "${FSS_E2E_CARGO_JOBS:-}" ]]; then
+        cmd_args+=(-j "$FSS_E2E_CARGO_JOBS")
+    fi
+    cmd_args+=(-p "$crate" --test "$target" --locked --offline -- --nocapture)
     if [[ -n "$filter" ]]; then
         cmd_args+=("$filter")
     fi

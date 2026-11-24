@@ -18,8 +18,10 @@ Zero third-party dependencies (Python stdlib + sibling repository scripts only).
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import hashlib
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -32,7 +34,10 @@ SCRIPTS_DIR = REPO_ROOT / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+import claim_proof_bundle_checker  # noqa: E402
+import evidence_label_validator  # noqa: E402
 import offline_release_harness  # noqa: E402
+import public_claim_evaluator  # noqa: E402
 import qualification_receipt  # noqa: E402
 import release_artifacts  # noqa: E402
 import release_publication  # noqa: E402
@@ -2107,11 +2112,588 @@ def check_rel_inv_002(repo_root: Path, work_dir: Path) -> dict[str, Any]:
     return receipt
 
 
+_WORKFLOW_BADGE_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"actions/workflows/[^)\s]+/badge\.svg", re.IGNORECASE),
+    re.compile(r"img\.shields\.io/github/actions/workflow/status/", re.IGNORECASE),
+    re.compile(r"img\.shields\.io/github/workflow/status/", re.IGNORECASE),
+    re.compile(r"travis-ci\.(?:org|com)/[^)\s]+\.svg", re.IGNORECASE),
+    re.compile(r"circleci\.com/[^)\s]+\.svg", re.IGNORECASE),
+)
+
+_UNBACKED_READINESS_BADGE_PATTERN = re.compile(
+    r"img\.shields\.io/badge/status-(?:production|ga|qualified|fully(?:%20|\s)qualified|release(?:d|(?:%20|\s)ready))",
+    re.IGNORECASE,
+)
+
+
+def audit_readme_badges_and_claims(readme_text: str) -> dict[str, Any]:
+    """Audits README text against REL-INV-009: workflow status badges are never
+    readiness claims, and unbacked production/qualified status badges are refused."""
+    findings: list[str] = []
+    workflow_badges: list[str] = []
+    for pat in _WORKFLOW_BADGE_PATTERNS:
+        for match in pat.findall(readme_text):
+            workflow_badges.append(match)
+    if workflow_badges:
+        findings.append(
+            f"README contains hosted workflow status badge(s) forbidden as readiness claims (REL-INV-009): {sorted(set(workflow_badges))}"
+        )
+
+    unbacked_badges = _UNBACKED_READINESS_BADGE_PATTERN.findall(readme_text)
+    if unbacked_badges:
+        findings.append(
+            f"README contains unbacked production/qualified status badge(s) (REL-INV-009): {sorted(set(unbacked_badges))}"
+        )
+
+    has_status_doc = "IMPLEMENTATION_STATUS.md" in readme_text
+    has_cap_cmd = "fss capabilities --json" in readme_text
+    if not has_status_doc or not has_cap_cmd:
+        findings.append(
+            "README must reference both IMPLEMENTATION_STATUS.md and `fss capabilities --json` for receipt-backed status"
+        )
+
+    return {
+        "ok": not findings,
+        "workflowBadgesFound": sorted(set(workflow_badges)),
+        "unbackedReadinessBadgesFound": sorted(set(unbacked_badges)),
+        "hasHonestStatusPointers": has_status_doc and has_cap_cmd,
+        "findings": findings,
+    }
+
+
+def check_rel_inv_009(repo_root: Path, work_dir: Path) -> dict[str, Any]:
+    """Executable conformance proof for `REL-INV-009 — claims come from receipts`."""
+    work_dir.mkdir(parents=True, exist_ok=True)
+    findings: list[str] = []
+    scenarios: list[dict[str, Any]] = []
+
+    ts_now = dt.datetime(2026, 11, 22, 12, 0, 0, tzinfo=dt.timezone.utc)
+    basis = sha256_bytes(b"contract_basis:fss.rel_inv_009.v1")
+
+    # 1. Normative source & local_qualification.toml traceability.
+    doc_check = _check_doc_invariant(
+        repo_root,
+        "REL-INV-009",
+        "claims come from receipts",
+        (
+            "readme badges",
+            "retained proof bundles",
+            "workflow status badge",
+            "not a readiness claim",
+        ),
+    )
+    if not doc_check["ok"]:
+        findings.extend(doc_check["findings"])
+
+    cfg, toml_sha, toml_errs = _load_local_qual_toml(repo_root)
+    findings.extend(toml_errs)
+    cfg_ok = True
+    if cfg is None:
+        cfg_ok = False
+    else:
+        if cfg.get("authority") != "local_dsr_receipt":
+            cfg_ok = False
+            findings.append("local_qualification.toml: authority must be 'local_dsr_receipt'")
+        if cfg.get("workflow_yaml_role") != "portable_executable_specification_only":
+            cfg_ok = False
+            findings.append("local_qualification.toml: workflow_yaml_role must be 'portable_executable_specification_only'")
+        if cfg.get("github_hosted_required") is not False:
+            cfg_ok = False
+            findings.append("local_qualification.toml: github_hosted_required must be false")
+        siblings = set((cfg.get("artifact_contract") or {}).get("required_siblings") or [])
+        for req_sib in ("qualification_receipt", "provenance", "source_manifest"):
+            if req_sib not in siblings:
+                cfg_ok = False
+                findings.append(f"local_qualification.toml: artifact_contract.required_siblings missing {req_sib!r}")
+    s1 = doc_check["ok"] and cfg_ok
+    scenarios.append({"scenario": "normative_doc_and_local_qualification_toml", "verdict": "pass" if s1 else "fail"})
+
+    # 2. Live README badge/status audit + adversarial workflow status badge refusal.
+    readme_path = repo_root / "README.md"
+    readme_sha: str | None = None
+    if not readme_path.is_file():
+        s2 = False
+        findings.append(f"missing {readme_path}")
+    else:
+        raw_readme = readme_path.read_bytes()
+        readme_sha = sha256_bytes(raw_readme)
+        live_readme_audit = audit_readme_badges_and_claims(raw_readme.decode("utf-8"))
+        adv_readme_audit = audit_readme_badges_and_claims(
+            "# Fake Project\n"
+            "![CI](https://github.com/example/fss/actions/workflows/ci.yml/badge.svg)\n"
+            "![Status](https://img.shields.io/badge/status-production%20ready-brightgreen)\n"
+        )
+        s2 = (
+            live_readme_audit["ok"]
+            and (not adv_readme_audit["ok"])
+            and bool(adv_readme_audit["workflowBadgesFound"])
+            and bool(adv_readme_audit["unbackedReadinessBadgesFound"])
+        )
+        if not live_readme_audit["ok"]:
+            findings.extend(live_readme_audit["findings"])
+        if adv_readme_audit["ok"]:
+            findings.append("adversarial README workflow/production badge was not refused")
+    scenarios.append({"scenario": "live_readme_badges_and_adversarial_workflow_badge_refusal", "verdict": "pass" if s2 else "fail"})
+
+    # 3. Live repository claim proof bundles & FSS-195 repo audit pass cleanly.
+    live_eval = public_claim_evaluator.audit_repository_public_claims(repo_root, as_of_utc=ts_now)
+    cpb_ok, cpb_findings, _ = claim_proof_bundle_checker.audit_claim_proof_bundles(repo_root, now=ts_now)
+    s3 = bool(live_eval.get("ok")) and cpb_ok
+    if not s3:
+        findings.append(f"live repository claim proof audit failed: eval_ok={live_eval.get('ok')} cpb_ok={cpb_ok} cpb_findings={len(cpb_findings)}")
+    scenarios.append(
+        {
+            "scenario": "live_repo_public_claims_and_proof_bundles_pass",
+            "verdict": "pass" if s3 else "fail",
+            "evaluationDigest": live_eval.get("evaluationDigest"),
+        }
+    )
+
+    # Build isolated deterministic fixture root for executable scenarios 4..11.
+    fix_root = work_dir / "fixture-root"
+    (fix_root / "architecture").mkdir(parents=True, exist_ok=True)
+    regs_present = True
+    for reg_name in ("claims.json", "readiness_dimensions.json", "stable_id_resolution.json"):
+        src_reg = repo_root / "architecture" / reg_name
+        if not src_reg.is_file():
+            regs_present = False
+            findings.append(f"missing authoritative registry {src_reg}")
+        else:
+            (fix_root / "architecture" / reg_name).write_bytes(src_reg.read_bytes())
+
+    if regs_present:
+        art_dir = fix_root / "qualification-artifacts" / "rel-inv-009"
+        art_dir.mkdir(parents=True, exist_ok=True)
+        meas_bytes = canonical_json_bytes({"p95Ms": 3.8, "samples": 1000, "invariant": "REL-INV-009"})
+        meas_path = art_dir / "slo_measurements.json"
+        meas_path.write_bytes(meas_bytes)
+        meas_digest = sha256_bytes(meas_bytes)
+
+        def _write_receipt(filename: str, status: str) -> str:
+            rec = {
+                "schema": qualification_receipt.RECEIPT_SCHEMA,
+                "receiptId": f"local:rel-inv-009:{status}",
+                "laneId": "QL-PERF-001",
+                "sourceCommit": "git:0123456789abcdef0123456789abcdef01234567",
+                "sourceTree": sha256_bytes(b"tree:rel-inv-009"),
+                "siblingClosureDigest": sha256_bytes(b"siblings:rel-inv-009"),
+                "cargoLockDigest": sha256_bytes(b"lock:rel-inv-009"),
+                "toolchain": "nightly-2026-08-31",
+                "hostIdentity": sha256_bytes(b"host:linux-x86_64"),
+                "target": "x86_64-unknown-linux-gnu",
+                "features": [],
+                "commands": [{"argv": ["scripts/qualify.sh", "--lane", "perf"], "status": status, "outputDigest": meas_digest}],
+                "artifactManifestDigest": meas_digest,
+                "startedAt": {"earliestNs": 1, "latestNs": 1, "clockBasis": "host-realtime"},
+                "finishedAt": {"earliestNs": 2, "latestNs": 2, "clockBasis": "host-realtime"},
+                "status": status,
+            }
+            rel = f"qualification-artifacts/rel-inv-009/{filename}"
+            qualification_receipt.write_json_atomic(fix_root / rel, rec, sort_keys=True)
+            return rel
+
+        pass_rec_rel = _write_receipt("receipt_passed.json", "passed")
+        fail_rec_rel = _write_receipt("receipt_failed.json", "failed")
+
+        def _write_bundle(filename: str, body: dict[str, Any]) -> tuple[str, str]:
+            doc = dict(body)
+            doc["contentDigest"] = public_claim_evaluator.compute_public_bundle_digest(doc)
+            rel = f"qualification-artifacts/rel-inv-009/{filename}"
+            qualification_receipt.write_json_atomic(fix_root / rel, doc, sort_keys=True)
+            return rel, doc["contentDigest"]
+
+        base_slo_bundle: dict[str, Any] = {
+            "schema": "fss.proof_bundle.v1",
+            "claimId": "CLAIM-REL009-SLO-001",
+            "claimClass": "slo",
+            "status": "passed",
+            "supportedLevel": "qualified",
+            "implementationDirty": False,
+            "contractBasisDigest": basis,
+            "toolchain": "nightly-2026-08-31",
+            "generations": {"model": "gen:model:v1", "ontology": "gen:fss1:v1"},
+            "validFromUtc": "2026-11-01T00:00:00Z",
+            "expiresAtUtc": "2026-12-31T00:00:00Z",
+            "measuredScope": {"targets": ["x86_64-unknown-linux-gnu"], "profiles": ["reference-cpu"]},
+            "evidence": {
+                "operation_cost_row": "COST-DEC-001",
+                "measurement_artifact": "qualification-artifacts/rel-inv-009/slo_measurements.json",
+                "environment_manifest": "env:linux-x86_64-ref",
+            },
+            "artifacts": [{"path": "qualification-artifacts/rel-inv-009/slo_measurements.json", "digest": meas_digest}],
+            "qualificationReceiptPath": pass_rec_rel,
+            "exclusions": [],
+        }
+        b_clean_rel, b_clean_dig = _write_bundle("bundle_clean.json", base_slo_bundle)
+
+        b_excl_rel, b_excl_dig = _write_bundle(
+            "bundle_excluded.json",
+            {
+                "schema": "fss.proof_bundle.v1",
+                "claimId": "CLAIM-REL009-COMPAT-002",
+                "claimClass": "compatibility",
+                "status": "passed_with_exclusions",
+                "supportedLevel": "qualified",
+                "implementationDirty": False,
+                "contractBasisDigest": basis,
+                "toolchain": "nightly-2026-08-31",
+                "generations": {"ontology": "gen:fss1:v1"},
+                "validFromUtc": "2026-11-01T00:00:00Z",
+                "expiresAtUtc": "2026-12-31T00:00:00Z",
+                "measuredScope": {"targets": ["x86_64-unknown-linux-gnu"], "devices": ["tapo-c210-fw1.3.1"]},
+                "evidence": {
+                    "device_firmware_app_tuple": "tapo-c210-fw1.3.1",
+                    "fixture_digest": meas_digest,
+                    "conformance_receipt": pass_rec_rel,
+                },
+                "artifacts": [{"path": "qualification-artifacts/rel-inv-009/slo_measurements.json", "digest": meas_digest}],
+                "qualificationReceiptPath": pass_rec_rel,
+                "exclusions": ["darwin-arm64-unmeasured", "ptz-control-out-of-scope"],
+            },
+        )
+
+        auth = public_claim_evaluator.EvaluationAuthority(
+            principal="operator:rel-inv-009",
+            capability="CAP-CLAIM-EVAL-001",
+            as_of_utc=ts_now,
+            expected_contract_basis_digest=basis,
+            active_generations={"model": "gen:model:v1", "ontology": "gen:fss1:v1"},
+        )
+
+        manifest_ok: dict[str, Any] = {
+            "schema": public_claim_evaluator.CLAIM_MANIFEST_SCHEMA,
+            "claims": [
+                {
+                    "claimId": "CLAIM-REL009-SLO-001",
+                    "claimClass": "slo",
+                    "claimLevel": "qualified",
+                    "statement": "Decode p95 <= 5ms on x86_64-unknown-linux-gnu reference-cpu",
+                    "scope": {"targets": ["x86_64-unknown-linux-gnu"], "profiles": ["reference-cpu"], "readinessDimensions": ["R10"]},
+                    "proofBundlePath": b_clean_rel,
+                    "proofBundleDigest": b_clean_dig,
+                    "contractBasisDigest": basis,
+                    "disclosedExclusions": [],
+                    "expiresAtUtc": "2026-12-31T00:00:00Z",
+                },
+                {
+                    "claimId": "CLAIM-REL009-COMPAT-002",
+                    "claimClass": "compatibility",
+                    "claimLevel": "qualified",
+                    "statement": "Tapo C210 fw1.3.1 ingest on x86_64-unknown-linux-gnu with exclusions",
+                    "scope": {"targets": ["x86_64-unknown-linux-gnu"], "devices": ["tapo-c210-fw1.3.1"], "readinessDimensions": ["R12"]},
+                    "proofBundlePath": b_excl_rel,
+                    "proofBundleDigest": b_excl_dig,
+                    "contractBasisDigest": basis,
+                    "disclosedExclusions": ["darwin-arm64-unmeasured", "ptz-control-out-of-scope"],
+                    "expiresAtUtc": "2026-12-31T00:00:00Z",
+                },
+            ],
+        }
+
+        # 4. Positive receipt-backed claims + 4-surface parity + atomic bundle write/verify.
+        rep_ok = public_claim_evaluator.evaluate_manifest(manifest_ok, root=fix_root, authority=auth)
+        surfaces = {s: public_claim_evaluator.project_evaluation(rep_ok, s) for s in ("json", "cli", "mcp", "human")}
+        eval_bundle_dir = work_dir / "eval-bundle"
+        public_claim_evaluator.write_evaluation_bundle(eval_bundle_dir, rep_ok)
+        eval_ver = public_claim_evaluator.verify_evaluation_bundle(eval_bundle_dir)
+        s4 = (
+            rep_ok["ok"]
+            and rep_ok["state"] == "qualified_with_exclusions"
+            and rep_ok["summary"]["qualifiedClaims"] == 1
+            and rep_ok["summary"]["qualifiedWithExclusionsClaims"] == 1
+            and len(surfaces["mcp"]["content"]) == 2
+            and "CLAIM-REL009-SLO-001" in surfaces["cli"]
+            and "CLAIM-REL009-COMPAT-002" in surfaces["human"]
+            and eval_ver["ok"]
+            and eval_ver["state"] == "verified"
+        )
+        scenarios.append(
+            {
+                "scenario": "positive_receipt_backed_claims_and_four_surface_parity",
+                "verdict": "pass" if s4 else "fail",
+                "evaluationDigest": rep_ok.get("evaluationDigest"),
+            }
+        )
+        if not s4:
+            findings.append(f"positive receipt-backed claim evaluation failed: {rep_ok}")
+
+        # 5. Workflow status badge / prohibited promotion fails closed across BOTH validators.
+        wf_stmt_errs = evidence_label_validator.validate_statement(
+            {
+                "id": "STMT-WF-BADGE-001",
+                "label": "FACT",
+                "scope": "linux-x86_64",
+                "checkedSource": "https://github.com/example/fss/actions/workflows/ci.yml",
+                "asOfDate": "2026-11-22",
+                "evidenceBasis": "green_unretained_workflow",
+            },
+            now_utc=ts_now,
+        )
+        m_prohib = json.loads(json.dumps(manifest_ok))
+        m_prohib["claims"][0]["promotionBasis"] = "single_demo_as_readiness"
+        rep_prohib = public_claim_evaluator.evaluate_manifest(m_prohib, root=fix_root, authority=auth)
+        s5 = (
+            any(e["code"] == "ERR-EVIDENCE-FACT-INADMISSIBLE-BASIS-001" for e in wf_stmt_errs)
+            and (not rep_prohib["ok"])
+            and any(f["error_id"] == public_claim_evaluator.ERR_PROHIBITED_PROMOTION for f in rep_prohib["findings"])
+        )
+        scenarios.append({"scenario": "workflow_badge_and_prohibited_promotion_refused", "verdict": "pass" if s5 else "fail"})
+        if not s5:
+            findings.append("workflow status badge or prohibited promotion was not refused")
+
+        # 6. Dirty checkout, non-passing qualification receipt, and staged non-terminal bundle all fail closed.
+        b_dirty_rel, b_dirty_dig = _write_bundle("bundle_dirty.json", {**base_slo_bundle, "implementationDirty": True})
+        m_dirty = json.loads(json.dumps(manifest_ok))
+        m_dirty["claims"] = [{**m_dirty["claims"][0], "proofBundlePath": b_dirty_rel, "proofBundleDigest": b_dirty_dig}]
+        rep_dirty = public_claim_evaluator.evaluate_manifest(m_dirty, root=fix_root, authority=auth)
+
+        b_failrec_rel, b_failrec_dig = _write_bundle("bundle_failrec.json", {**base_slo_bundle, "qualificationReceiptPath": fail_rec_rel})
+        m_failrec = json.loads(json.dumps(manifest_ok))
+        m_failrec["claims"] = [{**m_failrec["claims"][0], "proofBundlePath": b_failrec_rel, "proofBundleDigest": b_failrec_dig}]
+        rep_failrec = public_claim_evaluator.evaluate_manifest(m_failrec, root=fix_root, authority=auth)
+
+        b_staged_rel, b_staged_dig = _write_bundle("bundle_staged.json", {**base_slo_bundle, "status": "staged"})
+        m_staged = json.loads(json.dumps(manifest_ok))
+        m_staged["claims"] = [{**m_staged["claims"][0], "proofBundlePath": b_staged_rel, "proofBundleDigest": b_staged_dig}]
+        rep_staged = public_claim_evaluator.evaluate_manifest(m_staged, root=fix_root, authority=auth)
+
+        s6 = (
+            (not rep_dirty["ok"])
+            and any(f["error_id"] == public_claim_evaluator.ERR_DIRTY_CHECKOUT for f in rep_dirty["findings"])
+            and (not rep_failrec["ok"])
+            and any(f["error_id"] == public_claim_evaluator.ERR_RECEIPT_NONPASSING for f in rep_failrec["findings"])
+            and (not rep_staged["ok"])
+            and rep_staged["claims"][0]["state"] == "staged"
+        )
+        scenarios.append({"scenario": "dirty_checkout_and_nonpassing_receipt_refused", "verdict": "pass" if s6 else "fail"})
+        if not s6:
+            findings.append("dirty checkout, non-passing receipt, or staged bundle was not refused")
+
+        # 7. Scope widening & wildcard refusal.
+        m_widen = json.loads(json.dumps(manifest_ok))
+        m_widen["claims"][0]["scope"]["targets"].append("darwin-arm64")
+        rep_widen = public_claim_evaluator.evaluate_manifest(m_widen, root=fix_root, authority=auth)
+
+        m_wild = json.loads(json.dumps(manifest_ok))
+        m_wild["claims"][0]["scope"]["targets"] = ["*"]
+        rep_wild = public_claim_evaluator.evaluate_manifest(m_wild, root=fix_root, authority=auth)
+
+        s7 = (
+            (not rep_widen["ok"])
+            and any(f["error_id"] == public_claim_evaluator.ERR_SCOPE_WIDENED for f in rep_widen["findings"])
+            and (not rep_wild["ok"])
+            and any(f["error_id"] == public_claim_evaluator.ERR_SCOPE_WILDCARD for f in rep_wild["findings"])
+        )
+        scenarios.append({"scenario": "scope_widening_and_wildcard_refused", "verdict": "pass" if s7 else "fail"})
+        if not s7:
+            findings.append("scope widening or wildcard scope was not refused")
+
+        # 8. Hidden exclusion & unconditional downgrade refusal.
+        m_hide = json.loads(json.dumps(manifest_ok))
+        m_hide["claims"][1]["disclosedExclusions"] = ["ptz-control-out-of-scope"]
+        rep_hide = public_claim_evaluator.evaluate_manifest(m_hide, root=fix_root, authority=auth)
+
+        m_uncond = json.loads(json.dumps(manifest_ok))
+        m_uncond["claims"][1]["unconditional"] = True
+        rep_uncond = public_claim_evaluator.evaluate_manifest(m_uncond, root=fix_root, authority=auth)
+
+        s8 = (
+            (not rep_hide["ok"])
+            and any(f["error_id"] == public_claim_evaluator.ERR_HIDDEN_EXCLUSION for f in rep_hide["findings"])
+            and (not rep_uncond["ok"])
+            and any(f["error_id"] == public_claim_evaluator.ERR_UNCONDITIONAL_WITH_EXCLUSIONS for f in rep_uncond["findings"])
+        )
+        scenarios.append({"scenario": "hidden_exclusion_and_unconditional_downgrade_refused", "verdict": "pass" if s8 else "fail"})
+        if not s8:
+            findings.append("hidden exclusion or unconditional downgrade was not refused")
+
+        # 9. Expiry, moving alias, stale generation, and ContractBasis drift refusal.
+        auth_exp = public_claim_evaluator.EvaluationAuthority(
+            principal=auth.principal,
+            capability=auth.capability,
+            as_of_utc=dt.datetime(2027, 1, 1, 0, 0, 0, tzinfo=dt.timezone.utc),
+            expected_contract_basis_digest=basis,
+            active_generations=auth.active_generations,
+        )
+        rep_exp = public_claim_evaluator.evaluate_manifest(manifest_ok, root=fix_root, authority=auth_exp)
+
+        b_alias_rel, b_alias_dig = _write_bundle("bundle_alias.json", {**base_slo_bundle, "toolchain": "nightly"})
+        m_alias = json.loads(json.dumps(manifest_ok))
+        m_alias["claims"] = [{**m_alias["claims"][0], "proofBundlePath": b_alias_rel, "proofBundleDigest": b_alias_dig}]
+        rep_alias = public_claim_evaluator.evaluate_manifest(m_alias, root=fix_root, authority=auth)
+
+        auth_stale = public_claim_evaluator.EvaluationAuthority(
+            principal=auth.principal,
+            capability=auth.capability,
+            as_of_utc=ts_now,
+            expected_contract_basis_digest=basis,
+            active_generations={"model": "gen:model:v2", "ontology": "gen:fss1:v1"},
+        )
+        rep_stale = public_claim_evaluator.evaluate_manifest(manifest_ok, root=fix_root, authority=auth_stale)
+
+        auth_drift = public_claim_evaluator.EvaluationAuthority(
+            principal=auth.principal,
+            capability=auth.capability,
+            as_of_utc=ts_now,
+            expected_contract_basis_digest=sha256_bytes(b"contract_basis:drifted"),
+            active_generations=auth.active_generations,
+        )
+        rep_drift = public_claim_evaluator.evaluate_manifest(manifest_ok, root=fix_root, authority=auth_drift)
+
+        s9 = (
+            (not rep_exp["ok"])
+            and all(c["state"] == "expired" for c in rep_exp["claims"])
+            and (not rep_alias["ok"])
+            and any(f["error_id"] == public_claim_evaluator.ERR_MOVING_ALIAS for f in rep_alias["findings"])
+            and (not rep_stale["ok"])
+            and any(f["error_id"] == public_claim_evaluator.ERR_STALE_GENERATION for f in rep_stale["findings"])
+            and (not rep_drift["ok"])
+            and any(f["error_id"] == public_claim_evaluator.ERR_CONTRACT_BASIS_DRIFT for f in rep_drift["findings"])
+        )
+        scenarios.append({"scenario": "expiry_moving_alias_stale_generation_and_basis_drift_refused", "verdict": "pass" if s9 else "fail"})
+        if not s9:
+            findings.append("expiry, moving alias, stale generation, or ContractBasis drift was not refused")
+
+        # 10. Tampered proof bundle, tampered artifact, missing bundle, and tampered persisted eval bundle fail closed.
+        tampered_bundle_path = fix_root / b_clean_rel
+        orig_bundle_bytes = tampered_bundle_path.read_bytes()
+        tampered_doc = json.loads(orig_bundle_bytes.decode("utf-8"))
+        tampered_doc["measuredScope"]["targets"] = ["x86_64-unknown-linux-gnu", "tampered-target"]
+        tampered_bundle_path.write_bytes(canonical_json_bytes(tampered_doc))
+        rep_tb = public_claim_evaluator.evaluate_manifest(manifest_ok, root=fix_root, authority=auth)
+        tampered_bundle_path.write_bytes(orig_bundle_bytes)
+
+        meas_path.write_bytes(b'{"tampered":true}\n')
+        rep_ta = public_claim_evaluator.evaluate_manifest(manifest_ok, root=fix_root, authority=auth)
+        meas_path.write_bytes(meas_bytes)
+
+        m_miss = json.loads(json.dumps(manifest_ok))
+        m_miss["claims"] = [{**m_miss["claims"][0], "proofBundlePath": "qualification-artifacts/rel-inv-009/nonexistent.json"}]
+        rep_miss = public_claim_evaluator.evaluate_manifest(m_miss, root=fix_root, authority=auth)
+
+        tampered_eval_dir = work_dir / "tampered-eval-bundle"
+        public_claim_evaluator.write_evaluation_bundle(tampered_eval_dir, rep_ok)
+        eval_file = tampered_eval_dir / "public_claim_evaluation.json"
+        eval_doc = json.loads(eval_file.read_text(encoding="utf-8"))
+        eval_doc["state"] = "qualified"
+        eval_file.write_text(json.dumps(eval_doc, sort_keys=True), encoding="utf-8")
+        ver_tampered = public_claim_evaluator.verify_evaluation_bundle(tampered_eval_dir)
+
+        s10 = (
+            (not rep_tb["ok"])
+            and any(f["error_id"] == public_claim_evaluator.ERR_EVIDENCE_DIGEST_MISMATCH for f in rep_tb["findings"])
+            and (not rep_ta["ok"])
+            and any(f["error_id"] == public_claim_evaluator.ERR_EVIDENCE_DIGEST_MISMATCH for f in rep_ta["findings"])
+            and (not rep_miss["ok"])
+            and any(f["error_id"] == public_claim_evaluator.ERR_EVIDENCE_MISSING for f in rep_miss["findings"])
+            and (not ver_tampered["ok"])
+            and ver_tampered["state"] == "verification_failed"
+        )
+        scenarios.append({"scenario": "tampered_bundle_artifact_missing_and_persisted_eval_refused", "verdict": "pass" if s10 else "fail"})
+        if not s10:
+            findings.append("tampered or missing proof bundle/artifact was not refused")
+
+        # 11. Cancellation boundary & secret-leak persistence refusal.
+        auth_cancel = public_claim_evaluator.EvaluationAuthority(
+            principal=auth.principal,
+            capability=auth.capability,
+            as_of_utc=ts_now,
+            expected_contract_basis_digest=basis,
+            active_generations=auth.active_generations,
+            cancel_at_step="check_exclusions",
+        )
+        rep_cancel = public_claim_evaluator.evaluate_manifest(manifest_ok, root=fix_root, authority=auth_cancel)
+
+        m_secret = json.loads(json.dumps(manifest_ok))
+        m_secret["claims"][0]["statement"] = "rtsp://admin:supersecret@192.168.1.50/stream1"
+        rep_secret = public_claim_evaluator.evaluate_manifest(m_secret, root=fix_root, authority=auth)
+        secret_write_blocked = False
+        try:
+            public_claim_evaluator.write_evaluation_bundle(
+                work_dir / "secret-bundle-refused",
+                {"schema": public_claim_evaluator.EVALUATION_SCHEMA, "leak": "rtsp://admin:supersecret@192.168.1.50/stream1"},
+            )
+        except ValueError:
+            secret_write_blocked = True
+
+        s11 = (
+            (not rep_cancel["ok"])
+            and rep_cancel["state"] == "cancelled"
+            and (not rep_secret["ok"])
+            and any(f["error_id"] == public_claim_evaluator.ERR_SECRET_LEAK for f in rep_secret["findings"])
+            and secret_write_blocked
+            and not (work_dir / "secret-bundle-refused" / "public_claim_evaluation.json").exists()
+        )
+        scenarios.append({"scenario": "cancellation_and_secret_leak_safety", "verdict": "pass" if s11 else "fail"})
+        if not s11:
+            findings.append("cancellation or secret-leak refusal check failed")
+    else:
+        for sc in (
+            "positive_receipt_backed_claims_and_four_surface_parity",
+            "workflow_badge_and_prohibited_promotion_refused",
+            "dirty_checkout_and_nonpassing_receipt_refused",
+            "scope_widening_and_wildcard_refused",
+            "hidden_exclusion_and_unconditional_downgrade_refused",
+            "expiry_moving_alias_stale_generation_and_basis_drift_refused",
+            "tampered_bundle_artifact_missing_and_persisted_eval_refused",
+            "cancellation_and_secret_leak_safety",
+        ):
+            scenarios.append({"scenario": sc, "verdict": "fail"})
+
+    # 12. Repository claim enforcement entrypoints exist and qualify.sh binds claim_proof_bundle_checker.
+    entrypoints_ok = True
+    for rel in (
+        "scripts/public_claim_evaluator.py",
+        "scripts/claim_proof_bundle_checker.py",
+        "scripts/evidence_label_validator.py",
+        "scripts/qualification_receipt.py",
+        "scripts/qualify.sh",
+    ):
+        if not (repo_root / rel).is_file():
+            entrypoints_ok = False
+            findings.append(f"missing claim-enforcement script: {rel}")
+    qual_sh = repo_root / "scripts" / "qualify.sh"
+    if qual_sh.is_file() and "claim_proof_bundle_checker.py" not in qual_sh.read_text(encoding="utf-8"):
+        entrypoints_ok = False
+        findings.append("scripts/qualify.sh must invoke claim_proof_bundle_checker.py")
+    scenarios.append({"scenario": "repo_claim_enforcement_entrypoints_present", "verdict": "pass" if entrypoints_ok else "fail"})
+
+    verdict = "passed" if not findings else "failed"
+    receipt: dict[str, Any] = {
+        "schema": SCHEMA,
+        "invariantId": "REL-INV-009",
+        "invariantTitle": "claims come from receipts",
+        "beadId": "fss-x4a.29.16.9",
+        "verdict": verdict,
+        "ok": not findings,
+        "normativeSource": doc_check,
+        "localQualificationTomlSha256": toml_sha,
+        "readmeSha256": readme_sha,
+        "scenarioCount": len(scenarios),
+        "scenariosPassed": sum(1 for s in scenarios if s["verdict"] == "pass"),
+        "scenarios": scenarios,
+        "findings": findings,
+        "excludedDimensions": [
+            "live_external_github_badge_rendering_and_hosted_release_notes_publication",
+        ],
+        "recoveryGuidance": (
+            "REL-INV-009 verified: public claims, badges, and status matrices derive strictly from retained proof bundles and receipts; workflow badges and unbacked promotions fail closed"
+            if not findings
+            else "remove workflow/unbacked readiness badges and ensure every promoted claim binds a verified non-expired proof bundle and passing qualification receipt"
+        ),
+    }
+    receipt["proofDigest"] = sha256_bytes(canonical_json_bytes(receipt))
+    receipt_path = work_dir / "rel_inv_009_proof.json"
+    qualification_receipt.write_json_atomic(receipt_path, receipt, sort_keys=True)
+    receipt["receiptPath"] = str(receipt_path)
+    return receipt
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="FSS release constitution invariant conformance checker")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    for cmd_name in ("check-rel-inv-001", "check-rel-inv-002", "check-rel-inv-003", "check-rel-inv-004", "check-rel-inv-006", "check-rel-inv-007", "check-rel-inv-008", "check-rel-inv-010"):
+    for cmd_name in ("check-rel-inv-001", "check-rel-inv-002", "check-rel-inv-003", "check-rel-inv-004", "check-rel-inv-006", "check-rel-inv-007", "check-rel-inv-008", "check-rel-inv-009", "check-rel-inv-010"):
         p = sub.add_parser(cmd_name)
         p.add_argument("--repo-root", type=Path, default=REPO_ROOT)
         p.add_argument("--work-dir", type=Path, default=None)
@@ -2125,6 +2707,7 @@ def main(argv: list[str] | None = None) -> int:
         "check-rel-inv-006": (check_rel_inv_006, "rel-inv-006-"),
         "check-rel-inv-007": (check_rel_inv_007, "rel-inv-007-"),
         "check-rel-inv-008": (check_rel_inv_008, "rel-inv-008-"),
+        "check-rel-inv-009": (check_rel_inv_009, "rel-inv-009-"),
         "check-rel-inv-010": (check_rel_inv_010, "rel-inv-010-"),
     }
     fn, prefix = dispatch[args.cmd]
