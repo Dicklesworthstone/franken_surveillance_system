@@ -19,6 +19,7 @@ import { checkWildlifeUnclassified } from "./check-wildlife-unclassified-browser
 import { checkContactSheet } from "./check-contact-sheet-browser.mjs";
 import { checkCompareTakes } from "./check-compare-takes-browser.mjs";
 import { checkShutterBlur } from "./check-shutter-blur-browser.mjs";
+import { checkThreeSurfaces } from "./check-three-surfaces-browser.mjs";
 import { checkNightDigest } from "./check-night-digest-browser.mjs";
 import { checkPrivateExport } from "./check-private-export-browser.mjs";
 import { checkSurveyMarks } from "./check-survey-marks-browser.mjs";
@@ -713,6 +714,8 @@ try {
   pass("The compare-takes exhibit synchronizes both independent garden takes at 1.00 s and 1.75 s, isolates the earlier bicycle proposal, exposes missing motion-triggered samples, and switches cleanly while paused.");
   await checkShutterBlur(browser, origin);
   pass("The shutter-blur exhibit compares 1/30, 1/120, and 1/480 s linear-light renders with stationary-point stability, projected blur alignment, reduced-motion phone toggles, and per-window sources.");
+  await checkThreeSurfaces(browser, origin);
+  pass("The three-surfaces exhibit compares hard court (e=0.82), damped rubber (e=0.62), and soft turf (e=0.39) with verified free-flight contact times, synchronized contact/miss film strips, keyboard cues, and a no-WebGL side elevation.");
 
   await checkSurveyMarks(browser, origin);
   pass("The survey marks calibration exhibit retains baseline (gen 1) and perturbed (gen 2) FSSCAL01 generations and compares all four ground residuals against the reference projection.");

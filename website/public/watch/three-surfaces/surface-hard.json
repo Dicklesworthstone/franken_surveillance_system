@@ -1,0 +1,136 @@
+{
+  "schema": "fss.juniper_surface_reference.v1",
+  "surfaceId": "hard",
+  "name": "Hard court",
+  "authoredRestitution": 0.82,
+  "fixedPassParameters": {
+    "style": "bounce",
+    "releaseSeconds": 0.8,
+    "speedMps": 4.8,
+    "spacingM": 4.2,
+    "passerHeightM": 1.8,
+    "ballRadiusM": 0.119,
+    "dragPerS": 0.3,
+    "gravityMps2": 9.80665
+  },
+  "camera": {
+    "view": "wide",
+    "position": [
+      1.35,
+      1.72,
+      6.28
+    ],
+    "target": [
+      0,
+      1.04,
+      0
+    ],
+    "fovDegrees": 33,
+    "refWidth": 960,
+    "refHeight": 540,
+    "stripWidth": 640,
+    "stripHeight": 360
+  },
+  "physics": {
+    "firstContactSeconds": 1.13085,
+    "arrivalSeconds": 1.551634,
+    "contactTimesSeconds": [
+      1.13085,
+      1.924293,
+      2.574917,
+      3.108429,
+      3.545908
+    ],
+    "arrivalHeightM": 0.8879,
+    "contactsAtArrival": 1,
+    "catchEnvelopeM": [
+      0.57,
+      1.56
+    ],
+    "caught": true,
+    "outcome": "Caught (one contact)"
+  },
+  "referenceImage": {
+    "file": "surface-hard-ref.jpg",
+    "sha256": "4493676fbdc187610e61b142f68a03b32b1b11d2659700366552e666d1143c51",
+    "bytes": 147007,
+    "cueTimeSeconds": 1.551634
+  },
+  "synchronizedFilm": {
+    "file": "strip-hard-catch.mp4",
+    "sha256": "d28f0743c16b788b149496ffbf1555442ff967763274a1ef2d9f652869c8b603",
+    "bytes": 111176,
+    "fps": 24,
+    "startSeconds": 0.8,
+    "frameCount": 29,
+    "durationSeconds": 1.2083
+  },
+  "rigAssetSha256": {
+    "passer.glb": "5f39a29c949ecf4ba4d7fa8325d6b5e6ae321737b24ebcfdd77e50babb7449be",
+    "receiver.glb": "2bf2c003b60fe3bd77dd0939ad150f73b53cc90c44935f354bd1b186b630927c",
+    "garden.hdr": "38199a31e945906f6778431e989256a92d9d78b0cfc0f902accad9f5244bf50f",
+    "garden.webp": "9b37cffe30f6de36772daf2517c1bbabbcab98979b3e04093e267e54d7336fdd"
+  },
+  "cues": [
+    {
+      "cueId": "release",
+      "timeSeconds": 0.8,
+      "imageFile": "surface-hard-release.jpg",
+      "imageSha256": "ebc626cb8e58dfbd8c5428c50aaad660979b9f0fc7014a4577ae36b39af3677d",
+      "ballX": -1.56,
+      "ballY": 1.152,
+      "contacts": 0,
+      "phase": "In flight"
+    },
+    {
+      "cueId": "contact-1",
+      "timeSeconds": 1.13085,
+      "imageFile": "surface-hard-contact-1.jpg",
+      "imageSha256": "2d242f8e0c909e8cb3157e98744c2b4229b4849a6292d5d9f24e71c97be249e8",
+      "ballX": -0.0482,
+      "ballY": 0.119,
+      "contacts": 1,
+      "phase": "After bounce"
+    },
+    {
+      "cueId": "rebound",
+      "timeSeconds": 1.341242,
+      "imageFile": "surface-hard-rebound.jpg",
+      "imageSha256": "32a143e87e0451edfd2244fce2717fffdceb634cda1abaeaa16dbabac097400c",
+      "ballX": 0.838,
+      "ballY": 0.7205,
+      "contacts": 1,
+      "phase": "After bounce"
+    },
+    {
+      "cueId": "turf-2nd",
+      "timeSeconds": 1.508219,
+      "imageFile": "surface-hard-turf-2nd.jpg",
+      "imageSha256": "a64effa072de2bf98b632f1ecd5c392767fc5d4a18b5117f22c55d8ce1bf3ed3",
+      "ballX": 1.5026,
+      "ballY": 0.8889,
+      "contacts": 1,
+      "phase": "After bounce"
+    },
+    {
+      "cueId": "arrival",
+      "timeSeconds": 1.551634,
+      "imageFile": "surface-hard-arrival.jpg",
+      "imageSha256": "a50f61427062e7fb98044bca0c87888837fc094fa83b64ab8a39a3e654b263c5",
+      "ballX": 1.67,
+      "ballY": 0.8879,
+      "contacts": 1,
+      "phase": "Caught"
+    },
+    {
+      "cueId": "rubber-2nd",
+      "timeSeconds": 1.730771,
+      "imageFile": "surface-hard-rubber-2nd.jpg",
+      "imageSha256": "9d8200ea115d03231e0e7607e6bd99dafc408ff245ba0b9b51952f691938113a",
+      "ballX": 1.7239,
+      "ballY": 0.9694,
+      "contacts": 1,
+      "phase": "Caught"
+    }
+  ]
+}

@@ -11,6 +11,7 @@ import { readPrivateExport } from "../../lib/watch/private-export.mjs";
 import { readContactSheet } from "../../lib/watch/contact-sheet.mjs";
 import { readSurveyMarks } from "../../lib/watch/survey-marks.mjs";
 import { readShutterBlur } from "../../lib/watch/shutter-blur.mjs";
+import { readThreeSurfaces } from "../../lib/watch/three-surfaces.mjs";
 import { stamp } from "../../lib/watch/take";
 import { BeliefSum, ByteCheck, ClockStrip, FusionBench, SeekLink } from "./Benches";
 import { CHAPTERS } from "./chapters";
@@ -29,6 +30,7 @@ import PrivateExport from "./PrivateExport";
 import ContactSheet from "./ContactSheet";
 import SurveyMarks from "./SurveyMarks";
 import ShutterBlur from "./ShutterBlur";
+import ThreeSurfaces from "./ThreeSurfaces";
 import { Badge, Chapter, Drawer, Figure, Section, standingLabel } from "./ui";
 import ViewZoomBench from "./ViewZoomBench";
 
@@ -268,6 +270,13 @@ export default function Story({ summary, story, native, architecture, status }) 
         <ShutterBlur
           replay={readShutterBlur(
             join(process.cwd(), "public/watch/shutter-blur"),
+            join(process.cwd(), "public/court"),
+          )}
+        />
+
+        <ThreeSurfaces
+          replay={readThreeSurfaces(
+            join(process.cwd(), "public/watch/three-surfaces"),
             join(process.cwd(), "public/court"),
           )}
         />

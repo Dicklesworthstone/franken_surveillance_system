@@ -1,0 +1,274 @@
+.controlDeck {
+  padding: 0.85rem 0.95rem;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(14, 19, 22, 0.82);
+  margin-bottom: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.controlDeck:focus {
+  outline: 2px solid #d8f47b;
+  outline-offset: 2px;
+}
+
+.fixedStrip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.4rem 1rem;
+  font-size: 0.8rem;
+  color: rgba(226, 232, 238, 0.86);
+}
+
+.kbdHint {
+  font-size: 0.74rem;
+  font-family: monospace;
+  color: #a4d7d4;
+}
+
+.cueRow,
+.surfaceRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.42rem;
+}
+
+.chip,
+.surfChip {
+  appearance: none;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(18, 24, 28, 0.8);
+  color: rgba(232, 238, 242, 0.86);
+  padding: 0.4rem 0.7rem;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.chipActive,
+.surfChipActive {
+  border-color: #d8f47b;
+  background: rgba(216, 244, 123, 0.16);
+  color: #ffffff;
+}
+
+.swatch {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.playBtn {
+  appearance: none;
+  border: 1px solid #a4d7d4;
+  background: rgba(164, 215, 212, 0.2);
+  color: #f0fdfc;
+  padding: 0.4rem 0.78rem;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.figCard {
+  min-width: 0;
+  margin-bottom: 1rem;
+}
+
+.elevWrap {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.elevSvg {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.elevReadout {
+  font-size: 0.82rem;
+  color: #eef3f6;
+  overflow-wrap: anywhere;
+}
+
+.stripToolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin-bottom: 0.75rem;
+}
+
+.syncPair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.9rem;
+}
+
+.stripCard {
+  min-width: 0;
+  padding: 0.75rem;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(15, 20, 24, 0.8);
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  overflow-wrap: anywhere;
+}
+
+.stripHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.4rem;
+}
+
+.stripHead h4 {
+  margin: 0;
+  font-size: 0.9rem;
+  color: #f3f6f8;
+}
+
+.stripMeta {
+  margin: 0.15rem 0 0;
+  font-size: 0.76rem;
+  color: rgba(214, 224, 232, 0.82);
+}
+
+.outcomePill,
+.coeffTag {
+  font-size: 0.7rem;
+  font-family: monospace;
+  padding: 0.16rem 0.44rem;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  white-space: nowrap;
+}
+
+.stripMedia,
+.refImgBox {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 6px;
+  overflow: hidden;
+  background: #0b0f12;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.media {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.stripLinks,
+.refLinks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 0.7rem;
+  font-size: 0.74rem;
+  margin-top: auto;
+  padding-top: 0.35rem;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.stripLinks a,
+.refLinks a,
+.manifestRow a {
+  color: #a4d7d4;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.refGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.85rem;
+  margin-bottom: 0.85rem;
+}
+
+.refCard {
+  min-width: 0;
+  padding: 0.75rem;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(14, 19, 22, 0.8);
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  overflow-wrap: anywhere;
+}
+
+.refCardActive {
+  border-color: rgba(216, 244, 123, 0.6);
+}
+
+.refHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+}
+
+.refHead h4 {
+  margin: 0;
+  font-size: 0.92rem;
+  color: #f3f6f8;
+}
+
+.refMeta {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.38rem;
+}
+
+.refMeta dt {
+  font-size: 0.66rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: rgba(202, 212, 220, 0.66);
+}
+
+.refMeta dd {
+  margin: 0.08rem 0 0;
+  font-size: 0.76rem;
+  line-height: 1.36;
+  color: #e9eff3;
+}
+
+.manifestRow {
+  margin: 0;
+  font-size: 0.78rem;
+  color: rgba(214, 224, 232, 0.78);
+}
+
+@media (max-width: 960px) {
+  .refGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 780px) {
+  .syncPair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

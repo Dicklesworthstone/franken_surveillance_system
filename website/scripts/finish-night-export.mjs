@@ -13,6 +13,7 @@ import { readWildlifeUnclassified } from "../lib/watch/wildlife-unclassified.mjs
 import { readContactSheet } from "../lib/watch/contact-sheet.mjs";
 import { readCompareTakes } from "../lib/watch/compare-takes.mjs";
 import { readShutterBlur } from "../lib/watch/shutter-blur.mjs";
+import { readThreeSurfaces } from "../lib/watch/three-surfaces.mjs";
 import { readNightDigest } from "../lib/watch/night-digest.mjs";
 import { readPrivateExport } from "../lib/watch/private-export.mjs";
 import { readSurveyMarks } from "../lib/watch/survey-marks.mjs";
@@ -64,6 +65,10 @@ const shutterBlur = readShutterBlur(join(out, "watch/shutter-blur"), join(out, "
 const shutterPanels = (html.match(/<section\b[^>]*>/g) ?? []).filter(tag => tag.includes(' id="shutter-blur"'));
 assert.ok(shutterPanels.length === 1 && shutterPanels[0].includes(` data-shutter-blur-digest="${shutterBlur.digest}"`),
   "Rendered shutter-blur exhibit and exported linear-light shutter receipts belong to different generations");
+const threeSurfaces = readThreeSurfaces(join(out, "watch/three-surfaces"), join(out, "court"));
+const surfacePanels = (html.match(/<section\b[^>]*>/g) ?? []).filter(tag => tag.includes(' id="three-surfaces"'));
+assert.ok(surfacePanels.length === 1 && surfacePanels[0].includes(` data-three-surfaces-digest="${threeSurfaces.digest}"`),
+  "Rendered three-surfaces exhibit and exported surface-physics receipts belong to different generations");
 const surveyMarks = readSurveyMarks(join(out, "watch/survey-marks"));
 const surveyPanels = (html.match(/<section\b[^>]*>/g) ?? []).filter(tag => tag.includes(' id="survey-marks"'));
 assert.ok(surveyPanels.length === 1 && surveyPanels[0].includes(` data-survey-marks-digest="${surveyMarks.digest}"`),

@@ -1,0 +1,1394 @@
+{
+  "schema": "fss.juniper_three_surfaces.v1",
+  "site": "site:juniper-demo",
+  "camera": {
+    "view": "wide",
+    "position": [
+      1.35,
+      1.72,
+      6.28
+    ],
+    "target": [
+      0,
+      1.04,
+      0
+    ],
+    "fovDegrees": 33,
+    "refWidth": 960,
+    "refHeight": 540,
+    "stripWidth": 640,
+    "stripHeight": 360
+  },
+  "fixedPassParameters": {
+    "style": "bounce",
+    "releaseSeconds": 0.8,
+    "speedMps": 4.8,
+    "spacingM": 4.2,
+    "passerHeightM": 1.8,
+    "ballRadiusM": 0.119,
+    "dragPerS": 0.3,
+    "gravityMps2": 9.80665
+  },
+  "rigAssetSha256": {
+    "passer.glb": "5f39a29c949ecf4ba4d7fa8325d6b5e6ae321737b24ebcfdd77e50babb7449be",
+    "receiver.glb": "2bf2c003b60fe3bd77dd0939ad150f73b53cc90c44935f354bd1b186b630927c",
+    "garden.hdr": "38199a31e945906f6778431e989256a92d9d78b0cfc0f902accad9f5244bf50f",
+    "garden.webp": "9b37cffe30f6de36772daf2517c1bbabbcab98979b3e04093e267e54d7336fdd"
+  },
+  "cues": [
+    {
+      "id": "release",
+      "label": "Release",
+      "time": 0.8,
+      "note": "Identical launch position and velocity across all three surfaces."
+    },
+    {
+      "id": "contact-1",
+      "label": "First contact",
+      "time": 1.13085,
+      "note": "Identical free-flight first bounce (1.131 s) regardless of restitution."
+    },
+    {
+      "id": "rebound",
+      "label": "Mid-rebound",
+      "time": 1.341242,
+      "note": "Trajectories split sharply by floor restitution e."
+    },
+    {
+      "id": "turf-2nd",
+      "label": "Turf 2nd contact",
+      "time": 1.508219,
+      "note": "Soft turf (e=0.39) hits the floor a second time before the catch plane."
+    },
+    {
+      "id": "arrival",
+      "label": "Catch plane",
+      "time": 1.551634,
+      "note": "Hard court is caught at 0.888 m; rubber (0.489 m) and turf (0.141 m) miss."
+    },
+    {
+      "id": "rubber-2nd",
+      "label": "Follow-through",
+      "time": 1.730771,
+      "note": "Hard court tucked in hands; rubber hits its second floor contact (1.731 s)."
+    }
+  ],
+  "surfaces": [
+    {
+      "id": "hard",
+      "name": "Hard court",
+      "color": "#d8f47b",
+      "note": "Crisp single rebound into receiver catch envelope (0.57 to 1.56 m).",
+      "rebound": 0.82,
+      "settingsFile": "surface-hard.json",
+      "referenceFile": "surface-hard-ref.jpg",
+      "synchronizedFilm": {
+        "file": "strip-hard-catch.mp4",
+        "sha256": "d28f0743c16b788b149496ffbf1555442ff967763274a1ef2d9f652869c8b603",
+        "bytes": 111176,
+        "fps": 24,
+        "startSeconds": 0.8,
+        "frameCount": 29,
+        "durationSeconds": 1.2083
+      },
+      "physics": {
+        "firstContactSeconds": 1.13085,
+        "arrivalSeconds": 1.551634,
+        "contactTimesSeconds": [
+          1.13085,
+          1.924293,
+          2.574917,
+          3.108429,
+          3.545908
+        ],
+        "arrivalHeightM": 0.8879,
+        "contactsAtArrival": 1,
+        "catchEnvelopeM": [
+          0.57,
+          1.56
+        ],
+        "caught": true,
+        "outcome": "Caught (one contact)"
+      },
+      "cues": [
+        {
+          "cueId": "release",
+          "timeSeconds": 0.8,
+          "imageFile": "surface-hard-release.jpg",
+          "imageSha256": "ebc626cb8e58dfbd8c5428c50aaad660979b9f0fc7014a4577ae36b39af3677d",
+          "ballX": -1.56,
+          "ballY": 1.152,
+          "contacts": 0,
+          "phase": "In flight"
+        },
+        {
+          "cueId": "contact-1",
+          "timeSeconds": 1.13085,
+          "imageFile": "surface-hard-contact-1.jpg",
+          "imageSha256": "2d242f8e0c909e8cb3157e98744c2b4229b4849a6292d5d9f24e71c97be249e8",
+          "ballX": -0.0482,
+          "ballY": 0.119,
+          "contacts": 1,
+          "phase": "After bounce"
+        },
+        {
+          "cueId": "rebound",
+          "timeSeconds": 1.341242,
+          "imageFile": "surface-hard-rebound.jpg",
+          "imageSha256": "32a143e87e0451edfd2244fce2717fffdceb634cda1abaeaa16dbabac097400c",
+          "ballX": 0.838,
+          "ballY": 0.7205,
+          "contacts": 1,
+          "phase": "After bounce"
+        },
+        {
+          "cueId": "turf-2nd",
+          "timeSeconds": 1.508219,
+          "imageFile": "surface-hard-turf-2nd.jpg",
+          "imageSha256": "a64effa072de2bf98b632f1ecd5c392767fc5d4a18b5117f22c55d8ce1bf3ed3",
+          "ballX": 1.5026,
+          "ballY": 0.8889,
+          "contacts": 1,
+          "phase": "After bounce"
+        },
+        {
+          "cueId": "arrival",
+          "timeSeconds": 1.551634,
+          "imageFile": "surface-hard-arrival.jpg",
+          "imageSha256": "a50f61427062e7fb98044bca0c87888837fc094fa83b64ab8a39a3e654b263c5",
+          "ballX": 1.67,
+          "ballY": 0.8879,
+          "contacts": 1,
+          "phase": "Caught"
+        },
+        {
+          "cueId": "rubber-2nd",
+          "timeSeconds": 1.730771,
+          "imageFile": "surface-hard-rubber-2nd.jpg",
+          "imageSha256": "9d8200ea115d03231e0e7607e6bd99dafc408ff245ba0b9b51952f691938113a",
+          "ballX": 1.7239,
+          "ballY": 0.9694,
+          "contacts": 1,
+          "phase": "Caught"
+        }
+      ],
+      "curve": [
+        [
+          0.8,
+          -1.56,
+          1.152
+        ],
+        [
+          0.82,
+          -1.4643,
+          1.12
+        ],
+        [
+          0.84,
+          -1.3691,
+          1.0842
+        ],
+        [
+          0.86,
+          -1.2746,
+          1.0443
+        ],
+        [
+          0.88,
+          -1.1806,
+          1.0006
+        ],
+        [
+          0.9,
+          -1.0871,
+          0.953
+        ],
+        [
+          0.92,
+          -0.9942,
+          0.9014
+        ],
+        [
+          0.94,
+          -0.9019,
+          0.8459
+        ],
+        [
+          0.96,
+          -0.8101,
+          0.7865
+        ],
+        [
+          0.98,
+          -0.7189,
+          0.7231
+        ],
+        [
+          1,
+          -0.6282,
+          0.6559
+        ],
+        [
+          1.02,
+          -0.5381,
+          0.5847
+        ],
+        [
+          1.04,
+          -0.4485,
+          0.5096
+        ],
+        [
+          1.06,
+          -0.3594,
+          0.4305
+        ],
+        [
+          1.08,
+          -0.2709,
+          0.3476
+        ],
+        [
+          1.1,
+          -0.1829,
+          0.2607
+        ],
+        [
+          1.12,
+          -0.0954,
+          0.1699
+        ],
+        [
+          1.14,
+          -0.0085,
+          0.1542
+        ],
+        [
+          1.16,
+          0.078,
+          0.2282
+        ],
+        [
+          1.18,
+          0.1639,
+          0.2984
+        ],
+        [
+          1.2,
+          0.2493,
+          0.3646
+        ],
+        [
+          1.22,
+          0.3342,
+          0.4269
+        ],
+        [
+          1.24,
+          0.4185,
+          0.4852
+        ],
+        [
+          1.26,
+          0.5024,
+          0.5397
+        ],
+        [
+          1.28,
+          0.5858,
+          0.5902
+        ],
+        [
+          1.3,
+          0.6687,
+          0.6368
+        ],
+        [
+          1.32,
+          0.7511,
+          0.6795
+        ],
+        [
+          1.34,
+          0.8329,
+          0.7182
+        ],
+        [
+          1.36,
+          0.9143,
+          0.753
+        ],
+        [
+          1.38,
+          0.9952,
+          0.7839
+        ],
+        [
+          1.4,
+          1.0757,
+          0.8109
+        ],
+        [
+          1.42,
+          1.1556,
+          0.834
+        ],
+        [
+          1.44,
+          1.2351,
+          0.8531
+        ],
+        [
+          1.46,
+          1.3141,
+          0.8683
+        ],
+        [
+          1.48,
+          1.3926,
+          0.8796
+        ],
+        [
+          1.5,
+          1.4707,
+          0.887
+        ],
+        [
+          1.52,
+          1.5482,
+          0.8904
+        ],
+        [
+          1.54,
+          1.6254,
+          0.89
+        ],
+        [
+          1.56,
+          1.6702,
+          0.8881
+        ],
+        [
+          1.58,
+          1.6718,
+          0.8905
+        ],
+        [
+          1.6,
+          1.6749,
+          0.8954
+        ],
+        [
+          1.62,
+          1.6796,
+          0.9023
+        ],
+        [
+          1.64,
+          1.6854,
+          0.9113
+        ],
+        [
+          1.66,
+          1.6925,
+          0.9219
+        ],
+        [
+          1.68,
+          1.7004,
+          0.9339
+        ],
+        [
+          1.7,
+          1.7092,
+          0.9472
+        ],
+        [
+          1.72,
+          1.7186,
+          0.9614
+        ],
+        [
+          1.74,
+          1.7285,
+          0.9764
+        ],
+        [
+          1.76,
+          1.7387,
+          0.9919
+        ],
+        [
+          1.78,
+          1.7491,
+          1.0077
+        ],
+        [
+          1.8,
+          1.7596,
+          1.0234
+        ],
+        [
+          1.82,
+          1.7698,
+          1.039
+        ],
+        [
+          1.84,
+          1.7798,
+          1.054
+        ],
+        [
+          1.86,
+          1.7893,
+          1.0684
+        ],
+        [
+          1.88,
+          1.7982,
+          1.0819
+        ],
+        [
+          1.9,
+          1.8063,
+          1.0941
+        ],
+        [
+          1.92,
+          1.8135,
+          1.105
+        ],
+        [
+          1.94,
+          1.8196,
+          1.1142
+        ],
+        [
+          1.96,
+          1.8244,
+          1.1215
+        ],
+        [
+          1.98,
+          1.8278,
+          1.1267
+        ],
+        [
+          2,
+          1.8297,
+          1.1295
+        ]
+      ]
+    },
+    {
+      "id": "rubber",
+      "name": "Damped rubber",
+      "color": "#a4d7d4",
+      "note": "Single bounce falls 8 cm short of catch reach; second contact at 1.731 s.",
+      "rebound": 0.62,
+      "settingsFile": "surface-rubber.json",
+      "referenceFile": "surface-rubber-ref.jpg",
+      "synchronizedFilm": null,
+      "physics": {
+        "firstContactSeconds": 1.13085,
+        "arrivalSeconds": 1.551634,
+        "contactTimesSeconds": [
+          1.13085,
+          1.730771,
+          2.102721,
+          2.333331,
+          2.476309
+        ],
+        "arrivalHeightM": 0.4886,
+        "contactsAtArrival": 1,
+        "catchEnvelopeM": [
+          0.57,
+          1.56
+        ],
+        "caught": false,
+        "outcome": "Missed catch (low rebound below reach)"
+      },
+      "cues": [
+        {
+          "cueId": "release",
+          "timeSeconds": 0.8,
+          "imageFile": "surface-rubber-release.jpg",
+          "imageSha256": "9732076649aa8b52ec79bbc4f726396c7c8bbf2d932555ed4fb4f970411b4370",
+          "ballX": -1.56,
+          "ballY": 1.152,
+          "contacts": 0,
+          "phase": "In flight"
+        },
+        {
+          "cueId": "contact-1",
+          "timeSeconds": 1.13085,
+          "imageFile": "surface-rubber-contact-1.jpg",
+          "imageSha256": "60cf8a9aab82cf6e687c2c7c26388321291a2303bc20bf69e49bde8a5bf845de",
+          "ballX": -0.0482,
+          "ballY": 0.119,
+          "contacts": 1,
+          "phase": "After bounce"
+        },
+        {
+          "cueId": "rebound",
+          "timeSeconds": 1.341242,
+          "imageFile": "surface-rubber-rebound.jpg",
+          "imageSha256": "4fa56b9e8bd1b03dde3687c63f5d09541ca1115971717ebc2ee0e5c11eb511b5",
+          "ballX": 0.838,
+          "ballY": 0.5208,
+          "contacts": 1,
+          "phase": "After bounce"
+        },
+        {
+          "cueId": "turf-2nd",
+          "timeSeconds": 1.508219,
+          "imageFile": "surface-rubber-turf-2nd.jpg",
+          "imageSha256": "ddffdbc26b360d9cff77bde826919993dc345d802baeb2a235efca00748a6cad",
+          "ballX": 1.5026,
+          "ballY": 0.5308,
+          "contacts": 1,
+          "phase": "After bounce"
+        },
+        {
+          "cueId": "arrival",
+          "timeSeconds": 1.551634,
+          "imageFile": "surface-rubber-arrival.jpg",
+          "imageSha256": "13efb119ebfe3d491ec4e0fc786fd4d19244625ea7e7793ff5d5ef36491a7b48",
+          "ballX": 1.67,
+          "ballY": 0.4886,
+          "contacts": 1,
+          "phase": "Missed catch"
+        },
+        {
+          "cueId": "rubber-2nd",
+          "timeSeconds": 1.730771,
+          "imageFile": "surface-rubber-rubber-2nd.jpg",
+          "imageSha256": "b26b9d5703c4232e996edaf4c0b8c60359ac78ac3d62246a5f7f135117426188",
+          "ballX": 2.3382,
+          "ballY": 0.119,
+          "contacts": 2,
+          "phase": "Missed catch"
+        }
+      ],
+      "curve": [
+        [
+          0.8,
+          -1.56,
+          1.152
+        ],
+        [
+          0.82,
+          -1.4643,
+          1.12
+        ],
+        [
+          0.84,
+          -1.3691,
+          1.0842
+        ],
+        [
+          0.86,
+          -1.2746,
+          1.0443
+        ],
+        [
+          0.88,
+          -1.1806,
+          1.0006
+        ],
+        [
+          0.9,
+          -1.0871,
+          0.953
+        ],
+        [
+          0.92,
+          -0.9942,
+          0.9014
+        ],
+        [
+          0.94,
+          -0.9019,
+          0.8459
+        ],
+        [
+          0.96,
+          -0.8101,
+          0.7865
+        ],
+        [
+          0.98,
+          -0.7189,
+          0.7231
+        ],
+        [
+          1,
+          -0.6282,
+          0.6559
+        ],
+        [
+          1.02,
+          -0.5381,
+          0.5847
+        ],
+        [
+          1.04,
+          -0.4485,
+          0.5096
+        ],
+        [
+          1.06,
+          -0.3594,
+          0.4305
+        ],
+        [
+          1.08,
+          -0.2709,
+          0.3476
+        ],
+        [
+          1.1,
+          -0.1829,
+          0.2607
+        ],
+        [
+          1.12,
+          -0.0954,
+          0.1699
+        ],
+        [
+          1.14,
+          -0.0085,
+          0.1455
+        ],
+        [
+          1.16,
+          0.078,
+          0.2006
+        ],
+        [
+          1.18,
+          0.1639,
+          0.2517
+        ],
+        [
+          1.2,
+          0.2493,
+          0.299
+        ],
+        [
+          1.22,
+          0.3342,
+          0.3423
+        ],
+        [
+          1.24,
+          0.4185,
+          0.3817
+        ],
+        [
+          1.26,
+          0.5024,
+          0.4171
+        ],
+        [
+          1.28,
+          0.5858,
+          0.4487
+        ],
+        [
+          1.3,
+          0.6687,
+          0.4763
+        ],
+        [
+          1.32,
+          0.7511,
+          0.5
+        ],
+        [
+          1.34,
+          0.8329,
+          0.5197
+        ],
+        [
+          1.36,
+          0.9143,
+          0.5356
+        ],
+        [
+          1.38,
+          0.9952,
+          0.5475
+        ],
+        [
+          1.4,
+          1.0757,
+          0.5555
+        ],
+        [
+          1.42,
+          1.1556,
+          0.5596
+        ],
+        [
+          1.44,
+          1.2351,
+          0.5598
+        ],
+        [
+          1.46,
+          1.3141,
+          0.556
+        ],
+        [
+          1.48,
+          1.3926,
+          0.5483
+        ],
+        [
+          1.5,
+          1.4707,
+          0.5367
+        ],
+        [
+          1.52,
+          1.5482,
+          0.5212
+        ],
+        [
+          1.54,
+          1.6254,
+          0.5017
+        ],
+        [
+          1.56,
+          1.702,
+          0.4783
+        ],
+        [
+          1.58,
+          1.7782,
+          0.451
+        ],
+        [
+          1.6,
+          1.854,
+          0.4198
+        ],
+        [
+          1.62,
+          1.9292,
+          0.3847
+        ],
+        [
+          1.64,
+          2.0041,
+          0.3456
+        ],
+        [
+          1.66,
+          2.0785,
+          0.3026
+        ],
+        [
+          1.68,
+          2.1524,
+          0.2557
+        ],
+        [
+          1.7,
+          2.2259,
+          0.2049
+        ],
+        [
+          1.72,
+          2.299,
+          0.1501
+        ],
+        [
+          1.74,
+          2.3716,
+          0.1354
+        ],
+        [
+          1.76,
+          2.4438,
+          0.1681
+        ],
+        [
+          1.78,
+          2.5156,
+          0.1969
+        ],
+        [
+          1.8,
+          2.5869,
+          0.2218
+        ],
+        [
+          1.82,
+          2.6578,
+          0.2427
+        ],
+        [
+          1.84,
+          2.7283,
+          0.2597
+        ],
+        [
+          1.86,
+          2.7984,
+          0.2728
+        ],
+        [
+          1.88,
+          2.868,
+          0.282
+        ],
+        [
+          1.9,
+          2.9372,
+          0.2872
+        ],
+        [
+          1.92,
+          3.006,
+          0.2885
+        ],
+        [
+          1.94,
+          3.0744,
+          0.2859
+        ],
+        [
+          1.96,
+          3.1424,
+          0.2794
+        ],
+        [
+          1.98,
+          3.21,
+          0.269
+        ],
+        [
+          2,
+          3.2772,
+          0.2546
+        ]
+      ]
+    },
+    {
+      "id": "turf",
+      "name": "Soft turf",
+      "color": "#ffbc86",
+      "note": "Second floor contact at 1.508 s occurs before the catch plane; missed catch.",
+      "rebound": 0.39,
+      "settingsFile": "surface-turf.json",
+      "referenceFile": "surface-turf-ref.jpg",
+      "synchronizedFilm": {
+        "file": "strip-turf-miss.mp4",
+        "sha256": "44a7319072862b2204432cf762a085dd00760f39b937cbe2644a9d02862e7579",
+        "bytes": 114127,
+        "fps": 24,
+        "startSeconds": 0.8,
+        "frameCount": 29,
+        "durationSeconds": 1.2083
+      },
+      "physics": {
+        "firstContactSeconds": 1.13085,
+        "arrivalSeconds": 1.551634,
+        "contactTimesSeconds": [
+          1.13085,
+          1.508219,
+          1.655393,
+          1.712791,
+          1.735176
+        ],
+        "arrivalHeightM": 0.1411,
+        "contactsAtArrival": 2,
+        "catchEnvelopeM": [
+          0.57,
+          1.56
+        ],
+        "caught": false,
+        "outcome": "Missed catch (two contacts before catch plane)"
+      },
+      "cues": [
+        {
+          "cueId": "release",
+          "timeSeconds": 0.8,
+          "imageFile": "surface-turf-release.jpg",
+          "imageSha256": "4c218f380668a7dc8303e590a4899774fd118a25d1cb466f9b1d10d60bc91e11",
+          "ballX": -1.56,
+          "ballY": 1.152,
+          "contacts": 0,
+          "phase": "In flight"
+        },
+        {
+          "cueId": "contact-1",
+          "timeSeconds": 1.13085,
+          "imageFile": "surface-turf-contact-1.jpg",
+          "imageSha256": "25779ad4a6036e8fdf8036f8ef49d13e31142388259c8ea3967c5016ba3be78c",
+          "ballX": -0.0482,
+          "ballY": 0.119,
+          "contacts": 1,
+          "phase": "After bounce"
+        },
+        {
+          "cueId": "rebound",
+          "timeSeconds": 1.341242,
+          "imageFile": "surface-turf-rebound.jpg",
+          "imageSha256": "6d407f40210eb38bea2a9eefe063ac4687fb0660f72ae7c895a316001172e8ea",
+          "ballX": 0.838,
+          "ballY": 0.2913,
+          "contacts": 1,
+          "phase": "After bounce"
+        },
+        {
+          "cueId": "turf-2nd",
+          "timeSeconds": 1.508219,
+          "imageFile": "surface-turf-turf-2nd.jpg",
+          "imageSha256": "be9a088cfd7b63fa6cdbdcaada38719b2c314e25e0dbe82d85de3dce18e8b4d4",
+          "ballX": 1.5026,
+          "ballY": 0.119,
+          "contacts": 1,
+          "phase": "After bounce"
+        },
+        {
+          "cueId": "arrival",
+          "timeSeconds": 1.551634,
+          "imageFile": "surface-turf-arrival.jpg",
+          "imageSha256": "3332012efe7208675e8cda5314682a93bdb05bf5fe228f0da574cdd9f0b08c0b",
+          "ballX": 1.67,
+          "ballY": 0.1411,
+          "contacts": 2,
+          "phase": "Missed catch"
+        },
+        {
+          "cueId": "rubber-2nd",
+          "timeSeconds": 1.730771,
+          "imageFile": "surface-turf-rubber-2nd.jpg",
+          "imageSha256": "983c4fc05ef19fc06547930c5faf2d6e3db6a169568537c54f749e9e77c775f7",
+          "ballX": 2.3382,
+          "ballY": 0.1194,
+          "contacts": 4,
+          "phase": "Missed catch"
+        }
+      ],
+      "curve": [
+        [
+          0.8,
+          -1.56,
+          1.152
+        ],
+        [
+          0.82,
+          -1.4643,
+          1.12
+        ],
+        [
+          0.84,
+          -1.3691,
+          1.0842
+        ],
+        [
+          0.86,
+          -1.2746,
+          1.0443
+        ],
+        [
+          0.88,
+          -1.1806,
+          1.0006
+        ],
+        [
+          0.9,
+          -1.0871,
+          0.953
+        ],
+        [
+          0.92,
+          -0.9942,
+          0.9014
+        ],
+        [
+          0.94,
+          -0.9019,
+          0.8459
+        ],
+        [
+          0.96,
+          -0.8101,
+          0.7865
+        ],
+        [
+          0.98,
+          -0.7189,
+          0.7231
+        ],
+        [
+          1,
+          -0.6282,
+          0.6559
+        ],
+        [
+          1.02,
+          -0.5381,
+          0.5847
+        ],
+        [
+          1.04,
+          -0.4485,
+          0.5096
+        ],
+        [
+          1.06,
+          -0.3594,
+          0.4305
+        ],
+        [
+          1.08,
+          -0.2709,
+          0.3476
+        ],
+        [
+          1.1,
+          -0.1829,
+          0.2607
+        ],
+        [
+          1.12,
+          -0.0954,
+          0.1699
+        ],
+        [
+          1.14,
+          -0.0085,
+          0.1355
+        ],
+        [
+          1.16,
+          0.078,
+          0.1688
+        ],
+        [
+          1.18,
+          0.1639,
+          0.1981
+        ],
+        [
+          1.2,
+          0.2493,
+          0.2235
+        ],
+        [
+          1.22,
+          0.3342,
+          0.245
+        ],
+        [
+          1.24,
+          0.4185,
+          0.2626
+        ],
+        [
+          1.26,
+          0.5024,
+          0.2762
+        ],
+        [
+          1.28,
+          0.5858,
+          0.2859
+        ],
+        [
+          1.3,
+          0.6687,
+          0.2917
+        ],
+        [
+          1.32,
+          0.7511,
+          0.2936
+        ],
+        [
+          1.34,
+          0.8329,
+          0.2915
+        ],
+        [
+          1.36,
+          0.9143,
+          0.2855
+        ],
+        [
+          1.38,
+          0.9952,
+          0.2756
+        ],
+        [
+          1.4,
+          1.0757,
+          0.2618
+        ],
+        [
+          1.42,
+          1.1556,
+          0.2441
+        ],
+        [
+          1.44,
+          1.2351,
+          0.2224
+        ],
+        [
+          1.46,
+          1.3141,
+          0.1968
+        ],
+        [
+          1.48,
+          1.3926,
+          0.1673
+        ],
+        [
+          1.5,
+          1.4707,
+          0.1339
+        ],
+        [
+          1.52,
+          1.5482,
+          0.1268
+        ],
+        [
+          1.54,
+          1.6254,
+          0.137
+        ],
+        [
+          1.56,
+          1.702,
+          0.1432
+        ],
+        [
+          1.58,
+          1.7782,
+          0.1455
+        ],
+        [
+          1.6,
+          1.854,
+          0.1439
+        ],
+        [
+          1.62,
+          1.9292,
+          0.1384
+        ],
+        [
+          1.64,
+          2.0041,
+          0.1289
+        ],
+        [
+          1.66,
+          2.0785,
+          0.1202
+        ],
+        [
+          1.68,
+          2.1524,
+          0.123
+        ],
+        [
+          1.7,
+          2.2259,
+          0.1218
+        ],
+        [
+          1.72,
+          2.299,
+          0.1195
+        ],
+        [
+          1.74,
+          2.3716,
+          0.1191
+        ],
+        [
+          1.76,
+          2.4438,
+          0.119
+        ],
+        [
+          1.78,
+          2.5156,
+          0.119
+        ],
+        [
+          1.8,
+          2.5869,
+          0.119
+        ],
+        [
+          1.82,
+          2.6578,
+          0.119
+        ],
+        [
+          1.84,
+          2.7283,
+          0.119
+        ],
+        [
+          1.86,
+          2.7984,
+          0.119
+        ],
+        [
+          1.88,
+          2.868,
+          0.119
+        ],
+        [
+          1.9,
+          2.9372,
+          0.119
+        ],
+        [
+          1.92,
+          3.006,
+          0.119
+        ],
+        [
+          1.94,
+          3.0744,
+          0.119
+        ],
+        [
+          1.96,
+          3.1424,
+          0.119
+        ],
+        [
+          1.98,
+          3.21,
+          0.119
+        ],
+        [
+          2,
+          3.2772,
+          0.119
+        ]
+      ]
+    }
+  ],
+  "files": {
+    "strip-hard-catch.mp4": {
+      "sha256": "d28f0743c16b788b149496ffbf1555442ff967763274a1ef2d9f652869c8b603",
+      "bytes": 111176
+    },
+    "strip-turf-miss.mp4": {
+      "sha256": "44a7319072862b2204432cf762a085dd00760f39b937cbe2644a9d02862e7579",
+      "bytes": 114127
+    },
+    "surface-hard-arrival.jpg": {
+      "sha256": "a50f61427062e7fb98044bca0c87888837fc094fa83b64ab8a39a3e654b263c5",
+      "bytes": 61727
+    },
+    "surface-hard-contact-1.jpg": {
+      "sha256": "2d242f8e0c909e8cb3157e98744c2b4229b4849a6292d5d9f24e71c97be249e8",
+      "bytes": 61935
+    },
+    "surface-hard-rebound.jpg": {
+      "sha256": "32a143e87e0451edfd2244fce2717fffdceb634cda1abaeaa16dbabac097400c",
+      "bytes": 61762
+    },
+    "surface-hard-ref.jpg": {
+      "sha256": "4493676fbdc187610e61b142f68a03b32b1b11d2659700366552e666d1143c51",
+      "bytes": 147007
+    },
+    "surface-hard-release.jpg": {
+      "sha256": "ebc626cb8e58dfbd8c5428c50aaad660979b9f0fc7014a4577ae36b39af3677d",
+      "bytes": 61638
+    },
+    "surface-hard-rubber-2nd.jpg": {
+      "sha256": "9d8200ea115d03231e0e7607e6bd99dafc408ff245ba0b9b51952f691938113a",
+      "bytes": 61782
+    },
+    "surface-hard-turf-2nd.jpg": {
+      "sha256": "a64effa072de2bf98b632f1ecd5c392767fc5d4a18b5117f22c55d8ce1bf3ed3",
+      "bytes": 61751
+    },
+    "surface-hard.json": {
+      "sha256": "14f5bb3c2818887f4c52a75d6fc7ef63b874170a073fe126c09301396ef7b5de",
+      "bytes": 3637
+    },
+    "surface-rubber-arrival.jpg": {
+      "sha256": "13efb119ebfe3d491ec4e0fc786fd4d19244625ea7e7793ff5d5ef36491a7b48",
+      "bytes": 61783
+    },
+    "surface-rubber-contact-1.jpg": {
+      "sha256": "60cf8a9aab82cf6e687c2c7c26388321291a2303bc20bf69e49bde8a5bf845de",
+      "bytes": 61792
+    },
+    "surface-rubber-rebound.jpg": {
+      "sha256": "4fa56b9e8bd1b03dde3687c63f5d09541ca1115971717ebc2ee0e5c11eb511b5",
+      "bytes": 61751
+    },
+    "surface-rubber-ref.jpg": {
+      "sha256": "15d493a6df1de791bee27ed69d49e0b3ba15785ae0e5c6269b09595acebfcdf4",
+      "bytes": 147029
+    },
+    "surface-rubber-release.jpg": {
+      "sha256": "9732076649aa8b52ec79bbc4f726396c7c8bbf2d932555ed4fb4f970411b4370",
+      "bytes": 61506
+    },
+    "surface-rubber-rubber-2nd.jpg": {
+      "sha256": "b26b9d5703c4232e996edaf4c0b8c60359ac78ac3d62246a5f7f135117426188",
+      "bytes": 61512
+    },
+    "surface-rubber-turf-2nd.jpg": {
+      "sha256": "ddffdbc26b360d9cff77bde826919993dc345d802baeb2a235efca00748a6cad",
+      "bytes": 61812
+    },
+    "surface-rubber.json": {
+      "sha256": "090e0b119a2aea5d674830415c585285fbe92b8b6b860eec2e8ec740b72a0b98",
+      "bytes": 3454
+    },
+    "surface-turf-arrival.jpg": {
+      "sha256": "3332012efe7208675e8cda5314682a93bdb05bf5fe228f0da574cdd9f0b08c0b",
+      "bytes": 61853
+    },
+    "surface-turf-contact-1.jpg": {
+      "sha256": "25779ad4a6036e8fdf8036f8ef49d13e31142388259c8ea3967c5016ba3be78c",
+      "bytes": 61877
+    },
+    "surface-turf-rebound.jpg": {
+      "sha256": "6d407f40210eb38bea2a9eefe063ac4687fb0660f72ae7c895a316001172e8ea",
+      "bytes": 61813
+    },
+    "surface-turf-ref.jpg": {
+      "sha256": "7fd1e7adf5b95b2bf696e5d385014bb46f6a0f038350ccece6118cb02edbd80d",
+      "bytes": 147108
+    },
+    "surface-turf-release.jpg": {
+      "sha256": "4c218f380668a7dc8303e590a4899774fd118a25d1cb466f9b1d10d60bc91e11",
+      "bytes": 61576
+    },
+    "surface-turf-rubber-2nd.jpg": {
+      "sha256": "983c4fc05ef19fc06547930c5faf2d6e3db6a169568537c54f749e9e77c775f7",
+      "bytes": 61698
+    },
+    "surface-turf-turf-2nd.jpg": {
+      "sha256": "be9a088cfd7b63fa6cdbdcaada38719b2c314e25e0dbe82d85de3dce18e8b4d4",
+      "bytes": 61833
+    },
+    "surface-turf.json": {
+      "sha256": "3af211c3b47cac55d872fe81e0fb45b120205b5c89d9c734ed457a551b68ae93",
+      "bytes": 3673
+    }
+  }
+}
