@@ -43,10 +43,10 @@ use crate::experiment::{ComparisonOutcome, ExperimentKind, ExperimentReceipt, Ex
 use crate::{
     AgentView, BudgetVector, CanonicalEncoder, Completeness, CompressionCompleteness,
     CompressionLossClass, CompressionStopReason, CompressionTransform, CompressionTransformKind,
-    ContentDigest, ContextItem, ContractBasis, ContractBasisRegistryBytes, ContractError,
-    CriticalPreservation, DigestAlgorithm, ExpansionHandle, KnowledgeState, LedgerAnchor,
-    MissionId, SemanticCompressionReceipt, SemanticContextPack, SemanticContextPackPublishParams,
-    SessionId, TimestampNs, sha256,
+    ContentDigest, ContextItem, ContractBasis, ContractError, CriticalPreservation,
+    DigestAlgorithm, ExpansionHandle, KnowledgeState, LedgerAnchor, MissionId,
+    SemanticCompressionReceipt, SemanticContextPack, SemanticContextPackPublishParams, SessionId,
+    TimestampNs, reference_contract_basis, sha256,
 };
 
 /// Registered SLO identity (`registries/SLOS.md`).
@@ -1342,15 +1342,7 @@ pub fn compute_slo_agent_decision_statistics(
 }
 
 fn reference_basis() -> ContractBasis {
-    ContractBasis::from_registry_bytes(ContractBasisRegistryBytes::new(
-        b"fss.schemas.v1",
-        b"fss.agent_operations.v1",
-        b"fss.agent_views.v1",
-        b"fss.agent_capabilities.v1",
-        b"fss.error_registry.v1",
-        b"fss.operation_cost_registry.v2",
-        "fss:0.0.1-decision-slo",
-    ))
+    reference_contract_basis()
 }
 
 fn build_paired_context_packs(
