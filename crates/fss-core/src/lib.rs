@@ -52,6 +52,8 @@ pub mod pricing;
 mod projection;
 pub mod region;
 pub mod sensor_capsule;
+/// Deterministic `SLO-COST-001` cognition cost/camera-month qualification & `GATE-120` verifier (`fss-x4a.30.66`).
+pub mod slo_cost_001;
 /// Deterministic `SLO-COST-002` archive cost & dated provider-pricing qualification & `GATE-040` verifier (`fss-x4a.30.67`).
 pub mod slo_cost_002;
 /// Deterministic `SLO-QUERY-001` bounded event-status query qualification & `GATE-110` verifier (`fss-x4a.30.61`).
