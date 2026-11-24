@@ -9,6 +9,8 @@
 // crate-qualified JSON imports identical in both the native binary and the pure adapter.
 extern crate self as fss_cli;
 
+/// Exact-tuple adapter compatibility, expiry, drift detection, and quarantine CLI (`DOC-028`).
+pub mod adapter_compat_cmd;
 /// Deterministic JSON rendering of the fss-core agent contract types.
 pub mod agent_json;
 /// The one alert-effect core shared by `fss-event alert`, `fss plan`, and `fss commit`.

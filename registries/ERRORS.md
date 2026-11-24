@@ -872,3 +872,25 @@ original's custody verification.
 | `ERR-SITE-RIGHTS-VERDICT-UNRESOLVED-001` | Signed FLDT verdict is `unresolved`, naming exact unresolved constraints | Resolve the cited open facts/clauses in FLDT; FSS remains default-deny while unresolved. |
 | `ERR-SITE-RIGHTS-CROSS-PROPERTY-PENDING-F9-001` | `cross_property_same_tenant` linkage requested while FLDT multi-site use context (Plan Decision D4 / bead request F9) has not yet landed | Stay single-site until FLDT F9 lands and a site `FootageRightsProfile` explicitly allows multi-site linkage. |
 | `ERR-SITE-RIGHTS-CROSS-TENANT-FORBIDDEN-001` | `cross_tenant` identity linkage is unconditionally forbidden | Cross-tenant identity linkage is never admitted; do not retry. |
+
+## Exact-tuple adapter compatibility, drift, expiry, and quarantine (`DOC-028`)
+
+`DOC-028` reuses `ERR-AUTH-DENIED-001`, `ERR-DEVICE-UNSUPPORTED-001`, `ERR-FIRMWARE-DRIFT-001`, and `ERR-ADAPTER-PROTOCOL-001` above alongside the compatibility lifecycle error identities below:
+
+| Stable error | Meaning | Recovery |
+|---|---|---|
+| `ERR-COMPAT-INPUT-001` | Compatibility certificate, observation, or request failed strict schema, exact-tuple, wildcard, moving-alias, or interval validation | Supply exact pinned values matching the registered schema; never use wildcards or `latest`/`nightly`/`auto`. |
+| `ERR-COMPAT-LIMIT-001` | Compatibility input, list cardinality, validity window (> 365 days), or journal record exceeded a hard bound | Reduce input size or split operations within declared bounds; never truncate structured objects. |
+| `ERR-COMPAT-SENSITIVE-001` | Compatibility input contained raw credentials, bearer tokens, private keys, credentialed URIs, raw media data URIs, or a Luhn-valid PAN | Strip raw secrets and sensitive material; use opaque `secret_ref` handles only; diagnostics echo zero input bytes. |
+| `ERR-COMPAT-EXPIRED-001` | Compatibility certificate reached or passed `validUntilNs` at the explicit caller UTC timestamp | Re-qualify the exact tuple under fresh evidence or switch to a registered standards-first alternative. |
+| `ERR-COMPAT-NOT-YET-VALID-001` | Explicit caller UTC timestamp precedes `validFrom.earliestNs` | Verify node clock witness or wait until the validity window opens. |
+| `ERR-COMPAT-REVOKED-001` | Compatibility certificate is permanently revoked or tombstoned | Never resurrect in-place; issue a new generation `certificateId` with fresh qualification or adopt a standards-first adapter. |
+| `ERR-COMPAT-STALE-GENERATION-001` | Stale `policyGeneration`, stale `ContractBasis`, stale cached certificate digest, stale store `headSequence`, or duplicate immutable `certificateId` | Invalidate caches, re-read current head/policy/basis, and re-qualify against the current generation. |
+| `ERR-COMPAT-IDEMPOTENCY-CONFLICT-001` | `idempotencyKey` was previously committed with a different canonical request payload | Supply a fresh `idempotencyKey` for a distinct request or replay the exact original request. |
+| `ERR-COMPAT-ROLLBACK-REFUSED-001` | Authorized rollback target certificate is missing, revoked, tombstoned, expired, or stale | Stay fail-closed in quarantine (retained evidence remains intact) and re-qualify or switch to a standards-first adapter. |
+| `ERR-COMPAT-PROMOTION-REFUSED-001` | Promotion (`EFFECT-ADAPTER-UPGRADE-001`) refused because the certificate is not in `shadow` state or is ineligible | Enter shadow mode and obtain a verified shadow/soak receipt before promoting. |
+| `ERR-COMPAT-CANCELLED-001` | Cooperative cancellation stopped a compatibility transition cleanly or at a pre-root cut point | If interrupted before `ROOT` flip (`effectStarted: true`), run `fss adapter-compat recover`; otherwise resubmit cleanly. |
+| `ERR-COMPAT-BUDGET-EXHAUSTED-001` | Compatibility work-unit budget exhausted or `critical` resource pressure refused non-essential work | Relieve host pressure or allocate explicit bounded work units before retry. |
+| `ERR-COMPAT-SCHEMA-UNSUPPORTED-001` | Certificate or store schema version is unsupported (or legacy v1 requires explicit migration) | Run `fss adapter-compat migrate` for v1 certificates or upgrade to a supported schema version. |
+| `ERR-COMPAT-STORE-LOCKED-001` | Exclusive `compat/LOCK` is held by another active writer | Wait for the active writer to finish or verify no live writer exists before recovering. |
+| `ERR-COMPAT-STORE-CORRUPT-001` | `compat/ROOT`, `compat/journal.fssj`, or a referenced immutable object failed digest, hash-chain, or symlink verification | Run `fss adapter-compat recover` to quarantine torn tail bytes and rebuild `ROOT` from verified journal history. |

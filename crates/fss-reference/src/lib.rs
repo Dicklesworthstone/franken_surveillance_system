@@ -10,6 +10,8 @@ pub mod activity;
 /// Independent original-frame replay of retained native activity computations; cognition only.
 pub mod activity_replay;
 mod adapter_aosu;
+/// Exact-tuple compatibility claims, expiry, drift detection, quarantine, and safe standards alternatives (`DOC-028` / `fss-x4a.5.28`).
+pub mod adapter_compatibility;
 mod adapter_dji_flip;
 mod adapter_insta_link;
 mod adapter_onvif_m;
