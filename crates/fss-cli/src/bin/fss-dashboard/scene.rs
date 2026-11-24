@@ -154,10 +154,10 @@ fn project_native(v: &Value, parent: &Path, lease: &Lease) -> io::Result<Value> 
     lease.check()?;
     let vertices=Value::Array(twin.vertices().iter().map(|v|value_vec(*v)).collect());
     let triangles=Value::Array(twin.triangles().iter().enumerate().map(|(i,t)| {
-        let (_,feature)=twin.triangle_identity(i).expect("validated twin has triangle identities");
+        let (_,feature)=twin.triangle_identity(i).ok_or_else(bad)?;
         let material=match feature.surface { fss_twin::SurfaceKind::Grass=>1, fss_twin::SurfaceKind::PedestrianPath=>2, fss_twin::SurfaceKind::Structure=>3, _=>0 };
-        Value::Array(t.vertices.iter().map(|v| Value::Number(v.to_string())).chain([Value::Number(material.to_string())]).collect())
-    }).collect());
+        Ok(Value::Array(t.vertices.iter().map(|v| Value::Number(v.to_string())).chain([Value::Number(material.to_string())]).collect()))
+    }).collect::<io::Result<Vec<_>>>()?);
     let materials=parse(r#"[{"name":"Imported surface","role":"surface","color":[0.38,0.46,0.50]},{"name":"Grass","role":"terrain","color":[0.19,0.34,0.28]},{"name":"Path","role":"path","color":[0.52,0.54,0.51]},{"name":"Structure","role":"structure","color":[0.63,0.67,0.64]}]"#).map_err(|_|bad())?;
     let (kind,factor,error)=match twin.scale() {
         fss_twin::ScaleEvidence::Relative => ("relative",None,None),

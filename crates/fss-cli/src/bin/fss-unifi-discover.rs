@@ -757,7 +757,12 @@ fn json(value: &str) -> String {
 
 fn report_json(report: &Report, include_mac_claims: bool) -> String {
     let cameras = report.cameras.iter().enumerate().map(|(index, c)| {
-                let claims = report.assess_claims(index).expect("enumerated candidate exists");
+                let claims = report.assess_claims(index).unwrap_or(discovery::ClaimAssessment {
+                    missing_or_invalid_mac: true,
+                    source_not_advertised: true,
+                    incomplete_claim_at_address: true,
+                    ..discovery::ClaimAssessment::default()
+                });
                 let mac = if include_mac_claims {
                     let value = c.mac().map_or_else(|| "null".to_owned(), |bytes| json(&bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>()));
                     format!(",\"mac_claim\":{value}")
@@ -884,20 +889,22 @@ fn main() -> ExitCode {
         })
     };
     match result {
-        Ok((false, _, include_mac_claims, _, _, _, mut windows)) => match windows
-            .pop()
-            .expect("explicit interface has one window")
-            .report
-        {
-            Ok(report) => {
-                println!("{}", report_json(&report, include_mac_claims));
-                ExitCode::SUCCESS
+        Ok((false, _, include_mac_claims, _, _, _, mut windows)) => {
+            match windows.pop().map(|window| window.report) {
+                Some(Ok(report)) => {
+                    println!("{}", report_json(&report, include_mac_claims));
+                    ExitCode::SUCCESS
+                }
+                Some(Err(error)) => {
+                    eprintln!("UniFi discovery: {error}; {USAGE}");
+                    ExitCode::FAILURE
+                }
+                None => {
+                    eprintln!("UniFi discovery: missing discovery window; {USAGE}");
+                    ExitCode::FAILURE
+                }
             }
-            Err(error) => {
-                eprintln!("UniFi discovery: {error}; {USAGE}");
-                ExitCode::FAILURE
-            }
-        },
+        }
         Ok((true, true, include_mac_claims, _, _, _, windows)) => match combine_windows(&windows) {
             Ok(report) => {
                 println!("{}", report_json(&report, include_mac_claims));
