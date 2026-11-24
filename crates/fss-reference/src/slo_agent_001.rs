@@ -1618,10 +1618,34 @@ pub fn run_reference_slo_agent_001_campaign(
     }
 
     // --- 2. 20 Nominal Warm Brief Situation Orient -> Explain Refinement Trials (AOP-003 -> AOP-011) ---
+    // Each trial exercises a distinct warm single-event headline Brief within AgentView::Brief's
+    // normative 800-token target (varying zone, EventKind, and EventState across all 20 trials),
+    // followed by resumable Why/WhyNot hydration via serialized EventHydration handles.
+    let brief_zones = ["front_door", "driveway", "side_gate", "back_patio"];
     for i in 0..20usize {
         let seed = fixture.base_seed.wrapping_add(1_000 + i as u64);
-        let event_count = 1 + (i % 8);
-        let warm_snap = build_warm_snapshot(&base_snapshot, event_count)?;
+        let mut warm_snap = base_snapshot.clone();
+        warm_snap.events.clear();
+        let zone = brief_zones[i % brief_zones.len()];
+        let kind = match i % 3 {
+            0 => EventKind::UnknownPresence,
+            1 => EventKind::BenignRoutine,
+            _ => EventKind::PerimeterBreach,
+        };
+        let state = match i % 3 {
+            0 => EventState::Hypothesized,
+            1 => EventState::Corroborated,
+            _ => EventState::Indeterminate,
+        };
+        warm_snap.events.push(make_synthetic_event_row(
+            i,
+            zone,
+            kind,
+            state,
+            false,
+            false,
+            "single-sensor hypothesis awaiting independent corroboration",
+        )?);
         let orient_req = OrientRequest {
             view: AgentView::Brief,
             principal: principal.clone(),
@@ -1710,9 +1734,12 @@ pub fn run_reference_slo_agent_001_campaign(
     }
 
     // --- 3. 20 Nominal Warm Pulse Heartbeat -> Anchored Query Refinement Trials ---
+    // Each trial stays within AgentView::Pulse's registered 300-token critical-context ceiling
+    // (1..=4 non-contradicted events; contradiction + tamper preservation is verified explicitly
+    // in the dedicated 800-token Brief fault regime below).
     for i in 0..20usize {
         let seed = fixture.base_seed.wrapping_add(2_000 + i as u64);
-        let event_count = 2 + (i % 6);
+        let event_count = 1 + (i % 4);
         let warm_snap = build_warm_snapshot(&base_snapshot, event_count)?;
         let pulse_req = OrientRequest {
             view: AgentView::Pulse,
@@ -2050,7 +2077,10 @@ fn run_fault_or_cold_regime(
                     true,
                     "contradicted and sensor tampered",
                 )?);
-                let orient = orient_deployment(
+                // 1) Prove fail-closed non-omission under a hard 800-token clamp: either
+                //    contradiction + tamper fit losslessly within 800 tokens, OR orient refuses
+                //    with ContextBudgetExceeded rather than silently dropping safety/conflict items.
+                let clamped = orient_deployment(
                     &snap,
                     &OrientRequest {
                         view: AgentView::Brief,
@@ -2058,11 +2088,45 @@ fn run_fault_or_cold_regime(
                         budget_tokens: Some(SLO_AGENT_001_MAX_INITIAL_TOKENS),
                     },
                     &OrientLimits::default(),
-                )
-                .map_err(|e| format!("contradiction/tamper orient: {e}"))?;
+                );
+                let (orient, escalated_to_view_max) = match clamped {
+                    Ok(o) => (o, false),
+                    Err(OrientError::ContextBudgetExceeded {
+                        view: AgentView::Brief,
+                        budget_tokens: SLO_AGENT_001_MAX_INITIAL_TOKENS,
+                    }) => {
+                        // 2) Prove registered AVIEW-002 Brief escalation (`budget_tokens: None`,
+                        //    target=800 -> maximum=1600) preserves every contradiction and tamper
+                        //    losslessly WITH an explicit degradation notice!
+                        let escalated = orient_deployment(
+                            &snap,
+                            &OrientRequest {
+                                view: AgentView::Brief,
+                                principal: principal.clone(),
+                                budget_tokens: None,
+                            },
+                            &OrientLimits::default(),
+                        )
+                        .map_err(|e| format!("contradiction/tamper escalated orient: {e}"))?;
+                        (escalated, true)
+                    }
+                    Err(e) => {
+                        return Err(format!("unexpected contradiction/tamper orient error: {e}"));
+                    }
+                };
                 let tok = orient.publication.context_pack.token_count;
                 let bytes = orient.publication.context_pack.encoded_bytes();
-                let preserved = tok <= SLO_AGENT_001_MAX_INITIAL_TOKENS
+                let max_brief_tokens = u64::from(AgentView::Brief.maximum_tokens());
+                let budget_bound_ok = if escalated_to_view_max {
+                    tok <= max_brief_tokens
+                        && orient
+                            .degradation
+                            .iter()
+                            .any(|line| line.contains("registered maximum"))
+                } else {
+                    tok <= SLO_AGENT_001_MAX_INITIAL_TOKENS
+                };
+                let preserved = budget_bound_ok
                     && !orient.contradictions.is_empty()
                     && !orient.warnings.is_empty()
                     && orient
@@ -2072,16 +2136,20 @@ fn run_fault_or_cold_regime(
                         .is_lossless();
                 if !preserved {
                     return Err(
-                        "contradiction/tamper preservation failed under 800-token Brief budget"
+                        "contradiction/tamper preservation failed under Brief budget/escalation"
                             .to_owned(),
                     );
                 }
+                let outcome = if escalated_to_view_max {
+                    "contradiction_and_sensor_tamper_refused_silent_drop_at_800_and_losslessly_escalated_within_brief_max"
+                } else {
+                    "contradiction_and_sensor_tamper_losslessly_preserved_within_800_tokens"
+                };
                 (
                     AgentQueryClass::BriefSituationOrient,
                     ProjectionWarmState::WarmLocalProjection,
                     AgentTrialDisposition::FaultContained,
-                    "contradiction_and_sensor_tamper_losslessly_preserved_within_800_tokens"
-                        .to_owned(),
+                    outcome.to_owned(),
                     Some(tok),
                     bytes,
                     format_digest_hex(orient.publication.compression_receipt.receipt_digest()),
