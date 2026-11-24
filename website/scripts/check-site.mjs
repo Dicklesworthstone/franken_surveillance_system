@@ -10,6 +10,7 @@ import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
+import { checkArchivePause } from "./check-archive-pause-browser.mjs";
 import { checkDeliveryDropout } from "./check-delivery-dropout-browser.mjs";
 import { checkEvidenceRead } from "./check-evidence-read-browser.mjs";
 import { checkHandoffChange } from "./check-handoff-change-browser.mjs";
@@ -70,7 +71,7 @@ try {
     const { page, errors } = await open(context);
     assert.equal(await page.locator("h1").count(), 1, `one h1 at ${width}`);
     assert.ok(await page.locator("h1").isVisible(), `h1 visible at ${width}`);
-    for (const id of ["minute", "how", "inputs", "survey-marks", "fusion", "coverage", "belief", "inference-budget", "agent", "evidence-read", "handoff-change", "night-digest", "effects", "record", "private-export", "status"])
+    for (const id of ["minute", "how", "inputs", "survey-marks", "fusion", "coverage", "belief", "inference-budget", "agent", "evidence-read", "handoff-change", "night-digest", "effects", "record", "archive-pause", "private-export", "status"])
       assert.equal(await page.locator("#" + id).count(), 1, `section #${id}`);
     await page.evaluate(async () => {
       for (let y = 0; y < document.documentElement.scrollHeight; y += 700) {
@@ -706,6 +707,9 @@ try {
 
   await checkSurveyMarks(browser, origin);
   pass("The survey marks calibration exhibit retains baseline (gen 1) and perturbed (gen 2) FSSCAL01 generations and compares all four ground residuals against the reference projection.");
+
+  await checkArchivePause(browser, origin);
+  pass("The archive pause exhibit stops after the first child object on a disposable archive, verifies the old root remains readable mid-write, and resumes to publish one audited root.");
 
   console.log(done.map((line) => "ok  " + line).join("\n"));
 } finally {

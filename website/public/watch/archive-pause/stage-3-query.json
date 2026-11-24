@@ -1,0 +1,959 @@
+{
+  "schema": "fss.agent_response_envelope.v1",
+  "contractBasis": {
+    "schema": "fss.agent_contract_basis.v1",
+    "semanticProtocol": "fss/1",
+    "schemaCatalogDigest": "sha256:a82134f79c3922ebdd2ee7f0ab2a10528f6289c19000cb64f67385d7ebc6a577",
+    "ontologyGenerationId": "ontology:reference:v1",
+    "operationRegistryDigest": "sha256:9bbec4e6845ea702f676cd22472e5fb0d35ca3b3d97f66cbfccb452182413da8",
+    "viewRegistryDigest": "sha256:a757a7698a79e1c72fb71d6aefa80df264a1896e8ac7f0ad455c411b2f3f5704",
+    "capabilityRegistryDigest": "sha256:911d4859853e9e5a03334a870247c03d892335bd090063b0a7943f9da2892f4e",
+    "errorRegistryDigest": "sha256:94b31547a77d2b1b598acca17e320d7100633f46d4a7a89caee3c230fe204b63",
+    "costRegistryDigest": "sha256:c86017d6a6674322613e8b88eb6c3ba994df2c9d071cb8b7045ea31c0f37bc3b",
+    "producerReleaseId": "fss:release:v1",
+    "acceptedNightly": null
+  },
+  "operationId": "AOP-005",
+  "requestId": "request:query:0ac68c793a8adff91eca3e3bc635ecd4e25107eee536c0eae9f86c7b370f3729",
+  "responseRevision": 1,
+  "principalId": "principal:local-operator",
+  "sessionId": "session:footage:9355dc080bf9bdf166c25a60dfd420ced049e4c25de934a51db737b688548784",
+  "missionId": "mission:footage:9355dc080bf9bdf166c25a60dfd420ced049e4c25de934a51db737b688548784",
+  "traceId": "trace:query:0ac68c793a8adff91eca3e3bc635ecd4e25107eee536c0eae9f86c7b370f3729",
+  "inputAnchor": {
+    "schema": "fss.evidence_anchor.v1",
+    "deploymentId": "site:juniper-house",
+    "observationEpoch": 0,
+    "capsuleSequence": 6,
+    "authorityRoot": "sha256:bfb02ef844da161cc5ab5b4fdba45715e4ac2a94013ced8677efe8e04a2778e2",
+    "deviceGeneration": "fss-na:79c21592183cb32d7a42ccebf16c485e148930ca29438af0f51c8b71b6214d3c",
+    "streamGeneration": "fss-na:e15acca828a8a061a4f6560b8bd243bb0b1e01b742c27d188366973fd297cd7d",
+    "schemaEpoch": 1,
+    "policyEpoch": 1,
+    "adapterEpoch": 0,
+    "modelGeneration": null,
+    "calibrationGeneration": null,
+    "graphGeneration": null,
+    "searchGeneration": null
+  },
+  "outputAnchor": null,
+  "workspaceRevision": null,
+  "effectiveViewId": "AVIEW-003",
+  "effectiveCapabilities": [
+    "CAP-AGENT-QUERY-001"
+  ],
+  "effectivePrivacyProjection": {
+    "purpose": "read-only agent query of retained recorded-file metadata",
+    "policyGenerationId": "privacy-epoch:1",
+    "allowedDomains": [
+      "authority-ledger",
+      "effect-journal",
+      "event-revisions",
+      "deployment-layout",
+      "retained-import-metadata",
+      "sensor-capsule-metadata"
+    ],
+    "redactedDomains": [
+      "media-payloads"
+    ]
+  },
+  "outcome": "ok",
+  "taskId": null,
+  "taskState": "none",
+  "errorId": null,
+  "payloadSchema": "fss.agent_cognitive_envelope.v1",
+  "payload": {
+    "schema": "fss.agent_cognitive_envelope.v1",
+    "contractBasis": {
+      "schema": "fss.agent_contract_basis.v1",
+      "semanticProtocol": "fss/1",
+      "schemaCatalogDigest": "sha256:a82134f79c3922ebdd2ee7f0ab2a10528f6289c19000cb64f67385d7ebc6a577",
+      "ontologyGenerationId": "ontology:reference:v1",
+      "operationRegistryDigest": "sha256:9bbec4e6845ea702f676cd22472e5fb0d35ca3b3d97f66cbfccb452182413da8",
+      "viewRegistryDigest": "sha256:a757a7698a79e1c72fb71d6aefa80df264a1896e8ac7f0ad455c411b2f3f5704",
+      "capabilityRegistryDigest": "sha256:911d4859853e9e5a03334a870247c03d892335bd090063b0a7943f9da2892f4e",
+      "errorRegistryDigest": "sha256:94b31547a77d2b1b598acca17e320d7100633f46d4a7a89caee3c230fe204b63",
+      "costRegistryDigest": "sha256:c86017d6a6674322613e8b88eb6c3ba994df2c9d071cb8b7045ea31c0f37bc3b",
+      "producerReleaseId": "fss:release:v1",
+      "acceptedNightly": null
+    },
+    "requestId": "request:query:0ac68c793a8adff91eca3e3bc635ecd4e25107eee536c0eae9f86c7b370f3729",
+    "responseId": "response:query:0ac68c793a8adff91eca3e3bc635ecd4e25107eee536c0eae9f86c7b370f3729",
+    "traceId": "trace:query:0ac68c793a8adff91eca3e3bc635ecd4e25107eee536c0eae9f86c7b370f3729",
+    "operationId": "AOP-005",
+    "semanticVerb": "query",
+    "viewId": "AVIEW-003",
+    "answerClass": "bounded_summary",
+    "basisAnchor": {
+      "schema": "fss.evidence_anchor.v1",
+      "deploymentId": "site:juniper-house",
+      "observationEpoch": 0,
+      "capsuleSequence": 6,
+      "authorityRoot": "sha256:bfb02ef844da161cc5ab5b4fdba45715e4ac2a94013ced8677efe8e04a2778e2",
+      "deviceGeneration": "fss-na:79c21592183cb32d7a42ccebf16c485e148930ca29438af0f51c8b71b6214d3c",
+      "streamGeneration": "fss-na:e15acca828a8a061a4f6560b8bd243bb0b1e01b742c27d188366973fd297cd7d",
+      "schemaEpoch": 1,
+      "policyEpoch": 1,
+      "adapterEpoch": 0,
+      "modelGeneration": null,
+      "calibrationGeneration": null,
+      "graphGeneration": null,
+      "searchGeneration": null
+    },
+    "resultAnchor": null,
+    "epistemic": {
+      "propositions": [
+        {
+          "id": "claim:footage:record-selection",
+          "statement": "Verified 4 retained completed-import capsule metadata records from admitted file and native HTTP/RTSP adapters; 4 overlap the requested source-native filters; this page returns 4 from position 0; 0 remain. Other-adapter completed imports outside this scope: 0. Metadata availability is verified; original-source reconstruction and source payload availability are unknown.",
+          "state": "known",
+          "provenance": "derived",
+          "evidence": [
+            "sha256:735fcb3e4e6f313c8d007e1a1fbf2f9592b8bbcc078066dbda2acb229f8a260b"
+          ]
+        },
+        {
+          "id": "claim:footage:physical-observability",
+          "statement": "Physical presence, absence, live coverage, current source-payload availability, adapter-origin reconstruction, trusted UTC and capture-time precision are unknown. Zero matches or gap_before=false cannot establish physical absence or continuous recording. No source-media or adapter-origin proof bytes were read.",
+          "state": "unknown",
+          "provenance": "derived",
+          "evidence": []
+        },
+        {
+          "id": "claim:footage:10231027e5f2f36375ff3349e0645ffd91c1ff1c1360c2787dcbc9d22eab745d:0",
+          "statement": "Retained capsule metadata: import_identity=sha256:10231027e5f2f36375ff3349e0645ffd91c1ff1c1360c2787dcbc9d22eab745d, import_root=sha256:759ee4b1ffc9739ba04c66a9e0fc6aef3242e60fa3a806ec36086a7dc212c50f, manifest_digest=sha256:1ab5709c5df84e1ceb49fba1f91fa739cf1b234ea38a8c02e11ecea8c30d4a0a, capsule_id=capsule:10231027e5f2f36375ff3349e0645ffd91c1ff1c1360c2787dcbc9d22eab745d:000000, capsule_digest=sha256:1228ca01173312c6511cc7d4a1a1be07873fc94922d1f62858693c195e21eef3, sensor=sensor:gate, stream=stream:gate, sequence=0, declared_capture_interval_ns=[0,1763104440000000000], clock_basis=estimated, capture_time_label=unknown, time_uncertainty=unknown, receive_time_ns=1763104440000000000, segment_index=0, source_offset=0, source_len=58297, segment_digest=sha256:a254442f374f2b3962c0dcc9b95df80f2741408c72fbf8697436955f74852a95, input_digest=sha256:b279d67a2841d6ab330cbd7b2f3a2318f4410e2ac8602a4ceb71d61f31d1d931, input_bytes=100652, format=mjpeg, adapter_id=ADP-FILE-001, adapter_generation=gen:fss1:adapters-v1, declared_origin_digest=not_applicable, adapter_origin_verification=not_performed, frame_count=1, gap_before=false, completion_commit=3, metadata_availability=verified, source_payload_availability=unknown. Source-native endpoints are not UTC and a broad interval is not a precise occurrence time.",
+          "state": "known",
+          "provenance": "derived",
+          "evidence": [
+            "sha256:759ee4b1ffc9739ba04c66a9e0fc6aef3242e60fa3a806ec36086a7dc212c50f",
+            "sha256:1ab5709c5df84e1ceb49fba1f91fa739cf1b234ea38a8c02e11ecea8c30d4a0a",
+            "sha256:1228ca01173312c6511cc7d4a1a1be07873fc94922d1f62858693c195e21eef3"
+          ]
+        },
+        {
+          "id": "claim:footage:10231027e5f2f36375ff3349e0645ffd91c1ff1c1360c2787dcbc9d22eab745d:1",
+          "statement": "Retained capsule metadata: import_identity=sha256:10231027e5f2f36375ff3349e0645ffd91c1ff1c1360c2787dcbc9d22eab745d, import_root=sha256:759ee4b1ffc9739ba04c66a9e0fc6aef3242e60fa3a806ec36086a7dc212c50f, manifest_digest=sha256:1ab5709c5df84e1ceb49fba1f91fa739cf1b234ea38a8c02e11ecea8c30d4a0a, capsule_id=capsule:10231027e5f2f36375ff3349e0645ffd91c1ff1c1360c2787dcbc9d22eab745d:000001, capsule_digest=sha256:01fc3ac94b305eee59af2c8890d3ce25604a67417712bbee108d0135fc02be64, sensor=sensor:gate, stream=stream:gate, sequence=1, declared_capture_interval_ns=[0,1763104440000000000], clock_basis=estimated, capture_time_label=unknown, time_uncertainty=unknown, receive_time_ns=1763104440000000000, segment_index=1, source_offset=58297, source_len=42355, segment_digest=sha256:8cabd29ed999278539db94e701d7c2dcf0b662f6492c637266230b5d80c79ad1, input_digest=sha256:b279d67a2841d6ab330cbd7b2f3a2318f4410e2ac8602a4ceb71d61f31d1d931, input_bytes=100652, format=mjpeg, adapter_id=ADP-FILE-001, adapter_generation=gen:fss1:adapters-v1, declared_origin_digest=not_applicable, adapter_origin_verification=not_performed, frame_count=1, gap_before=false, completion_commit=3, metadata_availability=verified, source_payload_availability=unknown. Source-native endpoints are not UTC and a broad interval is not a precise occurrence time.",
+          "state": "known",
+          "provenance": "derived",
+          "evidence": [
+            "sha256:759ee4b1ffc9739ba04c66a9e0fc6aef3242e60fa3a806ec36086a7dc212c50f",
+            "sha256:1ab5709c5df84e1ceb49fba1f91fa739cf1b234ea38a8c02e11ecea8c30d4a0a",
+            "sha256:01fc3ac94b305eee59af2c8890d3ce25604a67417712bbee108d0135fc02be64"
+          ]
+        },
+        {
+          "id": "claim:footage:f640bbde3e09f5b74941a27c357efd282788f9a693d004c321d06d08d2d553b9:0",
+          "statement": "Retained capsule metadata: import_identity=sha256:f640bbde3e09f5b74941a27c357efd282788f9a693d004c321d06d08d2d553b9, import_root=sha256:48100a34f9dbf4b70833bcd764493e12bca0fa27038d91b48918f5938d58acf5, manifest_digest=sha256:7acd4be076ecd4c5ee6ac2f7e2246edcd269624a76168792fc88a515834faeb3, capsule_id=capsule:f640bbde3e09f5b74941a27c357efd282788f9a693d004c321d06d08d2d553b9:000000, capsule_digest=sha256:57e7314b27de0bbf80b8061ebffe47483b8eea84ad754021a0635db8cde07b85, sensor=sensor:porch, stream=stream:porch, sequence=0, declared_capture_interval_ns=[0,1763104442000000000], clock_basis=estimated, capture_time_label=unknown, time_uncertainty=unknown, receive_time_ns=1763104442000000000, segment_index=0, source_offset=0, source_len=48556, segment_digest=sha256:2661e19a06614d49dfeb534616d6bfbdfae6f368f3a1c2bcd0a67a94db531fc3, input_digest=sha256:1e9e2abd51805b6ecf909f6b42e14495e181d7eddd7b4baeea1899bccdeee78e, input_bytes=90123, format=mjpeg, adapter_id=ADP-FILE-001, adapter_generation=gen:fss1:adapters-v1, declared_origin_digest=not_applicable, adapter_origin_verification=not_performed, frame_count=1, gap_before=false, completion_commit=6, metadata_availability=verified, source_payload_availability=unknown. Source-native endpoints are not UTC and a broad interval is not a precise occurrence time.",
+          "state": "known",
+          "provenance": "derived",
+          "evidence": [
+            "sha256:48100a34f9dbf4b70833bcd764493e12bca0fa27038d91b48918f5938d58acf5",
+            "sha256:7acd4be076ecd4c5ee6ac2f7e2246edcd269624a76168792fc88a515834faeb3",
+            "sha256:57e7314b27de0bbf80b8061ebffe47483b8eea84ad754021a0635db8cde07b85"
+          ]
+        },
+        {
+          "id": "claim:footage:f640bbde3e09f5b74941a27c357efd282788f9a693d004c321d06d08d2d553b9:1",
+          "statement": "Retained capsule metadata: import_identity=sha256:f640bbde3e09f5b74941a27c357efd282788f9a693d004c321d06d08d2d553b9, import_root=sha256:48100a34f9dbf4b70833bcd764493e12bca0fa27038d91b48918f5938d58acf5, manifest_digest=sha256:7acd4be076ecd4c5ee6ac2f7e2246edcd269624a76168792fc88a515834faeb3, capsule_id=capsule:f640bbde3e09f5b74941a27c357efd282788f9a693d004c321d06d08d2d553b9:000001, capsule_digest=sha256:f134f040fceaf65e140fb342fb1ba41b591d68bc5a34aeee689c863fbeae165f, sensor=sensor:porch, stream=stream:porch, sequence=1, declared_capture_interval_ns=[0,1763104442000000000], clock_basis=estimated, capture_time_label=unknown, time_uncertainty=unknown, receive_time_ns=1763104442000000000, segment_index=1, source_offset=48556, source_len=41567, segment_digest=sha256:1d7ab5b403a60ead499eb5773790a912af4de4afd28d246212325cccae6f6110, input_digest=sha256:1e9e2abd51805b6ecf909f6b42e14495e181d7eddd7b4baeea1899bccdeee78e, input_bytes=90123, format=mjpeg, adapter_id=ADP-FILE-001, adapter_generation=gen:fss1:adapters-v1, declared_origin_digest=not_applicable, adapter_origin_verification=not_performed, frame_count=1, gap_before=false, completion_commit=6, metadata_availability=verified, source_payload_availability=unknown. Source-native endpoints are not UTC and a broad interval is not a precise occurrence time.",
+          "state": "known",
+          "provenance": "derived",
+          "evidence": [
+            "sha256:48100a34f9dbf4b70833bcd764493e12bca0fa27038d91b48918f5938d58acf5",
+            "sha256:7acd4be076ecd4c5ee6ac2f7e2246edcd269624a76168792fc88a515834faeb3",
+            "sha256:f134f040fceaf65e140fb342fb1ba41b591d68bc5a34aeee689c863fbeae165f"
+          ]
+        },
+        {
+          "id": "claim:query:footage:anchor",
+          "statement": "Exact authority/effect-history token: anchor:b463a1787485b77b:6:e0:1d665d0847f387d7bbd68a5ad896f8310439d36182ed059b831fe7a80dd1d4f1",
+          "state": "known",
+          "provenance": "derived",
+          "evidence": [
+            "sha256:735fcb3e4e6f313c8d007e1a1fbf2f9592b8bbcc078066dbda2acb229f8a260b"
+          ]
+        },
+        {
+          "id": "claim:deployment:ledger-head",
+          "statement": "The authority ledger holds 6 committed batches at commit 6 (ledger epoch 0); committed deltas: acquisition_transition=10, file_import=4, file_import_manifest=2, local_root_reachability=2, sensor_capsule=4.",
+          "state": "known",
+          "provenance": "derived",
+          "evidence": [
+            "sha256:cd37ce1798d787ee3bae05a418a0059b579ceca9920fe7bbde9e9d784f016d12"
+          ]
+        },
+        {
+          "id": "claim:deployment:imports",
+          "statement": "2 completed file imports are retained at this anchor.",
+          "state": "known",
+          "provenance": "derived",
+          "evidence": [
+            "sha256:1ab5709c5df84e1ceb49fba1f91fa739cf1b234ea38a8c02e11ecea8c30d4a0a",
+            "sha256:7acd4be076ecd4c5ee6ac2f7e2246edcd269624a76168792fc88a515834faeb3"
+          ]
+        },
+        {
+          "id": "claim:deployment:effect-journal",
+          "statement": "The durable effect journal holds 0 operations and 0 obligations (0 open).",
+          "state": "known",
+          "provenance": "derived",
+          "evidence": [
+            "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          ]
+        },
+        {
+          "id": "claim:coverage:site",
+          "statement": "No CoverageWitness is retained: site activity is not observable, and a missing event is not absence.",
+          "state": "not_observable",
+          "provenance": "derived",
+          "evidence": []
+        }
+      ],
+      "assumptions": [
+        "Completed file and native HTTP/RTSP import capsule metadata; sensor=any; stream=any; closed source-native overlap [unbounded,unbounded]; adapter-origin reconstruction, clock conversion and physical absence are not established",
+        "The principal is an audit label, not authentication. This query grants no effect or raw-media authority.",
+        "The global spool doctor was not run; the snapshot's conservative attention verdict is not a full health inspection."
+      ],
+      "invalidators": [
+        "Any authority/effect head, layout, selected metadata, publication or deletion change requires a new query.",
+        "Changing principal, filter, page size or read limits invalidates continuations."
+      ]
+    },
+    "coverage": {
+      "authorizedDomain": [
+        "local committed file, HTTP MJPEG, RTSP JPEG, AVC/HEVC recording, catalog, catalog-page, gap-preserving and whole-replay import capsule metadata"
+      ],
+      "observedDomain": [
+        "verified metadata of complete, non-deleted imports from the admitted adapters at the exact committed head"
+      ],
+      "notObservableDomain": [
+        "live streams, laboratory/other adapters, incomplete or deleted imports",
+        "adapter-origin reconstruction, original packet/wire validity, source payload availability/content, trusted UTC, physical activity, continuous coverage and absence"
+      ],
+      "omittedCount": 0,
+      "omissionReasons": [],
+      "stopReason": "committed_index_exhausted"
+    },
+    "budget": {
+      "requested": {
+        "latencyMs": 60000,
+        "tokens": 800,
+        "bytes": 268435456,
+        "modelCalls": 0,
+        "cpuMillis": 0,
+        "acceleratorMillis": 0,
+        "energyMilliJoules": 0,
+        "networkBytes": 0,
+        "storageOperations": 65536,
+        "privacyExposure": 0,
+        "operatorAttentionSeconds": 0
+      },
+      "consumed": {
+        "latencyMs": 0,
+        "tokens": 791,
+        "bytes": 37076,
+        "modelCalls": 0,
+        "cpuMillis": 0,
+        "acceleratorMillis": 0,
+        "energyMilliJoules": 0,
+        "networkBytes": 0,
+        "storageOperations": 42,
+        "privacyExposure": 0,
+        "operatorAttentionSeconds": 0
+      },
+      "remaining": {
+        "latencyMs": 60000,
+        "tokens": 9,
+        "bytes": 268398380,
+        "modelCalls": 0,
+        "cpuMillis": 0,
+        "acceleratorMillis": 0,
+        "energyMilliJoules": 0,
+        "networkBytes": 0,
+        "storageOperations": 65494,
+        "privacyExposure": 0,
+        "operatorAttentionSeconds": 0
+      },
+      "degradedDimensions": [
+        "query-cpu-and-output-tokens-not-metered",
+        "metadata-payload-io-excludes-filesystem-and-syscall-overhead"
+      ],
+      "marginalWorkDeclined": []
+    },
+    "evidenceHandles": [
+      {
+        "handleId": "fss://proof/sha256:1228ca01173312c6511cc7d4a1a1be07873fc94922d1f62858693c195e21eef3",
+        "objectDigest": "sha256:1228ca01173312c6511cc7d4a1a1be07873fc94922d1f62858693c195e21eef3",
+        "kind": "sensor_capsule",
+        "hydration": "H0",
+        "allowedHydration": [
+          "H0"
+        ],
+        "privacyClass": "private:property",
+        "availability": "available",
+        "estimatedCost": {
+          "latencyMs": 0,
+          "tokens": 0,
+          "bytes": 0,
+          "modelCalls": 0,
+          "cpuMillis": 0,
+          "acceleratorMillis": 0,
+          "energyMilliJoules": 0,
+          "networkBytes": 0,
+          "storageOperations": 0,
+          "privacyExposure": 0,
+          "operatorAttentionSeconds": 0
+        },
+        "requiredCapability": "CAP-AGENT-QUERY-001"
+      },
+      {
+        "handleId": "fss://proof/sha256:01fc3ac94b305eee59af2c8890d3ce25604a67417712bbee108d0135fc02be64",
+        "objectDigest": "sha256:01fc3ac94b305eee59af2c8890d3ce25604a67417712bbee108d0135fc02be64",
+        "kind": "sensor_capsule",
+        "hydration": "H0",
+        "allowedHydration": [
+          "H0"
+        ],
+        "privacyClass": "private:property",
+        "availability": "available",
+        "estimatedCost": {
+          "latencyMs": 0,
+          "tokens": 0,
+          "bytes": 0,
+          "modelCalls": 0,
+          "cpuMillis": 0,
+          "acceleratorMillis": 0,
+          "energyMilliJoules": 0,
+          "networkBytes": 0,
+          "storageOperations": 0,
+          "privacyExposure": 0,
+          "operatorAttentionSeconds": 0
+        },
+        "requiredCapability": "CAP-AGENT-QUERY-001"
+      },
+      {
+        "handleId": "fss://proof/sha256:57e7314b27de0bbf80b8061ebffe47483b8eea84ad754021a0635db8cde07b85",
+        "objectDigest": "sha256:57e7314b27de0bbf80b8061ebffe47483b8eea84ad754021a0635db8cde07b85",
+        "kind": "sensor_capsule",
+        "hydration": "H0",
+        "allowedHydration": [
+          "H0"
+        ],
+        "privacyClass": "private:property",
+        "availability": "available",
+        "estimatedCost": {
+          "latencyMs": 0,
+          "tokens": 0,
+          "bytes": 0,
+          "modelCalls": 0,
+          "cpuMillis": 0,
+          "acceleratorMillis": 0,
+          "energyMilliJoules": 0,
+          "networkBytes": 0,
+          "storageOperations": 0,
+          "privacyExposure": 0,
+          "operatorAttentionSeconds": 0
+        },
+        "requiredCapability": "CAP-AGENT-QUERY-001"
+      },
+      {
+        "handleId": "fss://proof/sha256:f134f040fceaf65e140fb342fb1ba41b591d68bc5a34aeee689c863fbeae165f",
+        "objectDigest": "sha256:f134f040fceaf65e140fb342fb1ba41b591d68bc5a34aeee689c863fbeae165f",
+        "kind": "sensor_capsule",
+        "hydration": "H0",
+        "allowedHydration": [
+          "H0"
+        ],
+        "privacyClass": "private:property",
+        "availability": "available",
+        "estimatedCost": {
+          "latencyMs": 0,
+          "tokens": 0,
+          "bytes": 0,
+          "modelCalls": 0,
+          "cpuMillis": 0,
+          "acceleratorMillis": 0,
+          "energyMilliJoules": 0,
+          "networkBytes": 0,
+          "storageOperations": 0,
+          "privacyExposure": 0,
+          "operatorAttentionSeconds": 0
+        },
+        "requiredCapability": "CAP-AGENT-QUERY-001"
+      }
+    ],
+    "nextActions": [
+      {
+        "schema": "fss.agent_affordance.v1",
+        "affordanceId": "affordance:orient:doctor",
+        "operationId": "AOP-014",
+        "purpose": "Diagnose the root read-only (`fss doctor`).",
+        "basisAnchor": {
+          "schema": "fss.evidence_anchor.v1",
+          "deploymentId": "site:juniper-house",
+          "observationEpoch": 0,
+          "capsuleSequence": 6,
+          "authorityRoot": "sha256:bfb02ef844da161cc5ab5b4fdba45715e4ac2a94013ced8677efe8e04a2778e2",
+          "deviceGeneration": "fss-na:79c21592183cb32d7a42ccebf16c485e148930ca29438af0f51c8b71b6214d3c",
+          "streamGeneration": "fss-na:e15acca828a8a061a4f6560b8bd243bb0b1e01b742c27d188366973fd297cd7d",
+          "schemaEpoch": 1,
+          "policyEpoch": 1,
+          "adapterEpoch": 0,
+          "modelGeneration": null,
+          "calibrationGeneration": null,
+          "graphGeneration": null,
+          "searchGeneration": null
+        },
+        "worldEnvelopeId": "worlds:a1668572210006db4001aa704e52eae0",
+        "robustnessClass": "information_gathering",
+        "compatibleWorldIds": [],
+        "unsafeWorldIds": [],
+        "targets": [
+          "fss://deployment/b463a1787485b77b5b4074c044685df4/doctor"
+        ],
+        "requiredCapabilities": [
+          "CAP-REPAIR-PREPARE-001"
+        ],
+        "inputSchema": "fss.agent_query_plan.v1",
+        "outputView": "AVIEW-004",
+        "preconditions": [],
+        "invalidators": [
+          "The authority ledger commits past sequence 6.",
+          "The durable effect journal changes from sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855.",
+          "A schema, policy, privacy, or adapter-registry epoch changes."
+        ],
+        "expiresAtNs": 1763104442000000000,
+        "idempotencyClass": "not_retryable",
+        "effectClass": "cognition",
+        "reversibility": "reversible",
+        "expectedEvidence": [
+          "fss.agent_cognitive_envelope.v1",
+          "fss.evidence_bundle.v1"
+        ],
+        "valueVector": {
+          "decisionLossReduction": 0,
+          "informationGain": 0,
+          "coverageGain": 0,
+          "obligationReduction": 0
+        },
+        "costVector": {
+          "latencyMs": 0,
+          "tokens": 0,
+          "bytes": 12004,
+          "modelCalls": 0,
+          "cpuMillis": 0,
+          "acceleratorMillis": 0,
+          "energyMilliJoules": 0,
+          "networkBytes": 0,
+          "storageOperations": 3,
+          "privacyExposure": 0,
+          "operatorAttentionSeconds": 0
+        },
+        "riskVector": {
+          "safety": 0,
+          "privacy": 0,
+          "duplication": 0,
+          "irreversibility": 0,
+          "worstCase": "The answer is stale once the ledger head advances."
+        },
+        "sensitivity": [
+          "value and risk are not estimated by the reference frontier"
+        ],
+        "reason": "Diagnose the root read-only (`fss doctor`).",
+        "stopCondition": "One answer is returned."
+      },
+      {
+        "schema": "fss.agent_affordance.v1",
+        "affordanceId": "affordance:orient:follow",
+        "operationId": "AOP-004",
+        "purpose": "Follow deltas since this capsule's anchor (its anchor token is the                             answer's `anchor:` proof pointer).",
+        "basisAnchor": {
+          "schema": "fss.evidence_anchor.v1",
+          "deploymentId": "site:juniper-house",
+          "observationEpoch": 0,
+          "capsuleSequence": 6,
+          "authorityRoot": "sha256:bfb02ef844da161cc5ab5b4fdba45715e4ac2a94013ced8677efe8e04a2778e2",
+          "deviceGeneration": "fss-na:79c21592183cb32d7a42ccebf16c485e148930ca29438af0f51c8b71b6214d3c",
+          "streamGeneration": "fss-na:e15acca828a8a061a4f6560b8bd243bb0b1e01b742c27d188366973fd297cd7d",
+          "schemaEpoch": 1,
+          "policyEpoch": 1,
+          "adapterEpoch": 0,
+          "modelGeneration": null,
+          "calibrationGeneration": null,
+          "graphGeneration": null,
+          "searchGeneration": null
+        },
+        "worldEnvelopeId": "worlds:a1668572210006db4001aa704e52eae0",
+        "robustnessClass": "wait_and_watch",
+        "compatibleWorldIds": [
+          "world:site:unobserved-activity"
+        ],
+        "unsafeWorldIds": [],
+        "targets": [
+          "fss://deployment/b463a1787485b77b5b4074c044685df4/follow"
+        ],
+        "requiredCapabilities": [
+          "CAP-AGENT-SITUATION-READ-001"
+        ],
+        "inputSchema": "fss.agent_query_plan.v1",
+        "outputView": "AVIEW-001",
+        "preconditions": [],
+        "invalidators": [
+          "The authority ledger commits past sequence 6.",
+          "The durable effect journal changes from sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855.",
+          "A schema, policy, privacy, or adapter-registry epoch changes."
+        ],
+        "expiresAtNs": 1763104442000000000,
+        "idempotencyClass": "read",
+        "effectClass": "none",
+        "reversibility": "not_applicable",
+        "expectedEvidence": [
+          "fss.agent_meaningful_delta.v1",
+          "fss.situation_capsule.v1"
+        ],
+        "valueVector": {
+          "decisionLossReduction": 0,
+          "informationGain": 0,
+          "coverageGain": 0,
+          "obligationReduction": 0
+        },
+        "costVector": {
+          "latencyMs": 0,
+          "tokens": 0,
+          "bytes": 12004,
+          "modelCalls": 0,
+          "cpuMillis": 0,
+          "acceleratorMillis": 0,
+          "energyMilliJoules": 0,
+          "networkBytes": 0,
+          "storageOperations": 3,
+          "privacyExposure": 0,
+          "operatorAttentionSeconds": 0
+        },
+        "riskVector": {
+          "safety": 0,
+          "privacy": 0,
+          "duplication": 0,
+          "irreversibility": 0,
+          "worstCase": "The answer is stale once the ledger head advances."
+        },
+        "sensitivity": [
+          "value and risk are not estimated by the reference frontier"
+        ],
+        "reason": "Follow deltas since this capsule's anchor (its anchor token is the                             answer's `anchor:` proof pointer).",
+        "stopCondition": "The ledger head advances past the anchor."
+      },
+      {
+        "schema": "fss.agent_affordance.v1",
+        "affordanceId": "affordance:orient:reorient",
+        "operationId": "AOP-003",
+        "purpose": "Re-orient after the next ledger commit.",
+        "basisAnchor": {
+          "schema": "fss.evidence_anchor.v1",
+          "deploymentId": "site:juniper-house",
+          "observationEpoch": 0,
+          "capsuleSequence": 6,
+          "authorityRoot": "sha256:bfb02ef844da161cc5ab5b4fdba45715e4ac2a94013ced8677efe8e04a2778e2",
+          "deviceGeneration": "fss-na:79c21592183cb32d7a42ccebf16c485e148930ca29438af0f51c8b71b6214d3c",
+          "streamGeneration": "fss-na:e15acca828a8a061a4f6560b8bd243bb0b1e01b742c27d188366973fd297cd7d",
+          "schemaEpoch": 1,
+          "policyEpoch": 1,
+          "adapterEpoch": 0,
+          "modelGeneration": null,
+          "calibrationGeneration": null,
+          "graphGeneration": null,
+          "searchGeneration": null
+        },
+        "worldEnvelopeId": "worlds:a1668572210006db4001aa704e52eae0",
+        "robustnessClass": "wait_and_watch",
+        "compatibleWorldIds": [
+          "world:site:unobserved-activity"
+        ],
+        "unsafeWorldIds": [],
+        "targets": [
+          "fss://deployment/b463a1787485b77b5b4074c044685df4"
+        ],
+        "requiredCapabilities": [
+          "CAP-AGENT-SITUATION-READ-001"
+        ],
+        "inputSchema": "fss.agent_query_plan.v1",
+        "outputView": "AVIEW-002",
+        "preconditions": [],
+        "invalidators": [
+          "The authority ledger commits past sequence 6.",
+          "The durable effect journal changes from sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855.",
+          "A schema, policy, privacy, or adapter-registry epoch changes."
+        ],
+        "expiresAtNs": 1763104442000000000,
+        "idempotencyClass": "read",
+        "effectClass": "none",
+        "reversibility": "not_applicable",
+        "expectedEvidence": [
+          "fss.situation_capsule.v1"
+        ],
+        "valueVector": {
+          "decisionLossReduction": 0,
+          "informationGain": 0,
+          "coverageGain": 0,
+          "obligationReduction": 0
+        },
+        "costVector": {
+          "latencyMs": 0,
+          "tokens": 0,
+          "bytes": 12004,
+          "modelCalls": 0,
+          "cpuMillis": 0,
+          "acceleratorMillis": 0,
+          "energyMilliJoules": 0,
+          "networkBytes": 0,
+          "storageOperations": 3,
+          "privacyExposure": 0,
+          "operatorAttentionSeconds": 0
+        },
+        "riskVector": {
+          "safety": 0,
+          "privacy": 0,
+          "duplication": 0,
+          "irreversibility": 0,
+          "worstCase": "The answer is stale once the ledger head advances."
+        },
+        "sensitivity": [
+          "value and risk are not estimated by the reference frontier"
+        ],
+        "reason": "Re-orient after the next ledger commit.",
+        "stopCondition": "The ledger head advances past the anchor."
+      }
+    ],
+    "continuity": {
+      "cursor": null,
+      "reanchorTriggers": [
+        "Any authority or effect-journal advance, metadata custody change, or changed query scope."
+      ],
+      "sessionCapsuleDigest": null,
+      "unresolvedObligations": []
+    },
+    "decisionDigest": "sha256:0fa9629682f9af88da5a2a6b428830c747d5ed1a34450342ff9c2154c06d68d2"
+  },
+  "payloadDigest": "sha256:8378b95ac9d7d9cb9b346a4cdf9badbe19ef4f1ceed2db499ceadda1a2455916",
+  "epistemicState": "unknown",
+  "completeness": "bounded",
+  "warnings": [
+    "Footage metadata only. Adapter and immutable generation remain explicit. Declared native origin identities are checked for import membership and deletion, but original packets/wire and adapter-origin reconstruction are not read or verified. Source-media availability is unknown; no media bytes, UTC conversion, physical coverage or absence certificate is returned.",
+    "Time predicates compare conservative recorded intervals in their declared clock basis. Estimated or overlapping intervals remain uncertain."
+  ],
+  "contradictions": [],
+  "degradation": [
+    "Query CPU, full output tokens and elapsed latency are not metered. The 60-second read deadline is cooperative at bounded checkpoints, not a preemptive filesystem timeout. Metadata I/O counts exclude filesystem and syscall overhead."
+  ],
+  "budgets": {
+    "requested": {
+      "latencyMs": 60000,
+      "tokens": 800,
+      "bytes": 268435456,
+      "modelCalls": 0,
+      "cpuMillis": 0,
+      "acceleratorMillis": 0,
+      "energyMilliJoules": 0,
+      "networkBytes": 0,
+      "storageOperations": 65536,
+      "privacyExposure": 0,
+      "operatorAttentionSeconds": 0
+    },
+    "consumed": {
+      "latencyMs": 0,
+      "tokens": 791,
+      "bytes": 37076,
+      "modelCalls": 0,
+      "cpuMillis": 0,
+      "acceleratorMillis": 0,
+      "energyMilliJoules": 0,
+      "networkBytes": 0,
+      "storageOperations": 42,
+      "privacyExposure": 0,
+      "operatorAttentionSeconds": 0
+    },
+    "remaining": {
+      "latencyMs": 60000,
+      "tokens": 9,
+      "bytes": 268398380,
+      "modelCalls": 0,
+      "cpuMillis": 0,
+      "acceleratorMillis": 0,
+      "energyMilliJoules": 0,
+      "networkBytes": 0,
+      "storageOperations": 65494,
+      "privacyExposure": 0,
+      "operatorAttentionSeconds": 0
+    }
+  },
+  "proofPointers": [
+    "sha256:aec2efbabddbfe14a04d4193982f16e7f053fe03316409caaea56996da172498",
+    "sha256:4e783f0bd4d1a43a06cc93eb2a3aa007e02f3d8b218b68c774f508789e00ced1",
+    "sha256:735fcb3e4e6f313c8d007e1a1fbf2f9592b8bbcc078066dbda2acb229f8a260b",
+    "sha256:dd0ad20ad440e7241c307045d87ff345aaa297e11d158e42e46bf512014f94b7",
+    "sha256:b86dbbad5241bc344e0390c669c48edded881789fd8971e593b04447b8db9c34"
+  ],
+  "affordances": [
+    {
+      "schema": "fss.agent_affordance.v1",
+      "affordanceId": "affordance:orient:doctor",
+      "operationId": "AOP-014",
+      "purpose": "Diagnose the root read-only (`fss doctor`).",
+      "basisAnchor": {
+        "schema": "fss.evidence_anchor.v1",
+        "deploymentId": "site:juniper-house",
+        "observationEpoch": 0,
+        "capsuleSequence": 6,
+        "authorityRoot": "sha256:bfb02ef844da161cc5ab5b4fdba45715e4ac2a94013ced8677efe8e04a2778e2",
+        "deviceGeneration": "fss-na:79c21592183cb32d7a42ccebf16c485e148930ca29438af0f51c8b71b6214d3c",
+        "streamGeneration": "fss-na:e15acca828a8a061a4f6560b8bd243bb0b1e01b742c27d188366973fd297cd7d",
+        "schemaEpoch": 1,
+        "policyEpoch": 1,
+        "adapterEpoch": 0,
+        "modelGeneration": null,
+        "calibrationGeneration": null,
+        "graphGeneration": null,
+        "searchGeneration": null
+      },
+      "worldEnvelopeId": "worlds:a1668572210006db4001aa704e52eae0",
+      "robustnessClass": "information_gathering",
+      "compatibleWorldIds": [],
+      "unsafeWorldIds": [],
+      "targets": [
+        "fss://deployment/b463a1787485b77b5b4074c044685df4/doctor"
+      ],
+      "requiredCapabilities": [
+        "CAP-REPAIR-PREPARE-001"
+      ],
+      "inputSchema": "fss.agent_query_plan.v1",
+      "outputView": "AVIEW-004",
+      "preconditions": [],
+      "invalidators": [
+        "The authority ledger commits past sequence 6.",
+        "The durable effect journal changes from sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855.",
+        "A schema, policy, privacy, or adapter-registry epoch changes."
+      ],
+      "expiresAtNs": 1763104442000000000,
+      "idempotencyClass": "not_retryable",
+      "effectClass": "cognition",
+      "reversibility": "reversible",
+      "expectedEvidence": [
+        "fss.agent_cognitive_envelope.v1",
+        "fss.evidence_bundle.v1"
+      ],
+      "valueVector": {
+        "decisionLossReduction": 0,
+        "informationGain": 0,
+        "coverageGain": 0,
+        "obligationReduction": 0
+      },
+      "costVector": {
+        "latencyMs": 0,
+        "tokens": 0,
+        "bytes": 12004,
+        "modelCalls": 0,
+        "cpuMillis": 0,
+        "acceleratorMillis": 0,
+        "energyMilliJoules": 0,
+        "networkBytes": 0,
+        "storageOperations": 3,
+        "privacyExposure": 0,
+        "operatorAttentionSeconds": 0
+      },
+      "riskVector": {
+        "safety": 0,
+        "privacy": 0,
+        "duplication": 0,
+        "irreversibility": 0,
+        "worstCase": "The answer is stale once the ledger head advances."
+      },
+      "sensitivity": [
+        "value and risk are not estimated by the reference frontier"
+      ],
+      "reason": "Diagnose the root read-only (`fss doctor`).",
+      "stopCondition": "One answer is returned."
+    },
+    {
+      "schema": "fss.agent_affordance.v1",
+      "affordanceId": "affordance:orient:follow",
+      "operationId": "AOP-004",
+      "purpose": "Follow deltas since this capsule's anchor (its anchor token is the                             answer's `anchor:` proof pointer).",
+      "basisAnchor": {
+        "schema": "fss.evidence_anchor.v1",
+        "deploymentId": "site:juniper-house",
+        "observationEpoch": 0,
+        "capsuleSequence": 6,
+        "authorityRoot": "sha256:bfb02ef844da161cc5ab5b4fdba45715e4ac2a94013ced8677efe8e04a2778e2",
+        "deviceGeneration": "fss-na:79c21592183cb32d7a42ccebf16c485e148930ca29438af0f51c8b71b6214d3c",
+        "streamGeneration": "fss-na:e15acca828a8a061a4f6560b8bd243bb0b1e01b742c27d188366973fd297cd7d",
+        "schemaEpoch": 1,
+        "policyEpoch": 1,
+        "adapterEpoch": 0,
+        "modelGeneration": null,
+        "calibrationGeneration": null,
+        "graphGeneration": null,
+        "searchGeneration": null
+      },
+      "worldEnvelopeId": "worlds:a1668572210006db4001aa704e52eae0",
+      "robustnessClass": "wait_and_watch",
+      "compatibleWorldIds": [
+        "world:site:unobserved-activity"
+      ],
+      "unsafeWorldIds": [],
+      "targets": [
+        "fss://deployment/b463a1787485b77b5b4074c044685df4/follow"
+      ],
+      "requiredCapabilities": [
+        "CAP-AGENT-SITUATION-READ-001"
+      ],
+      "inputSchema": "fss.agent_query_plan.v1",
+      "outputView": "AVIEW-001",
+      "preconditions": [],
+      "invalidators": [
+        "The authority ledger commits past sequence 6.",
+        "The durable effect journal changes from sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855.",
+        "A schema, policy, privacy, or adapter-registry epoch changes."
+      ],
+      "expiresAtNs": 1763104442000000000,
+      "idempotencyClass": "read",
+      "effectClass": "none",
+      "reversibility": "not_applicable",
+      "expectedEvidence": [
+        "fss.agent_meaningful_delta.v1",
+        "fss.situation_capsule.v1"
+      ],
+      "valueVector": {
+        "decisionLossReduction": 0,
+        "informationGain": 0,
+        "coverageGain": 0,
+        "obligationReduction": 0
+      },
+      "costVector": {
+        "latencyMs": 0,
+        "tokens": 0,
+        "bytes": 12004,
+        "modelCalls": 0,
+        "cpuMillis": 0,
+        "acceleratorMillis": 0,
+        "energyMilliJoules": 0,
+        "networkBytes": 0,
+        "storageOperations": 3,
+        "privacyExposure": 0,
+        "operatorAttentionSeconds": 0
+      },
+      "riskVector": {
+        "safety": 0,
+        "privacy": 0,
+        "duplication": 0,
+        "irreversibility": 0,
+        "worstCase": "The answer is stale once the ledger head advances."
+      },
+      "sensitivity": [
+        "value and risk are not estimated by the reference frontier"
+      ],
+      "reason": "Follow deltas since this capsule's anchor (its anchor token is the                             answer's `anchor:` proof pointer).",
+      "stopCondition": "The ledger head advances past the anchor."
+    },
+    {
+      "schema": "fss.agent_affordance.v1",
+      "affordanceId": "affordance:orient:reorient",
+      "operationId": "AOP-003",
+      "purpose": "Re-orient after the next ledger commit.",
+      "basisAnchor": {
+        "schema": "fss.evidence_anchor.v1",
+        "deploymentId": "site:juniper-house",
+        "observationEpoch": 0,
+        "capsuleSequence": 6,
+        "authorityRoot": "sha256:bfb02ef844da161cc5ab5b4fdba45715e4ac2a94013ced8677efe8e04a2778e2",
+        "deviceGeneration": "fss-na:79c21592183cb32d7a42ccebf16c485e148930ca29438af0f51c8b71b6214d3c",
+        "streamGeneration": "fss-na:e15acca828a8a061a4f6560b8bd243bb0b1e01b742c27d188366973fd297cd7d",
+        "schemaEpoch": 1,
+        "policyEpoch": 1,
+        "adapterEpoch": 0,
+        "modelGeneration": null,
+        "calibrationGeneration": null,
+        "graphGeneration": null,
+        "searchGeneration": null
+      },
+      "worldEnvelopeId": "worlds:a1668572210006db4001aa704e52eae0",
+      "robustnessClass": "wait_and_watch",
+      "compatibleWorldIds": [
+        "world:site:unobserved-activity"
+      ],
+      "unsafeWorldIds": [],
+      "targets": [
+        "fss://deployment/b463a1787485b77b5b4074c044685df4"
+      ],
+      "requiredCapabilities": [
+        "CAP-AGENT-SITUATION-READ-001"
+      ],
+      "inputSchema": "fss.agent_query_plan.v1",
+      "outputView": "AVIEW-002",
+      "preconditions": [],
+      "invalidators": [
+        "The authority ledger commits past sequence 6.",
+        "The durable effect journal changes from sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855.",
+        "A schema, policy, privacy, or adapter-registry epoch changes."
+      ],
+      "expiresAtNs": 1763104442000000000,
+      "idempotencyClass": "read",
+      "effectClass": "none",
+      "reversibility": "not_applicable",
+      "expectedEvidence": [
+        "fss.situation_capsule.v1"
+      ],
+      "valueVector": {
+        "decisionLossReduction": 0,
+        "informationGain": 0,
+        "coverageGain": 0,
+        "obligationReduction": 0
+      },
+      "costVector": {
+        "latencyMs": 0,
+        "tokens": 0,
+        "bytes": 12004,
+        "modelCalls": 0,
+        "cpuMillis": 0,
+        "acceleratorMillis": 0,
+        "energyMilliJoules": 0,
+        "networkBytes": 0,
+        "storageOperations": 3,
+        "privacyExposure": 0,
+        "operatorAttentionSeconds": 0
+      },
+      "riskVector": {
+        "safety": 0,
+        "privacy": 0,
+        "duplication": 0,
+        "irreversibility": 0,
+        "worstCase": "The answer is stale once the ledger head advances."
+      },
+      "sensitivity": [
+        "value and risk are not estimated by the reference frontier"
+      ],
+      "reason": "Re-orient after the next ledger commit.",
+      "stopCondition": "The ledger head advances past the anchor."
+    }
+  ],
+  "decisionFingerprint": "sha256:0fa9629682f9af88da5a2a6b428830c747d5ed1a34450342ff9c2154c06d68d2",
+  "compressionReceiptId": null,
+  "validUntilNs": null,
+  "continuation": null,
+  "idempotencyKey": null,
+  "recoveryClass": "safe_read_retry",
+  "safeRetry": "yes_same_request",
+  "resnapshotRequired": false,
+  "executionBoundary": {
+    "completed": [
+      "Verified committed import/capsule metadata and one exact footage page, then revalidated custody and the authority/effect prefix without recovery."
+    ],
+    "notStarted": [
+      "Every listed affordance: this read executes none of them."
+    ],
+    "possiblyOccurred": [],
+    "preservedTruth": [
+      "The deployment root was only read: no file was created, written, locked, or repaired."
+    ],
+    "invalidated": []
+  },
+  "createdAtNs": 1763104442000000000
+}

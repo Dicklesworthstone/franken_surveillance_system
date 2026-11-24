@@ -1,0 +1,30 @@
+{
+  "schema": "fss.website.archive_verify_probe.v1",
+  "importIdentity": "sha256:10231027e5f2f36375ff3349e0645ffd91c1ff1c1360c2787dcbc9d22eab745d",
+  "exitCode": 0,
+  "readable": true,
+  "fields": {
+    "operation": "verify",
+    "import_identity": "sha256:10231027e5f2f36375ff3349e0645ffd91c1ff1c1360c2787dcbc9d22eab745d",
+    "import_root": "sha256:759ee4b1ffc9739ba04c66a9e0fc6aef3242e60fa3a806ec36086a7dc212c50f",
+    "manifest_digest": "sha256:1ab5709c5df84e1ceb49fba1f91fa739cf1b234ea38a8c02e11ecea8c30d4a0a",
+    "authority_sequence": "3",
+    "input_sha256": "sha256:b279d67a2841d6ab330cbd7b2f3a2318f4410e2ac8602a4ceb71d61f31d1d931",
+    "input_bytes": "100652",
+    "media_format": "mjpeg",
+    "segment_count": "2",
+    "omission_count": "0",
+    "container_structure_count": "0",
+    "capture_time_class": "unknown",
+    "acquisition_history": "requested,authenticated,adapter_accepted,degraded,cancelled",
+    "acquisition_terminal": "cancelled",
+    "acquisition_ending": "end_of_file_source",
+    "acquisition_absence_refusal": "absence claim forbidden in state cancelled: absence claims require verified continuity (ContinuityVerified)",
+    "absence_certifiable": "false",
+    "verified_source_sha256": "sha256:b279d67a2841d6ab330cbd7b2f3a2318f4410e2ac8602a4ceb71d61f31d1d931",
+    "deployment_mutated": "false",
+    "payload_read_bytes": "237616",
+    "payload_read_attempts": "40"
+  },
+  "stderr": ""
+}

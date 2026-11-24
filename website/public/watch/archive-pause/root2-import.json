@@ -1,0 +1,20 @@
+{
+  "operation": "new",
+  "import_identity": "sha256:f640bbde3e09f5b74941a27c357efd282788f9a693d004c321d06d08d2d553b9",
+  "import_root": "sha256:48100a34f9dbf4b70833bcd764493e12bca0fa27038d91b48918f5938d58acf5",
+  "manifest_digest": "sha256:7acd4be076ecd4c5ee6ac2f7e2246edcd269624a76168792fc88a515834faeb3",
+  "authority_sequence": "6",
+  "input_sha256": "sha256:1e9e2abd51805b6ecf909f6b42e14495e181d7eddd7b4baeea1899bccdeee78e",
+  "input_bytes": "90123",
+  "media_format": "mjpeg",
+  "segment_count": "2",
+  "omission_count": "0",
+  "container_structure_count": "0",
+  "capture_time_class": "unknown",
+  "acquisition_history": "requested,authenticated,adapter_accepted,degraded,cancelled",
+  "acquisition_terminal": "cancelled",
+  "acquisition_ending": "end_of_file_source",
+  "acquisition_absence_refusal": "absence claim forbidden in state cancelled: absence claims require verified continuity (ContinuityVerified)",
+  "absence_certifiable": "false",
+  "verified_source_sha256": "sha256:1e9e2abd51805b6ecf909f6b42e14495e181d7eddd7b4baeea1899bccdeee78e"
+}

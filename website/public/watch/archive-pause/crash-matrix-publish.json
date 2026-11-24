@@ -1,0 +1,203 @@
+{
+  "schema": "fss.lab.crash_matrix.v1",
+  "scenario": "intrusion",
+  "injection": "in_process",
+  "no_claim": "in-process fault injection only: not process death, power loss or a torn write; real process death is fss-publication tests/process_death_crash_harness.rs",
+  "verdict": "pass",
+  "rows": [
+    {
+      "fault": "publish.after_children_verified",
+      "expected_class": "unreferenced_objects",
+      "observed_class": "unreferenced_objects",
+      "pass": true,
+      "expected_interrupted": true,
+      "interrupted": true,
+      "reason": null,
+      "orphaned": 0,
+      "orphaned_temps": 0,
+      "orphaned_staging": 0,
+      "broken_roots": 0,
+      "unreferenced_objects": 26,
+      "pending_roots": 0,
+      "tail_state": "complete",
+      "obligations": {
+        "terminal": 1,
+        "indeterminate": 0,
+        "pending": 0
+      },
+      "recovery_actions": [],
+      "operator_actions": [],
+      "operator_expected": "none",
+      "operator_outcome": "none",
+      "operator_note": "no recover action: rerun the producing command, which re-stages the objects as AlreadyPresent and publishes them; no discard API exists for verified or held objects",
+      "rerun": "completed",
+      "duplicate_effects": 0,
+      "contract": "fss-publication local/mod.rs Protocol+Reopen: nothing visible before the rename; unreachable objects reported unreferenced"
+    },
+    {
+      "fault": "publish.after_manifest_body",
+      "expected_class": "unreferenced_objects",
+      "observed_class": "unreferenced_objects",
+      "pass": true,
+      "expected_interrupted": true,
+      "interrupted": true,
+      "reason": null,
+      "orphaned": 0,
+      "orphaned_temps": 0,
+      "orphaned_staging": 0,
+      "broken_roots": 0,
+      "unreferenced_objects": 27,
+      "pending_roots": 0,
+      "tail_state": "complete",
+      "obligations": {
+        "terminal": 1,
+        "indeterminate": 0,
+        "pending": 0
+      },
+      "recovery_actions": [],
+      "operator_actions": [],
+      "operator_expected": "none",
+      "operator_outcome": "none",
+      "operator_note": "no recover action: rerun the producing command, which re-stages the objects as AlreadyPresent and publishes them; no discard API exists for verified or held objects",
+      "rerun": "completed",
+      "duplicate_effects": 0,
+      "contract": "fss-publication local/mod.rs Protocol+Reopen: nothing visible before the rename; unreachable objects reported unreferenced"
+    },
+    {
+      "fault": "publish.after_root_temp_write",
+      "expected_class": "orphaned_root_temp",
+      "observed_class": "orphaned_root_temp",
+      "pass": true,
+      "expected_interrupted": true,
+      "interrupted": true,
+      "reason": null,
+      "orphaned": 1,
+      "orphaned_temps": 1,
+      "orphaned_staging": 0,
+      "broken_roots": 0,
+      "unreferenced_objects": 27,
+      "pending_roots": 0,
+      "tail_state": "complete",
+      "obligations": {
+        "terminal": 1,
+        "indeterminate": 0,
+        "pending": 0
+      },
+      "recovery_actions": [
+        "--discard-orphaned-temps"
+      ],
+      "operator_actions": [
+        "--discard-orphaned-temps"
+      ],
+      "operator_expected": "applied",
+      "operator_outcome": "applied",
+      "operator_note": "LocalRootPublisher::discard_orphaned_temps removes the interrupted publication's root temp",
+      "rerun": "completed",
+      "duplicate_effects": 0,
+      "contract": "fss-publication local/mod.rs Reopen: temporary records are reported as orphaned_temps"
+    },
+    {
+      "fault": "publish.after_root_rename",
+      "expected_class": "pending_root",
+      "observed_class": "pending_root",
+      "pass": true,
+      "expected_interrupted": true,
+      "interrupted": true,
+      "reason": null,
+      "orphaned": 0,
+      "orphaned_temps": 0,
+      "orphaned_staging": 0,
+      "broken_roots": 0,
+      "unreferenced_objects": 0,
+      "pending_roots": 1,
+      "tail_state": "complete",
+      "obligations": {
+        "terminal": 1,
+        "indeterminate": 0,
+        "pending": 0
+      },
+      "recovery_actions": [],
+      "operator_actions": [],
+      "operator_expected": "none",
+      "operator_outcome": "none",
+      "operator_note": "no recover action: rerun the producing command (idempotent by deterministic ids); commit_root needs a CaptureInterval a pending root does not carry, and recover never guesses one",
+      "rerun": "completed",
+      "duplicate_effects": 0,
+      "contract": "fss-publication ledger.rs crash table: after the rename, before the fsync -> PendingLedger"
+    },
+    {
+      "fault": "cancel.publish_root",
+      "expected_class": "unreferenced_objects",
+      "observed_class": "unreferenced_objects",
+      "pass": true,
+      "expected_interrupted": true,
+      "interrupted": true,
+      "reason": null,
+      "orphaned": 0,
+      "orphaned_temps": 0,
+      "orphaned_staging": 0,
+      "broken_roots": 0,
+      "unreferenced_objects": 26,
+      "pending_roots": 0,
+      "tail_state": "complete",
+      "obligations": {
+        "terminal": 1,
+        "indeterminate": 0,
+        "pending": 0
+      },
+      "recovery_actions": [
+        "--discard-orphaned-temps",
+        "--discard-orphaned-staging",
+        "--reconcile-effects"
+      ],
+      "operator_actions": [
+        "--discard-orphaned-temps",
+        "--discard-orphaned-staging",
+        "--reconcile-effects"
+      ],
+      "operator_expected": "recover_nothing_to_do",
+      "operator_outcome": "recover_nothing_to_do",
+      "operator_note": "cancellation is request->drain->finalize with no orphan work and terminal obligations, so the orphan (root temp and staging) and effect actions find nothing",
+      "rerun": "completed",
+      "duplicate_effects": 0,
+      "contract": "fss-reference publish_and_commit: cancelled before any work, ledger unchanged; local/mod.rs Reopen: unreachable objects reported"
+    },
+    {
+      "fault": "cancel.publish_event",
+      "expected_class": "unreferenced_objects",
+      "observed_class": "unreferenced_objects",
+      "pass": true,
+      "expected_interrupted": true,
+      "interrupted": true,
+      "reason": null,
+      "orphaned": 0,
+      "orphaned_temps": 0,
+      "orphaned_staging": 0,
+      "broken_roots": 0,
+      "unreferenced_objects": 22,
+      "pending_roots": 0,
+      "tail_state": "complete",
+      "obligations": {
+        "terminal": 0,
+        "indeterminate": 0,
+        "pending": 0
+      },
+      "recovery_actions": [
+        "--discard-orphaned-temps",
+        "--discard-orphaned-staging",
+        "--reconcile-effects"
+      ],
+      "operator_actions": [
+        "--discard-orphaned-temps",
+        "--discard-orphaned-staging",
+        "--reconcile-effects"
+      ],
+      "operator_expected": "recover_nothing_to_do",
+      "operator_outcome": "recover_nothing_to_do",
+      "operator_note": "cancellation is request->drain->finalize with no orphan work and terminal obligations, so the orphan (root temp and staging) and effect actions find nothing",
+      "rerun": "completed",
+      "duplicate_effects": 0,
+      "contract": "fss-reference publish_event: cancelled before any work; local/mod.rs Reopen: unreachable objects reported"
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "schema": "fss.website.archive_verify_probe.v1",
+  "importIdentity": "sha256:f640bbde3e09f5b74941a27c357efd282788f9a693d004c321d06d08d2d553b9",
+  "exitCode": 1,
+  "readable": false,
+  "fields": {},
+  "stderr": "ERR-CLI-RUNTIME-FAILURE-001: corrupt segment: retained import: completed import authority is absent\nCompleted imports and decoded frames are not rolled back by later analysis/export failure. An incomplete export may remain."
+}

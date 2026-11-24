@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { readArchivePause } from "../../lib/watch/archive-pause.mjs";
 import { readDeliveryDropout } from "../../lib/watch/delivery-dropout.mjs";
 import { readEvidenceRead } from "../../lib/watch/evidence-read.mjs";
 import { readHandoffChange } from "../../lib/watch/handoff-change.mjs";
@@ -10,6 +11,7 @@ import { readSurveyMarks } from "../../lib/watch/survey-marks.mjs";
 import { stamp } from "../../lib/watch/take";
 import { BeliefSum, ByteCheck, ClockStrip, FusionBench, SeekLink } from "./Benches";
 import { CHAPTERS } from "./chapters";
+import ArchivePause from "./ArchivePause";
 import DeliveryDropout from "./DeliveryDropout";
 import EvidenceRead from "./EvidenceRead";
 import FilmFrame from "./FilmFrame";
@@ -566,6 +568,10 @@ export default function Story({ summary, story, native, architecture, status }) 
             {native && <Custody native={native} names={names} />}
           </div>
         </Section>
+
+        <ArchivePause
+          replay={readArchivePause(join(process.cwd(), "public/watch/archive-pause"))}
+        />
 
         <PrivateExport
           replay={readPrivateExport(

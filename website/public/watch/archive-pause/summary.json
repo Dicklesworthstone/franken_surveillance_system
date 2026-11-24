@@ -1,0 +1,96 @@
+{
+  "schema": "fss.website.archive_pause_summary.v1",
+  "site": "site:juniper-house",
+  "disposableArchive": true,
+  "roots": {
+    "root1": {
+      "id": "root1",
+      "label": "Root 1 (Gate + Driveway clip)",
+      "sensor": "sensor:gate",
+      "stream": "stream:gate",
+      "clipBytes": 100652,
+      "clipSha256": "sha256:b279d67a2841d6ab330cbd7b2f3a2318f4410e2ac8602a4ceb71d61f31d1d931",
+      "importIdentity": "sha256:10231027e5f2f36375ff3349e0645ffd91c1ff1c1360c2787dcbc9d22eab745d",
+      "rootDigest": "sha256:759ee4b1ffc9739ba04c66a9e0fc6aef3242e60fa3a806ec36086a7dc212c50f",
+      "manifestDigest": "sha256:1ab5709c5df84e1ceb49fba1f91fa739cf1b234ea38a8c02e11ecea8c30d4a0a",
+      "authoritySequence": 3,
+      "objectCount": 16
+    },
+    "root2": {
+      "id": "root2",
+      "label": "Root 2 (Porch + Entry clip)",
+      "sensor": "sensor:porch",
+      "stream": "stream:porch",
+      "clipBytes": 90123,
+      "clipSha256": "sha256:1e9e2abd51805b6ecf909f6b42e14495e181d7eddd7b4baeea1899bccdeee78e",
+      "importIdentity": "sha256:f640bbde3e09f5b74941a27c357efd282788f9a693d004c321d06d08d2d553b9",
+      "rootDigest": "sha256:48100a34f9dbf4b70833bcd764493e12bca0fa27038d91b48918f5938d58acf5",
+      "manifestDigest": "sha256:7acd4be076ecd4c5ee6ac2f7e2246edcd269624a76168792fc88a515834faeb3",
+      "authoritySequence": 6,
+      "objectCount": 16,
+      "childObjectCount": 15,
+      "firstChildDigest": "sha256:1e9e2abd51805b6ecf909f6b42e14495e181d7eddd7b4baeea1899bccdeee78e",
+      "firstChildBytes": 90175,
+      "remainingChildCount": 14
+    }
+  },
+  "stages": [
+    {
+      "id": "baseline",
+      "step": 1,
+      "label": "Root 1 committed",
+      "shortLabel": "1. Root 1 committed",
+      "headline": "Healthy disposable archive holding one audited root.",
+      "explanation": "All 16 objects of Root 1 (Gate and Driveway frames) are staged, verified, and linked from one atomic root record in objects/roots/ and the ledger.",
+      "doctorFile": "stage-1-doctor.json",
+      "doctorExitCode": 0,
+      "queryFile": "stage-1-query.json",
+      "verifyRoot1File": "stage-1-verify-root1.json",
+      "verifyRoot2File": null,
+      "importFile": "root1-import.json"
+    },
+    {
+      "id": "paused",
+      "step": 2,
+      "label": "Paused after 1st child",
+      "shortLabel": "2. Paused mid-write",
+      "headline": "Stopped after staging the first child object of Root 2.",
+      "explanation": "One 90,175-byte payload object sits verified in objects/spool/objects/, while the remaining 14 children, manifest body, and root record are absent. Readers still verify Root 1 cleanly, while Root 2 is refused because an incomplete object set cannot support a visible root.",
+      "doctorFile": "stage-2-doctor.json",
+      "doctorExitCode": 3,
+      "queryFile": "stage-2-query.json",
+      "verifyRoot1File": "stage-2-verify-root1.json",
+      "verifyRoot2File": "stage-2-verify-root2.json",
+      "importFile": null
+    },
+    {
+      "id": "resumed",
+      "step": 3,
+      "label": "Resumed & audited",
+      "shortLabel": "3. Resumed archive",
+      "headline": "Resuming reuses the staged child and publishes one audited Root 2.",
+      "explanation": "Rerunning fss-file import finds the first child object already verified in the spool, finishes the remaining 14 children and manifest, then renames Root 2 last and commits it to the ledger. Unreferenced objects drop to 0.",
+      "doctorFile": "stage-3-doctor.json",
+      "doctorExitCode": 0,
+      "queryFile": "stage-3-query.json",
+      "verifyRoot1File": "stage-3-verify-root1.json",
+      "verifyRoot2File": "stage-3-verify-root2.json",
+      "importFile": "root2-import.json"
+    },
+    {
+      "id": "retried",
+      "step": 4,
+      "label": "Duplicate retry",
+      "shortLabel": "4. Idempotent retry",
+      "headline": "Retrying the same publication again writes zero duplicate roots.",
+      "explanation": "A repeated import call returns operation=idempotent_existing with the exact same root digest and authority sequence 6. The ledger and root set do not grow.",
+      "doctorFile": "stage-4-doctor.json",
+      "doctorExitCode": 0,
+      "queryFile": "stage-4-query.json",
+      "verifyRoot1File": "stage-3-verify-root1.json",
+      "verifyRoot2File": "stage-3-verify-root2.json",
+      "importFile": "root2-retry.json"
+    }
+  ],
+  "crashMatrixFile": "crash-matrix-publish.json"
+}

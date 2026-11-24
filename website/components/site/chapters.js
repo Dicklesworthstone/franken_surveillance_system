@@ -79,6 +79,7 @@ export const CHAPTERS = [
       "Everything above lands in one append-only record, held by one safe-Rust workspace. The chapter ends with a list of what runs today, what is built but unproven, and what is planned.",
     sections: [
       ["record", "Every byte has a fingerprint"],
+      ["archive-pause", "Pause an archive publication"],
       ["private-export", "A private evidence export"],
       ["architecture", "Planes and the membrane"],
       ["status", "What runs today"],

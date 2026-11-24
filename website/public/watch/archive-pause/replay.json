@@ -1,0 +1,31 @@
+{
+  "schema": "fss.website.archive_pause.v1",
+  "binaries": [
+    "fss-file",
+    "fss",
+    "fss-lab"
+  ],
+  "root1Digest": "sha256:759ee4b1ffc9739ba04c66a9e0fc6aef3242e60fa3a806ec36086a7dc212c50f",
+  "root2Digest": "sha256:48100a34f9dbf4b70833bcd764493e12bca0fa27038d91b48918f5938d58acf5",
+  "firstChildDigest": "sha256:1e9e2abd51805b6ecf909f6b42e14495e181d7eddd7b4baeea1899bccdeee78e",
+  "files": {
+    "crash-matrix-publish.json": "sha256:e069c38d78922d6f9c62de4e102ca384eb7243d6759d85bf405459e863940c78",
+    "root1-import.json": "sha256:55ab19803514b608a05a8bef084c1b38f30a1c5226844c4cd81fc40a48fb55cd",
+    "root2-import.json": "sha256:d5e794473709a49b1e756384f7f7c907fe4abeeca541a4f59e44ddeb0055a9ed",
+    "root2-retry.json": "sha256:0c1f1c8086f3a25400ea76ac7a48ae7137a2e1d2097557d6ca0ddf280b51d891",
+    "stage-1-doctor.json": "sha256:79f1a62b0ed15532483a5ac4dfc4b1e58a929dc95a9f8d94e02828855a960f02",
+    "stage-1-query.json": "sha256:967794aad921be1a8041fa57c65bf18a3b01cdbd15d14c0760856e9a33aadbda",
+    "stage-1-verify-root1.json": "sha256:405d45aa07dc612ae282e33cc848ad9a190ba1e9a37bab78f5a317746bb970a8",
+    "stage-2-doctor.json": "sha256:e30a1f1caeabe385b2a84317112d9a9fb9a59896b39a3b6fd39b529929215c4d",
+    "stage-2-query.json": "sha256:967794aad921be1a8041fa57c65bf18a3b01cdbd15d14c0760856e9a33aadbda",
+    "stage-2-verify-root1.json": "sha256:405d45aa07dc612ae282e33cc848ad9a190ba1e9a37bab78f5a317746bb970a8",
+    "stage-2-verify-root2.json": "sha256:c2f2cbcf1ad9d836041ececcdd9f2e6e829ff2d9ee16debb2ff456c9f5cb7596",
+    "stage-3-doctor.json": "sha256:86e364c4ae5f6137947f317ddabb7b9996c396dff7b02e6eedbc88f0940c20d3",
+    "stage-3-query.json": "sha256:78996f7cbca9081d5a6fda16d15dc4d9a8b70be00fc5a8e6ee9b8bc55fc25315",
+    "stage-3-verify-root1.json": "sha256:6e62e7a342eb4e07ced83564528fba72656c36307aa9c9c2eba26ca41dbcf6e1",
+    "stage-3-verify-root2.json": "sha256:6721d4e27e6288022ba6a894bc00567427b33ec1ba4724ab52bb60709dc57ab2",
+    "stage-4-doctor.json": "sha256:86e364c4ae5f6137947f317ddabb7b9996c396dff7b02e6eedbc88f0940c20d3",
+    "stage-4-query.json": "sha256:78996f7cbca9081d5a6fda16d15dc4d9a8b70be00fc5a8e6ee9b8bc55fc25315",
+    "summary.json": "sha256:3e22d2b66b4a2e6cff11b0d5344c821ae9249a9fe6795b37d8b3d242126cc604"
+  }
+}

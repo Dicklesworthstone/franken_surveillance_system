@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { verifyWatchTake } from "./verify-watch-evidence.mjs";
 import { verifyRenderedTake } from "../lib/watch/retained.mjs";
+import { readArchivePause } from "../lib/watch/archive-pause.mjs";
 import { readDeliveryDropout } from "../lib/watch/delivery-dropout.mjs";
 import { readEvidenceRead } from "../lib/watch/evidence-read.mjs";
 import { readHandoffChange } from "../lib/watch/handoff-change.mjs";
@@ -52,6 +53,10 @@ const surveyMarks = readSurveyMarks(join(out, "watch/survey-marks"));
 const surveyPanels = (html.match(/<section\b[^>]*>/g) ?? []).filter(tag => tag.includes(' id="survey-marks"'));
 assert.ok(surveyPanels.length === 1 && surveyPanels[0].includes(` data-survey-marks-digest="${surveyMarks.digest}"`),
   "Rendered survey-marks exhibit and exported native FSSCAL01 calibration generations belong to different generations");
+const archivePause = readArchivePause(join(out, "watch/archive-pause"));
+const archivePanels = (html.match(/<section\b[^>]*>/g) ?? []).filter(tag => tag.includes(' id="archive-pause"'));
+assert.ok(archivePanels.length === 1 && archivePanels[0].includes(` data-archive-pause-digest="${archivePause.digest}"`),
+  "Rendered archive-pause exhibit and exported native disposable archive receipts belong to different generations");
 console.log("Verified", verified.cameras, "replay cameras and", verified.frames, "native frames in the export.");
 const retired = (await readdir(join(web, "public"))).filter(
   (name) => !live.has(name),
