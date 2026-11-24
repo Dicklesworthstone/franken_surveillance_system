@@ -63,6 +63,8 @@ pub mod secret_vault;
 pub mod sensor_capsule;
 /// Deterministic `SLO-AGENT-COMPRESSION-001` semantic-compression preservation qualification & `GATE-115` verifier (`fss-x4a.30.75`).
 pub mod slo_agent_compression_001;
+/// Deterministic `SLO-AGENT-DECISION-001` paired decision non-inferiority & cognitive-cost qualification & `GATE-115` verifier (`fss-x4a.30.79`).
+pub mod slo_agent_decision_001;
 /// Deterministic `SLO-AGENT-ROBUSTNESS-001` possible-world preservation and affordance robustness qualification & `GATE-115` verifier (`fss-x4a.30.80`).
 pub mod slo_agent_robustness_001;
 /// Deterministic `SLO-COST-001` cognition cost/camera-month qualification & `GATE-120` verifier (`fss-x4a.30.66`).
