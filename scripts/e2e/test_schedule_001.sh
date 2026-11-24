@@ -25,7 +25,7 @@ export FSS_EXPECTED_ROSTER="ts001_multi_seed_deterministic_replay,ts001_multi_wo
 e2e_cargo_test "fss-runtime" "lab_schedule_exploration"
 
 e2e_step "test_schedule_001_proof_verifier_unit_tests" -- \
-  python3 -m unittest -v tests/test_schedule_001_proof.py
+  python3 -m unittest -v tests/test_schedule_001_proof_verifier.py
 e2e_expect_exit "test_schedule_001_proof_verifier_unit_tests" 0
 
 if [[ -z "${_E2E_ONLY:-}" && "${_E2E_LIST:-0}" -eq 0 ]]; then
