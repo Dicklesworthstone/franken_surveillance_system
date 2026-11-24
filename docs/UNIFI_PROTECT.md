@@ -84,6 +84,31 @@ Protect, enable streams, or change camera settings. Keep API keys, cookies,
 passwords, and Authorization headers out of the handoff and command line.
 The source file needs only the returned camera metadata and stream URLs.
 
+### Automatic export production via FLDT operator tooling (VIT-004)
+
+While FSS carries no TLS stack (`DEP-TLS-001` unadmitted), automatic site export
+production sits on the `fldt` operator-tooling side rather than inside FSS:
+
+1. `fldt` holds the customer's admin-scoped Protect `X-API-Key` inside its own
+   sealed operator boundary and calls `GET /v1/cameras` (or `GET /v1/cameras/{id}`)
+   and `GET /v1/cameras/{id}/rtsps-stream` over HTTPS to the customer's Protect
+   console.
+2. When the operator has independently verified a plaintext `rtsp://` endpoint on
+   the site LAN/VPN, `fldt` records that exact URL under the wrapper's optional
+   `rtsp` object without deriving or rewriting it from `rtsps://` (never changing
+   scheme, port `7441 -> 7447`, or stripping `?enableSrtp`).
+3. `fldt` writes the wrapped JSON (`camera`, `streams`, optional `rtsp`) directly
+   as an owner-only `0600` regular file on the Linux FSS site node, computes its
+   exact SHA-256 digest, and emits `fss.site_unifi_bindings.v1` referencing that
+   file and digest alongside `fss.site_camera_manifest.v1`.
+4. The Protect `X-API-Key` never reaches the FSS site node, `fss` argv, stdout,
+   site manifests, binding documents, or private export JSON; any smuggled key or
+   unknown field is refused fail-closed without echoing it.
+
+This boundary removes hand-constructed JSON on UniFi sites while preserving FSS's
+strict no-TLS, no-credential-leak, and no-silent-downgrade guarantees. Physical
+UniFi console/camera qualification and TLS/RTSPS capture remain separate open work.
+
 Wrap the unchanged selected camera object and its stream response as follows.
 The following values are public placeholders; the two sets of URL tokens are
 deliberately independent. Substitute actual exported objects and independently
@@ -332,9 +357,14 @@ cargo test --locked --offline -p fss-reference --test rtsp_ssrc_selection_contra
 cargo test --locked --offline -p fss-cli --bin fss-capture-rtsp automatic_ssrc
 cargo test --locked --offline -p fss-cli --test capture_rtsp_cli unifi::
 cargo test --locked --offline -p fss-cli --test capture_rtsp_cli ssrc
+cargo test --locked --offline -p fss-cli --lib site_unifi::
+scripts/e2e/run.sh scripts/e2e/vit_004_unifi_protect_site.sh
 ```
 
-The last two commands require the real capture, import, and file-decode binaries.
-They run loopback camera fixtures and verify retained source and cold decoding;
-parser/protocol tests alone do not establish that end-to-end result. These tests
-also do not replace `scripts/qualify.sh` or physical-device qualification.
+The last three commands require the real `fss`, capture, import, and file-decode
+binaries. They run synthetic exports and loopback RTSP camera harnesses (main and
+package views across AVC/HEVC, disabled/missing/RTSPS-only/unprivileged-package
+refusals, private-file hygiene, and `fss site probe` -> `fss site plan` ->
+`fss-capture-rtsp from-unifi` differential parity) and verify retained source and
+cold decoding; parser/protocol tests alone do not establish that end-to-end result.
+These tests also do not replace `scripts/qualify.sh` or physical-device qualification.
