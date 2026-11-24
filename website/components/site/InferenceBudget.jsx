@@ -40,7 +40,7 @@ export default function InferenceBudget({ replay }) {
   const frame1 = replay.evaluatedFrames[firstSeg];
   const frame2 = replay.evaluatedFrames[boughtSeg];
   const savedMacs =
-    replay.budget2.cascadeSkippedSegments.length * frame1.executedMacs;
+    run.cascadeSkippedSegments.length * frame1.executedMacs;
 
   return (
     <section
@@ -235,7 +235,7 @@ export default function InferenceBudget({ replay }) {
                     </h4>
                   </div>
                   <span className={selectedBudget === 2 ? styles.pillOk : styles.pillWarn}>
-                    {selectedBudget === 2 ? "Bought (+1.217 GMACs)" : "Budget skipped"}
+                    {selectedBudget === 2 ? `Bought (+${fmtMacs(frame2.executedMacs)})` : "Budget skipped"}
                   </span>
                 </div>
                 <div className={styles.imgWrap}>
@@ -273,7 +273,7 @@ export default function InferenceBudget({ replay }) {
                     <dd>
                       {selectedBudget === 2
                         ? `${frame2.executedMacs.toLocaleString("en-US")} MACs (+${fmtMacs(frame2.executedMacs)})`
-                        : "0 MACs (exhausted after segment 18)"}
+                        : `0 MACs (exhausted after segment ${firstSeg})`}
                     </dd>
                   </div>
                   <div className={styles.kvRow}>

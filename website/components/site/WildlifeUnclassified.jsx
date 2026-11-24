@@ -504,9 +504,9 @@ export default function WildlifeUnclassified({ replay }) {
       </div>
 
       <div className={s.tableWrap}>
-        <h3 className={s.subhead}>
+        <h4 className={s.subhead}>
           Same wildlife import ({shortDigest(replay.importIdentity)}), three native runs
-        </h3>
+        </h4>
         <div className={s.tableScroll}>
           <table className={s.table}>
             <thead>

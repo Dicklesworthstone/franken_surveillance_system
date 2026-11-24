@@ -497,7 +497,10 @@ export default function CompareTakes({ replay }) {
                     </td>
                     <td>
                       Inferred: segs {replay.takes.earlier.inferredSegments.join(", ")} · Budget
-                      skipped: {replay.takes.earlier.budgetSkippedSegments.join(", ")}
+                      skipped:{" "}
+                      {replay.takes.earlier.budgetSkippedSegments.length
+                        ? replay.takes.earlier.budgetSkippedSegments.join(", ")
+                        : "none"}
                     </td>
                     <td>
                       <strong>Missing motion sample</strong> (<code>cascade_skipped</code>; no
@@ -517,7 +520,10 @@ export default function CompareTakes({ replay }) {
                     </td>
                     <td>
                       Inferred: segs {replay.takes.current.inferredSegments.join(", ")} · Budget
-                      skipped: none
+                      skipped:{" "}
+                      {replay.takes.current.budgetSkippedSegments.length
+                        ? replay.takes.current.budgetSkippedSegments.join(", ")
+                        : "none"}
                     </td>
                     <td>
                       <strong>Missing motion sample</strong> (<code>cascade_skipped</code>) ·

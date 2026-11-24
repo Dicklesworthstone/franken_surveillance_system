@@ -459,8 +459,9 @@ export default function ThreeSurfaces({ replay }) {
                     <div>
                       <dt>Verified contact times</dt>
                       <dd>
-                        1st {surf.physics.firstContactSeconds.toFixed(3)} s · 2nd{" "}
-                        {surf.physics.contactTimesSeconds[1].toFixed(3)} s
+                        {surf.physics.caught
+                          ? `1st ${surf.physics.firstContactSeconds.toFixed(3)} s · caught at ${surf.physics.arrivalSeconds.toFixed(3)} s (uncaught 2nd: ${surf.physics.contactTimesSeconds[1].toFixed(3)} s)`
+                          : `1st ${surf.physics.firstContactSeconds.toFixed(3)} s · 2nd ${surf.physics.contactTimesSeconds[1].toFixed(3)} s`}
                       </dd>
                     </div>
                     <div>
