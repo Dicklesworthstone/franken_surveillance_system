@@ -62,6 +62,8 @@ pub mod robust_placement;
 pub mod scc;
 /// Bounded unit-cost set cover with exact-small and explicitly heuristic selection.
 pub mod set_cover;
+/// Observation-window continuity qualification (`SLO-CONTINUITY-001`) and standalone `GATE-030` verifier.
+pub mod slo_continuity_001;
 pub mod spanning;
 pub mod spectral;
 pub mod steiner;
