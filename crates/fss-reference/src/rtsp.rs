@@ -70,6 +70,8 @@ pub mod sdp;
 pub mod selection;
 /// Native bounded TCP ownership under an exact route and explicit live authority.
 pub mod tcp;
+/// Deterministic transport fallback ladder, bounded backoff reconnect, and coverage-gap witnesses (FSS-049).
+pub mod transport_fallback;
 /// Shared credential-free RTSP URI syntax validation, without I/O.
 pub mod uri;
 

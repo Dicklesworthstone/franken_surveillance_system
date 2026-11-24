@@ -18,6 +18,10 @@ mod events;
 mod lifecycle;
 #[path = "wire/media2.rs"]
 mod media2;
+#[path = "wire/profile_t.rs"]
+mod profile_t;
+#[path = "wire/ptz.rs"]
+mod ptz;
 #[path = "wire/pullpoint.rs"]
 mod pullpoint;
 #[path = "wire/recording.rs"]
@@ -50,6 +54,18 @@ pub use media2::{
     MAX_ONVIF_SERVICES, Media2Service, Media2StreamUri, ServiceVersion,
     get_media2_profiles_request, get_media2_stream_uri_request, get_services_request,
     parse_media2_profiles, parse_media2_service, parse_media2_stream_uri,
+};
+pub use profile_t::{
+    ProfileTVideoEncoderConfig, get_media2_video_encoder_configurations_request,
+    parse_media2_video_encoder_configurations,
+    parse_set_media2_video_encoder_configuration_response,
+    set_media2_video_encoder_configuration_request,
+};
+pub use ptz::{
+    PTZ_NS, PtzMoveStatus, PtzPositionPpm, PtzService, PtzStatusSnapshot, format_ppm_decimal,
+    parse_ppm_decimal, parse_ptz_absolute_move_response, parse_ptz_get_status_response,
+    parse_ptz_service, parse_ptz_stop_response, ptz_absolute_move_request, ptz_get_status_request,
+    ptz_stop_request,
 };
 pub use pullpoint::{
     MAX_PULL_POINT_LIFETIME_SECONDS, MAX_PULL_TIMEOUT_SECONDS, MAX_REFERENCE_PARAMETERS,
@@ -134,6 +150,16 @@ pub enum OnvifOperation {
     RenewPullPoint,
     /// Delete only an explicitly owned transient event subscription.
     UnsubscribePullPoint,
+    /// Query Media2 Profile T video encoder configurations (read-only).
+    GetMedia2VideoEncoderConfigurations,
+    /// Apply an authorized Profile T video encoder configuration change (EFFECT-CAMERA-SETTING-001).
+    SetMedia2VideoEncoderConfiguration,
+    /// Query ONVIF PTZ v2.0 position and movement status (read-only).
+    PtzGetStatus,
+    /// Execute a leased ONVIF PTZ v2.0 absolute move (EFFECT-PTZ-001).
+    PtzAbsoluteMove,
+    /// Stop an active ONVIF PTZ v2.0 movement.
+    PtzStop,
 }
 
 impl OnvifOperation {
@@ -152,7 +178,9 @@ impl OnvifOperation {
             Self::GetMedia2Profiles => "http://www.onvif.org/ver20/media/wsdl/GetProfiles",
             Self::GetMedia2StreamUri => "http://www.onvif.org/ver20/media/wsdl/GetStreamUri",
             Self::GetRecordings => "http://www.onvif.org/ver10/recording/wsdl/GetRecordings",
-            Self::GetRecordingInformation => "http://www.onvif.org/ver10/search/wsdl/GetRecordingInformation",
+            Self::GetRecordingInformation => {
+                "http://www.onvif.org/ver10/search/wsdl/GetRecordingInformation"
+            }
             Self::GetReplayUri => "http://www.onvif.org/ver10/replay/wsdl/GetReplayUri",
             Self::CreatePullPointSubscription => {
                 "http://www.onvif.org/ver10/events/wsdl/EventPortType/CreatePullPointSubscriptionRequest"
@@ -166,6 +194,15 @@ impl OnvifOperation {
             Self::UnsubscribePullPoint => {
                 "http://docs.oasis-open.org/wsn/bw-2/SubscriptionManager/UnsubscribeRequest"
             }
+            Self::GetMedia2VideoEncoderConfigurations => {
+                "http://www.onvif.org/ver20/media/wsdl/GetVideoEncoderConfigurations"
+            }
+            Self::SetMedia2VideoEncoderConfiguration => {
+                "http://www.onvif.org/ver20/media/wsdl/SetVideoEncoderConfiguration"
+            }
+            Self::PtzGetStatus => "http://www.onvif.org/ver20/ptz/wsdl/GetStatus",
+            Self::PtzAbsoluteMove => "http://www.onvif.org/ver20/ptz/wsdl/AbsoluteMove",
+            Self::PtzStop => "http://www.onvif.org/ver20/ptz/wsdl/Stop",
         }
     }
 }
@@ -552,7 +589,9 @@ impl fmt::Display for WireError {
             Self::InvalidField => f.write_str("invalid ONVIF response field"),
             Self::ProfileLimitExceeded => f.write_str("ONVIF profile count exceeds limit"),
             Self::ServiceLimitExceeded => f.write_str("ONVIF service count exceeds limit"),
-            Self::RecordingLimitExceeded => f.write_str("ONVIF recording or track count exceeds limit"),
+            Self::RecordingLimitExceeded => {
+                f.write_str("ONVIF recording or track count exceeds limit")
+            }
             Self::EventLimitExceeded => f.write_str("ONVIF event count exceeds limit"),
             Self::ItemLimitExceeded => f.write_str("ONVIF event item count exceeds limit"),
             Self::AnalyticsLimitExceeded => f.write_str("ONVIF analytics count exceeds limit"),

@@ -115,6 +115,9 @@ use crate::ingest::hevc_annexb::split_hevc_annexb;
 use crate::ingest::mjpeg::{JpegSplitError, MjpegLimits, split_jpeg_stream};
 use crate::ingest::rtpdump::import::{RtpFileImportReceipt, RtpImportError, import_rtp_snapshot};
 use crate::ingest::rtpdump::replay::RtpReplayConfig;
+use crate::ingest::rtsp_transcript::{
+    RtspTranscriptError, RtspTranscriptReceipt, import_rtsp_transcript_snapshot,
+};
 use crate::reference_deployment::ReferenceDeployment;
 
 /// Canonical schema domain for [`FileImportManifest`].
@@ -176,6 +179,8 @@ pub enum DetectedFileFormat {
     JpegStream,
     /// Recorded RTP session (`#!rtpplay1.0` header).
     RtpPlay,
+    /// Recorded RTSP/1.0 interleaved-TCP transcript (`#!fss-rtsp-transcript v1\n` header).
+    RtspTranscript,
     /// Indexed (non-fragmented) ISO-BMFF/MP4 file with one `avc1` H.264 video track.
     Mp4Avc,
     /// Indexed (non-fragmented) ISO-BMFF/MP4 file with one `hvc1`/`hev1` H.265 video track.
@@ -195,6 +200,7 @@ impl DetectedFileFormat {
             Self::Hevc => "hevc",
             Self::JpegStream => "mjpeg",
             Self::RtpPlay => "rtpplay",
+            Self::RtspTranscript => "rtsp-transcript",
             Self::Mp4Avc => "mp4avc",
             Self::Mp4Hevc => "mp4hevc",
             Self::MkvAvc => "mkvavc",
@@ -210,6 +216,7 @@ impl DetectedFileFormat {
             Self::Hevc => FileFormatHint::Hevc,
             Self::JpegStream => FileFormatHint::JpegStream,
             Self::RtpPlay => FileFormatHint::RtpPlay,
+            Self::RtspTranscript => FileFormatHint::RtspTranscript,
             Self::Mp4Avc => FileFormatHint::Mp4Avc,
             Self::Mp4Hevc => FileFormatHint::Mp4Hevc,
             Self::MkvAvc => FileFormatHint::MkvAvc,
@@ -230,6 +237,8 @@ pub enum FileFormatHint {
     JpegStream,
     /// Expected format is rtpplay packet capture.
     RtpPlay,
+    /// Expected format is a recorded RTSP/1.0 interleaved-TCP transcript.
+    RtspTranscript,
     /// Expected format is an indexed MP4 file with one H.264 (`avc1`) video track.
     Mp4Avc,
     /// Expected format is an indexed MP4 file with one H.265 (`hvc1`/`hev1`) video track.
@@ -249,6 +258,7 @@ impl FileFormatHint {
             Self::Hevc => "hevc",
             Self::JpegStream => "mjpeg",
             Self::RtpPlay => "rtpplay",
+            Self::RtspTranscript => "rtsp-transcript",
             Self::Mp4Avc => "mp4avc",
             Self::Mp4Hevc => "mp4hevc",
             Self::MkvAvc => "mkvavc",
@@ -764,6 +774,8 @@ pub enum FileIngestError {
     RtpBindingRequired {},
     /// The recorded-RTP import refused or failed; partial publication is not reclassified.
     RecordedRtp(Box<RtpImportError>),
+    /// The recorded RTSP transcript ingest refused or failed; auth/protocol refusals publish nothing.
+    RtspTranscript(Box<RtspTranscriptError>),
     /// The MP4 demuxer refused the file (fragmented, encrypted, external media, non-`avc1`,
     /// several video tracks, malformed tables or NAL framing, or a bound). Nothing is retained.
     Mp4Refused {
@@ -958,6 +970,7 @@ impl std::fmt::Display for FileIngestError {
                  type, packetization mode); none is guessed from the capture"
             ),
             Self::RecordedRtp(e) => write!(f, "{e}"),
+            Self::RtspTranscript(e) => write!(f, "{e}"),
             Self::UnsupportedFormat { format } => {
                 write!(f, "unsupported format for splitting: {:?}", format)
             }
@@ -1076,6 +1089,7 @@ impl FileIngestError {
             Self::CaptureHintAfterReceive { .. } | Self::CaptureHintLatestAfterReceive { .. } => {
                 Some("ERR-INGEST-CAPTURE-HINT-AFTER-RECEIVE-001")
             }
+            Self::RtspTranscript(e) => e.stable_id(),
             _ => None,
         }
     }
@@ -1427,6 +1441,11 @@ pub fn sniff_format_with_hint(
     // Check rtpplay: starts with "#!rtpplay1.0"
     if bytes.starts_with(b"#!rtpplay1.0") {
         return Ok((DetectedFileFormat::RtpPlay, "rtpplay_magic"));
+    }
+
+    // Check recorded RTSP transcript: starts with "#!fss-rtsp-transcript v1\n"
+    if bytes.starts_with(crate::media_fixture::rtsp::RTSP_TRANSCRIPT_MAGIC_HEADER) {
+        return Ok((DetectedFileFormat::RtspTranscript, "rtsp_transcript_magic"));
     }
 
     // ISO-BMFF: the first box is `ftyp`. The demuxer, not the sniffer, decides support and
@@ -1973,6 +1992,8 @@ pub enum FileImport {
     Media(Box<FileIngestReceipt>),
     /// A recorded-RTP session: original-file custody, access-unit capsules and the import report.
     RecordedRtp(Box<RtpFileImportReceipt>),
+    /// A recorded RTSP/1.0 interleaved-TCP transcript routed through capsules, continuity and ledger.
+    RtspTranscript(Box<RtspTranscriptReceipt>),
 }
 
 /// Whether a sniffed recorded-RTP file is routed or refused by the calling entrypoint.
@@ -2016,10 +2037,16 @@ impl FileIngestAdapter {
         let mut driver = None;
         match Self::ingest_driven(request, cx, deployment, &mut driver, RtpRoute::Refuse) {
             Ok(FileImport::Media(receipt)) => Ok(*receipt),
-            // `RtpRoute::Refuse` never imports recorded RTP; kept typed rather than unreachable.
+            // `RtpRoute::Refuse` never imports recorded RTP or RTSP transcripts; kept typed.
             Ok(FileImport::RecordedRtp(_)) => Err(Box::new(FileIngestFailure {
                 error: FileIngestError::UnsupportedFormat {
                     format: DetectedFileFormat::RtpPlay,
+                },
+                acquisition: None,
+            })),
+            Ok(FileImport::RtspTranscript(_)) => Err(Box::new(FileIngestFailure {
+                error: FileIngestError::UnsupportedFormat {
+                    format: DetectedFileFormat::RtspTranscript,
                 },
                 acquisition: None,
             })),
@@ -2181,6 +2208,28 @@ impl FileIngestAdapter {
             let receipt = import_rtp_snapshot(&request, binding, &file_bytes, cx, deployment)
                 .map_err(|e| FileIngestError::RecordedRtp(Box::new(e)))?;
             return Ok(FileImport::RecordedRtp(Box::new(receipt)));
+        }
+
+        if detected_format == DetectedFileFormat::RtspTranscript {
+            if rtp == RtpRoute::Refuse {
+                return Err(FileIngestError::UnsupportedFormat {
+                    format: DetectedFileFormat::RtspTranscript,
+                });
+            }
+            if let Some(hint) = request.format_hint
+                && hint != FileFormatHint::RtspTranscript
+            {
+                return Err(FileIngestError::FormatConflict {
+                    hint,
+                    detected: detected_format,
+                });
+            }
+            if request.receive_time.is_none() {
+                return Err(FileIngestError::MissingReceiveTime {});
+            }
+            let receipt = import_rtsp_transcript_snapshot(&request, &file_bytes, cx, deployment)
+                .map_err(|e| FileIngestError::RtspTranscript(Box::new(e)))?;
+            return Ok(FileImport::RtspTranscript(Box::new(receipt)));
         }
 
         if let Some(hint) = request.format_hint
@@ -2844,6 +2893,11 @@ impl FileIngestAdapter {
             DetectedFileFormat::RtpPlay => {
                 return Err(FileIngestError::UnsupportedFormat {
                     format: DetectedFileFormat::RtpPlay,
+                });
+            }
+            DetectedFileFormat::RtspTranscript => {
+                return Err(FileIngestError::UnsupportedFormat {
+                    format: DetectedFileFormat::RtspTranscript,
                 });
             }
             DetectedFileFormat::Mp4Avc

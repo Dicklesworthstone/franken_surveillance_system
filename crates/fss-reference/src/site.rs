@@ -30,6 +30,9 @@ pub mod live_probe;
 /// Pure zone containment and dwell-interval reduction (VIT-012, smallest slice).
 pub mod zone_dwell;
 
+/// Source-side payment-zone mask attestation and defense-in-depth decode masking (`VIT-011`).
+pub mod payment_zone;
+
 #[cfg(test)]
 mod tests;
 

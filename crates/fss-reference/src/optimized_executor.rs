@@ -42,18 +42,26 @@ use crate::{ExecBudget, ExecError, ExecOutcome, ScalarExecCx, ScalarExecutor};
 
 #[path = "optimized_executor/conv.rs"]
 mod conv;
+/// Static kernel dispatch decisions and canonical decision-path receipts (FSS-141).
+#[path = "optimized_executor/dispatch_receipt.rs"]
+pub mod dispatch_receipt;
 #[path = "optimized_executor/layout.rs"]
 mod layout;
+
+pub use dispatch_receipt::{
+    DispatchClass, DispatchReason, FUSED_SILU_CONSUMER_LABEL, KERNEL_DISPATCH_RECEIPT_DOMAIN,
+    NodeDispatchDecision, SCALAR_REFERENCE_DIRECT_LABEL, StaticDispatchReceipt,
+};
 #[path = "optimized_executor/matmul.rs"]
 mod matmul;
+#[cfg(test)]
+#[path = "optimized_executor/matmul_tests.rs"]
+mod matmul_tests;
 #[path = "optimized_executor/pointwise.rs"]
 mod pointwise;
 #[cfg(test)]
 #[path = "optimized_executor/tests.rs"]
 mod tests;
-#[cfg(test)]
-#[path = "optimized_executor/matmul_tests.rs"]
-mod matmul_tests;
 
 /// Largest admitted [`ExecThreads`] request. Execution never spawns more scoped threads than
 /// this per kernel, whatever the host reports.
@@ -241,6 +249,7 @@ pub fn optimized_kernel_generation() -> ContentDigest {
     for source in [
         include_bytes!("optimized_executor.rs").as_slice(),
         include_bytes!("optimized_executor/conv.rs").as_slice(),
+        include_bytes!("optimized_executor/dispatch_receipt.rs").as_slice(),
         include_bytes!("optimized_executor/pointwise.rs").as_slice(),
         include_bytes!("optimized_executor/layout.rs").as_slice(),
         include_bytes!("optimized_executor/matmul.rs").as_slice(),
@@ -340,6 +349,7 @@ pub struct OptimizedGraph {
     node_count: usize,
     kernel_generation: ContentDigest,
     digest: ContentDigest,
+    dispatch_receipt: StaticDispatchReceipt,
     resident_bytes: usize,
 }
 
@@ -489,11 +499,22 @@ impl OptimizedGraph {
             }
         }
 
-        let mut fused = vec![false; sorted.len()];
+        let mut fused_into: Vec<Option<String>> = vec![None; sorted.len()];
         let mut steps = Vec::with_capacity(sorted.len());
+        let mut decisions = Vec::with_capacity(sorted.len());
         for (index, node) in sorted.iter().enumerate() {
             cx.checkpoint("optimized:prepare-node")?;
-            if fused[index] {
+            if let Some(producer_id) = &fused_into[index] {
+                decisions.push(NodeDispatchDecision {
+                    node_index: index,
+                    node_id: node.id().to_owned(),
+                    op: node.op(),
+                    step_index: None,
+                    fused_into_node_id: Some(producer_id.clone()),
+                    selected_kernel: FUSED_SILU_CONSUMER_LABEL,
+                    dispatch_class: DispatchClass::FusedIntoProducer,
+                    reason: DispatchReason::FusedConsumerSilu,
+                });
                 continue;
             }
             let outs = &out_ports[index];
@@ -519,68 +540,132 @@ impl OptimizedGraph {
                 Ok(port(node.inputs()[i].as_str())?.shape().dims().to_vec())
             };
             let out_dims = out.shape().dims();
-            let kernel = match node.op() {
+            let (kernel, dispatch_class, reason) = match node.op() {
                 OpCode::Conv2d => {
-                    let prepared = match (
+                    let const_operands = match (
                         node.inputs().get(1).and_then(constant),
                         node.inputs().get(2).map(constant),
                     ) {
-                        (Some(w), bias) if !matches!(bias, Some(None)) => {
-                            conv::PreparedConv::prepare(
+                        (Some(w), bias) if !matches!(bias, Some(None)) => Some((w, bias.flatten())),
+                        _ => None,
+                    };
+                    match const_operands {
+                        None => (
+                            reference(node, graph, &ports)?,
+                            DispatchClass::ScalarReferenceFallback,
+                            DispatchReason::NonConstantConvWeights,
+                        ),
+                        Some((w, bias)) => {
+                            let prepared = conv::PreparedConv::prepare(
                                 node,
                                 port(node.inputs()[0].as_str())?,
                                 (port(node.inputs()[1].as_str())?, w),
-                                bias.flatten(),
+                                bias,
                                 out,
-                            )?
-                        }
-                        _ => None,
-                    };
-                    match prepared {
-                        Some(mut conv) => {
-                            // Fuse bias + SiLU when this output's only use is one SiLU node.
-                            let consumers = uses.get(out.name()).map(Vec::as_slice).unwrap_or(&[]);
-                            if let [only] = consumers
-                                && sorted[*only].op() == OpCode::Silu
-                                && sorted[*only].inputs().len() == 1
-                                && !output_names.contains(&out.name())
-                            {
-                                conv.silu = true;
-                                fused[*only] = true;
-                                output_name = sorted[*only].outputs()[0].clone();
+                            )?;
+                            match prepared {
+                                Some(mut conv) => {
+                                    // Fuse bias + SiLU when this output's only use is one SiLU node.
+                                    let consumers =
+                                        uses.get(out.name()).map(Vec::as_slice).unwrap_or(&[]);
+                                    let reason = if let [only] = consumers
+                                        && sorted[*only].op() == OpCode::Silu
+                                        && sorted[*only].inputs().len() == 1
+                                        && !output_names.contains(&out.name())
+                                    {
+                                        conv.silu = true;
+                                        fused_into[*only] = Some(node.id().to_owned());
+                                        output_name = sorted[*only].outputs()[0].clone();
+                                        DispatchReason::PackedConstantWeightsFusedSilu
+                                    } else {
+                                        DispatchReason::PackedConstantWeights
+                                    };
+                                    step_sources.truncate(1);
+                                    (
+                                        Kernel::Conv(Box::new(conv)),
+                                        DispatchClass::OptimizedKernel,
+                                        reason,
+                                    )
+                                }
+                                None => (
+                                    reference(node, graph, &ports)?,
+                                    DispatchClass::ScalarReferenceFallback,
+                                    DispatchReason::UnsupportedConvGeometry,
+                                ),
                             }
-                            step_sources.truncate(1);
-                            Kernel::Conv(Box::new(conv))
                         }
-                        None => reference(node, graph, &ports)?,
                     }
                 }
-                OpCode::Silu => Kernel::Silu,
-                OpCode::Sigmoid => Kernel::Sigmoid,
-                OpCode::Relu => Kernel::Relu,
+                OpCode::Silu => (
+                    Kernel::Silu,
+                    DispatchClass::OptimizedKernel,
+                    DispatchReason::DirectOptimizedKernel,
+                ),
+                OpCode::Sigmoid => (
+                    Kernel::Sigmoid,
+                    DispatchClass::OptimizedKernel,
+                    DispatchReason::DirectOptimizedKernel,
+                ),
+                OpCode::Relu => (
+                    Kernel::Relu,
+                    DispatchClass::OptimizedKernel,
+                    DispatchReason::DirectOptimizedKernel,
+                ),
                 OpCode::Add | OpCode::Sub | OpCode::Mul | OpCode::Div => {
                     match pointwise::BinaryOp::of(node.op()) {
-                        Some(op) if node.inputs().len() == 2 => Kernel::Binary(
-                            op,
-                            pointwise::Broadcast::new(&in_dims(0)?, &in_dims(1)?, out_dims),
+                        Some(op) if node.inputs().len() == 2 => (
+                            Kernel::Binary(
+                                op,
+                                pointwise::Broadcast::new(&in_dims(0)?, &in_dims(1)?, out_dims),
+                            ),
+                            DispatchClass::OptimizedKernel,
+                            DispatchReason::DirectOptimizedKernel,
                         ),
-                        _ => reference(node, graph, &ports)?,
+                        _ => (
+                            reference(node, graph, &ports)?,
+                            DispatchClass::ScalarReferenceFallback,
+                            DispatchReason::UnsupportedBinaryArity,
+                        ),
                     }
                 }
                 OpCode::MaxPool2d => match pointwise::Pool::new(node, &in_dims(0)?, out_dims)? {
-                    Some(pool) => Kernel::Pool(pool),
-                    None => reference(node, graph, &ports)?,
+                    Some(pool) => (
+                        Kernel::Pool(pool),
+                        DispatchClass::OptimizedKernel,
+                        DispatchReason::DirectOptimizedKernel,
+                    ),
+                    None => (
+                        reference(node, graph, &ports)?,
+                        DispatchClass::ScalarReferenceFallback,
+                        DispatchReason::UnsupportedPoolGeometry,
+                    ),
                 },
                 OpCode::MatMul => {
                     match matmul::PreparedMatMul::prepare(&in_dims(0)?, &in_dims(1)?, out_dims)? {
-                        Some(plan) => Kernel::MatMul(plan),
-                        None => reference(node, graph, &ports)?,
+                        Some(plan) => (
+                            Kernel::MatMul(plan),
+                            DispatchClass::OptimizedKernel,
+                            DispatchReason::TiledBatchedMatMul,
+                        ),
+                        None => (
+                            reference(node, graph, &ports)?,
+                            DispatchClass::ScalarReferenceFallback,
+                            DispatchReason::UnsupportedMatMulGeometry,
+                        ),
                     }
                 }
                 OpCode::Transpose | OpCode::Slice => {
                     match layout::Gather::new(node, &in_dims(0)?, out_dims)? {
-                        Some(g) => Kernel::Gather(g),
-                        None => reference(node, graph, &ports)?,
+                        Some(g) => (
+                            Kernel::Gather(g),
+                            DispatchClass::OptimizedKernel,
+                            DispatchReason::DirectOptimizedKernel,
+                        ),
+                        None => (
+                            reference(node, graph, &ports)?,
+                            DispatchClass::ScalarReferenceFallback,
+                            DispatchReason::UnsupportedLayoutGeometry,
+                        ),
                     }
                 }
                 OpCode::Concat => {
@@ -589,11 +674,23 @@ impl OptimizedGraph {
                         .collect::<Result<_, _>>()?;
                     let refs: Vec<&[usize]> = dims.iter().map(Vec::as_slice).collect();
                     match layout::Concat::new(node, &refs, out_dims)? {
-                        Some(c) => Kernel::Concat(c),
-                        None => reference(node, graph, &ports)?,
+                        Some(c) => (
+                            Kernel::Concat(c),
+                            DispatchClass::OptimizedKernel,
+                            DispatchReason::DirectOptimizedKernel,
+                        ),
+                        None => (
+                            reference(node, graph, &ports)?,
+                            DispatchClass::ScalarReferenceFallback,
+                            DispatchReason::UnsupportedLayoutGeometry,
+                        ),
                     }
                 }
-                OpCode::Reshape | OpCode::Squeeze | OpCode::Unsqueeze => Kernel::Copy,
+                OpCode::Reshape | OpCode::Squeeze | OpCode::Unsqueeze => (
+                    Kernel::Copy,
+                    DispatchClass::OptimizedKernel,
+                    DispatchReason::DirectOptimizedKernel,
+                ),
                 OpCode::Gelu
                 | OpCode::Tanh
                 | OpCode::Sqrt
@@ -601,11 +698,26 @@ impl OptimizedGraph {
                 | OpCode::LayerNorm
                 | OpCode::RMSNorm
                 | OpCode::Softmax
-                | OpCode::Embedding => reference(node, graph, &ports)?,
+                | OpCode::Embedding => (
+                    reference(node, graph, &ports)?,
+                    DispatchClass::ScalarReferenceFallback,
+                    DispatchReason::ReferenceOnlyOperator,
+                ),
             };
             let Some(Source::Slot(output)) = sources.get(&output_name).copied() else {
                 return Err(mismatch(node.id(), node.op().stable_id(), "output slot"));
             };
+            let step_index = steps.len();
+            decisions.push(NodeDispatchDecision {
+                node_index: index,
+                node_id: node.id().to_owned(),
+                op: node.op(),
+                step_index: Some(step_index),
+                fused_into_node_id: None,
+                selected_kernel: kernel.label(),
+                dispatch_class,
+                reason,
+            });
             steps.push(Step {
                 node_id: node.id().to_owned(),
                 op: node.op(),
@@ -646,13 +758,13 @@ impl OptimizedGraph {
         }
 
         let kernel_generation = optimized_kernel_generation();
+        let graph_digest =
+            ContentDigest::sha256(&encode_canonical_model_ir(graph).map_err(ExecError::Ir)?);
         let mut e = CanonicalEncoder::new();
         e.text(OPTIMIZED_EXECUTOR_DOMAIN);
         e.text("plan");
         e.digest(kernel_generation);
-        e.digest(ContentDigest::sha256(
-            &encode_canonical_model_ir(graph).map_err(ExecError::Ir)?,
-        ));
+        e.digest(graph_digest);
         e.u64(constants.len() as u64);
         for (name, values) in constants {
             cx.checkpoint("optimized:prepare-digest")?;
@@ -671,6 +783,13 @@ impl OptimizedGraph {
             e.text(step.kernel.label());
         }
         let digest = ContentDigest::sha256(&e.finish());
+        let dispatch_receipt = StaticDispatchReceipt::seal(
+            KernelBackend::OptimizedCpuV1,
+            kernel_generation,
+            graph_digest,
+            digest,
+            decisions,
+        );
         let resident_bytes = constant_values.iter().map(|v| v.len() * 4).sum::<usize>()
             + steps
                 .iter()
@@ -701,6 +820,7 @@ impl OptimizedGraph {
             node_count: sorted.len(),
             kernel_generation,
             digest,
+            dispatch_receipt,
             resident_bytes,
         })
     }
@@ -719,6 +839,16 @@ impl OptimizedGraph {
     #[must_use]
     pub fn digest(&self) -> ContentDigest {
         self.digest
+    }
+    /// Complete per-node static dispatch and decision-path receipt (`FSS-141`).
+    #[must_use]
+    pub fn dispatch_receipt(&self) -> &StaticDispatchReceipt {
+        &self.dispatch_receipt
+    }
+    /// Domain-separated canonical digest of the static kernel dispatch decision path.
+    #[must_use]
+    pub fn decision_path_digest(&self) -> ContentDigest {
+        self.dispatch_receipt.decision_path_digest()
     }
     /// Number of executed steps per kernel label (fused SiLU nodes do not form steps).
     #[must_use]

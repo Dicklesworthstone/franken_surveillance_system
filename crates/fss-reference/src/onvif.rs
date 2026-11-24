@@ -21,7 +21,13 @@ pub mod control;
 pub mod http;
 /// Immutable owner-attributed vendor-event imports and independent retained-source verification.
 pub mod metadata;
+/// Two-phase, leased, immutable-generation ONVIF Profile T Media2 configuration engine (FSS-045).
+pub mod profile_t;
+/// Two-phase, leased, keepout-enforced ONVIF PTZ effect coordinator (FSS-050).
+pub mod ptz_lease;
 /// Bounded native event subscriptions under explicit lifecycle and transport authority.
 pub mod pullpoint;
+/// Capability-scoped, CIDR-bounded, anti-SSRF ONVIF WS-Discovery state machine & live probe (FSS-043).
+pub mod scoped_discovery;
 pub mod snapshot;
 pub mod wire;

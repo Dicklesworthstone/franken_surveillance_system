@@ -1,0 +1,72 @@
+{
+  "schema": "fss.media_fixture.manifest.v1",
+  "family": "onvif",
+  "note": "Zero-secret synthetic ONVIF WS-Discovery and SOAP 1.2 protocol fixtures for FSS-051.",
+  "generator": "fss-reference::onvif::fixture_corpus",
+  "generator_version": "1.0.0",
+  "fixtures": [
+    {
+      "name": "ws_discovery_probe_match_valid.xml",
+      "format": "ws-discovery-probe-match",
+      "variant": "valid_onvif_camera",
+      "sha256": "2a601181aa980c03696b4e978e91b305d474b585203f474fcab59f9bc5825809",
+      "byte_len": 514
+    },
+    {
+      "name": "ws_discovery_probe_match_ssrf_metadata.xml",
+      "format": "ws-discovery-probe-match",
+      "variant": "adversarial_ssrf_metadata",
+      "sha256": "dc196457a1b5c52bd54329b85b29feb6d7b6a825a40ae620ee39d4c109222a45",
+      "byte_len": 468
+    },
+    {
+      "name": "media1_get_capabilities_response.xml",
+      "format": "onvif-soap-media1",
+      "variant": "get_capabilities",
+      "sha256": "9f8bf2840444fd38671b5380b8751705ed2a4e917bbd5a8777b17acd58991da9",
+      "byte_len": 607
+    },
+    {
+      "name": "media1_get_profiles_response.xml",
+      "format": "onvif-soap-media1",
+      "variant": "get_profiles_h264",
+      "sha256": "8a2634113691788c189d435af37b92929c70767fe938fb6de96990c02beaed34",
+      "byte_len": 663
+    },
+    {
+      "name": "media1_get_stream_uri_response.xml",
+      "format": "onvif-soap-media1",
+      "variant": "get_stream_uri",
+      "sha256": "650dacc7a791dd1c14de58e43c24edcb42615a391ec0c46a590d7d015267cf9a",
+      "byte_len": 600
+    },
+    {
+      "name": "media2_get_services_response.xml",
+      "format": "onvif-soap-media2",
+      "variant": "get_services",
+      "sha256": "7eec4cf0b5fcb8efa20d150ef8686ac9d233faa21bd4a0dc0eda3d55f7a20c24",
+      "byte_len": 619
+    },
+    {
+      "name": "media2_get_profiles_hevc_response.xml",
+      "format": "onvif-soap-media2",
+      "variant": "get_profiles_h265",
+      "sha256": "d1f5893bb61b54a83081f7afa8994d433bf092fb7cc29a4aa0f8f62737c8fc6b",
+      "byte_len": 682
+    },
+    {
+      "name": "get_system_date_and_time_response.xml",
+      "format": "onvif-soap-device",
+      "variant": "get_system_date_and_time",
+      "sha256": "268a6f1cb321b71967fb6060c6eeba277ea95d149650e2d4e82f6ad99f32cbcd",
+      "byte_len": 656
+    },
+    {
+      "name": "soap_fault_not_authorized.xml",
+      "format": "onvif-soap-fault",
+      "variant": "not_authorized",
+      "sha256": "7a210a665d7658f065935a2bd0816f34ca510f9463bcf3b6a8ec421fffff86eb",
+      "byte_len": 538
+    }
+  ]
+}

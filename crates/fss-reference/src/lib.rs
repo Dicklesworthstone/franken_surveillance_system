@@ -17,14 +17,16 @@ mod adapter_onvif_t;
 mod adapter_replay;
 mod adapter_rtsp_row;
 mod adapter_s3_import;
-mod adapter_uvc;
+pub mod adapter_uvc;
+pub mod adapter_uvc_mode;
+pub mod adapter_uvc_session;
 mod adapter_wyze;
-/// Read-only `session.follow` (AOP-004): meaningful deltas since an earlier committed anchor.
-pub mod agent_follow;
-/// Exact H0/H1 event metadata descriptors for durable session-bound evidence hydration.
-pub mod agent_event_hydration;
 /// Exact adjacent event-revision changes under current immutable metadata authority.
 pub mod agent_event_changes;
+/// Exact H0/H1 event metadata descriptors for durable session-bound evidence hydration.
+pub mod agent_event_hydration;
+/// Read-only `session.follow` (AOP-004): meaningful deltas since an earlier committed anchor.
+pub mod agent_follow;
 pub mod agent_footage;
 pub mod agent_localizations;
 /// Canonical read-only ONVIF vendor-claim interpretation over exact retained sources.
@@ -41,8 +43,8 @@ pub mod agent_recording_context;
 pub mod agent_recordings;
 /// Bounded metadata discovery of retained detector and screened-zone report handles.
 pub mod agent_report_catalog;
-pub mod agent_sources;
 pub mod agent_session;
+pub mod agent_sources;
 /// Source-verified observations from an exact retained detector report and tracking recipe.
 pub mod agent_tracks;
 mod alert;
@@ -52,10 +54,10 @@ pub mod alert_control;
 pub mod alert_reconcile;
 /// Shared bounded immutable custody reads for retained source consumers.
 pub mod retained_source;
-/// The reader trait itself, re-exported so in-crate consumers can name it as `crate::RetainedSource`.
-pub use retained_source::RetainedSource;
 /// Native HTTP alert relay with durable-before-send commitment and explicit outcomes.
 pub use alert::webhook;
+/// The reader trait itself, re-exported so in-crate consumers can name it as `crate::RetainedSource`.
+pub use retained_source::RetainedSource;
 
 mod bundle;
 /// Full-camera screened, per-zone coverage proposals; no effect authority.
@@ -83,6 +85,8 @@ pub mod deployment_status;
 pub mod discovery;
 pub mod doctor;
 mod durable_effect;
+/// Bounded pure-Rust encode and rendition kernels (FSS-055).
+pub mod encode_rendition;
 mod encoded_fixture;
 mod error;
 pub mod evaluation;
@@ -105,6 +109,8 @@ mod hydration;
 /// Scalar image resize/color/normalize reference kernels (FSS-122).
 pub mod image_kernels;
 pub mod ingest;
+/// Bounded, generation-pinned, pressure-aware live preview fan-out (FSS-057).
+pub mod live_preview_fanout;
 mod meaningful_delta;
 pub mod media_fixture;
 mod model;
@@ -122,6 +128,8 @@ pub mod plan_obligation_graph;
 pub mod planned_scalar;
 mod policy;
 pub mod preprocess;
+/// Fused model preprocessing and dense-head postprocessing laws (FSS-143).
+pub mod preprocess_postprocess_fusion;
 pub mod reference_deployment;
 /// Retained screened movie derivatives and exact local reviewer access/revocation.
 pub mod review_media;
@@ -131,8 +139,18 @@ pub mod scalar_executor;
 pub mod site;
 /// Bounded measurement of recorded native protocol evidence for site onboarding.
 pub mod site_probe;
+/// Deterministic `SLO-AGENT-001` initial-answer token/latency & resumable-refinement qualification & `GATE-110` verifier (`fss-x4a.30.62`).
+pub mod slo_agent_001;
+/// Deterministic `SLO-AGENT-FOLLOW-001` subscribed delta latency & protected-delta non-coalescing qualification & `GATE-115` verifier (`fss-x4a.30.74`).
+pub mod slo_agent_follow_001;
+/// Deterministic `SLO-AGENT-HANDOFF-001` handoff/resume drift-matrix qualification & `GATE-115` verifier (`fss-x4a.30.76`).
+pub mod slo_agent_handoff_001;
 /// Deterministic `SLO-DELETE-001` deletion-closure deadline & legal-hold qualification & `GATE-120` verifier (`fss-x4a.30.72`).
 pub mod slo_delete_001;
+/// Deterministic `SLO-ALERT-001` alert-dispatch latency & separate-delivery qualification & `GATE-060` verifier (`fss-x4a.30.60`).
+pub mod slo_alert_001;
+/// Deterministic `SLO-LIVE-001` glass-to-glass live-proxy latency qualification & `GATE-020` verifier (`fss-x4a.30.58`).
+pub mod slo_live_001;
 mod situation;
 mod situation_guard;
 mod situation_sections;
@@ -354,8 +372,9 @@ pub use model_receipt::{
     execute_and_record_receipt,
 };
 pub use optimized_executor::{
-    ExecThreads, ExecThreadsError, KernelBackend, MAX_EXEC_THREADS, OptimizedGraph,
-    OptimizedRunReport,
+    DispatchClass, DispatchReason, ExecThreads, ExecThreadsError, FUSED_SILU_CONSUMER_LABEL,
+    KERNEL_DISPATCH_RECEIPT_DOMAIN, KernelBackend, MAX_EXEC_THREADS, NodeDispatchDecision,
+    OptimizedGraph, OptimizedRunReport, SCALAR_REFERENCE_DIRECT_LABEL, StaticDispatchReceipt,
 };
 pub use outcome::{
     ALERT_OUTCOME_FAMILY, ReferenceAlertOutcome, ReferenceAlertOutcomeReceipt,
@@ -369,11 +388,12 @@ pub use packet_fault::{
     inject_stream,
 };
 pub use policy::{
-    COVERAGE_ANALYSIS_INCOMPLETE, COVERAGE_WITNESS_NOT_CERTIFYING, ReferenceEventReceipt,
-    ReferenceModelObservation, ReferenceModelResult, ReferencePolicyAction,
+    CALIBRATED_UNKNOWN_PRESENCE_POLICY, COVERAGE_ANALYSIS_INCOMPLETE,
+    COVERAGE_WITNESS_NOT_CERTIFYING, CalibratedModelObservation, CalibratedPolicyDecision,
+    ReferenceEventReceipt, ReferenceModelObservation, ReferenceModelResult, ReferencePolicyAction,
     ReferencePolicyDecision, ZoneEntryCorroboration, ZoneEntryWitness, evaluate_unknown_presence,
-    evaluate_unknown_presence_over_coverage, evaluate_zone_entry_corroboration,
-    policy_decision_path, publish_reference_event,
+    evaluate_unknown_presence_calibrated, evaluate_unknown_presence_over_coverage,
+    evaluate_zone_entry_corroboration, policy_decision_path, publish_reference_event,
 };
 pub use reference_deployment::{
     DEPLOYMENT_CANCEL_STAGES, DEPLOYMENT_LAYOUT_FILENAME, DEPLOYMENT_LAYOUT_FORMAT_VERSION,
