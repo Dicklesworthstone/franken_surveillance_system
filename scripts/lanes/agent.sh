@@ -7,6 +7,13 @@ cd "$ROOT"
 TOOLCHAIN="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml 2>/dev/null || true)"
 if [[ -n "$TOOLCHAIN" ]]; then RUN=(rustup run "$TOOLCHAIN"); else RUN=(); fi
 "${RUN[@]}" cargo --offline test -q -p fss-core \
+  --test provenance_contract \
+  --test derived_belief_contract \
+  --test context_pack_and_compression_receipt_contract \
+  --test context_metadata_identity_contract \
+  --test context_expansion_metadata_contract \
+  --test context_expansion_binding_contract \
+  --test slo_agent_compression_001_qualification_contract \
   --test semantic_hydration_contract \
   --test hydration_admission_contract \
   --test hydration_availability_contract \

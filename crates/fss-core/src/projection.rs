@@ -10,6 +10,27 @@ use crate::{
 
 const MAX_CONTEXT_ITEMS: usize = 1_024;
 const MAX_TEXT_BYTES: usize = 16 * 1_024;
+const MAX_CONTEXT_ITEM_BASIS: usize = 256;
+const MAX_CONTEXT_ITEM_EXPANSION_HANDLES: usize = 64;
+const MAX_SCHEMA_TOKEN_ID_BYTES: usize = 256;
+const MAX_SCHEMA_LABEL_BYTES: usize = 1_024;
+
+/// Validates the JSON Schema token-identifier grammar `^[A-Za-z0-9][A-Za-z0-9:._+/-]*$`
+/// within `1..=max_len` bytes (`schemas/semantic_context_pack.v1.json`,
+/// `schemas/semantic_compression_receipt.v1.json`).
+#[must_use]
+pub(crate) fn is_schema_token_id(value: &str, max_len: usize) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.is_empty() || bytes.len() > max_len {
+        return false;
+    }
+    if !bytes[0].is_ascii_alphanumeric() {
+        return false;
+    }
+    bytes[1..].iter().all(|&b| {
+        b.is_ascii_alphanumeric() || matches!(b, b':' | b'.' | b'_' | b'+' | b'/' | b'-')
+    })
+}
 
 /// Coarse pressure class used to make resource-driven degradation explicit.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -365,15 +386,24 @@ pub struct ContextItem {
 }
 
 impl ContextItem {
-    /// Validates one bounded context item.
+    /// Validates one bounded context item against `schemas/semantic_context_pack.v1.json`.
     pub fn validate(&self) -> Result<(), ContractError> {
-        if self.item_id.is_empty()
+        if !is_schema_token_id(&self.item_id, MAX_SCHEMA_TOKEN_ID_BYTES)
             || self.kind.is_empty()
+            || self.kind.len() > MAX_SCHEMA_LABEL_BYTES
             || self.content.is_empty()
             || self.content.len() > MAX_TEXT_BYTES
             || self.basis.is_empty()
-            || self.basis.iter().any(|value| value.is_empty())
-            || self.expansion_handles.iter().any(|value| value.is_empty())
+            || self.basis.len() > MAX_CONTEXT_ITEM_BASIS
+            || self
+                .basis
+                .iter()
+                .any(|value| !is_schema_token_id(value, MAX_SCHEMA_TOKEN_ID_BYTES))
+            || self.expansion_handles.len() > MAX_CONTEXT_ITEM_EXPANSION_HANDLES
+            || self
+                .expansion_handles
+                .iter()
+                .any(|value| !is_schema_token_id(value, MAX_SCHEMA_TOKEN_ID_BYTES))
         {
             return Err(ContractError::EvidenceRequired);
         }
@@ -485,10 +515,10 @@ impl SemanticContextPack {
         ContentDigest::sha256(&encoder.finish())
     }
 
-    /// Validates ordering, token accounting, and content identity.
+    /// Validates ordering, token accounting, schema bounds, and content identity.
     pub fn verify(&self) -> Result<(), ContractError> {
         self.validate_body()?;
-        if self.pack_digest != self.computed_digest() {
+        if self.pack_digest.is_laboratory() || self.pack_digest != self.computed_digest() {
             return Err(ContractError::DigestMismatch);
         }
         Ok(())
@@ -501,13 +531,19 @@ impl SemanticContextPack {
     }
 
     fn validate_body(&self) -> Result<(), ContractError> {
-        if self.pack_id.is_empty()
-            || self.view_id.is_empty()
-            || self.compression_receipt_id.is_empty()
+        if !is_schema_token_id(&self.pack_id, MAX_SCHEMA_TOKEN_ID_BYTES)
+            || !is_schema_token_id(&self.view_id, MAX_SCHEMA_TOKEN_ID_BYTES)
+            || !is_schema_token_id(&self.compression_receipt_id, MAX_SCHEMA_TOKEN_ID_BYTES)
+            || self.anchor.site_lineage.is_empty()
+            || self.situation_fingerprint.is_laboratory()
+            || self.created_at.0 < 0
             || self.contract_basis.semantic_protocol != "fss/1"
             || self.items.is_empty()
             || self.items.len() > MAX_CONTEXT_ITEMS
-            || self.continuation.as_deref().is_some_and(str::is_empty)
+            || self
+                .continuation
+                .as_deref()
+                .is_some_and(|value| !is_schema_token_id(value, MAX_SCHEMA_TOKEN_ID_BYTES))
             || self.token_count != reference_token_count(&self.items)
         {
             return Err(ContractError::EvidenceRequired);

@@ -3943,3 +3943,150 @@ fn canonical_content_identity_controls_laundering_fss_gefi6() -> Result<(), Box<
     }
     Ok(())
 }
+
+/// Exhaustive contract pin for registry rows `PROV-002`..`PROV-006` (`fss-x4a.30.83.11..15`):
+/// verifies exact normative ID/spelling/meaning, wire tags 2..=6 round-trip, irreversible-effect
+/// authorization partition, complete 7-target `may_launder_evidence_into` matrix + live
+/// `KnowledgeCell::verify_no_evidence_laundering` enforcement, and `PROV-002` `DerivedBelief`
+/// receipt binding over named canonical inputs, registered algorithm, and generation.
+#[test]
+fn test_prov_002_through_006_complete_row_semantics_laundering_matrix_and_wire_tags()
+-> Result<(), Box<dyn Error>> {
+    use ProvenanceClass::{
+        Derived, Observed, OperatorAsserted, Policy, Predicted, Remembered, VendorClaimed,
+    };
+
+    type ProvRowSpec<'a> = (
+        ProvenanceClass,
+        &'a str,
+        &'a str,
+        u8,
+        bool,
+        &'a [ProvenanceClass],
+    );
+    let rows: [ProvRowSpec<'_>; 5] = [
+        (
+            Derived,
+            "PROV-002",
+            "derived",
+            2,
+            false,
+            &[Observed],
+        ),
+        (
+            Predicted,
+            "PROV-003",
+            "predicted",
+            3,
+            false,
+            &[
+                Observed,
+                Derived,
+                Remembered,
+                OperatorAsserted,
+                VendorClaimed,
+                Policy,
+            ],
+        ),
+        (
+            Remembered,
+            "PROV-004",
+            "remembered",
+            4,
+            false,
+            &[Observed, Derived, OperatorAsserted, Policy],
+        ),
+        (OperatorAsserted, "PROV-005", "operator_asserted", 5, true, &[]),
+        (
+            VendorClaimed,
+            "PROV-006",
+            "vendor_claimed",
+            6,
+            false,
+            &[Observed, Derived, OperatorAsserted, Policy],
+        ),
+    ];
+
+    let shared_evidence = ContentDigest::sha256(b"prov-002-006-shared-evidence-root");
+    let fresh_evidence = ContentDigest::sha256(b"prov-002-006-fresh-evidence-root");
+
+    for (prov, expected_id, expected_name, expected_code, expected_auth, forbidden_targets) in rows
+    {
+        assert_eq!(prov.id(), expected_id);
+        assert_eq!(prov.as_str(), expected_name);
+        assert!(!prov.meaning().trim().is_empty());
+        assert_eq!(ProvenanceClass::from_id(expected_id)?, prov);
+        assert_eq!(ProvenanceClass::from_name(expected_name)?, prov);
+        assert_eq!(ProvenanceClass::from_str(expected_name)?, prov);
+        assert_eq!(
+            ProvenanceClass::from_str(expected_id),
+            Err(ContractError::InvalidIdentifier)
+        );
+        assert_eq!(prov.to_code(), expected_code);
+        assert_eq!(ProvenanceClass::from_code(expected_code)?, prov);
+        assert_eq!(prov.may_authorize_irreversible_effect(), expected_auth);
+
+        // Check every single target in ALL_CLASSES for both the matrix predicate AND live cell check.
+        let prior = class_cell(&format!("claim:matrix:{expected_name}"), prov, vec![shared_evidence])?;
+        for target in ALL_CLASSES {
+            let should_launder = forbidden_targets.contains(&target);
+            assert_eq!(
+                prov.may_launder_evidence_into(target),
+                should_launder,
+                "laundering matrix mismatch for {expected_id} -> {}",
+                target.id()
+            );
+            let reused = class_cell(
+                &format!("claim:matrix:reused:{expected_name}:{}", target.as_str()),
+                target,
+                vec![shared_evidence, fresh_evidence],
+            )?;
+            if should_launder {
+                assert_eq!(
+                    reused.verify_no_evidence_laundering(&prior),
+                    Err(ContractError::EvidenceLaunderingDetected),
+                    "expected laundering refusal for {expected_id} -> {}",
+                    target.id()
+                );
+            } else {
+                assert_eq!(
+                    reused.verify_no_evidence_laundering(&prior),
+                    Ok(()),
+                    "unexpected laundering refusal for {expected_id} -> {}",
+                    target.id()
+                );
+            }
+        }
+    }
+
+    // PROV-002 specific: DerivedBelief deterministically binds named canonical inputs,
+    // registered algorithm identity, and generation into its receipt, and never authorizes effects.
+    let anchor = LedgerAnchor::genesis("site:prov-002-binding");
+    let base_params = DerivedBeliefParams {
+        belief_id: "belief:prov002:track:001".to_owned(),
+        anchor: anchor.clone(),
+        generation: Generation::from_u64(3),
+        algorithm_id: "alg:kalman-assoc:v2".to_owned(),
+        statement: "Track fused deterministically from canonical observations.".to_owned(),
+        knowledge_state: KnowledgeState::Estimated,
+        provenance: Derived,
+        uncertainty: BeliefInterval::new(750_000, 900_000)?,
+        supporting_evidence: vec![shared_evidence],
+        contradictions: vec![],
+        derivation_receipt: ContentDigest::sha256(b"placeholder"),
+    }
+    .with_computed_receipt()?;
+    let b1 = DerivedBelief::new(base_params.clone())?;
+    let mut alt_alg = base_params.clone();
+    alt_alg.algorithm_id = "alg:kalman-assoc:v3".to_owned();
+    let b2 = DerivedBelief::new(alt_alg.with_computed_receipt()?)?;
+    assert_ne!(b1.derivation_receipt(), b2.derivation_receipt());
+    let mut alt_gen = base_params;
+    alt_gen.generation = Generation::from_u64(4);
+    let b3 = DerivedBelief::new(alt_gen.with_computed_receipt()?)?;
+    assert_ne!(b1.derivation_receipt(), b3.derivation_receipt());
+    let cell = b1.to_knowledge_cell(&anchor)?;
+    assert_eq!(cell.provenance(), Derived);
+    assert!(!cell.is_irreversible_effect_premise(TimestampNs(1_000)));
+    Ok(())
+}
