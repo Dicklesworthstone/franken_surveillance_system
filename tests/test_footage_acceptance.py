@@ -426,10 +426,11 @@ class TestFootageAcceptance(unittest.TestCase):
         srv = LoopbackRtspServer(mode="reject_auth", pictures=12)
         srv.start()
         try:
-            with tempfile.TemporaryDirectory() as td:
+            with self._fast_tmpdir() as td:
                 tmp = Path(td)
                 cred = self._write_cred(tmp, user="wrong", password="wrong")
                 out_json = tmp / "badauth.json"
+                work_dir = tmp / "work"
                 rc = fa.main([
                     "--camera-id", "badauth-cam",
                     "--family", "wyze-hl_cam4",
@@ -442,6 +443,7 @@ class TestFootageAcceptance(unittest.TestCase):
                     "--frame-duration-ticks", "3600",
                     "--ssrc", "7",
                     "--capture-timeout-ms", "5000",
+                    "--keep-artifacts", str(work_dir),
                     "--out", str(out_json),
                 ])
                 self.assertEqual(rc, 1)
@@ -457,10 +459,11 @@ class TestFootageAcceptance(unittest.TestCase):
         srv = LoopbackRtspServer(mode="drop_midstream", pictures=12)
         srv.start()
         try:
-            with tempfile.TemporaryDirectory() as td:
+            with self._fast_tmpdir() as td:
                 tmp = Path(td)
                 cred = self._write_cred(tmp)
                 out_json = tmp / "drop.json"
+                work_dir = tmp / "work"
                 rc = fa.main([
                     "--camera-id", "drop-cam",
                     "--family", "wyze-hl_cam4",
@@ -473,6 +476,7 @@ class TestFootageAcceptance(unittest.TestCase):
                     "--frame-duration-ticks", "3600",
                     "--ssrc", "7",
                     "--capture-timeout-ms", "5000",
+                    "--keep-artifacts", str(work_dir),
                     "--out", str(out_json),
                 ])
                 self.assertEqual(rc, 1)

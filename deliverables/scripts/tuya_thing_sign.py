@@ -285,7 +285,7 @@ def api_call(
     """Full et=3 api.json round trip with a fresh sign, mimicking the app's envelope."""
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
     ident = {
-        "clientId": "7hvgpakg784c3pj5qe3e",
+        "clientId": os.environ.get("FSS_SIGN_APPID") or os.environ.get("CLIENT_ID") or "7hvgpakg784c3pj5qe3e",
         "appVersion": "5.10.12",
         "ttid": "android",
         "os": "Android",
@@ -362,12 +362,22 @@ def main() -> int:
         print(json.dumps(classify_gateway_response(doc), indent=2))
         return 0
     if a[0] == "call":
+        if len(a) < 2:
+            print("usage: tuya_thing_sign.py call <action> [<postData-json>] [<sid>]", file=sys.stderr)
+            return 2
         action = a[1]
         post = json.loads(a[2]) if len(a) > 2 else {}
         sid = a[3] if len(a) > 3 else None
-        print(json.dumps(api_call(action, post, sid=sid), indent=1)[:4000])
+        resp = api_call(action, post, sid=sid)
+        print(json.dumps(resp, indent=1)[:4000])
+        if resp.get("success") is not True:
+            print(f"gateway diagnosis: {json.dumps(classify_gateway_response(resp))}", file=sys.stderr)
+            return 1
         return 0
     if a[0] == "canon":
+        if len(a) < 2:
+            print("usage: tuya_thing_sign.py canon <json-map>", file=sys.stderr)
+            return 2
         params = json.loads(a[1])
         print(canonical(params))
         return 0

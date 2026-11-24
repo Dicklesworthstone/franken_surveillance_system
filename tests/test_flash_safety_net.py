@@ -375,7 +375,7 @@ class TestSafetyNetUnit(unittest.TestCase):
                 safety_net._write_proc_mtd(proc_mtd, thingino_shifted)
 
                 with tarfile.open(receipt["capsule_path"], "r") as tf:
-                    tf.extractall(extract_dir)
+                    safety_net._safe_extractall(tf, extract_dir)
                 rest_bb = os.path.join(extract_dir, "Upgrade", "busybox")
                 os.chmod(rest_bb, 0o755)
                 bb_wrap = os.path.join(extract_dir, "bb_wrap.sh")

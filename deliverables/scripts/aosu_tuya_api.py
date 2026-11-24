@@ -107,14 +107,6 @@ def bmp_byte(canon: str) -> int:
     return data[(h % len(data)) // 2 % len(data)]
 
 
-def _harness_kwargs() -> dict[str, Any]:
-    kw: dict[str, Any] = {
-        "appid_override": _resolved_appid(),
-        "seed_override": _resolved_seed(),
-    }
-    return kw
-
-
 def enc_key(request_id: str, ecode: str | None) -> bytes:
     r = tts._docker_run(
         ["java", "-cp", "/w/out", "Run", "enc", request_id, ecode or ""],
