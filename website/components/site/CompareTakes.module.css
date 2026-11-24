@@ -1,0 +1,242 @@
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem 0.9rem;
+  margin-bottom: 0.95rem;
+}
+
+.group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.42rem;
+  min-width: 0;
+}
+
+.chip {
+  appearance: none;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(18, 24, 28, 0.78);
+  color: rgba(232, 238, 242, 0.86);
+  padding: 0.42rem 0.72rem;
+  border-radius: 999px;
+  font-size: 0.79rem;
+  cursor: pointer;
+}
+
+.chipActive {
+  border-color: #d8f47b;
+  background: rgba(216, 244, 123, 0.16);
+  color: #ffffff;
+}
+
+.playBtn {
+  appearance: none;
+  border: 1px solid #a4d7d4;
+  background: rgba(164, 215, 212, 0.2);
+  color: #f0fdfc;
+  padding: 0.42rem 0.78rem;
+  border-radius: 999px;
+  font-size: 0.79rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.figWrap {
+  min-width: 0;
+}
+
+.splitGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.95rem;
+  margin-bottom: 1rem;
+}
+
+.singleGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  max-width: 680px;
+  margin-bottom: 1rem;
+}
+
+.takeCard {
+  min-width: 0;
+  padding: 0.8rem;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(14, 19, 22, 0.8);
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  overflow-wrap: anywhere;
+}
+
+.takeEarlier {
+  border-top: 3px solid #eb7676;
+}
+
+.takeCurrent {
+  border-top: 3px solid #a4d7d4;
+}
+
+.takeHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.45rem;
+}
+
+.takeTag {
+  display: block;
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: #f3f6f8;
+}
+
+.takeImport {
+  margin: 0.16rem 0 0;
+  font-size: 0.76rem;
+  color: rgba(210, 220, 228, 0.78);
+}
+
+.mediaStage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 7px;
+  overflow: hidden;
+  background: #0b0f12;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.media {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.mediaPixel {
+  image-rendering: pixelated;
+}
+
+.boxSvg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.evPanel {
+  padding: 0.65rem 0.75rem;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.evSummary {
+  margin: 0 0 0.45rem;
+  font-size: 0.8rem;
+  color: #eef3f6;
+}
+
+.detList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  font-size: 0.76rem;
+}
+
+.detOk {
+  color: #d6ebe9;
+}
+
+.detWarn {
+  color: #ffb4b4;
+}
+
+.emptyDet {
+  margin: 0;
+  font-size: 0.76rem;
+  color: rgba(210, 220, 228, 0.74);
+}
+
+.proofLinks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 0.75rem;
+  font-size: 0.75rem;
+  margin-top: auto;
+  padding-top: 0.4rem;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.proofLinks a {
+  color: #a4d7d4;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.tableScroll {
+  width: 100%;
+  overflow-x: auto;
+  margin-bottom: 0.7rem;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.81rem;
+  min-width: 560px;
+}
+
+.table th,
+.table td {
+  text-align: left;
+  vertical-align: top;
+  padding: 0.55rem 0.65rem;
+  border-top: 1px solid rgba(255, 255, 255, 0.09);
+  color: rgba(232, 238, 242, 0.88);
+}
+
+.table th {
+  border-top: 0;
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: rgba(206, 216, 224, 0.72);
+}
+
+.sub {
+  margin-top: 0.15rem;
+  font-size: 0.74rem;
+  color: rgba(200, 212, 220, 0.7);
+}
+
+.warnText {
+  color: #ffb4b4;
+}
+
+.manifestRow {
+  margin: 0;
+  font-size: 0.78rem;
+  color: rgba(214, 224, 232, 0.78);
+}
+
+.manifestRow a {
+  color: #a4d7d4;
+  text-decoration: underline;
+}
+
+@media (max-width: 860px) {
+  .splitGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

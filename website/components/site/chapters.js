@@ -46,6 +46,7 @@ export const CHAPTERS = [
       ["belief", "A probability in pieces"],
       ["inference-budget", "Buy a second inference"],
       ["wildlife-unclassified", "Why the raccoon went unclassified"],
+      ["compare-takes", "Compare two performances of the same pass"],
     ],
   },
   {

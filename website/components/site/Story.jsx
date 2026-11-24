@@ -5,6 +5,7 @@ import { readEvidenceRead } from "../../lib/watch/evidence-read.mjs";
 import { readHandoffChange } from "../../lib/watch/handoff-change.mjs";
 import { readInferenceBudget } from "../../lib/watch/inference-budget.mjs";
 import { readWildlifeUnclassified } from "../../lib/watch/wildlife-unclassified.mjs";
+import { readCompareTakes } from "../../lib/watch/compare-takes.mjs";
 import { readNightDigest } from "../../lib/watch/night-digest.mjs";
 import { readPrivateExport } from "../../lib/watch/private-export.mjs";
 import { readContactSheet } from "../../lib/watch/contact-sheet.mjs";
@@ -19,6 +20,7 @@ import FilmFrame from "./FilmFrame";
 import HandoffChange from "./HandoffChange";
 import InferenceBudget from "./InferenceBudget";
 import WildlifeUnclassified from "./WildlifeUnclassified";
+import CompareTakes from "./CompareTakes";
 import LightsWipe from "./LightsWipe";
 import { AlertRun, Briefing, CoverageRuns, Custody, Detector, FusionRuns, Matches } from "./Measured";
 import NightDigest from "./NightDigest";
@@ -401,6 +403,13 @@ export default function Story({ summary, story, native, architecture, status }) 
           replay={readWildlifeUnclassified(
             join(process.cwd(), "public/watch/wildlife-unclassified"),
             join(process.cwd(), "public/evidence"),
+          )}
+        />
+
+        <CompareTakes
+          replay={readCompareTakes(
+            join(process.cwd(), "public/watch/compare-takes"),
+            join(process.cwd(), "public/court"),
           )}
         />
       </Chapter>

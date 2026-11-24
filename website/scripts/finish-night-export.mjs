@@ -11,6 +11,7 @@ import { readHandoffChange } from "../lib/watch/handoff-change.mjs";
 import { readInferenceBudget } from "../lib/watch/inference-budget.mjs";
 import { readWildlifeUnclassified } from "../lib/watch/wildlife-unclassified.mjs";
 import { readContactSheet } from "../lib/watch/contact-sheet.mjs";
+import { readCompareTakes } from "../lib/watch/compare-takes.mjs";
 import { readNightDigest } from "../lib/watch/night-digest.mjs";
 import { readPrivateExport } from "../lib/watch/private-export.mjs";
 import { readSurveyMarks } from "../lib/watch/survey-marks.mjs";
@@ -54,6 +55,10 @@ const contactSheet = readContactSheet(join(out, "watch/contact-sheet"), join(out
 const contactPanels = (html.match(/<section\b[^>]*>/g) ?? []).filter(tag => tag.includes(' id="contact-sheet"'));
 assert.ok(contactPanels.length === 1 && contactPanels[0].includes(` data-contact-sheet-digest="${contactSheet.digest}"`),
   "Rendered contact-sheet exhibit and exported native contact-sheet receipts belong to different generations");
+const compareTakes = readCompareTakes(join(out, "watch/compare-takes"), join(out, "court"));
+const comparePanels = (html.match(/<section\b[^>]*>/g) ?? []).filter(tag => tag.includes(' id="compare-takes"'));
+assert.ok(comparePanels.length === 1 && comparePanels[0].includes(` data-compare-takes-digest="${compareTakes.digest}"`),
+  "Rendered compare-takes exhibit and exported native court-take receipts belong to different generations");
 const surveyMarks = readSurveyMarks(join(out, "watch/survey-marks"));
 const surveyPanels = (html.match(/<section\b[^>]*>/g) ?? []).filter(tag => tag.includes(' id="survey-marks"'));
 assert.ok(surveyPanels.length === 1 && surveyPanels[0].includes(` data-survey-marks-digest="${surveyMarks.digest}"`),

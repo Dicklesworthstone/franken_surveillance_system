@@ -1,0 +1,220 @@
+{
+  "schema": "fss.juniper_compare_takes.v1",
+  "site": "site:juniper-demo",
+  "sensor": "sensor:garden",
+  "stream": "stream:court-garden",
+  "cameraPose": {
+    "name": "Garden",
+    "identicalAcrossTakes": true,
+    "parameters": {
+      "name": "Bounce pass",
+      "style": "bounce",
+      "spacing": 4.2,
+      "speed": 4.8,
+      "rebound": 0.82,
+      "height": 1.8
+    },
+    "sceneObjects": [
+      "two adult players",
+      "basketball",
+      "courtyard furnishings"
+    ]
+  },
+  "nativeFps": 4,
+  "filmFps": 24,
+  "durationSeconds": 4.0,
+  "nativeDimensions": [
+    160,
+    90
+  ],
+  "filmDimensions": [
+    896,
+    504
+  ],
+  "defaultStopSeconds": 1.75,
+  "defaultStopSegment": 7,
+  "compareSegments": [
+    4,
+    7
+  ],
+  "detectorPackage": {
+    "modelId": "MOD-YOLOXNANO-001",
+    "generation": "model:yolox-nano:coco80:416:onnx-0.1.1rc0:fss-ir-v1:f32:g1",
+    "packageDigest": "sha256:5b6568750faa375de3742e5eb310fbd4e22ff26e1ba727f193b79ab984a68c74"
+  },
+  "sourceReferences": {
+    "earlierSourceSha256": "ba48605c877c4e139ce918d71da6e60a84ce9239cb4964ec80e72995d2325c7d",
+    "courtAnalysisSha256": "ef9617d6544c0f1f272da1276a06588e7a2263340f157843121306adc8e3ec79",
+    "earlierWatchSha256": "96e63856f3114a6242cfc9989501f59704995638fdde5278b90bb80c8bef4f3c",
+    "currentWatchSha256": "d69275350234a092dd11732cc7bdc970edb4631b0568174e484d8106dc28c70e",
+    "currentInspectionSha256": "6ee240ded5edf6aca6b210eb8b72767880a2954f76720a21568d9a817718b01c",
+    "currentAnalysisGardenImportId": "sha256:c1f273b73ec7574b882165e47aa7095c102ca1d69403570298a8f57f4d89daa2"
+  },
+  "takes": {
+    "earlier": {
+      "id": "earlier",
+      "title": "Earlier arm and torso animation",
+      "importIdentity": "sha256:45913d9c68f45f777ea21c3e8067c7b0e3cc78ce3906a4321ffc40c32fef2aa3",
+      "importRoot": "sha256:8ad929e9ae762639d47d6807461379520753626afc2e9b7ed0b21b7e704b8d64",
+      "importReceipt": "earlier-import.txt",
+      "watchReport": "earlier-watch.json",
+      "mjpegFile": "earlier-garden.mjpeg",
+      "mjpegSha256": "e7678034e6d49e6e557fb69b4e52ff71f94e90a07ea19460dfee950577841e14",
+      "filmFile": "earlier-garden.mp4",
+      "filmSha256": "260af78cc910c4ef12857fd95f1e4168f6a81ce0e43693a0221643c7bb22297e",
+      "frames": 16,
+      "segments": {
+        "4": {
+          "segment": 4,
+          "seconds": 1.0,
+          "filmFrame": 24,
+          "nativeFile": "earlier-seg-4.jpg",
+          "nativeSha256": "299cca843b90f7d79ae9f422dcacbd1b5be05bfd395b1e2f3d901f89f8d92e74",
+          "extractReceipt": "earlier-seg-4-extract.txt",
+          "filmStillFile": "earlier-film-seg-4.jpg",
+          "filmStillSha256": "b93bd4b3ffefc027409bc52f38b58b8c2a5a1171d473559a54d149219b585537"
+        },
+        "7": {
+          "segment": 7,
+          "seconds": 1.75,
+          "filmFrame": 42,
+          "nativeFile": "earlier-seg-7.jpg",
+          "nativeSha256": "804146f52c33dd5030f43499716c39dc0e50e0883790e4075f2626e9905d42e9",
+          "extractReceipt": "earlier-seg-7-extract.txt",
+          "filmStillFile": "earlier-film-seg-7.jpg",
+          "filmStillSha256": "6dbfd3c6e20b7ce655016457fcbbd7102ff9f553d08f970de16a49e2e36c3cc1"
+        }
+      },
+      "extraReports": {}
+    },
+    "current": {
+      "id": "current",
+      "title": "Improved arm and torso animation",
+      "importIdentity": "sha256:c1f273b73ec7574b882165e47aa7095c102ca1d69403570298a8f57f4d89daa2",
+      "importRoot": "sha256:4ac42424c0541ea789453e4db60fce1c054b7304e6c9ce8832f5ef81bd8c05e0",
+      "importReceipt": "current-import.txt",
+      "watchReport": "current-watch.json",
+      "mjpegFile": "current-garden.mjpeg",
+      "mjpegSha256": "3d66acb02fda8794a797323be01ade9d4df07855ed60e7e053c0c4a8b4ecf4f3",
+      "filmFile": "current-garden.mp4",
+      "filmSha256": "9d1726a2f040c797e452ab4e8646091a811f4ce5759fa4dbf4356783c16067a6",
+      "frames": 16,
+      "segments": {
+        "4": {
+          "segment": 4,
+          "seconds": 1.0,
+          "filmFrame": 24,
+          "nativeFile": "current-seg-4.jpg",
+          "nativeSha256": "6e02fb2a71a70600fe680bb88e6b478e6cf12bc6cd2343b948f3f94e5cddf9c1",
+          "extractReceipt": "current-seg-4-extract.txt",
+          "filmStillFile": "current-film-seg-4.jpg",
+          "filmStillSha256": "89b682e06fe4c046917606505c26571e542f3ad43938044918c32b7cc14b597a"
+        },
+        "7": {
+          "segment": 7,
+          "seconds": 1.75,
+          "filmFrame": 42,
+          "nativeFile": "current-seg-7.jpg",
+          "nativeSha256": "6dac577db712809315420105ca6d683d6dbf8cd628bf51073a2540a917380bed",
+          "extractReceipt": "current-seg-7-extract.txt",
+          "filmStillFile": "current-film-seg-7.jpg",
+          "filmStillSha256": "7519a2c2faf8ce181e8125547c82f5e636ec59a52095abb2f3761bf395673914"
+        }
+      },
+      "extraReports": {
+        "requestedSeg4": "current-inspection-seg4.json",
+        "extendedSeg7": "current-watch-seg7.json"
+      }
+    }
+  },
+  "files": {
+    "current-film-seg-4.jpg": {
+      "sha256": "89b682e06fe4c046917606505c26571e542f3ad43938044918c32b7cc14b597a",
+      "bytes": 86287
+    },
+    "current-film-seg-7.jpg": {
+      "sha256": "7519a2c2faf8ce181e8125547c82f5e636ec59a52095abb2f3761bf395673914",
+      "bytes": 85720
+    },
+    "current-garden.mjpeg": {
+      "sha256": "3d66acb02fda8794a797323be01ade9d4df07855ed60e7e053c0c4a8b4ecf4f3",
+      "bytes": 58641
+    },
+    "current-garden.mp4": {
+      "sha256": "9d1726a2f040c797e452ab4e8646091a811f4ce5759fa4dbf4356783c16067a6",
+      "bytes": 242155
+    },
+    "current-import.txt": {
+      "sha256": "b016ac3686ca60f30541e5b07374203c55194e09dbc65e6585b81eeb5ba12699",
+      "bytes": 924
+    },
+    "current-inspection-seg4.json": {
+      "sha256": "6ee240ded5edf6aca6b210eb8b72767880a2954f76720a21568d9a817718b01c",
+      "bytes": 3260
+    },
+    "current-seg-4-extract.txt": {
+      "sha256": "363129fe8d9144bc8b3c4b9374923619e95eaf5ebc6eabd9899e736080a954ce",
+      "bytes": 1039
+    },
+    "current-seg-4.jpg": {
+      "sha256": "6e02fb2a71a70600fe680bb88e6b478e6cf12bc6cd2343b948f3f94e5cddf9c1",
+      "bytes": 3684
+    },
+    "current-seg-7-extract.txt": {
+      "sha256": "fe0be6f9322e74d6536f882bbd276fcd64d1f121e44c969c98e2f0b90696a0ce",
+      "bytes": 1039
+    },
+    "current-seg-7.jpg": {
+      "sha256": "6dac577db712809315420105ca6d683d6dbf8cd628bf51073a2540a917380bed",
+      "bytes": 3671
+    },
+    "current-watch-seg7.json": {
+      "sha256": "81f2e2331baa28c87da5bf3ca985fc331b4271a54f11c2e0ea85a7561e32c290",
+      "bytes": 32652
+    },
+    "current-watch.json": {
+      "sha256": "d3420614c039a57cadcac3f04e54178f77ccc7c7f222ee80c9b5ef4de4aa018a",
+      "bytes": 30947
+    },
+    "earlier-film-seg-4.jpg": {
+      "sha256": "b93bd4b3ffefc027409bc52f38b58b8c2a5a1171d473559a54d149219b585537",
+      "bytes": 86295
+    },
+    "earlier-film-seg-7.jpg": {
+      "sha256": "6dbfd3c6e20b7ce655016457fcbbd7102ff9f553d08f970de16a49e2e36c3cc1",
+      "bytes": 85726
+    },
+    "earlier-garden.mjpeg": {
+      "sha256": "e7678034e6d49e6e557fb69b4e52ff71f94e90a07ea19460dfee950577841e14",
+      "bytes": 58632
+    },
+    "earlier-garden.mp4": {
+      "sha256": "260af78cc910c4ef12857fd95f1e4168f6a81ce0e43693a0221643c7bb22297e",
+      "bytes": 235747
+    },
+    "earlier-import.txt": {
+      "sha256": "71d76d7cbbf776166e0f660ee9d1c7e0e893dda9b1c6b56d017bf94b91f59941",
+      "bytes": 924
+    },
+    "earlier-seg-4-extract.txt": {
+      "sha256": "224c9192883a277304ef918473ba81f3b410999d198eaae903abb01485ca7630",
+      "bytes": 1039
+    },
+    "earlier-seg-4.jpg": {
+      "sha256": "299cca843b90f7d79ae9f422dcacbd1b5be05bfd395b1e2f3d901f89f8d92e74",
+      "bytes": 3684
+    },
+    "earlier-seg-7-extract.txt": {
+      "sha256": "56bb7179fe617d493b313af74b9febfaa1df33d207938f2b674952dc6e5aefe2",
+      "bytes": 1039
+    },
+    "earlier-seg-7.jpg": {
+      "sha256": "804146f52c33dd5030f43499716c39dc0e50e0883790e4075f2626e9905d42e9",
+      "bytes": 3685
+    },
+    "earlier-watch.json": {
+      "sha256": "1bac13d3d2e57b28e65667fd030cb02159fcdf700c7125f345b22b693766bab9",
+      "bytes": 27866
+    }
+  }
+}
