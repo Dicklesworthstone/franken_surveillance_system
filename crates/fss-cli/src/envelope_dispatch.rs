@@ -645,8 +645,27 @@ impl UniversalEnvelopeDispatcher {
         };
 
         // Stage 5: Execute inside a canonical request-owned region through the exact native engine.
-        let crosswalk_entry = lookup_by_operation_id(request.operation().id())
-            .expect("every AgentOperation has a canonical crosswalk row");
+        let Some(crosswalk_entry) = lookup_by_operation_id(request.operation().id()) else {
+            return self.build_refusal_outcome(
+                request,
+                ctx,
+                &agreed_basis,
+                response_rev,
+                DispatchRefusal {
+                    error_id: "ERR-AGENT-PROTOCOL-001",
+                    outcome: ResponseOutcome::Refused,
+                    recovery_class: "never_unchanged",
+                    safe_retry: ResponseSafeRetry::No,
+                    resnapshot_required: false,
+                    detail: format!(
+                        "operation {} has no canonical crosswalk row",
+                        request.operation().id()
+                    ),
+                    invalidated: Vec::new(),
+                },
+                equivalence_mode,
+            );
+        };
         let region_key = format!("env-req:{}:{response_rev}", request.request_id());
         let region = match self.region_manager.open_request_region(
             &region_key,
@@ -751,10 +770,35 @@ impl UniversalEnvelopeDispatcher {
                 panic_quarantined: false,
             }
         };
-        let region_receipt = self
-            .region_manager
-            .close_request_region(region, region_outcome, stdout.len(), false, ctx.now_ns)
-            .expect("closed request region must satisfy zero-leak quiescence");
+        let region_receipt = match self.region_manager.close_request_region(
+            region,
+            region_outcome,
+            stdout.len(),
+            false,
+            ctx.now_ns,
+        ) {
+            Ok(receipt) => receipt,
+            Err(err) => {
+                return self.build_refusal_outcome(
+                    request,
+                    ctx,
+                    &agreed_basis,
+                    response_rev,
+                    DispatchRefusal {
+                        error_id: "ERR-OP-EXECUTION-FAILED-001",
+                        outcome: ResponseOutcome::Error,
+                        recovery_class: "operator_action_required",
+                        safe_retry: ResponseSafeRetry::No,
+                        resnapshot_required: true,
+                        detail: format!(
+                            "request region close failed quiescence verification: {err}"
+                        ),
+                        invalidated: Vec::new(),
+                    },
+                    equivalence_mode,
+                );
+            }
+        };
 
         let exec = SurfaceExecution {
             surface: SurfaceKind::RustApi,
@@ -763,8 +807,27 @@ impl UniversalEnvelopeDispatcher {
             envelope_json: stdout.clone(),
         };
         let (_parsed_val, projection) =
-            project_surface_step(request.request_id(), &exec, equivalence_mode)
-                .expect("native CLI JSON envelope must project cleanly");
+            match project_surface_step(request.request_id(), &exec, equivalence_mode) {
+                Ok(projected) => projected,
+                Err(err) => {
+                    return self.build_refusal_outcome(
+                        request,
+                        ctx,
+                        &agreed_basis,
+                        response_rev,
+                        DispatchRefusal {
+                            error_id: "ERR-AGENT-PROTOCOL-001",
+                            outcome: ResponseOutcome::Error,
+                            recovery_class: "operator_action_required",
+                            safe_retry: ResponseSafeRetry::No,
+                            resnapshot_required: false,
+                            detail: format!("native CLI JSON envelope projection failed: {err}"),
+                            invalidated: Vec::new(),
+                        },
+                        equivalence_mode,
+                    );
+                }
+            };
 
         let response_payload_schema = projection
             .payload_schema
@@ -892,7 +955,7 @@ impl UniversalEnvelopeDispatcher {
             "ERR-AGENT-SESSION-STALE-001" | "ERR-PRECONDITION-STALE-001" => Completeness::Stale,
             _ => Completeness::Unknown,
         };
-        let envelope = AgentResponseEnvelope::new(
+        let typed_envelope = AgentResponseEnvelope::new(
             basis.clone(),
             request.operation().name(),
             request.request_id(),
@@ -912,7 +975,7 @@ impl UniversalEnvelopeDispatcher {
             task_state,
             Some(refusal.error_id.to_owned()),
             payload_schema,
-            payload_json,
+            payload_json.clone(),
             payload_digest,
             KnowledgeState::Unknown,
             completeness,
@@ -933,22 +996,57 @@ impl UniversalEnvelopeDispatcher {
             boundary,
             ctx.now_ns.0,
         )
-        .expect("synthesized refusal envelope must satisfy fss/1 invariants");
-        envelope
-            .validate()
-            .expect("synthesized refusal envelope must validate");
+        .ok()
+        .filter(|env| env.validate().is_ok());
 
-        let rendered = agent_json::response_envelope(&envelope, &[])
-            .expect("rendered refusal envelope must succeed");
+        let rendered = typed_envelope
+            .as_ref()
+            .and_then(|env| agent_json::response_envelope(env, &[]))
+            .unwrap_or_else(|| {
+                agent_json::object(&[
+                    (
+                        "schema",
+                        agent_json::string("fss.agent_response_envelope.v1"),
+                    ),
+                    ("operationId", agent_json::string(request.operation().id())),
+                    ("outcome", agent_json::string(refusal.outcome.as_str())),
+                    ("errorId", agent_json::string(refusal.error_id)),
+                    ("recoveryClass", agent_json::string(refusal.recovery_class)),
+                    ("payloadSchema", agent_json::string(payload_schema)),
+                    ("payload", payload_json),
+                ])
+            });
         let exec = SurfaceExecution {
             surface: SurfaceKind::RustApi,
             succeeded: false,
             exit_code: Some(i32::from(ExitIdentity::RUNTIME_FAILURE.code)),
             envelope_json: rendered.clone(),
         };
-        let (_val, projection) =
-            project_surface_step(request.request_id(), &exec, equivalence_mode)
-                .expect("rendered refusal envelope must pass egress check and projection");
+        let projection = match project_surface_step(request.request_id(), &exec, equivalence_mode) {
+            Ok((_val, proj)) => proj,
+            Err(_) => CanonicalStepProjection {
+                schema: "fss.agent_response_envelope.v1".to_owned(),
+                contract_version: Some("fss/1".to_owned()),
+                operation_id: Some(request.operation().id().to_owned()),
+                outcome: Some(refusal.outcome.as_str().to_owned()),
+                error_id: Some(refusal.error_id.to_owned()),
+                recovery_class: Some(refusal.recovery_class.to_owned()),
+                payload_schema: Some(payload_schema.to_owned()),
+                succeeded: false,
+                payload_state: Some(refusal.outcome.as_str().to_owned()),
+                doctor_verdict: None,
+                has_authority_root: true,
+                degradation: Vec::new(),
+                envelope_affordance_families: Vec::new(),
+                payload_affordance_families: Vec::new(),
+                knowledge_states: BTreeSet::from(["unknown".to_owned()]),
+                provenance_classes: BTreeSet::from(["policy".to_owned()]),
+                payload_counts: BTreeMap::new(),
+                exact_decision_fingerprint: None,
+                exact_payload_digest: None,
+                exact_authority_root: None,
+            },
+        };
         let receipt = seal_dispatch_receipt(
             basis.basis_digest(),
             request.operation(),
@@ -970,7 +1068,7 @@ impl UniversalEnvelopeDispatcher {
             succeeded: false,
             exit_identity: ExitIdentity::RUNTIME_FAILURE,
             response_json: rendered,
-            typed_refusal_envelope: Some(envelope),
+            typed_refusal_envelope: typed_envelope,
             projection,
             dispatch_receipt: receipt,
         }

@@ -86,7 +86,7 @@ pub fn default_server_budget() -> BudgetVector {
         storage_operations: 100_000,
         ..BudgetVectorSpec::ZERO
     })
-    .expect("static MCP server budget spec is valid")
+    .unwrap_or_else(|_| BudgetVector::default())
 }
 
 /// Default per-request budget envelope narrowed from [`default_server_budget`].
@@ -104,7 +104,7 @@ pub fn default_request_budget() -> BudgetVector {
         storage_operations: 4_096,
         ..BudgetVectorSpec::ZERO
     })
-    .expect("static MCP request budget spec is valid")
+    .unwrap_or_else(|_| BudgetVector::default())
 }
 
 /// Cooperative cancellation signal shared between the MCP transport and an in-flight request region.
