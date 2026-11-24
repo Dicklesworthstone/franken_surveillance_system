@@ -27,6 +27,7 @@ export const CHAPTERS = [
     sections: [
       ["inputs", "Five makers, five clocks"],
       ["survey-marks", "Line up the survey marks"],
+      ["shutter-blur", "Expose a moving ball for longer"],
       ["fusion", "One person, counted once"],
     ],
   },

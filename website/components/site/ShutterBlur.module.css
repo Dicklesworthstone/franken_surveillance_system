@@ -1,0 +1,244 @@
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem 1rem;
+  margin-bottom: 0.9rem;
+}
+
+.group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+  min-width: 0;
+}
+
+.chip {
+  appearance: none;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(18, 24, 28, 0.78);
+  color: rgba(232, 238, 242, 0.86);
+  padding: 0.44rem 0.74rem;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+
+.chipActive {
+  border-color: #d8f47b;
+  background: rgba(216, 244, 123, 0.16);
+  color: #ffffff;
+}
+
+.selectLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.78rem;
+  color: rgba(220, 228, 234, 0.82);
+}
+
+.select {
+  background: rgba(18, 24, 28, 0.9);
+  color: #f3f6f8;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 6px;
+  padding: 0.32rem 0.5rem;
+  font-size: 0.78rem;
+}
+
+.figCard {
+  min-width: 0;
+}
+
+.viewport {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 8px;
+  overflow: hidden;
+  background: #0d1215;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.plateImg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.clipLayer {
+  position: absolute;
+  inset: 0;
+}
+
+.divider {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: #d8f47b;
+  box-shadow: 0 0 8px rgba(0, 0, 0, 0.7);
+  pointer-events: none;
+}
+
+.overlaySvg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.cornerLeft,
+.cornerRight {
+  position: absolute;
+  bottom: 0.55rem;
+  padding: 0.24rem 0.52rem;
+  border-radius: 5px;
+  background: rgba(10, 14, 17, 0.78);
+  color: #f3f6f8;
+  font-size: 0.72rem;
+  font-family: monospace;
+  max-width: 46%;
+  overflow-wrap: anywhere;
+}
+
+.cornerLeft {
+  left: 0.55rem;
+}
+
+.cornerRight {
+  right: 0.55rem;
+  text-align: right;
+}
+
+.wipeRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  margin: 0.7rem 0 0.9rem;
+}
+
+.wipeLabel {
+  font-size: 0.8rem;
+  color: rgba(224, 232, 238, 0.86);
+}
+
+.slider {
+  flex: 1 1 200px;
+  min-width: 0;
+  accent-color: #d8f47b;
+}
+
+.windowCards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.8rem;
+  margin-top: 0.9rem;
+}
+
+.winCard {
+  min-width: 0;
+  padding: 0.75rem 0.85rem;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(15, 20, 24, 0.8);
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  overflow-wrap: anywhere;
+}
+
+.winCardActive {
+  border-color: rgba(216, 244, 123, 0.55);
+}
+
+.winHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.35rem;
+}
+
+.winHead h4 {
+  margin: 0;
+  font-size: 0.94rem;
+  color: #f3f6f8;
+}
+
+.evBadge {
+  font-size: 0.7rem;
+  font-family: monospace;
+  padding: 0.16rem 0.42rem;
+  border-radius: 4px;
+  border: 1px solid rgba(216, 244, 123, 0.38);
+  color: #d8f47b;
+}
+
+.metricList {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.42rem;
+}
+
+.metricList dt {
+  font-size: 0.68rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: rgba(202, 212, 220, 0.66);
+}
+
+.metricList dd {
+  margin: 0.1rem 0 0;
+  font-size: 0.78rem;
+  line-height: 1.38;
+  color: #e9eff3;
+}
+
+.sourceRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 0.75rem;
+  margin-top: auto;
+  padding-top: 0.4rem;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 0.75rem;
+}
+
+.sourceRow a {
+  color: #a4d7d4;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.manifestNote {
+  margin: 0.8rem 0 0;
+  font-size: 0.78rem;
+  color: rgba(214, 224, 232, 0.78);
+}
+
+.manifestNote a {
+  color: #a4d7d4;
+  text-decoration: underline;
+}
+
+@media (max-width: 900px) {
+  .windowCards {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 560px) {
+  .cornerLeft,
+  .cornerRight {
+    font-size: 0.65rem;
+    padding: 0.18rem 0.36rem;
+  }
+}

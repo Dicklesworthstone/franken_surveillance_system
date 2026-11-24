@@ -1,0 +1,154 @@
+{
+  "schema": "fss.juniper_shutter_window.v1",
+  "windowId": "1-120",
+  "label": "1/120 s",
+  "shutterDenominator": 120,
+  "durationSeconds": 0.0083333,
+  "durationMs": 8.333,
+  "releaseInstantSeconds": 0.8,
+  "windowEndSeconds": 0.8083333,
+  "integrationSpace": "IEC 61966-2-1 linear RGB (sRGB decoded -> weighted sum -> sRGB encoded)",
+  "exposureNormalization": "unit_weight_sum_for_motion_comparison",
+  "relativeLinearExposure": 4,
+  "evDeltaVs1_480": 2,
+  "sampleCount": 17,
+  "sampleTimesSeconds": [
+    0.8002451,
+    0.8007353,
+    0.8012255,
+    0.8017157,
+    0.8022059,
+    0.8026961,
+    0.8031863,
+    0.8036765,
+    0.8041667,
+    0.8046569,
+    0.8051471,
+    0.8056373,
+    0.8061275,
+    0.8066176,
+    0.8071078,
+    0.807598,
+    0.8080882
+  ],
+  "sampleWeights": [
+    0.05882353,
+    0.05882353,
+    0.05882353,
+    0.05882353,
+    0.05882353,
+    0.05882353,
+    0.05882353,
+    0.05882353,
+    0.05882353,
+    0.05882353,
+    0.05882353,
+    0.05882353,
+    0.05882353,
+    0.05882353,
+    0.05882353,
+    0.05882353,
+    0.05882352
+  ],
+  "weightSum": 1,
+  "camera": {
+    "view": "wide",
+    "position": [
+      1.35,
+      1.72,
+      6.28
+    ],
+    "target": [
+      0,
+      1.04,
+      0
+    ],
+    "fovDegrees": 33,
+    "width": 960,
+    "height": 540
+  },
+  "passParameters": {
+    "name": "Bounce pass",
+    "style": "bounce",
+    "spacing": 4.2,
+    "speed": 4.8,
+    "rebound": 0.82,
+    "height": 1.8
+  },
+  "plateFile": "shutter-1-120.jpg",
+  "plateSha256": "d43ebc41f920dd6c38f45fcd7d62fe341a85afda02523479be0c23ba60896b67",
+  "plateBytes": 184150,
+  "rigAssetSha256": {
+    "passer.glb": "5f39a29c949ecf4ba4d7fa8325d6b5e6ae321737b24ebcfdd77e50babb7449be",
+    "receiver.glb": "2bf2c003b60fe3bd77dd0939ad150f73b53cc90c44935f354bd1b186b630927c",
+    "garden.hdr": "38199a31e945906f6778431e989256a92d9d78b0cfc0f902accad9f5244bf50f",
+    "garden.webp": "9b37cffe30f6de36772daf2517c1bbabbcab98979b3e04093e267e54d7336fdd"
+  },
+  "physicalPath": {
+    "startWorldM": [
+      -1.56,
+      1.152,
+      0
+    ],
+    "endWorldM": [
+      -1.52,
+      1.1392,
+      0
+    ],
+    "startPixel": [
+      274.76,
+      250.37
+    ],
+    "endPixel": [
+      279.81,
+      252.19
+    ],
+    "displacement3DM": 0.042,
+    "predictedBlurExtentPx": 5.37,
+    "predictedAngleDeg": 19.81,
+    "ballDiameterPx": 32.03
+  },
+  "measuredBlur": {
+    "roi": {
+      "x": 238,
+      "y": 214,
+      "w": 112,
+      "h": 96
+    },
+    "pixelCount": 1013,
+    "centroidPx": [
+      274.46,
+      247.53
+    ],
+    "footprintAlongPathPx": 39.33,
+    "footprintAcrossPathPx": 33.3,
+    "measuredBlurExtentPx": 3.96,
+    "centroidShiftBlurExtentPx": 4.8,
+    "extentDifferencePx": 0.57,
+    "measuredBlurDirectionDeg": 24.64,
+    "directionErrorDeg": 4.83
+  },
+  "stationaryTestPoint": {
+    "label": "Rear courtyard architectural arch lintel",
+    "worldM": [
+      0,
+      2.35,
+      -4.5
+    ],
+    "pixel": [
+      560.59,
+      119.52
+    ],
+    "roi": {
+      "x": 529,
+      "y": 88,
+      "w": 64,
+      "h": 64
+    },
+    "brightPixelCount": 97,
+    "brightPixelDeltaVsT0": 0,
+    "linearMaxDiffVs1_480": 0,
+    "linearMaeVs1_480": 0,
+    "footprintShiftPx": 0
+  }
+}

@@ -10,6 +10,7 @@ import { readNightDigest } from "../../lib/watch/night-digest.mjs";
 import { readPrivateExport } from "../../lib/watch/private-export.mjs";
 import { readContactSheet } from "../../lib/watch/contact-sheet.mjs";
 import { readSurveyMarks } from "../../lib/watch/survey-marks.mjs";
+import { readShutterBlur } from "../../lib/watch/shutter-blur.mjs";
 import { stamp } from "../../lib/watch/take";
 import { BeliefSum, ByteCheck, ClockStrip, FusionBench, SeekLink } from "./Benches";
 import { CHAPTERS } from "./chapters";
@@ -27,6 +28,7 @@ import NightDigest from "./NightDigest";
 import PrivateExport from "./PrivateExport";
 import ContactSheet from "./ContactSheet";
 import SurveyMarks from "./SurveyMarks";
+import ShutterBlur from "./ShutterBlur";
 import { Badge, Chapter, Drawer, Figure, Section, standingLabel } from "./ui";
 import ViewZoomBench from "./ViewZoomBench";
 
@@ -261,6 +263,13 @@ export default function Story({ summary, story, native, architecture, status }) 
 
         <SurveyMarks
           replay={readSurveyMarks(join(process.cwd(), "public/watch/survey-marks"))}
+        />
+
+        <ShutterBlur
+          replay={readShutterBlur(
+            join(process.cwd(), "public/watch/shutter-blur"),
+            join(process.cwd(), "public/court"),
+          )}
         />
 
         <Section

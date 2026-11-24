@@ -18,6 +18,7 @@ import { checkInferenceBudget } from "./check-inference-budget-browser.mjs";
 import { checkWildlifeUnclassified } from "./check-wildlife-unclassified-browser.mjs";
 import { checkContactSheet } from "./check-contact-sheet-browser.mjs";
 import { checkCompareTakes } from "./check-compare-takes-browser.mjs";
+import { checkShutterBlur } from "./check-shutter-blur-browser.mjs";
 import { checkNightDigest } from "./check-night-digest-browser.mjs";
 import { checkPrivateExport } from "./check-private-export-browser.mjs";
 import { checkSurveyMarks } from "./check-survey-marks-browser.mjs";
@@ -710,6 +711,8 @@ try {
   pass("The printable contact-sheet exhibit pairs the architectural site plan with all three verified cameras, frame numbers, source digests, and offline PDF output.");
   await checkCompareTakes(browser, origin);
   pass("The compare-takes exhibit synchronizes both independent garden takes at 1.00 s and 1.75 s, isolates the earlier bicycle proposal, exposes missing motion-triggered samples, and switches cleanly while paused.");
+  await checkShutterBlur(browser, origin);
+  pass("The shutter-blur exhibit compares 1/30, 1/120, and 1/480 s linear-light renders with stationary-point stability, projected blur alignment, reduced-motion phone toggles, and per-window sources.");
 
   await checkSurveyMarks(browser, origin);
   pass("The survey marks calibration exhibit retains baseline (gen 1) and perturbed (gen 2) FSSCAL01 generations and compares all four ground residuals against the reference projection.");

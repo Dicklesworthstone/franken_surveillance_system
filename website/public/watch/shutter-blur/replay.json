@@ -1,0 +1,109 @@
+{
+  "schema": "fss.juniper_shutter_blur.v1",
+  "site": "site:juniper-demo",
+  "camera": {
+    "view": "wide",
+    "position": [
+      1.35,
+      1.72,
+      6.28
+    ],
+    "target": [
+      0,
+      1.04,
+      0
+    ],
+    "fovDegrees": 33,
+    "width": 960,
+    "height": 540
+  },
+  "releaseInstantSeconds": 0.8,
+  "sampleCountPerWindow": 17,
+  "passParameters": {
+    "name": "Bounce pass",
+    "style": "bounce",
+    "spacing": 4.2,
+    "speed": 4.8,
+    "rebound": 0.82,
+    "height": 1.8
+  },
+  "rigAssetSha256": {
+    "passer.glb": "5f39a29c949ecf4ba4d7fa8325d6b5e6ae321737b24ebcfdd77e50babb7449be",
+    "receiver.glb": "2bf2c003b60fe3bd77dd0939ad150f73b53cc90c44935f354bd1b186b630927c",
+    "garden.hdr": "38199a31e945906f6778431e989256a92d9d78b0cfc0f902accad9f5244bf50f",
+    "garden.webp": "9b37cffe30f6de36772daf2517c1bbabbcab98979b3e04093e267e54d7336fdd"
+  },
+  "stationaryTestPoint": {
+    "label": "Rear courtyard architectural corner",
+    "worldM": [
+      0,
+      2.35,
+      -4.5
+    ],
+    "pixel": [
+      560.59,
+      119.52
+    ],
+    "roi": {
+      "x": 529,
+      "y": 88,
+      "w": 64,
+      "h": 64
+    }
+  },
+  "ballRoi": {
+    "x": 238,
+    "y": 214,
+    "w": 112,
+    "h": 96
+  },
+  "windows": [
+    {
+      "id": "1-30",
+      "label": "1/30 s",
+      "denominator": 30,
+      "plateFile": "shutter-1-30.jpg",
+      "receiptFile": "shutter-1-30.json"
+    },
+    {
+      "id": "1-120",
+      "label": "1/120 s",
+      "denominator": 120,
+      "plateFile": "shutter-1-120.jpg",
+      "receiptFile": "shutter-1-120.json"
+    },
+    {
+      "id": "1-480",
+      "label": "1/480 s",
+      "denominator": 480,
+      "plateFile": "shutter-1-480.jpg",
+      "receiptFile": "shutter-1-480.json"
+    }
+  ],
+  "files": {
+    "shutter-1-30.jpg": {
+      "sha256": "52ca7259ac0eb551d9897ead794d85cb722cc7d1f64e1224e03b7501719f1621",
+      "bytes": 183517
+    },
+    "shutter-1-30.json": {
+      "sha256": "de1d7a6876ecd4b1378b11f769db7855680b8baec0b2331c7777e4e223515f16",
+      "bytes": 3189
+    },
+    "shutter-1-120.jpg": {
+      "sha256": "d43ebc41f920dd6c38f45fcd7d62fe341a85afda02523479be0c23ba60896b67",
+      "bytes": 184150
+    },
+    "shutter-1-120.json": {
+      "sha256": "bb977dd94cf7659820d7908bc5154fb174dbbcbf4c03c1741cf397c51c1c6f04",
+      "bytes": 3185
+    },
+    "shutter-1-480.jpg": {
+      "sha256": "f932de3edfd37beef40ca202b28e501a590e17a0a8aa700b0acd3d0bcc98bd56",
+      "bytes": 184383
+    },
+    "shutter-1-480.json": {
+      "sha256": "2e9705b9d65e8ba1a3a63742635436ecf69e21cdc4d5b5530b671c673c34c888",
+      "bytes": 3186
+    }
+  }
+}
