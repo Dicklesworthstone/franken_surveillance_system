@@ -1,0 +1,881 @@
+{
+  "schema": "fss.juniper_contact_sheet.v1",
+  "site": "site:juniper-demo",
+  "nativeFps": 4,
+  "filmFps": 12,
+  "durationSeconds": 12.0,
+  "sourceReferences": {
+    "rigSha256": "0770fb7bb1a95c6b0f2c2afa511b200ab98485a6a166f735d40c63af231f2714",
+    "evidenceIndexSha256": "712203b101428000f5fa6e2c99c4367add2abbd0c86f89da66f3932580cb4034"
+  },
+  "sitePlan": {
+    "units": "metres",
+    "lot": {
+      "xMin": -10.7,
+      "xMax": 10.7,
+      "zMin": -9.15,
+      "zMax": 9.15
+    },
+    "house": {
+      "x": -4.9,
+      "z": -3.9,
+      "width": 7.4,
+      "depth": 5.1
+    },
+    "porch": {
+      "x": -3.63,
+      "z": 1.15,
+      "width": 4.7,
+      "depth": 1.8
+    },
+    "garage": {
+      "x": 2.14,
+      "z": -3.65,
+      "width": 4.28,
+      "depth": 5.4
+    },
+    "driveway": {
+      "x": 2.42,
+      "z": 1.45,
+      "width": 4.25,
+      "depth": 6.2
+    },
+    "walkway": {
+      "x": -2.07,
+      "z": 3.83,
+      "width": 1.57,
+      "depth": 3.84
+    },
+    "sidewalk": {
+      "x": -10.72,
+      "z": 7.78,
+      "width": 21.45,
+      "depth": 1.23
+    },
+    "street": {
+      "x": -10.72,
+      "z": 9.02,
+      "width": 21.45,
+      "depth": 1.5
+    },
+    "fence": {
+      "north": [
+        [
+          -10.0,
+          -8.0
+        ],
+        [
+          10.0,
+          -8.0
+        ]
+      ],
+      "west": [
+        [
+          -10.0,
+          -8.0
+        ],
+        [
+          -10.0,
+          6.0
+        ]
+      ],
+      "east": [
+        [
+          10.0,
+          -8.0
+        ],
+        [
+          10.0,
+          6.0
+        ]
+      ]
+    },
+    "zones": {
+      "delivery": {
+        "label": "Front porch",
+        "bounds": [
+          -2.9,
+          0.8,
+          1.8,
+          4.3
+        ]
+      },
+      "wildlife": {
+        "label": "Garden bins",
+        "bounds": [
+          -8.5,
+          -5.4,
+          0.4,
+          3.6
+        ]
+      },
+      "visitor": {
+        "label": "Driveway approach",
+        "bounds": [
+          1.8,
+          4.7,
+          3.0,
+          6.1
+        ]
+      }
+    }
+  },
+  "cameras": [
+    {
+      "id": "porch",
+      "label": "Porch",
+      "sensor": "sensor:porch",
+      "position": [
+        -3.2,
+        2.47,
+        3.13
+      ],
+      "target": [
+        -0.9,
+        1.0,
+        6.0
+      ],
+      "fov": 71
+    },
+    {
+      "id": "garden",
+      "label": "Garden",
+      "sensor": "sensor:garden",
+      "position": [
+        -5.64,
+        2.35,
+        -2.25
+      ],
+      "target": [
+        -7.3,
+        0.4,
+        3.2
+      ],
+      "fov": 75
+    },
+    {
+      "id": "drive",
+      "label": "Driveway",
+      "sensor": "sensor:drive",
+      "position": [
+        6.58,
+        2.59,
+        2.04
+      ],
+      "target": [
+        3.3,
+        0.9,
+        7.0
+      ],
+      "fov": 70
+    }
+  ],
+  "moments": [
+    {
+      "id": "delivery-porch",
+      "caseId": "delivery",
+      "caseTitle": "The doorstep delivery",
+      "label": "Doorstep delivery \u00b7 +7.75 s (seg 31)",
+      "shortLabel": "Delivery +7.75 s",
+      "summary": "Courier pauses at the front porch steps; Porch and Driveway frames record the approach while Garden faces the west bins.",
+      "localTime": "17:42",
+      "sceneLabel": "Courier (authored scene script)",
+      "zone": "Front porch",
+      "zoneBounds": [
+        -2.9,
+        0.8,
+        1.8,
+        4.3
+      ],
+      "seconds": 7.75,
+      "nativeSegment": 31,
+      "nativeFrameCount": 48,
+      "filmFrame": 93,
+      "filmFrameCount": 144,
+      "subject": {
+        "x": -1.55,
+        "z": 3.0,
+        "inZone": true
+      },
+      "path": [
+        [
+          0.0,
+          0.0,
+          9.1
+        ],
+        [
+          3.0,
+          -0.8,
+          6.9
+        ],
+        [
+          7.0,
+          -1.55,
+          3.0
+        ],
+        [
+          9.0,
+          -1.55,
+          3.0
+        ],
+        [
+          12.0,
+          -0.6,
+          6.7
+        ]
+      ],
+      "cameras": [
+        {
+          "cameraId": "porch",
+          "label": "Porch",
+          "sensor": "sensor:porch",
+          "asset": "delivery",
+          "nativeSegment": 31,
+          "filmFrame": 93,
+          "nativeWidth": 160,
+          "nativeHeight": 90,
+          "printWidth": 768,
+          "printHeight": 432,
+          "visibleInScript": false,
+          "subjectInZone": true,
+          "singleCameraCandidates": 6,
+          "importIdentity": "sha256:a9d2cdfca78f283c02d8e9057e19d0da9c312d4c322f2318047e7acc848bfa64",
+          "importRoot": "sha256:c02096027948507a056fb2a35c08d16009bf49c2954f2481f1a7d948e26ce260",
+          "manifestDigest": "sha256:be1ff23513ef0dc638b76c742d3b3ba55c5b240de4549070212624c9fabe9f21",
+          "mjpegSha256": "89b14fd78eca8d92bb4b2332f31f2587e2d8e99a8279e85656f78de86ff1dd07",
+          "mjpegBytes": 145631,
+          "filmSha256": "b8eadef7a0aad312ce145a7f970de2fc9eec61048d2c84ff7e5d7b1938b8f931",
+          "filmBytes": 241866,
+          "nativeFile": "delivery-porch-porch-native.jpg",
+          "nativeSha256": "2d4972a654a641e378a45d65494bb56cb6be392f50c2cea1ff865206c2591a25",
+          "printFile": "delivery-porch-porch-print.jpg",
+          "printSha256": "33331d055c90bc501554da86c0adffb79b3f6391850a6ea988b8198179e53eaf",
+          "extractReceipt": "delivery-porch-porch-extract.txt",
+          "sourceCheckLumaMae": 1.625
+        },
+        {
+          "cameraId": "garden",
+          "label": "Garden",
+          "sensor": "sensor:garden",
+          "asset": "delivery-garden",
+          "nativeSegment": 31,
+          "filmFrame": 93,
+          "nativeWidth": 160,
+          "nativeHeight": 90,
+          "printWidth": 768,
+          "printHeight": 432,
+          "visibleInScript": false,
+          "subjectInZone": true,
+          "singleCameraCandidates": 0,
+          "importIdentity": "sha256:3826c4ef6fe44ff18c73b77744a5471d9e44282b11df7761c7682647cb66ee13",
+          "importRoot": "sha256:587610cb22bb112f251bc2e41e001fe5b0dd398338edb9a36a151e76767a07ea",
+          "manifestDigest": "sha256:c3829bae692af62f6312b2db700fd8f5eeeaefb47ad83c01d2d8b4c820b59d9c",
+          "mjpegSha256": "64f46e68175b75f0f731cbe0d7214708a34c74662cf724d17d118f1c9cd65050",
+          "mjpegBytes": 153086,
+          "filmSha256": "4c3befde4ba74fa2cad9d89a555cab80e2f7b08d526198b698f8d04456ac656b",
+          "filmBytes": 55256,
+          "nativeFile": "delivery-porch-garden-native.jpg",
+          "nativeSha256": "e96e180c7a3e6cb0c6f45eb02aa01fb3c76f7762140a6ec731e56f3a92001f48",
+          "printFile": "delivery-porch-garden-print.jpg",
+          "printSha256": "99f7085db438c8c28ab2f8db9e437a53140439176f1357fbd8a2b079e55642a5",
+          "extractReceipt": "delivery-porch-garden-extract.txt",
+          "sourceCheckLumaMae": 1.873
+        },
+        {
+          "cameraId": "drive",
+          "label": "Driveway",
+          "sensor": "sensor:drive",
+          "asset": "delivery-drive",
+          "nativeSegment": 31,
+          "filmFrame": 93,
+          "nativeWidth": 160,
+          "nativeHeight": 90,
+          "printWidth": 768,
+          "printHeight": 432,
+          "visibleInScript": false,
+          "subjectInZone": true,
+          "singleCameraCandidates": 6,
+          "importIdentity": "sha256:fd0af80fd073b82b88bc2cd153b944288a5fe2af9b5d85e1687f4ddb318b84dd",
+          "importRoot": "sha256:ea68ae326d44fa6eb46cbfbd29832ebda45299a9da3b503d5c1aaee2609b91ed",
+          "manifestDigest": "sha256:85fb2431853cb0050fcbc7b09f520241338462939dcea1d7684660f8f75c4924",
+          "mjpegSha256": "f5de3c603f930b972e63f60d694900f4df466adbfdadabfecd7ab666121c90f7",
+          "mjpegBytes": 133911,
+          "filmSha256": "223843812cf73202f26c18ea8dae984bd222d57481a23e9dac1996a342c40a8f",
+          "filmBytes": 140638,
+          "nativeFile": "delivery-porch-drive-native.jpg",
+          "nativeSha256": "cac8d271f73cb9f074e66be598767a6100a6766e06a1c52370b83ba2683cbaa3",
+          "printFile": "delivery-porch-drive-print.jpg",
+          "printSha256": "77dea4c3529c374fe1e24b083606ddbdf878535cd50765d04864ac31a2a3c79a",
+          "extractReceipt": "delivery-porch-drive-extract.txt",
+          "sourceCheckLumaMae": 1.405
+        }
+      ]
+    },
+    {
+      "id": "delivery-approach",
+      "caseId": "delivery",
+      "caseTitle": "The doorstep delivery",
+      "label": "Doorstep delivery \u00b7 +3.00 s (seg 12)",
+      "shortLabel": "Delivery +3.00 s",
+      "summary": "Courier walks up the front path from the sidewalk, visible across both Porch and Driveway angles.",
+      "localTime": "17:42",
+      "sceneLabel": "Courier (authored scene script)",
+      "zone": "Front porch",
+      "zoneBounds": [
+        -2.9,
+        0.8,
+        1.8,
+        4.3
+      ],
+      "seconds": 3.0,
+      "nativeSegment": 12,
+      "nativeFrameCount": 48,
+      "filmFrame": 36,
+      "filmFrameCount": 144,
+      "subject": {
+        "x": -0.8,
+        "z": 6.9,
+        "inZone": false
+      },
+      "path": [
+        [
+          0.0,
+          0.0,
+          9.1
+        ],
+        [
+          3.0,
+          -0.8,
+          6.9
+        ],
+        [
+          7.0,
+          -1.55,
+          3.0
+        ],
+        [
+          9.0,
+          -1.55,
+          3.0
+        ],
+        [
+          12.0,
+          -0.6,
+          6.7
+        ]
+      ],
+      "cameras": [
+        {
+          "cameraId": "porch",
+          "label": "Porch",
+          "sensor": "sensor:porch",
+          "asset": "delivery",
+          "nativeSegment": 12,
+          "filmFrame": 36,
+          "nativeWidth": 160,
+          "nativeHeight": 90,
+          "printWidth": 768,
+          "printHeight": 432,
+          "visibleInScript": true,
+          "subjectInZone": false,
+          "singleCameraCandidates": 6,
+          "importIdentity": "sha256:a9d2cdfca78f283c02d8e9057e19d0da9c312d4c322f2318047e7acc848bfa64",
+          "importRoot": "sha256:c02096027948507a056fb2a35c08d16009bf49c2954f2481f1a7d948e26ce260",
+          "manifestDigest": "sha256:be1ff23513ef0dc638b76c742d3b3ba55c5b240de4549070212624c9fabe9f21",
+          "mjpegSha256": "89b14fd78eca8d92bb4b2332f31f2587e2d8e99a8279e85656f78de86ff1dd07",
+          "mjpegBytes": 145631,
+          "filmSha256": "b8eadef7a0aad312ce145a7f970de2fc9eec61048d2c84ff7e5d7b1938b8f931",
+          "filmBytes": 241866,
+          "nativeFile": "delivery-approach-porch-native.jpg",
+          "nativeSha256": "d6e25c5cef813c42559fa382cf9ca6dcfc13afef566466fa44e0ae3f370f7dbd",
+          "printFile": "delivery-approach-porch-print.jpg",
+          "printSha256": "cd3e2b8139030d6eedd4fc5a88b6759bccc7941d67aabe877acaaffa218f6a81",
+          "extractReceipt": "delivery-approach-porch-extract.txt",
+          "sourceCheckLumaMae": 1.584
+        },
+        {
+          "cameraId": "garden",
+          "label": "Garden",
+          "sensor": "sensor:garden",
+          "asset": "delivery-garden",
+          "nativeSegment": 12,
+          "filmFrame": 36,
+          "nativeWidth": 160,
+          "nativeHeight": 90,
+          "printWidth": 768,
+          "printHeight": 432,
+          "visibleInScript": false,
+          "subjectInZone": false,
+          "singleCameraCandidates": 0,
+          "importIdentity": "sha256:3826c4ef6fe44ff18c73b77744a5471d9e44282b11df7761c7682647cb66ee13",
+          "importRoot": "sha256:587610cb22bb112f251bc2e41e001fe5b0dd398338edb9a36a151e76767a07ea",
+          "manifestDigest": "sha256:c3829bae692af62f6312b2db700fd8f5eeeaefb47ad83c01d2d8b4c820b59d9c",
+          "mjpegSha256": "64f46e68175b75f0f731cbe0d7214708a34c74662cf724d17d118f1c9cd65050",
+          "mjpegBytes": 153086,
+          "filmSha256": "4c3befde4ba74fa2cad9d89a555cab80e2f7b08d526198b698f8d04456ac656b",
+          "filmBytes": 55256,
+          "nativeFile": "delivery-approach-garden-native.jpg",
+          "nativeSha256": "e96e180c7a3e6cb0c6f45eb02aa01fb3c76f7762140a6ec731e56f3a92001f48",
+          "printFile": "delivery-approach-garden-print.jpg",
+          "printSha256": "efd6d316e0309191dfe45862b156f7877afa2b9d114310c4158d987cf72bccf0",
+          "extractReceipt": "delivery-approach-garden-extract.txt",
+          "sourceCheckLumaMae": 1.873
+        },
+        {
+          "cameraId": "drive",
+          "label": "Driveway",
+          "sensor": "sensor:drive",
+          "asset": "delivery-drive",
+          "nativeSegment": 12,
+          "filmFrame": 36,
+          "nativeWidth": 160,
+          "nativeHeight": 90,
+          "printWidth": 768,
+          "printHeight": 432,
+          "visibleInScript": true,
+          "subjectInZone": false,
+          "singleCameraCandidates": 6,
+          "importIdentity": "sha256:fd0af80fd073b82b88bc2cd153b944288a5fe2af9b5d85e1687f4ddb318b84dd",
+          "importRoot": "sha256:ea68ae326d44fa6eb46cbfbd29832ebda45299a9da3b503d5c1aaee2609b91ed",
+          "manifestDigest": "sha256:85fb2431853cb0050fcbc7b09f520241338462939dcea1d7684660f8f75c4924",
+          "mjpegSha256": "f5de3c603f930b972e63f60d694900f4df466adbfdadabfecd7ab666121c90f7",
+          "mjpegBytes": 133911,
+          "filmSha256": "223843812cf73202f26c18ea8dae984bd222d57481a23e9dac1996a342c40a8f",
+          "filmBytes": 140638,
+          "nativeFile": "delivery-approach-drive-native.jpg",
+          "nativeSha256": "5fdf38458c17c1569bc3d055c6bf19ae92af53db45e5c3ed4f88965557cd5d12",
+          "printFile": "delivery-approach-drive-print.jpg",
+          "printSha256": "277e4a1d2060103bee2eaa7b84c7ef84730a1902fd6eeafcd2e8883db2ad7131",
+          "extractReceipt": "delivery-approach-drive-extract.txt",
+          "sourceCheckLumaMae": 1.434
+        }
+      ]
+    },
+    {
+      "id": "wildlife-bins",
+      "caseId": "wildlife",
+      "caseTitle": "A visitor in the garden",
+      "label": "Garden wildlife \u00b7 +7.25 s (seg 29)",
+      "shortLabel": "Wildlife +7.25 s",
+      "summary": "Best available garden-bin record; native canonical watch keeps zero confirmed zone tracks and unclassified state.",
+      "localTime": "21:16",
+      "sceneLabel": "Raccoon (authored scene script)",
+      "zone": "Garden bins",
+      "zoneBounds": [
+        -8.5,
+        -5.4,
+        0.4,
+        3.6
+      ],
+      "seconds": 7.25,
+      "nativeSegment": 29,
+      "nativeFrameCount": 48,
+      "filmFrame": 87,
+      "filmFrameCount": 144,
+      "subject": {
+        "x": -6.8,
+        "z": 1.8,
+        "inZone": true
+      },
+      "path": [
+        [
+          0.0,
+          -8.9,
+          6.8
+        ],
+        [
+          3.0,
+          -8.1,
+          4.6
+        ],
+        [
+          6.6,
+          -6.8,
+          1.8
+        ],
+        [
+          8.7,
+          -6.8,
+          1.8
+        ],
+        [
+          12.0,
+          -8.4,
+          5.5
+        ]
+      ],
+      "cameras": [
+        {
+          "cameraId": "porch",
+          "label": "Porch",
+          "sensor": "sensor:porch",
+          "asset": "wildlife-porch",
+          "nativeSegment": 29,
+          "filmFrame": 87,
+          "nativeWidth": 160,
+          "nativeHeight": 90,
+          "printWidth": 768,
+          "printHeight": 432,
+          "visibleInScript": false,
+          "subjectInZone": true,
+          "singleCameraCandidates": 0,
+          "importIdentity": "sha256:e70d5503b94f08342480b9ec3c4de6677d408300f8fbf3a041c4b464041895e2",
+          "importRoot": "sha256:840b667f432ce1a6276232a24cd8287dba3a694a4dc00f8d1557654bec5b7f21",
+          "manifestDigest": "sha256:cd4db12fdd36c70a8b5a692142c5e2755e9689d90373d852a300528b1b799d4c",
+          "mjpegSha256": "124f5b3b579cc7411ca5a7410f411e80b725126b5d0f3be8c5391584f1ad5f3c",
+          "mjpegBytes": 126583,
+          "filmSha256": "bddb3a7f07a61c154ba4b2c8aac1663f048436dd054e37ec8a479149f6b7d879",
+          "filmBytes": 38646,
+          "nativeFile": "wildlife-bins-porch-native.jpg",
+          "nativeSha256": "ab87959bce2117687836c09eee61a05508cd921558085d9afa21932fc604a66b",
+          "printFile": "wildlife-bins-porch-print.jpg",
+          "printSha256": "48721c94684d2d70b99c9f3369d9fc596e085c5c84875552414343d402845851",
+          "extractReceipt": "wildlife-bins-porch-extract.txt",
+          "sourceCheckLumaMae": 1.401
+        },
+        {
+          "cameraId": "garden",
+          "label": "Garden",
+          "sensor": "sensor:garden",
+          "asset": "wildlife",
+          "nativeSegment": 29,
+          "filmFrame": 87,
+          "nativeWidth": 160,
+          "nativeHeight": 90,
+          "printWidth": 768,
+          "printHeight": 432,
+          "visibleInScript": false,
+          "subjectInZone": true,
+          "singleCameraCandidates": 0,
+          "importIdentity": "sha256:9c8b9a7c762512b7f87239ceb92d39d3026d7f74932a19cb681693cf8600c80f",
+          "importRoot": "sha256:04f6b93c16b13661a9b82c35b2ae2e9584df95e92aaff863c9f2facbb27ad3c6",
+          "manifestDigest": "sha256:7f9843522ca1266db488997af9a8e860e60aab8993dded72b50a2614e41a2bf6",
+          "mjpegSha256": "ee215f6258d1c65fd83608e1305657d0e539a54631b3b703adb3da848f8f3b5e",
+          "mjpegBytes": 140365,
+          "filmSha256": "e3799858502d219e1a344c17f90879d15e72658b315c9c932d4f26d850c63b39",
+          "filmBytes": 73521,
+          "nativeFile": "wildlife-bins-garden-native.jpg",
+          "nativeSha256": "59c2f92933739823fd321c63cb2c4ef3dc185217c3ace190d02e57419e1d5fe0",
+          "printFile": "wildlife-bins-garden-print.jpg",
+          "printSha256": "15b48b0352c9d7db74540d8c2eeb06354b6457d8185e1e2e429017bef7c9ac4b",
+          "extractReceipt": "wildlife-bins-garden-extract.txt",
+          "sourceCheckLumaMae": 1.752
+        },
+        {
+          "cameraId": "drive",
+          "label": "Driveway",
+          "sensor": "sensor:drive",
+          "asset": "wildlife-drive",
+          "nativeSegment": 29,
+          "filmFrame": 87,
+          "nativeWidth": 160,
+          "nativeHeight": 90,
+          "printWidth": 768,
+          "printHeight": 432,
+          "visibleInScript": false,
+          "subjectInZone": true,
+          "singleCameraCandidates": 0,
+          "importIdentity": "sha256:94455d26da9c6eef1bb02a81961afd9d4ffac9e23f712e11dfd36a2752177a7a",
+          "importRoot": "sha256:08d9f6419b6f9b868977d4b04242abd53d7b18569cc516292c59057f5b846c1f",
+          "manifestDigest": "sha256:f0a65a397b6030f071808eab23b7f27ac81f08f165dc5477d01e2c210bc323d6",
+          "mjpegSha256": "04cbdf04aa0701f0c28d78f2a7e71841b3f4b7ded5f2f6d646c89181a39e0829",
+          "mjpegBytes": 114734,
+          "filmSha256": "7c4deddeebfa75a058533176c93a15c378b1a158ec0d49e6b582a9709c83dcba",
+          "filmBytes": 61827,
+          "nativeFile": "wildlife-bins-drive-native.jpg",
+          "nativeSha256": "effc4d225093903bee85fcfafede87d953be53767f49e802121115e04b079889",
+          "printFile": "wildlife-bins-drive-print.jpg",
+          "printSha256": "f7b3479399f81c594d3295542bad98afc22a962816c06fc6691107f0218bff29",
+          "extractReceipt": "wildlife-bins-drive-extract.txt",
+          "sourceCheckLumaMae": 1.199
+        }
+      ]
+    },
+    {
+      "id": "visitor-driveway",
+      "caseId": "visitor",
+      "caseTitle": "An after-hours arrival",
+      "label": "After-hours arrival \u00b7 +7.00 s (seg 28)",
+      "shortLabel": "Arrival +7.00 s",
+      "summary": "After-hours subject crosses the driveway approach zone under night lighting; intent remains unknown.",
+      "localTime": "23:08",
+      "sceneLabel": "Unknown visitor (authored scene script)",
+      "zone": "Driveway approach",
+      "zoneBounds": [
+        1.8,
+        4.7,
+        3.0,
+        6.1
+      ],
+      "seconds": 7.0,
+      "nativeSegment": 28,
+      "nativeFrameCount": 48,
+      "filmFrame": 84,
+      "filmFrameCount": 144,
+      "subject": {
+        "x": 3.15,
+        "z": 5.0,
+        "inZone": true
+      },
+      "path": [
+        [
+          0.0,
+          7.8,
+          8.9
+        ],
+        [
+          3.0,
+          5.6,
+          7.7
+        ],
+        [
+          7.0,
+          3.15,
+          5.0
+        ],
+        [
+          9.0,
+          2.8,
+          4.0
+        ],
+        [
+          12.0,
+          1.0,
+          6.9
+        ]
+      ],
+      "cameras": [
+        {
+          "cameraId": "porch",
+          "label": "Porch",
+          "sensor": "sensor:porch",
+          "asset": "visitor-porch",
+          "nativeSegment": 28,
+          "filmFrame": 84,
+          "nativeWidth": 160,
+          "nativeHeight": 90,
+          "printWidth": 768,
+          "printHeight": 432,
+          "visibleInScript": true,
+          "subjectInZone": true,
+          "singleCameraCandidates": 3,
+          "importIdentity": "sha256:c28eb58725caa6e4afcef65b5df6d8e4ef7a7e8b29050b246cdd136551009a38",
+          "importRoot": "sha256:ba9ea91774e62b089315289d3db3127f42ea79bf6dde79f3e1ddfe419522c034",
+          "manifestDigest": "sha256:57c0a0d2252448c85595ce82e759fa6ee7ce98f1f2a7b0765b7d4cb4eee54246",
+          "mjpegSha256": "4edd091087df2e88ec0de26f2d40353c76947aa128977e6dd13013249c4bebf2",
+          "mjpegBytes": 128946,
+          "filmSha256": "ae78389f809a4235b63936ba97365bbbb17fa9844a89aeffb1104079d2b5e2e7",
+          "filmBytes": 107230,
+          "nativeFile": "visitor-driveway-porch-native.jpg",
+          "nativeSha256": "ffb693fa1a1e3a87362b99b68963134ad827f885ad1b85345b25214760d6e512",
+          "printFile": "visitor-driveway-porch-print.jpg",
+          "printSha256": "0421acef4826afc6684b278ae10e55e3280c4421c4745855321e221b8b85e4a1",
+          "extractReceipt": "visitor-driveway-porch-extract.txt",
+          "sourceCheckLumaMae": 1.446
+        },
+        {
+          "cameraId": "garden",
+          "label": "Garden",
+          "sensor": "sensor:garden",
+          "asset": "visitor-garden",
+          "nativeSegment": 28,
+          "filmFrame": 84,
+          "nativeWidth": 160,
+          "nativeHeight": 90,
+          "printWidth": 768,
+          "printHeight": 432,
+          "visibleInScript": false,
+          "subjectInZone": true,
+          "singleCameraCandidates": 0,
+          "importIdentity": "sha256:4b53fdf5f9e95a826605bac77015414998270cd9697404fe8f6a79ebd794ccf7",
+          "importRoot": "sha256:86eda5d83967c55cd236e75a4925e28f30cf2b23bf09e3300688ba9afba91651",
+          "manifestDigest": "sha256:3fcc0c221a06cb5a3732b23e36dc58f44d478b376065c4c3f37de9424ef7dc40",
+          "mjpegSha256": "37b5750637f728608f53a43bc0808bb2b578e3e25782428af0618078c6a5c733",
+          "mjpegBytes": 140106,
+          "filmSha256": "595e7f769469d75269ef6570670f8c12a6f0a979d32c8183fe7f777f75a1dcaa",
+          "filmBytes": 50815,
+          "nativeFile": "visitor-driveway-garden-native.jpg",
+          "nativeSha256": "227fc1b73dfb141275aa23a6054fae8a8bceb050808bfc28b654e639a0e290ea",
+          "printFile": "visitor-driveway-garden-print.jpg",
+          "printSha256": "360f697d0a9378a235ec158612b641c06199847df5bd61743f302b23a0fe928a",
+          "extractReceipt": "visitor-driveway-garden-extract.txt",
+          "sourceCheckLumaMae": 1.734
+        },
+        {
+          "cameraId": "drive",
+          "label": "Driveway",
+          "sensor": "sensor:drive",
+          "asset": "visitor",
+          "nativeSegment": 28,
+          "filmFrame": 84,
+          "nativeWidth": 160,
+          "nativeHeight": 90,
+          "printWidth": 768,
+          "printHeight": 432,
+          "visibleInScript": true,
+          "subjectInZone": true,
+          "singleCameraCandidates": 1,
+          "importIdentity": "sha256:cdb0a1d11fa85bc7fc4dc2e59c30f66fec3ae386c79a4a4b119ddc21fcc5cbcf",
+          "importRoot": "sha256:8ce71341eb49f97c6c4a13990aefab8cf3783f90d2252555c7df3b5ef12ce6a7",
+          "manifestDigest": "sha256:ea0e70d2e6400110d3f9768d1c09add5b1122254af6a67bbf969c304b3537fa4",
+          "mjpegSha256": "b44167d05a7520a343c426b9962a7f426cba00cdb8fe7daa8776350bf1bf2155",
+          "mjpegBytes": 117348,
+          "filmSha256": "3ef7d5dee9a485779f2e73dc6d94331d712c2e6b76e4449063105c798054d965",
+          "filmBytes": 109956,
+          "nativeFile": "visitor-driveway-drive-native.jpg",
+          "nativeSha256": "71f682cb125f8c0b6ad1ed9543e400e0ae019a40ee26abbcff0b81156e9a1695",
+          "printFile": "visitor-driveway-drive-print.jpg",
+          "printSha256": "29e59194a32ecba5c36717038775cd40f6ccf0d98fe448bbfdaf87d0dfa641fe",
+          "extractReceipt": "visitor-driveway-drive-extract.txt",
+          "sourceCheckLumaMae": 1.257
+        }
+      ]
+    }
+  ],
+  "files": {
+    "delivery-approach-drive-extract.txt": {
+      "sha256": "80d3c126bfc3ef12a068d88c757ec07e218684c4ded5d54b55da8ac6ad19278a",
+      "bytes": 1041
+    },
+    "delivery-approach-drive-native.jpg": {
+      "sha256": "5fdf38458c17c1569bc3d055c6bf19ae92af53db45e5c3ed4f88965557cd5d12",
+      "bytes": 2788
+    },
+    "delivery-approach-drive-print.jpg": {
+      "sha256": "277e4a1d2060103bee2eaa7b84c7ef84730a1902fd6eeafcd2e8883db2ad7131",
+      "bytes": 24854
+    },
+    "delivery-approach-garden-extract.txt": {
+      "sha256": "1628404c8776f5b28180c4f770e9fb78a246ab8834c57feb865eb4036853a93e",
+      "bytes": 1041
+    },
+    "delivery-approach-garden-native.jpg": {
+      "sha256": "e96e180c7a3e6cb0c6f45eb02aa01fb3c76f7762140a6ec731e56f3a92001f48",
+      "bytes": 3189
+    },
+    "delivery-approach-garden-print.jpg": {
+      "sha256": "efd6d316e0309191dfe45862b156f7877afa2b9d114310c4158d987cf72bccf0",
+      "bytes": 31343
+    },
+    "delivery-approach-porch-extract.txt": {
+      "sha256": "882fea1dcf0104951777c8015dc8c5f482723e95293bbf057066f9c37727dbbb",
+      "bytes": 1041
+    },
+    "delivery-approach-porch-native.jpg": {
+      "sha256": "d6e25c5cef813c42559fa382cf9ca6dcfc13afef566466fa44e0ae3f370f7dbd",
+      "bytes": 2937
+    },
+    "delivery-approach-porch-print.jpg": {
+      "sha256": "cd3e2b8139030d6eedd4fc5a88b6759bccc7941d67aabe877acaaffa218f6a81",
+      "bytes": 25782
+    },
+    "delivery-porch-drive-extract.txt": {
+      "sha256": "f7cbb5272dcd0fdb3709f473c272935022d050172e70ec2aa63c392acbeb066b",
+      "bytes": 1041
+    },
+    "delivery-porch-drive-native.jpg": {
+      "sha256": "cac8d271f73cb9f074e66be598767a6100a6766e06a1c52370b83ba2683cbaa3",
+      "bytes": 2762
+    },
+    "delivery-porch-drive-print.jpg": {
+      "sha256": "77dea4c3529c374fe1e24b083606ddbdf878535cd50765d04864ac31a2a3c79a",
+      "bytes": 24726
+    },
+    "delivery-porch-garden-extract.txt": {
+      "sha256": "2fb9502e395ac956d56b76024cd4a3880c5b77259c40cb1f8f79e206085c0a69",
+      "bytes": 1041
+    },
+    "delivery-porch-garden-native.jpg": {
+      "sha256": "e96e180c7a3e6cb0c6f45eb02aa01fb3c76f7762140a6ec731e56f3a92001f48",
+      "bytes": 3189
+    },
+    "delivery-porch-garden-print.jpg": {
+      "sha256": "99f7085db438c8c28ab2f8db9e437a53140439176f1357fbd8a2b079e55642a5",
+      "bytes": 31335
+    },
+    "delivery-porch-porch-extract.txt": {
+      "sha256": "aa67ef9d1cfe12887223a771632bcea9364646d6b5e7af01fa15cc3816eb0687",
+      "bytes": 1041
+    },
+    "delivery-porch-porch-native.jpg": {
+      "sha256": "2d4972a654a641e378a45d65494bb56cb6be392f50c2cea1ff865206c2591a25",
+      "bytes": 3089
+    },
+    "delivery-porch-porch-print.jpg": {
+      "sha256": "33331d055c90bc501554da86c0adffb79b3f6391850a6ea988b8198179e53eaf",
+      "bytes": 27394
+    },
+    "visitor-driveway-drive-extract.txt": {
+      "sha256": "db37e8909bdd3730661564786dd92a60b05a6f6d5571d463b03a86268d34ecbe",
+      "bytes": 1042
+    },
+    "visitor-driveway-drive-native.jpg": {
+      "sha256": "71f682cb125f8c0b6ad1ed9543e400e0ae019a40ee26abbcff0b81156e9a1695",
+      "bytes": 2483
+    },
+    "visitor-driveway-drive-print.jpg": {
+      "sha256": "29e59194a32ecba5c36717038775cd40f6ccf0d98fe448bbfdaf87d0dfa641fe",
+      "bytes": 20821
+    },
+    "visitor-driveway-garden-extract.txt": {
+      "sha256": "23abe1ba4a20d3e4721c0f8e50b12fbb5df4cdbfb05bbfe685429d38ec0cb560",
+      "bytes": 1042
+    },
+    "visitor-driveway-garden-native.jpg": {
+      "sha256": "227fc1b73dfb141275aa23a6054fae8a8bceb050808bfc28b654e639a0e290ea",
+      "bytes": 2919
+    },
+    "visitor-driveway-garden-print.jpg": {
+      "sha256": "360f697d0a9378a235ec158612b641c06199847df5bd61743f302b23a0fe928a",
+      "bytes": 27889
+    },
+    "visitor-driveway-porch-extract.txt": {
+      "sha256": "90df74f4c75d4c2731d870183fd9718fc7566f806a5538cea1feba60e66f992f",
+      "bytes": 1042
+    },
+    "visitor-driveway-porch-native.jpg": {
+      "sha256": "ffb693fa1a1e3a87362b99b68963134ad827f885ad1b85345b25214760d6e512",
+      "bytes": 2703
+    },
+    "visitor-driveway-porch-print.jpg": {
+      "sha256": "0421acef4826afc6684b278ae10e55e3280c4421c4745855321e221b8b85e4a1",
+      "bytes": 22998
+    },
+    "wildlife-bins-drive-extract.txt": {
+      "sha256": "e321f3b3f1c0e830e16af6e396570511c9447569830aadb94bf113925965fe2f",
+      "bytes": 1042
+    },
+    "wildlife-bins-drive-native.jpg": {
+      "sha256": "effc4d225093903bee85fcfafede87d953be53767f49e802121115e04b079889",
+      "bytes": 2385
+    },
+    "wildlife-bins-drive-print.jpg": {
+      "sha256": "f7b3479399f81c594d3295542bad98afc22a962816c06fc6691107f0218bff29",
+      "bytes": 19825
+    },
+    "wildlife-bins-garden-extract.txt": {
+      "sha256": "de66ae195f429c0de0f52d468fe406dbc6835f43c4fddb24a372baea0c1b10e7",
+      "bytes": 1042
+    },
+    "wildlife-bins-garden-native.jpg": {
+      "sha256": "59c2f92933739823fd321c63cb2c4ef3dc185217c3ace190d02e57419e1d5fe0",
+      "bytes": 2928
+    },
+    "wildlife-bins-garden-print.jpg": {
+      "sha256": "15b48b0352c9d7db74540d8c2eeb06354b6457d8185e1e2e429017bef7c9ac4b",
+      "bytes": 28231
+    },
+    "wildlife-bins-porch-extract.txt": {
+      "sha256": "07501c2fb14c43c27c32418b230bac15e65ac5070ec2d477b59c9615208cab58",
+      "bytes": 1042
+    },
+    "wildlife-bins-porch-native.jpg": {
+      "sha256": "ab87959bce2117687836c09eee61a05508cd921558085d9afa21932fc604a66b",
+      "bytes": 2637
+    },
+    "wildlife-bins-porch-print.jpg": {
+      "sha256": "48721c94684d2d70b99c9f3369d9fc596e085c5c84875552414343d402845851",
+      "bytes": 22420
+    }
+  }
+}

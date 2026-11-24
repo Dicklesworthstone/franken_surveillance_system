@@ -16,6 +16,7 @@ import { checkEvidenceRead } from "./check-evidence-read-browser.mjs";
 import { checkHandoffChange } from "./check-handoff-change-browser.mjs";
 import { checkInferenceBudget } from "./check-inference-budget-browser.mjs";
 import { checkWildlifeUnclassified } from "./check-wildlife-unclassified-browser.mjs";
+import { checkContactSheet } from "./check-contact-sheet-browser.mjs";
 import { checkNightDigest } from "./check-night-digest-browser.mjs";
 import { checkPrivateExport } from "./check-private-export-browser.mjs";
 import { checkSurveyMarks } from "./check-survey-marks-browser.mjs";
@@ -704,6 +705,8 @@ try {
   pass("The inference-budget exhibit compares charged MACs, newly evaluated segment, and native YOLOX-Nano watch reports.");
   await checkWildlifeUnclassified(browser, origin);
   pass("The wildlife-unclassified exhibit pairs the scripted path with unchanged zero confirmed zone tracks and native YOLOX-Nano probes.");
+  await checkContactSheet(browser, origin);
+  pass("The printable contact-sheet exhibit pairs the architectural site plan with all three verified cameras, frame numbers, source digests, and offline PDF output.");
 
   await checkSurveyMarks(browser, origin);
   pass("The survey marks calibration exhibit retains baseline (gen 1) and perturbed (gen 2) FSSCAL01 generations and compares all four ground residuals against the reference projection.");

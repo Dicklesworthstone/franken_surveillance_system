@@ -1,0 +1,492 @@
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem 1rem;
+  margin-bottom: 1rem;
+}
+
+.momentGroup,
+.actionGroup {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  min-width: 0;
+}
+
+.chip {
+  appearance: none;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(18, 24, 28, 0.78);
+  color: rgba(232, 238, 242, 0.86);
+  padding: 0.44rem 0.75rem;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+
+.chipActive {
+  border-color: #d8f47b;
+  background: rgba(216, 244, 123, 0.16);
+  color: #ffffff;
+}
+
+.printBtn {
+  appearance: none;
+  border: 1px solid rgba(164, 215, 212, 0.7);
+  background: rgba(164, 215, 212, 0.16);
+  color: #e6faf8;
+  padding: 0.46rem 0.85rem;
+  border-radius: 8px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.printBtn:hover {
+  background: rgba(164, 215, 212, 0.28);
+}
+
+.sheetFrame {
+  min-width: 0;
+}
+
+.sheetPaper {
+  padding: 1rem;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(13, 18, 21, 0.82);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.sheetHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.6rem 1rem;
+  padding-bottom: 0.7rem;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+  margin-bottom: 0.75rem;
+}
+
+.sheetTitle {
+  margin: 0 0 0.2rem;
+  font-size: 1.04rem;
+  font-weight: 600;
+  color: #f4f7f9;
+}
+
+.sheetMeta {
+  margin: 0;
+  font-size: 0.82rem;
+  color: rgba(218, 226, 232, 0.82);
+}
+
+.sheetStamp {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.15rem;
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: rgba(206, 216, 224, 0.68);
+}
+
+.sheetStamp code {
+  font-size: 0.82rem;
+  text-transform: none;
+  letter-spacing: 0;
+  color: #d8f47b;
+}
+
+.sheetSummary {
+  margin: 0 0 0.9rem;
+  font-size: 0.86rem;
+  line-height: 1.46;
+  color: rgba(226, 232, 238, 0.86);
+}
+
+.sheetBody {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.45fr);
+  gap: 1rem;
+  align-items: start;
+}
+
+.planCol,
+.camsCol {
+  min-width: 0;
+}
+
+.planSvg {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.svgBg {
+  fill: #0f1417;
+}
+
+.svgLot {
+  fill: #18211b;
+  stroke: rgba(255, 255, 255, 0.12);
+  stroke-width: 1;
+}
+
+.svgStreet {
+  fill: #23282b;
+}
+
+.svgSidewalk {
+  fill: #34393b;
+}
+
+.svgDriveway {
+  fill: #3e3f3a;
+}
+
+.svgWalkway {
+  fill: #4b473e;
+}
+
+.svgCone {
+  fill: rgba(164, 215, 212, 0.09);
+  stroke: rgba(164, 215, 212, 0.25);
+  stroke-width: 1;
+}
+
+.svgZone {
+  fill: rgba(216, 244, 123, 0.12);
+  stroke: #d8f47b;
+  stroke-width: 1.5;
+  stroke-dasharray: 5 3;
+}
+
+.svgZoneText {
+  fill: #d8f47b;
+  font-size: 10px;
+  font-family: monospace;
+}
+
+.svgHouse {
+  fill: #2f3b40;
+  stroke: #a5b2b8;
+  stroke-width: 1.4;
+}
+
+.svgPorch {
+  fill: #3d3730;
+  stroke: #b5a994;
+  stroke-width: 1.1;
+}
+
+.svgGarage {
+  fill: #2a3335;
+  stroke: #8f9c9f;
+  stroke-width: 1.2;
+}
+
+.svgFence {
+  stroke: #9e9176;
+  stroke-width: 1.4;
+  stroke-dasharray: 4 3;
+}
+
+.svgPath {
+  stroke: #a4d7d4;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.svgSubjectRing {
+  fill: none;
+  stroke: #ffbc86;
+  stroke-width: 1.8;
+}
+
+.svgSubjectDot {
+  fill: #ffbc86;
+}
+
+.svgCamDot {
+  fill: #f3f6f8;
+  stroke: #0f1417;
+  stroke-width: 1.5;
+}
+
+.svgCamLabel {
+  fill: #f3f6f8;
+  font-size: 11px;
+  font-weight: 600;
+  font-family: monospace;
+}
+
+.svgStructText {
+  fill: rgba(240, 245, 248, 0.85);
+  font-size: 10px;
+  font-weight: 600;
+  font-family: monospace;
+}
+
+.svgSmallText {
+  fill: rgba(216, 224, 230, 0.72);
+  font-size: 9.5px;
+  font-family: monospace;
+}
+
+.svgCompass {
+  fill: rgba(206, 218, 226, 0.68);
+  font-size: 9px;
+  font-family: monospace;
+}
+
+.planCaption {
+  margin-top: 0.55rem;
+  font-size: 0.8rem;
+  color: rgba(214, 224, 232, 0.8);
+}
+
+.camsCol {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+.camCard {
+  min-width: 0;
+  padding: 0.65rem;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  background: rgba(18, 24, 28, 0.76);
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  overflow-wrap: anywhere;
+}
+
+.camHead {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.35rem;
+}
+
+.camName {
+  margin: 0;
+  font-size: 0.88rem;
+  color: #f3f6f8;
+}
+
+.camSensor {
+  font-weight: 400;
+  font-size: 0.74rem;
+  color: rgba(204, 214, 222, 0.7);
+}
+
+.camFrames {
+  margin: 0.15rem 0 0;
+  font-size: 0.74rem;
+  color: rgba(214, 224, 230, 0.82);
+}
+
+.maePill {
+  font-size: 0.68rem;
+  font-family: monospace;
+  padding: 0.16rem 0.38rem;
+  border-radius: 4px;
+  border: 1px solid rgba(164, 215, 212, 0.35);
+  color: #a4d7d4;
+  white-space: nowrap;
+}
+
+.thumbBox {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 5px;
+  overflow: hidden;
+  background: #0a0e10;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.thumbImg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.thumbPixel {
+  image-rendering: pixelated;
+}
+
+.digestList {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.32rem;
+  margin: 0;
+}
+
+.digestList > div {
+  min-width: 0;
+}
+
+.digestList dt {
+  font-size: 0.66rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: rgba(200, 210, 218, 0.64);
+}
+
+.digestList dd {
+  margin: 0;
+  font-size: 0.73rem;
+  color: #e6edf2;
+}
+
+.cardLinks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.6rem;
+  font-size: 0.74rem;
+  margin-top: auto;
+  padding-top: 0.25rem;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.cardLinks a {
+  color: #a4d7d4;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.sheetFooter {
+  margin-top: 0.85rem;
+  padding-top: 0.65rem;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  font-size: 0.78rem;
+  color: rgba(214, 224, 230, 0.78);
+}
+
+.sheetFooter a {
+  color: #a4d7d4;
+  text-decoration: underline;
+}
+
+@media (max-width: 1080px) {
+  .sheetBody {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 720px) {
+  .camsCol {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media print {
+  .toolbar,
+  .cardLinks,
+  .noPrintHead {
+    display: none !important;
+  }
+
+  .contactSection {
+    padding: 0 !important;
+    margin: 0 !important;
+    break-inside: avoid;
+  }
+
+  .sheetPaper {
+    background: #ffffff !important;
+    color: #111111 !important;
+    border: 1px solid #222222 !important;
+    box-shadow: none !important;
+    padding: 0.6rem !important;
+  }
+
+  .sheetTitle,
+  .sheetMeta,
+  .sheetSummary,
+  .planCaption,
+  .camName,
+  .camFrames,
+  .digestList dd,
+  .sheetFooter {
+    color: #111111 !important;
+  }
+
+  .sheetStamp,
+  .sheetStamp code,
+  .camSensor,
+  .digestList dt,
+  .maePill {
+    color: #333333 !important;
+    border-color: #666666 !important;
+  }
+
+  .camCard {
+    background: #fafafa !important;
+    border: 1px solid #444444 !important;
+    break-inside: avoid;
+  }
+
+  .sheetBody {
+    grid-template-columns: 1fr 1.35fr !important;
+    gap: 0.6rem !important;
+  }
+
+  .camsCol {
+    grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+    gap: 0.45rem !important;
+  }
+
+  .svgBg {
+    fill: #ffffff !important;
+  }
+
+  .svgLot {
+    fill: #f4f6f2 !important;
+    stroke: #333333 !important;
+  }
+
+  .svgHouse,
+  .svgGarage,
+  .svgPorch {
+    fill: #e2e6e8 !important;
+    stroke: #111111 !important;
+  }
+
+  .svgStructText,
+  .svgCamLabel,
+  .svgSmallText,
+  .svgCompass {
+    fill: #111111 !important;
+  }
+
+  .svgZone {
+    fill: rgba(180, 210, 40, 0.18) !important;
+    stroke: #334400 !important;
+  }
+
+  .svgZoneText {
+    fill: #223300 !important;
+  }
+
+  .svgPath {
+    stroke: #005566 !important;
+  }
+
+  .svgCamDot {
+    fill: #111111 !important;
+    stroke: #ffffff !important;
+  }
+}

@@ -81,6 +81,7 @@ export const CHAPTERS = [
       ["record", "Every byte has a fingerprint"],
       ["archive-pause", "Pause an archive publication"],
       ["private-export", "A private evidence export"],
+      ["contact-sheet", "Print the property contact sheet"],
       ["architecture", "Planes and the membrane"],
       ["status", "What runs today"],
     ],

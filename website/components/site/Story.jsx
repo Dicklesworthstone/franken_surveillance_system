@@ -7,6 +7,7 @@ import { readInferenceBudget } from "../../lib/watch/inference-budget.mjs";
 import { readWildlifeUnclassified } from "../../lib/watch/wildlife-unclassified.mjs";
 import { readNightDigest } from "../../lib/watch/night-digest.mjs";
 import { readPrivateExport } from "../../lib/watch/private-export.mjs";
+import { readContactSheet } from "../../lib/watch/contact-sheet.mjs";
 import { readSurveyMarks } from "../../lib/watch/survey-marks.mjs";
 import { stamp } from "../../lib/watch/take";
 import { BeliefSum, ByteCheck, ClockStrip, FusionBench, SeekLink } from "./Benches";
@@ -22,6 +23,7 @@ import LightsWipe from "./LightsWipe";
 import { AlertRun, Briefing, CoverageRuns, Custody, Detector, FusionRuns, Matches } from "./Measured";
 import NightDigest from "./NightDigest";
 import PrivateExport from "./PrivateExport";
+import ContactSheet from "./ContactSheet";
 import SurveyMarks from "./SurveyMarks";
 import { Badge, Chapter, Drawer, Figure, Section, standingLabel } from "./ui";
 import ViewZoomBench from "./ViewZoomBench";
@@ -578,6 +580,14 @@ export default function Story({ summary, story, native, architecture, status }) 
             join(process.cwd(), "public/watch/private-export"),
             join(process.cwd(), "public/watch/delivery-dropout"),
             join(process.cwd(), "public/watch/intrusion"),
+          )}
+        />
+
+        <ContactSheet
+          replay={readContactSheet(
+            join(process.cwd(), "public/watch/contact-sheet"),
+            join(process.cwd(), "public/evidence"),
+            join(process.cwd(), "public/films"),
           )}
         />
         {architecture}
