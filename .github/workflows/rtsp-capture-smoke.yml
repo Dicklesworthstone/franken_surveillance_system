@@ -1,4 +1,4 @@
-# Supplementary fixture checks, not DSR or release qualification.
+# Portable supplementary fixture checks; local scripts/qualify.sh and DSR receipts are authoritative.
 # Existing policy/Rust lanes remain in ci.yml and scripts/qualify.sh.
 name: RTSP capture reference smoke
 

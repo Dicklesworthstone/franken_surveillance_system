@@ -987,7 +987,11 @@ fn missing_ambiguous_wrong_payload_or_over_limit_sdp_refuses_before_setup() -> T
                 else {
                     return Err("payload refusal lost original protocol/transport".into());
                 };
-                let Event::Client { event, work: Some(work) } = event else {
+                let Event::Client {
+                    event,
+                    work: Some(work),
+                } = event
+                else {
                     return Err("payload refusal lost picture retirement".into());
                 };
                 let HevcClientPoll::Fault {

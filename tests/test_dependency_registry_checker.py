@@ -189,7 +189,7 @@ class TestDependencyRegistryChecker(AuthorityCase):
         result = validate_dependency_registry(ROOT)
         self.assertTrue(result.passed, f"Live registry validation failed: {[e.message for e in result.errors]}")
         self.assertEqual(len(result.errors), 0)
-        self.assertEqual(result.dependency_count, 5)
+        self.assertEqual(result.dependency_count, 6)
         self.assertEqual(result.freeze_digest, BASELINE_DEPENDENCIES_FREEZE_DIGEST)
         self.assertEqual(result.report["pendingOwnerDecisions"]["fss-ndxis"]["crates"], ["serde", "serde_json"])
 
@@ -692,10 +692,10 @@ class TestDependencyRegistryChecker(AuthorityCase):
             "drop pytorch": original.replace('"networkx", "pytorch",', '"networkx",', 1),
             "drop opencv": original.replace('"onnxruntime", "opencv",\n', '"onnxruntime",\n', 1),
             "oracle double row": original.replace('"DEP-ORACLE-001" = ["networkx", "pytorch"]', '"DEP-ORACLE-001" = ["networkx", "pytorch", "ffmpeg"]', 1),
-            "fundamental adds libc": original.replace('allowed_subject_to_audit = ["serde", "serde_json"]', 'allowed_subject_to_audit = ["serde", "serde_json", "tokio"]', 1),
+            "fundamental adds libc": original.replace('allowed_subject_to_audit = ["serde", "serde_json", "zmij"]', 'allowed_subject_to_audit = ["serde", "serde_json", "zmij", "tokio"]', 1),
             "empty forbidden": original.replace('"pyo3", "opencv", "ffmpeg-next", "gstreamer", "ort", "tch"\n]', ']', 1).replace('crates = [\n  "tokio", "async-std", "smol", "glommio", "monoio", "rayon",\n  "reqwest", "hyper", "rusqlite", "sqlx", "diesel", "rocksdb",\n  ]', "crates = []", 1),
             "exception also fundamental": original.replace('"blake3", "thiserror"', '"blake3", "serde", "thiserror"', 1),
-            "pending crate not fundamental": original.replace('allowed_subject_to_audit = ["serde", "serde_json"]', 'allowed_subject_to_audit = ["serde_json"]', 1),
+            "pending crate not fundamental": original.replace('allowed_subject_to_audit = ["serde", "serde_json", "zmij"]', 'allowed_subject_to_audit = ["serde_json", "zmij"]', 1),
             "pending row wrong": original.replace('registry_row = "DEP-FUND-001"', 'registry_row = "DEP-LAB-001"', 1),
             "pending id not tracker": original.replace("[pending_owner_decisions.fss-ndxis]", "[pending_owner_decisions.someday]", 1),
         }
@@ -946,8 +946,9 @@ class TestDependencyClassification(unittest.TestCase):
             "exception_candidates": {"not_admitted_without_dep_record_adr_and_release_evidence": []},
             "forbidden": {"crates": []},
         }
+        self.lock([{"name": "fss-core", "version": "0.0.1"}])
         findings: list[dependency_audit.Finding] = []
-        dependency_audit.audit_dependency_classes(findings, ROOT, policy, {"fss-core"}, [{"name": "totally-unrecognized-crate", "version": "1.0.0"}])
+        dependency_audit.audit_dependency_classes(findings, self.root, policy, {"fss-core"}, [{"name": "totally-unrecognized-crate", "version": "1.0.0"}])
         self.assertEqual([(f.code, f.severity) for f in findings], [("DEP-AUD-042", "error")])
         self.assertIn("totally-unrecognized-crate", findings[0].message)
 
@@ -977,8 +978,9 @@ class TestDependencyClassification(unittest.TestCase):
         # authority), not to a count, so a new member is never silently admitted.
         live = live_workspace_members(ROOT)
         assert_live_members_match_topology(self, live, ROOT)
+        self.lock([{"name": m, "version": "0.0.1"} for m in sorted(live)])
         findings = []
-        res = dependency_audit.audit_dependency_classes(findings, ROOT, {"in_house": {"allowed_families": ["fss-*"]}}, live, [{"name": m, "version": "0.0.1"} for m in live])
+        res = dependency_audit.audit_dependency_classes(findings, self.root, {"in_house": {"allowed_families": ["fss-*"]}}, live, [{"name": m, "version": "0.0.1"} for m in live])
         self.assertEqual(findings, [])
         owned = res["census"]["DEP-OWNED-001"]
         self.assertEqual((owned["consumerCount"], owned["packages"], owned["memberPackages"]), (0, [], sorted(live)))
@@ -987,32 +989,35 @@ class TestDependencyClassification(unittest.TestCase):
     # Restored test (e4ec37f): unconsumed rows drift
     def test_unconsumed_rows_drift_reported(self) -> None:
         """Unconsumed rows return explicit drift explanations derived from the registry scope and decisions."""
+        self.lock([{"name": "fss-core", "version": "0.0.1"}])
         findings: list[dependency_audit.Finding] = []
-        res = dependency_audit.audit_dependency_classes(findings, ROOT, {"in_house": {"allowed_families": ["fss-*"]}}, {"fss-core"}, [{"name": "fss-core", "version": "0.0.1"}])
+        res = dependency_audit.audit_dependency_classes(findings, self.root, {"in_house": {"allowed_families": ["fss-*"]}}, {"fss-core"}, [{"name": "fss-core", "version": "0.0.1"}])
         census = res["census"]
-        self.assertEqual(list(census), ["DEP-OWNED-001", "DEP-FUND-001", "DEP-LAB-001", "DEP-ORACLE-001", "DEP-EXCEPTION-001"])
-        for dep_id in ("DEP-FUND-001", "DEP-LAB-001", "DEP-ORACLE-001", "DEP-EXCEPTION-001"):
+        self.assertEqual(list(census), ["DEP-OWNED-001", "DEP-FUND-001", "DEP-LAB-001", "DEP-ORACLE-001", "DEP-EXCEPTION-001", "DEP-CLOSURE-001"])
+        for dep_id in ("DEP-FUND-001", "DEP-LAB-001", "DEP-ORACLE-001", "DEP-EXCEPTION-001", "DEP-CLOSURE-001"):
             self.assertEqual(census[dep_id]["consumerCount"], 0)
             self.assertFalse(census[dep_id]["hasRealConsumer"])
             self.assertIsNotNone(census[dep_id]["drift"])
             self.assertIn("no real consumer", census[dep_id]["drift"])
         self.assertIn("pending owner decision fss-ndxis", census["DEP-FUND-001"]["drift"])
         self.assertIn("'Not admitted'", census["DEP-EXCEPTION-001"]["drift"])
-        self.assertEqual([u["id"] for u in res["unconsumed"]], ["DEP-FUND-001", "DEP-LAB-001", "DEP-ORACLE-001", "DEP-EXCEPTION-001"])
+        self.assertEqual([u["id"] for u in res["unconsumed"]], ["DEP-FUND-001", "DEP-LAB-001", "DEP-ORACLE-001", "DEP-EXCEPTION-001", "DEP-CLOSURE-001"])
 
     # Restored test (e4ec37f): DEP-AUD-044 (M-044)
     def test_warn_unconsumed_emits_warning(self) -> None:
         """warn_unconsumed=True emits exactly one DEP-AUD-044 warning per unconsumed row, and none otherwise."""
+        self.lock([{"name": "fss-core", "version": "0.0.1"}])
         findings: list[dependency_audit.Finding] = []
-        dependency_audit.audit_dependency_classes(findings, ROOT, {"in_house": {"allowed_families": ["fss-*"]}}, {"fss-core"}, [{"name": "fss-core", "version": "0.0.1"}], warn_unconsumed=True)
+        dependency_audit.audit_dependency_classes(findings, self.root, {"in_house": {"allowed_families": ["fss-*"]}}, {"fss-core"}, [{"name": "fss-core", "version": "0.0.1"}], warn_unconsumed=True)
         self.assertEqual(sorted((f.code, f.severity, f.params["class"]) for f in findings), [
+            ("DEP-AUD-044", "warning", "DEP-CLOSURE-001"),
             ("DEP-AUD-044", "warning", "DEP-EXCEPTION-001"),
             ("DEP-AUD-044", "warning", "DEP-FUND-001"),
             ("DEP-AUD-044", "warning", "DEP-LAB-001"),
             ("DEP-AUD-044", "warning", "DEP-ORACLE-001"),
         ])
         findings = []
-        dependency_audit.audit_dependency_classes(findings, ROOT, {"in_house": {"allowed_families": ["fss-*"]}}, {"fss-core"}, [{"name": "fss-core", "version": "0.0.1"}])
+        dependency_audit.audit_dependency_classes(findings, self.root, {"in_house": {"allowed_families": ["fss-*"]}}, {"fss-core"}, [{"name": "fss-core", "version": "0.0.1"}])
         self.assertEqual(findings, [])
 
     # Mutant M12: serde neutral pending fss-ndxis, driven by the allowlist
@@ -1125,9 +1130,9 @@ class TestDependencyClassification(unittest.TestCase):
         """audit_workspace reports the census in registry order and fails on a planted unclassified crate."""
         report, rc = dependency_audit.audit_workspace(ROOT, policy_path=ROOT / AL)
         self.assertEqual(report["schema"], "fss.dependency_audit.v4")
-        self.assertEqual(list(report["dependencyClassCensus"]), ["DEP-OWNED-001", "DEP-FUND-001", "DEP-LAB-001", "DEP-ORACLE-001", "DEP-EXCEPTION-001"])
+        self.assertEqual(list(report["dependencyClassCensus"]), ["DEP-OWNED-001", "DEP-FUND-001", "DEP-LAB-001", "DEP-ORACLE-001", "DEP-EXCEPTION-001", "DEP-CLOSURE-001"])
         self.assertEqual(report["dependencyClassCensus"]["DEP-OWNED-001"]["memberPackages"], report["workspaceMembers"])
-        self.assertEqual([u["id"] for u in report["unconsumedDependencyClasses"]], ["DEP-FUND-001", "DEP-LAB-001", "DEP-ORACLE-001", "DEP-EXCEPTION-001"])
+        self.assertEqual([u["id"] for u in report["unconsumedDependencyClasses"]], ["DEP-LAB-001", "DEP-ORACLE-001", "DEP-EXCEPTION-001"])
         (self.root / "architecture").mkdir()
         shutil.copy2(ROOT / AL, self.root / AL)
         (self.root / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "nightly-2026-08-31"\n', encoding="utf-8")
@@ -1178,8 +1183,9 @@ class TestDependencyClassification(unittest.TestCase):
     def test_mutant_m_census_consumer_count_without_member_inflation(self) -> None:
         """Sibling member edges never count as consumers; members are identified by path source, not name."""
         policy = {"in_house": {"allowed_families": ["fss-*"]}, "fundamental": {"allowed_subject_to_audit": []}, "forbidden": {"crates": []}}
+        self.lock([{"name": "fss-cli", "version": "0.0.1", "dependencies": ["fss-core"]}, {"name": "fss-core", "version": "0.0.1"}])
         findings: list[dependency_audit.Finding] = []
-        res = dependency_audit.audit_dependency_classes(findings, ROOT, policy, {"fss-cli", "fss-core"}, [{"name": "fss-cli", "version": "0.0.1"}, {"name": "fss-core", "version": "0.0.1"}], direct=[{"manifest": "crates/fss-cli/Cargo.toml", "section": "dependencies", "name": "fss-core"}])
+        res = dependency_audit.audit_dependency_classes(findings, self.root, policy, {"fss-cli", "fss-core"}, [{"name": "fss-cli", "version": "0.0.1"}, {"name": "fss-core", "version": "0.0.1"}], direct=[{"manifest": "crates/fss-cli/Cargo.toml", "section": "dependencies", "name": "fss-core"}])
         self.assertEqual(findings, [])
         self.assertEqual(res["census"]["DEP-OWNED-001"]["consumerCount"], 0)
         # A path edge to a member counts for nothing even when an admitted registry crate shares its name;

@@ -397,10 +397,16 @@ def verify_registry_allowlist_and_census(
         )
 
     # Disjointness: no F4 oracle or forbidden F4 crate may appear in production allowlist sections!
+    in_house_sec = allow_doc.get("in_house") or {}
+    in_house_project_entries: set[str] = set()
+    for proj_items in (in_house_sec.get("projects") or {}).values():
+        if isinstance(proj_items, list):
+            in_house_project_entries.update(str(item) for item in proj_items)
     prod_buckets = {
-        "in_house.franken_suite": set((allow_doc.get("in_house") or {}).get("franken_suite") or []),
+        "in_house.allowed_families": set(in_house_sec.get("allowed_families") or []),
+        "in_house.projects": in_house_project_entries,
         "fundamental.allowed_subject_to_audit": set((allow_doc.get("fundamental") or {}).get("allowed_subject_to_audit") or []),
-        "asupersync_closure.allowed": set((allow_doc.get("asupersync_closure") or {}).get("allowed") or []),
+        "asupersync_closure.crates": set((allow_doc.get("asupersync_closure") or {}).get("crates") or []),
     }
     f4_forbidden_union = excl_set | FORBIDDEN_F4_CRATES
     for bucket_name, bucket_set in prod_buckets.items():

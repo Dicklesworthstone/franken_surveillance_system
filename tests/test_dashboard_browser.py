@@ -8,12 +8,12 @@ Run: python tests/test_dashboard_browser.py --chromium /usr/bin/chromium --artif
 import argparse
 import json
 from pathlib import Path
-from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / 'crates/fss-cli/src/bin/fss-dashboard/web'
 
 def run(chromium, artifacts):
+    from playwright.sync_api import sync_playwright
     html = (WEB / 'index.html').read_text()
     html = html.replace('<script type="module" src="/app.js"></script>', '')
     html = html.replace('<link rel="icon" href="/favicon.svg" type="image/svg+xml">', '')

@@ -19,6 +19,8 @@ mod feedback;
 mod investigate;
 #[path = "fss_mcp/json.rs"]
 mod json;
+#[path = "fss_mcp/localizations.rs"]
+mod localizations;
 #[path = "fss_mcp/onvif.rs"]
 mod onvif;
 #[path = "fss_mcp/qsr.rs"]
@@ -27,12 +29,10 @@ mod qsr;
 mod recordings;
 #[path = "fss_mcp/report_catalog.rs"]
 mod report_catalog;
-#[path = "fss_mcp/sources.rs"]
-mod sources;
-#[path = "fss_mcp/localizations.rs"]
-mod localizations;
 #[path = "fss_mcp/server.rs"]
 mod server;
+#[path = "fss_mcp/sources.rs"]
+mod sources;
 #[path = "fss_mcp/tracks.rs"]
 mod tracks;
 

@@ -712,7 +712,7 @@ class TestDependencyConstitutionChecker(ConstitutionCase):
         forbidden_block = 'crates = [\n  "tokio", "async-std", "smol", "glommio", "monoio", "rayon",\n  "reqwest", "hyper", "rusqlite", "sqlx", "diesel", "rocksdb",\n  "pyo3", "opencv", "ffmpeg-next", "gstreamer", "ort", "tch"\n]'
         for label, tampered in (
             ("forbidden", original.replace(forbidden_block, "crates = []", 1)),
-            ("fundamental", original.replace('allowed_subject_to_audit = ["serde", "serde_json"]', "allowed_subject_to_audit = []", 1)),
+            ("fundamental", original.replace('allowed_subject_to_audit = ["serde", "serde_json", "zmij"]', "allowed_subject_to_audit = []", 1)),
         ):
             with self.subTest(label):
                 self.assertNotEqual(tampered, original)
@@ -984,9 +984,9 @@ class TestDependencyConstitutionChecker(ConstitutionCase):
         self.assertTrue(any("production_language must be 'rust'" in e.message for e in res.errors))
 
     def test_f0_closure_unadmitted_crate_rejected(self) -> None:
-        """libc (unlisted) in the closure fails closed."""
+        """libc (unlisted when absent from closure) fails closed."""
         res = dependency_constitution_checker.ValidationResult()
-        validate_cargo_metadata_for_f0(res, {"packages": [{"name": "fss-core", "id": "fss-core 0.0.1", "edition": "2024", "manifest_path": f"{ROOT}/crates/fss-core/Cargo.toml", "links": None}, {"name": "libc", "id": "libc 0.2.140", "edition": "2021", "manifest_path": "/p/libc/Cargo.toml", "links": None}], "workspace_members": ["fss-core 0.0.1"], "metadata": {"fss": {"production_language": "rust"}}}, ROOT)
+        validate_cargo_metadata_for_f0(res, {"packages": [{"name": "fss-core", "id": "fss-core 0.0.1", "edition": "2024", "manifest_path": f"{ROOT}/crates/fss-core/Cargo.toml", "links": None}, {"name": "libc", "id": "libc 0.2.140", "edition": "2021", "manifest_path": "/p/libc/Cargo.toml", "links": None}], "workspace_members": ["fss-core 0.0.1"], "metadata": {"fss": {"production_language": "rust"}}}, ROOT, allow_data={})
         self.assertEqual(codes(res), {MV})
         self.assertTrue(any("Unadmitted external crate 'libc'" in e.message for e in res.errors))
 
@@ -1031,12 +1031,13 @@ class TestDependencyConstitutionChecker(ConstitutionCase):
         core = pkg("fss-core", member=True)
         cases = {
             "tokio (forbidden)": ([pkg("tokio")], {"fss-core": [("tokio", None)]}, [(MV, "#tokio")]),
-            "libc (unlisted)": ([pkg("libc")], {"fss-core": [("libc", None)]}, [(MV, "#libc")]),
+            "libc (in live asupersync_closure)": ([pkg("libc")], {"fss-core": [("libc", None)]}, []),
             "libloading (unlisted)": ([pkg("libloading")], {"fss-core": [("libloading", None)]}, [(MV, "#libloading")]),
             "blake3 (exception)": ([pkg("blake3")], {"fss-core": [("blake3", None)]}, [(MV, "#blake3")]),
             "serde (pending, build.rs)": ([pkg("serde", kinds=("lib", "custom-build"))], {"fss-core": [("serde", None)]}, [(PD, "#serde"), (MV, "#serde/targets/custom-build")]),
             "serde_json dev-only (still pending)": ([pkg("serde_json")], {"fss-core": [("serde_json", "dev")]}, [(PD, "#serde_json")]),
-            "serde_derive proc-macro": ([pkg("serde_derive", kinds=("proc-macro",))], {"fss-core": [("serde_derive", None)]}, [(MV, "#serde_derive"), (MV, "#serde_derive/targets/proc-macro")]),
+            "serde_derive (closure proc-macro)": ([pkg("serde_derive", kinds=("proc-macro",))], {"fss-core": [("serde_derive", None)]}, [(MV, "#serde_derive/targets/proc-macro")]),
+            "custom_derive (unlisted proc-macro)": ([pkg("custom_derive", kinds=("proc-macro",))], {"fss-core": [("custom_derive", None)]}, [(MV, "#custom_derive"), (MV, "#custom_derive/targets/proc-macro")]),
             "ffmpeg dev-only oracle": ([pkg("ffmpeg")], {"fss-core": [("ffmpeg", "dev")]}, []),
             "ffmpeg dev-only with native links": ([pkg("ffmpeg", links="avcodec")], {"fss-core": [("ffmpeg", "dev")]}, [(MV, "#ffmpeg/links")]),
             "ffmpeg via build edge": ([pkg("ffmpeg")], {"fss-core": [("ffmpeg", "build")]}, [(MV, "#ffmpeg")]),
@@ -1051,6 +1052,8 @@ class TestDependencyConstitutionChecker(ConstitutionCase):
         for label, (extra, edges, expected) in cases.items():
             with self.subTest(label):
                 self.assertEqual(self.census(metadata([core] + extra, edges)), sorted(expected))
+        # When an explicit policy dict omits [asupersync_closure], libc is refused fail-closed.
+        self.assertEqual(self.census(metadata([core, pkg("libc")], {"fss-core": [("libc", None)]}), allow_data={}), [(MV, "#libc")])
         members = {
             "member proc-macro": (pkg("fss-tensor", member=True, kinds=("proc-macro",)), [(MV, "#fss-tensor/targets/proc-macro")]),
             "member cdylib": (pkg("fss-model-ir", member=True, kinds=("lib",), crate_types=("cdylib",)), [(MV, "#fss-model-ir/targets/crate_types")]),

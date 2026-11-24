@@ -3,7 +3,6 @@ No Rust server/deployment/camera qualification is implied by the routed response
 """
 import argparse, hashlib, json
 from pathlib import Path
-from playwright.sync_api import sync_playwright
 ROOT=Path(__file__).resolve().parents[1]
 WEB=ROOT/'crates/fss-cli/src/bin/fss-dashboard/web'
 CSP="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'"
@@ -19,6 +18,7 @@ def fixture():
     return dict(format='fss.spatial_dashboard.v1',metadata=meta,scene=None,sceneDigest=digest('demo scene'),framesAuthorized=False)
 
 def run(artifacts, offline=False):
+ from playwright.sync_api import sync_playwright
  with sync_playwright() as p:
     browser=p.chromium.launch(executable_path='/usr/bin/chromium',headless=True,args=['--no-sandbox','--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader'])
     page=browser.new_page(viewport={'width':1600,'height':1100},device_scale_factor=1)

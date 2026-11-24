@@ -21,7 +21,8 @@ import unittest
 
 REPOSITORY = Path(__file__).resolve().parents[1]
 RECOVERY = "fss.rtsp_reconnect_recovery_cli.v1"
-BINARY = Path(sys.argv.pop(1)).resolve() if len(sys.argv) > 1 else None
+BINARY: Path | None = None
+_CLI_MODE = False
 OUTPUT_LIMIT = 2 * 1024 * 1024
 SDP = (
     "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=fixture\r\nt=0 0\r\n"
@@ -31,12 +32,32 @@ SDP = (
 )
 
 
+def _resolve_binary() -> Path | None:
+    if BINARY is not None:
+        return BINARY
+    env_bin = os.environ.get("FSS_CAPTURE_RTSP_BIN")
+    if env_bin:
+        return Path(env_bin).resolve()
+    if _CLI_MODE:
+        return None
+    candidates: list[Path] = []
+    cargo_target_dir = os.environ.get("CARGO_TARGET_DIR")
+    if cargo_target_dir:
+        candidates.append(Path(cargo_target_dir) / "debug" / "fss-capture-rtsp")
+    candidates.append(REPOSITORY / "target" / "debug" / "fss-capture-rtsp")
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate.resolve()
+    return None
+
+
 def run(arguments: list[str]) -> tuple[int, bytes, bytes]:
-    if BINARY is None or not BINARY.is_file():
+    binary = _resolve_binary()
+    if binary is None or not binary.is_file():
         raise RuntimeError("pass the built native fss-capture-rtsp executable")
     with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
         process = subprocess.Popen(
-            [str(BINARY), *arguments], stdin=subprocess.DEVNULL,
+            [str(binary), *arguments], stdin=subprocess.DEVNULL,
             stdout=stdout, stderr=stderr,
         )
         deadline = time.monotonic() + 20
@@ -197,6 +218,11 @@ def inventory(root: Path) -> dict[str, str]:
 
 
 class RecoveryProcess(unittest.TestCase):
+    def setUp(self) -> None:
+        if not _CLI_MODE and BINARY is None and not os.environ.get("FSS_CAPTURE_RTSP_BIN"):
+            if _resolve_binary() is None:
+                self.skipTest("pass built fss-capture-rtsp via CLI arg or FSS_CAPTURE_RTSP_BIN")
+
     def test_capture_then_offline_recovery_does_not_reconnect_or_duplicate_custody(self) -> None:
         with tempfile.TemporaryDirectory(prefix="fss-recovery-cli-") as temporary:
             root = Path(temporary).resolve()
@@ -278,4 +304,7 @@ class RecoveryProcess(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    _CLI_MODE = True
+    if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):
+        BINARY = Path(sys.argv.pop(1)).resolve()
     unittest.main()

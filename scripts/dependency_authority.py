@@ -1419,6 +1419,15 @@ def live_authority() -> Authority:
     return load_authority(ROOT)
 
 
+_POLICY_FALLBACK_RESTRICTION_KEYS = frozenset({
+    "project_of_entry",
+    "pending",
+    "lab_row_of",
+    "exception",
+    "forbidden",
+})
+
+
 def class_view_from_policy(policy: Any, fallback: Authority | None = None) -> ClassView | None:
     """Lenient view for callers holding a raw allowlist dict (dependency_audit, fixtures).
 
@@ -1429,7 +1438,13 @@ def class_view_from_policy(policy: Any, fallback: Authority | None = None) -> Cl
     auth = fallback if fallback is not None else live_authority()
     base: dict[str, Any] = {}
     if auth.allowlist is not None:
-        base.update(_view_parts_from_allowlist(auth.allowlist))
+        auth_parts = _view_parts_from_allowlist(auth.allowlist)
+        if isinstance(policy, dict):
+            # An explicit policy dict supplies its own admission tables; fallback only contributes
+            # non-admitting mappings and restrictions so an omitted table never admits a crate.
+            base.update({k: v for k, v in auth_parts.items() if k in _POLICY_FALLBACK_RESTRICTION_KEYS})
+        else:
+            base.update(auth_parts)
     if auth.registry is not None:
         base.update(_view_parts_from_registry(auth))
     if isinstance(policy, dict):

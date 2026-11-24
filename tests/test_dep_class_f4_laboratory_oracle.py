@@ -206,7 +206,7 @@ class TestDepClassF4LaboratoryOracle(unittest.TestCase):
             self.assertEqual(res1.returncode, 1)
             self.assertEqual(json.loads(res1.stdout)["errorCode"], "ERR-DEP-F4-MULTI-CLASSIFIED-001")
 
-            # 2. Place F4 oracle inside production [fundamental] allowlist bucket.
+            # 2. Place F4 oracle inside production [fundamental], [in_house], and [asupersync_closure] buckets.
             r2 = Path(tmp) / "r_bucket"
             shutil.copytree(base, r2)
             ap = r2 / "architecture" / "dependency_allowlist.toml"
@@ -214,6 +214,22 @@ class TestDepClassF4LaboratoryOracle(unittest.TestCase):
             res2 = run_cli("verify", "--authority", "test", "--repo-root", str(r2), "--skip-cargo-metadata")
             self.assertEqual(res2.returncode, 1)
             self.assertEqual(json.loads(res2.stdout)["errorCode"], "ERR-DEP-F4-MULTI-CLASSIFIED-001")
+
+            r2b = Path(tmp) / "r_bucket_in_house"
+            shutil.copytree(base, r2b)
+            ap2b = r2b / "architecture" / "dependency_allowlist.toml"
+            ap2b.write_text(ap2b.read_text(encoding="utf-8").replace('"asupersync",\n', '"asupersync", "ffmpeg",\n', 1), encoding="utf-8")
+            res2b = run_cli("verify", "--authority", "test", "--repo-root", str(r2b), "--skip-cargo-metadata")
+            self.assertEqual(res2b.returncode, 1)
+            self.assertEqual(json.loads(res2b.stdout)["errorCode"], "ERR-DEP-F4-MULTI-CLASSIFIED-001")
+
+            r2c = Path(tmp) / "r_bucket_closure"
+            shutil.copytree(base, r2c)
+            ap2c = r2c / "architecture" / "dependency_allowlist.toml"
+            ap2c.write_text(ap2c.read_text(encoding="utf-8").replace('  "aead",\n', '  "aead",\n  "pytorch",\n', 1), encoding="utf-8")
+            res2c = run_cli("verify", "--authority", "test", "--repo-root", str(r2c), "--skip-cargo-metadata")
+            self.assertEqual(res2c.returncode, 1)
+            self.assertEqual(json.loads(res2c.stdout)["errorCode"], "ERR-DEP-F4-MULTI-CLASSIFIED-001")
 
             # 3. Root/docs DEPENDENCY_CONSTITUTION.md mirror drift.
             r3 = Path(tmp) / "r_mirror"

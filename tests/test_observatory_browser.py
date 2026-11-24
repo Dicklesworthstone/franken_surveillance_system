@@ -10,7 +10,6 @@ import argparse
 import json
 from pathlib import Path
 import re
-from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / 'crates/fss-cli/src/bin/fss-dashboard/web'
@@ -52,6 +51,7 @@ def mount(page):
 
 
 def run(chromium, artifacts):
+    from playwright.sync_api import sync_playwright
     artifacts.mkdir(parents=True, exist_ok=True)
     with sync_playwright() as p:
         browser = p.chromium.launch(executable_path=chromium, headless=True, args=['--no-sandbox'])

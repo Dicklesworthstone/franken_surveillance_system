@@ -886,8 +886,6 @@ def main() -> int:
                 fail(f"ADR {adr.relative_to(ROOT)} is missing its '{heading}' section")
         if not any(family in text for family in decision_family):
             fail(f"ADR {adr.relative_to(ROOT)} is missing its decision section")
-            if heading not in text:
-                fail(f"ADR {adr.relative_to(ROOT)} is missing its '{heading}' section")
         if not any(family in text for family in rationale_family):
             fail(f"ADR {adr.relative_to(ROOT)} is missing its rationale/context section")
         if not any(family in text for family in consequences_family):
