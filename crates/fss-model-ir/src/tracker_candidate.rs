@@ -1657,12 +1657,11 @@ impl TrackerCandidateRunner {
         let mut retired_tracks = Vec::new();
         let mut to_remove = Vec::new();
         for (ti, &tid) in track_ids.iter().enumerate() {
+            let Some(tr) = self.active_tracks.get_mut(&tid) else {
+                continue;
+            };
             if let Some(di) = track_matched[ti] {
                 let (det, new_bbox) = parsed_dets[di];
-                let tr = self
-                    .active_tracks
-                    .get_mut(&tid)
-                    .expect("track_id present in active_tracks");
                 let (old_cx, old_cy, _, _) = tr.bbox.center_qpixel();
                 let (new_cx, new_cy, _, _) = new_bbox.center_qpixel();
                 let dx = new_cx.saturating_sub(old_cx);
@@ -1693,10 +1692,6 @@ impl TrackerCandidateRunner {
                 }
             } else {
                 let pred = predicted_boxes[ti];
-                let tr = self
-                    .active_tracks
-                    .get_mut(&tid)
-                    .expect("track_id present in active_tracks");
                 tr.bbox = pred;
                 tr.hit_streak = 0;
                 tr.missed_frames = tr.missed_frames.saturating_add(1);

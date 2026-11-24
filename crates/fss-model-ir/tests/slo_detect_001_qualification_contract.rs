@@ -255,7 +255,7 @@ fn gate_060_refuses_all_15_tamper_breach_overclaim_and_regression_classes() -> T
     // 11. Laboratory digest (INV-032) in workload corpus.
     let mut m11 = base.clone();
     m11.workload_corpus_digest =
-        ContentDigest::new(DigestAlgorithm::LaboratoryPlaceholder, [7u8; 32]);
+        ContentDigest::new_laboratory(DigestAlgorithm::Sha256, [7u8; 32]);
     m11.manifest_root_digest = m11.compute_root_digest();
     assert!(matches!(
         verify_gate_060_slo_detect_001(&m11, cfg.contract_basis_digest, verify_ts),

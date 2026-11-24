@@ -611,9 +611,9 @@ fn fss_079_refuses_self_check_prompt_injection_privacy_roi_space_mismatch_and_fa
                 sequence: 1,
                 idempotency_key: 1004,
                 observed_at_ns: TimestampNs(1_000_000_000),
-                source_custody_root: ContentDigest::new(
-                    DigestAlgorithm::LaboratoryPlaceholder,
-                    [1u8; 32]
+                source_custody_root: ContentDigest::new_laboratory(
+                    DigestAlgorithm::Sha256,
+                    [1u8; 32],
                 ),
                 upstream_detector_receipt_digest: None,
                 upstream_novelty_receipt_digest: None,

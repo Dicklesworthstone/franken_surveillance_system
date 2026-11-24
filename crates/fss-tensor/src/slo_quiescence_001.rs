@@ -71,6 +71,8 @@ pub const SLO_QUIESCENCE_001_DIGEST_DOMAIN: &str = "fss.slo.quiescence_001.manif
 pub const GATE_010_VERDICT_DIGEST_DOMAIN: &str = "fss.gate_010.slo_quiescence_001.verdict.v1";
 /// Minimum nominal trials required for statistical qualification.
 pub const MIN_NOMINAL_QUIESCENCE_TRIALS: usize = 8;
+/// Minimum admissible Wilson 95% lower confidence bound floor for nominal trials.
+pub const MIN_REQUIRED_WILSON_LCB_95: f64 = 0.70;
 /// Hard bound on trials admitted in one quiescence qualification manifest.
 pub const MAX_QUIESCENCE_TRIALS: usize = 256;
 /// Standard normal 97.5% quantile (`z_{0.975}`) for Wilson 95% lower confidence bounds.
@@ -959,11 +961,19 @@ pub fn verify_gate_010(
         ));
     }
 
-    // Anti-overclaim enforcement.
-    if manifest.declared_public_status == SloQuiescence001PublicStatus::GlobalAchievedOverclaim {
-        rejections.push(Gate010Rejection::UnqualifiedScopeOverclaim(
-            "cannot claim global achieved from scoped pure-Rust hosts".to_owned(),
-        ));
+    // Anti-overclaim and status-consistency enforcement.
+    match manifest.declared_public_status {
+        SloQuiescence001PublicStatus::QualifiedScopedModelAndCodecHosts => {}
+        SloQuiescence001PublicStatus::GlobalAchievedOverclaim => {
+            rejections.push(Gate010Rejection::UnqualifiedScopeOverclaim(
+                "cannot claim global achieved from scoped pure-Rust hosts".to_owned(),
+            ));
+        }
+        SloQuiescence001PublicStatus::NotQualified => {
+            rejections.push(Gate010Rejection::MetadataMismatch(
+                "declared_public_status_not_qualified".to_owned(),
+            ));
+        }
     }
     if manifest.fixture.claims_os_process_fleet_audit {
         rejections.push(Gate010Rejection::UnqualifiedScopeOverclaim(
@@ -1038,13 +1048,25 @@ pub fn verify_gate_010(
         });
     }
 
-    // Cryptographic digests & raw-trial integrity.
+    // Cryptographic digests, trial-cap enforcement, and duplicate trial_id guard.
     if manifest.fixture_digest != manifest.fixture.fixture_digest() {
         rejections.push(Gate010Rejection::DigestMismatch(
             "fixture_digest".to_owned(),
         ));
     }
+    if manifest.raw_trials.len() > MAX_QUIESCENCE_TRIALS {
+        rejections.push(Gate010Rejection::MetadataMismatch(
+            "raw_trials_exceeds_max_cap".to_owned(),
+        ));
+    }
+    let mut seen_trial_ids = BTreeSet::new();
     for t in &manifest.raw_trials {
+        if t.trial_id.trim().is_empty() || !seen_trial_ids.insert(t.trial_id.as_str()) {
+            rejections.push(Gate010Rejection::MetadataMismatch(format!(
+                "duplicate_or_empty_trial_id:{}",
+                t.trial_id
+            )));
+        }
         if t.trial_digest != t.compute_digest() {
             rejections.push(Gate010Rejection::DigestMismatch(format!(
                 "trial_digest:{}",
@@ -1101,7 +1123,19 @@ pub fn verify_gate_010(
             required,
         });
     }
-    if recomputed.nominal_wilson_lcb_95 < manifest.fixture.min_wilson_lcb_95
+    let floor = manifest.fixture.min_wilson_lcb_95;
+    if !floor.is_finite() || !(MIN_REQUIRED_WILSON_LCB_95..=1.0).contains(&floor) {
+        rejections.push(Gate010Rejection::MetadataMismatch(
+            "min_wilson_lcb_95_out_of_bounds".to_owned(),
+        ));
+    }
+    let effective_floor = if floor.is_finite() {
+        floor.max(MIN_REQUIRED_WILSON_LCB_95)
+    } else {
+        1.0
+    };
+    if !recomputed.nominal_wilson_lcb_95.is_finite()
+        || recomputed.nominal_wilson_lcb_95 < effective_floor
         || recomputed.nominal_quiescent_trials < recomputed.nominal_total_trials
     {
         rejections.push(Gate010Rejection::WilsonLowerBoundBelowFloor);
@@ -1915,6 +1949,12 @@ pub fn run_reference_slo_quiescence_001_campaign(
             Err(EnvelopeError::RuntimeEnvelopeOverrun { .. })
         );
         let res_tasks = u64::from(pool.live_queue_depth());
+        let live_axes = pool.live_axes();
+        let res_bytes = live_axes
+            .activation_bytes
+            .saturating_add(live_axes.scratch_bytes)
+            .saturating_add(live_axes.input_bytes)
+            .saturating_add(live_axes.output_bytes);
         let quarantined_refuses_new = matches!(
             pool.reserve(
                 &cx,
@@ -1924,7 +1964,12 @@ pub fn run_reference_slo_quiescence_001_campaign(
             ),
             Err(EnvelopeError::Quarantined)
         );
-        let disp = if overrun_refused && quarantined_refuses_new && res_tasks == 0 {
+        let disp = if overrun_refused
+            && quarantined_refuses_new
+            && pool.state() == EnvelopePoolState::Quarantined
+            && res_tasks == 0
+            && live_axes.is_all_zero()
+        {
             QuiescenceTrialDisposition::FaultContainedZeroResidual
         } else {
             QuiescenceTrialDisposition::ContainmentViolation
@@ -1942,9 +1987,11 @@ pub fn run_reference_slo_quiescence_001_campaign(
             peak_owned_processes_or_hosts: 1,
             peak_owned_descriptors: 1,
             residual_owned_tasks: res_tasks,
-            residual_owned_processes_or_hosts: 0,
+            residual_owned_processes_or_hosts: u64::from(
+                pool.state() != EnvelopePoolState::Quarantined,
+            ),
             residual_owned_descriptors: res_tasks,
-            residual_live_bytes: 0,
+            residual_live_bytes: res_bytes,
             drain_steps: 2,
             censoring_or_fault_reason: "runtime_overrun_quarantined_zero_residual".to_owned(),
             trial_digest: String::new(),

@@ -53,11 +53,11 @@ fn fixture_feature_space() -> ContentDigest {
     ContentDigest::sha256(b"fss099:non-biometric-appearance-space:v1")
 }
 
-fn fixture_policy() -> CrossCameraAssocPolicy {
-    CrossCameraAssocPolicy {
+fn fixture_policy() -> Result<CrossCameraAssocPolicy, Box<dyn std::error::Error>> {
+    Ok(CrossCameraAssocPolicy {
         assoc_generation: "cross-cam-assoc-v1.0.0".to_owned(),
         twin_package_digest: fixture_twin(),
-        geometry_basis: GeometryBasis::new(1, 1),
+        geometry_basis: GeometryBasis::new(1, 1)?,
         scale_evidence: ScaleEvidence::MeasuredAnchor {
             metres_per_unit: 1.0,
             error: Some(0.005),
@@ -78,7 +78,7 @@ fn fixture_policy() -> CrossCameraAssocPolicy {
         privacy_policy_digest: fixture_privacy(),
         forbid_biometric_reid: true,
         production_pure_rust_only: true,
-    }
+    })
 }
 
 fn fixture_authority() -> CrossCameraAssocAuthority {
@@ -127,7 +127,7 @@ fn make_tracklet(
 #[test]
 fn fss_099_geometry_time_gating_k_best_ambiguity_and_contradictions() -> TestResult {
     let start = Instant::now();
-    let policy = fixture_policy();
+    let policy = fixture_policy()?;
     let auth = fixture_authority();
     let mut assoc = CrossCameraAssociator::new(99, Generation(1), policy, &auth)?;
 
@@ -250,7 +250,7 @@ fn fss_099_geometry_time_gating_k_best_ambiguity_and_contradictions() -> TestRes
         "domain:poe-a",
         CalibrationDisposition::ValidUnderPolicy,
         20_000_000_000,
-        20_400_000_000,
+        20_100_000_000,
         ClockBasis::UtcDisciplined,
         10_000_000,
         [0, 0, 0],
@@ -262,7 +262,7 @@ fn fss_099_geometry_time_gating_k_best_ambiguity_and_contradictions() -> TestRes
         "domain:poe-b",
         CalibrationDisposition::ValidUnderPolicy,
         20_000_000_000,
-        20_400_000_000,
+        20_100_000_000,
         ClockBasis::UtcDisciplined,
         10_000_000,
         [25_000, 0, 0],
@@ -327,7 +327,7 @@ fn fss_099_geometry_time_gating_k_best_ambiguity_and_contradictions() -> TestRes
 #[test]
 fn fss_099_time_tolerance_calibration_exclusion_feature_space_privacy_and_pressure() -> TestResult {
     let start = Instant::now();
-    let policy = fixture_policy();
+    let policy = fixture_policy()?;
     let auth = fixture_authority();
 
     // 1. Relative-only twin refuses metric transit association fail-closed!
@@ -479,7 +479,7 @@ fn fss_099_time_tolerance_calibration_exclusion_feature_space_privacy_and_pressu
 
     let mut t_lab = t_cal_ok.clone();
     t_lab.source_custody_root =
-        ContentDigest::new(DigestAlgorithm::LaboratoryPlaceholder, [3u8; 32]);
+        ContentDigest::new_laboratory(DigestAlgorithm::Sha256, [3u8; 32]);
     assert!(matches!(
         assoc.associate_window(
             &AssocWindowRequest {
@@ -537,7 +537,7 @@ fn fss_099_checkpoint_recovery_cancel_drain_and_determinism() -> TestResult {
         1_000_000
     );
 
-    let policy = fixture_policy();
+    let policy = fixture_policy()?;
     let auth = fixture_authority();
     let mut live = CrossCameraAssociator::new(99, Generation(2), policy.clone(), &auth)?;
 

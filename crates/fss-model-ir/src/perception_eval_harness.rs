@@ -958,7 +958,7 @@ impl Error for EvalError {}
 /// Compute exact Wilson 95% upper confidence bound for `events / total`.
 #[must_use]
 pub fn wilson_ucb95(events: u32, total: u32) -> f64 {
-    if total == 0 {
+    if total == 0 || events >= total {
         return 1.0;
     }
     let n = f64::from(total);
@@ -967,7 +967,7 @@ pub fn wilson_ucb95(events: u32, total: u32) -> f64 {
     let z2 = z * z;
     let denom = 1.0 + z2 / n;
     let center = p + z2 / (2.0 * n);
-    let radius = z * ((p * (1.0 - p) + z2 / (4.0 * n)) / n).sqrt();
+    let radius = z * ((p * (1.0 - p) + z2 / (4.0 * n)) / n).max(0.0).sqrt();
     ((center + radius) / denom).clamp(0.0, 1.0)
 }
 

@@ -429,3 +429,84 @@ fn slo_quiescence_001_never_drops_nominal_failures_from_denominator() -> TestRes
     println!("{line}");
     Ok(())
 }
+
+#[test]
+fn gate_010_refuses_not_qualified_nan_weakened_floor_and_duplicate_trial_ids() -> TestResult {
+    let spec = live_closure_spec()?;
+    let expected_scope = Gate010ExpectedScope::from_fixture(&spec);
+    let base =
+        run_reference_slo_quiescence_001_campaign(spec.clone()).map_err(std::io::Error::other)?;
+
+    // 1. Self-declared NotQualified cannot be upgraded.
+    let m_nq = SloQuiescence001QualificationManifest::seal(
+        spec.clone(),
+        base.raw_trials.clone(),
+        SloQuiescence001PublicStatus::NotQualified,
+    )
+    .map_err(std::io::Error::other)?;
+    let v_nq = verify_gate_010(&m_nq, &expected_scope, VERIFY_NOW_NS);
+    assert!(!v_nq.is_qualified());
+    assert!(
+        v_nq.rejections
+            .contains(&Gate010Rejection::MetadataMismatch(
+                "declared_public_status_not_qualified".to_owned()
+            ))
+    );
+
+    // 2. NaN Wilson floor refused fail-closed.
+    let mut nan_spec = spec.clone();
+    nan_spec.min_wilson_lcb_95 = f64::NAN;
+    let m_nan = SloQuiescence001QualificationManifest::seal(
+        nan_spec,
+        base.raw_trials.clone(),
+        SloQuiescence001PublicStatus::QualifiedScopedModelAndCodecHosts,
+    )
+    .map_err(std::io::Error::other)?;
+    let v_nan = verify_gate_010(&m_nan, &expected_scope, VERIFY_NOW_NS);
+    assert!(!v_nan.is_qualified());
+    assert!(
+        v_nan
+            .rejections
+            .contains(&Gate010Rejection::MetadataMismatch(
+                "min_wilson_lcb_95_out_of_bounds".to_owned()
+            ))
+    );
+
+    // 3. Weakened Wilson floor below 0.70 refused.
+    let mut weak_spec = spec.clone();
+    weak_spec.min_wilson_lcb_95 = 0.10;
+    let m_weak = SloQuiescence001QualificationManifest::seal(
+        weak_spec,
+        base.raw_trials.clone(),
+        SloQuiescence001PublicStatus::QualifiedScopedModelAndCodecHosts,
+    )
+    .map_err(std::io::Error::other)?;
+    let v_weak = verify_gate_010(&m_weak, &expected_scope, VERIFY_NOW_NS);
+    assert!(!v_weak.is_qualified());
+    assert!(
+        v_weak
+            .rejections
+            .contains(&Gate010Rejection::MetadataMismatch(
+                "min_wilson_lcb_95_out_of_bounds".to_owned()
+            ))
+    );
+
+    // 4. Duplicate trial_id inflation refused.
+    let mut dup_trials = base.raw_trials;
+    dup_trials[1].trial_id = dup_trials[0].trial_id.clone();
+    dup_trials[1].trial_digest = dup_trials[1].compute_digest();
+    let m_dup = SloQuiescence001QualificationManifest::seal(
+        spec,
+        dup_trials,
+        SloQuiescence001PublicStatus::QualifiedScopedModelAndCodecHosts,
+    )
+    .map_err(std::io::Error::other)?;
+    let v_dup = verify_gate_010(&m_dup, &expected_scope, VERIFY_NOW_NS);
+    assert!(!v_dup.is_qualified());
+    assert!(v_dup.rejections.iter().any(|r| matches!(
+        r,
+        Gate010Rejection::MetadataMismatch(s) if s.starts_with("duplicate_or_empty_trial_id:")
+    )));
+
+    Ok(())
+}

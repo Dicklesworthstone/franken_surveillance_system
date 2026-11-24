@@ -438,3 +438,114 @@ fn slo_continuity_001_never_drops_nominal_failures_from_denominator() -> TestRes
     );
     Ok(())
 }
+
+#[test]
+fn gate_030_refuses_not_qualified_nan_weakened_floor_maint_cap_and_duplicate_trial_ids() -> TestResult
+{
+    let spec = live_closure_spec()?;
+    let expected_scope = Gate030ExpectedScope::from_fixture(&spec);
+    let base =
+        run_reference_slo_continuity_001_campaign(spec.clone()).map_err(std::io::Error::other)?;
+
+    // 1. Self-declared NotQualified cannot be upgraded.
+    let m_nq = SloContinuity001QualificationManifest::seal(
+        spec.clone(),
+        base.raw_trials.clone(),
+        SloContinuity001PublicStatus::NotQualified,
+    )
+    .map_err(std::io::Error::other)?;
+    let v_nq = verify_gate_030(&m_nq, &expected_scope, VERIFY_NOW_NS);
+    assert!(!v_nq.is_qualified());
+    assert!(
+        v_nq.rejections
+            .contains(&Gate030Rejection::MetadataMismatch(
+                "declared_public_status_not_qualified".to_owned()
+            ))
+    );
+
+    // 2. NaN Wilson floor refused fail-closed.
+    let mut nan_spec = spec.clone();
+    nan_spec.min_wilson_lcb_95 = f64::NAN;
+    let m_nan = SloContinuity001QualificationManifest::seal(
+        nan_spec,
+        base.raw_trials.clone(),
+        SloContinuity001PublicStatus::QualifiedScopedTimelineFixture,
+    )
+    .map_err(std::io::Error::other)?;
+    let v_nan = verify_gate_030(&m_nan, &expected_scope, VERIFY_NOW_NS);
+    assert!(!v_nan.is_qualified());
+    assert!(
+        v_nan
+            .rejections
+            .contains(&Gate030Rejection::MetadataMismatch(
+                "min_wilson_lcb_95_out_of_bounds".to_owned()
+            ))
+    );
+
+    // 3. Abusive max_maintenance_fraction_bps (> 500 bps) refused fail-closed.
+    let mut maint_spec = spec.clone();
+    maint_spec.max_maintenance_fraction_bps = 5_000;
+    let m_maint = SloContinuity001QualificationManifest::seal(
+        maint_spec,
+        base.raw_trials.clone(),
+        SloContinuity001PublicStatus::QualifiedScopedTimelineFixture,
+    )
+    .map_err(std::io::Error::other)?;
+    let v_maint = verify_gate_030(&m_maint, &expected_scope, VERIFY_NOW_NS);
+    assert!(!v_maint.is_qualified());
+    assert!(
+        v_maint
+            .rejections
+            .contains(&Gate030Rejection::MetadataMismatch(
+                "max_maintenance_fraction_bps_exceeds_registered_cap".to_owned()
+            ))
+    );
+
+    // 4. Duplicate trial_id inflation refused.
+    let mut dup_trials = base.raw_trials;
+    dup_trials[1].trial_id = dup_trials[0].trial_id.clone();
+    dup_trials[1].trial_digest = dup_trials[1].compute_digest();
+    let m_dup = SloContinuity001QualificationManifest::seal(
+        spec.clone(),
+        dup_trials,
+        SloContinuity001PublicStatus::QualifiedScopedTimelineFixture,
+    )
+    .map_err(std::io::Error::other)?;
+    let v_dup = verify_gate_030(&m_dup, &expected_scope, VERIFY_NOW_NS);
+    assert!(!v_dup.is_qualified());
+    assert!(v_dup.rejections.iter().any(|r| matches!(
+        r,
+        Gate030Rejection::MetadataMismatch(s) if s.starts_with("duplicate_or_empty_trial_id:")
+    )));
+
+    // 5. Mismatched CaptureInterval window duration vs qualified_window_ns refused fail-closed.
+    let mismatched = fss_graph_algorithms::slo_continuity_001::execute_continuity_timeline_trial(
+        "continuity_mismatched_window",
+        "site-alpha",
+        fss_graph_algorithms::slo_continuity_001::SensorContinuityClass::WiredReference,
+        ContinuityTrialRegime::AdversarialMalformed,
+        fss_graph_algorithms::slo_continuity_001::TimelineWarmState::ColdFresh,
+        fss_graph_algorithms::slo_continuity_001::ContinuityPressureTier::AdversarialFault,
+        99,
+        ContinuityTrialDisposition::RejectedSemanticFailure,
+        &[],
+        10_000,
+        0,
+        fss_core::CaptureInterval::new(fss_core::TimestampNs(0), fss_core::TimestampNs(999))?,
+        fss_graph_algorithms::GraphBudget {
+            max_operations: 1000,
+            max_output_entries: 1000,
+        },
+        &spec,
+    );
+    assert_eq!(
+        mismatched.disposition,
+        ContinuityTrialDisposition::RejectedSemanticFailure
+    );
+    assert_eq!(
+        mismatched.censoring_or_fault_reason,
+        "qualified_window_interval_mismatch"
+    );
+
+    Ok(())
+}

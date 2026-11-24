@@ -389,7 +389,7 @@ fn fss_080_refuses_split_leakage_unfrozen_threshold_score_space_drift_and_missin
 
     let mut lab_obs = canonical_9_slice_observations()[0].clone();
     lab_obs.source_custody_root =
-        ContentDigest::new(DigestAlgorithm::LaboratoryPlaceholder, [9u8; 32]);
+        ContentDigest::new_laboratory(DigestAlgorithm::Sha256, [9u8; 32]);
     assert!(matches!(
         harness.ingest_observation(lab_obs, &auth),
         Err(EvalError::LabDigestRefused)

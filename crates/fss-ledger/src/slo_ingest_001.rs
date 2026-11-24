@@ -68,6 +68,8 @@ pub const SLO_INGEST_001_DIGEST_DOMAIN: &str = "fss.slo.ingest_001.manifest.v1";
 pub const GATE_040_VERDICT_DIGEST_DOMAIN: &str = "fss.gate_040.slo_ingest_001.verdict.v1";
 /// Minimum nominal trials required for statistical qualification.
 pub const MIN_NOMINAL_INGEST_TRIALS: usize = 8;
+/// Minimum admissible Wilson 95% lower confidence bound floor for nominal trials.
+pub const MIN_REQUIRED_WILSON_LCB_95: f64 = 0.70;
 /// Hard bound on trials admitted in one ingest qualification manifest.
 pub const MAX_INGEST_QUALIFICATION_TRIALS: usize = 256;
 /// Standard normal 97.5% quantile (`z_{0.975}`) for Wilson 95% lower confidence bounds.
@@ -961,11 +963,19 @@ pub fn verify_gate_040(
         ));
     }
 
-    // Anti-overclaim enforcement.
-    if manifest.declared_public_status == SloIngest001PublicStatus::GlobalAchievedOverclaim {
-        rejections.push(Gate040Rejection::UnqualifiedScopeOverclaim(
-            "cannot claim global achieved from scoped local profile".to_owned(),
-        ));
+    // Anti-overclaim and status-consistency enforcement.
+    match manifest.declared_public_status {
+        SloIngest001PublicStatus::QualifiedScopedLocalProfile => {}
+        SloIngest001PublicStatus::GlobalAchievedOverclaim => {
+            rejections.push(Gate040Rejection::UnqualifiedScopeOverclaim(
+                "cannot claim global achieved from scoped local profile".to_owned(),
+            ));
+        }
+        SloIngest001PublicStatus::NotQualified => {
+            rejections.push(Gate040Rejection::MetadataMismatch(
+                "declared_public_status_not_qualified".to_owned(),
+            ));
+        }
     }
     if manifest.fixture.claims_hardware_power_loss_testing {
         rejections.push(Gate040Rejection::UnqualifiedScopeOverclaim(
@@ -1045,13 +1055,25 @@ pub fn verify_gate_040(
         });
     }
 
-    // Digest verification.
+    // Digest verification, trial-cap enforcement, and duplicate trial_id guard.
     if manifest.fixture_digest != manifest.fixture.fixture_digest() {
         rejections.push(Gate040Rejection::DigestMismatch(
             "fixture_digest".to_owned(),
         ));
     }
+    if manifest.raw_trials.len() > MAX_INGEST_QUALIFICATION_TRIALS {
+        rejections.push(Gate040Rejection::MetadataMismatch(
+            "raw_trials_exceeds_max_cap".to_owned(),
+        ));
+    }
+    let mut seen_trial_ids = BTreeSet::new();
     for t in &manifest.raw_trials {
+        if t.trial_id.trim().is_empty() || !seen_trial_ids.insert(t.trial_id.as_str()) {
+            rejections.push(Gate040Rejection::MetadataMismatch(format!(
+                "duplicate_or_empty_trial_id:{}",
+                t.trial_id
+            )));
+        }
         if t.trial_digest != t.compute_digest() {
             rejections.push(Gate040Rejection::DigestMismatch(format!(
                 "trial_digest:{}",
@@ -1106,7 +1128,19 @@ pub fn verify_gate_040(
             required: required_samples,
         });
     }
-    if recomputed.nominal_wilson_lcb_95 < manifest.fixture.min_wilson_lcb_95
+    let floor = manifest.fixture.min_wilson_lcb_95;
+    if !floor.is_finite() || !(MIN_REQUIRED_WILSON_LCB_95..=1.0).contains(&floor) {
+        rejections.push(Gate040Rejection::MetadataMismatch(
+            "min_wilson_lcb_95_out_of_bounds".to_owned(),
+        ));
+    }
+    let effective_floor = if floor.is_finite() {
+        floor.max(MIN_REQUIRED_WILSON_LCB_95)
+    } else {
+        1.0
+    };
+    if !recomputed.nominal_wilson_lcb_95.is_finite()
+        || recomputed.nominal_wilson_lcb_95 < effective_floor
         || recomputed.nominal_zero_loss_trials < recomputed.nominal_total_trials
     {
         rejections.push(Gate040Rejection::WilsonLowerBoundBelowFloor);
@@ -1218,7 +1252,7 @@ fn verify_reopen_parity(
             recovered += 1;
         }
     }
-    let root_ok = verified_root == expected_root;
+    let root_ok = verified_root == expected_root && batches.len() == expected.len();
     let ack = expected.len() as u64;
     let lost = if root_ok {
         ack.saturating_sub(recovered)
@@ -1933,7 +1967,7 @@ pub fn run_reference_slo_ingest_001_campaign(
         }));
     }
 
-    // 12. Same-length external overwrite detected before next append -> ContentDivergence.
+    // 12. Same-length external overwrite detected before next append -> ExternalMutation.
     {
         let trial_name = "ingest_external_overwrite_detected";
         let seed = 2_026_083_233;

@@ -63,6 +63,8 @@ pub const MIN_CONTINUITY_NUMERATOR: u128 = 999;
 pub const MIN_CONTINUITY_DENOMINATOR: u128 = 1_000;
 /// Minimum nominal trials required for statistical qualification.
 pub const MIN_NOMINAL_CONTINUITY_TRIALS: usize = 8;
+/// Minimum admissible Wilson 95% lower confidence bound floor for nominal trials.
+pub const MIN_REQUIRED_WILSON_LCB_95: f64 = 0.70;
 /// Hard ceiling on trials admitted in one manifest.
 pub const MAX_CONTINUITY_TRIALS: usize = 256;
 /// Standard normal 97.5% quantile (`z_{0.975}`) for Wilson 95% lower confidence bounds.
@@ -970,10 +972,23 @@ pub fn verify_gate_030(
         ));
     }
 
-    // Anti-overclaim checks.
-    if manifest.declared_public_status == SloContinuity001PublicStatus::GlobalAchievedOverclaim {
-        rejections.push(Gate030Rejection::UnqualifiedScopeOverclaim(
-            "cannot claim global achieved from scoped reference timelines".to_owned(),
+    // Anti-overclaim and status-consistency checks.
+    match manifest.declared_public_status {
+        SloContinuity001PublicStatus::QualifiedScopedTimelineFixture => {}
+        SloContinuity001PublicStatus::GlobalAchievedOverclaim => {
+            rejections.push(Gate030Rejection::UnqualifiedScopeOverclaim(
+                "cannot claim global achieved from scoped reference timelines".to_owned(),
+            ));
+        }
+        SloContinuity001PublicStatus::NotQualified => {
+            rejections.push(Gate030Rejection::MetadataMismatch(
+                "declared_public_status_not_qualified".to_owned(),
+            ));
+        }
+    }
+    if manifest.fixture.max_maintenance_fraction_bps > DEFAULT_MAX_MAINTENANCE_FRACTION_BPS {
+        rejections.push(Gate030Rejection::MetadataMismatch(
+            "max_maintenance_fraction_bps_exceeds_registered_cap".to_owned(),
         ));
     }
     if manifest.fixture.claims_field_hardware_soak {
@@ -1048,13 +1063,25 @@ pub fn verify_gate_030(
         });
     }
 
-    // Digest verification.
+    // Digest verification, trial-cap enforcement, and duplicate trial_id guard.
     if manifest.fixture_digest != manifest.fixture.fixture_digest() {
         rejections.push(Gate030Rejection::DigestMismatch(
             "fixture_digest".to_owned(),
         ));
     }
+    if manifest.raw_trials.len() > MAX_CONTINUITY_TRIALS {
+        rejections.push(Gate030Rejection::MetadataMismatch(
+            "raw_trials_exceeds_max_cap".to_owned(),
+        ));
+    }
+    let mut seen_trial_ids = BTreeSet::new();
     for t in &manifest.raw_trials {
+        if t.trial_id.trim().is_empty() || !seen_trial_ids.insert(t.trial_id.as_str()) {
+            rejections.push(Gate030Rejection::MetadataMismatch(format!(
+                "duplicate_or_empty_trial_id:{}",
+                t.trial_id
+            )));
+        }
         if t.trial_digest != t.compute_digest() {
             rejections.push(Gate030Rejection::DigestMismatch(format!(
                 "trial_digest:{}",
@@ -1102,7 +1129,20 @@ pub fn verify_gate_030(
     {
         rejections.push(Gate030Rejection::ContinuityBelow999Floor);
     }
-    if recomputed.nominal_wilson_lcb_95 < manifest.fixture.min_wilson_lcb_95 {
+    let floor = manifest.fixture.min_wilson_lcb_95;
+    if !floor.is_finite() || !(MIN_REQUIRED_WILSON_LCB_95..=1.0).contains(&floor) {
+        rejections.push(Gate030Rejection::MetadataMismatch(
+            "min_wilson_lcb_95_out_of_bounds".to_owned(),
+        ));
+    }
+    let effective_floor = if floor.is_finite() {
+        floor.max(MIN_REQUIRED_WILSON_LCB_95)
+    } else {
+        1.0
+    };
+    if !recomputed.nominal_wilson_lcb_95.is_finite()
+        || recomputed.nominal_wilson_lcb_95 < effective_floor
+    {
         rejections.push(Gate030Rejection::WilsonLowerBoundBelowFloor);
     }
 
@@ -1204,6 +1244,37 @@ pub fn execute_continuity_timeline_trial(
             graph_operations: 0,
             graph_output_entries: 0,
             censoring_or_fault_reason: "configured_maintenance_exceeds_registered_cap".to_owned(),
+            trial_digest: String::new(),
+        });
+    }
+
+    let qualified_window_ns = total_window_ns.saturating_sub(configured_maintenance_ns);
+    let window_dur_i128 = window
+        .latest
+        .0
+        .saturating_sub(window.earliest.0)
+        .saturating_add(1);
+    if window_dur_i128 != i128::from(qualified_window_ns) {
+        return finalize_trial(ContinuityTrialRecord {
+            trial_id: trial_id.to_owned(),
+            sensor_class,
+            regime,
+            warm_state,
+            pressure_tier,
+            seed,
+            expected_disposition,
+            disposition: ContinuityTrialDisposition::RejectedSemanticFailure,
+            total_window_ns,
+            configured_maintenance_ns,
+            qualified_window_ns,
+            observed_ns: 0,
+            unscheduled_gap_ns: 0,
+            single_observer_ns: 0,
+            continuity_percent: 0.0,
+            segment_count: 0,
+            graph_operations: 0,
+            graph_output_entries: 0,
+            censoring_or_fault_reason: "qualified_window_interval_mismatch".to_owned(),
             trial_digest: String::new(),
         });
     }
