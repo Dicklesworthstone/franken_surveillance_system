@@ -1647,7 +1647,11 @@ fn run_single_cascade_window(
             current_deployment_config_digest: bundle.deploy_cfg,
             current_deployment_mode: "armed_night",
             current_environment_bucket: "night_ir",
-            embedding: &[0, 0, 0, 1000], // unusual object (orthogonal to known baselines)
+            embedding: if cam == 0 {
+                &[800, 600, 0, 0] // moderate novelty distance (~200k ppm) without triggering rolling drift invalidation
+            } else {
+                &[1000, 0, 0, 0] // nominal baseline match across remaining fleet cameras
+            },
             behavior_novelty_ppm: 650_000,
             ood_input_ppm: 120_000,
             observability_quality_ppm: 920_000,
@@ -1993,7 +1997,7 @@ fn execute_fault_regime(
                 is_incident_critical: false,
             };
             let d2 = det_runner
-                .execute_frame(&bundle.det_auth, &req2)
+                .execute_frame(&bundle.det_auth, &req2, || Generation(1), || false)
                 .map_err(|e| SloDetect001Error::CascadeExecutionFailed(format!("{e}")))?;
             let t2 = trk_runner
                 .step_frame(
@@ -2071,7 +2075,7 @@ fn execute_fault_regime(
                 is_incident_critical: false,
             };
             let refused = matches!(
-                det_runner.execute_frame(&bundle.det_auth, &req2),
+                det_runner.execute_frame(&bundle.det_auth, &req2, || Generation(1), || false),
                 Err(DetectorError::ClockSkewExceeded)
             );
             (
@@ -2210,7 +2214,7 @@ fn execute_fault_regime(
                 is_incident_critical: false,
             };
             let quarantined = matches!(
-                det_runner.execute_frame(&bundle.det_auth, &req),
+                det_runner.execute_frame(&bundle.det_auth, &req, || Generation(1), || false),
                 Err(DetectorError::NonFiniteModelOutputQuarantined)
             );
             (
