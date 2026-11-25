@@ -66,14 +66,19 @@ def main() -> int:
                     help="PLACEHOLDER=value substitution in the script")
     args = ap.parse_args()
 
-    script = open(args.script).read()
+    with open(args.script, encoding="utf-8") as fh:
+        script = fh.read()
     for spec in args.render:
-        k, _, v = spec.partition("=")
+        k, sep, v = spec.partition("=")
+        if not sep or not k:
+            print(f"error: --render expects PLACEHOLDER=value, got {spec!r}", file=sys.stderr)
+            return 2
         script = script.replace("@" + k + "@", v)
     extra = []
     for spec in args.file:
         src, _, dst = spec.partition(":")
-        extra.append((dst or os.path.basename(src), open(src, "rb").read()))
+        with open(src, "rb") as fh:
+            extra.append((dst or os.path.basename(src), fh.read()))
 
     tar = build_tar(script, extra)
     os.makedirs(args.out_dir, exist_ok=True)

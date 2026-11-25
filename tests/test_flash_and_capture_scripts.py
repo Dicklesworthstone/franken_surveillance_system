@@ -663,6 +663,179 @@ else:
             )
             self.assertEqual(r_force.returncode, 0, r_force.stdout + r_force.stderr)
 
+    def test_fleet_status_checks_both_tapo_families_and_gate_fails_closed(self):
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "fleet_status", REPO_ROOT / "deliverables" / "scripts" / "fleet_status.py"
+        )
+        fs = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fs)
+
+        # --gate predicate must reject non-boolean/error string states (e.g. missing plist-doctor cache)
+        self.assertFalse(fs.plane_is_healthy("plist-doctor", "no cache (doctor not yet run)"))
+        self.assertFalse(fs.plane_is_healthy("broker:8883", False))
+        self.assertTrue(fs.plane_is_healthy("broker:8883", True))
+        self.assertFalse(fs.plane_is_healthy("pf-rdr", 0))
+        self.assertTrue(fs.plane_is_healthy("pf-rdr", 2))
+        self.assertTrue(fs.plane_is_healthy("launchd-duplicates", []))
+        self.assertFalse(fs.plane_is_healthy("launchd-duplicates", ["com.test.dup"]))
+
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            fw_dir = td_path / "fw"
+            fw_dir.mkdir()
+            c460_r = b"c460-rootfs"
+            c460_k = b"c460-kernel"
+            c660_r = b"c660-rootfs"
+            c660_k = b"c660-kernel"
+            chain = td_path / "tapo_flash_chain.sh"
+            chain.write_text(
+                f"""
+  c460)
+    IMG_ROOTFS=rootfs.c460; MD5_ROOTFS={hashlib.md5(c460_r).hexdigest()}
+    IMG_KERNEL=kernel.c460; MD5_KERNEL={hashlib.md5(c460_k).hexdigest()}
+    ;;
+  c660)
+    IMG_ROOTFS=rootfs.c660; MD5_ROOTFS={hashlib.md5(c660_r).hexdigest()}
+    IMG_KERNEL=kernel.c660; MD5_KERNEL={hashlib.md5(c660_k).hexdigest()}
+    ;;
+""",
+                encoding="utf-8",
+            )
+            # Only c660 present -> MUST fail because c460 is missing (old code overwrote c460 pins!)
+            (fw_dir / "rootfs.c660").write_bytes(c660_r)
+            (fw_dir / "kernel.c660").write_bytes(c660_k)
+            self.assertFalse(fs.check_tapo_images(str(chain), fw_dirs=(str(fw_dir),)))
+
+            # Both c460 and c660 present with matching MD5s -> PASS
+            (fw_dir / "rootfs.c460").write_bytes(c460_r)
+            (fw_dir / "kernel.c460").write_bytes(c460_k)
+            self.assertTrue(fs.check_tapo_images(str(chain), fw_dirs=(str(fw_dir),)))
+
+            # Corrupt c460 rootfs while c660 still matches -> MUST fail
+            (fw_dir / "rootfs.c460").write_bytes(b"corrupted")
+            self.assertFalse(fs.check_tapo_images(str(chain), fw_dirs=(str(fw_dir),)))
+
+    def test_fleet_reconcile_missing_capsule_timeout_and_bootout_reload(self):
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "fleet_reconcile", REPO_ROOT / "deliverables" / "scripts" / "fleet_reconcile.py"
+        )
+        fr = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fr)
+
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            missing_cap = str(td_path / "does-not-exist.tar")
+            orig_pb, orig_sh = fr.pb, fr.sh
+            try:
+                # 1. Missing capsule must NOT crash on None[:12] and must NOT report converged
+                fr.ACTIONS.clear()
+                fr.pb = lambda plist, key, value=None: (
+                    missing_cap if key.endswith("CAP_PATH") else "deadbeef"
+                )
+                fr.r1_broker_md5(plan=True)
+                self.assertEqual(len(fr.ACTIONS), 1)
+                self.assertIsNone(fr.ACTIONS[0]["fn"])
+                self.assertIn("missing", fr.ACTIONS[0]["detail"])
+                self.assertNotIn("converged", fr.ACTIONS[0]["detail"])
+
+                # 2. Mismatched capsule MD5 must reload broker via bootout + bootstrap (not kickstart-only)
+                real_cap = td_path / "cap.tar"
+                real_cap.write_bytes(b"capsule-bytes")
+                cmds = []
+                fr.ACTIONS.clear()
+                fr.pb = lambda plist, key, value=None: (
+                    True
+                    if value is not None
+                    else (str(real_cap) if key.endswith("CAP_PATH") else "oldmd5")
+                )
+
+                def fake_sh(cmd, timeout=60):
+                    cmds.append(cmd)
+                    return subprocess.CompletedProcess(cmd, 0, "", "")
+
+                fr.sh = fake_sh
+                fr.r1_broker_md5(plan=False)
+                self.assertEqual(len(fr.ACTIONS), 1)
+                self.assertIsNotNone(fr.ACTIONS[0]["fn"])
+                fr.ACTIONS[0]["fn"]()
+                self.assertTrue(any("launchctl bootout" in c for c in cmds), cmds)
+                self.assertTrue(any("launchctl bootstrap" in c for c in cmds), cmds)
+
+                # 3. r4_forge timeout on lsof (sh returning None) must not crash with AttributeError
+                fr.ACTIONS.clear()
+                fr.serving = lambda port, path="/", secs=4: False
+                fr.sh = lambda cmd, timeout=60: None
+                orig_sleep = fr.time.sleep
+                fr.time.sleep = lambda _s: None
+                try:
+                    fr.r4_forge(plan=False)
+                    self.assertEqual(len(fr.ACTIONS), 1)
+                    fr.ACTIONS[0]["fn"]()
+                finally:
+                    fr.time.sleep = orig_sleep
+            finally:
+                fr.pb, fr.sh = orig_pb, orig_sh
+
+    def test_root_proof_beacon_boundaries_and_build_ota_tar_validation(self):
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "root_proof", REPO_ROOT / "deliverables" / "scripts" / "root_proof.py"
+        )
+        rp = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(rp)
+
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            blog = td_path / "beacons.log"
+            orig_blog = rp.BEACON_LOG
+            try:
+                rp.BEACON_LOG = str(blog)
+                # .51 and uid=01 must NOT match target IP .5 / uid=0
+                blog.write_text(
+                    "BEACON from=192.168.4.51 stage=start uid=0\n"
+                    "BEACON from=192.168.4.5 stage=start uid=01\n",
+                    encoding="utf-8",
+                )
+                chk_no, _ = rp.beacon_uid0("192.168.4.5", 5, {})
+                self.assertFalse(chk_no["pass"])
+
+                # Exact .5 + exact uid=0 must PASS
+                blog.write_text(
+                    blog.read_text(encoding="utf-8")
+                    + "BEACON from=192.168.4.5 stage=start uid=0\n",
+                    encoding="utf-8",
+                )
+                chk_yes, _ = rp.beacon_uid0("192.168.4.5", 5, {})
+                self.assertTrue(chk_yes["pass"])
+            finally:
+                rp.BEACON_LOG = orig_blog
+
+            # build_ota_tar.py rejects malformed --render without '='
+            probe = td_path / "probe.sh"
+            probe.write_text("#!/bin/sh\necho @HOST@\n", encoding="utf-8")
+            r_bad = subprocess.run(
+                [
+                    "python3",
+                    str(REPO_ROOT / "deliverables" / "scripts" / "build_ota_tar.py"),
+                    "--script",
+                    str(probe),
+                    "--out-dir",
+                    str(td_path / "out"),
+                    "--render",
+                    "HOST",
+                    "--no-aes",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual(r_bad.returncode, 2, r_bad.stdout + r_bad.stderr)
+
     def test_check_reference_rust_doctor_stage_wired_and_propagates_failure(self):
         src = CHECK_REF.read_text(encoding="utf-8")
         self.assertIn("doctor) run_doctor ;;", src)

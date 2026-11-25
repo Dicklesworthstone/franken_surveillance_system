@@ -35,6 +35,7 @@ from registry import load  # noqa: E402
 
 LOG = "/var/lib/fss-telemetry/reconcile.jsonl"
 BROKER_PLIST = "/Library/LaunchDaemons/com.jeffreyemanuel.wyze-broker.plist"
+PLIST_BUDDY = os.environ.get("PLIST_BUDDY", "/usr/libexec/PlistBuddy")
 PF_ANCHOR = "/etc/pf.anchors/fss"
 
 PF_EXPECTED = [
@@ -79,17 +80,25 @@ def port_open(port):
 
 def md5_of(path):
     try:
-        return hashlib.md5(open(path, "rb").read()).hexdigest()
+        with open(path, "rb") as fh:
+            return hashlib.md5(fh.read()).hexdigest()
     except OSError:
         return None
 
 
+def _run_pb(args, timeout=30):
+    try:
+        return subprocess.run([PLIST_BUDDY, *args], capture_output=True, text=True, timeout=timeout)
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+
+
 def pb(plist, key, value=None):
-    """PlistBuddy single-key read or set."""
+    """PlistBuddy single-key read or set without shell interpolation."""
     if value is None:
-        r = sh(f"/usr/libexec/PlistBuddy -c 'Print :{key}' '{plist}'")
+        r = _run_pb(["-c", f"Print :{key}", plist])
         return r.stdout.strip() if r and r.returncode == 0 else None
-    r = sh(f"/usr/libexec/PlistBuddy -c 'Set :{key} {value}' '{plist}'")
+    r = _run_pb(["-c", f"Set :{key} {value}", plist])
     return r is not None and r.returncode == 0
 
 
@@ -98,17 +107,28 @@ def r1_broker_md5(plan):
     md5v = pb(BROKER_PLIST, "EnvironmentVariables:OTA_MD5")
     cap = pb(BROKER_PLIST, "EnvironmentVariables:CAP_PATH")
     if not cap:
+        action("R1-broker-md5", "CAP_PATH unset in broker plist (cannot verify OTA_MD5)", None)
         return
     path = cap if cap.startswith("/") else f"/tmp/fwserve/{cap}"
     actual = md5_of(path)
-    if actual and md5v != actual:
+    if actual is None:
+        action("R1-broker-md5", f"capsule missing or unreadable: {path} (cannot reconcile OTA_MD5)", None)
+        return
+    if md5v != actual:
         def fix():
             # PlistBuddy cannot Set a missing key; Add if Set fails
             if not pb(BROKER_PLIST, "EnvironmentVariables:OTA_MD5", actual):
-                sh(f"/usr/libexec/PlistBuddy -c 'Add :EnvironmentVariables:OTA_MD5 string {actual}' '{BROKER_PLIST}'")
-            # re-arm the broker so the new env takes effect (KeepAlive reapplies)
-            sh("sudo -n launchctl kickstart -k system/com.jeffreyemanuel.wyze-broker")
-        action("R1-broker-md5", f"OTA_MD5 {md5v} -> {actual} (file truth; kickstart broker)", fix)
+                res = _run_pb(["-c", f"Add :EnvironmentVariables:OTA_MD5 string {actual}", BROKER_PLIST])
+                if res is None or res.returncode != 0:
+                    raise RuntimeError("PlistBuddy failed to update EnvironmentVariables:OTA_MD5")
+            # `launchctl kickstart -k` does NOT reload edited plist EnvironmentVariables;
+            # bootout + enable + bootstrap is required so the new OTA_MD5 takes effect.
+            sh("sudo -n launchctl bootout system/com.jeffreyemanuel.wyze-broker 2>/dev/null || true")
+            sh("sudo -n launchctl enable system/com.jeffreyemanuel.wyze-broker 2>/dev/null || true")
+            boot = sh(f"sudo -n launchctl bootstrap system '{BROKER_PLIST}'")
+            if boot is None or boot.returncode != 0:
+                sh("sudo -n launchctl kickstart -k system/com.jeffreyemanuel.wyze-broker")
+        action("R1-broker-md5", f"OTA_MD5 {md5v} -> {actual} (file truth; reload broker plist)", fix)
     else:
         action("R1-broker-md5", f"converged (env==file=={actual[:12]}…)", None)
 
@@ -137,7 +157,8 @@ def r2_pf_rules(plan):
         # of OUR OWN anchor file is safe — it is generated truth, not shared)
         import tempfile
         try:
-            current = open(PF_ANCHOR).read()
+            with open(PF_ANCHOR, encoding="utf-8") as fh:
+                current = fh.read()
         except OSError:
             current = ""
         for rule in rules:
@@ -146,7 +167,15 @@ def r2_pf_rules(plan):
         with tempfile.NamedTemporaryFile("w", delete=False) as tf:
             tf.write(current)
             tmp = tf.name
-        sh(f"sudo -n cp {tmp} {PF_ANCHOR} && rm -f {tmp} && sudo -n pfctl -f /etc/pf.conf")
+        try:
+            res = sh(f"sudo -n cp '{tmp}' '{PF_ANCHOR}' && sudo -n pfctl -f /etc/pf.conf")
+            if res is None or res.returncode != 0:
+                raise RuntimeError(f"failed to update {PF_ANCHOR} / reload pf")
+        finally:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
     action("R2-pf-rdr", f"restore {len(missing)} missing rdr rules", fix)
 
 
@@ -189,7 +218,8 @@ def r4_forge(plan):
         for p in down:
             # the listener may belong to the broker's bring-up generation, not the launchd
             # job, so kickstart alone can miss it — kill the pid that holds the port first
-            pids = (sh(f"sudo -n lsof -nP -iTCP:{p} -sTCP:LISTEN -t") or subprocess.run(["true"])).stdout.split()
+            lsof_res = sh(f"sudo -n lsof -nP -iTCP:{p} -sTCP:LISTEN -t")
+            pids = lsof_res.stdout.split() if (lsof_res and lsof_res.stdout) else []
             for pid in pids:
                 sh(f"sudo -n kill {pid}")
             sh(f"sudo -n launchctl kickstart -k system/com.jeffreyemanuel.{label[p]}")
@@ -219,22 +249,31 @@ def main():
         any_needed = any_needed or needed
         mark = "⚙" if needed else "✓"
         print(f"  {mark} {act['name']}: {act['detail']}")
+    failed = 0
     if a.execute:
         for act in ACTIONS:
             if act["fn"] is not None:
                 print(f"  executing {act['name']}…")
+                rec = {
+                    "ts": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+                    "action": act["name"],
+                    "detail": act["detail"],
+                    "status": "ok",
+                }
                 try:
                     act["fn"]()
                 except Exception as e:
+                    failed += 1
+                    rec["status"] = "failed"
+                    rec["error"] = str(e)
                     print(f"    FAILED: {e}", file=sys.stderr)
-                log({"ts": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
-                     "action": act["name"], "detail": act["detail"]})
+                log(rec)
         print("convergence applied; re-run fleet_status.py --gate to verify")
     elif any_needed:
         print("(dry run — pass --execute to apply)")
     else:
         print("fleet already converged")
-    return 0
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

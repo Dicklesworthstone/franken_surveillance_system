@@ -22,6 +22,7 @@ reviewed change; status first, always.
 import argparse
 import datetime
 import glob
+import hashlib
 import json
 import os
 import re
@@ -54,11 +55,67 @@ WATCHERS = (
 
 
 def sh(cmd, timeout=15):
+    shell = "/bin/zsh" if os.path.exists("/bin/zsh") else "/bin/sh"
     try:
-        r = subprocess.run(["/bin/zsh", "-c", cmd], capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run([shell, "-c", cmd], capture_output=True, text=True, timeout=timeout)
         return r.returncode, r.stdout
     except (subprocess.TimeoutExpired, OSError):
         return 1, ""
+
+
+def _md5_file(path):
+    h = hashlib.md5()
+    try:
+        with open(path, "rb") as fh:
+            while True:
+                chunk = fh.read(1 << 20)
+                if not chunk:
+                    break
+                h.update(chunk)
+        return h.hexdigest()
+    except OSError:
+        return ""
+
+
+def check_tapo_images(chain_path=None, fw_dirs=None):
+    """Verify EVERY pinned Tapo family image (both c460 and c660) against its MD5."""
+    if chain_path is None:
+        chain_path = os.path.join(HERE, "tapo_flash_chain.sh")
+    if fw_dirs is None:
+        fw_dirs = (
+            os.path.normpath(os.path.join(HERE, "..", "firmware")),
+            os.path.expanduser("~/fss-exploit/fw"),
+        )
+    try:
+        with open(chain_path, encoding="utf-8") as fh:
+            text = fh.read()
+    except OSError:
+        return False
+    # Parse paired IMG_*/MD5_* pins per line so c460 and c660 do not overwrite each other.
+    pairs = re.findall(r"IMG_(ROOTFS|KERNEL)=([^;\s]+)\s*;\s*MD5_\1=([0-9a-fA-F]{32})", text)
+    if not pairs:
+        return False
+    for _kind, filename, want in pairs:
+        found = None
+        for d in fw_dirs:
+            cand = os.path.join(d, filename)
+            if os.path.isfile(cand):
+                found = cand
+                break
+        if found is None or _md5_file(found).lower() != want.lower():
+            return False
+    return True
+
+
+def plane_is_healthy(name, val):
+    """Single source of truth for display marks and --gate exit status (fail-closed)."""
+    if name == "launchd-duplicates":
+        return isinstance(val, list) and len(val) == 0
+    if isinstance(val, bool):
+        return val is True
+    if isinstance(val, int):
+        return val > 0
+    return False
 
 
 def forge_serving(port, secs=6):
@@ -120,29 +177,13 @@ def fleet_planes():
     # the RTSP watcher is the only thing that re-enables a unit that rebooted
     # without rtspd; dead means a vendor reset silently costs ingest again
     planes["rtsp-watch"] = bool(sh("pgrep -f '[w]yze_rtsp_one_shot.py'")[1].strip())
-    # the flash chain pins image md5s; if the files drift, the chain dies on the camera
-    # *after* a shell was won. Single source of truth is the chain script itself.
-    chain = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tapo_flash_chain.sh")
-    pins = {}
-    try:
-        with open(chain, encoding="utf-8") as fh:
-            text = fh.read()
-        for kind, name, val in re.findall(r"(IMG|MD5)_(ROOTFS|KERNEL)=([^;\s]+)", text):
-            pins[(kind, name)] = val
-    except OSError:
-        pins = {}
-    okimgs = bool(pins)
-    for (kind, name), val in list(pins.items()):
-        if kind != "IMG":
-            continue
-        want = pins.get(("MD5", name), "")
-        got = sh(f"md5 -q {os.path.expanduser('~/fss-exploit/fw/' + val)} 2>/dev/null")[1].strip()
-        okimgs = okimgs and bool(want) and got == want
-    planes["images:tapo"] = okimgs
+    # the flash chain pins image md5s for every family (c460 + c660); if any file drifts,
+    # the chain dies on the camera *after* a shell was won. Single source of truth is the chain script itself.
+    planes["images:tapo"] = check_tapo_images()
     for label in WATCHERS:
         key = "watch:" + label.rsplit(".", 1)[-1]
         planes[key] = "state = running" in sh(f"sudo -n launchctl print system/{label} 2>/dev/null")[1]
-    # plist doctor as a cached gate check: runs at most once/15min, result cached
+    # plist doctor as a cached gate check: runs at most once/15min, written atomically
     cache = "/tmp/plist_doctor_cache.json"
     try:
         age = time.time() - os.path.getmtime(cache)
@@ -150,7 +191,19 @@ def fleet_planes():
         age = 1e9
     if age > 900:
         here = os.path.dirname(os.path.abspath(__file__))
-        sh(f"bash {here}/plist_doctor.sh --json > {cache} 2>/dev/null", timeout=60)
+        try:
+            proc = subprocess.run(
+                ["bash", os.path.join(here, "plist_doctor.sh"), "--json"],
+                capture_output=True, text=True, timeout=60,
+            )
+            if proc.stdout.strip():
+                json.loads(proc.stdout)
+                tmp_cache = f"{cache}.tmp.{os.getpid()}"
+                with open(tmp_cache, "w", encoding="utf-8") as fh:
+                    fh.write(proc.stdout)
+                os.replace(tmp_cache, cache)
+        except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError):
+            pass
     try:
         with open(cache, encoding="utf-8") as fh:
             doc = json.load(fh)
@@ -294,7 +347,7 @@ def main():
     else:
         print("=== fleet planes ===")
         for name, val in planes.items():
-            mark = "✅" if (val is True or (isinstance(val, int) and val > 0) or (isinstance(val, list) and not val)) else "❌"
+            mark = "✅" if plane_is_healthy(name, val) else "❌"
             detail = PLANE_DETAILS.get(name, "")
             print(f"  {mark} {name}: {val}{'  (' + detail + ')' if detail else ''}")
         print("=== cameras ===")
@@ -305,9 +358,7 @@ def main():
             print(f"| {c['id']} | {c['state']} | {c['ip'] or '—'} | {c['vector']} | {p} | {c['open_wait'] or '—'} |")
 
     if a.gate:
-        bad = [n for n, v in planes.items()
-               if v is False or (isinstance(v, int) and v == 0 and n != "launchd-duplicates")
-               or (n == "launchd-duplicates" and v)]
+        bad = [n for n, v in planes.items() if not plane_is_healthy(n, v)]
         if bad:
             print(f"GATE FAILED: {', '.join(bad)}", file=sys.stderr)
             return 2

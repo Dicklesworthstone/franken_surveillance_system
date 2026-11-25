@@ -37,6 +37,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROOFS = os.path.normpath(os.path.join(HERE, "..", "proofs"))
@@ -134,27 +135,28 @@ def rtsp_capture(ip, timeout, notes):
     if not ff or not fp:
         check["got"] = "ffmpeg/ffprobe absent"
         return check, "no ffmpeg"
-    out = f"/tmp/_rtspcap_{ip.replace('.', '_')}.ts"
-    url = f"rtsp://{user}:{pwd}@{ip}/{stream}"
-    redacted_url = f"rtsp://{user}:***@{ip}/{stream}"
-    cmd = [ff, "-y", "-v", "error", "-rtsp_transport", "tcp", "-i", url, "-t", str(secs),
-           "-c", "copy", "-f", "mpegts", out]
-    redacted_cmd = [ff, "-y", "-v", "error", "-rtsp_transport", "tcp", "-i", redacted_url, "-t", str(secs),
-                    "-c", "copy", "-f", "mpegts", out]
-    try:
-        subprocess.run(cmd, capture_output=True, text=True, timeout=secs + 30, check=False)
-        pr = subprocess.run([fp, "-v", "error", "-count_frames", "-select_streams", "v:0",
-                             "-show_entries", "stream=width,height,nb_read_frames", out],
-                            capture_output=True, text=True, timeout=60, check=False)
-    except subprocess.TimeoutExpired:
-        check["got"] = "timeout"
-        return check, f"$ {shlex.join(redacted_cmd)}\nTIMEOUT"
-    frames = re.search(r"nb_read_frames=(\d+)", pr.stdout)
-    dims = re.search(r"width=(\d+)\s+height=(\d+)", pr.stdout)
-    n = int(frames.group(1)) if frames else 0
-    check["got"] = f"frames={n} dims={dims.group(0) if dims else '?'} bytes={os.path.getsize(out) if os.path.exists(out) else 0}"
-    check["pass"] = n >= secs * 5
-    return check, f"$ {shlex.join(redacted_cmd)}\n{n} frames, {check['got']}"
+    with tempfile.TemporaryDirectory(prefix="fss-rtspcap-") as tmpdir:
+        out = os.path.join(tmpdir, f"rtspcap_{ip.replace('.', '_')}.ts")
+        url = f"rtsp://{user}:{pwd}@{ip}/{stream}"
+        redacted_url = f"rtsp://{user}:***@{ip}/{stream}"
+        cmd = [ff, "-y", "-v", "error", "-rtsp_transport", "tcp", "-i", url, "-t", str(secs),
+               "-c", "copy", "-f", "mpegts", out]
+        redacted_cmd = [ff, "-y", "-v", "error", "-rtsp_transport", "tcp", "-i", redacted_url, "-t", str(secs),
+                        "-c", "copy", "-f", "mpegts", out]
+        try:
+            subprocess.run(cmd, capture_output=True, text=True, timeout=secs + 30, check=False)
+            pr = subprocess.run([fp, "-v", "error", "-count_frames", "-select_streams", "v:0",
+                                 "-show_entries", "stream=width,height,nb_read_frames", out],
+                                capture_output=True, text=True, timeout=60, check=False)
+        except subprocess.TimeoutExpired:
+            check["got"] = "timeout"
+            return check, f"$ {shlex.join(redacted_cmd)}\nTIMEOUT"
+        frames = re.search(r"nb_read_frames=(\d+)", pr.stdout)
+        dims = re.search(r"width=(\d+)\s+height=(\d+)", pr.stdout)
+        n = int(frames.group(1)) if frames else 0
+        check["got"] = f"frames={n} dims={dims.group(0) if dims else '?'} bytes={os.path.getsize(out) if os.path.exists(out) else 0}"
+        check["pass"] = n >= secs * 5
+        return check, f"$ {shlex.join(redacted_cmd)}\n{n} frames, {check['got']}"
 
 
 @vector("dropbear22")
@@ -217,10 +219,12 @@ def beacon_uid0(ip, timeout, _notes):
              "pass": False}
     lines = []
     found = ""
+    ip_re = re.compile(rf"(?<![0-9.]){re.escape(ip)}(?![0-9.])")
+    uid0_re = re.compile(r"(?<![A-Za-z0-9_])uid=0(?![0-9])")
     if os.path.isfile(BEACON_LOG):
         with open(BEACON_LOG, "r", errors="replace") as f:
             for line in f:
-                if ip in line and "uid=0" in line:
+                if ip_re.search(line) and uid0_re.search(line):
                     found = line.rstrip()
     lines.append(f"last matching: {found or 'NONE'}")
     check["got"] = found[:400]
@@ -240,6 +244,24 @@ def uart_console(ip, timeout, notes):
 
 def cam_id(ip):
     return f"192.168.4.{ip.split('.')[-1]}" if ip.startswith("192.168.4.") else ip
+
+
+def _atomic_write_text(path: str, text: str) -> None:
+    parent = os.path.dirname(os.path.abspath(path))
+    os.makedirs(parent, exist_ok=True)
+    tmp = f"{path}.tmp.{os.getpid()}"
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
 
 
 def main():
@@ -294,10 +316,8 @@ def main():
     base = f"{cam}-{a.vector}-{ts}"
     apath = os.path.join(PROOFS, base + ".json")
     tpath = os.path.join(TRANSCRIPTS, base + ".txt")
-    with open(apath, "w", encoding="utf-8") as f:
-        json.dump(artifact, f, indent=1)
-    with open(tpath, "w", encoding="utf-8") as f:
-        f.write(body + "\n")
+    _atomic_write_text(apath, json.dumps(artifact, indent=1) + "\n")
+    _atomic_write_text(tpath, body + "\n")
 
     regenerate_ledger()
 
@@ -354,8 +374,7 @@ def regenerate_ledger():
                 mark = "✅" if d.get("pass") else "❌"
                 cells.append(f"{mark} {d.get('timestamp_utc', '?')}")
         lines.append(f"| {cam} | " + " | ".join(cells) + " |")
-    with open(LEDGER, "w", encoding="utf-8") as f:
-        f.write("\n".join(lines) + "\n")
+    _atomic_write_text(LEDGER, "\n".join(lines) + "\n")
 
 
 if __name__ == "__main__":
