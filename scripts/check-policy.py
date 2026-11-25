@@ -37,6 +37,7 @@ EXCLUDED_TOP_LEVEL = {
     ".claude",
     ".ntm",
     ".ruff_cache",
+    ".agent_mail.db",
     "target",
     "dist",
     "secrets",
@@ -48,6 +49,8 @@ EXCLUDED_TOP_LEVEL = {
 EXCLUDED_PREFIXES = {
     Path("device-fixtures/private"),
     Path("qualification-artifacts"),
+    # Keep policy scans aligned with manifest_audit.py / generate-manifest.py on web build outputs.
+    *(Path("website") / name for name in ("node_modules", ".next", "out", ".wrangler")),
 }
 TEXT_SUFFIXES = {".md", ".json", ".toml", ".py", ".sh", ".yml", ".yaml", ".rs"}
 errors: list[str] = []

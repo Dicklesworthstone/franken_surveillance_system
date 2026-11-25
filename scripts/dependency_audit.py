@@ -1922,7 +1922,7 @@ def rust_source_audit(findings: list[Finding], root: Path = ROOT, manifests: lis
         targets = discover_crate_targets(manifest.parent, data, crate_name, manifest_rel, root, findings)
         all_targets.extend(targets)
 
-    skip_rust_dirs = {".git", "target", "dist", "qualification-artifacts", ".claude"}
+    skip_rust_dirs = {".git", "target", "dist", "qualification-artifacts", ".claude", "node_modules", ".next"}
     rust_files: list[Path] = []
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames if d not in skip_rust_dirs]
@@ -2499,7 +2499,7 @@ def audit_workspace(
 
     vendored_fixture_dirs = set(policy.get("fixtures", {}).get("directories", []) or policy.get("vendored_fixtures", {}).get("directories", []))
     undeclared_manifests: list[Path] = []
-    skip_cargo_dirs = {"target", ".git", ".claude"} | vendored_fixture_dirs
+    skip_cargo_dirs = {"target", ".git", ".claude", "node_modules", ".next"} | vendored_fixture_dirs
     cargo_manifests: list[Path] = []
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames if d not in skip_cargo_dirs]
