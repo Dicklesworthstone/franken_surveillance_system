@@ -32,7 +32,8 @@ if [[ -n "$TOOLCHAIN" ]]; then RUN=(rustup run "$TOOLCHAIN"); else RUN=(); fi
 "${RUN[@]}" cargo --offline test -q -p fss-fusion \
   --test ablation_contract \
   --test fusion_contract
-# WP-090 pure-Rust perception cascade contracts (FSS-076/077/078/079/080, OPENSET-NOVELTY-001) & SLO-DETECT-001 (GATE-060):
+# WP-090 pure-Rust perception cascade contracts (FSS-076/077/078/079/080, OPENSET-NOVELTY-001),
+# SLO-DETECT-001 (GATE-060), and fast zero-socket Model IR / ONNX operator contracts (FSS-072..074, FSS-146):
 "${RUN[@]}" cargo --offline test -q -p fss-twin \
   --test fss_078_activity_sentinel_gate
 "${RUN[@]}" cargo --offline test -q -p fss-model-ir \
@@ -40,5 +41,25 @@ if [[ -n "$TOOLCHAIN" ]]; then RUN=(rustup run "$TOOLCHAIN"); else RUN=(); fi
   --test fss_077_tracker_candidate \
   --test fss_079_open_vocab_verifier \
   --test fss_080_perception_eval_harness \
+  --test invocation_property_family \
+  --test memory_plan_contract \
+  --test model_accelerator_contract \
+  --test model_ir_contract \
+  --test model_ir_v2_contract \
+  --test model_lifecycle_contract \
+  --test model_quantization_contract \
+  --test onnx_artifact_export \
+  --test onnx_detector_blocks_execution \
+  --test onnx_dfl_execution \
+  --test onnx_gemm_execution \
+  --test onnx_pad_execution \
+  --test onnx_padding_execution \
+  --test onnx_pooling_execution \
+  --test onnx_preprocess_execution \
+  --test onnx_shape_program_execution \
+  --test onnx_structure_execution \
   --test openset_novelty_001 \
+  --test quotas_family \
+  --test resize_coordinates_standalone \
+  --test resize_linear_coordinates_standalone \
   --test slo_detect_001_qualification_contract

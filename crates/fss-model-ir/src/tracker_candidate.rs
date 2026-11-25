@@ -1182,71 +1182,52 @@ pub fn exact_bipartite_oracle_match(
     iou_matrix: &[Vec<u32>],
     min_iou_ppm: u32,
 ) -> (u64, Vec<(usize, usize, u32)>) {
-    fn dfs(
-        ti: usize,
-        iou_matrix: &[Vec<u32>],
+    struct Search<'a> {
+        iou_matrix: &'a [Vec<u32>],
         min_iou_ppm: u32,
-        used_d: &mut [bool],
-        cur_sum: u64,
-        cur_pairs: &mut Vec<(usize, usize, u32)>,
-        best_sum: &mut u64,
-        best_pairs: &mut Vec<(usize, usize, u32)>,
-    ) {
-        if ti == iou_matrix.len() {
-            if cur_sum > *best_sum || (cur_sum == *best_sum && cur_pairs.len() > best_pairs.len()) {
-                *best_sum = cur_sum;
-                *best_pairs = cur_pairs.clone();
+        used_d: Vec<bool>,
+        cur_pairs: Vec<(usize, usize, u32)>,
+        best_sum: u64,
+        best_pairs: Vec<(usize, usize, u32)>,
+    }
+
+    impl Search<'_> {
+        fn dfs(&mut self, ti: usize, cur_sum: u64) {
+            if ti == self.iou_matrix.len() {
+                if cur_sum > self.best_sum
+                    || (cur_sum == self.best_sum && self.cur_pairs.len() > self.best_pairs.len())
+                {
+                    self.best_sum = cur_sum;
+                    self.best_pairs = self.cur_pairs.clone();
+                }
+                return;
             }
-            return;
-        }
-        // Option 1: leave track unmatched.
-        dfs(
-            ti + 1,
-            iou_matrix,
-            min_iou_ppm,
-            used_d,
-            cur_sum,
-            cur_pairs,
-            best_sum,
-            best_pairs,
-        );
-        // Option 2: match track `ti` to any eligible unused detection `di`.
-        for (di, &iou) in iou_matrix[ti].iter().enumerate() {
-            if iou >= min_iou_ppm && !used_d[di] {
-                used_d[di] = true;
-                cur_pairs.push((ti, di, iou));
-                dfs(
-                    ti + 1,
-                    iou_matrix,
-                    min_iou_ppm,
-                    used_d,
-                    cur_sum + u64::from(iou),
-                    cur_pairs,
-                    best_sum,
-                    best_pairs,
-                );
-                cur_pairs.pop();
-                used_d[di] = false;
+            // Option 1: leave track unmatched.
+            self.dfs(ti + 1, cur_sum);
+            // Option 2: match track `ti` to any eligible unused detection `di`.
+            for (di, &iou) in self.iou_matrix[ti].iter().enumerate() {
+                if iou >= self.min_iou_ppm && !self.used_d[di] {
+                    self.used_d[di] = true;
+                    self.cur_pairs.push((ti, di, iou));
+                    self.dfs(ti + 1, cur_sum + u64::from(iou));
+                    self.cur_pairs.pop();
+                    self.used_d[di] = false;
+                }
             }
         }
     }
 
     let max_d = iou_matrix.iter().map(Vec::len).max().unwrap_or(0);
-    let mut used_d = vec![false; max_d];
-    let mut cur_pairs = Vec::new();
-    let mut best_sum = 0u64;
-    let mut best_pairs = Vec::new();
-    dfs(
-        0,
+    let mut search = Search {
         iou_matrix,
         min_iou_ppm,
-        &mut used_d,
-        0,
-        &mut cur_pairs,
-        &mut best_sum,
-        &mut best_pairs,
-    );
-    (best_sum, best_pairs)
+        used_d: vec![false; max_d],
+        cur_pairs: Vec::new(),
+        best_sum: 0,
+        best_pairs: Vec::new(),
+    };
+    search.dfs(0, 0);
+    (search.best_sum, search.best_pairs)
 }
 
 /// Deterministic, bounded, generation-pinned pure-Rust within-camera tracker runner (`FSS-077`).

@@ -1430,7 +1430,7 @@ fn build_dense_head(rows: &[[f32; 9]]) -> Result<Tensor, SloDetect001Error> {
     .map_err(|e| SloDetect001Error::CascadeExecutionFailed(e.to_string()))
 }
 
-fn emit_first_event_hypothesis(
+struct HypothesisEmissionInput {
     trial_index: u32,
     camera_index: u32,
     start_ns: i128,
@@ -1442,7 +1442,24 @@ fn emit_first_event_hypothesis(
     track_id: u64,
     policy_gen_digest: ContentDigest,
     cal_digest: ContentDigest,
+}
+
+fn emit_first_event_hypothesis(
+    input: &HypothesisEmissionInput,
 ) -> Result<(EventHypothesis, ContentDigest), SloDetect001Error> {
+    let HypothesisEmissionInput {
+        trial_index,
+        camera_index,
+        start_ns,
+        end_ns,
+        source_root,
+        det_digest,
+        trk_digest,
+        nov_digest,
+        track_id,
+        policy_gen_digest,
+        cal_digest,
+    } = *input;
     let event_id = EventId::parse(format!(
         "evt-slo-detect-{trial_index:04}-cam{camera_index:02}"
     ))
@@ -1518,11 +1535,7 @@ struct CascadeRunOutput {
     artifact_digest: ContentDigest,
 }
 
-fn run_single_cascade_window(
-    bundle: &CascadeFixtureBundle,
-    det_runner: &mut DetectorSegmenterRunner,
-    trk_runner: &mut TrackerCandidateRunner,
-    nov_engine: &mut OpenSetNoveltyEngine,
+struct CascadeWindowParams {
     trial_index: u32,
     seq_base: u64,
     ts_base_ns: i128,
@@ -1530,7 +1543,24 @@ fn run_single_cascade_window(
     pressure_rung: MediaDegradationRung,
     resource_pressure: ResourcePressure,
     incident_critical: bool,
+}
+
+fn run_single_cascade_window(
+    bundle: &CascadeFixtureBundle,
+    det_runner: &mut DetectorSegmenterRunner,
+    trk_runner: &mut TrackerCandidateRunner,
+    nov_engine: &mut OpenSetNoveltyEngine,
+    params: CascadeWindowParams,
 ) -> Result<CascadeRunOutput, SloDetect001Error> {
+    let CascadeWindowParams {
+        trial_index,
+        seq_base,
+        ts_base_ns,
+        camera_count,
+        pressure_rung,
+        resource_pressure,
+        incident_critical,
+    } = params;
     let t0 = Instant::now();
     let mut total_work: u64 = 0;
     let mut last_surviving: u32 = 0;
@@ -1679,19 +1709,19 @@ fn run_single_cascade_window(
 
         // Emit first EventHypothesis for the primary camera (cam == 0).
         if cam == 0 {
-            let (hyp, hyp_digest) = emit_first_event_hypothesis(
+            let (hyp, hyp_digest) = emit_first_event_hypothesis(&HypothesisEmissionInput {
                 trial_index,
-                cam,
-                ts_base_ns,
-                nov_ts,
-                last_source_root,
-                last_det_digest,
-                last_trk_digest,
+                camera_index: cam,
+                start_ns: ts_base_ns,
+                end_ns: nov_ts,
+                source_root: last_source_root,
+                det_digest: last_det_digest,
+                trk_digest: last_trk_digest,
                 nov_digest,
-                confirmed_track_id,
-                bundle.policy_gen_digest,
+                track_id: confirmed_track_id,
+                policy_gen_digest: bundle.policy_gen_digest,
                 cal_digest,
-            )?;
+            })?;
             if hyp.state != EventState::Hypothesized {
                 single_sensor_ok = false;
             }
@@ -1767,13 +1797,15 @@ fn execute_fault_regime(
                 &mut det_runner,
                 &mut trk_runner,
                 &mut nov_engine,
-                trial_index,
-                1,
-                start_event_ns,
-                camera_count,
-                MediaDegradationRung::Rung0Nominal,
-                ResourcePressure::Nominal,
-                false,
+                CascadeWindowParams {
+                    trial_index,
+                    seq_base: 1,
+                    ts_base_ns: start_event_ns,
+                    camera_count,
+                    pressure_rung: MediaDegradationRung::Rung0Nominal,
+                    resource_pressure: ResourcePressure::Nominal,
+                    incident_critical: false,
+                },
             )?;
             let out = if res.latency_ns <= SLO_DETECT_001_TARGET_P95_NS {
                 DetectTrialOutcome::HypothesisEmittedWithinTarget
@@ -1802,26 +1834,30 @@ fn execute_fault_regime(
                 &mut det_runner,
                 &mut trk_runner,
                 &mut nov_engine,
-                trial_index,
-                1,
-                start_event_ns,
-                1,
-                MediaDegradationRung::Rung0Nominal,
-                ResourcePressure::Nominal,
-                false,
+                CascadeWindowParams {
+                    trial_index,
+                    seq_base: 1,
+                    ts_base_ns: start_event_ns,
+                    camera_count: 1,
+                    pressure_rung: MediaDegradationRung::Rung0Nominal,
+                    resource_pressure: ResourcePressure::Nominal,
+                    incident_critical: false,
+                },
             )?;
             let res = run_single_cascade_window(
                 bundle,
                 &mut det_runner,
                 &mut trk_runner,
                 &mut nov_engine,
-                trial_index,
-                10,
-                start_event_ns + 500_000_000,
-                camera_count,
-                MediaDegradationRung::Rung0Nominal,
-                ResourcePressure::Nominal,
-                false,
+                CascadeWindowParams {
+                    trial_index,
+                    seq_base: 10,
+                    ts_base_ns: start_event_ns + 500_000_000,
+                    camera_count,
+                    pressure_rung: MediaDegradationRung::Rung0Nominal,
+                    resource_pressure: ResourcePressure::Nominal,
+                    incident_critical: false,
+                },
             )?;
             let out = if res.latency_ns <= SLO_DETECT_001_TARGET_P95_NS {
                 DetectTrialOutcome::HypothesisEmittedWithinTarget
@@ -1849,13 +1885,15 @@ fn execute_fault_regime(
                 &mut det_runner,
                 &mut trk_runner,
                 &mut nov_engine,
-                trial_index,
-                1,
-                start_event_ns,
-                2,
-                MediaDegradationRung::Rung3ReduceAnalysisSampling,
-                ResourcePressure::Constrained,
-                false,
+                CascadeWindowParams {
+                    trial_index,
+                    seq_base: 1,
+                    ts_base_ns: start_event_ns,
+                    camera_count: 2,
+                    pressure_rung: MediaDegradationRung::Rung3ReduceAnalysisSampling,
+                    resource_pressure: ResourcePressure::Constrained,
+                    incident_critical: false,
+                },
             )?;
             (
                 DetectWarmthState::Warm,
@@ -1923,13 +1961,15 @@ fn execute_fault_regime(
                 &mut det_runner,
                 &mut trk_runner,
                 &mut nov_engine,
-                trial_index,
-                1,
-                start_event_ns,
-                2,
-                MediaDegradationRung::Rung6MarkObservabilityDegraded,
-                ResourcePressure::Critical,
-                true,
+                CascadeWindowParams {
+                    trial_index,
+                    seq_base: 1,
+                    ts_base_ns: start_event_ns,
+                    camera_count: 2,
+                    pressure_rung: MediaDegradationRung::Rung6MarkObservabilityDegraded,
+                    resource_pressure: ResourcePressure::Critical,
+                    incident_critical: true,
+                },
             )?;
             (
                 DetectWarmthState::Warm,
@@ -2242,13 +2282,15 @@ fn execute_fault_regime(
                 &mut det_runner,
                 &mut trk_runner,
                 &mut nov_engine,
-                trial_index,
-                1,
-                start_event_ns,
-                1,
-                MediaDegradationRung::Rung0Nominal,
-                ResourcePressure::Nominal,
-                false,
+                CascadeWindowParams {
+                    trial_index,
+                    seq_base: 1,
+                    ts_base_ns: start_event_ns,
+                    camera_count: 1,
+                    pressure_rung: MediaDegradationRung::Rung0Nominal,
+                    resource_pressure: ResourcePressure::Nominal,
+                    incident_critical: false,
+                },
             )?;
             let det_bytes = det_runner.checkpoint().encode_canonical();
             let trk_bytes = trk_runner.export_checkpoint().encode_canonical();
@@ -2291,26 +2333,30 @@ fn execute_fault_regime(
                 &mut det_runner,
                 &mut trk_runner,
                 &mut nov_engine,
-                trial_index,
-                5,
-                start_event_ns + 400_000_000,
-                1,
-                MediaDegradationRung::Rung0Nominal,
-                ResourcePressure::Nominal,
-                false,
+                CascadeWindowParams {
+                    trial_index,
+                    seq_base: 5,
+                    ts_base_ns: start_event_ns + 400_000_000,
+                    camera_count: 1,
+                    pressure_rung: MediaDegradationRung::Rung0Nominal,
+                    resource_pressure: ResourcePressure::Nominal,
+                    incident_critical: false,
+                },
             )?;
             let res_restored = run_single_cascade_window(
                 bundle,
                 &mut det_restored,
                 &mut trk_restored,
                 &mut nov_restored,
-                trial_index,
-                5,
-                start_event_ns + 400_000_000,
-                1,
-                MediaDegradationRung::Rung0Nominal,
-                ResourcePressure::Nominal,
-                false,
+                CascadeWindowParams {
+                    trial_index,
+                    seq_base: 5,
+                    ts_base_ns: start_event_ns + 400_000_000,
+                    camera_count: 1,
+                    pressure_rung: MediaDegradationRung::Rung0Nominal,
+                    resource_pressure: ResourcePressure::Nominal,
+                    incident_critical: false,
+                },
             )?;
             let parity = res_live.artifact_digest == res_restored.artifact_digest
                 && res_live.confirmed_tracks == res_restored.confirmed_tracks;
@@ -2366,19 +2412,19 @@ fn execute_fault_regime(
                 && nov_receipt
                     .escalation_actions
                     .contains(&NoveltyEscalationAction::CreateUnknownObjectHypothesis);
-            let (hyp, hyp_digest) = emit_first_event_hypothesis(
+            let (hyp, hyp_digest) = emit_first_event_hypothesis(&HypothesisEmissionInput {
                 trial_index,
-                0,
-                start_event_ns,
-                start_event_ns + 1_000_000,
-                ContentDigest::sha256(b"source:single-sensor:f1"),
-                ContentDigest::sha256(b"det:single-sensor:f1"),
-                ContentDigest::sha256(b"trk:single-sensor:f1"),
-                nov_receipt.receipt_digest(),
-                1,
-                bundle.policy_gen_digest,
-                ContentDigest::sha256(b"cal:yolox-nano-site-a:v1"),
-            )?;
+                camera_index: 0,
+                start_ns: start_event_ns,
+                end_ns: start_event_ns + 1_000_000,
+                source_root: ContentDigest::sha256(b"source:single-sensor:f1"),
+                det_digest: ContentDigest::sha256(b"det:single-sensor:f1"),
+                trk_digest: ContentDigest::sha256(b"trk:single-sensor:f1"),
+                nov_digest: nov_receipt.receipt_digest(),
+                track_id: 1,
+                policy_gen_digest: bundle.policy_gen_digest,
+                cal_digest: ContentDigest::sha256(b"cal:yolox-nano-site-a:v1"),
+            })?;
             let single_ok = hyp.state == EventState::Hypothesized && novelty_ok;
             (
                 DetectWarmthState::Warm,
@@ -2489,13 +2535,15 @@ pub fn run_slo_detect_001_qualification(
             &mut det,
             &mut trk,
             &mut nov,
-            trial_index,
-            1,
-            start_ns,
-            cfg.target_camera_count,
-            MediaDegradationRung::Rung0Nominal,
-            ResourcePressure::Nominal,
-            false,
+            CascadeWindowParams {
+                trial_index,
+                seq_base: 1,
+                ts_base_ns: start_ns,
+                camera_count: cfg.target_camera_count,
+                pressure_rung: MediaDegradationRung::Rung0Nominal,
+                resource_pressure: ResourcePressure::Nominal,
+                incident_critical: false,
+            },
         )?;
         let semantic_ok = out.privacy_enforced
             && out.novelty_anti_laundering_held
@@ -2568,13 +2616,15 @@ pub fn run_slo_detect_001_qualification(
             &mut warm_det,
             &mut warm_trk,
             &mut warm_nov,
-            trial_index,
-            warm_seq,
-            warm_ts,
-            cfg.target_camera_count,
-            MediaDegradationRung::Rung0Nominal,
-            ResourcePressure::Nominal,
-            false,
+            CascadeWindowParams {
+                trial_index,
+                seq_base: warm_seq,
+                ts_base_ns: warm_ts,
+                camera_count: cfg.target_camera_count,
+                pressure_rung: MediaDegradationRung::Rung0Nominal,
+                resource_pressure: ResourcePressure::Nominal,
+                incident_critical: false,
+            },
         )?;
         let step_stride = u64::from(cfg.target_camera_count) * 2 + 2;
         warm_seq = warm_seq.saturating_add(step_stride);
