@@ -67,7 +67,10 @@ import json
 for line in open('/tmp/continuity_run.json'):
     line=line.strip()
     if line.startswith('{'):
-        d=json.loads(line)
+        try:
+            d=json.loads(line)
+        except ValueError:
+            continue
         det=d.get('detail',{})
         if isinstance(det,dict):
             tr=det.get('runtime',{}).get('task_receipt',{})
@@ -100,7 +103,13 @@ grep -q 'continuity_across_attempts' "$BIN/../src/bin/fss-capture-rtsp/indexing.
 grep -rq 'absence_certifiable' "$HERE/../../crates/fss-cli/src/bin/fss-capture-rtsp/reconnect.rs" \
   && ok "reconnect enforces absence_certifiable" || bad "absence_certifiable missing"
 # the unit tests prove the flag's semantics
-(cd "$HERE/../.." && env RCH_SHIM_LOCAL_IDE=1 cargo test -p fss-cli --bin fss-capture-rtsp indexing_tests -- --quiet 2>&1 | tail -2) | while read -r l; do echo "  cargo: $l"; done
+if CARGO_OUT=$(cd "$HERE/../.." && env RCH_SHIM_LOCAL_IDE=1 cargo test -p fss-cli --bin fss-capture-rtsp indexing_tests -- --quiet 2>&1); then
+  printf '%s\n' "$CARGO_OUT" | tail -2 | while IFS= read -r l; do echo "  cargo: $l"; done
+  ok "indexing_tests passed"
+else
+  printf '%s\n' "$CARGO_OUT" | tail -10 | while IFS= read -r l; do echo "  cargo: $l"; done
+  bad "indexing_tests failed"
+fi
 
 [ "$FAIL" -eq 0 ] && echo "== capture-first continuity: PASS" || echo "== capture-first continuity: FAIL"
 exit $FAIL

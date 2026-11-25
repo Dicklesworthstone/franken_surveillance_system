@@ -107,8 +107,11 @@ CW=$(pgrep -f 'wyze_chain_watch' | head -1)
 [ -n "$CW" ] && ok "A6 chain-watch daemon alive (pid $CW)" || bad "A6 chain-watch daemon NOT running — proof would be lost"
 
 # A7: forge serving the exact capsule bytes
+FORGE_URL="${FORGE_URL:-https://127.0.0.1:443}"
 if [ -n "$CAP" ] && [ -n "$MD5V" ]; then
-  FORGE_OK=$(curl -sk --max-time 10 -A fss-probe/readiness "https://127.0.0.1:443/$CAP" 2>/dev/null | md5_stream)
+  if ! FORGE_OK=$(set -o pipefail; curl -fsSk --max-time 10 -A fss-probe/readiness "$FORGE_URL/$CAP" 2>/dev/null | md5_stream); then
+    FORGE_OK=""
+  fi
   [ -n "$FORGE_OK" ] && [ "$FORGE_OK" = "$MD5V" ] && ok "A7 forge serves capsule byte-verified" || bad "A7 forge capsule md5 mismatch (${FORGE_OK:-no-response})"
 else
   bad "A7 cannot verify (CAP_PATH or OTA_MD5 missing from plist)"
@@ -155,7 +158,7 @@ fi
 if [ -n "$CAP" ] && [ -f "$FW_SERVE_DIR/$CAP" ]; then
   BBROW=$(tar -tvf "$FW_SERVE_DIR/$CAP" 2>/dev/null | grep -E 'Upgrade/busybox$')
   case "$BBROW" in
-    -rwx*Upgrade/busybox) ok "A11 capsule carries executable busybox ($(echo "$BBROW" | awk '{print $5}')B)" ;;
+    -rwx*Upgrade/busybox) ok "A11 capsule carries executable busybox ($(printf '%s\n' "$BBROW" | awk '{print ($2 ~ /\// ? $3 : $5)}')B)" ;;
     "") bad "A11 capsule has NO Upgrade/busybox — installer dies on its first line" ;;
     *) bad "A11 busybox present but not executable ($BBROW)" ;;
   esac

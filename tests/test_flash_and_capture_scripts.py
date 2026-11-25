@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Regression tests for deliverables/scripts flash/capture scripts and scripts/check_reference_rust.sh."""
 import hashlib
+import http.server
 import io
+import json
 import os
 import re
 import socket
@@ -16,7 +18,12 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 TAPO_FLASH = REPO_ROOT / "deliverables" / "scripts" / "tapo_flash_chain.sh"
 WYZE_READINESS = REPO_ROOT / "deliverables" / "scripts" / "wyze_flash_readiness.sh"
 WYZE_PREFLIGHT = REPO_ROOT / "deliverables" / "scripts" / "wyze_flash_preflight.sh"
+WYZE_POSTFLASH = REPO_ROOT / "deliverables" / "scripts" / "wyze_postflash_check.sh"
 E2E_RTSP = REPO_ROOT / "deliverables" / "scripts" / "e2e_capture_rtsp.sh"
+E2E_CAPTURE = REPO_ROOT / "deliverables" / "scripts" / "e2e_capture.sh"
+E2E_CONTINUITY = REPO_ROOT / "deliverables" / "scripts" / "e2e_capture_continuity.sh"
+PLIST_DOCTOR = REPO_ROOT / "deliverables" / "scripts" / "plist_doctor.sh"
+LIBERATION_UP = REPO_ROOT / "deliverables" / "scripts" / "fss-liberation-up.sh"
 CHECK_REF = REPO_ROOT / "scripts" / "check_reference_rust.sh"
 
 
@@ -90,11 +97,20 @@ class FakeBindShellServer:
 
 class TestFlashAndCaptureScripts(unittest.TestCase):
     def test_shell_syntax_all_scripts(self):
-        for script in (TAPO_FLASH, WYZE_READINESS, WYZE_PREFLIGHT, CHECK_REF):
+        for script in (
+            TAPO_FLASH,
+            WYZE_READINESS,
+            WYZE_PREFLIGHT,
+            E2E_CONTINUITY,
+            PLIST_DOCTOR,
+            LIBERATION_UP,
+            CHECK_REF,
+        ):
             res = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True)
             self.assertEqual(res.returncode, 0, f"bash -n failed for {script}: {res.stderr}")
-        res_sh = subprocess.run(["sh", "-n", str(E2E_RTSP)], capture_output=True, text=True)
-        self.assertEqual(res_sh.returncode, 0, f"sh -n failed for {E2E_RTSP}: {res_sh.stderr}")
+        for script in (E2E_RTSP, E2E_CAPTURE, WYZE_POSTFLASH):
+            res_sh = subprocess.run(["sh", "-n", str(script)], capture_output=True, text=True)
+            self.assertEqual(res_sh.returncode, 0, f"sh -n failed for {script}: {res_sh.stderr}")
 
     def test_tapo_flash_chain_fails_closed_on_dump_error(self):
         def handler(cmd: str) -> str:
@@ -260,6 +276,41 @@ write_part 11 rootfs.squashfs.ssc30kq {str(img)!r}
             self.assertNotIn("WRITE-OK-11", r_tiny.stdout)
             self.assertFalse(mtd_log.exists(), "mtd_debug must not run when image > partition size")
 
+            # 7. BusyBox-minimal PATH (NO awk, NO stat, padded wc -c output) must still succeed
+            #    with exact trimmed byte size and zero external awk/printf/stat dependencies.
+            bb_bin = Path(td) / "bb_bin"
+            bb_bin.mkdir()
+            (bb_bin / "mtd_debug").write_text(mtd_stub.read_text(encoding="utf-8"), encoding="utf-8")
+            (bb_bin / "mtd_debug").chmod(0o755)
+            (bb_bin / "sync").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            (bb_bin / "sync").chmod(0o755)
+            wc_stub = bb_bin / "wc"
+            wc_stub.write_text("#!/bin/sh\necho '    8192'\n", encoding="utf-8")
+            wc_stub.chmod(0o755)
+            bb_env = {"PATH": str(bb_bin)}
+            r_bb = subprocess.run(
+                ["/bin/sh", "-c", remote_tpl], env=bb_env, capture_output=True, text=True, timeout=10
+            )
+            self.assertEqual(r_bb.returncode, 0, r_bb.stdout + r_bb.stderr)
+            self.assertIn("WRITE-OK-11", r_bb.stdout)
+            bb_calls = mtd_log.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(bb_calls[0], "erase /dev/mtd11 0 65536")
+            self.assertEqual(bb_calls[1], f"write /dev/mtd11 0 8192 {img}")
+
+            # 8. Missing image file must fail closed without arithmetic syntax errors or mtd_debug calls
+            mtd_log.unlink()
+            remote_missing = remote_tpl.replace(str(img), str(Path(td) / "does_not_exist.bin"))
+            r_miss = subprocess.run(
+                ["/bin/sh", "-c", remote_missing],
+                env=bb_env,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertNotEqual(r_miss.returncode, 0)
+            self.assertNotIn("WRITE-OK-11", r_miss.stdout)
+            self.assertFalse(mtd_log.exists(), "mtd_debug must not run when image file is missing")
+
     def test_wyze_flash_preflight_norm_mac_preserves_hex_and_cleans_tmp(self):
         src = WYZE_PREFLIGHT.read_text(encoding="utf-8")
         code_lines = "\n".join(
@@ -319,7 +370,7 @@ arp_lookup_ip '80:48:2c:4b:cf:0b'
                         tf.addfile(ti, io.BytesIO(data))
                 return p, hashlib.md5(p.read_bytes()).hexdigest()
 
-            def run_readiness(cap_name: str, md5_val: str) -> str:
+            def run_readiness(cap_name: str, md5_val: str, forge_url: str = "http://127.0.0.1:1") -> str:
                 pb = td_path / "fake_plistbuddy.sh"
                 pb.write_text(
                     f"""#!/bin/sh
@@ -338,6 +389,7 @@ esac
                     {
                         "FW_SERVE_DIR": str(fwserve),
                         "PLIST_BUDDY": str(pb),
+                        "FORGE_URL": forge_url,
                         "IMG_PLANE_URL": "http://127.0.0.1:1/img.bin",
                     }
                 )
@@ -356,6 +408,9 @@ esac
             self.assertIn("✗ A9 capsule missing Upgrade/upgraderun.sh", out1)
             self.assertNotIn("✓ A9", out1)
             self.assertIn("✓ A3 OTA_MD5 matches capsule", out1)
+            # Dead forge URL must report no-response, NOT empty-string MD5 d41d8cd98f00b204e9800998ecf8427e
+            self.assertIn("✗ A7 forge capsule md5 mismatch (no-response)", out1)
+            self.assertNotIn("d41d8cd98f00b204e9800998ecf8427e", out1)
 
             # Case 2: corrupt tarball must FAIL A9
             corrupt = fwserve / "corrupt.tar"
@@ -369,27 +424,56 @@ esac
             self.assertIn("✗ A7 cannot verify", out3)
             self.assertNotIn("✓ A7", out3)
 
-            # Case 4: valid rendered installer + executable busybox must PASS A3, A9, A11
-            _, md5_good = make_tar(
+            # Case 4: valid rendered installer + executable busybox must PASS A3, A9, A11 with exact size (9B)
+            good_tar, md5_good = make_tar(
                 "good.tar",
                 [
                     ("Upgrade/upgraderun.sh", b"#!/bin/sh\nHOST=192.168.4.160\nexit 0\n", 0o755),
                     ("Upgrade/busybox", b"\x7fELFdummy", 0o755),
                 ],
             )
-            out4 = run_readiness("good.tar", md5_good)
-            self.assertIn("✓ A3 OTA_MD5 matches capsule", out4)
-            self.assertIn("✓ A9 capsule installer fully rendered", out4)
-            self.assertIn("✓ A11 capsule carries executable busybox", out4)
+            good_bytes = good_tar.read_bytes()
 
-            # Case 5: unrendered @HOST@ placeholder must FAIL A9
-            _, md5_unrend = make_tar(
-                "unrend.tar",
-                [("Upgrade/upgraderun.sh", b"#!/bin/sh\nHOST=@HOST@\n", 0o755)],
-            )
-            out5 = run_readiness("unrend.tar", md5_unrend)
-            self.assertIn("✗ A9 capsule has unrendered placeholders", out5)
-            self.assertNotIn("✓ A9", out5)
+            class ForgeHandler(http.server.BaseHTTPRequestHandler):
+                def do_GET(self):
+                    if self.path == "/good.tar":
+                        self.send_response(200)
+                        self.send_header("Content-Length", str(len(good_bytes)))
+                        self.end_headers()
+                        self.wfile.write(good_bytes)
+                    else:
+                        body = b"404 not found"
+                        self.send_response(404)
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+
+                def log_message(self, format, *args):
+                    pass
+
+            httpd = http.server.HTTPServer(("127.0.0.1", 0), ForgeHandler)
+            srv_thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+            srv_thread.start()
+            try:
+                forge_base = f"http://127.0.0.1:{httpd.server_port}"
+                out4 = run_readiness("good.tar", md5_good, forge_url=forge_base)
+                self.assertIn("✓ A3 OTA_MD5 matches capsule", out4)
+                self.assertIn("✓ A7 forge serves capsule byte-verified", out4)
+                self.assertIn("✓ A9 capsule installer fully rendered", out4)
+                self.assertIn("✓ A11 capsule carries executable busybox (9B)", out4)
+
+                # Case 5: unrendered @HOST@ placeholder must FAIL A9, and 404 on forge must FAIL A7 with no-response
+                _, md5_unrend = make_tar(
+                    "unrend.tar",
+                    [("Upgrade/upgraderun.sh", b"#!/bin/sh\nHOST=@HOST@\n", 0o755)],
+                )
+                out5 = run_readiness("unrend.tar", md5_unrend, forge_url=forge_base)
+                self.assertIn("✗ A9 capsule has unrendered placeholders", out5)
+                self.assertNotIn("✓ A9", out5)
+                self.assertIn("✗ A7 forge capsule md5 mismatch (no-response)", out5)
+            finally:
+                httpd.shutdown()
+                httpd.server_close()
 
     def test_e2e_capture_rtsp_posix_sh_no_random_and_watch_fail_closed(self):
         src = E2E_RTSP.read_text(encoding="utf-8")
@@ -398,7 +482,19 @@ esac
         )
         self.assertNotIn("$RANDOM", code_lines)
         self.assertIn('trap \'rm -f "$CRED"\' EXIT', code_lines)
+        self.assertIn('rm -f "$ROOT/capture.jsonl"', code_lines)
         self.assertIn("WATCH_FAILS", code_lines)
+        self.assertIn('> "$ROOT/orient.json"', code_lines)
+
+        cap_src = E2E_CAPTURE.read_text(encoding="utf-8")
+        self.assertIn('trap \'rm -f "$CFG"\' EXIT', cap_src)
+        self.assertIn("umask 077", cap_src)
+        self.assertNotIn("watch.log 2>&1 || true", cap_src)
+        self.assertIn("> /tmp/e2e-orient.json", cap_src)
+
+        cont_src = E2E_CONTINUITY.read_text(encoding="utf-8")
+        self.assertIn('bad "indexing_tests failed"', cont_src)
+        self.assertIn("except ValueError:", cont_src)
 
         digest_fn = _extract_bash_fn(src, "digest")
         new_archive_fn = _extract_bash_fn(src, "new_archive")
@@ -422,6 +518,150 @@ printf 'H=%s\\nA1=%s\\nA2=%s\\n' "$H" "$A1" "$A2"
         vals = dict(line.split("=", 1) for line in res.stdout.strip().splitlines())
         self.assertEqual(vals["H"], hashlib.sha256(b"hello").hexdigest())
         self.assertNotEqual(vals["A1"], vals["A2"])
+
+    def test_plist_doctor_flags_arg0_p4_and_json_escaping(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            # Minimal plistlib-backed PlistBuddy shim for cross-platform testing
+            pb = td_path / "plistbuddy.py"
+            pb.write_text(
+                """#!/usr/bin/env python3
+import plistlib, sys
+assert sys.argv[1] == "-c"
+cmd, path = sys.argv[2], sys.argv[3]
+assert cmd.startswith("Print :")
+parts = [p for p in cmd[len("Print :"):].split(":") if p != ""]
+with open(path, "rb") as f:
+    cur = plistlib.load(f)
+for part in parts:
+    if isinstance(cur, list):
+        idx = int(part)
+        if idx < 0 or idx >= len(cur):
+            sys.exit(1)
+        cur = cur[idx]
+    elif isinstance(cur, dict):
+        if part not in cur:
+            sys.exit(1)
+        cur = cur[part]
+    else:
+        sys.exit(1)
+if isinstance(cur, dict):
+    for k, v in cur.items():
+        print(f"{k} = {v}")
+else:
+    print(cur)
+""",
+                encoding="utf-8",
+            )
+            pb.chmod(0o755)
+
+            daemons = td_path / "LaunchDaemons"
+            agents = td_path / "LaunchAgents"
+            daemons.mkdir()
+            agents.mkdir()
+
+            # Plist 1: ProgramArguments[0] is a worktree script path (previously skipped by off-by-one!)
+            (daemons / "com.test.arg0.plist").write_text(
+                """<?xml version="1.0"?><plist version="1.0"><dict>
+  <key>Label</key><string>com.test.arg0</string>
+  <key>ProgramArguments</key><array>
+    <string>/Users/x/proj/.ntm/worktrees/w1/deliverables/scripts/run.sh</string>
+  </array>
+</dict></plist>
+""",
+                encoding="utf-8",
+            )
+            # Plist 2: LaunchAgent with existing read-only log file inside writable log dir (P4)
+            logdir = td_path / "logs"
+            logdir.mkdir()
+            ro_log = logdir / "agent.out.log"
+            ro_log.write_text("root-owned-sim\n", encoding="utf-8")
+            ro_log.chmod(0o444)
+            (agents / "com.test.p4.plist").write_text(
+                f"""<?xml version="1.0"?><plist version="1.0"><dict>
+  <key>Label</key><string>com.test.p4</string>
+  <key>ProgramArguments</key><array>
+    <string>/bin/sh</string><string>-c</string><string>exit 0</string>
+  </array>
+  <key>StandardOutPath</key><string>{ro_log}</string>
+</dict></plist>
+""",
+                encoding="utf-8",
+            )
+
+            env = os.environ.copy()
+            env["PLIST_BUDDY"] = str(pb)
+            env["PLIST_DOCTOR_ROOTS"] = f"{daemons} {agents}"
+
+            # 1. Both flag orders (--json --only LABEL and --only LABEL --json) must output valid JSON
+            for args in (
+                ["--json", "--only", "com.test.arg0"],
+                ["--only", "com.test.arg0", "--json"],
+            ):
+                r = subprocess.run(
+                    ["bash", str(PLIST_DOCTOR), *args],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                parsed = json.loads(r.stdout)
+                self.assertEqual(parsed["checked"], 1)
+                checks = {it["check"] for it in parsed["items"]}
+                self.assertIn("P1-worktree-path", checks)
+
+            # 2. Existing unwritable log file in writable dir must trigger P4-logdir-unwritable (non-root)
+            if os.geteuid() != 0:
+                r_p4 = subprocess.run(
+                    ["bash", str(PLIST_DOCTOR), "--only", "com.test.p4", "--json"],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                parsed_p4 = json.loads(r_p4.stdout)
+                checks_p4 = {it["check"] for it in parsed_p4["items"]}
+                self.assertIn("P4-logdir-unwritable", checks_p4)
+
+    def test_fss_liberation_up_honors_force_on_dirty_gate(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            launchd = td_path / "launchd"
+            launchd.mkdir()
+            # Create stub plists for every lane listed in fss-liberation-up.sh
+            src = LIBERATION_UP.read_text(encoding="utf-8")
+            for label in re.findall(r"com\.jeffreyemanuel\.[a-z0-9-]+", src):
+                (launchd / f"{label}.plist").write_text("<plist/>", encoding="utf-8")
+            fake_bin = td_path / "bin"
+            fake_bin.mkdir()
+            sudo_stub = fake_bin / "sudo"
+            sudo_stub.write_text('#!/bin/sh\necho "state = running"\nexit 0\n', encoding="utf-8")
+            sudo_stub.chmod(0o755)
+            status_stub = td_path / "status.py"
+            status_stub.write_text("import sys\nprint('cam DOWN')\nsys.exit(1)\n", encoding="utf-8")
+
+            env = os.environ.copy()
+            env.update(
+                {
+                    "PATH": f"{fake_bin}:{env['PATH']}",
+                    "LAUNCHD": str(launchd),
+                    "STATUS": str(status_stub),
+                    "PYTHON": "python3",
+                }
+            )
+            r_default = subprocess.run(
+                ["bash", str(LIBERATION_UP)], env=env, capture_output=True, text=True, timeout=10
+            )
+            self.assertEqual(r_default.returncode, 1, r_default.stdout + r_default.stderr)
+            r_force = subprocess.run(
+                ["bash", str(LIBERATION_UP), "--force"],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual(r_force.returncode, 0, r_force.stdout + r_force.stderr)
 
     def test_check_reference_rust_doctor_stage_wired_and_propagates_failure(self):
         src = CHECK_REF.read_text(encoding="utf-8")

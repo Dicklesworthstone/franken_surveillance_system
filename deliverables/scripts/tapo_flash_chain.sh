@@ -132,8 +132,9 @@ for pair in "$IMG_ROOTFS:$MD5_ROOTFS" "$IMG_KERNEL:$MD5_KERNEL"; do
     rootfs.*)
       PATH_ROOTFS="$path"
       # a rootfs that cannot boot is worse than stock: assert the boot-critical set exists
+      SQUASH_LIST=$(unsquashfs -l "$path" 2>/dev/null) || SQUASH_LIST=""
       for need in init linuxrc sbin/init bin/busybox etc/init.d/rcS etc/passwd; do
-        unsquashfs -l "$path" 2>/dev/null | grep -qx "squashfs-root/$need" \
+        printf '%s\n' "$SQUASH_LIST" | grep -qx "squashfs-root/$need" \
           || die "$img lacks /$need — refusing to flash it" 3
       done
       log "  $img content ok (init, linuxrc, busybox, rcS, passwd)"
@@ -148,7 +149,7 @@ done
 log "== fetching images on the camera"
 for pair in "$IMG_ROOTFS:$MD5_ROOTFS" "$IMG_KERNEL:$MD5_KERNEL"; do
   img=${pair%%:*}; want=${pair##*:}
-  talk 20 "tftp -g -r $img -l /tmp/$img $RECV_HOST 444 2>/dev/null || wget -q -O /tmp/$img $HTTP/fw/$img"
+  talk 20 "tftp -g -r $img -l /tmp/$img $RECV_HOST $RECV_BASE 2>/dev/null || wget -q -O /tmp/$img $HTTP/fw/$img"
   g=$(talk 5 "md5sum /tmp/$img" | awk '/^[0-9a-f]{32}/{print $1; exit}')
   [ -n "$g" ] && [ "$g" = "$want" ] || die "on-camera md5 of $img is '${g:-missing}', want $want" 3
   log "  camera has $img ($want)"
@@ -169,7 +170,7 @@ write_part() { # write_part <index> <remote-name> <local-path>
       out=$(talk 30 "flash_erase /dev/mtd$idx 0 0 && dd if=$f of=/dev/mtd$idx && sync && echo WRITE-OK-$idx")
       ;;
     *"have mtd_debug"*)
-      out=$(talk 30 "sz_hex=\$(awk -v m=\"mtd$idx:\" '\$1==m{print \$2; exit}' /proc/mtd); fsz=\$(stat -c %s $f 2>/dev/null || wc -c < $f); [ -n \"\$sz_hex\" ] && sz=\$(printf '%d' \"0x\$sz_hex\") && [ \"\$fsz\" -gt 0 ] && [ \"\$sz\" -ge \"\$fsz\" ] && mtd_debug erase /dev/mtd$idx 0 \"\$sz\" && mtd_debug write /dev/mtd$idx 0 \"\$fsz\" $f && sync && echo WRITE-OK-$idx")
+      out=$(talk 30 "sz_hex=\"\"; while read d s r; do [ \"\$d\" = \"mtd$idx:\" ] && { sz_hex=\$s; break; }; done < /proc/mtd; fsz=0; [ -r $f ] && fsz=\$(stat -c %s $f 2>/dev/null || wc -c < $f) && fsz=\$(( \${fsz:-0} + 0 )); [ -n \"\$sz_hex\" ] && sz=\$((0x\$sz_hex)) && [ \"\$fsz\" -gt 0 ] && [ \"\$sz\" -ge \"\$fsz\" ] && mtd_debug erase /dev/mtd$idx 0 \"\$sz\" && mtd_debug write /dev/mtd$idx 0 \"\$fsz\" $f && sync && echo WRITE-OK-$idx")
       ;;
     *)
       out=$(talk 30 "dd if=$f of=/dev/mtdblock$idx && sync && echo WRITE-OK-$idx")

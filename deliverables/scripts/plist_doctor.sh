@@ -26,18 +26,43 @@
 set -u
 JSON=0
 ONLY=""
-[ "${1:-}" = "--json" ] && { JSON=1; shift; }
-[ "${1:-}" = "--only" ] && { JSON=0; ONLY="${2:-}"; shift 2; }
+PLIST_BUDDY="${PLIST_BUDDY:-/usr/libexec/PlistBuddy}"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --json) JSON=1; shift ;;
+    --only) ONLY="${2:?--only requires a label}"; shift 2 ;;
+    *) echo "unknown argument: $1" >&2; exit 2 ;;
+  esac
+done
 
 FINDINGS=0
 CHECKED=0
 OUT=""
 
+json_escape() {
+  local s=$1
+  s=${s//\\/\\\\}
+  s=${s//\"/\\\"}
+  s=${s//$'\n'/\\n}
+  s=${s//$'\r'/\\r}
+  s=${s//$'\t'/\\t}
+  printf '%s' "$s"
+}
+
+md5_file() {
+  if command -v md5sum >/dev/null 2>&1; then
+    md5sum "$1" 2>/dev/null | awk '{print $1}'
+  else
+    md5 -q "$1" 2>/dev/null
+  fi
+}
+
 add() { # add <severity> <plist> <check> <detail>
   FINDINGS=$((FINDINGS+1))
   [ -n "$OUT" ] && OUT+=",
 "
-  OUT+="$(printf '{"severity":"%s","plist":"%s","check":"%s","detail":"%s"}' "$1" "$2" "$3" "$4")"
+  OUT+="$(printf '{"severity":"%s","plist":"%s","check":"%s","detail":"%s"}' \
+    "$(json_escape "$1")" "$(json_escape "$2")" "$(json_escape "$3")" "$(json_escape "$4")")"
 }
 
 norm_mac() { # zero-padded, separators stripped, lowercase — same rule as wyze_mitm_up.sh
@@ -81,11 +106,11 @@ for pl in "${SCAN[@]}"; do
   [ -n "$ONLY" ] && [ "$label" != "$ONLY" ] && continue
   CHECKED=$((CHECKED+1))
 
-  # P1: argument paths exist, not worktree
+  # P1: argument paths exist, not worktree (PlistBuddy arrays are 0-indexed)
   i=0
   while :; do
+    arg=$("$PLIST_BUDDY" -c "Print :ProgramArguments:$i" "$pl" 2>/dev/null) || break
     i=$((i+1))
-    arg=$(/usr/libexec/PlistBuddy -c "Print :ProgramArguments:$i" "$pl" 2>/dev/null) || break
     case "$arg" in
       /*) ;;
       *) continue ;;  # not a path-looking arg (bash flags etc.)
@@ -111,12 +136,12 @@ for pl in "${SCAN[@]}"; do
   esac
 
   # P3: env coherence for known labels
-  cap_any=$(/usr/libexec/PlistBuddy -c 'Print :EnvironmentVariables' "$pl" 2>/dev/null | grep -c 'CAP_PATH\|OTA_MD5\|CAM_MAC' || true)
+  cap_any=$("$PLIST_BUDDY" -c 'Print :EnvironmentVariables' "$pl" 2>/dev/null | grep -c 'CAP_PATH\|OTA_MD5\|CAM_MAC' || true)
   if [ "${cap_any:-0}" -ge 1 ] || printf '%s' "$label" | grep -q 'wyze-broker'; then
-    cap=$(/usr/libexec/PlistBuddy -c 'Print :EnvironmentVariables:CAP_PATH' "$pl" 2>/dev/null || true)
-    md5v=$(/usr/libexec/PlistBuddy -c 'Print :EnvironmentVariables:OTA_MD5' "$pl" 2>/dev/null || true)
-    cam=$(/usr/libexec/PlistBuddy -c 'Print :EnvironmentVariables:CAM_MAC' "$pl" 2>/dev/null || true)
-    mac=$(/usr/libexec/PlistBuddy -c 'Print :EnvironmentVariables:MAC' "$pl" 2>/dev/null || true)
+    cap=$("$PLIST_BUDDY" -c 'Print :EnvironmentVariables:CAP_PATH' "$pl" 2>/dev/null || true)
+    md5v=$("$PLIST_BUDDY" -c 'Print :EnvironmentVariables:OTA_MD5' "$pl" 2>/dev/null || true)
+    cam=$("$PLIST_BUDDY" -c 'Print :EnvironmentVariables:CAM_MAC' "$pl" 2>/dev/null || true)
+    mac=$("$PLIST_BUDDY" -c 'Print :EnvironmentVariables:MAC' "$pl" 2>/dev/null || true)
     if [ -n "$cap" ]; then
       case "$cap" in
         /*) f="$cap" ;;            # absolute path used as-is (fixtures, moved stores)
@@ -125,8 +150,8 @@ for pl in "${SCAN[@]}"; do
       if [ ! -s "$f" ]; then
         add error "$pl" "P3-capsule-missing" "CAP_PATH=$cap but $f is missing/empty"
       elif [ -n "$md5v" ]; then
-        actual=$(md5 -q "$f" 2>/dev/null)
-        [ "$actual" = "$md5v" ] || add error "$pl" "P3-md5-mismatch" "OTA_MD5=$md5v but $f is $actual (device stops at the MD5 gate)"
+        actual=$(md5_file "$f")
+        [ -n "$actual" ] && [ "$actual" = "$md5v" ] || add error "$pl" "P3-md5-mismatch" "OTA_MD5=$md5v but $f is ${actual:-missing} (device stops at the MD5 gate)"
       fi
     fi
     if [ -n "$cam" ] && [ -n "$mac" ]; then
@@ -139,10 +164,14 @@ for pl in "${SCAN[@]}"; do
   case "$pl" in
     ~/Library/LaunchAgents/*|*LaunchAgents*)
       for key in StandardOutPath StandardErrorPath; do
-        lp=$(/usr/libexec/PlistBuddy -c "Print :$key" "$pl" 2>/dev/null) || continue
+        lp=$("$PLIST_BUDDY" -c "Print :$key" "$pl" 2>/dev/null) || continue
         ldir=$(dirname "$lp")
         [ -d "$ldir" ] || { add error "$pl" "P4-logdir-missing" "$ldir does not exist"; continue; }
-        [ -w "$lp" ] || [ -w "$ldir" ] || add error "$pl" "P4-logdir-unwritable" "$lp not writable by user (plane dies silently on first write)"
+        if [ -e "$lp" ]; then
+          [ -w "$lp" ] || add error "$pl" "P4-logdir-unwritable" "$lp exists and is not writable by user (plane dies silently on first write)"
+        else
+          [ -w "$ldir" ] || add error "$pl" "P4-logdir-unwritable" "$ldir not writable by user (plane dies silently on first write)"
+        fi
       done
       ;;
   esac

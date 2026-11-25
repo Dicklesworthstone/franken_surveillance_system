@@ -24,8 +24,10 @@
 set -uo pipefail
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
-LAUNCHD="$ROOT/deliverables/launchd"
-STATUS="$ROOT/deliverables/scripts/fleet_status.py"
+LAUNCHD="${LAUNCHD:-$ROOT/deliverables/launchd}"
+STATUS="${STATUS:-$ROOT/deliverables/scripts/fleet_status.py}"
+PYTHON="${PYTHON:-/opt/homebrew/bin/python3}"
+[ -x "$PYTHON" ] || PYTHON=python3
 DOMAIN="system"
 
 PLAN=0; FORCE=0
@@ -114,20 +116,20 @@ echo "-- lanes: $armed have it, $missing were missing, $failed failed, $unplist 
 
 # The gate is the second half of "armed": lanes can be up while a camera plane is down.
 if [ "$PLAN" = 1 ]; then
-  /opt/homebrew/bin/python3 "$STATUS" --gate >/dev/null 2>&1
+  "$PYTHON" "$STATUS" --gate >/dev/null 2>&1
   rc=$?
   [ $rc -eq 0 ] && echo "-- gate: clean" || echo "-- gate: DIRTY (a lane is up but a camera plane is down)"
   exit 0
 fi
 
-/opt/homebrew/bin/python3 "$STATUS" --gate >/dev/null 2>&1
+"$PYTHON" "$STATUS" --gate >/dev/null 2>&1
 gate=$?
 if [ $gate -ne 0 ]; then
   echo "-- gate: DIRTY after arming"
-  /opt/homebrew/bin/python3 "$STATUS" 2>/dev/null | grep -i 'DOWN' | head -10
+  "$PYTHON" "$STATUS" 2>/dev/null | grep -i 'DOWN' | head -10
   if [ "$FORCE" = 0 ] && [ "$failed" -eq 0 ]; then
     echo "   (fleet lanes are armed; camera planes still down — rerun with --force to ignore)"
   fi
 fi
 
-[ "$failed" -eq 0 ] && [ "$unplist" -eq 0 ] && [ "$gate" -eq 0 ]
+[ "$failed" -eq 0 ] && [ "$unplist" -eq 0 ] && { [ "$FORCE" -eq 1 ] || [ "$gate" -eq 0 ]; }

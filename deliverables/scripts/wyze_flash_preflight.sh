@@ -50,6 +50,14 @@ file_sha256() {
   fi
 }
 
+ping_ms() { # ping_ms <count> <timeout_ms> <host>
+  if [ "$(uname -s)" = "Darwin" ]; then
+    ping -c "$1" -W "$2" "$3" >/dev/null 2>&1
+  else
+    ping -c "$1" -W "$(( ($2 + 999) / 1000 ))" "$3" >/dev/null 2>&1
+  fi
+}
+
 # --- 1. resolve the unit by MAC (arp is the authority; the IPs move) ---------------------------
 # arp prints octets without leading zeros (80:48:2c:4b:cf:b), so both sides are normalised
 # to two-digit lowercase hex octets without numeric coercion (awk `$i + 0` would corrupt hex).
@@ -76,7 +84,7 @@ if [ -z "$CAM_IP" ]; then
 fi
 if [ -z "$CAM_IP" ]; then
   # the cache ages out (~20 min); a sweep re-populates it and is the only way to find a moved unit
-  for i in $(seq 1 254); do (ping -c1 -W 200 "192.168.4.$i" >/dev/null 2>&1) & done
+  for i in $(seq 1 254); do (ping_ms 1 200 "192.168.4.$i") & done
   wait
   CAM_IP=$(arp_lookup_ip "$CAM_MAC")
 fi
@@ -88,7 +96,7 @@ fi
 
 # --- 2. presence = ICMP AND arp ---------------------------------------------------------------
 if [ -n "$CAM_IP" ]; then
-  if ping -c 3 -W 700 "$CAM_IP" >/dev/null 2>&1; then
+  if ping_ms 3 700 "$CAM_IP"; then
     pass "ICMP answers on $CAM_IP"
   else
     warn "no ICMP from $CAM_IP — ARP-present but the app is asleep/wedged; a power cycle is the revival gate"

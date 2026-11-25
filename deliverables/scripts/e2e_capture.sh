@@ -17,6 +17,8 @@ ROOT=${ROOT:-/tmp/fss-e2e}
 CFG=/tmp/cfg-$(echo "$IP" | tr . _).json
 BIN=$(dirname "$0")/../../target/debug
 
+trap 'rm -f "$CFG"' EXIT
+umask 077
 python3 - "$IP" "$CFG" <<'PY'
 import json, sys, subprocess
 ip, out = sys.argv[1], sys.argv[2]
@@ -44,9 +46,15 @@ IMP=$(python3 -c "import json;print(json.load(open('/tmp/e2e-capture.json')).get
 [ -n "$IMP" ] || { echo "no import id; capture produced nothing"; exit 1; }
 
 echo "== motion watch"
-"$BIN/fss-event" watch --root "$ROOT" --site e2e --import-id "$IMP" --interpretation ycbcr \
-  --zone yard:0,0,640,360 --report-out /tmp/e2e-watch.json > /tmp/e2e-watch.log 2>&1 || true
-tail -3 /tmp/e2e-watch.log
+if "$BIN/fss-event" watch --root "$ROOT" --site e2e --import-id "$IMP" --interpretation ycbcr \
+  --zone yard:0,0,640,360 --report-out /tmp/e2e-watch.json > /tmp/e2e-watch.log 2>&1; then
+  tail -3 /tmp/e2e-watch.log
+else
+  echo "  ERROR: fss-event watch failed for $IMP" >&2
+  tail -10 /tmp/e2e-watch.log >&2
+  exit 1
+fi
 
 echo "== orient"
-"$BIN/fss" session orient --root "$ROOT" --json 2>&1 | head -30
+"$BIN/fss" session orient --root "$ROOT" --json > /tmp/e2e-orient.json
+head -30 /tmp/e2e-orient.json

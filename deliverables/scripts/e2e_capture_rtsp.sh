@@ -96,6 +96,7 @@ echo "== plan"
 # plan+approve+capture per attempt: --root must be NEW and the approval binds the args,
 # so a retry has to re-plan against its own fresh root rather than replay a stale digest
 attempt() {
+  rm -f "$ROOT/capture.jsonl"
   new_archive
   echo "  root: $ARCHIVE"
   # shellcheck disable=SC2046
@@ -169,4 +170,5 @@ done
 [ "$WATCH_FAILS" -eq 0 ] || { echo "FATAL: $WATCH_FAILS watch invocation(s) failed" >&2; exit 1; }
 
 echo "== orient"
-"$BIN/fss" session orient --root "$ROOT/deployment" --json 2>&1 | head -30
+"$BIN/fss" session orient --root "$ROOT/deployment" --json > "$ROOT/orient.json"
+head -30 "$ROOT/orient.json"
