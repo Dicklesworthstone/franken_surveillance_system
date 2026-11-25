@@ -37,12 +37,53 @@ use crate::ingest::rtpdump::import::{
     prepare_rtp_import, publish_rtp_import,
 };
 use crate::ingest::rtpdump::replay::{RtpReplayConfig, RtpReplayError};
-use crate::media_fixture::rtsp::{RTSP_TRANSCRIPT_MAGIC_HEADER, TranscriptDirection};
 use crate::reference_deployment::ReferenceDeployment;
 use crate::rtsp::{
     AuthScheme, RtspError, RtspEvent, RtspMethod, RtspParser, RtspTransport, SdpError,
     parse_sdp_bytes,
 };
+
+/// Header line required for the recorded RTSP transcript container format.
+pub const RTSP_TRANSCRIPT_MAGIC_HEADER: &[u8] = b"#!fss-rtsp-transcript v1\n";
+
+/// Direction of traffic in an RTSP transcript record.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum TranscriptDirection {
+    /// Client-to-Server message.
+    ClientToServer,
+    /// Server-to-Client message or interleaved frame.
+    ServerToClient,
+}
+
+impl TranscriptDirection {
+    /// Wire byte representation (0 for C2S, 1 for S2C).
+    #[must_use]
+    pub const fn as_u8(self) -> u8 {
+        match self {
+            Self::ClientToServer => 0,
+            Self::ServerToClient => 1,
+        }
+    }
+
+    /// Canonical string identifier.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ClientToServer => "C2S",
+            Self::ServerToClient => "S2C",
+        }
+    }
+
+    /// Parses wire byte back into direction variant.
+    #[must_use]
+    pub fn from_u8(val: u8) -> Option<Self> {
+        match val {
+            0 => Some(Self::ClientToServer),
+            1 => Some(Self::ServerToClient),
+            _ => None,
+        }
+    }
+}
 
 /// Stable error identity when a recorded RTSP transcript requires authentication (401/407).
 pub const ERR_RTSP_TRANSCRIPT_AUTH_OUT_OF_SCOPE: &str = "ERR-RTSP-TRANSCRIPT-AUTH-OUT-OF-SCOPE-001";

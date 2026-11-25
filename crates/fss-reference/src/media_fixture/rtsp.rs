@@ -26,10 +26,8 @@
 use super::{
     MEDIA_FIXTURE_NOTE, MediaFixtureError, h264::H264AnnexBStream, rtpdump::RtpdumpPacketDesc,
 };
+pub use crate::ingest::rtsp_transcript::{RTSP_TRANSCRIPT_MAGIC_HEADER, TranscriptDirection};
 use fss_core::ContentDigest;
-
-/// Header line required for RTSP transcript container format.
-pub const RTSP_TRANSCRIPT_MAGIC_HEADER: &[u8] = b"#!fss-rtsp-transcript v1\n";
 
 /// Canonical default RTSP stream URI (using RFC 2606 .invalid TLD, zero credentials).
 pub const DEFAULT_RTSP_STREAM_URI: &str = "rtsp://fixture.invalid/stream";
@@ -54,45 +52,6 @@ pub const DEFAULT_RTSP_INITIAL_SEQUENCE: u16 = 65_534;
 
 /// Default maximum transmission unit for RTP packets.
 pub const DEFAULT_RTSP_MTU: usize = 1200;
-
-/// Direction of traffic in an RTSP transcript record.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
-pub enum TranscriptDirection {
-    /// Client-to-Server message.
-    ClientToServer,
-    /// Server-to-Client message or interleaved frame.
-    ServerToClient,
-}
-
-impl TranscriptDirection {
-    /// Wire byte representation (0 for C2S, 1 for S2C).
-    #[must_use]
-    pub const fn as_u8(self) -> u8 {
-        match self {
-            Self::ClientToServer => 0,
-            Self::ServerToClient => 1,
-        }
-    }
-
-    /// Canonical string identifier.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::ClientToServer => "C2S",
-            Self::ServerToClient => "S2C",
-        }
-    }
-
-    /// Parses wire byte back into direction variant.
-    #[must_use]
-    pub fn from_u8(val: u8) -> Option<Self> {
-        match val {
-            0 => Some(Self::ClientToServer),
-            1 => Some(Self::ServerToClient),
-            _ => None,
-        }
-    }
-}
 
 /// A single recorded record within an RTSP transcript container.
 #[derive(Clone, Debug, Eq, PartialEq)]

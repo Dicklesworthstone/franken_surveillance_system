@@ -1444,7 +1444,7 @@ pub fn sniff_format_with_hint(
     }
 
     // Check recorded RTSP transcript: starts with "#!fss-rtsp-transcript v1\n"
-    if bytes.starts_with(crate::media_fixture::rtsp::RTSP_TRANSCRIPT_MAGIC_HEADER) {
+    if bytes.starts_with(crate::ingest::rtsp_transcript::RTSP_TRANSCRIPT_MAGIC_HEADER) {
         return Ok((DetectedFileFormat::RtspTranscript, "rtsp_transcript_magic"));
     }
 

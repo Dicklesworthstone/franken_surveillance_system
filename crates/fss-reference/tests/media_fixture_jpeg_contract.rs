@@ -50,7 +50,52 @@ fn test_no_production_consumer_guard() -> Result<(), Box<dyn Error>> {
                     let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
                     if file_name != "media_fixture.rs" {
                         let content = fs::read_to_string(&path)?;
+                        let mut in_cfg_test = false;
+                        let mut waiting_cfg_test_item = false;
+                        let mut cfg_test_depth = 0usize;
                         for (idx, line) in content.lines().enumerate() {
+                            let trimmed = line.trim();
+                            if in_cfg_test {
+                                let (opens, closes) = count_code_braces(trimmed);
+                                cfg_test_depth =
+                                    cfg_test_depth.saturating_add(opens).saturating_sub(closes);
+                                if cfg_test_depth == 0 {
+                                    in_cfg_test = false;
+                                }
+                                continue;
+                            }
+                            if waiting_cfg_test_item {
+                                let (opens, closes) = count_code_braces(trimmed);
+                                if opens > 0 {
+                                    cfg_test_depth = opens.saturating_sub(closes);
+                                    waiting_cfg_test_item = false;
+                                    if cfg_test_depth > 0 {
+                                        in_cfg_test = true;
+                                    }
+                                    continue;
+                                }
+                                if trimmed.ends_with(';') {
+                                    waiting_cfg_test_item = false;
+                                }
+                                continue;
+                            }
+                            if let Some(rest_after_cfg) = trimmed.strip_prefix("#[cfg(test)]") {
+                                let rest = rest_after_cfg.trim();
+                                if rest.is_empty() {
+                                    waiting_cfg_test_item = true;
+                                } else {
+                                    let (opens, closes) = count_code_braces(rest);
+                                    if opens > 0 {
+                                        cfg_test_depth = opens.saturating_sub(closes);
+                                        if cfg_test_depth > 0 {
+                                            in_cfg_test = true;
+                                        }
+                                    } else if !rest.ends_with(';') {
+                                        waiting_cfg_test_item = true;
+                                    }
+                                }
+                                continue;
+                            }
                             // The first-party JPEG *encoder* is production media code (used by
                             // the opt-in synthetic capture facility); the fixture *generator*
                             // surface (scene data, seed manifests, golden fixtures) is not.
@@ -88,6 +133,80 @@ fn test_no_production_consumer_guard() -> Result<(), Box<dyn Error>> {
         violations
     );
     Ok(())
+}
+
+fn count_code_braces(line: &str) -> (usize, usize) {
+    let mut opens = 0usize;
+    let mut closes = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_string = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            break;
+        }
+        // Skip single-line raw strings (`r"..."`, `r#"..."#`, `br#"..."#`) so braces or quotes
+        // inside raw string literals do not skew `#[cfg(test)]` brace tracking.
+        if b == b'r' {
+            let mut hashes = 0usize;
+            let mut j = i + 1;
+            while j < bytes.len() && bytes[j] == b'#' {
+                hashes += 1;
+                j += 1;
+            }
+            if j < bytes.len() && bytes[j] == b'"' {
+                j += 1;
+                let mut closed = false;
+                while j < bytes.len() {
+                    if bytes[j] == b'"'
+                        && j + hashes < bytes.len()
+                        && bytes[j + 1..=j + hashes].iter().all(|c| *c == b'#')
+                    {
+                        i = j + 1 + hashes;
+                        closed = true;
+                        break;
+                    }
+                    j += 1;
+                }
+                if closed {
+                    continue;
+                }
+                break;
+            }
+        }
+        // Skip single-byte char literals like `'{'`, `'}'`, `'"'`, `'\\'`, `'\''`.
+        if b == b'\'' {
+            if i + 2 < bytes.len() && bytes[i + 1] != b'\\' && bytes[i + 2] == b'\'' {
+                i += 3;
+                continue;
+            }
+            if i + 3 < bytes.len() && bytes[i + 1] == b'\\' && bytes[i + 3] == b'\'' {
+                i += 4;
+                continue;
+            }
+        }
+        match b {
+            b'"' => in_string = true,
+            b'{' => opens += 1,
+            b'}' => closes += 1,
+            _ => {}
+        }
+        i += 1;
+    }
+    (opens, closes)
 }
 
 #[test]
