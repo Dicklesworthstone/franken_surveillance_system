@@ -119,6 +119,14 @@ run_status() {
   return "${status}"
 }
 
+run_doctor() {
+  local status=0
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --lib doctor::tests || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --test doctor_deployment_contract || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --test doctor_cli_contract --test doctor_real_root || status=1
+  return "${status}"
+}
+
 run_deployment_session() {
   cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --lib deployment_session::
 }
@@ -306,6 +314,7 @@ case "${STAGE}" in
   activity) run_activity ;;
   export) run_export ;;
   status) run_status ;;
+  doctor) run_doctor ;;
   deployment-session) run_deployment_session ;;
   writer-recovery) run_writer_recovery ;;
   discovery-liveness) run_discovery_liveness ;;
@@ -321,7 +330,7 @@ case "${STAGE}" in
     for fn in \
       run_digest_registry run_event_read run_health_read run_sources run_explanations \
       run_hydration run_qsr_parity run_review run_onvif_metadata run_activity \
-      run_export run_status run_deployment_session run_writer_recovery \
+      run_export run_status run_doctor run_deployment_session run_writer_recovery \
       run_discovery_liveness run_localization run_dwell run_follow \
       run_fmt_follow run_fmt_localization run_fmt_liveness run_fmt_dwell; do
       "$fn" || overall=1

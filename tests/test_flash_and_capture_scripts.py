@@ -1,0 +1,456 @@
+#!/usr/bin/env python3
+"""Regression tests for deliverables/scripts flash/capture scripts and scripts/check_reference_rust.sh."""
+import hashlib
+import io
+import os
+import re
+import socket
+import subprocess
+import tarfile
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+TAPO_FLASH = REPO_ROOT / "deliverables" / "scripts" / "tapo_flash_chain.sh"
+WYZE_READINESS = REPO_ROOT / "deliverables" / "scripts" / "wyze_flash_readiness.sh"
+WYZE_PREFLIGHT = REPO_ROOT / "deliverables" / "scripts" / "wyze_flash_preflight.sh"
+E2E_RTSP = REPO_ROOT / "deliverables" / "scripts" / "e2e_capture_rtsp.sh"
+CHECK_REF = REPO_ROOT / "scripts" / "check_reference_rust.sh"
+
+
+def _extract_bash_fn(src: str, name: str) -> str:
+    """Extract a top-level bash function definition by brace nesting."""
+    m = re.search(rf"(?m)^{re.escape(name)}\(\)\s*\{{", src)
+    if not m:
+        raise AssertionError(f"function {name}() not found")
+    start = m.start()
+    depth = 0
+    for idx in range(m.end() - 1, len(src)):
+        ch = src[idx]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return src[start : idx + 1]
+    raise AssertionError(f"unterminated function {name}()")
+
+
+class FakeBindShellServer:
+    """Loopback TCP server emulating Tapo's one-shot bind shell on an ephemeral port."""
+
+    def __init__(self, handler):
+        self._handler = handler
+        self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._sock.bind(("127.0.0.1", 0))
+        self.port = self._sock.getsockname()[1]
+        self._sock.listen(16)
+        self._sock.settimeout(0.2)
+        self._stop = threading.Event()
+        self.commands: list[str] = []
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    def _serve(self):
+        while not self._stop.is_set():
+            try:
+                conn, _ = self._sock.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            with conn:
+                conn.settimeout(1.0)
+                data = b""
+                while b"\n" not in data:
+                    try:
+                        chunk = conn.recv(4096)
+                    except socket.timeout:
+                        break
+                    if not chunk:
+                        break
+                    data += chunk
+                cmd = data.decode("utf-8", errors="replace").strip()
+                self.commands.append(cmd)
+                reply = self._handler(cmd)
+                if reply:
+                    conn.sendall(reply.encode("utf-8"))
+
+    def close(self):
+        self._stop.set()
+        try:
+            self._sock.close()
+        except OSError:
+            pass
+        self._thread.join(timeout=2.0)
+
+
+class TestFlashAndCaptureScripts(unittest.TestCase):
+    def test_shell_syntax_all_scripts(self):
+        for script in (TAPO_FLASH, WYZE_READINESS, WYZE_PREFLIGHT, CHECK_REF):
+            res = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, f"bash -n failed for {script}: {res.stderr}")
+        res_sh = subprocess.run(["sh", "-n", str(E2E_RTSP)], capture_output=True, text=True)
+        self.assertEqual(res_sh.returncode, 0, f"sh -n failed for {E2E_RTSP}: {res_sh.stderr}")
+
+    def test_tapo_flash_chain_fails_closed_on_dump_error(self):
+        def handler(cmd: str) -> str:
+            if "FSS-SHELL-OK" in cmd:
+                return "FSS-SHELL-OK\n0\nLinux tapo\n"
+            if "command -v" in cmd:
+                return "have mtd_debug\nhave md5sum\nhave tftp\nhave dd\n"
+            if "sensor_name" in cmd:
+                return "gc4653\n"
+            if "tftp -p" in cmd:
+                # Simulate failed tftp backup: with &&, DUMPED-0 must never print.
+                return "tftp: timeout\n"
+            return ""
+
+        srv = FakeBindShellServer(handler)
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                env = os.environ.copy()
+                env.update(
+                    {
+                        "SHELL_PORT": str(srv.port),
+                        "LOG": os.path.join(td, "flash.log"),
+                        "OUTDIR": os.path.join(td, "out"),
+                        "TALK_HOLD": "0.05",
+                    }
+                )
+                res = subprocess.run(
+                    ["bash", str(TAPO_FLASH), "127.0.0.1", "c460"],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                )
+                self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+                self.assertIn("dump of mtd0 failed", res.stdout)
+                # Confirm dump command used && rather than ; before DUMPED-0
+                dump_cmds = [c for c in srv.commands if "tftp -p" in c]
+                self.assertEqual(len(dump_cmds), 1)
+                self.assertIn("&& echo DUMPED-0", dump_cmds[0])
+                # Confirm zero write commands were ever issued after failed dump
+                self.assertFalse(
+                    any("mtd_debug" in c and "write" in c for c in srv.commands),
+                    f"write issued despite failed dump: {srv.commands}",
+                )
+        finally:
+            srv.close()
+
+    def test_tapo_flash_chain_write_part_checks_sentinel_readback_and_mtd_size(self):
+        src = TAPO_FLASH.read_text(encoding="utf-8")
+        # Confirm char-device stat bug is gone and /proc/mtd hex sizing is used
+        self.assertNotIn("stat -c %s /dev/mtd", src)
+        self.assertIn("/proc/mtd", src)
+        md5_stream_fn = _extract_bash_fn(src, "md5_stream")
+        write_part_fn = _extract_bash_fn(src, "write_part")
+
+        with tempfile.TemporaryDirectory() as td:
+            img = Path(td) / "rootfs.bin"
+            payload = (b"TAPO-SQUASHFS-TEST-BLOCK" * 400)[:8192]
+            assert len(payload) == 8192
+            img.write_bytes(payload)
+            want_head = hashlib.md5(payload[:4096]).hexdigest()
+            wrong_head = hashlib.md5(b"\x00" * 4096).hexdigest()
+            log_file = Path(td) / "test.log"
+
+            def run_write_part(caps: str, write_reply: str, readback_reply: str):
+                script = f"""
+set -u
+LOG={str(log_file)!r}
+CAPS={caps!r}
+log() {{ echo "$*"; }}
+{md5_stream_fn}
+talk() {{
+  shift
+  cmd="$*"
+  case "$cmd" in
+    *"WRITE-OK-"*) printf '%s\\n' {write_reply!r} ;;
+    *"bs=4096 count=1"*) printf '%s\\n' {readback_reply!r} ;;
+    *) ;;
+  esac
+}}
+{write_part_fn}
+write_part 11 rootfs.squashfs.ssc30kq {str(img)!r}
+"""
+                return subprocess.run(
+                    ["bash", "-c", script], capture_output=True, text=True, timeout=10
+                )
+
+            # 1. Missing WRITE-OK sentinel must fail (return 1)
+            r1 = run_write_part("have flash_erase", "erase error", f"{want_head}  -")
+            self.assertEqual(r1.returncode, 1, r1.stdout + r1.stderr)
+            self.assertIn("missing WRITE-OK-11", r1.stdout)
+
+            # 2. First-block MD5 readback mismatch must fail (return 1)
+            r2 = run_write_part("have flash_erase", "WRITE-OK-11", f"{wrong_head}  -")
+            self.assertEqual(r2.returncode, 1, r2.stdout + r2.stderr)
+            self.assertIn("first-block md5 mismatch", r2.stdout)
+
+            # 3. Empty readback must fail (return 1)
+            r3 = run_write_part("have flash_erase", "WRITE-OK-11", "")
+            self.assertEqual(r3.returncode, 1, r3.stdout + r3.stderr)
+
+            # 4. Matching WRITE-OK + matching first-block MD5 must succeed (return 0)
+            r4 = run_write_part("have flash_erase", "WRITE-OK-11", f"{want_head}  -")
+            self.assertEqual(r4.returncode, 0, r4.stdout + r4.stderr)
+
+            # 5. Execute the exact mtd_debug /proc/mtd sizing shell snippet against fake /proc/mtd
+            fake_proc_mtd = Path(td) / "proc_mtd"
+            fake_proc_mtd.write_text(
+                'dev:    size   erasesize  name\nmtd11: 00010000 00001000 "rootfs"\n',
+                encoding="utf-8",
+            )
+            fake_bin = Path(td) / "bin"
+            fake_bin.mkdir()
+            mtd_log = Path(td) / "mtd_debug.log"
+            mtd_stub = fake_bin / "mtd_debug"
+            mtd_stub.write_text(
+                f'#!/bin/sh\necho "$@" >> {str(mtd_log)!r}\nexit 0\n', encoding="utf-8"
+            )
+            mtd_stub.chmod(0o755)
+            # Stub sync in the isolated PATH so the test does not flush the whole host's dirty page cache.
+            sync_stub = fake_bin / "sync"
+            sync_stub.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            sync_stub.chmod(0o755)
+            # Extract the mtd_debug remote command string from tapo_flash_chain.sh
+            m_cmd = re.search(
+                r'\*"have mtd_debug"\*\)\s*\n\s*out=\$\(talk 30 "(.*)"\)', src
+            )
+            self.assertIsNotNone(m_cmd, "mtd_debug branch not found")
+            remote_tpl = m_cmd.group(1)
+            # Simulate host-side double-quoted expansion: unescaped $idx/$f expand first,
+            # then \$ -> $ and \" -> " become the literal remote camera shell command.
+            remote_tpl = re.sub(r"(?<!\\)\$idx\b", "11", remote_tpl)
+            remote_tpl = re.sub(r"(?<!\\)\$f\b", str(img), remote_tpl)
+            remote_tpl = (
+                remote_tpl.replace(r"\$", "$")
+                .replace(r'\"', '"')
+                .replace("/proc/mtd", str(fake_proc_mtd))
+            )
+            env = os.environ.copy()
+            env["PATH"] = f"{fake_bin}:{env['PATH']}"
+            r_mtd = subprocess.run(
+                ["sh", "-c", remote_tpl], env=env, capture_output=True, text=True, timeout=10
+            )
+            self.assertEqual(r_mtd.returncode, 0, r_mtd.stdout + r_mtd.stderr)
+            self.assertIn("WRITE-OK-11", r_mtd.stdout)
+            calls = mtd_log.read_text(encoding="utf-8").splitlines()
+            # 0x00010000 = 65536 bytes erase, 8192 bytes image write
+            self.assertEqual(calls[0], "erase /dev/mtd11 0 65536")
+            self.assertEqual(calls[1], f"write /dev/mtd11 0 8192 {img}")
+
+            # 6. Oversize image (image > partition size) must refuse without calling mtd_debug
+            mtd_log.unlink()
+            tiny_proc_mtd = Path(td) / "proc_mtd_tiny"
+            tiny_proc_mtd.write_text(
+                'dev:    size   erasesize  name\nmtd11: 00001000 00001000 "rootfs"\n',
+                encoding="utf-8",
+            )
+            remote_tiny = remote_tpl.replace(str(fake_proc_mtd), str(tiny_proc_mtd))
+            r_tiny = subprocess.run(
+                ["sh", "-c", remote_tiny], env=env, capture_output=True, text=True, timeout=10
+            )
+            self.assertNotEqual(r_tiny.returncode, 0)
+            self.assertNotIn("WRITE-OK-11", r_tiny.stdout)
+            self.assertFalse(mtd_log.exists(), "mtd_debug must not run when image > partition size")
+
+    def test_wyze_flash_preflight_norm_mac_preserves_hex_and_cleans_tmp(self):
+        src = WYZE_PREFLIGHT.read_text(encoding="utf-8")
+        code_lines = "\n".join(
+            ln for ln in src.splitlines() if not ln.lstrip().startswith("#")
+        )
+        self.assertIn('trap \'rm -rf "$TMPCAP"\' EXIT', code_lines)
+        self.assertNotIn("$i + 0", code_lines)
+        self.assertNotIn("o[i] + 0", code_lines)
+        norm_fn = _extract_bash_fn(src, "norm_mac")
+        arp_fn = _extract_bash_fn(src, "arp_lookup_ip")
+
+        script = f"""
+set -eu
+{norm_fn}
+echo "A=$(norm_mac '80:48:2c:4b:cf:0b')"
+echo "B=$(norm_mac '80:48:2C:4B:CF:b')"
+echo "C=$(norm_mac '80:48:2a:4f:aa:ff')"
+"""
+        res = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=10)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        lines = dict(line.split("=", 1) for line in res.stdout.strip().splitlines())
+        self.assertEqual(lines["A"], "80:48:2c:4b:cf:0b")
+        self.assertEqual(lines["B"], "80:48:2c:4b:cf:0b")
+        self.assertEqual(lines["C"], "80:48:2a:4f:aa:ff")
+        self.assertNotEqual(lines["A"], lines["C"])
+
+        # Verify arp_lookup_ip does NOT collide 80:48:2a:4f:aa:ff with 80:48:2c:4b:cf:0b
+        arp_script = f"""
+set -eu
+{norm_fn}
+sudo() {{
+  printf '? (192.168.4.99) at 80:48:2a:4f:aa:ff on en0 ifscope [ethernet]\\n'
+  printf '? (192.168.4.51) at 80:48:2c:4b:cf:b on en0 ifscope [ethernet]\\n'
+}}
+{arp_fn}
+arp_lookup_ip '80:48:2c:4b:cf:0b'
+"""
+        r_arp = subprocess.run(
+            ["bash", "-c", arp_script], capture_output=True, text=True, timeout=10
+        )
+        self.assertEqual(r_arp.returncode, 0, r_arp.stderr)
+        self.assertEqual(r_arp.stdout.strip(), "192.168.4.51")
+
+    def test_wyze_flash_readiness_a9_and_a7_never_false_pass(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            fwserve = td_path / "fwserve"
+            fwserve.mkdir()
+
+            def make_tar(name: str, members: list[tuple[str, bytes, int]]) -> tuple[Path, str]:
+                p = fwserve / name
+                with tarfile.open(p, "w") as tf:
+                    for mname, data, mode in members:
+                        ti = tarfile.TarInfo(name=mname)
+                        ti.size = len(data)
+                        ti.mode = mode
+                        tf.addfile(ti, io.BytesIO(data))
+                return p, hashlib.md5(p.read_bytes()).hexdigest()
+
+            def run_readiness(cap_name: str, md5_val: str) -> str:
+                pb = td_path / "fake_plistbuddy.sh"
+                pb.write_text(
+                    f"""#!/bin/sh
+case "$2" in
+  *REWRITE*) echo 1 ;;
+  *OTA_MD5*) printf '%s\\n' {md5_val!r} ;;
+  *CAP_PATH*) printf '%s\\n' {cap_name!r} ;;
+  *OTA_URL*) echo "" ;;
+esac
+""",
+                    encoding="utf-8",
+                )
+                pb.chmod(0o755)
+                env = os.environ.copy()
+                env.update(
+                    {
+                        "FW_SERVE_DIR": str(fwserve),
+                        "PLIST_BUDDY": str(pb),
+                        "IMG_PLANE_URL": "http://127.0.0.1:1/img.bin",
+                    }
+                )
+                res = subprocess.run(
+                    ["bash", str(WYZE_READINESS)],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                )
+                return res.stdout
+
+            # Case 1: tar WITHOUT Upgrade/upgraderun.sh must FAIL A9 (never false-pass!)
+            _, md5_missing = make_tar("missing.tar", [("Upgrade/other.txt", b"hi\n", 0o644)])
+            out1 = run_readiness("missing.tar", md5_missing)
+            self.assertIn("✗ A9 capsule missing Upgrade/upgraderun.sh", out1)
+            self.assertNotIn("✓ A9", out1)
+            self.assertIn("✓ A3 OTA_MD5 matches capsule", out1)
+
+            # Case 2: corrupt tarball must FAIL A9
+            corrupt = fwserve / "corrupt.tar"
+            corrupt.write_bytes(b"NOT A VALID TAR ARCHIVE")
+            out2 = run_readiness("corrupt.tar", hashlib.md5(corrupt.read_bytes()).hexdigest())
+            self.assertIn("✗ A9 capsule missing Upgrade/upgraderun.sh", out2)
+            self.assertNotIn("✓ A9", out2)
+
+            # Case 3: empty OTA_MD5 must FAIL A7 (never false-pass "" = "")
+            out3 = run_readiness("missing.tar", "")
+            self.assertIn("✗ A7 cannot verify", out3)
+            self.assertNotIn("✓ A7", out3)
+
+            # Case 4: valid rendered installer + executable busybox must PASS A3, A9, A11
+            _, md5_good = make_tar(
+                "good.tar",
+                [
+                    ("Upgrade/upgraderun.sh", b"#!/bin/sh\nHOST=192.168.4.160\nexit 0\n", 0o755),
+                    ("Upgrade/busybox", b"\x7fELFdummy", 0o755),
+                ],
+            )
+            out4 = run_readiness("good.tar", md5_good)
+            self.assertIn("✓ A3 OTA_MD5 matches capsule", out4)
+            self.assertIn("✓ A9 capsule installer fully rendered", out4)
+            self.assertIn("✓ A11 capsule carries executable busybox", out4)
+
+            # Case 5: unrendered @HOST@ placeholder must FAIL A9
+            _, md5_unrend = make_tar(
+                "unrend.tar",
+                [("Upgrade/upgraderun.sh", b"#!/bin/sh\nHOST=@HOST@\n", 0o755)],
+            )
+            out5 = run_readiness("unrend.tar", md5_unrend)
+            self.assertIn("✗ A9 capsule has unrendered placeholders", out5)
+            self.assertNotIn("✓ A9", out5)
+
+    def test_e2e_capture_rtsp_posix_sh_no_random_and_watch_fail_closed(self):
+        src = E2E_RTSP.read_text(encoding="utf-8")
+        code_lines = "\n".join(
+            ln for ln in src.splitlines() if not ln.lstrip().startswith("#")
+        )
+        self.assertNotIn("$RANDOM", code_lines)
+        self.assertIn('trap \'rm -f "$CRED"\' EXIT', code_lines)
+        self.assertIn("WATCH_FAILS", code_lines)
+
+        digest_fn = _extract_bash_fn(src, "digest")
+        new_archive_fn = _extract_bash_fn(src, "new_archive")
+        script = f"""
+set -eu
+ROOT=/tmp/test-e2e-rtsp
+ARCHIVE=""
+PINS=""
+ATTEMPT_N=0
+{digest_fn}
+{new_archive_fn}
+H=$(digest hello)
+new_archive
+A1="$ARCHIVE"
+new_archive
+A2="$ARCHIVE"
+printf 'H=%s\\nA1=%s\\nA2=%s\\n' "$H" "$A1" "$A2"
+"""
+        res = subprocess.run(["sh", "-c", script], capture_output=True, text=True, timeout=10)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        vals = dict(line.split("=", 1) for line in res.stdout.strip().splitlines())
+        self.assertEqual(vals["H"], hashlib.sha256(b"hello").hexdigest())
+        self.assertNotEqual(vals["A1"], vals["A2"])
+
+    def test_check_reference_rust_doctor_stage_wired_and_propagates_failure(self):
+        src = CHECK_REF.read_text(encoding="utf-8")
+        self.assertIn("doctor) run_doctor ;;", src)
+        self.assertIn("run_doctor", src)
+        self.assertIn("doctor_real_root", src)
+        self.assertIn("doctor_deployment_contract", src)
+        self.assertIn("doctor_cli_contract", src)
+
+        run_doctor_fn = _extract_bash_fn(src, "run_doctor")
+        # Verify synthetic failure on the 1st of 3 cargo commands still propagates exit 1 under
+        # `set -euo pipefail` + `run_doctor || overall=1`.
+        script = f"""
+set -euo pipefail
+TOOLCHAIN="+nightly-2026-08-31"
+cargo() {{
+  case "$*" in
+    *"doctor::tests"*) return 1 ;;
+    *) return 0 ;;
+  esac
+}}
+{run_doctor_fn}
+overall=0
+run_doctor || overall=1
+exit "$overall"
+"""
+        res = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=10)
+        self.assertEqual(res.returncode, 1, "run_doctor swallowed first-command failure under ||")
+
+
+if __name__ == "__main__":
+    unittest.main()

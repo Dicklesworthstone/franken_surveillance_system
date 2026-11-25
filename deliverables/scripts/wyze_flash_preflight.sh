@@ -29,28 +29,56 @@ GW="${GW:-192.168.4.1}"
 
 fails=0
 TMPCAP=$(mktemp -d "${TMPDIR:-/tmp}/fss-preflight.XXXXXX")
+trap 'rm -rf "$TMPCAP"' EXIT
 pass() { printf 'PASS  %s\n' "$*"; }
 warn() { printf 'WARN  %s\n' "$*"; }
 fail() { printf 'FAIL  %s\n' "$*"; fails=$((fails + 1)); }
 
+file_md5() {
+  if command -v md5sum >/dev/null 2>&1; then
+    md5sum "$1" 2>/dev/null | awk '{print $1}'
+  else
+    md5 -q "$1" 2>/dev/null
+  fi
+}
+
+file_sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" 2>/dev/null | awk '{print $1}'
+  else
+    shasum -a 256 "$1" 2>/dev/null | awk '{print $1}'
+  fi
+}
+
 # --- 1. resolve the unit by MAC (arp is the authority; the IPs move) ---------------------------
-# arp prints octets without leading zeros (80:48:2c:4b:cf:b), so both sides are normalised.
-norm_mac() { echo "$1" | tr A-F a-f | awk -F: '{ for (i = 1; i <= NF; i++) $i = $i + 0; print }' OFS=:; }
+# arp prints octets without leading zeros (80:48:2c:4b:cf:b), so both sides are normalised
+# to two-digit lowercase hex octets without numeric coercion (awk `$i + 0` would corrupt hex).
+norm_mac() {
+  printf '%s\n' "$1" | tr 'A-F' 'a-f' | awk -F: '{
+    for (i = 1; i <= NF; i++) {
+      if (length($i) == 1) $i = "0" $i
+    }
+    print
+  }' OFS=:
+}
+arp_lookup_ip() {
+  sudo -n /usr/sbin/arp -an 2>/dev/null | awk -v m="$(norm_mac "$1")" '
+    { gsub(/[()]/, "", $2); mac = tolower($4); n = split(mac, o, ":"); out = ""
+      for (i = 1; i <= n; i++) {
+        if (length(o[i]) == 1) o[i] = "0" o[i]
+        out = out (i > 1 ? ":" : "") o[i]
+      }
+      if (out == m) { print $2; exit } }'
+}
 CAM_IP="${CAM_IP:-}"
 if [ -z "$CAM_IP" ]; then
-  CAM_IP=$(sudo -n /usr/sbin/arp -an 2>/dev/null | awk -v m="$(norm_mac "$CAM_MAC")" '
-    { gsub(/[()]/, "", $2); mac = $4; n = split(mac, o, ":"); out = ""
-      for (i = 1; i <= n; i++) out = out (i > 1 ? ":" : "") (o[i] + 0)
-      if (out == m) { print $2; exit } }')
+  CAM_IP=$(arp_lookup_ip "$CAM_MAC")
 fi
 if [ -z "$CAM_IP" ]; then
   # the cache ages out (~20 min); a sweep re-populates it and is the only way to find a moved unit
   for i in $(seq 1 254); do (ping -c1 -W 200 "192.168.4.$i" >/dev/null 2>&1) & done
   wait
-  CAM_IP=$(sudo -n /usr/sbin/arp -an 2>/dev/null | awk -v m="$(norm_mac "$CAM_MAC")" '
-    { gsub(/[()]/, "", $2); mac = $4; n = split(mac, o, ":"); out = ""
-      for (i = 1; i <= n; i++) out = out (i > 1 ? ":" : "") (o[i] + 0)
-      if (out == m) { print $2; exit } }')
+  CAM_IP=$(arp_lookup_ip "$CAM_MAC")
 fi
 if [ -z "$CAM_IP" ]; then
   fail "camera $CAM_MAC is not in the ARP table (sweep: for i in \$(seq 1 254); do ping -c1 -W200 192.168.4.\$i & done; wait)"
@@ -92,8 +120,8 @@ if [ ! -s "$NEG" ]; then
   warn "negative capsule missing at $NEG (rebuild: printf 'FSS-H4-OTA-NEGATIVE\n' > $NEG)"
 elif [ "$(wc -c <"$NEG" | tr -d ' ')" != 20 ]; then
   fail "negative capsule is $(wc -c <"$NEG" | tr -d ' ') B, must be 20 (a stale real tar under the negative name stops at the MD5 gate only by accident)"
-elif [ "$(md5 -q "$NEG")" != "$NEG_MD5" ]; then
-  fail "negative capsule md5 $(md5 -q "$NEG") != $NEG_MD5"
+elif [ "$(file_md5 "$NEG")" != "$NEG_MD5" ]; then
+  fail "negative capsule md5 $(file_md5 "$NEG") != $NEG_MD5"
 else
   pass "negative capsule 20 B md5 $NEG_MD5"
 fi
@@ -102,7 +130,9 @@ fi
 # the path the runbook will actually serve.
 check_md5() { # path expected-md5 label
   if [ ! -s "$1" ]; then warn "$3 missing ($1)"; return; fi
-  if [ "$(md5 -q "$1")" = "$2" ]; then pass "$3 md5 $2"; else fail "$3 md5 $(md5 -q "$1") != $2"; fi
+  local got
+  got=$(file_md5 "$1")
+  if [ -n "$got" ] && [ "$got" = "$2" ]; then pass "$3 md5 $2"; else fail "$3 md5 ${got:-missing} != $2"; fi
 }
 # The Oct-28 18:26 /tmp capsule (c642a2ca…) died with /tmp and is not byte-reproducible (its
 # exact render set was never recorded; six installer revisions × port/hostname/sensor combos
@@ -137,7 +167,7 @@ fi
 # --- 5. image on the HTTP plane ---------------------------------------------------------------
 IMG="${IMG:-$CAP_DIR/img.bin}"
 if [ -s "$IMG" ]; then
-  pass "image staged $IMG sha256 $(shasum -a 256 "$IMG" | cut -c1-16)…"
+  pass "image staged $IMG sha256 $(file_sha256 "$IMG" | cut -c1-16)…"
   if [ -e "$CAP_DIR/img/thingino_os04d10.bin" ] || [ -e "$CAP_DIR/img/thingino_gc4653.bin" ]; then
     pass "image name is reachable under $CAP_DIR/img/"
   else
@@ -212,7 +242,9 @@ if [ -s "$BUNDLE" ] && [ -s "$SERVED" ]; then
   code=$(curl -sS --max-time 8 --cacert "$BUNDLE" \
     --resolve "s3-us-west-2.amazonaws.com:443:127.0.0.1" -o "$TMPCAP/served.tar" \
     -w '%{http_code}' "https://s3-us-west-2.amazonaws.com/$CAP_PATH" 2>"$TMPCAP/curl.err")
-  if [ "$code" = 200 ] && [ "$(md5 -q "$TMPCAP/served.tar")" = "$(md5 -q "$SERVED")" ]; then
+  got_md5=$(file_md5 "$TMPCAP/served.tar")
+  want_md5=$(file_md5 "$SERVED")
+  if [ "$code" = 200 ] && [ -n "$want_md5" ] && [ "$got_md5" = "$want_md5" ]; then
     pass "TLS plane serves $CAP_PATH 200 with the staged bytes (chain validated by the device bundle)"
   else
     fail "TLS plane GET $CAP_PATH -> ${code:-no answer} $(head -1 "$TMPCAP/curl.err" 2>/dev/null)"
@@ -242,11 +274,11 @@ if [ -s "$SERVED" ]; then
   pinned=$(tar xOf "$SERVED" Upgrade/upgraderun.sh 2>/dev/null | awk -F= '/^IMG_SHA=/{print $2; exit}')
   if [ -z "$pinned" ]; then
     fail "capsule has no IMG_SHA line — the installer cannot gate the image"
-  elif [ -s "$IMG" ] && [ "$(shasum -a 256 "$IMG" | cut -d' ' -f1)" != "$pinned" ]; then
-    fail "staged image $IMG does not match the capsule's pinned sha256 ($(shasum -a 256 "$IMG" | cut -d' ' -f1 | cut -c1-16)… vs ${pinned:0:16}…)"
+  elif [ -s "$IMG" ] && [ "$(file_sha256 "$IMG")" != "$pinned" ]; then
+    fail "staged image $IMG does not match the capsule's pinned sha256 ($(file_sha256 "$IMG" | cut -c1-16)… vs ${pinned:0:16}…)"
   else
     if curl -sS --max-time 10 -o "$TMPCAP/img.bin" "http://$HOSTADDR:8080/img.bin" 2>/dev/null \
-       && [ "$(shasum -a 256 "$TMPCAP/img.bin" | cut -d' ' -f1)" = "$pinned" ]; then
+       && [ "$(file_sha256 "$TMPCAP/img.bin")" = "$pinned" ]; then
       pass "HTTP plane serves /img.bin on $HOSTADDR:8080 matching the capsule's pinned sha256"
     else
       fail "HTTP plane does not serve /img.bin on $HOSTADDR:8080 matching the pinned sha256"
@@ -282,7 +314,7 @@ for v in gc4653 os04d10; do
     [ -s "$d/thingino_$v.bin" ] && f="$d/thingino_$v.bin" && break
   done
   if [ -n "$f" ]; then
-    pass "image variant $v present ($f, hdr byte 0x9=$(xxd -s 9 -l 1 -p "$f"), sha256 $(shasum -a 256 "$f" | cut -c1-16)…)"
+    pass "image variant $v present ($f, hdr byte 0x9=$(xxd -s 9 -l 1 -p "$f"), sha256 $(file_sha256 "$f" | cut -c1-16)…)"
   else
     warn "image variant $v missing"
   fi

@@ -28,7 +28,13 @@ GEN=1
 INGRESS=1
 SSRC=1
 FRAME_TICKS=3600          # 25 pictures/s at the fixed 90000 Hz clock
-digest() { printf '%s' "$1" | shasum -a 256 | cut -d' ' -f1; }
+digest() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    printf '%s' "$1" | sha256sum | cut -d' ' -f1
+  else
+    printf '%s' "$1" | shasum -a 256 | cut -d' ' -f1
+  fi
+}
 ANCHOR=sha256:$(digest fss-e2e-rtsp-anchor)
 RECEIVE_CLOCK=sha256:$(digest fss-e2e-rtsp-receive-clock)
 TIMING=sha256:$(digest fss-e2e-rtsp-timing)
@@ -44,6 +50,7 @@ echo "  realm: $REALM"
 
 mkdir -p "$ROOT"
 CRED=$ROOT/credential
+trap 'rm -f "$CRED"' EXIT
 umask 077
 printf '%s\n%s\n' "$USER" "$PASS" > "$CRED"
 chmod 600 "$CRED"
@@ -52,13 +59,14 @@ chmod 600 "$CRED"
 # attempt takes a fresh suffix instead of dying on ROOT-001
 ARCHIVE=""
 PINS=""
+ATTEMPT_N=0
 # --root and --pins are both created by the tool with create(2)-semantics, so neither may
-# pre-exist; every attempt takes its own suffix
+# pre-exist; every attempt takes its own suffix (POSIX /bin/sh has no $RANDOM under set -u)
 new_archive() {
-  local suffix
-  suffix=$(date +%s)-$RANDOM
-  ARCHIVE=$ROOT/archive-$suffix
-  PINS=$ROOT/pins-$suffix
+  ATTEMPT_N=$((ATTEMPT_N + 1))
+  _suffix="$(date +%s)-$$-$ATTEMPT_N"
+  ARCHIVE="$ROOT/archive-$_suffix"
+  PINS="$ROOT/pins-$_suffix"
 }
 # --root must NOT pre-exist: storage::open uses DirBuilder::create (not create_dir_all),
 # so a pre-made directory fails ERR-CAPTURE-RTSP-ROOT-001 before the socket is even
@@ -144,13 +152,21 @@ while read -r SLOT WROOT; do
 done < "$ROOT/windows.txt"
 
 echo "== motion watch"
+WATCH_FAILS=0
 for ID in $IMPORTS; do
-  "$BIN/fss-event" watch --root "$ROOT/deployment" --site "$SITE" --import-id "$ID" \
+  TAG=$(echo "$ID" | cut -c8-19)
+  if "$BIN/fss-event" watch --root "$ROOT/deployment" --site "$SITE" --import-id "$ID" \
     --interpretation ycbcr --zone yard:0,0,640,360 \
-    --report-out "$ROOT/watch-$(echo "$ID" | cut -c8-19).json" \
-    > "$ROOT/watch-$(echo "$ID" | cut -c8-19).log" 2>&1 || true
-  tail -3 "$ROOT/watch-$(echo "$ID" | cut -c8-19).log"
+    --report-out "$ROOT/watch-$TAG.json" \
+    > "$ROOT/watch-$TAG.log" 2>&1; then
+    tail -3 "$ROOT/watch-$TAG.log"
+  else
+    echo "  ERROR: fss-event watch failed for $ID" >&2
+    tail -10 "$ROOT/watch-$TAG.log" >&2
+    WATCH_FAILS=$((WATCH_FAILS + 1))
+  fi
 done
+[ "$WATCH_FAILS" -eq 0 ] || { echo "FATAL: $WATCH_FAILS watch invocation(s) failed" >&2; exit 1; }
 
 echo "== orient"
 "$BIN/fss" session orient --root "$ROOT/deployment" --json 2>&1 | head -30
