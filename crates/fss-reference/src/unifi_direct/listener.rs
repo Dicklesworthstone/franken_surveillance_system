@@ -596,11 +596,10 @@ impl<'scope, 'task, 'policy> MediaCandidates<'scope, 'task, 'policy> {
                 .clock
                 .now()
                 .map_err(|_| CandidateError::Accept(Error::Authority))?;
-            let probe = self
-                .current
-                .as_mut()
-                .expect("candidate installed")
-                .probe_first_byte(self.listener.task, self.listener.cx, now);
+            let Some(current) = self.current.as_mut() else {
+                return Err(CandidateError::Configuration);
+            };
+            let probe = current.probe_first_byte(self.listener.task, self.listener.cx, now);
             match timeout_at(self.deadline, probe).await {
                 Err(_) => return Err(CandidateError::Deadline),
                 Ok(Err(error)) => return Err(CandidateError::Probe(error)),
@@ -609,12 +608,10 @@ impl<'scope, 'task, 'policy> MediaCandidates<'scope, 'task, 'policy> {
                     return Ok(());
                 }
                 Ok(Ok(super::ingress::FirstByte::Empty)) => {
-                    let retired = self
-                        .current
-                        .take()
-                        .expect("empty candidate retained")
-                        .retire();
-                    debug_assert_eq!(retired.ingress.source.received, 0);
+                    if let Some(current) = self.current.take() {
+                        let retired = current.retire();
+                        debug_assert_eq!(retired.ingress.source.received, 0);
+                    }
                 }
             }
         }
@@ -827,15 +824,18 @@ impl<'scope, 'task, 'policy> MediaCandidates<'scope, 'task, 'policy> {
             match ready {
                 Ready::Accept(Err(error)) => return Err(CandidateError::Accept(error)),
                 Ready::Accept(Ok(pipeline)) => {
-                    self.keys[self.attempts] = key;
-                    self.attempts += 1;
-                    let (index, slot) = self
+                    let Some((index, slot)) = self
                         .additional
                         .iter_mut()
                         .enumerate()
                         .find(|(_, slot)| slot.is_none())
-                        .expect("bounded candidate slot");
-                    *slot = Some(Box::new(pipeline));
+                    else {
+                        self.fenced = true;
+                        return Err(CandidateError::Configuration);
+                    };
+                    self.keys[self.attempts] = key;
+                    self.attempts += 1;
+                    let installed = slot.insert(Box::new(pipeline));
                     if let Some(requirement) = &self.name_requirement {
                         let probe = match requirement.owner() {
                             Ok(probe) => probe,
@@ -844,12 +844,7 @@ impl<'scope, 'task, 'policy> MediaCandidates<'scope, 'task, 'policy> {
                                 return Err(error);
                             }
                         };
-                        if slot
-                            .as_deref_mut()
-                            .expect("installed candidate")
-                            .begin_name_probe(probe)
-                            .is_err()
-                        {
+                        if installed.begin_name_probe(probe).is_err() {
                             self.fenced = true;
                             return Err(CandidateError::Configuration);
                         }
@@ -899,14 +894,15 @@ impl<'scope, 'task, 'policy> MediaCandidates<'scope, 'task, 'policy> {
                     self.probeable[index] = false;
                     self.cursor = (index + 1) % MAX_MEDIA_CANDIDATES;
                     let retired = if index == 0 {
-                        self.current.take().expect("probed candidate").retire()
+                        self.current.take().map(Pipeline::retire)
                     } else {
                         self.additional[index - 1]
                             .take()
-                            .expect("probed candidate")
-                            .retire()
+                            .map(|pipeline| pipeline.retire())
                     };
-                    debug_assert_eq!(retired.ingress.source.received, 0);
+                    if let Some(retired) = retired {
+                        debug_assert_eq!(retired.ingress.source.received, 0);
+                    }
                 }
                 Ready::Probe(
                     index,
@@ -946,14 +942,15 @@ impl<'scope, 'task, 'policy> MediaCandidates<'scope, 'task, 'policy> {
                     self.probeable[index] = false;
                     self.cursor = (index + 1) % MAX_MEDIA_CANDIDATES;
                     let retired = if index == 0 {
-                        self.current.take().expect("probed candidate").retire()
+                        self.current.take().map(Pipeline::retire)
                     } else {
                         self.additional[index - 1]
                             .take()
-                            .expect("probed candidate")
-                            .retire()
+                            .map(|pipeline| pipeline.retire())
                     };
-                    debug_assert_eq!(retired.ingress.source.received, 0);
+                    if let Some(retired) = retired {
+                        debug_assert_eq!(retired.ingress.source.received, 0);
+                    }
                 }
             }
         }

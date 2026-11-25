@@ -646,11 +646,10 @@ impl<'scope, 'task, IO: AsyncRead + AsyncWrite + Unpin> Session<'scope, 'task, I
         av_archive: ArchiveAdmission<'_>,
         source_archive: ArchiveAdmission<'_>,
     ) -> Step {
-        match self
-            .phase
-            .as_mut()
-            .expect("session phase is always present")
-        {
+        let Some(phase) = self.phase.as_mut() else {
+            return Step::TransitionRefused;
+        };
+        match phase {
             Phase::Bootstrap { driver, .. } => {
                 let outcome = Box::pin(self.coordinator.bootstrap_step(
                     driver,
@@ -786,10 +785,10 @@ impl<'scope, 'task, IO: AsyncRead + AsyncWrite + Unpin> Session<'scope, 'task, I
 
     /// Recover the exact current phase and separate-source owner.
     pub fn into_parts(self) -> (Coordinator, Phase<'scope, 'task, IO>) {
-        (
-            self.coordinator,
-            self.phase.expect("session phase is always present"),
-        )
+        let Some(phase) = self.phase else {
+            unreachable!("session phase is always present");
+        };
+        (self.coordinator, phase)
     }
 
     /// Stop new session work without requiring the caller to know its phase.

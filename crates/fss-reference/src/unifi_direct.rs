@@ -681,7 +681,26 @@ impl Controller {
         if !(1..=MAX_MESSAGE_ID).contains(&first_message_id) {
             return Err(Error::InvalidConfiguration);
         }
-        Ok(Self {
+        Ok(Self::from_validated_first_id(
+            identity,
+            first_message_id,
+            time_sync_policy,
+        ))
+    }
+
+    pub(crate) fn new_with_default_first_id(
+        identity: Identity,
+        time_sync_policy: TimeSyncPolicy,
+    ) -> Self {
+        Self::from_validated_first_id(identity, 1, time_sync_policy)
+    }
+
+    fn from_validated_first_id(
+        identity: Identity,
+        first_message_id: u64,
+        time_sync_policy: TimeSyncPolicy,
+    ) -> Self {
+        Self {
             identity,
             phase: Phase::AwaitHello,
             next_id: Some(first_message_id),
@@ -717,7 +736,7 @@ impl Controller {
             event_reply_is_startup_request: false,
             replied_event_ids: [0; MAX_EVENT_REPLIES],
             replied_event_count: 0,
-        })
+        }
     }
 
     /// Current local protocol state, independent of physical camera health.
@@ -955,10 +974,9 @@ impl Controller {
                     return Err(Error::TimeSyncLimit);
                 }
                 if continuing_exchange {
-                    let clock = self
-                        .continuing_clock
-                        .as_mut()
-                        .expect("continuing clock policy state");
+                    let Some(clock) = self.continuing_clock.as_mut() else {
+                        return Err(Error::InvalidConfiguration);
+                    };
                     if clock.request_ids[..clock.request_len].contains(&id) {
                         return Err(Error::UnexpectedMessage);
                     }

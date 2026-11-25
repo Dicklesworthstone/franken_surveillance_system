@@ -517,14 +517,12 @@ impl Drain {
         if let Some(parked) = recovery.parked.as_mut() {
             parked.abort();
         }
-        let phase = recovery
-            .phase
-            .as_mut()
-            .expect("phase checked before mutation");
-        phase_source(phase).abort();
-        phase_av(phase).abort();
-        if let Some(worker) = phase_verifier(phase) {
-            worker.abort();
+        if let Some(phase) = recovery.phase.as_mut() {
+            phase_source(phase).abort();
+            phase_av(phase).abort();
+            if let Some(worker) = phase_verifier(phase) {
+                worker.abort();
+            }
         }
         Ok(Box::new(Self {
             recovery,
@@ -539,16 +537,17 @@ impl Drain {
 
     /// Inspect worker handles without treating an absent completion as proof.
     pub fn running_workers(&mut self) -> RunningWorkers {
-        let phase = self
-            .recovery
-            .phase
-            .as_mut()
-            .expect("drain requires a phase");
-        let source = phase_source(phase).is_running();
-        let av = phase_av(phase).is_running();
-        let verification = phase_verifier(phase).is_some_and(|worker| worker.is_running());
-        let recording_background =
-            matches!(phase, Phase::Recording(owner) if owner.is_background_running());
+        let (source, av, verification, recording_background) =
+            if let Some(phase) = self.recovery.phase.as_mut() {
+                (
+                    phase_source(phase).is_running(),
+                    phase_av(phase).is_running(),
+                    phase_verifier(phase).is_some_and(|worker| worker.is_running()),
+                    matches!(phase, Phase::Recording(owner) if owner.is_background_running()),
+                )
+            } else {
+                (false, false, false, false)
+            };
         let parked_creator = self
             .recovery
             .parked

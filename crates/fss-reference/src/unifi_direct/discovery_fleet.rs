@@ -26,7 +26,6 @@ use std::{
     future::{Future, poll_fn},
     marker::PhantomData,
     net::Ipv4Addr,
-    ops::Index,
     pin::Pin,
     rc::Rc,
     task::{Context, Poll},
@@ -294,7 +293,7 @@ impl Record {
     fn operations(&self) -> impl Iterator<Item = &OperationId> {
         self.operations[..self.operation_count.get()]
             .iter()
-            .map(|slot| slot.get().expect("published setup operation"))
+            .filter_map(OnceCell::get)
     }
 
     fn reserve_operation(&self, operation: &OperationId) -> Result<(), Error> {
@@ -334,12 +333,12 @@ impl Records {
         self.len() == 0
     }
     fn get(&self, index: usize) -> Option<&Record> {
-        (index < self.len()).then(|| self.slots[index].get().expect("published record"))
+        (index < self.len())
+            .then(|| self.slots.get(index).and_then(OnceCell::get))
+            .flatten()
     }
-    fn iter(&self) -> impl ExactSizeIterator<Item = &Record> {
-        self.slots[..self.len()]
-            .iter()
-            .map(|slot| slot.get().expect("published record"))
+    fn iter(&self) -> impl Iterator<Item = &Record> {
+        self.slots[..self.len()].iter().filter_map(OnceCell::get)
     }
     fn push(&self, record: Record) -> Result<usize, Error> {
         let index = self.len();
@@ -350,10 +349,14 @@ impl Records {
     }
 }
 
-impl Index<usize> for Records {
+#[cfg(test)]
+impl std::ops::Index<usize> for Records {
     type Output = Record;
     fn index(&self, index: usize) -> &Self::Output {
-        self.get(index).expect("valid fleet record index")
+        let Some(record) = self.get(index) else {
+            unreachable!("valid fleet record index {index}");
+        };
+        record
     }
 }
 
@@ -1500,22 +1503,22 @@ impl<'a> Fleet<'a> {
         } && result
             .as_ref()
             .is_ok_and(|outcome| trace.reported_video_matches(outcome));
-        self.records[index].reported_video.set(if route_ready {
+        record.reported_video.set(if route_ready {
             trace
                 .preflight_video()
                 .and_then(|selection| selection.selected)
         } else {
             None
         });
-        self.records[index].route_ready.set(route_ready);
+        record.route_ready.set(route_ready);
         let latest = self.latest.borrow();
-        self.records[index].route_source.set(if route_ready {
+        record.route_source.set(if route_ready {
             source_claim(&latest.report, entry.mac)
         } else {
             None
         });
         drop(latest);
-        self.records[index].changed.notify_waiters();
+        record.changed.notify_waiters();
         result.map_err(Error::Setup)
     }
 

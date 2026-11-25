@@ -208,16 +208,21 @@ impl<'scope, 'task, 'policy> Reaccept<'scope, 'task, 'policy> {
     /// Transfer an accepted pipeline into the HTTP media owner. The old
     /// readback remains historical; fresh peer and media checks still apply.
     pub fn finish(self) -> Result<Connected<'scope, 'task, 'policy>, Self> {
-        if !self.inner.has_active() {
-            return Err(self);
-        }
         let Self {
             inner,
             effect,
             listener_addr,
         } = self;
-        let parts = inner.into_parts();
-        let pipeline = parts.active.expect("active pipeline checked above");
+        let (pipeline, parts) = match inner.into_active_parts() {
+            Ok(active_and_parts) => active_and_parts,
+            Err(inner) => {
+                return Err(Self {
+                    inner,
+                    effect,
+                    listener_addr,
+                });
+            }
+        };
         let connected = media::Connected::from_reaccept(
             media::Detached {
                 camera_claim: effect.camera_claim,

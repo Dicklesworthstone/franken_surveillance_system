@@ -327,4 +327,25 @@ impl<'scope, 'task, 'policy> Reaccept<'scope, 'task, 'policy> {
             max_retired: self.max_retired,
         }
     }
+
+    pub(crate) fn into_active_parts(
+        self,
+    ) -> Result<(pipeline::Pipeline, Parts<'scope, 'task, 'policy>), Self> {
+        let Some(active) = self.active else {
+            return Err(self);
+        };
+        Ok((
+            active,
+            Parts {
+                listener: self.listener,
+                active: None,
+                retired: self.retired,
+                last: self.last,
+                interrupted: self.waiting,
+                attempts: self.attempts,
+                max_attempts: self.max_attempts,
+                max_retired: self.max_retired,
+            },
+        ))
+    }
 }

@@ -711,22 +711,19 @@ impl<'scope, 'task, IO: AsyncRead + AsyncWrite + Unpin> Supervisor<'scope, 'task
             Ok(Ready::Controller(Ok(receive::Step::Observation(
                 Observation::TimeSyncRequested,
             )))) => {
-                self.pending_time_sync = Some(conversation::TimeSyncTrace::default());
+                let trace_ref = self
+                    .pending_time_sync
+                    .insert(conversation::TimeSyncTrace::default());
                 let result = owner
                     .answer_time_sync_tracked(
                         &mut self.session,
                         operation,
                         self.management,
                         self.time_sync_reply_wait.unwrap_or(wait),
-                        self.pending_time_sync
-                            .as_mut()
-                            .expect("time-sync trace installed"),
+                        trace_ref,
                     )
                     .await;
-                let trace = self
-                    .pending_time_sync
-                    .take()
-                    .expect("time-sync trace retained");
+                let trace = self.pending_time_sync.take().unwrap_or_default();
                 match result {
                     Ok(()) => Step::TimeSyncWritten { trace },
                     Err(error) => {

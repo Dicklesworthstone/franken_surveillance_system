@@ -181,6 +181,7 @@ pub struct Active {
 #[must_use = "retain or explicitly reconcile this rollover custody"]
 pub struct WorkerCustody {
     transitions: Vec<WorkerTransition>,
+    latest_binding: Binding,
     startup_verification: Option<StartupVerification>,
 }
 
@@ -390,8 +391,7 @@ impl WorkerCustody {
     pub fn binding(&self) -> Binding {
         self.transitions
             .last()
-            .expect("custody is nonempty")
-            .binding
+            .map_or(self.latest_binding, |transition| transition.binding)
     }
 
     /// Number of retained transitions, without implying restart recovery.
@@ -444,6 +444,9 @@ impl WorkerCustody {
 
     pub(crate) fn append(&mut self, mut newer: Self) {
         self.invalidate_startup_verification();
+        if let Some(last) = newer.transitions.last() {
+            self.latest_binding = last.binding;
+        }
         self.transitions.append(&mut newer.transitions);
     }
 
@@ -1508,6 +1511,7 @@ impl Active {
             next_keeper,
             WorkerCustody {
                 transitions,
+                latest_binding: binding,
                 startup_verification: None,
             },
         ))

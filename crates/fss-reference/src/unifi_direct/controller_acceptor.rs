@@ -268,8 +268,7 @@ where
                     return Poll::Ready(Event::HandshakeCapacity { index });
                 }
                 let controller =
-                    Controller::new_with_time_sync_policy(self.identity.clone(), 1, self.time_sync)
-                        .expect("fixed first controller message ID is valid");
+                    Controller::new_with_default_first_id(self.identity.clone(), self.time_sync);
                 let (owner_cx, admission, transport, protocol, max_poll, wait) = (
                     self.cx,
                     self.admission,

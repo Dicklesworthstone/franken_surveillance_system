@@ -5408,7 +5408,7 @@ mod tests {
         assert_eq!(parsed.offset, source.offset());
         assert_eq!(parsed.length, source.bytes().len());
         assert_eq!(parsed.tag, Some((16, 8, 40)));
-        *bytes.last_mut().ok_or("empty encoded record")? = 4;
+        *bytes.last_mut().ok_or("empty encoded record")? = u8::MAX;
         assert!(matches!(
             record(&mut CanonicalDecoder::new(&bytes), 1024),
             Err(Error::Mismatch)

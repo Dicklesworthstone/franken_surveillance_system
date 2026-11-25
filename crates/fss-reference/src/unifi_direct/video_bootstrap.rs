@@ -436,9 +436,10 @@ impl<'scope, 'task, IO: AsyncRead + AsyncWrite + Unpin> ManagedRecording<'scope,
 
     /// Return the exact current owner, including any unfinished worker state.
     pub fn into_owner(mut self) -> ManagedRecordingOwner<'scope, 'task, IO> {
-        self.owner
-            .take()
-            .expect("owner retained between public calls")
+        let Some(owner) = self.owner.take() else {
+            unreachable!("owner retained between public calls");
+        };
+        owner
     }
 }
 
@@ -469,8 +470,10 @@ impl<'scope, 'task, IO: AsyncRead + AsyncWrite + Unpin> Bootstrap<'scope, 'task,
             || key.connection == 0
             || key.generation == 0
             || parts.source.status() != source_worker::Status::Idle
-            || !(1..=100_000_000_000)
-                .contains(&parts.resources.as_ref().expect("present").work_limit)
+            || parts
+                .resources
+                .as_ref()
+                .is_none_or(|r| !(1..=100_000_000_000).contains(&r.work_limit))
         {
             return Err(parts);
         }
@@ -648,6 +651,10 @@ impl<'scope, 'task, IO: AsyncRead + AsyncWrite + Unpin> Bootstrap<'scope, 'task,
                             return Step::ConfigurationRefused(refusal);
                         }
                     };
+                    let Some(resources) = self.parts.resources.take() else {
+                        self.parts.halted = true;
+                        return Step::Halted;
+                    };
                     let BootstrapResources {
                         deployment,
                         journal,
@@ -657,11 +664,7 @@ impl<'scope, 'task, IO: AsyncRead + AsyncWrite + Unpin> Bootstrap<'scope, 'task,
                         limits,
                         work_limit,
                         rollover_custody,
-                    } = *self
-                        .parts
-                        .resources
-                        .take()
-                        .expect("resources precede configuration");
+                    } = *resources;
                     let parts = video_worker::Parts {
                         sink,
                         deployment,

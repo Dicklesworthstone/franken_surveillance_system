@@ -481,20 +481,19 @@ impl RecordingCapture {
                 picture: Some(picture),
                 retired: None,
             })) => {
-                if self.picture.is_some() {
+                if let Some(existing) = self.picture.as_ref() {
+                    let request = PictureTimingRequest::for_picture(existing);
                     self.lookahead_picture = Some(picture);
-                } else {
+                    Ok(CapturePoll::TimingRequired(request))
+                } else if self.lookahead_enabled && self.lookahead_picture.is_none() {
                     self.picture = Some(picture);
-                }
-                if self.lookahead_enabled && self.lookahead_picture.is_none() {
                     Ok(CapturePoll::Pending {
                         wake_at_ns: self.next_wake_ns(),
                     })
                 } else {
+                    let retained = self.picture.insert(picture);
                     Ok(CapturePoll::TimingRequired(
-                        PictureTimingRequest::for_picture(
-                            self.picture.as_ref().expect("picture just retained"),
-                        ),
+                        PictureTimingRequest::for_picture(retained),
                     ))
                 }
             }
@@ -511,20 +510,19 @@ impl RecordingCapture {
                         let Some(picture) = out.picture else {
                             return Ok(CapturePoll::InputEnded);
                         };
-                        if self.picture.is_some() {
+                        if let Some(existing) = self.picture.as_ref() {
+                            let request = PictureTimingRequest::for_picture(existing);
                             self.lookahead_picture = Some(picture);
-                        } else {
+                            Ok(CapturePoll::TimingRequired(request))
+                        } else if self.lookahead_enabled && self.lookahead_picture.is_none() {
                             self.picture = Some(picture);
-                        }
-                        if self.lookahead_enabled && self.lookahead_picture.is_none() {
                             Ok(CapturePoll::Pending {
                                 wake_at_ns: self.next_wake_ns(),
                             })
                         } else {
+                            let retained = self.picture.insert(picture);
                             Ok(CapturePoll::TimingRequired(
-                                PictureTimingRequest::for_picture(
-                                    self.picture.as_ref().expect("picture just retained"),
-                                ),
+                                PictureTimingRequest::for_picture(retained),
                             ))
                         }
                     }

@@ -443,15 +443,25 @@ fn extract_tags(text: &str, tag: &str) -> Vec<String> {
     let mut rest = text;
     while let Some(i) = find_tag_open(rest, tag) {
         let after = &rest[i..];
-        if let Some(start) = after.find('>')
-            && let Some(end_rel) = find_tag_close(&after[start + 1..], tag)
-        {
-            out.push(after[start + 1..start + 1 + end_rel].to_owned());
-        }
-        let mut consumed = (i + 4).min(rest.len());
-        while consumed < rest.len() && !rest.is_char_boundary(consumed) {
-            consumed += 1;
-        }
+        let consumed = if let Some(start) = after.find('>') {
+            if after[..start].trim_end().ends_with('/') {
+                i + start + 1
+            } else {
+                let inner = &after[start + 1..];
+                if let Some(end_rel) = find_tag_close(inner, tag) {
+                    out.push(inner[..end_rel].to_owned());
+                    let close_start = start + 1 + end_rel;
+                    let close_end = after[close_start..]
+                        .find('>')
+                        .map_or(close_start + 2, |gt| close_start + gt + 1);
+                    i + close_end
+                } else {
+                    i + 1
+                }
+            }
+        } else {
+            i + 1
+        };
         rest = &rest[consumed..];
     }
     out
@@ -755,9 +765,12 @@ mod extract_tags_utf8_tests {
     #[test]
     fn extract_tags_never_panics_when_advance_hits_multibyte_utf8() {
         // `<X>€</X>`: `<X>` is 3 bytes (indices 0..3), `€` occupies bytes 3..6,
-        // so `i + 4` lands inside the 3-byte UTF-8 sequence.
+        // so advancing inside the payload would hit a non-char boundary.
         let xml = "<X>€</X><X>café</X>";
         assert_eq!(extract_tags(xml, "X"), vec!["€", "café"]);
+        assert_eq!(extract_tags("<X>a</X><X>b</X>", "X"), vec!["a", "b"]);
+        assert_eq!(extract_tags("<X/><X>ok</X>", "X"), vec!["ok"]);
+        assert!(extract_tags("<X>€", "X").is_empty());
 
         let probe = "<ProbeMatch><XAddrs>http://cam/€</XAddrs><Scopes>onvif://café</Scopes><Types>dn:NVT</Types></ProbeMatch>".as_bytes();
         let parsed = parse_wsd_match("192.0.2.10", probe);

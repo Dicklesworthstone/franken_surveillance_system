@@ -254,7 +254,7 @@ impl<'fleet, 'report, 'scope, 'task> Queue<'fleet, 'report, 'scope, 'task> {
             let now = self.cx.now().as_nanos();
             let due = self.pending[index].due;
             if now < due {
-                let quantum = u64::try_from(CANCEL_POLL.as_nanos()).expect("bounded quantum");
+                let quantum = u64::try_from(CANCEL_POLL.as_nanos()).unwrap_or(u64::MAX);
                 sleep_until(Time::from_nanos(due.min(now.saturating_add(quantum)))).await;
                 continue;
             }
