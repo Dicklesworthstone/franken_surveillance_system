@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,6 +27,8 @@ EXCLUDED_TOP_LEVEL = {
 EXCLUDED_PREFIXES = {
     Path("device-fixtures/private"),
     Path("qualification-artifacts"),
+    # The standalone web showcase retains its source and films, not local JS dependencies or builds.
+    *(Path("website") / name for name in ("node_modules", ".next", "out", ".wrangler")),
 }
 
 
@@ -40,8 +43,32 @@ def included(path: Path) -> bool:
     return not any(relative == prefix or prefix in relative.parents for prefix in EXCLUDED_PREFIXES)
 
 
+def covered_paths() -> list[Path]:
+    paths: list[Path] = []
+    for dirpath, dirnames, filenames in os.walk(ROOT):
+        current = Path(dirpath)
+        rel_dir = current.relative_to(ROOT)
+        is_root = rel_dir == Path(".")
+        pruned: list[str] = []
+        for name in dirnames:
+            if is_root and name in EXCLUDED_TOP_LEVEL:
+                continue
+            if name == "__pycache__":
+                continue
+            rel_child = Path(name) if is_root else rel_dir / name
+            if rel_child in EXCLUDED_PREFIXES:
+                continue
+            pruned.append(name)
+        dirnames[:] = pruned
+        for name in filenames:
+            candidate = current / name
+            if candidate.is_file() and included(candidate):
+                paths.append(candidate)
+    return sorted(paths)
+
+
 entries: list[str] = []
-for path in sorted(candidate for candidate in ROOT.rglob("*") if candidate.is_file() and included(candidate)):
+for path in covered_paths():
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
     entries.append(f"{digest}  {path.relative_to(ROOT).as_posix()}")
 OUTPUT.write_text("\n".join(entries) + "\n", encoding="utf-8")

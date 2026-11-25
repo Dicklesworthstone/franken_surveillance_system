@@ -5,6 +5,7 @@ import argparse
 import fnmatch
 import hashlib
 import json
+import os
 import re
 import sys
 import tomllib
@@ -69,9 +70,29 @@ def included(path: Path) -> bool:
 
 
 def source_files(suffix: str | None = None) -> list[Path]:
-    files = [path for path in ROOT.rglob("*") if path.is_file() and included(path)]
-    if suffix is not None:
-        files = [path for path in files if path.suffix == suffix]
+    files: list[Path] = []
+    excluded_anywhere = {"__pycache__", "node_modules", ".next"}
+    for dirpath, dirnames, filenames in os.walk(ROOT):
+        current = Path(dirpath)
+        rel_dir = current.relative_to(ROOT)
+        is_root = rel_dir == Path(".")
+        pruned: list[str] = []
+        for name in dirnames:
+            if is_root and name in EXCLUDED_TOP_LEVEL:
+                continue
+            if name in excluded_anywhere:
+                continue
+            rel_child = Path(name) if is_root else rel_dir / name
+            if rel_child in EXCLUDED_PREFIXES:
+                continue
+            pruned.append(name)
+        dirnames[:] = pruned
+        for name in filenames:
+            if suffix is not None and not name.endswith(suffix):
+                continue
+            candidate = current / name
+            if candidate.is_file() and included(candidate) and (suffix is None or candidate.suffix == suffix):
+                files.append(candidate)
     return sorted(files)
 
 

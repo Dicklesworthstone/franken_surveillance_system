@@ -261,6 +261,31 @@ unsafe_code = "forbid"
         self.assertFalse(check_policy.included(self.root / "MANIFEST.sha256"))
         self.assertFalse(check_policy.included(self.root / "MANIFEST.delta.sha256"))
 
+    def test_source_files_prunes_excluded_trees_and_matches_included(self) -> None:
+        (self.root / "docs").mkdir()
+        (self.root / "docs" / "keep.md").write_text("# keep\n", encoding="utf-8")
+        (self.root / "docs" / "data.json").write_text("{}\n", encoding="utf-8")
+        for excluded_rel in (
+            "target/debug/skip.json",
+            ".git/objects/skip.json",
+            "qualification-artifacts/run/skip.json",
+            "device-fixtures/private/skip.md",
+            "website/node_modules/pkg/skip.json",
+            "website/.next/cache/skip.json",
+            "scripts/__pycache__/skip.md",
+        ):
+            p = self.root / excluded_rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("ignored\n", encoding="utf-8")
+        self.assertEqual(
+            [p.relative_to(self.root).as_posix() for p in check_policy.source_files(".json")],
+            ["docs/data.json"],
+        )
+        self.assertEqual(
+            [p.relative_to(self.root).as_posix() for p in check_policy.source_files(".md")],
+            ["docs/keep.md"],
+        )
+
     def test_live_check_policy_cargo_policy_passes(self) -> None:
         check_policy.ROOT = ROOT
         check_policy.errors = []

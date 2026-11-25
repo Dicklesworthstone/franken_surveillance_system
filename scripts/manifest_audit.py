@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import os
 import re
 import sys
 from pathlib import Path
@@ -58,11 +59,27 @@ def included(path: Path) -> bool:
 
 
 def source_paths() -> set[str]:
-    return {
-        path.relative_to(ROOT).as_posix()
-        for path in ROOT.rglob("*")
-        if path.is_file() and included(path)
-    }
+    paths: set[str] = set()
+    for dirpath, dirnames, filenames in os.walk(ROOT):
+        current = Path(dirpath)
+        rel_dir = current.relative_to(ROOT)
+        is_root = rel_dir == Path(".")
+        pruned: list[str] = []
+        for name in dirnames:
+            if is_root and name in EXCLUDED_TOP_LEVEL:
+                continue
+            if name == "__pycache__":
+                continue
+            rel_child = Path(name) if is_root else rel_dir / name
+            if rel_child in EXCLUDED_PREFIXES:
+                continue
+            pruned.append(name)
+        dirnames[:] = pruned
+        for name in filenames:
+            candidate = current / name
+            if candidate.is_file() and included(candidate):
+                paths.add(candidate.relative_to(ROOT).as_posix())
+    return paths
 
 
 def parse_manifest_rows(path: Path, findings: list[str]) -> dict[str, str]:

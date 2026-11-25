@@ -63,8 +63,17 @@ class ManifestGeneratorTests(unittest.TestCase):
         for directory in (".beads", "target", "credentials", "qualification-artifacts"):
             (self.root / directory).mkdir()
             (self.root / directory / "ignored.txt").write_text("not part of source integrity\n")
+        for web_dir in ("node_modules", ".next", "out", ".wrangler"):
+            target_dir = self.root / "website" / web_dir
+            target_dir.mkdir(parents=True)
+            (target_dir / "generated.js").write_text("ignored web artifact\n")
+        (self.root / "website" / "app").mkdir(parents=True)
+        (self.root / "website" / "app" / "page.jsx").write_text("export default function Page() {}\n")
         self.generate_and_audit()
-        self.assertNotIn("ignored.txt", (self.root / "MANIFEST.sha256").read_text())
+        manifest_text = (self.root / "MANIFEST.sha256").read_text()
+        self.assertNotIn("ignored.txt", manifest_text)
+        self.assertNotIn("generated.js", manifest_text)
+        self.assertIn("website/app/page.jsx", manifest_text)
 
 
 if __name__ == "__main__":

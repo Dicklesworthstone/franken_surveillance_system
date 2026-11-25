@@ -24,7 +24,6 @@ DEP-AUD-028 (fss-tgwit) requires the ``rust_lane`` of ``scripts/qualify.sh`` to 
 from __future__ import annotations
 
 import argparse
-import bisect
 import fnmatch
 import hashlib
 import json
@@ -1023,10 +1022,16 @@ class RustLiteral:
     content: str  # raw text between the delimiters; escapes are not decoded
 
 
-_RUST_IDENT_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
-_RUST_RAW_STRING_START = re.compile(r'[bc]?r(#*)"')
-_RUST_PREFIXED_STRING_START = re.compile(r'[bc]"')
+_RUST_MASK_NEXT_TOKEN = re.compile(r"""//|/\*|(?:(?<![A-Za-z0-9_])(?:[bc]?r#*"|[bc]"|b'))|["']""")
+_RUST_STRING_BODY = re.compile(r'(?:\\.|[^"\\])*', re.DOTALL)
+_RUST_BLOCK_COMMENT_STEP = re.compile(r"/\*|\*/")
 _RUST_MAX_CHAR_LITERAL = 12  # len("'\\u{10FFFF}'")
+
+
+def _blank_preserve_newlines(segment: str) -> str:
+    if "\n" not in segment:
+        return " " * len(segment)
+    return "\n".join(" " * len(part) for part in segment.split("\n"))
 
 
 def mask_rust_source(text: str, mask_literals: bool = True) -> tuple[str, list[RustLiteral]]:
@@ -1043,23 +1048,34 @@ def mask_rust_source(text: str, mask_literals: bool = True) -> tuple[str, list[R
     or literal masks to end of file (so it can hide, but never invent, code).
     """
     n = len(text)
-    out = list(text)
+    chunks: list[str] = []
     literals: list[RustLiteral] = []
-    newlines = [index for index, char in enumerate(text) if char == "\n"]
+    cursor = 0
+    line_num = 1
+    line_pos = 0
 
     def line_of(offset: int) -> int:
-        return bisect.bisect_left(newlines, offset) + 1
+        nonlocal line_num, line_pos
+        if offset > line_pos:
+            line_num += text.count("\n", line_pos, offset)
+            line_pos = offset
+        return line_num
 
-    def blank(start: int, end: int) -> None:
-        for k in range(start, min(end, n)):
-            if out[k] != "\n":
-                out[k] = " "
+    def emit_blank(start: int, end: int) -> None:
+        nonlocal cursor
+        if start > cursor:
+            chunks.append(text[cursor:start])
+        chunks.append(_blank_preserve_newlines(text[start:end]))
+        cursor = end
 
     def record(start: int, body_start: int, body_end: int, end: int) -> None:
+        nonlocal cursor
         literals.append(RustLiteral(start=start, end=end, line=line_of(start), content=text[body_start:body_end]))
         if mask_literals:
-            blank(start, end)
-            out[start] = '"'
+            if start > cursor:
+                chunks.append(text[cursor:start])
+            chunks.append('"' + _blank_preserve_newlines(text[start + 1 : end]))
+            cursor = end
 
     def char_literal_end(quote: int) -> int | None:
         nxt = text[quote + 1] if quote + 1 < n else ""
@@ -1073,78 +1089,81 @@ def mask_rust_source(text: str, mask_literals: bool = True) -> tuple[str, list[R
         return None  # lifetime or loop label
 
     def string_end(quote: int) -> tuple[int, int]:
-        j = quote + 1
-        while j < n:
-            if text[j] == "\\":
-                j += 2
-            elif text[j] == '"':
-                return j, j + 1
-            else:
-                j += 1
+        m = _RUST_STRING_BODY.match(text, quote + 1)
+        j = m.end() if m is not None else quote + 1
+        if j < n and text[j] == '"':
+            return j, j + 1
         return n, n
 
-    i = 0
-    while i < n:
-        char = text[i]
-        nxt = text[i + 1] if i + 1 < n else ""
-        if char == "/" and nxt == "/":
-            end = text.find("\n", i)
+    pos = 0
+    while pos < n:
+        match = _RUST_MASK_NEXT_TOKEN.search(text, pos)
+        if match is None:
+            break
+        start = match.start()
+        token = match.group(0)
+        if token == "//":
+            end = text.find("\n", start + 2)
             end = n if end < 0 else end
-            blank(i, end)
-            i = end
+            emit_blank(start, end)
+            pos = end
             continue
-        if char == "/" and nxt == "*":
-            depth, j = 1, i + 2
-            while j < n and depth:
-                if text.startswith("/*", j):
-                    depth, j = depth + 1, j + 2
-                elif text.startswith("*/", j):
-                    depth, j = depth - 1, j + 2
+        if token == "/*":
+            depth, j = 1, start + 2
+            while depth:
+                step = _RUST_BLOCK_COMMENT_STEP.search(text, j)
+                if step is None:
+                    j = n
+                    break
+                if step.group(0) == "/*":
+                    depth += 1
                 else:
-                    j += 1
-            blank(i, j)
-            i = j
+                    depth -= 1
+                j = step.end()
+            emit_blank(start, j)
+            pos = j
             continue
-        if char in _RUST_IDENT_CHARS and (i == 0 or text[i - 1] not in _RUST_IDENT_CHARS):
-            raw = _RUST_RAW_STRING_START.match(text, i)
-            if raw:
-                terminator = '"' + raw.group(1)
-                close = text.find(terminator, raw.end())
-                body_end, end = (n, n) if close < 0 else (close, close + len(terminator))
-                record(i, raw.end(), body_end, end)
-                i = end
-                continue
-            if _RUST_PREFIXED_STRING_START.match(text, i):
-                body_end, end = string_end(i + 1)
-                record(i, i + 2, body_end, end)
-                i = end
-                continue
-            if char == "b" and nxt == "'":
-                end = char_literal_end(i + 1)
-                if end is not None:
-                    if mask_literals:
-                        blank(i, end)
-                    i = end
-                    continue
-            j = i
-            while j < n and text[j] in _RUST_IDENT_CHARS:
-                j += 1
-            i = j
+        if token == '"':
+            body_end, end = string_end(start)
+            record(start, start + 1, body_end, end)
+            pos = end
             continue
-        if char == '"':
-            body_end, end = string_end(i)
-            record(i, i + 1, body_end, end)
-            i = end
-            continue
-        if char == "'":
-            end = char_literal_end(i)
+        if token == "'":
+            end = char_literal_end(start)
             if end is not None:
                 if mask_literals:
-                    blank(i, end)
-                i = end
-                continue
-        i += 1
-    return "".join(out), literals
+                    emit_blank(start, end)
+                pos = end
+            else:
+                pos = start + 1
+            continue
+        if token == "b'":
+            end = char_literal_end(start + 1)
+            if end is not None:
+                if mask_literals:
+                    emit_blank(start, end)
+                pos = end
+            else:
+                pos = start + 2
+            continue
+        if token in ('b"', 'c"'):
+            body_end, end = string_end(start + 1)
+            record(start, start + 2, body_end, end)
+            pos = end
+            continue
+        # Raw string: [bc]?r(#*)"
+        hashes = token[token.index("r") + 1 : -1]
+        terminator = '"' + hashes
+        close = text.find(terminator, match.end())
+        body_end, end = (n, n) if close < 0 else (close, close + len(terminator))
+        record(start, match.end(), body_end, end)
+        pos = end
+
+    if cursor == 0:
+        return text, literals
+    if cursor < n:
+        chunks.append(text[cursor:])
+    return "".join(chunks), literals
 
 
 def source_line(text: str, offset: int) -> int:
@@ -1903,11 +1922,16 @@ def rust_source_audit(findings: list[Finding], root: Path = ROOT, manifests: lis
         targets = discover_crate_targets(manifest.parent, data, crate_name, manifest_rel, root, findings)
         all_targets.extend(targets)
 
-    rust_files = sorted(
-        path
-        for path in root.rglob("*.rs")
-        if not any(part in {".git", "target", "dist", "qualification-artifacts", ".claude"} for part in path.parts)
-    )
+    skip_rust_dirs = {".git", "target", "dist", "qualification-artifacts", ".claude"}
+    rust_files: list[Path] = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in skip_rust_dirs]
+        for name in filenames:
+            if name.endswith(".rs"):
+                candidate = Path(dirpath) / name
+                if candidate.is_file() and not any(part in skip_rust_dirs for part in candidate.parts):
+                    rust_files.append(candidate)
+    rust_files.sort()
 
     patterns = {
         "unsafe token": re.compile(r"\bunsafe\b"),
@@ -2475,10 +2499,16 @@ def audit_workspace(
 
     vendored_fixture_dirs = set(policy.get("fixtures", {}).get("directories", []) or policy.get("vendored_fixtures", {}).get("directories", []))
     undeclared_manifests: list[Path] = []
-    for cand_cargo in sorted(root.rglob("Cargo.toml")):
-        parts = cand_cargo.parts
-        if "target" in parts or ".git" in parts or ".claude" in parts or any(v in parts for v in vendored_fixture_dirs):
-            continue
+    skip_cargo_dirs = {"target", ".git", ".claude"} | vendored_fixture_dirs
+    cargo_manifests: list[Path] = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in skip_cargo_dirs]
+        if "Cargo.toml" in filenames:
+            candidate = Path(dirpath) / "Cargo.toml"
+            if candidate.is_file() and not any(part in skip_cargo_dirs for part in candidate.parts):
+                cargo_manifests.append(candidate)
+    cargo_manifests.sort()
+    for cand_cargo in cargo_manifests:
         if cand_cargo.resolve() not in known_manifests:
             undeclared_manifests.append(cand_cargo)
             add(
