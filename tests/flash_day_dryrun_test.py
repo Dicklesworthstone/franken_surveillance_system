@@ -30,6 +30,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import shutil
 import socket
 import subprocess
@@ -103,6 +104,8 @@ ta = load("tailnet_acceptance", REPO / "deliverables" / "scripts" / "tailnet_acc
 
 def test_flash_day_chain():
     """The whole chain, in order. One test; every phase asserts its own invariant."""
+    FAILURES.clear()
+    PHASES.clear()
     work = Path(tempfile.mkdtemp(prefix="flashday-"))
     try:
         _run_chain(work)
@@ -289,14 +292,44 @@ def _run_chain(work: Path) -> None:
 
     # busybox shim: dispatch the applets the installer uses to host tools
     bb_shim = simroot / "tmp" / "Upgrade" / "busybox"  # overwrite the MIPS binary with a shim
-    bb_shim.write_text("""#!/bin/sh
+    py_exe = shlex.quote(sys.executable)
+    bb_shim.write_text(f"""#!/bin/sh
 # host-side dry-run shim: dispatch busybox applets to host tools (same argv shapes)
 cmd="$1"; shift
 case "$cmd" in
-  dd) exec /bin/dd "$@" ;;
-  nc) exec /usr/bin/nc "$@" ;;
-  wget) exec /usr/bin/curl -fsS -o "$(echo "$@" | sed -n 's/.*-O \\([^ ]*\\).*/\\1/p')" "$(echo "$@" | sed -n 's/.*\\(http[^ ]*\\).*/\\1/p')" ;;
-  sha256sum) exec /usr/bin/shasum -a 256 "$@" ;;
+  dd) exec dd "$@" ;;
+  id) exec id "$@" ;;
+  nc) exec {py_exe} -c 'import socket, sys
+s = socket.create_connection((sys.argv[1], int(sys.argv[2])), timeout=15)
+try:
+    for chunk in iter(lambda: sys.stdin.buffer.read(65536), b""):
+        s.sendall(chunk)
+    s.shutdown(socket.SHUT_WR)
+finally:
+    s.close()
+' "$@" ;;
+  wget)
+    out=""
+    url=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        -O) out="$2"; shift 2 ;;
+        -q) shift ;;
+        http://*|https://*) url="$1"; shift ;;
+        *) shift ;;
+      esac
+    done
+    case "$url" in
+      http://127.0.0.1:*) exec curl -fsS --connect-timeout 5 -o "$out" "$url" ;;
+      *) exit 0 ;;
+    esac
+    ;;
+  sha256sum)
+    if command -v sha256sum >/dev/null 2>&1; then
+      exec sha256sum "$@"
+    fi
+    exec /usr/bin/shasum -a 256 "$@"
+    ;;
   reboot) echo "reboot called" >> "$REBOOT_LOG"; exit 0 ;;
   *) echo "shim: unknown applet $cmd" >&2; exit 1 ;;
 esac
@@ -435,6 +468,10 @@ esac
     ok(saved["image"]["sha256"] is not None, "certificate anchored to an image digest")
 
     srv.stop()
+    try:
+        rtsp_sock.close()
+    except OSError:
+        pass
     srv_closed.set()
     for s in servers:
         try:

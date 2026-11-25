@@ -113,8 +113,10 @@ run_export() {
 }
 
 run_status() {
-  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --lib deployment_status::tests
-  cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --test status_real_root
+  local status=0
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --lib deployment_status::tests || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --test status_real_root || status=1
+  return "${status}"
 }
 
 run_deployment_session() {
@@ -122,9 +124,11 @@ run_deployment_session() {
 }
 
 run_writer_recovery() {
-  cargo "${TOOLCHAIN}" test --locked --offline -p fss-object --test staging_spool_contract --test staging_spool_io_faults
-  cargo "${TOOLCHAIN}" test --locked --offline -p fss-publication --test lock_lifetime_contract --test root_last_publication_contract --test local_publication_io_faults
-  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --test reference_deployment_recovery_contract --test reference_deployment_contract --test activity_belief_contract
+  local status=0
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-object --test staging_spool_contract --test staging_spool_io_faults || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-publication --test lock_lifetime_contract --test root_last_publication_contract --test local_publication_io_faults || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --test reference_deployment_recovery_contract --test reference_deployment_contract --test activity_belief_contract || status=1
+  return "${status}"
 }
 
 run_discovery_liveness() {

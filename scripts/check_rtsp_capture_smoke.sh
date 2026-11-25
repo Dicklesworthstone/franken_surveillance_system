@@ -87,16 +87,20 @@ run_agent_contracts() {
 }
 
 run_writer_recovery() {
-  cargo "${TOOLCHAIN}" test --locked --offline -p fss-object --test staging_spool_contract --test staging_spool_io_faults
-  cargo "${TOOLCHAIN}" test --locked --offline -p fss-publication --test lock_lifetime_contract --test root_last_publication_contract --test local_publication_io_faults
-  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --test reference_deployment_recovery_contract
+  local status=0
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-object --test staging_spool_contract --test staging_spool_io_faults || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-publication --test lock_lifetime_contract --test root_last_publication_contract --test local_publication_io_faults || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --test reference_deployment_recovery_contract || status=1
+  return "${status}"
 }
 
 run_model_schema() {
-  cargo "${TOOLCHAIN}" test --locked --offline -p fss-model-ir --test model_ir_contract
+  local status=0
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-model-ir --test model_ir_contract || status=1
   python3 -B tests/test_schema_validate.py \
     TestSchemaConstitution.test_authoritative_constitution \
-    TestSchemaConstitutionCrossReviewRegressions.test_unregistered_implemented_schemas_drift_detection
+    TestSchemaConstitutionCrossReviewRegressions.test_unregistered_implemented_schemas_drift_detection || status=1
+  return "${status}"
 }
 
 run_hevc_barriers() {
@@ -115,14 +119,18 @@ run_capture_cli() {
 }
 
 run_long_corroboration() {
-  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --test long_corroboration_contract --test long_watch_contract
-  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --lib ingest::long_event_replay
+  local status=0
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --test long_corroboration_contract --test long_watch_contract || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --lib ingest::long_event_replay || status=1
+  return "${status}"
 }
 
 run_follow_continuity() {
-  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --test follow_replay_contract --test follow_session_delivery_contract
-  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --lib agent_session::checkpoint::journal::follow::tests
-  cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --test follow_subscription_cli_contract
+  local status=0
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --test follow_replay_contract --test follow_session_delivery_contract || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --lib agent_session::checkpoint::journal::follow::tests || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --test follow_subscription_cli_contract || status=1
+  return "${status}"
 }
 
 case "${STAGE}" in

@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import ipaddress
 import json
 import os
 import re
@@ -82,7 +83,7 @@ RTP_TCP_RE = re.compile(
     re.S,
 )
 
-SDP_RE = re.compile(rb"\rv=v=0\r", re.S)
+SDP_RE = re.compile(rb"(?:\r\n|\n)v=0(?:\r\n|\n)")
 RTSP_CODE_RE = re.compile(rb"^RTSP/1\.0 (\d{3})", re.M)
 CSEQ_RE = re.compile(rb"CSeq:\s*(\d+)", re.I)
 SESSION_RE = re.compile(rb"Session:\s*([^\r\n;]+)", re.I)
@@ -137,12 +138,39 @@ MOCK_H264_NALS = [
 SEQ = [0]
 
 
+TAILSCALE_CGNAT = ipaddress.IPv4Network("100.64.0.0/10")
+
+
+def is_tailnet_ip(ip: str | None, ts_addrs: set[str]) -> bool:
+    """True when `ip` is on the local tailscale interface or in RFC 6598 100.64.0.0/10."""
+    if not ip:
+        return False
+    if ip in ts_addrs:
+        return True
+    try:
+        return ipaddress.IPv4Address(ip) in TAILSCALE_CGNAT
+    except ValueError:
+        return False
+
+
 def tailscale_addrs() -> set[str]:
     """Addresses bound to tailscale interfaces (tailscale0, Tailscale, utun with TS)."""
-    addrs = set()
+    addrs: set[str] = set()
     try:
         out = subprocess.run(["ifconfig"], capture_output=True, text=True, timeout=5).stdout
     except (OSError, subprocess.TimeoutExpired):
+        # Fallback for minimal Linux hosts without net-tools (`ifconfig`).
+        try:
+            proc = subprocess.run(
+                ["ip", "-4", "-o", "addr", "show"],
+                capture_output=True, text=True, timeout=5,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return addrs
+        for line in proc.stdout.splitlines():
+            parts = line.split()
+            if len(parts) >= 4 and parts[1].lower().startswith("tailscale") and parts[2] == "inet":
+                addrs.add(parts[3].split("/", 1)[0])
         return addrs
     current_is_ts = False
     for line in out.splitlines():
@@ -414,9 +442,9 @@ def onvif_profiles_row(host: str, port: int, timeout: float,
     # onvif.cgi serves both, but the XAddr is the contract-named location)
     cap_ok, cap_detail = onvif_row(host, port, timeout, path)
     if cap_ok:
-        m = XADDR_RE.search(cap_detail)
-        # XAddr detail carries "http://host:port/path"; reuse its path when parseable
-        xm = re.search(r"https?://[^/]+(/.+)$", cap_detail)
+        # XAddr detail carries "Media XAddr http://host:port/path, RTP/RTSP/TCP true";
+        # extract only the URL path before the comma/whitespace separator.
+        xm = re.search(r"https?://[^/\s,]+(/[^\s,]+)", cap_detail)
         if xm:
             media_path = xm.group(1)
     s = connect_tcp(host, port, timeout)
@@ -467,31 +495,33 @@ def sftp_row(host: str, port: int, user: str, timeout: float,
     enabled). Batch mode = no interactive prompts; StrictHostKeyChecking off (the
     flashed unit's host key is regenerated on reflash).
     """
-    probe = Path(tempfile.mkdtemp()) / "fss-sftp-probe"
-    payload = os.urandom(64).hex().encode()
-    probe.write_bytes(payload)
-    remote = "/tmp/fss-sftp-probe-%d" % os.getpid()
-    try:
-        proc = subprocess.run(
-            [sftp_cmd, "-oBatchMode=yes", "-oStrictHostKeyChecking=no",
-             "-oUserKnownHostsFile=/dev/null", "-oConnectTimeout=%d" % int(timeout),
-             "-P", str(port), "%s@%s" % (user, host)],
-            input=(
-                "put %s %s\nget %s %s.out\nrm %s\n" % (probe, remote, remote, probe, remote)
-            ).encode(),
-            capture_output=True, timeout=timeout + 15, cwd=str(probe.parent),
-        )
-    except FileNotFoundError:
-        return False, "sftp client not found on PATH"
-    except subprocess.TimeoutExpired:
-        return False, "sftp timed out on %s@%s:%d" % (user, host, port)
-    out = probe.parent / (probe.name + ".out")
-    if proc.returncode != 0:
-        err = (proc.stderr or "").strip().splitlines()
-        return False, "sftp rc=%d: %s" % (proc.returncode, (err[-1] if err else "no stderr"))
-    if not out.exists() or out.read_bytes() != payload:
-        return False, "round-trip mismatch (put/get did not preserve %d bytes)" % len(payload)
-    return True, "put+get round-trip %d bytes via %s@%s:%d" % (len(payload), user, host, port)
+    with tempfile.TemporaryDirectory() as tmpdir:
+        probe = Path(tmpdir) / "fss-sftp-probe"
+        payload = os.urandom(64).hex().encode()
+        probe.write_bytes(payload)
+        remote = "/tmp/fss-sftp-probe-%d" % os.getpid()
+        try:
+            proc = subprocess.run(
+                [sftp_cmd, "-oBatchMode=yes", "-oStrictHostKeyChecking=no",
+                 "-oUserKnownHostsFile=/dev/null", "-oConnectTimeout=%d" % int(timeout),
+                 "-P", str(port), "%s@%s" % (user, host)],
+                input=(
+                    "put %s %s\nget %s %s.out\nrm %s\n" % (probe, remote, remote, probe, remote)
+                ).encode(),
+                capture_output=True, timeout=timeout + 15, cwd=str(probe.parent),
+            )
+        except FileNotFoundError:
+            return False, "sftp client not found on PATH"
+        except subprocess.TimeoutExpired:
+            return False, "sftp timed out on %s@%s:%d" % (user, host, port)
+        out = probe.parent / (probe.name + ".out")
+        if proc.returncode != 0:
+            stderr_text = (proc.stderr or b"").decode("utf-8", "replace")
+            err = stderr_text.strip().splitlines()
+            return False, "sftp rc=%d: %s" % (proc.returncode, (err[-1] if err else "no stderr"))
+        if not out.exists() or out.read_bytes() != payload:
+            return False, "round-trip mismatch (put/get did not preserve %d bytes)" % len(payload)
+        return True, "put+get round-trip %d bytes via %s@%s:%d" % (len(payload), user, host, port)
 
 
 def http_row(host: str, port: int, timeout: float, path: str = "/") -> tuple[bool, str]:
@@ -540,7 +570,6 @@ def run_contract(host: str, rtsp_port: int, onvif_port: int, http_port: int,
     rows = []
     ts_addrs = tailscale_addrs()
     ip = ip_of(host)
-    tailnet_ok = ip is not None and (ip in ts_addrs or not ts_addrs)
     if require_tailnet_bind and not ts_addrs:
         rows.append({"row": "tailnet-bind", "pass": False,
                      "detail": "no tailscale interface addresses found on this host"})
@@ -548,8 +577,14 @@ def run_contract(host: str, rtsp_port: int, onvif_port: int, http_port: int,
         return rows, False, infra_fail
     if ip is None:
         infra_fail = True
+        tailnet_ok = False
+    elif not require_tailnet_bind:
+        tailnet_ok = True
+    else:
+        tailnet_ok = is_tailnet_ip(ip, ts_addrs)
+    bind_note = " (bind check disabled)" if not require_tailnet_bind else ""
     rows.append({"row": "tailnet-bind", "pass": tailnet_ok,
-                 "detail": "%s -> %s; tailscale addrs %s" % (host, ip, sorted(ts_addrs) or "none")})
+                 "detail": "%s -> %s%s; tailscale addrs %s" % (host, ip, bind_note, sorted(ts_addrs) or "none")})
     ok, detail = rtsp_row(host, rtsp_port, timeout)
     rows.append({"row": "rtsp-port", "pass": ok, "detail": detail})
     if ok:
@@ -603,23 +638,27 @@ class MockServer(threading.Thread):
     def run(self) -> None:
         rsock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         hsock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        for s, port in ((rsock, self.rtsp_port), (hsock, self.http_port)):
-            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            s.bind(("127.0.0.1", port))
-            s.listen(4)
-            s.settimeout(0.2)
-        self.ready.set()
-        while not self.stop_flag:
-            try:
-                conn, _ = rsock.accept()
-                threading.Thread(target=self.rtsp_serve, args=(conn,), daemon=True).start()
-            except socket.timeout:
-                pass
-            try:
-                conn, _ = hsock.accept()
-                threading.Thread(target=self.http_serve, args=(conn,), daemon=True).start()
-            except socket.timeout:
-                pass
+        try:
+            for s, port in ((rsock, self.rtsp_port), (hsock, self.http_port)):
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                s.bind(("127.0.0.1", port))
+                s.listen(4)
+                s.settimeout(0.2)
+            self.ready.set()
+            while not self.stop_flag:
+                try:
+                    conn, _ = rsock.accept()
+                    threading.Thread(target=self.rtsp_serve, args=(conn,), daemon=True).start()
+                except socket.timeout:
+                    pass
+                try:
+                    conn, _ = hsock.accept()
+                    threading.Thread(target=self.http_serve, args=(conn,), daemon=True).start()
+                except socket.timeout:
+                    pass
+        finally:
+            rsock.close()
+            hsock.close()
 
     @staticmethod
     def rtsp_response(code: int, reason: str, headers: list[str], body: bytes = b"") -> bytes:
