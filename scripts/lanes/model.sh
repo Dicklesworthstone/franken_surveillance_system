@@ -21,7 +21,9 @@ if [[ -n "$TOOLCHAIN" ]]; then RUN=(rustup run "$TOOLCHAIN"); else RUN=(); fi
   --test test_model_host_001_proof_family \
   --test model_inv_008_hard_resource_envelopes \
   --test slo_quiescence_001_qualification_contract
-# WP-090 pure-Rust perception cascade contracts (FSS-076/077/079/080, OPENSET-NOVELTY-001) & SLO-DETECT-001 (GATE-060):
+# WP-090 pure-Rust perception cascade contracts (FSS-076/077/078/079/080, OPENSET-NOVELTY-001) & SLO-DETECT-001 (GATE-060):
+"${RUN[@]}" cargo --offline test -q -p fss-twin \
+  --test fss_078_activity_sentinel_gate
 "${RUN[@]}" cargo --offline test -q -p fss-model-ir \
   --test fss_076_detector_segmenter_candidate \
   --test fss_077_tracker_candidate \

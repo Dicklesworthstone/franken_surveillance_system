@@ -56,9 +56,9 @@ use fss_twin::calibration_monitor::{
     CalibrationDisposition, CalibrationMonitorPolicy, monitor_calibration,
 };
 use fss_twin::capture_manifest::{
-    CAPTURE_MANIFEST_WIRE_MAGIC, CaptureManifestError, CaptureMissionManifest,
-    CapturePlatformKind, CaptureSegmentPlan, CapturedMediaBinding, DraftCaptureManifestParams,
-    ManifestLifecycleState, PrivacyExclusionZone, ScaleAnchorSpec,
+    CAPTURE_MANIFEST_WIRE_MAGIC, CaptureManifestError, CaptureMissionManifest, CapturePlatformKind,
+    CaptureSegmentPlan, CapturedMediaBinding, DraftCaptureManifestParams, ManifestLifecycleState,
+    PrivacyExclusionZone, ScaleAnchorSpec,
 };
 use fss_twin::coverage_map::{
     CellCoverageClass, CoverageMapPolicy, CoverageSensorSpec, CoverageValidationProbe,
@@ -136,7 +136,8 @@ pub const NS_5_MANIFEST_DOMAIN: &str = "fss.ns_5_proof_manifest.v1";
 pub const NS_5_VERDICT_DOMAIN: &str = "fss.ns_5_verification_verdict.v1";
 
 /// Canonical reproduction command for `NS-5`.
-pub const NS_5_REPRO_COMMAND: &str = "scripts/e2e/run.sh scripts/e2e/ns_5_manual_drone_calibration.sh";
+pub const NS_5_REPRO_COMMAND: &str =
+    "scripts/e2e/run.sh scripts/e2e/ns_5_manual_drone_calibration.sh";
 /// Hard upper bound on any single artifact or manifest file read by the verifier (4 MiB).
 pub const MAX_NS5_BUNDLE_FILE_BYTES: usize = 4 * 1024 * 1024;
 /// Exact number of normative proof steps in the NS-5 matrix.
@@ -584,7 +585,10 @@ fn estimate_time_sync(
         sxy += dx * dy;
     }
     if !sxx.is_finite() || sxx < 1.0 {
-        return Err(("degenerate zero time span in sync observations".to_owned(), 0));
+        return Err((
+            "degenerate zero time span in sync observations".to_owned(),
+            0,
+        ));
     }
     let slope = sxy / sxx;
     let intercept = mean_y - slope * mean_x;
@@ -807,8 +811,7 @@ pub fn solve_drone_assisted_calibration(
     canonical_samples.sort_by_key(|s| (s.point_id, s.frame_index));
     let samples = canonical_samples.as_slice();
     let distinct_views: BTreeSet<u32> = samples.iter().map(|s| s.frame_index).collect();
-    if samples.len() < cfg.min_visible_samples || distinct_views.len() < cfg.min_distinct_views
-    {
+    if samples.len() < cfg.min_visible_samples || distinct_views.len() < cfg.min_distinct_views {
         return Ok(CalibrationSolveOutcome::RejectedWithGuidance {
             kind: CalibrationRejectionKind::OcclusionInsufficientViews,
             observed_rmse_upx: 0,
@@ -923,7 +926,8 @@ pub fn solve_drone_assisted_calibration(
     let parallax_spread_ppm = ((span_x.min(span_y)) * 1_000_000.0).round() as u64;
     let depth_spread_ppm = (((max_z - min_z) / mean_z.max(1.0)) * 1_000_000.0).round() as u64;
 
-    if parallax_spread_ppm < cfg.min_parallax_spread_ppm || depth_spread_ppm < cfg.min_depth_spread_ppm
+    if parallax_spread_ppm < cfg.min_parallax_spread_ppm
+        || depth_spread_ppm < cfg.min_depth_spread_ppm
     {
         return Ok(CalibrationSolveOutcome::RejectedWithGuidance {
             kind: CalibrationRejectionKind::InsufficientParallax,
@@ -1597,7 +1601,13 @@ impl Ns5StepRecord {
         ContentDigest::sha256(&enc.finish())
     }
 
-    fn to_json(&self, run_id: &str, contract_basis: ContentDigest, now_unix_ns: u64, expires_at_unix_ns: u64) -> String {
+    fn to_json(
+        &self,
+        run_id: &str,
+        contract_basis: ContentDigest,
+        now_unix_ns: u64,
+        expires_at_unix_ns: u64,
+    ) -> String {
         format!(
             "{{\"schema\":\"{NS_5_STEP_RECORD_SCHEMA}\",\"scenario_id\":\"{NS_5_SCENARIO_ID}\",\"bead_id\":\"{NS_5_BEAD_ID}\",\"run_id\":\"{}\",\"step_index\":{},\"step_id\":\"{}\",\"artifact_rel_path\":\"{}\",\"artifact_sha256\":\"{}\",\"contract_basis_digest\":\"{}\",\"knowledge_state\":\"{}\",\"provenance\":\"{}\",\"calibration_generation\":\"{}\",\"publication_state\":\"{}\",\"grants_flight_control_authority\":{},\"grants_effect_authority\":{},\"certifies_physical_absence\":{},\"summary\":\"{}\",\"cost\":{},\"recorded_at_unix_ns\":{},\"expires_at_unix_ns\":{},\"repro_command\":\"{NS_5_REPRO_COMMAND}\",\"record_digest\":\"{}\"}}",
             json_escape(run_id),
@@ -1947,7 +1957,12 @@ fn build_localization_twin() -> Result<PropertyTwin, Ns5Error> {
     b.extend_from_slice(&[6, 0]);
     b.extend_from_slice(b"ground");
     b.extend_from_slice(&[0, 0, 0, 0, 1, 1]);
-    for p in [[0.0_f64, 0.0, 0.0], [4.0, 0.0, 0.0], [4.0, 4.0, 0.0], [0.0, 4.0, 0.0]] {
+    for p in [
+        [0.0_f64, 0.0, 0.0],
+        [4.0, 0.0, 0.0],
+        [4.0, 4.0, 0.0],
+        [0.0, 4.0, 0.0],
+    ] {
         for n in p {
             b.extend_from_slice(&n.to_le_bytes());
         }
@@ -1997,7 +2012,8 @@ fn look_at_pose(eye: [f64; 3], target: [f64; 3]) -> Result<RigidPose, Ns5Error> 
         -(rot[1][0] * eye[0] + rot[1][1] * eye[1] + rot[1][2] * eye[2]),
         -(rot[2][0] * eye[0] + rot[2][1] * eye[1] + rot[2][2] * eye[2]),
     ];
-    RigidPose::new(rot, t).map_err(|e| Ns5Error::new(ERR_COMPAT_INPUT, format!("look_at pose: {e}")))
+    RigidPose::new(rot, t)
+        .map_err(|e| Ns5Error::new(ERR_COMPAT_INPUT, format!("look_at pose: {e}")))
 }
 
 fn loc_descriptor(id: u64) -> BinaryDescriptor {
@@ -2170,8 +2186,19 @@ pub fn run_and_publish_ns5_proof_bundle(
         }
     }
 
-    // Prepare target bundle directory & artifacts subdir with 0700 private permissions.
+    // Prepare target bundle directory & artifacts subdir with 0700 private permissions,
+    // refusing symlinked or non-directory targets fail-closed before creation or chmod.
     let artifacts_dir = bundle_dir.join("artifacts");
+    for dir in [bundle_dir, artifacts_dir.as_path()] {
+        if let Ok(meta) = fs::symlink_metadata(dir)
+            && (meta.file_type().is_symlink() || !meta.file_type().is_dir())
+        {
+            return Err(Ns5Error::new(
+                ERR_COMPAT_STORE_CORRUPT,
+                "symlink or non-directory refused at NS-5 bundle directory target",
+            ));
+        }
+    }
     fs::create_dir_all(&artifacts_dir).map_err(|e| {
         Ns5Error::new(
             ERR_COMPAT_STORE_CORRUPT,
@@ -2196,7 +2223,9 @@ pub fn run_and_publish_ns5_proof_bundle(
         let artifact_sha256 = ContentDigest::sha256(artifact_bytes);
 
         let mut cost = out.cost;
-        cost.storage_bytes = cost.storage_bytes.saturating_add(artifact_bytes.len() as u64);
+        cost.storage_bytes = cost
+            .storage_bytes
+            .saturating_add(artifact_bytes.len() as u64);
         cost.io_ops = cost.io_ops.saturating_add(2);
         total_cost = total_cost.accumulate(cost);
 
@@ -2333,38 +2362,76 @@ pub fn verify_ns5_proof_bundle(
     let mut verified_steps = 0_usize;
 
     // 1. Scan directory hygiene: zero leftover .tmp/LOCK files, zero symlinks, zero unexpected top-level entries.
-    if let Ok(meta) = fs::symlink_metadata(bundle_dir)
-        && meta.file_type().is_symlink()
-    {
-        rejections.push("bundle_dir must not be a symbolic link".to_owned());
-    }
-    let allowed_top_level = ["artifacts", "events.jsonl", "manifest.json", "PROOF_ROOT"];
-    if let Ok(entries) = fs::read_dir(bundle_dir) {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if name.ends_with(".tmp") || name == "LOCK" || name.ends_with(".lock") {
-                rejections.push(format!("orphaned temporary or lock file present: {name}"));
-            } else if !allowed_top_level.contains(&name.as_str()) {
-                rejections.push(format!("unexpected unindexed top-level entry in bundle: {name}"));
-            }
-            if let Ok(ft) = entry.file_type()
-                && ft.is_symlink()
-            {
-                rejections.push(format!("symlink refused in bundle root: {name}"));
+    match fs::symlink_metadata(bundle_dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                rejections.push("bundle_dir must not be a symbolic link".to_owned());
+            } else if !meta.file_type().is_dir() {
+                rejections.push("bundle_dir must be a regular directory".to_owned());
             }
         }
+        Err(e) => {
+            rejections.push(format!("bundle_dir metadata unreadable: {e}"));
+        }
     }
-    if let Ok(entries) = fs::read_dir(bundle_dir.join("artifacts")) {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if name.ends_with(".tmp") || name == "LOCK" || name.ends_with(".lock") {
-                rejections.push(format!("orphaned temporary or lock file present: {name}"));
+    let allowed_top_level = ["artifacts", "events.jsonl", "manifest.json", "PROOF_ROOT"];
+    match fs::read_dir(bundle_dir) {
+        Ok(entries) => {
+            for entry_res in entries {
+                let Ok(entry) = entry_res else {
+                    rejections.push("unreadable directory entry in bundle root".to_owned());
+                    continue;
+                };
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.ends_with(".tmp") || name == "LOCK" || name.ends_with(".lock") {
+                    rejections.push(format!("orphaned temporary or lock file present: {name}"));
+                } else if !allowed_top_level.contains(&name.as_str()) {
+                    rejections.push(format!(
+                        "unexpected unindexed top-level entry in bundle: {name}"
+                    ));
+                }
+                match entry.file_type() {
+                    Ok(ft) if ft.is_symlink() => {
+                        rejections.push(format!("symlink refused in bundle root: {name}"));
+                    }
+                    Err(_) => {
+                        rejections.push(format!("unreadable file type in bundle root: {name}"));
+                    }
+                    Ok(_) => {}
+                }
             }
-            if let Ok(ft) = entry.file_type()
-                && ft.is_symlink()
-            {
-                rejections.push(format!("symlink refused in artifacts/: {name}"));
+        }
+        Err(e) => {
+            rejections.push(format!("bundle root directory unreadable: {e}"));
+        }
+    }
+    match fs::read_dir(bundle_dir.join("artifacts")) {
+        Ok(entries) => {
+            for entry_res in entries {
+                let Ok(entry) = entry_res else {
+                    rejections.push("unreadable directory entry in artifacts/".to_owned());
+                    continue;
+                };
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.ends_with(".tmp") || name == "LOCK" || name.ends_with(".lock") {
+                    rejections.push(format!("orphaned temporary or lock file present: {name}"));
+                }
+                match entry.file_type() {
+                    Ok(ft) if ft.is_symlink() => {
+                        rejections.push(format!("symlink refused in artifacts/: {name}"));
+                    }
+                    Ok(ft) if !ft.is_file() => {
+                        rejections.push(format!("non-regular entry refused in artifacts/: {name}"));
+                    }
+                    Err(_) => {
+                        rejections.push(format!("unreadable file type in artifacts/: {name}"));
+                    }
+                    Ok(_) => {}
+                }
             }
+        }
+        Err(e) => {
+            rejections.push(format!("artifacts/ directory unreadable: {e}"));
         }
     }
 
@@ -2402,7 +2469,10 @@ pub fn verify_ns5_proof_bundle(
         }
     };
     if let Err(e) = reject_sensitive_material("PROOF_ROOT", proof_root_str) {
-        rejections.push(format!("PROOF_ROOT sensitive material check failed: {}", e.error_id));
+        rejections.push(format!(
+            "PROOF_ROOT sensitive material check failed: {}",
+            e.error_id
+        ));
     }
     let root_val = match json_input::parse(proof_root_str) {
         Ok(v) => v,
@@ -2461,7 +2531,9 @@ pub fn verify_ns5_proof_bundle(
         "certifies_physical_absence",
     ] {
         if json_bool(root_obj, lock_key) != Some(false) {
-            rejections.push(format!("PROOF_ROOT constitutional lock violated: {lock_key}"));
+            rejections.push(format!(
+                "PROOF_ROOT constitutional lock violated: {lock_key}"
+            ));
         }
     }
 
@@ -2533,7 +2605,10 @@ pub fn verify_ns5_proof_bundle(
         }
     };
     if let Err(e) = reject_sensitive_material("manifest.json", manifest_str) {
-        rejections.push(format!("manifest.json sensitive material check failed: {}", e.error_id));
+        rejections.push(format!(
+            "manifest.json sensitive material check failed: {}",
+            e.error_id
+        ));
     }
     let manifest_val = match json_input::parse(manifest_str) {
         Ok(v) => v,
@@ -2584,7 +2659,8 @@ pub fn verify_ns5_proof_bundle(
         rejections.push("manifest.json manifest_digest mismatch against PROOF_ROOT".to_owned());
     }
     if json_digest(m_obj, "contract_basis_digest") != root_contract_basis {
-        rejections.push("manifest.json contract_basis_digest mismatch against PROOF_ROOT".to_owned());
+        rejections
+            .push("manifest.json contract_basis_digest mismatch against PROOF_ROOT".to_owned());
     }
     if json_u64(m_obj, "expires_at_unix_ns") != root_expires {
         rejections.push("manifest.json expires_at_unix_ns mismatch against PROOF_ROOT".to_owned());
@@ -2594,13 +2670,16 @@ pub fn verify_ns5_proof_bundle(
         json_u64(m_obj, "expires_at_unix_ns"),
     ) {
         if m_exp <= m_gen {
-            rejections.push("manifest.json expires_at_unix_ns must exceed generated_at_unix_ns".to_owned());
+            rejections.push(
+                "manifest.json expires_at_unix_ns must exceed generated_at_unix_ns".to_owned(),
+            );
         }
         if now_unix_ns > m_exp {
             rejections.push(format!("{ERR_COMPAT_EXPIRED}: manifest expired"));
         }
     } else {
-        rejections.push("manifest.json missing generated_at_unix_ns or expires_at_unix_ns".to_owned());
+        rejections
+            .push("manifest.json missing generated_at_unix_ns or expires_at_unix_ns".to_owned());
     }
     for lock_key in [
         "autonomous_flight_available",
@@ -2609,7 +2688,9 @@ pub fn verify_ns5_proof_bundle(
         "certifies_physical_absence",
     ] {
         if json_bool(m_obj, lock_key) != Some(false) {
-            rejections.push(format!("manifest.json constitutional lock violated: {lock_key}"));
+            rejections.push(format!(
+                "manifest.json constitutional lock violated: {lock_key}"
+            ));
         }
     }
 
@@ -2653,7 +2734,10 @@ pub fn verify_ns5_proof_bundle(
         }
     };
     if let Err(e) = reject_sensitive_material("events.jsonl", events_str) {
-        rejections.push(format!("events.jsonl sensitive material check failed: {}", e.error_id));
+        rejections.push(format!(
+            "events.jsonl sensitive material check failed: {}",
+            e.error_id
+        ));
     }
 
     let event_lines: Vec<&str> = events_str.lines().filter(|l| !l.is_empty()).collect();
@@ -2711,7 +2795,9 @@ pub fn verify_ns5_proof_bundle(
             "certifies_physical_absence",
         ] {
             if json_bool(s_obj, lock_key) != Some(false) {
-                rejections.push(format!("step {idx} constitutional lock violated: {lock_key}"));
+                rejections.push(format!(
+                    "step {idx} constitutional lock violated: {lock_key}"
+                ));
             }
         }
         let Some(rel_path) = json_str(s_obj, "artifact_rel_path") else {
@@ -2741,7 +2827,9 @@ pub fn verify_ns5_proof_bundle(
             Ok(art_bytes) => {
                 let actual_art_sha = ContentDigest::sha256(&art_bytes);
                 if expected_art_sha != Some(actual_art_sha) {
-                    rejections.push(format!("step {idx} artifact SHA-256 mismatch for {rel_path}"));
+                    rejections.push(format!(
+                        "step {idx} artifact SHA-256 mismatch for {rel_path}"
+                    ));
                 }
                 match std::str::from_utf8(&art_bytes) {
                     Ok(art_str) => {
@@ -2752,11 +2840,14 @@ pub fn verify_ns5_proof_bundle(
                             ));
                         }
                         if json_input::parse(art_str).is_err() {
-                            rejections.push(format!("step {idx} artifact is invalid JSON: {rel_path}"));
+                            rejections
+                                .push(format!("step {idx} artifact is invalid JSON: {rel_path}"));
                         }
                     }
                     Err(_) => {
-                        rejections.push(format!("step {idx} artifact is not valid UTF-8: {rel_path}"));
+                        rejections.push(format!(
+                            "step {idx} artifact is not valid UTF-8: {rel_path}"
+                        ));
                     }
                 }
                 if let Some(ev_line) = event_lines.get(idx) {
@@ -2780,9 +2871,11 @@ pub fn verify_ns5_proof_bundle(
                                 || json_u64(ev_obj, "step_index") != Some(idx as u64)
                                 || json_str(ev_obj, "step_id") != Some(actual_step_id)
                                 || json_str(ev_obj, "artifact_rel_path") != Some(rel_path)
-                                || json_digest(ev_obj, "contract_basis_digest") != root_contract_basis
+                                || json_digest(ev_obj, "contract_basis_digest")
+                                    != root_contract_basis
                                 || json_u64(ev_obj, "expires_at_unix_ns") != root_expires
-                                || json_bool(ev_obj, "grants_flight_control_authority") != Some(false)
+                                || json_bool(ev_obj, "grants_flight_control_authority")
+                                    != Some(false)
                                 || json_bool(ev_obj, "grants_effect_authority") != Some(false)
                                 || json_bool(ev_obj, "certifies_physical_absence") != Some(false)
                                 || json_digest(ev_obj, "artifact_sha256") != Some(actual_art_sha)
@@ -2812,9 +2905,7 @@ pub fn verify_ns5_proof_bundle(
                             cost,
                         );
                         if recomputed != rec_d {
-                            rejections.push(format!(
-                                "step {idx} canonical record_digest mismatch"
-                            ));
+                            rejections.push(format!("step {idx} canonical record_digest mismatch"));
                         } else {
                             verified_steps += 1;
                         }
@@ -2833,19 +2924,28 @@ pub fn verify_ns5_proof_bundle(
     }
 
     // 6. Verify no unreferenced extra files in artifacts/.
-    if let Ok(entries) = fs::read_dir(bundle_dir.join("artifacts")) {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if !expected_artifact_files.contains(&name) {
-                rejections.push(format!("unexpected unindexed file in artifacts/: {name}"));
+    match fs::read_dir(bundle_dir.join("artifacts")) {
+        Ok(entries) => {
+            for entry_res in entries {
+                let Ok(entry) = entry_res else {
+                    rejections.push("unreadable directory entry in artifacts/".to_owned());
+                    continue;
+                };
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if !expected_artifact_files.contains(&name) {
+                    rejections.push(format!("unexpected unindexed file in artifacts/: {name}"));
+                }
             }
+        }
+        Err(e) => {
+            rejections.push(format!(
+                "artifacts/ directory unreadable during index audit: {e}"
+            ));
         }
     }
 
     // 7. Recompute manifest_digest from verified fields and compare against PROOF_ROOT.
-    if rejections.is_empty()
-        && recomputed_step_digests.len() == NS_5_EXPECTED_STEP_COUNT
-    {
+    if rejections.is_empty() && recomputed_step_digests.len() == NS_5_EXPECTED_STEP_COUNT {
         if let (
             Some(seed),
             Some(gen_at),
@@ -2868,7 +2968,9 @@ pub fn verify_ns5_proof_bundle(
             root_manifest_digest,
         ) {
             if total_cost != recomputed_total_cost {
-                rejections.push("manifest.json total_cost disagrees with accumulated step costs".to_owned());
+                rejections.push(
+                    "manifest.json total_cost disagrees with accumulated step costs".to_owned(),
+                );
             }
             let mut enc = CanonicalEncoder::new();
             enc.text(NS_5_MANIFEST_DOMAIN);
@@ -2905,7 +3007,8 @@ pub fn verify_ns5_proof_bundle(
                 rejections.push("recomputed canonical manifest_digest mismatch".to_owned());
             }
         } else {
-            rejections.push("manifest.json missing required fields for digest recomputation".to_owned());
+            rejections
+                .push("manifest.json missing required fields for digest recomputation".to_owned());
         }
     }
 
@@ -3215,9 +3318,7 @@ fn execute_20_step_ns5_matrix(
         .verify()
         .map_err(|e| Ns5Error::new(ERR_COMPAT_STORE_CORRUPT, format!("step 3 verify: {e}")))?;
     let all_gps_redacted = import_receipt.frames.iter().all(|f| {
-        f.raw_latitude_udeg.is_none()
-            && f.raw_longitude_udeg.is_none()
-            && f.abs_alt_mm.is_none()
+        f.raw_latitude_udeg.is_none() && f.raw_longitude_udeg.is_none() && f.abs_alt_mm.is_none()
     });
     if import_receipt.outcome != DjiImportOutcome::ImportedWithGapsOrCorruptBlocks
         || import_receipt.gaps.is_empty()
@@ -3284,7 +3385,9 @@ fn execute_20_step_ns5_matrix(
             TimestampNs(3_000),
         )
         .map_err(|e| Ns5Error::new(ERR_COMPAT_INPUT, format!("step 4 completion: {e}")))?;
-    if !unmasked_refused || completed_manifest.lifecycle != ManifestLifecycleState::CompletedWithEvidence {
+    if !unmasked_refused
+        || completed_manifest.lifecycle != ManifestLifecycleState::CompletedWithEvidence
+    {
         return Err(Ns5Error::new(
             ERR_COMPAT_STORE_CORRUPT,
             "step 4 manifest completion privacy enforcement failed",
@@ -3358,7 +3461,10 @@ fn execute_20_step_ns5_matrix(
         .verify()
         .map_err(|e| Ns5Error::new(ERR_COMPAT_STORE_CORRUPT, format!("step 5 verify: {e}")))?;
     if lab_receipt.outcome != LabReconstructionOutcome::AdmittedUnactivatedMetric
-        || !matches!(lab_receipt.scale_evidence, ScaleEvidence::MeasuredAnchor { .. })
+        || !matches!(
+            lab_receipt.scale_evidence,
+            ScaleEvidence::MeasuredAnchor { .. }
+        )
         || lab_receipt.privacy_excluded_points != 1
         || lab_receipt.quality_filtered_points != 1
         || lab_receipt.activated
@@ -3542,7 +3648,10 @@ fn execute_20_step_ns5_matrix(
     // ------------------------------------------------------------------------
     let loc_twin = build_localization_twin()?;
     let mut loc_budget = WorkBudget::new(2_000_000_000);
-    let make_loc_frame = |exposure: u8, query: bool, budget: &mut WorkBudget<'_>| -> Result<FeatureFrame, Ns5Error> {
+    let make_loc_frame = |exposure: u8,
+                          query: bool,
+                          budget: &mut WorkBudget<'_>|
+     -> Result<FeatureFrame, Ns5Error> {
         let features = (1_u64..=32)
             .map(|id| {
                 let px = if query {
@@ -4108,7 +4217,11 @@ fn execute_20_step_ns5_matrix(
         .map_err(|e| Ns5Error::new(ERR_COMPAT_INPUT, format!("step 12 commit v2: {e}")))?;
     let retire_auth = make_effect_auth(principal, CAP_CALIBRATION_RETIRE, 2)?;
     let retire_blocked = matches!(
-        mgr.retire_generation(&spec_v1.calibration_generation, retire_auth, TimestampNs(10_700)),
+        mgr.retire_generation(
+            &spec_v1.calibration_generation,
+            retire_auth,
+            TimestampNs(10_700)
+        ),
         Err(CalibrationRollbackError::RetirementBlocked { .. })
     );
     if commit_v1.snapshot.activation_epoch != 1
@@ -4344,7 +4457,10 @@ fn execute_20_step_ns5_matrix(
         || front_z.independent_corroborated_cells != 16
         || behind_z.mesh_occluded_cells == 0
         || blind_z.uncovered_cells != 16
-        || !blind_z.cells.iter().all(|c| c.coverage_class == CellCoverageClass::Uncovered)
+        || !blind_z
+            .cells
+            .iter()
+            .all(|c| c.coverage_class == CellCoverageClass::Uncovered)
         || !mask_honored
         || val_honest.verdict != CoverageValidationVerdict::Validated
         || val_overclaim.verdict != CoverageValidationVerdict::RejectedOverclaim
@@ -4404,41 +4520,42 @@ fn execute_20_step_ns5_matrix(
     );
 
     // Helper verifying an isolated active manager invalidates immediately on a single perturbed probe
-    let check_single_invalidator = |mutator: fn(&mut RuntimeSensorProbe, &IntrinsicsCertificate)| -> Result<bool, Ns5Error> {
-        let mut sub_mgr = CalibrationRollbackManager::new(CalibrationRollbackPolicy::default())
-            .map_err(|e| Ns5Error::new(ERR_COMPAT_INPUT, format!("sub mgr: {e}")))?;
-        sub_mgr
-            .stage_generation(spec_v1.clone(), TimestampNs(10))
-            .map_err(|e| Ns5Error::new(ERR_COMPAT_INPUT, format!("sub stage: {e}")))?;
-        let p = sub_mgr
-            .prepare_activation(
-                OperationId::parse("op:ns5-sub-act")
-                    .map_err(|e| Ns5Error::new(ERR_COMPAT_INPUT, format!("sub op: {e}")))?,
-                spec_v1.calibration_generation.clone(),
-                cfg.contract_basis_digest,
-                make_effect_auth(principal, CAP_CALIBRATION_ACTIVATE, 1)?,
-                ResourcePressure::Nominal,
-                false,
-                TimestampNs(11),
-            )
-            .map_err(|e| Ns5Error::new(ERR_COMPAT_INPUT, format!("sub prep: {e}")))?;
-        sub_mgr
-            .commit_transition(p.plan_digest, 0, false, TimestampNs(12))
-            .map_err(|e| Ns5Error::new(ERR_COMPAT_INPUT, format!("sub commit: {e}")))?;
-        let mut pr = mk_probe(&spec_v1, 50);
-        mutator(&mut pr, cert_v1.as_ref());
-        let verdict = sub_mgr
-            .evaluate_invalidators(&pr, Some(cert_v1.as_ref()))
-            .map_err(|e| Ns5Error::new(ERR_COMPAT_INPUT, format!("sub eval: {e}")))?;
-        Ok(matches!(
-            verdict,
-            InvalidatorVerdict::Invalidated {
-                privacy_mask_reprojection_blocked: true,
-                ..
-            }
-        ) && sub_mgr.reader_snapshot().is_none()
-            && sub_mgr.is_privacy_mask_reprojection_blocked())
-    };
+    let check_single_invalidator =
+        |mutator: fn(&mut RuntimeSensorProbe, &IntrinsicsCertificate)| -> Result<bool, Ns5Error> {
+            let mut sub_mgr = CalibrationRollbackManager::new(CalibrationRollbackPolicy::default())
+                .map_err(|e| Ns5Error::new(ERR_COMPAT_INPUT, format!("sub mgr: {e}")))?;
+            sub_mgr
+                .stage_generation(spec_v1.clone(), TimestampNs(10))
+                .map_err(|e| Ns5Error::new(ERR_COMPAT_INPUT, format!("sub stage: {e}")))?;
+            let p = sub_mgr
+                .prepare_activation(
+                    OperationId::parse("op:ns5-sub-act")
+                        .map_err(|e| Ns5Error::new(ERR_COMPAT_INPUT, format!("sub op: {e}")))?,
+                    spec_v1.calibration_generation.clone(),
+                    cfg.contract_basis_digest,
+                    make_effect_auth(principal, CAP_CALIBRATION_ACTIVATE, 1)?,
+                    ResourcePressure::Nominal,
+                    false,
+                    TimestampNs(11),
+                )
+                .map_err(|e| Ns5Error::new(ERR_COMPAT_INPUT, format!("sub prep: {e}")))?;
+            sub_mgr
+                .commit_transition(p.plan_digest, 0, false, TimestampNs(12))
+                .map_err(|e| Ns5Error::new(ERR_COMPAT_INPUT, format!("sub commit: {e}")))?;
+            let mut pr = mk_probe(&spec_v1, 50);
+            mutator(&mut pr, cert_v1.as_ref());
+            let verdict = sub_mgr
+                .evaluate_invalidators(&pr, Some(cert_v1.as_ref()))
+                .map_err(|e| Ns5Error::new(ERR_COMPAT_INPUT, format!("sub eval: {e}")))?;
+            Ok(matches!(
+                verdict,
+                InvalidatorVerdict::Invalidated {
+                    privacy_mask_reprojection_blocked: true,
+                    ..
+                }
+            ) && sub_mgr.reader_snapshot().is_none()
+                && sub_mgr.is_privacy_mask_reprojection_blocked())
+        };
 
     let crop_inv = check_single_invalidator(|p, _| {
         p.observed_crop = Some(SensorCropRect {
@@ -4525,7 +4642,12 @@ fn execute_20_step_ns5_matrix(
         )
         .map_err(|e| Ns5Error::new(ERR_COMPAT_INPUT, format!("step 15 prep rb: {e}")))?;
     let rb_commit = mgr
-        .commit_transition(rb_plan.plan_digest, pre_rb_epoch, false, TimestampNs(13_200))
+        .commit_transition(
+            rb_plan.plan_digest,
+            pre_rb_epoch,
+            false,
+            TimestampNs(13_200),
+        )
         .map_err(|e| Ns5Error::new(ERR_COMPAT_INPUT, format!("step 15 commit rb: {e}")))?;
 
     // Replay hash-chained journal from scratch and verify bit-identical state_digest.
@@ -4533,7 +4655,12 @@ fn execute_20_step_ns5_matrix(
         CalibrationRollbackPolicy::default(),
         mgr.journal(),
     )
-    .map_err(|e| Ns5Error::new(ERR_COMPAT_STORE_CORRUPT, format!("step 15 journal replay: {e}")))?;
+    .map_err(|e| {
+        Ns5Error::new(
+            ERR_COMPAT_STORE_CORRUPT,
+            format!("step 15 journal replay: {e}"),
+        )
+    })?;
 
     if rb_plan.kind != CalibrationTransitionKind::Rollback
         || rb_commit.snapshot.active.calibration_generation != spec_v1.calibration_generation
@@ -4901,13 +5028,19 @@ fn write_file_atomic_0600(path: &Path, bytes: &[u8]) -> Result<(), Ns5Error> {
         .and_then(|()| file.sync_all())
         .map_err(|e| {
             let _ = fs::remove_file(&tmp_path);
-            Ns5Error::new(ERR_COMPAT_STORE_CORRUPT, format!("write/sync tmp file: {e}"))
+            Ns5Error::new(
+                ERR_COMPAT_STORE_CORRUPT,
+                format!("write/sync tmp file: {e}"),
+            )
         })?;
     drop(file);
 
     fs::rename(&tmp_path, path).map_err(|e| {
         let _ = fs::remove_file(&tmp_path);
-        Ns5Error::new(ERR_COMPAT_STORE_CORRUPT, format!("atomic rename failed: {e}"))
+        Ns5Error::new(
+            ERR_COMPAT_STORE_CORRUPT,
+            format!("atomic rename failed: {e}"),
+        )
     })?;
 
     if let Ok(dir_handle) = File::open(parent) {
@@ -4925,7 +5058,12 @@ fn create_private_file(path: &Path) -> Result<File, Ns5Error> {
         .truncate(true)
         .mode(0o600)
         .open(path)
-        .map_err(|e| Ns5Error::new(ERR_COMPAT_STORE_CORRUPT, format!("create private file: {e}")))
+        .map_err(|e| {
+            Ns5Error::new(
+                ERR_COMPAT_STORE_CORRUPT,
+                format!("create private file: {e}"),
+            )
+        })
 }
 
 #[cfg(not(unix))]

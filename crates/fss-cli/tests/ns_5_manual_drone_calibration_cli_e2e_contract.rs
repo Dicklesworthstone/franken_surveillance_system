@@ -15,8 +15,10 @@ type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
 const BASE_NOW_NS: &str = "1764000000000000000";
 const EXPIRED_NOW_NS: &str = "1774000000000000000";
-const CUSTOM_BASIS: &str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-const DRIFTED_BASIS: &str = "sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+const CUSTOM_BASIS: &str =
+    "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const DRIFTED_BASIS: &str =
+    "sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
 
 fn emit_caplog(step: &str, duration_ms: u128, summary_json: &str) {
     println!(
@@ -32,10 +34,8 @@ fn unique_temp_dir(tag: &str) -> Result<PathBuf, Box<dyn Error>> {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    let dir = std::env::temp_dir().join(format!(
-        "fss_ns5_cli_{tag}_{}_{nanos}",
-        std::process::id()
-    ));
+    let dir =
+        std::env::temp_dir().join(format!("fss_ns5_cli_{tag}_{}_{nanos}", std::process::id()));
     fs::create_dir_all(&dir)?;
     Ok(dir)
 }

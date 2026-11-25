@@ -37,10 +37,7 @@ fn unique_temp_dir(tag: &str) -> Result<PathBuf, Box<dyn Error>> {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    let dir = std::env::temp_dir().join(format!(
-        "fss_ns5_{tag}_{}_{nanos}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("fss_ns5_{tag}_{}_{nanos}", std::process::id()));
     fs::create_dir_all(&dir)?;
     Ok(dir)
 }
@@ -82,7 +79,8 @@ fn ns5_property_geometry_time_covariance_tiebreak_and_degeneracy_matrix() -> Tes
 
     for (idx, &(fx_t, fy_t, k1_t, offset_t, skew_t, seed)) in cases.iter().enumerate() {
         let truth = sample_truth_intrinsics(fx_t, fy_t, k1_t);
-        let samples = generate_synthetic_calibration_samples(&truth, 28, 1_000, 80_000, 0, false, seed)?;
+        let samples =
+            generate_synthetic_calibration_samples(&truth, 28, 1_000, 80_000, 0, false, seed)?;
         let sync = generate_synthetic_time_sync(10, offset_t, skew_t, 25);
 
         let cands = vec![
@@ -132,7 +130,10 @@ fn ns5_property_geometry_time_covariance_tiebreak_and_degeneracy_matrix() -> Tes
             candidates: &cands,
             config: CalibrationOptimizerConfig::default(),
         })?;
-        assert_eq!(res_a, res_b, "calibration solver must be bit-identical even under sample/time reordering");
+        assert_eq!(
+            res_a, res_b,
+            "calibration solver must be bit-identical even under sample/time reordering"
+        );
 
         let CalibrationSolveOutcome::VerifiedInactiveCertificate {
             certificate,
@@ -159,7 +160,8 @@ fn ns5_property_geometry_time_covariance_tiebreak_and_degeneracy_matrix() -> Tes
 
     // 2. Degeneracy & bad-clock-skew property checks:
     let truth = sample_truth_intrinsics(1_450_000_000, 1_450_000_000, -120_000);
-    let good_samples = generate_synthetic_calibration_samples(&truth, 24, 1_000, 50_000, 0, false, 777)?;
+    let good_samples =
+        generate_synthetic_calibration_samples(&truth, 24, 1_000, 50_000, 0, false, 777)?;
     let wild_skew_sync = generate_synthetic_time_sync(8, 10_000, 25_000, 10); // 2.5% skew!
     let skew_res = solve_drone_assisted_calibration(&CalibrationSolveRequest {
         certificate_id: "cert:prop:wild-skew",
@@ -183,8 +185,10 @@ fn ns5_property_geometry_time_covariance_tiebreak_and_degeneracy_matrix() -> Tes
     ));
 
     // Higher measurement noise monotonically increases Fisher parameter covariance variance.
-    let low_noise = generate_synthetic_calibration_samples(&truth, 28, 1_000, 50_000, 0, false, 888)?;
-    let hi_noise = generate_synthetic_calibration_samples(&truth, 28, 1_000, 1_200_000, 0, false, 888)?;
+    let low_noise =
+        generate_synthetic_calibration_samples(&truth, 28, 1_000, 50_000, 0, false, 888)?;
+    let hi_noise =
+        generate_synthetic_calibration_samples(&truth, 28, 1_000, 1_200_000, 0, false, 888)?;
     let sync = generate_synthetic_time_sync(8, 0, 0, 10);
     let low_res = solve_drone_assisted_calibration(&CalibrationSolveRequest {
         certificate_id: "cert:cov:low",
@@ -213,8 +217,12 @@ fn ns5_property_geometry_time_covariance_tiebreak_and_degeneracy_matrix() -> Tes
         config: CalibrationOptimizerConfig::default(),
     })?;
     let (
-        CalibrationSolveOutcome::VerifiedInactiveCertificate { certificate: c_low, .. },
-        CalibrationSolveOutcome::VerifiedInactiveCertificate { certificate: c_hi, .. },
+        CalibrationSolveOutcome::VerifiedInactiveCertificate {
+            certificate: c_low, ..
+        },
+        CalibrationSolveOutcome::VerifiedInactiveCertificate {
+            certificate: c_hi, ..
+        },
     ) = (low_res, hi_res)
     else {
         return Err("expected low and high noise solves to converge".into());
@@ -244,7 +252,10 @@ fn ns5_full_20_step_matrix_deterministic_repeatability_and_standalone_verify() -
     let pub_b = run_and_publish_ns5_proof_bundle(&dir_b, &cfg)?;
 
     assert_eq!(pub_a.manifest.steps.len(), NS_5_EXPECTED_STEP_COUNT);
-    assert_eq!(pub_a.manifest.manifest_digest, pub_b.manifest.manifest_digest);
+    assert_eq!(
+        pub_a.manifest.manifest_digest,
+        pub_b.manifest.manifest_digest
+    );
     assert_eq!(pub_a.manifest_file_sha256, pub_b.manifest_file_sha256);
     assert_eq!(pub_a.proof_root_sha256, pub_b.proof_root_sha256);
     assert!(!pub_a.manifest.autonomous_flight_available);
@@ -267,11 +278,8 @@ fn ns5_full_20_step_matrix_deterministic_repeatability_and_standalone_verify() -
     );
 
     // Standalone verifier passes cleanly.
-    let verdict = verify_ns5_proof_bundle(
-        &dir_a,
-        BASE_NOW_NS + 1_000,
-        Some(cfg.contract_basis_digest),
-    )?;
+    let verdict =
+        verify_ns5_proof_bundle(&dir_a, BASE_NOW_NS + 1_000, Some(cfg.contract_basis_digest))?;
     assert!(
         verdict.passed,
         "standalone verification rejected valid bundle: {:?}",
@@ -301,7 +309,8 @@ fn ns5_full_20_step_matrix_deterministic_repeatability_and_standalone_verify() -
 }
 
 #[test]
-fn ns5_standalone_verifier_rejects_tamper_expiry_basis_drift_orphan_and_lock_breach() -> TestResult {
+fn ns5_standalone_verifier_rejects_tamper_expiry_basis_drift_orphan_and_lock_breach() -> TestResult
+{
     let start = Instant::now();
     let cfg = Ns5RunConfig::default_owner(BASE_NOW_NS);
 
@@ -317,8 +326,7 @@ fn ns5_standalone_verifier_rejects_tamper_expiry_basis_drift_orphan_and_lock_bre
 
     // 2. ContractBasis drift fails closed.
     let drifted_basis = ContentDigest::sha256(b"contract_basis:drifted.v99");
-    let basis_verdict =
-        verify_ns5_proof_bundle(&dir_exp, BASE_NOW_NS + 10, Some(drifted_basis))?;
+    let basis_verdict = verify_ns5_proof_bundle(&dir_exp, BASE_NOW_NS + 10, Some(drifted_basis))?;
     assert!(!basis_verdict.passed);
 
     // 3. Orphaned .tmp file fails closed.
@@ -452,7 +460,32 @@ fn ns5_extreme_timestamps_and_verifier_symlink_and_unindexed_file_hardening() ->
                 .any(|r| r.contains("symlink refused"))
         );
         fs::remove_file(&link)?;
+
+        // 2c. Publisher refuses a symlinked bundle_dir fail-closed without following it.
+        let real_target = unique_temp_dir("symlink-target")?;
+        let link_bundle = dir.join("symlink_bundle_target");
+        std::os::unix::fs::symlink(&real_target, &link_bundle)?;
+        let pub_err = run_and_publish_ns5_proof_bundle(&link_bundle, &cfg)
+            .expect_err("publisher must refuse symlinked bundle_dir");
+        assert!(pub_err.detail.contains("symlink"));
+        assert!(!real_target.join("PROOF_ROOT").exists());
+        fs::remove_file(&link_bundle)?;
+        let _ = fs::remove_dir_all(&real_target);
     }
+
+    // 2d. Unexpected subdirectory inside artifacts/ fails closed.
+    let rogue_sub = dir.join("artifacts").join("nested");
+    fs::create_dir(&rogue_sub)?;
+    let subdir_verdict =
+        verify_ns5_proof_bundle(&dir, BASE_NOW_NS + 10, Some(cfg.contract_basis_digest))?;
+    assert!(!subdir_verdict.passed);
+    assert!(
+        subdir_verdict
+            .rejection_reasons
+            .iter()
+            .any(|r| r.contains("non-regular entry refused in artifacts/"))
+    );
+    fs::remove_dir(&rogue_sub)?;
 
     assert!(
         verify_ns5_proof_bundle(&dir, BASE_NOW_NS + 10, Some(cfg.contract_basis_digest))?.passed

@@ -434,7 +434,7 @@ export default function ResolutionGrid({ replay }) {
               <ul>
                 {replay.grids.map((g) => (
                   <li key={g.id}>
-                    <strong>{`${g.label} (${g.detectionCount} proposals)`}</strong> ·{" "}
+                    <strong>{`${g.label} (${g.detectionCount} ${g.detectionCount === 1 ? "proposal" : "proposals"})`}</strong> ·{" "}
                     <a href={BASE + g.watchReportFile}>Native watch report</a> ·{" "}
                     <a href={BASE + g.gridJpgFile}>Input JPEG</a> ·{" "}
                     <a href={BASE + g.cropPngFile}>Nearest crop PNG</a> ·{" "}

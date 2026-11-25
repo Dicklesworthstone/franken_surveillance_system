@@ -363,6 +363,7 @@ impl UniversalEnvelopeDispatcher {
                     response_rev,
                     refusal,
                     equivalence_mode,
+                    false,
                 );
             }
         };
@@ -379,6 +380,7 @@ impl UniversalEnvelopeDispatcher {
                 response_rev,
                 refusal,
                 equivalence_mode,
+                false,
             );
         }
 
@@ -404,6 +406,7 @@ impl UniversalEnvelopeDispatcher {
                     invalidated: vec![format!("workspace_revision:{expected_rev}")],
                 },
                 equivalence_mode,
+                false,
             );
         }
 
@@ -428,6 +431,7 @@ impl UniversalEnvelopeDispatcher {
                     invalidated: Vec::new(),
                 },
                 equivalence_mode,
+                false,
             );
         }
 
@@ -452,6 +456,7 @@ impl UniversalEnvelopeDispatcher {
                     invalidated: Vec::new(),
                 },
                 equivalence_mode,
+                false,
             );
         }
 
@@ -471,6 +476,7 @@ impl UniversalEnvelopeDispatcher {
                     invalidated: Vec::new(),
                 },
                 equivalence_mode,
+                false,
             );
         }
 
@@ -494,6 +500,7 @@ impl UniversalEnvelopeDispatcher {
                     invalidated: Vec::new(),
                 },
                 equivalence_mode,
+                false,
             );
         }
 
@@ -524,6 +531,7 @@ impl UniversalEnvelopeDispatcher {
                     invalidated: Vec::new(),
                 },
                 equivalence_mode,
+                false,
             );
         }
 
@@ -544,6 +552,7 @@ impl UniversalEnvelopeDispatcher {
                     invalidated: Vec::new(),
                 },
                 equivalence_mode,
+                false,
             );
         }
 
@@ -563,6 +572,7 @@ impl UniversalEnvelopeDispatcher {
                     invalidated: Vec::new(),
                 },
                 equivalence_mode,
+                false,
             );
         }
 
@@ -583,6 +593,7 @@ impl UniversalEnvelopeDispatcher {
                     invalidated: Vec::new(),
                 },
                 equivalence_mode,
+                false,
             );
         }
 
@@ -608,6 +619,7 @@ impl UniversalEnvelopeDispatcher {
                     invalidated: Vec::new(),
                 },
                 equivalence_mode,
+                false,
             );
         }
 
@@ -640,6 +652,7 @@ impl UniversalEnvelopeDispatcher {
                         invalidated: Vec::new(),
                     },
                     equivalence_mode,
+                    false,
                 );
             }
         };
@@ -664,6 +677,7 @@ impl UniversalEnvelopeDispatcher {
                     invalidated: Vec::new(),
                 },
                 equivalence_mode,
+                false,
             );
         };
         let region_key = format!("env-req:{}:{response_rev}", request.request_id());
@@ -690,6 +704,7 @@ impl UniversalEnvelopeDispatcher {
                         invalidated: Vec::new(),
                     },
                     equivalence_mode,
+                    false,
                 );
             }
         };
@@ -725,6 +740,7 @@ impl UniversalEnvelopeDispatcher {
                         invalidated: Vec::new(),
                     },
                     equivalence_mode,
+                    false,
                 );
             }
         };
@@ -754,11 +770,12 @@ impl UniversalEnvelopeDispatcher {
                     outcome: ResponseOutcome::Refused,
                     recovery_class: "operator_action_required",
                     safe_retry: ResponseSafeRetry::No,
-                    resnapshot_required: false,
+                    resnapshot_required: true,
                     detail: EGRESS_CONTAINMENT_REFUSAL.to_owned(),
                     invalidated: Vec::new(),
                 },
                 equivalence_mode,
+                true,
             );
         }
 
@@ -796,6 +813,7 @@ impl UniversalEnvelopeDispatcher {
                         invalidated: Vec::new(),
                     },
                     equivalence_mode,
+                    true,
                 );
             }
         };
@@ -820,11 +838,12 @@ impl UniversalEnvelopeDispatcher {
                             outcome: ResponseOutcome::Error,
                             recovery_class: "operator_action_required",
                             safe_retry: ResponseSafeRetry::No,
-                            resnapshot_required: false,
+                            resnapshot_required: true,
                             detail: format!("native CLI JSON envelope projection failed: {err}"),
                             invalidated: Vec::new(),
                         },
                         equivalence_mode,
+                        true,
                     );
                 }
             };
@@ -874,6 +893,7 @@ impl UniversalEnvelopeDispatcher {
         response_revision: u64,
         refusal: DispatchRefusal,
         equivalence_mode: EquivalenceMode,
+        post_execution: bool,
     ) -> UniversalDispatchOutcome {
         let anchor = ctx
             .current_anchor
@@ -889,7 +909,12 @@ impl UniversalEnvelopeDispatcher {
                 policy_epoch: 1,
                 privacy_epoch: 1,
             });
-        let payload_schema = request.operation().response_payload_schemas()[0];
+        let payload_schema = request
+            .operation()
+            .response_payload_schemas()
+            .first()
+            .copied()
+            .unwrap_or("fss.agent_error.v1");
         let payload_json = agent_json::object(&[
             ("schema", agent_json::string(payload_schema)),
             ("status", agent_json::string(refusal.outcome.as_str())),
@@ -937,12 +962,24 @@ impl UniversalEnvelopeDispatcher {
             ),
         ]);
         let effective_caps: Vec<String> = ctx.granted_capabilities.iter().cloned().collect();
-        let boundary = ExecutionBoundary {
-            completed: Vec::new(),
-            not_started: vec![request.operation().id().to_owned()],
-            possibly_occurred: Vec::new(),
-            preserved_truth: vec!["authority_root_unchanged".to_owned()],
-            invalidated: refusal.invalidated.clone(),
+        let boundary = if post_execution {
+            ExecutionBoundary {
+                completed: Vec::new(),
+                not_started: Vec::new(),
+                possibly_occurred: vec![request.operation().id().to_owned()],
+                preserved_truth: vec![
+                    "native_execution_invoked_before_post_exec_refusal".to_owned(),
+                ],
+                invalidated: refusal.invalidated.clone(),
+            }
+        } else {
+            ExecutionBoundary {
+                completed: Vec::new(),
+                not_started: vec![request.operation().id().to_owned()],
+                possibly_occurred: Vec::new(),
+                preserved_truth: vec!["authority_root_unchanged".to_owned()],
+                invalidated: refusal.invalidated.clone(),
+            }
         };
         let trace_id = format!("trace:env-refusal:{response_revision}");
         let task_state = if refusal.outcome == ResponseOutcome::Cancelled {
@@ -1035,7 +1072,7 @@ impl UniversalEnvelopeDispatcher {
                 succeeded: false,
                 payload_state: Some(refusal.outcome.as_str().to_owned()),
                 doctor_verdict: None,
-                has_authority_root: true,
+                has_authority_root: typed_envelope.is_some(),
                 degradation: Vec::new(),
                 envelope_affordance_families: Vec::new(),
                 payload_affordance_families: Vec::new(),
@@ -1883,4 +1920,112 @@ fn compute_dispatch_receipt_digest(r: &EnvelopeDispatchReceipt) -> ContentDigest
     e.bool(r.egress_clean_verified);
     e.bool(r.grants_ambient_effect_authority);
     ContentDigest::sha256(&e.finish())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fss_core::agent_request::{AgentRequestEnvelopeParams, PrivacyProjection, RequestTaint};
+    use fss_core::{BudgetVectorSpec, HydrationLevel, MissionId, PrincipalId, SessionId};
+
+    #[test]
+    fn build_refusal_outcome_preserves_post_execution_boundary_honesty()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = PathBuf::from("/nonexistent-fss-unit-root");
+        let dispatcher = UniversalEnvelopeDispatcher::new(&root, "principal:test");
+        let basis = reference_contract_basis();
+        let budget = BudgetVector::new(BudgetVectorSpec {
+            tokens: 1_000,
+            ..BudgetVectorSpec::ZERO
+        })?;
+        let req = AgentRequestEnvelope::new(AgentRequestEnvelopeParams {
+            contract_basis: basis.clone(),
+            operation_name: AgentOperation::Doctor.name().to_owned(),
+            request_id: "req:boundary-test:1".to_owned(),
+            principal_id: PrincipalId::parse("principal:test")?,
+            session_id: SessionId::parse("session:boundary-test")?,
+            mission_id: MissionId::parse("mission:boundary-test")?,
+            input_anchor: None,
+            expected_workspace_revision: None,
+            view_id: AgentOperation::Doctor.default_view().to_owned(),
+            target_uris: vec!["fss://deployment/unit-test/doctor".to_owned()],
+            privacy: PrivacyProjection {
+                purpose: "diagnostics".to_owned(),
+                policy_generation_id: "gen:policy:v1".to_owned(),
+                allowed_domains: vec!["ops".to_owned()],
+                redacted_domains: Vec::new(),
+            },
+            budget,
+            deadline_ns: None,
+            idempotency_key: None,
+            continuation: None,
+            expected_decision_fingerprint: None,
+            max_hydration_level: HydrationLevel::H1,
+            accept_compression: true,
+            payload_schema: AgentOperation::Doctor.request_payload_schema().to_owned(),
+            payload_json: "{\"schema\":\"fss.doctor_request.v1\"}".to_owned(),
+            taint: RequestTaint {
+                contains_untrusted_control_text: false,
+                sources: Vec::new(),
+            },
+            created_at: TimestampNs(1_000),
+        })?;
+        let ctx = DispatchContext::default_deny(&root, "principal:test", TimestampNs(1_000));
+        let refusal = DispatchRefusal {
+            error_id: "ERR-OP-EXECUTION-FAILED-001",
+            outcome: ResponseOutcome::Error,
+            recovery_class: "operator_action_required",
+            safe_retry: ResponseSafeRetry::No,
+            resnapshot_required: true,
+            detail: "simulated refusal".to_owned(),
+            invalidated: Vec::new(),
+        };
+
+        let pre = dispatcher.build_refusal_outcome(
+            &req,
+            &ctx,
+            &basis,
+            1,
+            refusal.clone(),
+            EquivalenceMode::CanonicalSemanticClonedRoots,
+            false,
+        );
+        let pre_env = pre
+            .typed_refusal_envelope
+            .as_ref()
+            .ok_or("pre-exec typed envelope missing")?;
+        assert_eq!(
+            pre_env.execution_boundary.not_started,
+            vec!["AOP-014".to_owned()]
+        );
+        assert!(pre_env.execution_boundary.possibly_occurred.is_empty());
+        assert_eq!(
+            pre_env.execution_boundary.preserved_truth,
+            vec!["authority_root_unchanged".to_owned()]
+        );
+
+        let post = dispatcher.build_refusal_outcome(
+            &req,
+            &ctx,
+            &basis,
+            2,
+            refusal,
+            EquivalenceMode::CanonicalSemanticClonedRoots,
+            true,
+        );
+        let post_env = post
+            .typed_refusal_envelope
+            .as_ref()
+            .ok_or("post-exec typed envelope missing")?;
+        assert!(post_env.execution_boundary.not_started.is_empty());
+        assert_eq!(
+            post_env.execution_boundary.possibly_occurred,
+            vec!["AOP-014".to_owned()]
+        );
+        assert_eq!(
+            post_env.execution_boundary.preserved_truth,
+            vec!["native_execution_invoked_before_post_exec_refusal".to_owned()]
+        );
+        Ok(())
+    }
 }

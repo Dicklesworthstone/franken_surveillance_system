@@ -24,6 +24,10 @@ if [[ -n "$TOOLCHAIN" ]]; then RUN=(rustup run "$TOOLCHAIN"); else RUN=(); fi
 "${RUN[@]}" cargo --offline test -q -p fss-ledger \
   --test slo_ingest_001_qualification_contract
 
+# SLO-ARCHIVE-001 (`fss-x4a.30.65`, GATE-040) archive restore availability & fault-conditioned contract:
+"${RUN[@]}" cargo --offline test -q -p fss-publication \
+  --test slo_archive_001_qualification_contract
+
 "${RUN[@]}" cargo --offline test -q -p fss-cli \
   --test archive_operator_process \
   --test archive_pin_process \
