@@ -16,13 +16,20 @@ use fss_object::{
     ModelPackageError, ModelPackageLimits, ModelUseProfile,
 };
 
+/// Failure returned when admitting or executing a packaged recorded model.
 #[derive(Debug)]
 pub enum ModelAdmissionError {
+    /// Model package verification or limit validation failed.
     Package(ModelPackageError),
+    /// Model license policy check failed.
     License(ModelLicensePolicyError),
+    /// Policy target profile is not surveillance monitoring.
     WrongUseProfile,
+    /// Runtime model digest is absent from the verified package provenance.
     RuntimeModelNotProvenanced,
+    /// Model manifest, artifact payload, or decision identity disagreed.
     IdentityMismatch,
+    /// Execution or replay verification of the admitted model failed.
     Execution(ModelRunError),
 }
 impl std::fmt::Display for ModelAdmissionError {
@@ -123,18 +130,22 @@ impl AdmittedRecordedModel {
             license_decision: decision,
         })
     }
+    /// Verified executable recorded model handle.
     #[must_use]
     pub const fn model(&self) -> &RecordedModel {
         &self.model
     }
+    /// Digest of the verified model package manifest.
     #[must_use]
     pub const fn manifest_digest(&self) -> ContentDigest {
         self.manifest_digest
     }
+    /// Digest of the complete verified model package archive.
     #[must_use]
     pub const fn package_digest(&self) -> ContentDigest {
         self.package_digest
     }
+    /// License policy decision authorizing this model for surveillance monitoring.
     #[must_use]
     pub const fn license_decision(&self) -> &ModelLicenseDecision {
         &self.license_decision
@@ -150,6 +161,7 @@ pub struct AdmittedRecordedInference {
     license_decision_digest: ContentDigest,
 }
 impl AdmittedRecordedInference {
+    /// Execute an admitted recorded model against a retained source and publish the result.
     pub fn run_and_publish(
         deployment: &mut ReferenceDeployment,
         source: &RecordedDecodeRequest,
@@ -168,6 +180,7 @@ impl AdmittedRecordedInference {
         )?;
         Self::bind(run, admitted)
     }
+    /// Open an existing retained inference run and bind it to its admitted model provenance.
     pub fn open(
         deployment: &ReferenceDeployment,
         identity: ContentDigest,
@@ -194,22 +207,27 @@ impl AdmittedRecordedInference {
             license_decision_digest: admitted.license_decision().decision_digest(),
         })
     }
+    /// Underlying retained inference run.
     #[must_use]
     pub const fn run(&self) -> &RecordedInference {
         &self.run
     }
+    /// Digest of the verified model package manifest.
     #[must_use]
     pub const fn manifest_digest(&self) -> ContentDigest {
         self.manifest_digest
     }
+    /// Digest of the complete verified model package archive.
     #[must_use]
     pub const fn package_digest(&self) -> ContentDigest {
         self.package_digest
     }
+    /// Digest of the authorizing license policy decision.
     #[must_use]
     pub const fn license_decision_digest(&self) -> ContentDigest {
         self.license_decision_digest
     }
+    /// Re-execute the admitted model and verify bit-identical output against the retained run.
     pub fn verify_by_replay(
         &self,
         deployment: &ReferenceDeployment,

@@ -39,9 +39,13 @@ pub const REGISTERED_PORTS: [u16; 11] = [
 pub const MAX_SUBNET_HOSTS: u32 = 65_536;
 /// Maximum CIDR declarations admitted before expanding any addresses.
 pub const MAX_SUBNETS: usize = 8;
+/// Minimum permitted worker concurrency for LAN census scans.
 pub const MIN_WORKERS: usize = 1;
+/// Maximum permitted worker concurrency for LAN census scans.
 pub const MAX_WORKERS: usize = 256;
+/// Minimum permitted per-port TCP connect timeout.
 pub const MIN_TCP_TIMEOUT: Duration = Duration::from_millis(50);
+/// Maximum permitted per-port TCP connect timeout.
 pub const MAX_TCP_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// One observed host: identity from ARP, vendor from OUI, reachability from

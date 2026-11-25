@@ -81,11 +81,24 @@ impl std::error::Error for Error {}
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Event {
     /// A current retryable failure was rearmed against the latest scan.
-    Rearmed { index: usize, state: fleet::State },
+    Rearmed {
+        /// Inventory index of the rearmed camera entry.
+        index: usize,
+        /// Updated fleet state after rearming.
+        state: fleet::State,
+    },
     /// The original failed operation is no longer the current retry candidate.
-    Stale { index: usize },
+    Stale {
+        /// Inventory index of the stale retry entry.
+        index: usize,
+    },
     /// Fleet capacity or another explicit precondition refused rearming.
-    Refused { index: usize, reason: fleet::Error },
+    Refused {
+        /// Inventory index of the refused retry entry.
+        index: usize,
+        /// Fleet error explaining why rearming was refused.
+        reason: fleet::Error,
+    },
 }
 
 struct Entry {

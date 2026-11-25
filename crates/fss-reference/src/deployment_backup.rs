@@ -63,22 +63,33 @@ pub const STAGE_RESTORE_ACTIVATE: &str = "deployment_backup:restore_activate";
 #[derive(Clone, Copy, Debug)]
 pub enum BackupAccess<'a> {
     /// Inspect every original in this selected core deployment.
-    ReadDeployment { source: &'a Path },
+    ReadDeployment {
+        /// Deployment root directory to read.
+        source: &'a Path,
+    },
     /// Retain this exact approved deployment snapshot in a new bundle.
     WriteBundle {
+        /// Source deployment root directory.
         source: &'a Path,
+        /// Target recovery bundle path to write.
         bundle: &'a Path,
+        /// Pinned content digest of the backup manifest.
         manifest: ContentDigest,
     },
     /// Read the exact independently pinned recovery bundle.
     ReadBundle {
+        /// Recovery bundle path to read.
         bundle: &'a Path,
+        /// Pinned content digest of the backup manifest.
         manifest: ContentDigest,
     },
     /// Retain that exact bundle as a fenced deployment at a new destination.
     RestoreDeployment {
+        /// Recovery bundle path to restore from.
         bundle: &'a Path,
+        /// Destination deployment root directory.
         destination: &'a Path,
+        /// Pinned content digest of the backup manifest.
         manifest: ContentDigest,
     },
 }

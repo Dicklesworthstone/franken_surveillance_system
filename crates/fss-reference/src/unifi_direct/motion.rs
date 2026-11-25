@@ -36,9 +36,13 @@ impl Preconditions {
 /// Payload-free binding refusal.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
+    /// Wire message was not a motion configuration request or response.
     WrongMessage,
+    /// Required owner preconditions were missing or unsatisfied.
     Preconditions,
+    /// Message contents disagreed with the prepared motion intent.
     Mismatch,
+    /// Canonical motion intent encoding failed.
     Encoding,
 }
 impl fmt::Display for Error {

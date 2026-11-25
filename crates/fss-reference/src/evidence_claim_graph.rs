@@ -45,7 +45,12 @@ pub enum RetainedEvidenceClaimError {
     /// Deployment root or committed history could not be read.
     Read(DeploymentReadError),
     /// Caller requested a different site lineage.
-    SiteMismatch { expected: String, actual: String },
+    SiteMismatch {
+        /// Site lineage requested by the caller.
+        expected: String,
+        /// Site lineage recorded in the deployment.
+        actual: String,
+    },
     /// Exact requested current event is absent at this snapshot.
     EventNotFound(EventId),
     /// Projection or registered algorithm refused.

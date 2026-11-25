@@ -149,15 +149,24 @@ impl fmt::Debug for Enrollment {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum State {
     /// One unconflicted claim matched the owner inventory in this window.
-    Ready { candidate: usize },
+    Ready {
+        /// Index of the matched discovery candidate in the current sweep.
+        candidate: usize,
+    },
     /// This completed window did not observe the MAC; absence is not proven.
     NotObserved,
     /// The window contains ambiguous or incomplete claims for this MAC.
     Conflicted,
     /// An attempt was entered and may have been cancelled or interrupted.
-    InFlight { candidate: usize },
+    InFlight {
+        /// Index of the discovery candidate with an in-flight setup attempt.
+        candidate: usize,
+    },
     /// The setup future returned; its outcome and trace remain caller-owned.
-    Finished { candidate: usize },
+    Finished {
+        /// Index of the discovery candidate whose setup attempt finished.
+        candidate: usize,
+    },
 }
 
 /// Payload-free fleet planning or attempt refusal.

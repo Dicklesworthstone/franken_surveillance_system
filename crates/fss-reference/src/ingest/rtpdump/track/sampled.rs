@@ -138,7 +138,9 @@ impl RtpSampledTrackingStats {
 pub enum RtpSampledTrackingStep {
     /// Unmodified source/decode progress; intentional sampling never suppresses these facts.
     Progress {
+        /// Retained RTP source event metadata.
         event: RetainedRtpEvent,
+        /// Exact decoder consequence for this RTP event.
         effect: RtpDecodeEffect,
     },
     /// Selected association or explicit skip with original receipts and chained identity.

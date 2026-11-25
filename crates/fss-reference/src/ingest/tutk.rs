@@ -71,22 +71,43 @@ pub enum AcquisitionState {
     Requested,
     /// K-command challenge-response accepted by the camera; witness is the
     /// digest of the exact K10003 payload bytes (the auth receipt).
-    Authenticated { auth_receipt: ContentDigest },
+    Authenticated {
+        /// Digest of the accepted K10003 authentication payload.
+        auth_receipt: ContentDigest,
+    },
     /// Camera accepted the stream start (K10011); witness is the digest of
     /// the exact K10011 payload bytes (the adapter ACK).
-    AdapterAccepted { accept_digest: ContentDigest },
+    AdapterAccepted {
+        /// Digest of the accepted K10011 stream-start acknowledgment payload.
+        accept_digest: ContentDigest,
+    },
     /// First source-linked frame reassembled; witness is its capsule id.
-    FirstFrameObserved { capsule_id: CapsuleId },
+    FirstFrameObserved {
+        /// Capsule identity of the first reassembled frame.
+        capsule_id: CapsuleId,
+    },
     /// `window_frames` consecutive frames arrived without a continuity gap.
-    ContinuityVerified { window_frames: u32 },
+    ContinuityVerified {
+        /// Number of consecutive gap-free frames verified in the window.
+        window_frames: u32,
+    },
     /// Running with explicit degradation (drops, resyncs, evictions).
-    Degraded { reason: String },
+    Degraded {
+        /// Typed non-secret reason describing the degradation.
+        reason: String,
+    },
     /// Terminal failure with a concrete reason.
-    Failed { reason: String },
+    Failed {
+        /// Typed non-secret reason describing the terminal failure.
+        reason: String,
+    },
     /// Cancelled by the owner.
     Cancelled,
     /// Timeout after dispatch; outcome unknown until readback (plan §8.6).
-    Indeterminate { reason: String },
+    Indeterminate {
+        /// Typed non-secret reason explaining why outcome is indeterminate.
+        reason: String,
+    },
 }
 
 /// Adapter errors (typed, non-secret-bearing).
@@ -141,9 +162,13 @@ pub struct TutkIngestConfig {
 /// Monotone adapter counters (drops always visible).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct IngestStats {
+    /// Total custody capsules committed to the ledger.
     pub capsules_committed: u64,
+    /// Total evidence delta batches committed to the ledger.
     pub batches_committed: u64,
+    /// Total detected sequence or continuity gaps.
     pub gaps: u64,
+    /// Total transitions into degraded state.
     pub degraded_transitions: u64,
 }
 
@@ -294,6 +319,7 @@ impl TutkIngest {
         self.session.send_raw(frame);
     }
 
+    /// Advance the underlying session clock to `now_ns` and drain resulting events.
     pub fn advance(&mut self, now_ns: u64) {
         self.session.advance(now_ns);
         self.pump(now_ns);

@@ -168,8 +168,11 @@ pub enum OnvifAnalysisResult {
     Tracks,
     /// Every lifecycle row and every original document disposition.
     Lifecycle {
+        /// Aggregated ONVIF metadata lifecycle report.
         report: LifecycleReport,
+        /// Per-document lifecycle disposition receipts.
         documents: Vec<LifecycleDocumentReceipt>,
+        /// Canonical digest committing to `documents`.
         documents_digest: ContentDigest,
     },
     /// Complete zone cells, frame samples and observed transitions.

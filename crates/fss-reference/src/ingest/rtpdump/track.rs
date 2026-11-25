@@ -207,7 +207,9 @@ impl RtpTrackingStats {
 pub enum RtpTrackingStep {
     /// Original payload-free event and exact decoder consequence.
     Progress {
+        /// Retained RTP source event metadata.
         event: RetainedRtpEvent,
+        /// Exact decoder consequence for this RTP event.
         effect: RtpDecodeEffect,
     },
     /// Full original detector result plus its actual anonymous track observations.

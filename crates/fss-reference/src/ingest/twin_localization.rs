@@ -59,12 +59,16 @@ pub enum RecordedLocalizationSource {
     Jpeg(RecordedDecodeRequest),
     /// A picture within an explicitly bounded IDR-starting AVC range.
     H264 {
+        /// Bounded recorded H.264 decode request.
         request: RecordedH264Request,
+        /// Zero-based source segment index to localize.
         segment: usize,
     },
     /// A picture within an explicitly bounded IRAP-starting HEVC range; skipped RASL is refused.
     H265 {
+        /// Bounded recorded H.265 decode request.
         request: RecordedH265Request,
+        /// Zero-based source segment index to localize.
         segment: usize,
     },
 }
