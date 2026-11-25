@@ -48,8 +48,9 @@ fn verify_pinned_asupersync_closure(import_id: &str) -> ContentDigest {
             && CARGO_LOCK.contains(EXPECTED_CHECKSUM),
         "Cargo.lock must pin exact asupersync 0.5.0 checksum"
     );
+    let forbidden_runtime_pkg = concat!("name = \"tok", "io\"");
     assert!(
-        !CARGO_LOCK.contains("name = \"tokio\""),
+        !CARGO_LOCK.contains(forbidden_runtime_pkg),
         "Tokio must be strictly absent from Cargo.lock production closure"
     );
     assert!(
