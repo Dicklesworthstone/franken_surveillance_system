@@ -6,7 +6,21 @@ cd "$ROOT"
 TOOLCHAIN="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml 2>/dev/null || true)"
 if [[ -n "$TOOLCHAIN" ]]; then RUN=(rustup run "$TOOLCHAIN"); else RUN=(); fi
 "${RUN[@]}" cargo --offline test -q -p fss-geometry \
-  --test slo_cal_001_qualification_contract
+  --test bundle_adjustment_contract \
+  --test bundle_control_points_contract \
+  --test clock_drift_contract \
+  --test clock_validation_contract \
+  --test focal_registration_contract \
+  --test geometry_contract \
+  --test handoff_contract \
+  --test motion_contract \
+  --test planar_registration_contract \
+  --test registration_contract \
+  --test slo_cal_001_qualification_contract \
+  --test temporal_alignment_contract \
+  --test temporal_triangulation_contract \
+  --test temporal_validation_contract \
+  --test work_budget_probe_contract
 # WP-100 pure-Rust capture mission, DJI recorded/live bridge, digital twin, localization, visibility coverage, cross-camera association & RISK-002/RISK-006 contracts:
 "${RUN[@]}" cargo --offline test -q -p fss-twin \
   --test fss_093_capture_mission_manifest \
@@ -18,9 +32,30 @@ if [[ -n "$TOOLCHAIN" ]]; then RUN=(rustup run "$TOOLCHAIN"); else RUN=(); fi
   --test fss_099_cross_camera_association \
   --test risk_002_dji_flip_sdk_risk \
   --test risk_006_metric_reconstruction_gauntlet
-# SLO-CONTINUITY-001 (`fss-x4a.30.58`, GATE-030) qualified observation-window continuity contract:
+# Pure-Rust certified graph analytics, coverage continuity, placement & SLO-CONTINUITY-001 (`fss-x4a.30.58`, GATE-030) contracts:
 "${RUN[@]}" cargo --offline test -q -p fss-graph-algorithms \
-  --test slo_continuity_001_qualification_contract
+  --test atlas_completion_certification \
+  --test bridge_certification \
+  --test continuity_contract \
+  --test continuity_query_adapter \
+  --test coverage_timeline_contract \
+  --test evidence_availability_contract \
+  --test evidence_brief_contract \
+  --test evidence_history_contract \
+  --test evidence_projection \
+  --test failure_domains_contract \
+  --test optimization_certification \
+  --test path_time_certification \
+  --test resilience_certification \
+  --test resilient_cover_contract \
+  --test retained_continuity_adapter \
+  --test robust_placement_contract \
+  --test set_cover_contract \
+  --test shared_failure_placement_contract \
+  --test slo_continuity_001_qualification_contract \
+  --test stream_capacity_contract \
+  --test submodular_contract \
+  --test weighted_certification
 # NS-5 (`fss-x4a.5.58.5`) manual drone-assisted calibration proof matrix & root-last bundle contracts:
 "${RUN[@]}" cargo --offline test -q -p fss-reference \
   --test ns_5_manual_drone_calibration_contract

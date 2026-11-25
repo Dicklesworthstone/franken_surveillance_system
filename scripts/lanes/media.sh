@@ -134,7 +134,62 @@ check_file 14 annex-b-unit-limit crates/fss-packet/tests/fixtures/avc/baseline.2
 check_file 2 bad-bytes-zero      crates/fss-container/tests/fixtures/fragmented_av.mp4 --bytes 0 -- 'error:'
 check_file 2 bad-units-no-params crates/fss-container/tests/fixtures/fragmented_av.mp4 --units 2 -- 'error:'
 
-# Pure-Rust admitted H.264 subset (FSS-124), JPEG rendition encoder (FSS-055), and CMAF/fMP4 roundtrip (FSS-115) contracts:
-"${RUN[@]}" cargo --offline test -q -p fss-codec-h264 --test fss_124_h264_admitted_profile_subset
-"${RUN[@]}" cargo --offline test -q -p fss-codec-jpeg-encode --test fss_055_encode_rendition
-"${RUN[@]}" cargo --offline test -q -p fss-container --test fmp4_cmaf_roundtrip_contract
+# Pure-Rust H.264/H.265/MJPEG decode & JPEG rendition encoder contracts (FSS-124, FSS-125, FSS-055, FSS-115; zero-socket in-memory suites safe under unshare -n):
+"${RUN[@]}" cargo --offline test -q -p fss-codec-h264 \
+  --test access_unit_boundary \
+  --test bounded_decode_engine_contract \
+  --test decode_conformance \
+  --test decode_timestamp_differential_oracle \
+  --test fss_124_h264_admitted_profile_subset \
+  --test fss_125_adversarial_corpus_minimizer \
+  --test hostile_input \
+  --test poc_type1 \
+  --test poc_type1_rtp \
+  --test real_stream_contract
+"${RUN[@]}" cargo --offline test -q -p fss-codec-h265 \
+  --test access_unit_boundary \
+  --test bounded_decode_engine_contract \
+  --test decode_conformance \
+  --test decode_timestamp_differential_oracle \
+  --test dependent_rasl \
+  --test dependent_segments \
+  --test fss_125_adversarial_corpus_minimizer \
+  --test tiles
+"${RUN[@]}" cargo --offline test -q -p fss-codec-mjpeg \
+  --test bounded_mjpeg_vertical_slice_contract \
+  --test decode_probe_contract \
+  --test fss_125_adversarial_corpus_minimizer \
+  --test http_contract \
+  --test http_mjpeg_contract \
+  --test multipart_contract \
+  --test progressive_contract \
+  --test rgb_contract \
+  --test rtp_jpeg_decode \
+  --test stream_contract
+"${RUN[@]}" cargo --offline test -q -p fss-codec-jpeg-encode \
+  --test encode_contract \
+  --test file_jpeg_range_contract \
+  --test frame_window_contract \
+  --test fss_055_encode_rendition \
+  --test mjpeg_stream_contract
+"${RUN[@]}" cargo --offline test -q -p fss-container \
+  --test avc_mux_contract \
+  --test demux_malformed_gauntlet \
+  --test flv_avc_mux_contract \
+  --test fmp4_cmaf_roundtrip_contract \
+  --test gray_matroska_stream_contract \
+  --test hevc_remux_contract \
+  --test implicit_fragment_contract \
+  --test inband_mp4 \
+  --test keyframe_chunker_contract \
+  --test malformed_media_gauntlet \
+  --test matroska_gray_contract \
+  --test mixed_mp4 \
+  --test movie_output_contract \
+  --test movie_timing_contract \
+  --test native_sample_boundary \
+  --test pinned_recording_contract \
+  --test probe_malformed_gauntlet \
+  --test rtsp_movie_timeline_contract \
+  --test timed_matroska_gray_contract \
+  --test unifi_recorded_mp4_contract

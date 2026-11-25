@@ -18,9 +18,20 @@ if [[ -n "$TOOLCHAIN" ]]; then RUN=(rustup run "$TOOLCHAIN"); else RUN=(); fi
 # Hard 8-axis model resource envelopes (input, pixels, tokens, activation, scratch, work, deadline, output + bounded queue).
 # SLO-QUIESCENCE-001 (`fss-x4a.30.57`, GATE-010): zero owned tasks/processes/descriptors after bounded shutdown.
 "${RUN[@]}" cargo --offline test -q -p fss-tensor \
+  --test buffer_accounting_contract \
+  --test canonical_tensor_family \
+  --test doc_039_mechanical_sympathy_contract \
+  --test doc_054_pyramid_tile_accel_contract \
+  --test frame_pool_contract \
+  --test source_to_tensor_lineage_contract \
+  --test tensor_core_contract \
   --test test_model_host_001_proof_family \
   --test model_inv_008_hard_resource_envelopes \
   --test slo_quiescence_001_qualification_contract
+# Calibrated multi-sensor evidence fusion & counterfactual ablation contracts (`fss-x4a.16.9`, FORMAL-005):
+"${RUN[@]}" cargo --offline test -q -p fss-fusion \
+  --test ablation_contract \
+  --test fusion_contract
 # WP-090 pure-Rust perception cascade contracts (FSS-076/077/078/079/080, OPENSET-NOVELTY-001) & SLO-DETECT-001 (GATE-060):
 "${RUN[@]}" cargo --offline test -q -p fss-twin \
   --test fss_078_activity_sentinel_gate
