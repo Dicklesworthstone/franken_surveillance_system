@@ -746,109 +746,141 @@ impl McpRequestRegionManager {
         output_budget_exceeded: bool,
         now: TimestampNs,
     ) -> Result<McpRequestRegionReceipt, McpRegionError> {
+        // Release the active request slot and clear any in-flight cancellation notice
+        // immediately: `region` has been moved out of active service even if closure fails,
+        // and a cancellation for this request must not spuriously pre-cancel a later request
+        // that reuses the same JSON-RPC ID.
+        self.active_tokens.remove(&region.request_id_key);
+        if self
+            .cancelled_reasons
+            .remove(&region.request_id_key)
+            .is_some()
+        {
+            self.cancelled_order
+                .retain(|id| id != &region.request_id_key);
+        }
+
         let close_ts = TimestampNs(now.0.max(region.opened_at.0));
         let close_u64 = timestamp_to_u64(close_ts);
 
-        let (panic_quarantined, terminal_outcome, obligation_terminal, proof_digest, recon_note) =
-            match outcome {
-                McpExecutionOutcome::Completed => {
-                    region.lifecycle.work_completed();
-                    region.lifecycle.begin_drain(close_u64);
-                    region
+        let (
+            panic_quarantined,
+            terminal_outcome,
+            obligation_terminal,
+            proof_digest,
+            recon_note,
+            drain_reason,
+        ) = match outcome {
+            McpExecutionOutcome::Completed => {
+                region.lifecycle.work_completed();
+                region.lifecycle.begin_drain(close_u64);
+                region
+                    .lifecycle
+                    .worker_done(&region.worker_id)
+                    .map_err(|e| McpRegionError::ClosureFailed(e.to_string()))?;
+                let final_out = match region.lifecycle.drive(close_u64) {
+                    DrainStep::Finalized(out) => out,
+                    _ => region
                         .lifecycle
-                        .worker_done(&region.worker_id)
-                        .map_err(|e| McpRegionError::ClosureFailed(e.to_string()))?;
-                    let final_out = match region.lifecycle.drive(close_u64) {
-                        DrainStep::Finalized(out) => out,
-                        _ => region
-                            .lifecycle
-                            .outcome()
-                            .cloned()
-                            .unwrap_or(CancelOutcome::Completed),
-                    };
-                    (
-                        false,
-                        final_out,
-                        ObligationTerminal::Completed,
-                        Some(ContentDigest::sha256(
-                            format!("mcp:completed:{}:{output_bytes}", region.sequence).as_bytes(),
-                        )),
-                        None,
-                    )
-                }
-                McpExecutionOutcome::Cancelled { reason } => {
-                    let _ = bound_reason(&reason);
-                    region.lifecycle.request(close_u64);
-                    region.lifecycle.begin_drain(close_u64);
-                    region
+                        .outcome()
+                        .cloned()
+                        .unwrap_or(CancelOutcome::Completed),
+                };
+                (
+                    false,
+                    final_out,
+                    ObligationTerminal::Completed,
+                    Some(ContentDigest::sha256(
+                        format!("mcp:completed:{}:{output_bytes}", region.sequence).as_bytes(),
+                    )),
+                    None,
+                    "mcp request complete".to_owned(),
+                )
+            }
+            McpExecutionOutcome::Cancelled { reason } => {
+                let bounded = bound_reason(&reason);
+                region.lifecycle.request(close_u64);
+                region.lifecycle.begin_drain(close_u64);
+                region
+                    .lifecycle
+                    .worker_done(&region.worker_id)
+                    .map_err(|e| McpRegionError::ClosureFailed(e.to_string()))?;
+                let final_out = match region.lifecycle.drive(close_u64) {
+                    DrainStep::Finalized(out) => out,
+                    _ => region
                         .lifecycle
-                        .worker_done(&region.worker_id)
-                        .map_err(|e| McpRegionError::ClosureFailed(e.to_string()))?;
-                    let final_out = match region.lifecycle.drive(close_u64) {
-                        DrainStep::Finalized(out) => out,
-                        _ => region
-                            .lifecycle
-                            .outcome()
-                            .cloned()
-                            .unwrap_or(CancelOutcome::Cancelled),
-                    };
-                    (false, final_out, ObligationTerminal::Drained, None, None)
-                }
-                McpExecutionOutcome::Failed {
-                    reason,
-                    panic_quarantined,
-                } => {
-                    let bounded = bound_reason(&reason);
-                    region.lifecycle.work_failed(bounded.clone());
-                    region.lifecycle.begin_drain(close_u64);
-                    region
+                        .outcome()
+                        .cloned()
+                        .unwrap_or(CancelOutcome::Cancelled),
+                };
+                (
+                    false,
+                    final_out,
+                    ObligationTerminal::Drained,
+                    None,
+                    None,
+                    bounded,
+                )
+            }
+            McpExecutionOutcome::Failed {
+                reason,
+                panic_quarantined,
+            } => {
+                let bounded = bound_reason(&reason);
+                region.lifecycle.work_failed(bounded.clone());
+                region.lifecycle.begin_drain(close_u64);
+                region
+                    .lifecycle
+                    .worker_done(&region.worker_id)
+                    .map_err(|e| McpRegionError::ClosureFailed(e.to_string()))?;
+                let final_out = match region.lifecycle.drive(close_u64) {
+                    DrainStep::Finalized(out) => out,
+                    _ => region
                         .lifecycle
-                        .worker_done(&region.worker_id)
-                        .map_err(|e| McpRegionError::ClosureFailed(e.to_string()))?;
-                    let final_out = match region.lifecycle.drive(close_u64) {
-                        DrainStep::Finalized(out) => out,
-                        _ => region
-                            .lifecycle
-                            .outcome()
-                            .cloned()
-                            .unwrap_or(CancelOutcome::Failed { reason: bounded }),
-                    };
-                    (
-                        panic_quarantined,
-                        final_out,
-                        ObligationTerminal::Failed,
-                        None,
-                        None,
-                    )
-                }
-                McpExecutionOutcome::Indeterminate { reason } => {
-                    let bounded = bound_reason(&reason);
-                    // Simulate/drive non-cooperative drain expiry past drain_timeout_ns so the
-                    // cancellation machine honestly finalizes as `CancelOutcome::Indeterminate`.
-                    region.lifecycle.request(close_u64);
-                    region.lifecycle.begin_drain(close_u64);
-                    let deadline_u64 = close_u64.saturating_add(self.drain_timeout_ns);
-                    let final_out = match region.lifecycle.drive(deadline_u64) {
-                        DrainStep::Finalized(CancelOutcome::Indeterminate { reason: stranded }) => {
-                            CancelOutcome::Indeterminate {
-                                reason: bound_reason(&format!("{bounded}; {stranded}")),
-                            }
-                        }
-                        _ => CancelOutcome::Indeterminate {
+                        .outcome()
+                        .cloned()
+                        .unwrap_or(CancelOutcome::Failed {
                             reason: bounded.clone(),
-                        },
-                    };
-                    (
-                        false,
-                        final_out,
-                        ObligationTerminal::Indeterminate,
-                        None,
-                        Some(bound_reason(&format!(
-                            "reconciliation required: {bounded}; inspect retained operations with wait"
-                        ))),
-                    )
-                }
-            };
+                        }),
+                };
+                (
+                    panic_quarantined,
+                    final_out,
+                    ObligationTerminal::Failed,
+                    None,
+                    None,
+                    bounded,
+                )
+            }
+            McpExecutionOutcome::Indeterminate { reason } => {
+                let bounded = bound_reason(&reason);
+                // Simulate/drive non-cooperative drain expiry past drain_timeout_ns so the
+                // cancellation machine honestly finalizes as `CancelOutcome::Indeterminate`.
+                region.lifecycle.request(close_u64);
+                region.lifecycle.begin_drain(close_u64);
+                let deadline_u64 = close_u64.saturating_add(self.drain_timeout_ns);
+                let final_out = match region.lifecycle.drive(deadline_u64) {
+                    DrainStep::Finalized(CancelOutcome::Indeterminate { reason: stranded }) => {
+                        CancelOutcome::Indeterminate {
+                            reason: bound_reason(&format!("{bounded}; {stranded}")),
+                        }
+                    }
+                    _ => CancelOutcome::Indeterminate {
+                        reason: bounded.clone(),
+                    },
+                };
+                (
+                    false,
+                    final_out,
+                    ObligationTerminal::Indeterminate,
+                    None,
+                    Some(bound_reason(&format!(
+                        "reconciliation required: {bounded}; inspect retained operations with wait"
+                    ))),
+                    bounded,
+                )
+            }
+        };
 
         region
             .request_cx
@@ -874,7 +906,7 @@ impl McpRequestRegionManager {
                 .map_err(|e| McpRegionError::ClosureFailed(e.to_string()))?
                 .state;
             if state == fss_core::RegionState::Active {
-                tree.request_drain(id, Some("mcp request complete"), close_ts)
+                tree.request_drain(id, Some(drain_reason.as_str()), close_ts)
                     .map_err(|e| McpRegionError::ClosureFailed(e.to_string()))?;
             }
             let state = tree
@@ -921,8 +953,6 @@ impl McpRequestRegionManager {
             )));
         }
 
-        self.active_tokens.remove(&region.request_id_key);
-
         let quiescence_proof_digest = root_proof.proof_digest;
 
         let mut receipt = McpRequestRegionReceipt {
@@ -959,5 +989,121 @@ impl McpRequestRegionManager {
             token.cancel();
         }
         count
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancelled_active_request_clears_notice_for_reused_id()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut mgr = McpRequestRegionManager::new(
+            ContentDigest::sha256(b"/unit/deployment"),
+            "principal:test".to_owned(),
+            default_server_budget(),
+            DEFAULT_REQUEST_DRAIN_TIMEOUT_NS,
+        );
+        let region = mgr.open_request_region(
+            "reuse-id-1",
+            "query",
+            default_request_budget(),
+            TimestampNs(100),
+        )?;
+        let token = region.cancel_token();
+        mgr.record_cancel_notification("reuse-id-1", Some("client aborted"));
+        assert!(token.is_cancelled());
+        assert_eq!(
+            mgr.cancellation_reason("reuse-id-1"),
+            Some("client aborted")
+        );
+
+        let receipt = mgr.close_request_region(
+            region,
+            McpExecutionOutcome::Cancelled {
+                reason: "client aborted".to_owned(),
+            },
+            0,
+            false,
+            TimestampNs(110),
+        )?;
+        assert_eq!(receipt.terminal_outcome, CancelOutcome::Cancelled);
+        assert_eq!(mgr.active_request_count(), 0);
+        assert_eq!(mgr.cancellation_reason("reuse-id-1"), None);
+
+        // Subsequent request reusing the same JSON-RPC ID must not be spuriously pre-cancelled.
+        let reopened = mgr.open_request_region(
+            "reuse-id-1",
+            "query",
+            default_request_budget(),
+            TimestampNs(120),
+        )?;
+        let ok_receipt = mgr.close_request_region(
+            reopened,
+            McpExecutionOutcome::Completed,
+            64,
+            false,
+            TimestampNs(130),
+        )?;
+        assert_eq!(ok_receipt.terminal_outcome, CancelOutcome::Completed);
+        assert_eq!(mgr.active_request_count(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn closure_failure_releases_active_slot_and_cancel_record()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut mgr = McpRequestRegionManager::new(
+            ContentDigest::sha256(b"/unit/deployment"),
+            "principal:test".to_owned(),
+            default_server_budget(),
+            DEFAULT_REQUEST_DRAIN_TIMEOUT_NS,
+        );
+        let mut region = mgr.open_request_region(
+            "fail-close-1",
+            "query",
+            default_request_budget(),
+            TimestampNs(200),
+        )?;
+        // Register an extra unresolved obligation to force region closure to fail.
+        let leaked = new_obligation(
+            "obligation:injected-leak",
+            OperationId::parse("op:injected-leak")?,
+            "injected unresolved obligation to exercise error-path slot release",
+        )?;
+        region
+            .request_cx
+            .register_obligation(&mut region.tree, leaked)?;
+        mgr.record_cancel_notification("fail-close-1", Some("cancel before failed close"));
+
+        let err = mgr.close_request_region(
+            region,
+            McpExecutionOutcome::Completed,
+            0,
+            false,
+            TimestampNs(210),
+        );
+        assert!(matches!(err, Err(McpRegionError::ClosureFailed(_))));
+        assert_eq!(mgr.active_request_count(), 0);
+        assert_eq!(mgr.cancellation_reason("fail-close-1"), None);
+
+        // Slot and request ID must both be immediately reusable without wedging capacity.
+        let reopened = mgr.open_request_region(
+            "fail-close-1",
+            "query",
+            default_request_budget(),
+            TimestampNs(220),
+        )?;
+        let receipt = mgr.close_request_region(
+            reopened,
+            McpExecutionOutcome::Completed,
+            32,
+            false,
+            TimestampNs(230),
+        )?;
+        assert_eq!(receipt.terminal_outcome, CancelOutcome::Completed);
+        assert_eq!(mgr.active_request_count(), 0);
+        Ok(())
     }
 }

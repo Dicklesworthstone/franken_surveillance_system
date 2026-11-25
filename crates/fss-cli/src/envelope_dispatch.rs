@@ -179,6 +179,13 @@ pub struct DispatchRefusal {
     pub invalidated: Vec<String>,
 }
 
+struct RefusalEnvelopeMeta<'a> {
+    basis: &'a ContractBasis,
+    response_revision: u64,
+    equivalence_mode: EquivalenceMode,
+    post_execution: bool,
+}
+
 /// Typed, registry-validated operation payload compiled to exact native CLI argv tokens.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ValidatedOperationCommand {
@@ -359,13 +366,28 @@ impl UniversalEnvelopeDispatcher {
                 return self.build_refusal_outcome(
                     request,
                     ctx,
-                    &ctx.server_basis,
-                    response_rev,
+                    RefusalEnvelopeMeta {
+                        basis: &ctx.server_basis,
+                        response_revision: response_rev,
+                        equivalence_mode,
+                        post_execution: false,
+                    },
                     refusal,
-                    equivalence_mode,
-                    false,
                 );
             }
+        };
+
+        let pre_exec_meta = RefusalEnvelopeMeta {
+            basis: &agreed_basis,
+            response_revision: response_rev,
+            equivalence_mode,
+            post_execution: false,
+        };
+        let post_exec_meta = RefusalEnvelopeMeta {
+            basis: &agreed_basis,
+            response_revision: response_rev,
+            equivalence_mode,
+            post_execution: true,
         };
 
         if let (Some(req_anchor), Some(head_anchor)) =
@@ -373,15 +395,7 @@ impl UniversalEnvelopeDispatcher {
             && let Err(err) = refuse_stale_anchor(req_anchor, head_anchor)
         {
             let refusal = classify_basis_error(&err);
-            return self.build_refusal_outcome(
-                request,
-                ctx,
-                &agreed_basis,
-                response_rev,
-                refusal,
-                equivalence_mode,
-                false,
-            );
+            return self.build_refusal_outcome(request, ctx, pre_exec_meta, refusal);
         }
 
         if let (Some(expected_rev), Some(current_rev)) = (
@@ -392,8 +406,7 @@ impl UniversalEnvelopeDispatcher {
             return self.build_refusal_outcome(
                 request,
                 ctx,
-                &agreed_basis,
-                response_rev,
+                pre_exec_meta,
                 DispatchRefusal {
                     error_id: "ERR-PRECONDITION-STALE-001",
                     outcome: ResponseOutcome::Refused,
@@ -405,8 +418,6 @@ impl UniversalEnvelopeDispatcher {
                     ),
                     invalidated: vec![format!("workspace_revision:{expected_rev}")],
                 },
-                equivalence_mode,
-                false,
             );
         }
 
@@ -415,8 +426,7 @@ impl UniversalEnvelopeDispatcher {
             return self.build_refusal_outcome(
                 request,
                 ctx,
-                &agreed_basis,
-                response_rev,
+                pre_exec_meta,
                 DispatchRefusal {
                     error_id: "ERR-QUIESCENCE-001",
                     outcome: ResponseOutcome::Cancelled,
@@ -430,8 +440,6 @@ impl UniversalEnvelopeDispatcher {
                     detail: "request cancelled cleanly before native execution; zero side effects occurred".to_owned(),
                     invalidated: Vec::new(),
                 },
-                equivalence_mode,
-                false,
             );
         }
 
@@ -441,8 +449,7 @@ impl UniversalEnvelopeDispatcher {
             return self.build_refusal_outcome(
                 request,
                 ctx,
-                &agreed_basis,
-                response_rev,
+                pre_exec_meta,
                 DispatchRefusal {
                     error_id: "ERR-OP-TIMEOUT-001",
                     outcome: ResponseOutcome::Refused,
@@ -455,8 +462,6 @@ impl UniversalEnvelopeDispatcher {
                     ),
                     invalidated: Vec::new(),
                 },
-                equivalence_mode,
-                false,
             );
         }
 
@@ -464,8 +469,7 @@ impl UniversalEnvelopeDispatcher {
             return self.build_refusal_outcome(
                 request,
                 ctx,
-                &agreed_basis,
-                response_rev,
+                pre_exec_meta,
                 DispatchRefusal {
                     error_id: "ERR-BUDGET-EXHAUSTED-001",
                     outcome: ResponseOutcome::Refused,
@@ -475,8 +479,6 @@ impl UniversalEnvelopeDispatcher {
                     detail: "request budget has zero remaining tokens".to_owned(),
                     invalidated: Vec::new(),
                 },
-                equivalence_mode,
-                false,
             );
         }
 
@@ -487,8 +489,7 @@ impl UniversalEnvelopeDispatcher {
             return self.build_refusal_outcome(
                 request,
                 ctx,
-                &agreed_basis,
-                response_rev,
+                pre_exec_meta,
                 DispatchRefusal {
                     error_id: "ERR-AUTH-DENIED-001",
                     outcome: ResponseOutcome::Refused,
@@ -499,8 +500,6 @@ impl UniversalEnvelopeDispatcher {
                         .to_owned(),
                     invalidated: Vec::new(),
                 },
-                equivalence_mode,
-                false,
             );
         }
 
@@ -515,8 +514,7 @@ impl UniversalEnvelopeDispatcher {
             return self.build_refusal_outcome(
                 request,
                 ctx,
-                &agreed_basis,
-                response_rev,
+                pre_exec_meta,
                 DispatchRefusal {
                     error_id: "ERR-AUTH-DENIED-001",
                     outcome: ResponseOutcome::Refused,
@@ -530,8 +528,6 @@ impl UniversalEnvelopeDispatcher {
                     ),
                     invalidated: Vec::new(),
                 },
-                equivalence_mode,
-                false,
             );
         }
 
@@ -539,8 +535,7 @@ impl UniversalEnvelopeDispatcher {
             return self.build_refusal_outcome(
                 request,
                 ctx,
-                &agreed_basis,
-                response_rev,
+                pre_exec_meta,
                 DispatchRefusal {
                     error_id: err.stable_id(),
                     outcome: ResponseOutcome::Refused,
@@ -551,8 +546,6 @@ impl UniversalEnvelopeDispatcher {
                         .to_owned(),
                     invalidated: Vec::new(),
                 },
-                equivalence_mode,
-                false,
             );
         }
 
@@ -560,8 +553,7 @@ impl UniversalEnvelopeDispatcher {
             return self.build_refusal_outcome(
                 request,
                 ctx,
-                &agreed_basis,
-                response_rev,
+                pre_exec_meta,
                 DispatchRefusal {
                     error_id: "ERR-AUTH-DENIED-001",
                     outcome: ResponseOutcome::Refused,
@@ -571,8 +563,6 @@ impl UniversalEnvelopeDispatcher {
                     detail: EGRESS_CONTAINMENT_REFUSAL.to_owned(),
                     invalidated: Vec::new(),
                 },
-                equivalence_mode,
-                false,
             );
         }
 
@@ -580,8 +570,7 @@ impl UniversalEnvelopeDispatcher {
             return self.build_refusal_outcome(
                 request,
                 ctx,
-                &agreed_basis,
-                response_rev,
+                pre_exec_meta,
                 DispatchRefusal {
                     error_id: "ERR-AUTH-DENIED-001",
                     outcome: ResponseOutcome::Refused,
@@ -592,8 +581,6 @@ impl UniversalEnvelopeDispatcher {
                         .to_owned(),
                     invalidated: Vec::new(),
                 },
-                equivalence_mode,
-                false,
             );
         }
 
@@ -603,8 +590,7 @@ impl UniversalEnvelopeDispatcher {
             return self.build_refusal_outcome(
                 request,
                 ctx,
-                &agreed_basis,
-                response_rev,
+                pre_exec_meta,
                 DispatchRefusal {
                     error_id: "ERR-AUTH-DENIED-001",
                     outcome: ResponseOutcome::Refused,
@@ -618,8 +604,6 @@ impl UniversalEnvelopeDispatcher {
                     ),
                     invalidated: Vec::new(),
                 },
-                equivalence_mode,
-                false,
             );
         }
 
@@ -640,8 +624,7 @@ impl UniversalEnvelopeDispatcher {
                 return self.build_refusal_outcome(
                     request,
                     ctx,
-                    &agreed_basis,
-                    response_rev,
+                    pre_exec_meta,
                     DispatchRefusal {
                         error_id: "ERR-AGENT-PROTOCOL-001",
                         outcome: ResponseOutcome::Refused,
@@ -651,8 +634,6 @@ impl UniversalEnvelopeDispatcher {
                         detail,
                         invalidated: Vec::new(),
                     },
-                    equivalence_mode,
-                    false,
                 );
             }
         };
@@ -662,8 +643,7 @@ impl UniversalEnvelopeDispatcher {
             return self.build_refusal_outcome(
                 request,
                 ctx,
-                &agreed_basis,
-                response_rev,
+                pre_exec_meta,
                 DispatchRefusal {
                     error_id: "ERR-AGENT-PROTOCOL-001",
                     outcome: ResponseOutcome::Refused,
@@ -676,8 +656,6 @@ impl UniversalEnvelopeDispatcher {
                     ),
                     invalidated: Vec::new(),
                 },
-                equivalence_mode,
-                false,
             );
         };
         let region_key = format!("env-req:{}:{response_rev}", request.request_id());
@@ -692,8 +670,7 @@ impl UniversalEnvelopeDispatcher {
                 return self.build_refusal_outcome(
                     request,
                     ctx,
-                    &agreed_basis,
-                    response_rev,
+                    pre_exec_meta,
                     DispatchRefusal {
                         error_id: "ERR-OP-EXECUTION-FAILED-001",
                         outcome: ResponseOutcome::Error,
@@ -703,8 +680,6 @@ impl UniversalEnvelopeDispatcher {
                         detail: format!("request region admission refused: {err}"),
                         invalidated: Vec::new(),
                     },
-                    equivalence_mode,
-                    false,
                 );
             }
         };
@@ -725,8 +700,7 @@ impl UniversalEnvelopeDispatcher {
                 return self.build_refusal_outcome(
                     request,
                     ctx,
-                    &agreed_basis,
-                    response_rev,
+                    pre_exec_meta,
                     DispatchRefusal {
                         error_id: "ERR-AGENT-PROTOCOL-001",
                         outcome: ResponseOutcome::Refused,
@@ -739,8 +713,6 @@ impl UniversalEnvelopeDispatcher {
                         ),
                         invalidated: Vec::new(),
                     },
-                    equivalence_mode,
-                    false,
                 );
             }
         };
@@ -763,8 +735,7 @@ impl UniversalEnvelopeDispatcher {
             return self.build_refusal_outcome(
                 request,
                 ctx,
-                &agreed_basis,
-                response_rev,
+                post_exec_meta,
                 DispatchRefusal {
                     error_id: "ERR-AUTH-DENIED-001",
                     outcome: ResponseOutcome::Refused,
@@ -774,8 +745,6 @@ impl UniversalEnvelopeDispatcher {
                     detail: EGRESS_CONTAINMENT_REFUSAL.to_owned(),
                     invalidated: Vec::new(),
                 },
-                equivalence_mode,
-                true,
             );
         }
 
@@ -799,8 +768,7 @@ impl UniversalEnvelopeDispatcher {
                 return self.build_refusal_outcome(
                     request,
                     ctx,
-                    &agreed_basis,
-                    response_rev,
+                    post_exec_meta,
                     DispatchRefusal {
                         error_id: "ERR-OP-EXECUTION-FAILED-001",
                         outcome: ResponseOutcome::Error,
@@ -812,8 +780,6 @@ impl UniversalEnvelopeDispatcher {
                         ),
                         invalidated: Vec::new(),
                     },
-                    equivalence_mode,
-                    true,
                 );
             }
         };
@@ -831,8 +797,7 @@ impl UniversalEnvelopeDispatcher {
                     return self.build_refusal_outcome(
                         request,
                         ctx,
-                        &agreed_basis,
-                        response_rev,
+                        post_exec_meta,
                         DispatchRefusal {
                             error_id: "ERR-AGENT-PROTOCOL-001",
                             outcome: ResponseOutcome::Error,
@@ -842,8 +807,6 @@ impl UniversalEnvelopeDispatcher {
                             detail: format!("native CLI JSON envelope projection failed: {err}"),
                             invalidated: Vec::new(),
                         },
-                        equivalence_mode,
-                        true,
                     );
                 }
             };
@@ -889,12 +852,15 @@ impl UniversalEnvelopeDispatcher {
         &self,
         request: &AgentRequestEnvelope,
         ctx: &DispatchContext,
-        basis: &ContractBasis,
-        response_revision: u64,
+        meta: RefusalEnvelopeMeta<'_>,
         refusal: DispatchRefusal,
-        equivalence_mode: EquivalenceMode,
-        post_execution: bool,
     ) -> UniversalDispatchOutcome {
+        let RefusalEnvelopeMeta {
+            basis,
+            response_revision,
+            equivalence_mode,
+            post_execution,
+        } = meta;
         let anchor = ctx
             .current_anchor
             .clone()
@@ -1485,6 +1451,20 @@ pub fn validate_and_compile_operation_payload(
                 OsString::from(principal),
             ]);
             if let Some(close_id) = opt_str(obj, "closePlanId")? {
+                forbid_conflicting_keys(
+                    obj,
+                    &[
+                        "intent",
+                        "eventId",
+                        "relay",
+                        "path",
+                        "plaintextApproval",
+                        "deadlineMs",
+                        "caseId",
+                        "approve",
+                    ],
+                    "plan close mode",
+                )?;
                 argv.extend([OsString::from("--close"), OsString::from(close_id)]);
             } else {
                 let intent = req_str(obj, "intent")?;
@@ -1537,6 +1517,7 @@ pub fn validate_and_compile_operation_payload(
                 OsString::from(principal),
             ]);
             if let Some(reconcile) = opt_str(obj, "reconcile")? {
+                forbid_conflicting_keys(obj, &["planId"], "commit reconcile mode")?;
                 let op_id = req_str(obj, "operationId")?;
                 let evidence = req_str(obj, "evidence")?;
                 let statement = req_str(obj, "statement")?;
@@ -1554,6 +1535,11 @@ pub fn validate_and_compile_operation_payload(
                     argv.extend([OsString::from("--approve"), OsString::from(approve)]);
                 }
             } else {
+                forbid_conflicting_keys(
+                    obj,
+                    &["operationId", "evidence", "statement"],
+                    "commit plan mode",
+                )?;
                 let plan_id = req_str(obj, "planId")?;
                 let approve = req_str(obj, "approve")?;
                 argv.extend([
@@ -1635,6 +1621,7 @@ pub fn validate_and_compile_operation_payload(
                 OsString::from(principal),
             ]);
             if let Some(event_id) = opt_str(obj, "eventId")? {
+                forbid_conflicting_keys(obj, &["sessionId", "learningRoot"], "event explain mode")?;
                 argv.extend([OsString::from("--event-id"), OsString::from(event_id)]);
                 if let Some(q) = opt_str(obj, "question")? {
                     argv.extend([OsString::from("--question"), OsString::from(q)]);
@@ -1652,6 +1639,17 @@ pub fn validate_and_compile_operation_payload(
                     argv.extend([OsString::from("--at"), OsString::from(at)]);
                 }
             } else {
+                forbid_conflicting_keys(
+                    obj,
+                    &[
+                        "question",
+                        "fromRevisionDigest",
+                        "toRevisionDigest",
+                        "custody",
+                        "at",
+                    ],
+                    "learning-root explain mode",
+                )?;
                 let sid = req_str(obj, "sessionId")?;
                 let lr = req_str(obj, "learningRoot")?;
                 argv.extend([
@@ -1734,6 +1732,7 @@ pub fn validate_and_compile_operation_payload(
         }
         AgentOperation::Doctor => {
             check_allowed_keys(obj, &["schema", "diagnosticsScope"])?;
+            let _ = opt_str(obj, "diagnosticsScope")?;
             argv.extend([
                 OsString::from("doctor"),
                 OsString::from("--json"),
@@ -1755,6 +1754,23 @@ fn check_allowed_keys(obj: &BTreeMap<String, Value>, allowed: &[&str]) -> Result
     for key in obj.keys() {
         if !allowed.contains(&key.as_str()) {
             return Err(format!("unknown payload field '{key}' refused fail-closed"));
+        }
+    }
+    Ok(())
+}
+
+fn forbid_conflicting_keys(
+    obj: &BTreeMap<String, Value>,
+    forbidden: &[&str],
+    mode: &str,
+) -> Result<(), String> {
+    for key in forbidden {
+        if let Some(val) = obj.get(*key)
+            && !matches!(val, Value::Null)
+        {
+            return Err(format!(
+                "conflicting payload field '{key}' is not permitted in {mode}"
+            ));
         }
     }
     Ok(())
@@ -1984,11 +2000,13 @@ mod tests {
         let pre = dispatcher.build_refusal_outcome(
             &req,
             &ctx,
-            &basis,
-            1,
+            RefusalEnvelopeMeta {
+                basis: &basis,
+                response_revision: 1,
+                equivalence_mode: EquivalenceMode::CanonicalSemanticClonedRoots,
+                post_execution: false,
+            },
             refusal.clone(),
-            EquivalenceMode::CanonicalSemanticClonedRoots,
-            false,
         );
         let pre_env = pre
             .typed_refusal_envelope
@@ -2007,11 +2025,13 @@ mod tests {
         let post = dispatcher.build_refusal_outcome(
             &req,
             &ctx,
-            &basis,
-            2,
+            RefusalEnvelopeMeta {
+                basis: &basis,
+                response_revision: 2,
+                equivalence_mode: EquivalenceMode::CanonicalSemanticClonedRoots,
+                post_execution: true,
+            },
             refusal,
-            EquivalenceMode::CanonicalSemanticClonedRoots,
-            true,
         );
         let post_env = post
             .typed_refusal_envelope
@@ -2025,6 +2045,108 @@ mod tests {
         assert_eq!(
             post_env.execution_boundary.preserved_truth,
             vec!["native_execution_invoked_before_post_exec_refusal".to_owned()]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn validate_and_compile_refuses_mode_conflicts_and_bad_doctor_scope()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = PathBuf::from("/nonexistent-fss-unit-root");
+        let principal = "principal:test";
+
+        // Doctor accepts valid/null diagnosticsScope but refuses empty or non-string values.
+        assert!(
+            validate_and_compile_operation_payload(
+                AgentOperation::Doctor,
+                AgentOperation::Doctor.request_payload_schema(),
+                r#"{"schema":"fss.agent_query_plan.v1","diagnosticsScope":"full"}"#,
+                &root,
+                principal,
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_and_compile_operation_payload(
+                AgentOperation::Doctor,
+                AgentOperation::Doctor.request_payload_schema(),
+                r#"{"schema":"fss.agent_query_plan.v1","diagnosticsScope":null}"#,
+                &root,
+                principal,
+            )
+            .is_ok()
+        );
+        for bad in [
+            r#"{"schema":"fss.agent_query_plan.v1","diagnosticsScope":""}"#,
+            r#"{"schema":"fss.agent_query_plan.v1","diagnosticsScope":123}"#,
+            r#"{"schema":"fss.agent_query_plan.v1","diagnosticsScope":{"nested":true}}"#,
+        ] {
+            assert!(
+                validate_and_compile_operation_payload(
+                    AgentOperation::Doctor,
+                    AgentOperation::Doctor.request_payload_schema(),
+                    bad,
+                    &root,
+                    principal,
+                )
+                .is_err()
+            );
+        }
+
+        // Plan close mode refuses conflicting create-plan fields.
+        assert!(
+            validate_and_compile_operation_payload(
+                AgentOperation::Plan,
+                AgentOperation::Plan.request_payload_schema(),
+                r#"{"schema":"fss.agent_objective_contract.v1","sessionId":"sess:1","closePlanId":"plan:1","intent":"export"}"#,
+                &root,
+                principal,
+            )
+            .is_err()
+        );
+
+        // Commit reconcile mode refuses planId, and commit plan mode refuses reconcile fields.
+        assert!(
+            validate_and_compile_operation_payload(
+                AgentOperation::Commit,
+                AgentOperation::Commit.request_payload_schema(),
+                r#"{"schema":"fss.agent_control_plan.v1","reconcile":"confirmed","operationId":"op:1","evidence":"ev:1","statement":"ok","planId":"plan:1"}"#,
+                &root,
+                principal,
+            )
+            .is_err()
+        );
+        assert!(
+            validate_and_compile_operation_payload(
+                AgentOperation::Commit,
+                AgentOperation::Commit.request_payload_schema(),
+                r#"{"schema":"fss.agent_control_plan.v1","planId":"plan:1","approve":"sha256:1111111111111111111111111111111111111111111111111111111111111111","operationId":"op:1"}"#,
+                &root,
+                principal,
+            )
+            .is_err()
+        );
+
+        // Explain event mode refuses learning-root fields, and learning-root mode refuses event fields.
+        assert!(
+            validate_and_compile_operation_payload(
+                AgentOperation::Explain,
+                AgentOperation::Explain.request_payload_schema(),
+                r#"{"schema":"fss.agent_query_plan.v1","eventId":"ev:1","learningRoot":"/tmp/lr"}"#,
+                &root,
+                principal,
+            )
+            .is_err()
+        );
+        assert!(
+            validate_and_compile_operation_payload(
+                AgentOperation::Explain,
+                AgentOperation::Explain.request_payload_schema(),
+                r#"{"schema":"fss.agent_query_plan.v1","sessionId":"sess:1","learningRoot":"/tmp/lr","question":"why"}"#,
+                &root,
+                principal,
+            )
+            .is_err()
         );
         Ok(())
     }
