@@ -176,7 +176,14 @@ run_follow() {
   cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --bin fss-mcp || status=1
   cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --test follow_cli_contract || status=1
   cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --test follow_subscription_cli_contract || status=1
-  cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-cli --test session_cli_contract --test mcp_cli_contract --test mcp_session_lifecycle_contract --test investigate_cli_contract --test mcp_investigation_contract --test mcp_coordination_contract --test work_claim_cli_contract --test finding_cli_contract --test mcp_control_contract --test agent_effect_cli_contract --test mcp_feedback_contract || status=1
+  cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-cli --test session_cli_contract --test mcp_cli_contract --test mcp_session_lifecycle_contract --test investigate_cli_contract --test mcp_investigation_contract --test mcp_coordination_contract --test work_claim_cli_contract --test finding_cli_contract --test mcp_control_contract --test agent_effect_cli_contract --test mcp_feedback_contract --test fss_177_mcp_request_regions_contract --test fss_242_universal_envelope_dispatch || status=1
+  return "${status}"
+}
+
+run_adapter_protocols() {
+  local status=0
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-tutk --lib --test crypto_contract --test digest_contract --test field_contract --test wire_contract || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-tuya --test client_sim_contract --test crypto_contract --test sim_contract --test wire_contract || status=1
   return "${status}"
 }
 
@@ -321,6 +328,7 @@ case "${STAGE}" in
   localization) run_localization ;;
   dwell) run_dwell ;;
   follow) run_follow ;;
+  adapter-protocols) run_adapter_protocols ;;
   fmt-follow) run_fmt_follow ;;
   fmt-localization) run_fmt_localization ;;
   fmt-liveness) run_fmt_liveness ;;
@@ -332,6 +340,7 @@ case "${STAGE}" in
       run_hydration run_qsr_parity run_review run_onvif_metadata run_activity \
       run_export run_status run_doctor run_deployment_session run_writer_recovery \
       run_discovery_liveness run_localization run_dwell run_follow \
+      run_adapter_protocols \
       run_fmt_follow run_fmt_localization run_fmt_liveness run_fmt_dwell; do
       "$fn" || overall=1
     done

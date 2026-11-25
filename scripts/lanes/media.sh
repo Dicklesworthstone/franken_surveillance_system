@@ -143,6 +143,7 @@ check_file 2 bad-units-no-params crates/fss-container/tests/fixtures/fragmented_
   --test fss_124_h264_admitted_profile_subset \
   --test fss_125_adversarial_corpus_minimizer \
   --test hostile_input \
+  --test malformed_media_gauntlet \
   --test poc_type1 \
   --test poc_type1_rtp \
   --test real_stream_contract
@@ -154,6 +155,8 @@ check_file 2 bad-units-no-params crates/fss-container/tests/fixtures/fragmented_
   --test dependent_rasl \
   --test dependent_segments \
   --test fss_125_adversarial_corpus_minimizer \
+  --test hostile_input \
+  --test malformed_media_gauntlet \
   --test tiles
 "${RUN[@]}" cargo --offline test -q -p fss-codec-mjpeg \
   --test bounded_mjpeg_vertical_slice_contract \
@@ -161,6 +164,8 @@ check_file 2 bad-units-no-params crates/fss-container/tests/fixtures/fragmented_
   --test fss_125_adversarial_corpus_minimizer \
   --test http_contract \
   --test http_mjpeg_contract \
+  --test jpeg_contract \
+  --test malformed_media_gauntlet \
   --test multipart_contract \
   --test progressive_contract \
   --test rgb_contract \
