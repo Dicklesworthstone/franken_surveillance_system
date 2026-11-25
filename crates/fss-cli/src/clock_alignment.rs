@@ -22,12 +22,19 @@ pub const MAX_INPUT_BYTES: usize = 1024 * 1024;
 /// Maximum complete standalone or embedded replay response, including final newline.
 pub const MAX_REPORT_BYTES: usize = 8 * 1024 * 1024;
 
+/// Typed clock-alignment admission or evaluation failure.
 #[derive(Debug)]
 pub struct Failure {
+    /// Registered stable error identifier (`ERR-CLOCK-ALIGNMENT-*`).
     pub code: &'static str,
+    /// Human-readable diagnostic detail without unredacted source payloads.
     pub detail: String,
 }
+
+/// Convenience result alias for clock-alignment admission and replay operations.
 pub type Result<T> = std::result::Result<T, Failure>;
+
+/// Constructs a typed [`Failure`] mapping a short error category to its registered error code.
 pub fn failure(code: &'static str, detail: impl Into<String>) -> Failure {
     let code = match code {
         "input" => "ERR-CLOCK-ALIGNMENT-INPUT-001",
@@ -48,6 +55,9 @@ pub fn failure(code: &'static str, detail: impl Into<String>) -> Failure {
 fn analyze(bytes: &[u8], expected: ContentDigest, work_limit: u64) -> Result<(String, bool)> {
     analyze_with_probe(bytes, expected, work_limit, &|| false)
 }
+
+/// Validates digest-pinned clock-alignment input bytes and executes bounded replay with a
+/// cooperative cancellation probe, returning the canonical JSON report and support status.
 pub fn analyze_with_probe(
     bytes: &[u8],
     expected: ContentDigest,

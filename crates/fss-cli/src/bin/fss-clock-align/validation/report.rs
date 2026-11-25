@@ -145,6 +145,11 @@ fn scan(
     out.raw("}", work)
 }
 
+struct RenderOptions {
+    output_limit: usize,
+    replay: bool,
+}
+
 pub(super) fn render(
     query: &Query,
     evaluated: &ClockValidationReport,
@@ -160,8 +165,10 @@ pub(super) fn render(
         work_limit,
         input_bytes,
         work,
-        MAX_REPORT_BYTES,
-        false,
+        RenderOptions {
+            output_limit: MAX_REPORT_BYTES,
+            replay: false,
+        },
     )
 }
 
@@ -172,9 +179,12 @@ fn render_bounded(
     work_limit: u64,
     input_bytes: usize,
     work: &mut WorkBudget<'_>,
-    output_limit: usize,
-    replay: bool,
+    options: RenderOptions,
 ) -> Result<String> {
+    let RenderOptions {
+        output_limit,
+        replay,
+    } = options;
     let response_schema = if replay {
         "fss.clock_validation_replay_response.v1"
     } else {
@@ -421,8 +431,10 @@ pub(super) fn render_with_limit(
         work_limit,
         input_bytes,
         work,
-        output_limit,
-        false,
+        RenderOptions {
+            output_limit,
+            replay: false,
+        },
     )
 }
 
@@ -441,7 +453,9 @@ pub(super) fn render_replay(
         available_work,
         input_bytes,
         work,
-        MAX_REPORT_BYTES,
-        true,
+        RenderOptions {
+            output_limit: MAX_REPORT_BYTES,
+            replay: true,
+        },
     )
 }

@@ -602,17 +602,22 @@ impl RetainedSupervisorReport {
     }
 }
 
+struct ObservationWindow<'a> {
+    label: &'a str,
+    start: u64,
+    end: u64,
+}
+
 fn resolve(
     event: &PackageEvent,
     camera: &RetainedCameraSpec,
     selector: &RetainedObservationSelector,
-    label: &str,
-    start: u64,
-    end: u64,
+    window: ObservationWindow<'_>,
     deployment: &ReferenceDeployment,
     clocks: &mut SourceClocks,
     cx: &ReplayCx,
 ) -> Result<RetainedSupervisorObservation> {
+    let ObservationWindow { label, start, end } = window;
     let report = event.report();
     let record = report.retained().record();
     if record.package_digest != camera.package_digest
@@ -869,9 +874,11 @@ pub fn run_retained_supervisor(
                 event,
                 camera,
                 selector,
-                &spec.label,
-                spec.start_ns,
-                window.end_ns,
+                ObservationWindow {
+                    label: &spec.label,
+                    start: spec.start_ns,
+                    end: window.end_ns,
+                },
                 deployment,
                 &mut clocks,
                 cx,

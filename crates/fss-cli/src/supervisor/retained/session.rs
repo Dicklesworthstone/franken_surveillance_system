@@ -47,6 +47,7 @@ pub enum NativeSupervisionRequest {
 }
 
 impl NativeSupervisionRequest {
+    /// Returns the underlying immutable retained supervisor plan template.
     pub fn template(&self) -> &RetainedSupervisorPlan {
         match self {
             Self::Event(request) => request.template(),
@@ -54,6 +55,7 @@ impl NativeSupervisionRequest {
         }
     }
 
+    /// Returns the canonical digest identifying this registered supervision request.
     pub fn digest(&self) -> ContentDigest {
         match self {
             Self::Event(request) => request.digest(),
@@ -61,6 +63,7 @@ impl NativeSupervisionRequest {
         }
     }
 
+    /// Returns a cloned request scoped to the supplied deployment `authority` state root.
     pub fn for_authority(
         &self,
         authority: ContentDigest,
@@ -71,6 +74,7 @@ impl NativeSupervisionRequest {
         }
     }
 
+    /// Returns a cloned request restricted to the first `count` cumulative supervision windows.
     pub fn for_window_prefix(
         &self,
         count: usize,
@@ -81,6 +85,7 @@ impl NativeSupervisionRequest {
         }
     }
 
+    /// Returns the registered JSON schema identifier for reports emitted by this dialect.
     pub const fn report_schema(&self) -> &'static str {
         match self {
             Self::Event(_) => RETAINED_DISCOVERY_REPORT_SCHEMA,
@@ -88,6 +93,7 @@ impl NativeSupervisionRequest {
         }
     }
 
+    /// Returns the JSON field name carrying the pinned authority root in this dialect's report.
     pub const fn report_authority_field(&self) -> &'static str {
         match self {
             Self::Event(_) => "expected_authority_root",
@@ -187,6 +193,7 @@ impl SupervisionRecoveryControl for RecoveryControl<'_> {
     }
 }
 
+/// Derives a request scoped to `authority` and an optional cumulative window prefix `count`.
 pub fn scoped_request(
     original: &NativeSupervisionRequest,
     authority: ContentDigest,
@@ -502,7 +509,7 @@ pub fn execute_native_supervision(
     request: &NativeSupervisionRequest,
     existing_only: bool,
     cx: &ReplayCx,
-) -> Result<SupervisionSessionDelivery, SupervisionSessionFailure> {
+) -> Result<SupervisionSessionDelivery, Box<SupervisionSessionFailure>> {
     let context = root.session_context();
     let root = context.root();
     let orient_limits = native_session_limits(command, request)?;
@@ -518,10 +525,8 @@ pub fn execute_native_supervision(
     };
     if existing_only {
         supervise_existing_session(context, principal, command, &orient_limits, &mut evaluator)
-            .map_err(|failure| *failure)
     } else {
         supervise_session(context, principal, command, &orient_limits, &mut evaluator)
-            .map_err(|failure| *failure)
     }
 }
 
@@ -534,7 +539,7 @@ pub fn execute_native_supervision_at(
     request: &NativeSupervisionRequest,
     expected_subscription_state: ContentDigest,
     cx: &ReplayCx,
-) -> Result<GuardedSupervisionDelivery, SupervisionSessionFailure> {
+) -> Result<GuardedSupervisionDelivery, Box<SupervisionSessionFailure>> {
     let context = root.session_context();
     let root = context.root();
     let orient_limits = native_session_limits(command, request)?;
@@ -556,13 +561,12 @@ pub fn execute_native_supervision_at(
         &orient_limits,
         &mut evaluator,
     )
-    .map_err(|failure| *failure)
 }
 
 fn native_session_limits(
     command: &SupervisionSessionRequest,
     request: &NativeSupervisionRequest,
-) -> Result<OrientLimits, SupervisionSessionFailure> {
+) -> Result<OrientLimits, Box<SupervisionSessionFailure>> {
     let limits = request.template().spec().limits;
     let valid = NativeSupervisionRequest::from_configuration(
         &command.registration.configuration,
@@ -573,7 +577,7 @@ fn native_session_limits(
         && command.registration.max_read_attempts == limits.max_read_attempts
         && command.registration.max_report_bytes == limits.max_report_bytes;
     if !valid {
-        return Err(SupervisionSessionFailure {
+        return Err(Box::new(SupervisionSessionFailure {
             error: SupervisionSessionError::InvalidRequest,
             head: None,
             attempts_reserved: 0,
@@ -582,7 +586,7 @@ fn native_session_limits(
             configured_windows: None,
             advanced: None,
             journal_may_have_changed: false,
-        });
+        }));
     }
     Ok(OrientLimits {
         max_journal_bytes: limits.max_journal_bytes,

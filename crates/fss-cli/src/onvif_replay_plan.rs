@@ -258,7 +258,7 @@ impl ReplayHandoff {
             {
                 return Err(ERR_ONVIF_REPLAY_HANDOFF);
             }
-            for pair in chunk.as_bytes().chunks_exact(2) {
+            for pair in chunk.as_bytes().as_chunks::<2>().0 {
                 let digit = |byte: u8| match byte {
                     b'0'..=b'9' => Ok(byte - b'0'),
                     b'a'..=b'f' => Ok(byte - b'a' + 10),

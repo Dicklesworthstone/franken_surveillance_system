@@ -24,7 +24,9 @@ pub(super) fn policy(request: &ReplayRequest) -> &'static str {
 
 pub(crate) fn reject_wrapped(args: &[OsString]) -> Result<(), &'static str> {
     if args
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .any(|pair| pair[0] == "--replay-start" || pair[0] == "--replay-end")
     {
         return Err(

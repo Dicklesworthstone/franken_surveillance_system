@@ -2748,38 +2748,32 @@ pub(crate) fn execute_explain_with_time(
                     );
                 }
             }
-            if args.score_calibration.is_some() {
-                if let Err(error) = fusion::augment(&mut support, &explanation, args) {
-                    return rendered(
-                        fusion::refusal(
-                            &orientation,
-                            &explanation,
-                            request_digest,
-                            &support,
-                            &error,
-                        ),
-                        ExitIdentity::AGENT_REFUSED,
-                        "explain",
-                        &args.root,
-                    );
-                }
+            if args.score_calibration.is_some()
+                && let Err(error) = fusion::augment(&mut support, &explanation, args)
+            {
+                return rendered(
+                    fusion::refusal(&orientation, &explanation, request_digest, &support, &error),
+                    ExitIdentity::AGENT_REFUSED,
+                    "explain",
+                    &args.root,
+                );
             }
-            if let Some(scope) = &historical {
-                if scope.augment(&mut support).is_err() {
-                    return rendered(
-                        evidence::refusal(
-                            &orientation,
-                            &explanation,
-                            request_digest,
-                            ERR_AGENT_CONTEXT_INCOMPLETE,
-                            args.view,
-                            token_limit,
-                        ),
-                        ExitIdentity::AGENT_REFUSED,
-                        "explain",
-                        &args.root,
-                    );
-                }
+            if let Some(scope) = &historical
+                && scope.augment(&mut support).is_err()
+            {
+                return rendered(
+                    evidence::refusal(
+                        &orientation,
+                        &explanation,
+                        request_digest,
+                        ERR_AGENT_CONTEXT_INCOMPLETE,
+                        args.view,
+                        token_limit,
+                    ),
+                    ExitIdentity::AGENT_REFUSED,
+                    "explain",
+                    &args.root,
+                );
             }
             let response = explanation_response(
                 &orientation,

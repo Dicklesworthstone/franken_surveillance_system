@@ -242,32 +242,29 @@ pub(super) fn execute(
         acknowledge: scope.acknowledge,
     };
     let limits = OrientLimits::default();
-    let wait = match args
-        .wait_ms
-        .map(|milliseconds| {
-            FollowSessionWaitBinding::new(
-                &args.root,
-                args.principal.clone(),
-                request.clone(),
-                limits,
-                milliseconds,
-                MAX_FOLLOW_WAIT_READS,
-            )
-        })
-        .transpose()
-    {
-        Ok(wait) => wait,
-        Err(_) => {
-            return (
-                execution_diagnostic(
-                    "follow",
-                    &args.root,
-                    crate::ERR_CLI_MALFORMED_VALUE,
+    let wait = match args.wait_ms {
+        Some(milliseconds) => match FollowSessionWaitBinding::new(
+            &args.root,
+            args.principal.clone(),
+            request.clone(),
+            limits,
+            milliseconds,
+            MAX_FOLLOW_WAIT_READS,
+        ) {
+            Ok(wait) => Some(wait),
+            Err(_) => {
+                return (
+                    execution_diagnostic(
+                        "follow",
+                        &args.root,
+                        crate::ERR_CLI_MALFORMED_VALUE,
+                        ExitIdentity::AGENT_REFUSED,
+                    ),
                     ExitIdentity::AGENT_REFUSED,
-                ),
-                ExitIdentity::AGENT_REFUSED,
-            );
-        }
+                );
+            }
+        },
+        None => None,
     };
     let mut control = LocalControl {
         root: &args.root,
