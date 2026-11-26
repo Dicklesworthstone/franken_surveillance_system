@@ -191,6 +191,25 @@ run_core_contracts() {
   cargo "${TOOLCHAIN}" test --locked --offline -p fss-core --lib --tests
 }
 
+run_runtime_contracts() {
+  local status=0
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-runtime \
+    --test asupersync_admission_contract \
+    --test authority_scope_contract \
+    --test cancellation_completion_contract \
+    --test drained_blocking_contract \
+    --test durable_effect_contract \
+    --test effect_authority_contract \
+    --test effect_proof_contract \
+    --test formal_001_region_closure_conformance \
+    --test fss_057_live_preview_fanout_contract \
+    --test lease_contract \
+    --test owned_execution_contract || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-codec-mjpeg \
+    --test rtsp_jpeg_contract || status=1
+  return "${status}"
+}
+
 run_fmt_follow() {
   rustup run "${TOOLCHAIN_CHANNEL}" rustfmt --check --edition 2024 --config skip_children=true \
     crates/fss-object/src/lib.rs \
@@ -334,6 +353,7 @@ case "${STAGE}" in
   follow) run_follow ;;
   adapter-protocols) run_adapter_protocols ;;
   core-contracts) run_core_contracts ;;
+  runtime-contracts) run_runtime_contracts ;;
   fmt-follow) run_fmt_follow ;;
   fmt-localization) run_fmt_localization ;;
   fmt-liveness) run_fmt_liveness ;;
@@ -345,7 +365,7 @@ case "${STAGE}" in
       run_hydration run_qsr_parity run_review run_onvif_metadata run_activity \
       run_export run_status run_doctor run_deployment_session run_writer_recovery \
       run_discovery_liveness run_localization run_dwell run_follow \
-      run_adapter_protocols run_core_contracts \
+      run_adapter_protocols run_core_contracts run_runtime_contracts \
       run_fmt_follow run_fmt_localization run_fmt_liveness run_fmt_dwell; do
       "$fn" || overall=1
     done
