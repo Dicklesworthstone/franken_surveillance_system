@@ -11,7 +11,7 @@ use fss_tuya::client::{ClientError, Proto, TuyaClient};
 use fss_tuya::sim::{HomebaseSim, ModelFixture, SimConfig, SimEvent};
 use fss_tuya::wire::{self, WireError, cmd};
 
-
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 const KEY: [u8; 16] = *b"fss_sim_test_key"; // == SimConfig::test_key()
 const WRONG: [u8; 16] = *b"wrongwrongwrong0";
@@ -24,56 +24,60 @@ fn iv(n: u8) -> [u8; 12] {
 }
 
 /// Drives a full negotiation between client and simulator.
-fn negotiate(client: &mut TuyaClient, sim: &mut HomebaseSim, key: [u8; 16]) {
+fn negotiate(client: &mut TuyaClient, sim: &mut HomebaseSim, key: [u8; 16]) -> TestResult {
     let f3 = client.start_session(NONCE, iv(1));
     let resp = sim.handle(&f3);
     assert_eq!(resp.len(), 1, "sim answers cmd3");
-    let f5 = client.negotiate_finish(&resp[0], iv(2)).expect("negotiate_finish: {e}");
+    let f5 = client.negotiate_finish(&resp[0], iv(2))?;
     let ack = sim.handle(&f5);
     assert!(ack.is_empty(), "device does not ACK finish");
     assert!(client.is_established());
     assert!(sim.is_established());
     let _ = key;
+    Ok(())
 }
 
 #[test]
-fn full_session_client_against_simulator() {
+fn full_session_client_against_simulator() -> TestResult {
     let mut client = TuyaClient::new(KEY, Proto::V35);
     let mut sim = HomebaseSim::new(SimConfig::v35_homebase());
-    negotiate(&mut client, &mut sim, KEY);
+    negotiate(&mut client, &mut sim, KEY)?;
 
     // Key agreement is proven behaviorally below: every post-negotiation
     // frame round-trips through AES-GCM under the derived session key —
     // any derivation mismatch would fail tag verification on both ends.
 
     // Heartbeat round-trip.
-    let hb = client.heartbeat(iv(3)).expect("heartbeat: {e}");
+    let hb = client.heartbeat(iv(3))?;
     let resp = sim.handle(&hb);
     assert_eq!(resp.len(), 1);
-    let inbound = client.handle(&resp[0]).expect("heartbeat inbound: {e}");
+    let inbound = client.handle(&resp[0])?;
     assert_eq!(inbound.cmd, cmd::HEART_BEAT);
 
     // dp_query round-trip: fixture dps JSON comes back intact.
-    let q = client.dp_query(iv(4)).expect("dp_query: {e}");
+    let q = client.dp_query(iv(4))?;
     let resp = sim.handle(&q);
     assert_eq!(resp.len(), 1);
-    let inbound = client.handle(&resp[0]).expect("dp_query inbound: {e}");
+    let inbound = client.handle(&resp[0])?;
     assert_eq!(inbound.cmd, cmd::STATUS);
-    assert_eq!(inbound.payload, ModelFixture::AosuHomebase.dps_json().as_bytes());
+    assert_eq!(
+        inbound.payload,
+        ModelFixture::AosuHomebase.dps_json().as_bytes()
+    );
 
     // Control round-trip with echo ACK.
-    let ctl = client.control(b"{\"dps\":{\"101\":\"disarmed\"}}", iv(5)).expect("control: {e}");
+    let ctl = client.control(b"{\"dps\":{\"101\":\"disarmed\"}}", iv(5))?;
     let resp = sim.handle(&ctl);
     assert_eq!(resp.len(), 1);
-    let inbound = client.handle(&resp[0]).expect("control inbound: {e}");
+    let inbound = client.handle(&resp[0])?;
     // 3.5 dialect: CONTROL_NEW on the wire; the sim's ACK echoes under the
     // same command, with the 15-byte version header stripped on receipt.
     assert_eq!(inbound.cmd, cmd::CONTROL_NEW);
     assert_eq!(inbound.payload, b"{\"dps\":{\"101\":\"disarmed\"}}");
 
     // Unsolicited event from the device decodes on the client.
-    let ev = sim.event_motion_status().expect("event frame");
-    let inbound = client.handle(&ev).expect("event inbound");
+    let ev = sim.event_motion_status().ok_or("missing event frame")?;
+    let inbound = client.handle(&ev)?;
     assert_eq!(inbound.cmd, cmd::STATUS);
     assert!(String::from_utf8_lossy(&inbound.payload).contains("motion"));
 
@@ -88,23 +92,29 @@ fn full_session_client_against_simulator() {
     ] {
         assert!(sim.events().contains(&expected), "missing {expected:?}");
     }
+    Ok(())
 }
 
 #[test]
-fn heartbeat_ack_payload_is_empty_with_retcode_zero() {
+fn heartbeat_ack_payload_is_empty_with_retcode_zero() -> TestResult {
     // Regression: device 6699 responses always embed a 4-byte retcode; the
     // client must strip it. A retcode-only ACK (4 raw bytes) must surface as
     // empty payload + Some(0), never as a 4-byte pseudo-payload.
     let mut client = TuyaClient::new(KEY, Proto::V35);
     let mut sim = HomebaseSim::new(SimConfig::v35_homebase());
-    negotiate(&mut client, &mut sim, KEY);
-    let hb = client.heartbeat(iv(3)).expect("heartbeat");
+    negotiate(&mut client, &mut sim, KEY)?;
+    let hb = client.heartbeat(iv(3))?;
     let resp = sim.handle(&hb);
     assert_eq!(resp.len(), 1);
-    let inbound = client.handle(&resp[0]).expect("inbound");
+    let inbound = client.handle(&resp[0])?;
     assert_eq!(inbound.cmd, cmd::HEART_BEAT);
     assert_eq!(inbound.retcode, Some(0));
-    assert!(inbound.payload.is_empty(), "retcode stripped: {:?}", inbound.payload);
+    assert!(
+        inbound.payload.is_empty(),
+        "retcode stripped: {:?}",
+        inbound.payload
+    );
+    Ok(())
 }
 
 #[test]
@@ -134,7 +144,10 @@ fn device_proof_tamper_is_detected() {
         *b ^= 0x01;
     }
     let r = client.negotiate_finish(&bad, iv(2));
-    assert!(matches!(r, Err(ClientError::Wire(WireError::GcmAuth))), "{r:?}");
+    assert!(
+        matches!(r, Err(ClientError::Wire(WireError::GcmAuth))),
+        "{r:?}"
+    );
     assert!(!client.is_established());
 }
 
@@ -148,34 +161,37 @@ fn session_commands_require_session() {
     assert_eq!(r, Err(ClientError::NoPendingNegotiation));
 }
 
-
 #[test]
-fn proto_34_full_session() {
+fn proto_34_full_session() -> TestResult {
     let mut cfg = SimConfig::v35_homebase();
     cfg.proto = fss_tuya::sim::Proto::V34;
     let mut sim = HomebaseSim::new(cfg);
     let mut client = TuyaClient::new(KEY, Proto::V34);
-    negotiate(&mut client, &mut sim, KEY);
+    negotiate(&mut client, &mut sim, KEY)?;
 
-    let q = client.dp_query(iv(4)).expect("dp_query: {e}");
+    let q = client.dp_query(iv(4))?;
     let resp = sim.handle(&q);
     assert_eq!(resp.len(), 1);
-    let inbound = client.handle(&resp[0]).expect("inbound: {e}");
+    let inbound = client.handle(&resp[0])?;
     assert_eq!(inbound.cmd, cmd::STATUS);
-    assert_eq!(inbound.payload, ModelFixture::AosuHomebase.dps_json().as_bytes());
+    assert_eq!(
+        inbound.payload,
+        ModelFixture::AosuHomebase.dps_json().as_bytes()
+    );
+    Ok(())
 }
 
 #[test]
-fn session_expiry_surfaces_as_typed_error_on_client() {
+fn session_expiry_surfaces_as_typed_error_on_client() -> TestResult {
     let mut cfg = SimConfig::v35_homebase();
     cfg.session_ttl_msgs = 1;
     let mut sim = HomebaseSim::new(cfg);
     let mut client = TuyaClient::new(KEY, Proto::V35);
-    negotiate(&mut client, &mut sim, KEY);
-    let hb1 = client.heartbeat(iv(3)).expect("hb1: {e}");
+    negotiate(&mut client, &mut sim, KEY)?;
+    let hb1 = client.heartbeat(iv(3))?;
     assert_eq!(sim.handle(&hb1).len(), 1);
     // Second heartbeat exceeds the budget: sim drops the session silently.
-    let hb2 = client.heartbeat(iv(4)).expect("hb2: {e}");
+    let hb2 = client.heartbeat(iv(4))?;
     assert!(sim.handle(&hb2).is_empty());
     assert!(sim.events().contains(&SimEvent::SessionExpired));
     // The client still holds its (now dead) session key; the next real
@@ -184,39 +200,42 @@ fn session_expiry_surfaces_as_typed_error_on_client() {
     let f3 = client.start_session(*b"6543210fedcba987", iv(5));
     let resp = sim.handle(&f3);
     assert_eq!(resp.len(), 1, "post-expiry renegotiation answers");
+    Ok(())
 }
 
 #[test]
-fn inbound_payloads_have_the_version_header_stripped() {
+fn inbound_payloads_have_the_version_header_stripped() -> TestResult {
     // Header-emitting devices prepend "3.5" + 12 NULs inside the sealed
     // payload; the client surfaces pure dps JSON (oracle _decode_payload
     // semantics).
     let mut client = TuyaClient::new(KEY, Proto::V35);
     let mut sim = HomebaseSim::new(SimConfig::v35_homebase());
-    negotiate(&mut client, &mut sim, KEY);
-    let sess = sim.session_key().expect("session key");
+    negotiate(&mut client, &mut sim, KEY)?;
+    let sess = sim.session_key().ok_or("missing session key")?;
     let mut raw = wire::PROTOCOL_VERSION_HEADER_35.to_vec();
     raw.extend_from_slice(b"{\"dps\":{\"1\":true}}");
-    let frame = wire::pack_6699(9, cmd::STATUS, Some(0), &raw, &sess, iv(9))
-        .expect("pack");
-    let inbound = client.handle(&frame).expect("inbound");
+    let frame = wire::pack_6699(9, cmd::STATUS, Some(0), &raw, &sess, iv(9))?;
+    let inbound = client.handle(&frame)?;
     assert_eq!(inbound.cmd, cmd::STATUS);
-    assert_eq!(inbound.payload, b"{\"dps\":{\"1\":true}}", "header stripped");
+    assert_eq!(
+        inbound.payload, b"{\"dps\":{\"1\":true}}",
+        "header stripped"
+    );
+    Ok(())
 }
 
 #[test]
-fn negotiation_response_in_handle_is_unexpected_when_established() {
+fn negotiation_response_in_handle_is_unexpected_when_established() -> TestResult {
     // (Reviewer fix: the earlier version never reached the named branch —
     // it called start_session first, leaving the client unestablished.)
     let mut client = TuyaClient::new(KEY, Proto::V35);
     let mut sim = HomebaseSim::new(SimConfig::v35_homebase());
-    negotiate(&mut client, &mut sim, KEY);
+    negotiate(&mut client, &mut sim, KEY)?;
     assert!(client.is_established());
     // A negotiation-shaped frame sealed under the SESSION key inside an
     // established session must be UnexpectedFrame, not silent acceptance.
-    let sess = sim.session_key().expect("session key");
-    let bogus = wire::pack_6699(9, cmd::SESS_KEY_NEG_RESP, Some(0), &[0u8; 48], &sess, iv(9))
-        .expect("pack");
+    let sess = sim.session_key().ok_or("missing session key")?;
+    let bogus = wire::pack_6699(9, cmd::SESS_KEY_NEG_RESP, Some(0), &[0u8; 48], &sess, iv(9))?;
     let r = client.handle(&bogus);
     assert_eq!(
         r,
@@ -225,4 +244,5 @@ fn negotiation_response_in_handle_is_unexpected_when_established() {
             cmd: cmd::SESS_KEY_NEG_RESP
         })
     );
+    Ok(())
 }

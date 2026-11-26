@@ -540,30 +540,30 @@ impl FrameReassembler {
 mod k10000_tests {
     use super::*;
 
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
     #[test]
-    fn k10000_default_still_sends_the_reference_codec_list() {
+    fn k10000_default_still_sends_the_reference_codec_list() -> TestResult {
         let hl = build_k10000();
-        let (cmd, payload, _) = parse_hl(&hl).expect("HL");
+        let (cmd, payload, _) = parse_hl(&hl)?;
         assert_eq!(cmd, 10000);
         assert_eq!(
-            core::str::from_utf8(payload).unwrap(),
+            core::str::from_utf8(payload)?,
             r#"{"cameraInfo":{"audioEncoderList":[137,138,140]}}"#
         );
+        Ok(())
     }
 
     #[test]
-    fn k10000_override_replaces_the_array_verbatim() {
+    fn k10000_override_replaces_the_array_verbatim() -> TestResult {
         let hl = build_k10000_with(&[]);
-        let (_, payload, _) = parse_hl(&hl).expect("HL");
-        assert!(core::str::from_utf8(payload).unwrap().ends_with("[]}}"));
+        let (_, payload, _) = parse_hl(&hl)?;
+        assert!(core::str::from_utf8(payload)?.ends_with("[]}}"));
 
         let hl = build_k10000_with(&[7, 4294967295]);
-        let (_, payload, _) = parse_hl(&hl).expect("HL");
-        assert!(
-            core::str::from_utf8(payload)
-                .unwrap()
-                .contains(r#""audioEncoderList":[7,4294967295]"#)
-        );
+        let (_, payload, _) = parse_hl(&hl)?;
+        assert!(core::str::from_utf8(payload)?.contains(r#""audioEncoderList":[7,4294967295]"#));
+        Ok(())
     }
 }
 
