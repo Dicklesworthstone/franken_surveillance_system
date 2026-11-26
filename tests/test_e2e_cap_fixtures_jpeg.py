@@ -311,6 +311,45 @@ sys.stdout.buffer.write(header + pixels)
         calls = self.calls_file.read_text(encoding="utf-8")
         self.assertIn("decode_jpeg_contract", calls)
 
+        # With stub djpeg in PATH: lab_oracle_djpeg passes on clean fixtures and fails closed on tampered fixture.
+        stub_djpeg = self.bin_dir / "djpeg"
+        manifest_path = ROOT / "tests/fixtures/media/jpeg/fixture_manifest.json"
+        stub_djpeg.write_text(
+            f"""#!/usr/bin/env python3
+import json, os, sys
+name = os.path.basename(sys.argv[-1])
+man = json.load(open({str(manifest_path)!r}, "r", encoding="utf-8"))
+entry = next(e for e in man["fixtures"] if e["name"] == name)
+w, h, ch = int(entry["width"]), int(entry["height"]), int(entry["channels"])
+magic = b"P5" if ch == 1 else b"P6"
+sys.stdout.buffer.write(f"{{magic.decode()}}\\n{{w}} {{h}}\\n255\\n".encode("ascii") + bytes([64] * (w * h * ch)))
+""",
+            encoding="utf-8",
+        )
+        stub_djpeg.chmod(stub_djpeg.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        proc_ok = self.run_script(SCRIPT_DECODE, extra_env={"STUB_MODE": "pass"})
+        self.assertEqual(proc_ok.returncode, 0, proc_ok.stderr)
+        _, recs_ok = self.read_latest_log("cap_decode_jpeg")
+        oracle_ok = next(r for r in recs_ok if r.get("step") == "lab_oracle_djpeg_exit")
+        self.assertEqual(oracle_ok["verdict"], "pass")
+
+        # Tampered manifest psnr_threshold=false must fail closed in cap_fixtures_jpeg --only lab_oracle_decode.
+        media_copy = self._copy_media_fixtures()
+        man_copy = media_copy / "jpeg/fixture_manifest.json"
+        man_obj = json.loads(man_copy.read_text(encoding="utf-8"))
+        for entry in man_obj["fixtures"]:
+            if entry["name"] == "brown_luma_q100.jpg":
+                entry["psnr_threshold"] = False
+        man_copy.write_text(json.dumps(man_obj), encoding="utf-8")
+        proc_bool = self.run_script(
+            SCRIPT_FIXTURES,
+            args=["--only", "lab_oracle_decode"],
+            extra_env={"STUB_MODE": "pass", "FSS_E2E_FIXTURE_MEDIA_DIR": str(media_copy)},
+        )
+        self.assertNotEqual(proc_bool.returncode, 0, "bool psnr_threshold must fail closed")
+        _, recs_bool = self.read_latest_log("cap_fixtures_jpeg")
+        self.assertEqual(self.summaries(recs_bool)[0]["verdict"], "fail")
+
 
 if __name__ == "__main__":
     unittest.main()

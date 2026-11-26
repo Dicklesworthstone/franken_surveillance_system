@@ -246,12 +246,43 @@ def parse_pnm(raw: bytes, exp_w: int, exp_h: int, exp_ch: int) -> bytes:
         raise ValueError(f"invalid PNM header tokens={tokens!r} expected=({expected_magic!r}, {exp_w}, {exp_h}, 255)")
     return raw[i + 1 :]
 
+if man.get("schema") != "fss.jpeg_fixture_manifest.v1":
+    sys.stderr.write(f"unexpected schema: {man.get('schema')!r}\n")
+    sys.exit(1)
+fixtures = man.get("fixtures")
+if not isinstance(fixtures, list) or len(fixtures) != 13:
+    sys.stderr.write(f"expected list of 13 JPEG fixtures for lab oracle\n")
+    sys.exit(1)
+
 observations = []
-for entry in man["fixtures"]:
-    name = entry["name"]
-    w, h, ch = int(entry["width"]), int(entry["height"]), int(entry["channels"])
+seen = set()
+checked_brown = set()
+for entry in fixtures:
+    if not isinstance(entry, dict):
+        sys.stderr.write("malformed JPEG manifest entry\n")
+        sys.exit(1)
+    name = entry.get("name", "")
+    if not isinstance(name, str) or not name or "/" in name or "\\" in name or name in (".", "..") or name in seen:
+        sys.stderr.write(f"invalid or duplicate JPEG fixture name: {name!r}\n")
+        sys.exit(1)
+    seen.add(name)
+    w, h, ch = entry.get("width"), entry.get("height"), entry.get("channels")
+    if (
+        isinstance(w, bool) or not isinstance(w, int) or w <= 0
+        or isinstance(h, bool) or not isinstance(h, int) or h <= 0
+        or isinstance(ch, bool) or not isinstance(ch, int) or ch not in (1, 3)
+    ):
+        sys.stderr.write(f"invalid dimensions/channels in manifest for {name}: {(w, h, ch)!r}\n")
+        sys.exit(1)
     expected_len = w * h * ch
     fix_path = os.path.join(jpeg_dir, name)
+    with open(fix_path, "rb") as fh:
+        fix_bytes = fh.read()
+    expected_sha = entry.get("file_sha256")
+    actual_sha = hashlib.sha256(fix_bytes).hexdigest()
+    if not isinstance(expected_sha, str) or actual_sha != expected_sha:
+        sys.stderr.write(f"manifest sha256 mismatch before oracle decode on {name}\n")
+        sys.exit(1)
     if tool == "djpeg":
         cmd = ["djpeg", "-pnm", fix_path]
         proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -281,13 +312,25 @@ for entry in man["fixtures"]:
         "pixel_sha256": hashlib.sha256(pixels).hexdigest(),
     }
     if name in ("brown_luma_q100.jpg", "brown_luma_qfix.jpg"):
+        checked_brown.add(name)
         raw_psnr = psnr_db(brown_src, pixels)
         obs["psnr_db"] = round(raw_psnr, 2)
-        min_psnr = float(entry.get("psnr_threshold", 30.0))
-        if math.isnan(raw_psnr) or raw_psnr < min_psnr:
+        raw_thresh = entry.get("psnr_threshold", 30.0)
+        if isinstance(raw_thresh, bool) or not isinstance(raw_thresh, (int, float)):
+            sys.stderr.write(f"invalid psnr_threshold {raw_thresh!r} for {name}\n")
+            sys.exit(1)
+        min_psnr = float(raw_thresh)
+        if not math.isfinite(min_psnr) or min_psnr < 30.0:
+            sys.stderr.write(f"psnr_threshold {min_psnr!r} below 30.0 dB floor on {name}\n")
+            sys.exit(1)
+        if not math.isfinite(raw_psnr) or raw_psnr < min_psnr:
             sys.stderr.write(f"{tool} PSNR {raw_psnr:.4f} dB < {min_psnr} dB on {name}\n")
             sys.exit(1)
     observations.append(obs)
+
+if checked_brown != {"brown_luma_q100.jpg", "brown_luma_qfix.jpg"}:
+    sys.stderr.write(f"missing required brown_luma oracle checks: {sorted(checked_brown)}\n")
+    sys.exit(1)
 
 print(json.dumps({"oracle": tool, "decoded_count": len(observations), "observations": observations}, sort_keys=True))
 PY

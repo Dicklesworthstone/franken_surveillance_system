@@ -174,6 +174,7 @@ fn test_invalid_header_rejection() -> Result<(), Box<dyn Error>> {
 
 #[test]
 fn test_unsupported_processes_refusal() -> Result<(), Box<dyn Error>> {
+    let t0 = Instant::now();
     let cx = test_cx()?;
     let limits = JpegDecodeLimits::default();
 
@@ -189,18 +190,11 @@ fn test_unsupported_processes_refusal() -> Result<(), Box<dyn Error>> {
         0x01, 0x11, 0x00, // Comp 1, 1x1, quant 0
         0xFF, 0xD9, // EOI
     ];
-    let res = decode_baseline_jpeg(&progressive_bytes, limits, &cx);
-    match res {
-        Err(JpegDecodeError::Unsupported { process }) => {
-            require!(
-                process.contains("progressive SOF2"),
-                "SOF2 should mention progressive SOF2, got: {process}"
-            );
-        }
-        other => {
-            return Err(format!("expected Unsupported for progressive SOF2, got {other:?}").into());
-        }
-    }
+    let res_sof2 = decode_baseline_jpeg(&progressive_bytes, limits, &cx);
+    let sof2_ok = matches!(
+        res_sof2,
+        Err(JpegDecodeError::Unsupported { ref process }) if process.contains("progressive SOF2")
+    );
 
     // 2. Extended Sequential (SOF1, 0xFFC1)
     let extended_bytes = [
@@ -208,16 +202,11 @@ fn test_unsupported_processes_refusal() -> Result<(), Box<dyn Error>> {
         0xFF, 0xC1, // SOF1
         0x00, 0x0B, 0x08, 0x00, 0x10, 0x00, 0x10, 0x01, 0x01, 0x11, 0x00, 0xFF, 0xD9,
     ];
-    let res = decode_baseline_jpeg(&extended_bytes, limits, &cx);
-    match res {
-        Err(JpegDecodeError::Unsupported { process }) => {
-            require!(
-                process.contains("extended sequential"),
-                "SOF1 should mention extended sequential, got: {process}"
-            );
-        }
-        other => return Err(format!("expected Unsupported for SOF1, got {other:?}").into()),
-    }
+    let res_sof1 = decode_baseline_jpeg(&extended_bytes, limits, &cx);
+    let sof1_ok = matches!(
+        res_sof1,
+        Err(JpegDecodeError::Unsupported { ref process }) if process.contains("extended sequential")
+    );
 
     // 3. Lossless (SOF3, 0xFFC3)
     let lossless_bytes = [
@@ -225,16 +214,11 @@ fn test_unsupported_processes_refusal() -> Result<(), Box<dyn Error>> {
         0xFF, 0xC3, // SOF3
         0x00, 0x0B, 0x08, 0x00, 0x10, 0x00, 0x10, 0x01, 0x01, 0x11, 0x00, 0xFF, 0xD9,
     ];
-    let res = decode_baseline_jpeg(&lossless_bytes, limits, &cx);
-    match res {
-        Err(JpegDecodeError::Unsupported { process }) => {
-            require!(
-                process.contains("lossless SOF3"),
-                "SOF3 should mention lossless SOF3, got: {process}"
-            );
-        }
-        other => return Err(format!("expected Unsupported for SOF3, got {other:?}").into()),
-    }
+    let res_sof3 = decode_baseline_jpeg(&lossless_bytes, limits, &cx);
+    let sof3_ok = matches!(
+        res_sof3,
+        Err(JpegDecodeError::Unsupported { ref process }) if process.contains("lossless SOF3")
+    );
 
     // 4. Arithmetic Coding (SOF9, 0xFFC9)
     let arithmetic_bytes = [
@@ -242,20 +226,11 @@ fn test_unsupported_processes_refusal() -> Result<(), Box<dyn Error>> {
         0xFF, 0xC9, // SOF9
         0x00, 0x0B, 0x08, 0x00, 0x10, 0x00, 0x10, 0x01, 0x01, 0x11, 0x00, 0xFF, 0xD9,
     ];
-    let res = decode_baseline_jpeg(&arithmetic_bytes, limits, &cx);
-    match res {
-        Err(JpegDecodeError::Unsupported { process }) => {
-            require!(
-                process.contains("arithmetic coding"),
-                "SOF9 should mention arithmetic coding, got: {process}"
-            );
-        }
-        other => {
-            return Err(
-                format!("expected Unsupported for arithmetic coding, got {other:?}").into(),
-            );
-        }
-    }
+    let res_sof9 = decode_baseline_jpeg(&arithmetic_bytes, limits, &cx);
+    let sof9_ok = matches!(
+        res_sof9,
+        Err(JpegDecodeError::Unsupported { ref process }) if process.contains("arithmetic coding")
+    );
 
     // 5. 12-bit precision in SOF0
     let twelve_bit_bytes = [
@@ -265,16 +240,11 @@ fn test_unsupported_processes_refusal() -> Result<(), Box<dyn Error>> {
         0x0C, // 12-bit precision
         0x00, 0x10, 0x00, 0x10, 0x01, 0x01, 0x11, 0x00, 0xFF, 0xD9,
     ];
-    let res = decode_baseline_jpeg(&twelve_bit_bytes, limits, &cx);
-    match res {
-        Err(JpegDecodeError::Unsupported { process }) => {
-            require!(
-                process.contains("12-bit"),
-                "12-bit should mention precision, got: {process}"
-            );
-        }
-        other => return Err(format!("expected Unsupported for 12-bit, got {other:?}").into()),
-    }
+    let res_12bit = decode_baseline_jpeg(&twelve_bit_bytes, limits, &cx);
+    let bit12_ok = matches!(
+        res_12bit,
+        Err(JpegDecodeError::Unsupported { ref process }) if process.contains("12-bit")
+    );
 
     // 6. 4-component CMYK
     let cmyk_bytes = [
@@ -286,16 +256,12 @@ fn test_unsupported_processes_refusal() -> Result<(), Box<dyn Error>> {
         0x04, // 4 components
         0x01, 0x11, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01, 0x04, 0x11, 0x01, 0xFF, 0xD9,
     ];
-    let res = decode_baseline_jpeg(&cmyk_bytes, limits, &cx);
-    match res {
-        Err(JpegDecodeError::Unsupported { process }) => {
-            require!(
-                process.contains("CMYK") || process.contains("4-component"),
-                "CMYK should mention CMYK or 4-component, got: {process}"
-            );
-        }
-        other => return Err(format!("expected Unsupported for CMYK, got {other:?}").into()),
-    }
+    let res_cmyk = decode_baseline_jpeg(&cmyk_bytes, limits, &cx);
+    let cmyk_ok = matches!(
+        res_cmyk,
+        Err(JpegDecodeError::Unsupported { ref process })
+            if process.contains("CMYK") || process.contains("4-component")
+    );
 
     // 7. 16-bit DQT
     let mut dqt_16bit_bytes = vec![
@@ -306,29 +272,58 @@ fn test_unsupported_processes_refusal() -> Result<(), Box<dyn Error>> {
     ];
     dqt_16bit_bytes.resize(71, 0x01);
     dqt_16bit_bytes.extend_from_slice(&[0xFF, 0xD9]);
-    let res = decode_baseline_jpeg(&dqt_16bit_bytes, limits, &cx);
+    let res_dqt16 = decode_baseline_jpeg(&dqt_16bit_bytes, limits, &cx);
     let dqt16_ok = matches!(
-        res,
+        res_dqt16,
         Err(JpegDecodeError::Unsupported { ref process }) if process.contains("16-bit DQT")
     );
+
+    let all_ok = sof2_ok && sof1_ok && sof3_ok && sof9_ok && bit12_ok && cmyk_ok && dqt16_ok;
     Record::new("decode_neg_unsupported_processes")
-        .check("unsupported_vectors_rejected", true, dqt16_ok)
-        .emit_checked(0, dqt16_ok);
-    match res {
-        Err(JpegDecodeError::Unsupported { process }) => {
-            require!(
-                process.contains("16-bit DQT"),
-                "16-bit DQT should mention 16-bit DQT, got: {process}"
-            );
-        }
-        other => return Err(format!("expected Unsupported for 16-bit DQT, got {other:?}").into()),
-    }
+        .check("sof2_progressive", true, sof2_ok)
+        .check("sof1_extended", true, sof1_ok)
+        .check("sof3_lossless", true, sof3_ok)
+        .check("sof9_arithmetic", true, sof9_ok)
+        .check("precision_12bit", true, bit12_ok)
+        .check("cmyk_4comp", true, cmyk_ok)
+        .check("dqt_16bit", true, dqt16_ok)
+        .emit_checked(t0.elapsed().as_millis(), all_ok);
+
+    require!(
+        sof2_ok,
+        "expected Unsupported progressive SOF2, got {res_sof2:?}"
+    );
+    require!(
+        sof1_ok,
+        "expected Unsupported extended sequential SOF1, got {res_sof1:?}"
+    );
+    require!(
+        sof3_ok,
+        "expected Unsupported lossless SOF3, got {res_sof3:?}"
+    );
+    require!(
+        sof9_ok,
+        "expected Unsupported arithmetic coding SOF9, got {res_sof9:?}"
+    );
+    require!(
+        bit12_ok,
+        "expected Unsupported 12-bit precision, got {res_12bit:?}"
+    );
+    require!(
+        cmyk_ok,
+        "expected Unsupported CMYK 4-component, got {res_cmyk:?}"
+    );
+    require!(
+        dqt16_ok,
+        "expected Unsupported 16-bit DQT, got {res_dqt16:?}"
+    );
 
     Ok(())
 }
 
 #[test]
 fn test_limit_exceeded_before_allocation() -> Result<(), Box<dyn Error>> {
+    let t0 = Instant::now();
     let cx = test_cx()?;
 
     // Create a small valid JPEG to test limit overrides
@@ -360,96 +355,50 @@ fn test_limit_exceeded_before_allocation() -> Result<(), Box<dyn Error>> {
         max_width: 50,
         ..Default::default()
     };
-    let res = decode_baseline_jpeg(&encoded, limits_width, &cx);
-    match res {
-        Err(JpegDecodeError::LimitExceeded { ref limit }) => {
-            require!(
-                limit == "width 96 exceeds max_width 50",
-                "expected exact width limit error, got: {limit}"
-            );
-        }
-        other => return Err(format!("expected LimitExceeded for width, got {other:?}").into()),
-    }
+    let res_w = decode_baseline_jpeg(&encoded, limits_width, &cx);
     let res_hdr_w = decode_baseline_jpeg(&header_only_sof, limits_width, &cx);
-    require!(
-        matches!(res_hdr_w, Err(JpegDecodeError::LimitExceeded { ref limit }) if limit == "width 96 exceeds max_width 50"),
-        "header-only stream must yield LimitExceeded at SOF0 for width, not Truncated, got: {res_hdr_w:?}"
-    );
+    let width_ok = matches!(res_w, Err(JpegDecodeError::LimitExceeded { ref limit }) if limit == "width 96 exceeds max_width 50")
+        && matches!(res_hdr_w, Err(JpegDecodeError::LimitExceeded { ref limit }) if limit == "width 96 exceeds max_width 50");
 
     // 2. max_height limit (must fail before allocation at SOF0, exact message)
     let limits_height = JpegDecodeLimits {
         max_height: 50,
         ..Default::default()
     };
-    let res = decode_baseline_jpeg(&encoded, limits_height, &cx);
-    match res {
-        Err(JpegDecodeError::LimitExceeded { ref limit }) => {
-            require!(
-                limit == "height 96 exceeds max_height 50",
-                "expected exact height limit error, got: {limit}"
-            );
-        }
-        other => return Err(format!("expected LimitExceeded for height, got {other:?}").into()),
-    }
+    let res_h = decode_baseline_jpeg(&encoded, limits_height, &cx);
     let res_hdr_h = decode_baseline_jpeg(&header_only_sof, limits_height, &cx);
-    require!(
-        matches!(res_hdr_h, Err(JpegDecodeError::LimitExceeded { ref limit }) if limit == "height 96 exceeds max_height 50"),
-        "header-only stream must yield LimitExceeded at SOF0 for height, not Truncated, got: {res_hdr_h:?}"
-    );
+    let height_ok = matches!(res_h, Err(JpegDecodeError::LimitExceeded { ref limit }) if limit == "height 96 exceeds max_height 50")
+        && matches!(res_hdr_h, Err(JpegDecodeError::LimitExceeded { ref limit }) if limit == "height 96 exceeds max_height 50");
 
     // 3. max_pixels limit (must fail before allocation at SOF0, exact message)
     let limits_pixels = JpegDecodeLimits {
         max_pixels: 5000,
         ..Default::default()
     };
-    let res = decode_baseline_jpeg(&encoded, limits_pixels, &cx);
-    match res {
-        Err(JpegDecodeError::LimitExceeded { ref limit }) => {
-            require!(
-                limit == "total pixels 9216 exceeds max_pixels 5000",
-                "expected exact pixels limit error, got: {limit}"
-            );
-        }
-        other => return Err(format!("expected LimitExceeded for pixels, got {other:?}").into()),
-    }
+    let res_p = decode_baseline_jpeg(&encoded, limits_pixels, &cx);
     let res_hdr_p = decode_baseline_jpeg(&header_only_sof, limits_pixels, &cx);
-    require!(
-        matches!(res_hdr_p, Err(JpegDecodeError::LimitExceeded { ref limit }) if limit == "total pixels 9216 exceeds max_pixels 5000"),
-        "header-only stream must yield LimitExceeded at SOF0 for pixels, not Truncated, got: {res_hdr_p:?}"
-    );
+    let pixels_ok = matches!(res_p, Err(JpegDecodeError::LimitExceeded { ref limit }) if limit == "total pixels 9216 exceeds max_pixels 5000")
+        && matches!(res_hdr_p, Err(JpegDecodeError::LimitExceeded { ref limit }) if limit == "total pixels 9216 exceeds max_pixels 5000");
 
     // 4. max_tensor_bytes limit (must fail before allocation at SOF0, exact message)
     let limits_tensor = JpegDecodeLimits {
         max_tensor_bytes: 5000,
         ..Default::default()
     };
-    let res = decode_baseline_jpeg(&encoded, limits_tensor, &cx);
-    match res {
-        Err(JpegDecodeError::LimitExceeded { ref limit }) => {
-            require!(
-                limit == "tensor bytes 9216 exceeds max_tensor_bytes 5000",
-                "expected exact tensor bytes limit error, got: {limit}"
-            );
-        }
-        other => {
-            return Err(format!("expected LimitExceeded for tensor_bytes, got {other:?}").into());
-        }
-    }
+    let res_t = decode_baseline_jpeg(&encoded, limits_tensor, &cx);
     let res_hdr_t = decode_baseline_jpeg(&header_only_sof, limits_tensor, &cx);
-    require!(
-        matches!(res_hdr_t, Err(JpegDecodeError::LimitExceeded { ref limit }) if limit == "tensor bytes 9216 exceeds max_tensor_bytes 5000"),
-        "header-only stream must yield LimitExceeded at SOF0 for tensor_bytes, not Truncated, got: {res_hdr_t:?}"
-    );
+    let tensor_ok = matches!(res_t, Err(JpegDecodeError::LimitExceeded { ref limit }) if limit == "tensor bytes 9216 exceeds max_tensor_bytes 5000")
+        && matches!(res_hdr_t, Err(JpegDecodeError::LimitExceeded { ref limit }) if limit == "tensor bytes 9216 exceeds max_tensor_bytes 5000");
 
     // 5. max_huffman_symbols limit
     let limits_huff = JpegDecodeLimits {
         max_huffman_symbols: 5,
         ..Default::default()
     };
-    let res = decode_baseline_jpeg(&encoded, limits_huff, &cx);
-    require!(
-        matches!(res, Err(JpegDecodeError::LimitExceeded { ref limit }) if limit.contains("Huffman")),
-        "should fail on max_huffman_symbols limit"
+    let res_huff = decode_baseline_jpeg(&encoded, limits_huff, &cx);
+    let huff_ok = matches!(
+        res_huff,
+        Err(JpegDecodeError::LimitExceeded { ref limit }) if limit.contains("Huffman")
     );
 
     // 6. Test clamping max_tensor_bytes to MAX_STORAGE_BYTES:
@@ -475,12 +424,37 @@ fn test_limit_exceeded_before_allocation() -> Result<(), Box<dyn Error>> {
         res_huge,
         Err(JpegDecodeError::LimitExceeded { ref limit }) if limit.contains("exceeds max_tensor_bytes")
     );
+
+    let all_ok = width_ok && height_ok && pixels_ok && tensor_ok && huff_ok && huge_ok;
     Record::new("decode_neg_limits")
-        .check("limits_enforced_before_alloc", true, huge_ok)
-        .emit_checked(0, huge_ok);
+        .check("max_width", true, width_ok)
+        .check("max_height", true, height_ok)
+        .check("max_pixels", true, pixels_ok)
+        .check("max_tensor_bytes", true, tensor_ok)
+        .check("max_huffman_symbols", true, huff_ok)
+        .check("clamped_max_storage", true, huge_ok)
+        .emit_checked(t0.elapsed().as_millis(), all_ok);
+
+    require!(
+        width_ok,
+        "max_width limit failed: encoded={res_w:?}, hdr={res_hdr_w:?}"
+    );
+    require!(
+        height_ok,
+        "max_height limit failed: encoded={res_h:?}, hdr={res_hdr_h:?}"
+    );
+    require!(
+        pixels_ok,
+        "max_pixels limit failed: encoded={res_p:?}, hdr={res_hdr_p:?}"
+    );
+    require!(
+        tensor_ok,
+        "max_tensor_bytes limit failed: encoded={res_t:?}, hdr={res_hdr_t:?}"
+    );
+    require!(huff_ok, "max_huffman_symbols limit failed: {res_huff:?}");
     require!(
         huge_ok,
-        "huge dimensions must exceed clamped MAX_STORAGE_BYTES before allocation"
+        "huge dimensions must exceed clamped MAX_STORAGE_BYTES before allocation, got {res_huge:?}"
     );
 
     Ok(())
@@ -533,10 +507,11 @@ fn test_truncation_detection() -> Result<(), Box<dyn Error>> {
             step_cuts_failed += 1;
         }
     }
-    let all_cuts_rejected = step_cuts_checked > 0 && step_cuts_failed == 0;
+    let expected_cuts = encoded.len().div_ceil(128);
+    let all_cuts_rejected = step_cuts_checked == expected_cuts && step_cuts_failed == 0;
     Record::new("decode_neg_truncation_128")
         .check("all_128_step_cuts_rejected", true, all_cuts_rejected)
-        .check("cuts_checked", step_cuts_checked, step_cuts_checked)
+        .check("cuts_checked", expected_cuts, step_cuts_checked)
         .emit_checked(t0.elapsed().as_millis(), all_cuts_rejected);
     require!(
         all_cuts_rejected,
@@ -1182,9 +1157,12 @@ fn test_corrupt_fuzzed_no_panic() -> Result<(), Box<dyn Error>> {
         seed
     };
 
+    let t0 = Instant::now();
     let mut panics = 0usize;
     let total = 10_000usize;
+    let mut completed_trials = 0usize;
     for _ in 0..total {
+        completed_trials += 1;
         let f = &fx[(next() as usize) % fx.len()];
         let mut b = f.file_bytes.clone();
         let hdr = scan_start(&b);
@@ -1218,11 +1196,11 @@ fn test_corrupt_fuzzed_no_panic() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let fuzz_ok = panics == 0;
+    let fuzz_ok = panics == 0 && completed_trials == total;
     Record::new("decode_neg_fuzz_10k")
         .check("panics", 0usize, panics)
-        .check("trials", total, total)
-        .emit_checked(0, fuzz_ok);
+        .check("trials", total, completed_trials)
+        .emit_checked(t0.elapsed().as_millis(), fuzz_ok);
     require!(
         fuzz_ok,
         "decoder panicked {panics} times out of {total} fuzz trials"
@@ -1321,6 +1299,56 @@ fn test_every_fixjpeg_fixture_decodes_and_matches_golden_tensor_digest()
 
         let decoded = decode_baseline_jpeg(&disk_bytes, limits, &cx)?;
 
+        let shape = decoded.tensor.shape();
+        let expected_shape = [j.height as usize, j.width as usize, j.channels as usize];
+        let dims_ok = decoded.height == j.height
+            && decoded.width == j.width
+            && decoded.components == j.channels;
+        let shape_ok = shape.dims() == expected_shape;
+
+        let luma_digest = ContentDigest::sha256(decoded.luma());
+        let mut luma_hex = String::with_capacity(64);
+        for b in luma_digest.bytes() {
+            use std::fmt::Write;
+            let _ = write!(&mut luma_hex, "{b:02x}");
+        }
+        let luma_sha_ok = decoded.luma_sha256 == luma_hex;
+
+        let src = source_pixels(&j.name)?;
+        let decoded_pixel_bytes = decoded.tensor.to_vec::<u8>()?;
+        let psnr = if decoded_pixel_bytes.len() == src.len() {
+            compute_psnr(&src, &decoded_pixel_bytes)?
+        } else {
+            f64::NAN
+        };
+
+        let actual_digest = decoded.tensor.content_digest()?.to_string();
+        let expected_golden = GOLDEN_TENSOR_DIGESTS
+            .iter()
+            .find(|(name, _)| *name == j.name)
+            .map(|(_, digest)| *digest)
+            .ok_or_else(|| format!("fixture {} missing from golden table", j.name))?;
+
+        let psnr_ok = j
+            .psnr_threshold
+            .is_none_or(|min_psnr| psnr >= min_psnr && !psnr.is_nan());
+        let digest_ok = actual_digest == expected_golden;
+        let step = format!("decode_{}", j.name.trim_end_matches(".jpg"));
+        Record::new(&step)
+            .check(
+                "dims",
+                [j.height, j.width, u32::from(j.channels)],
+                [decoded.height, decoded.width, u32::from(decoded.components)],
+            )
+            .check("shape", expected_shape, shape.dims())
+            .check("luma_sha256", &luma_hex, &decoded.luma_sha256)
+            .check("psnr_ok", true, psnr_ok)
+            .check("tensor_digest", expected_golden, &actual_digest)
+            .emit_checked(
+                t0.elapsed().as_millis(),
+                dims_ok && shape_ok && luma_sha_ok && psnr_ok && digest_ok,
+            );
+
         require!(
             decoded.width == j.width,
             "width mismatch on {}: {} != {}",
@@ -1342,10 +1370,8 @@ fn test_every_fixjpeg_fixture_decodes_and_matches_golden_tensor_digest()
             decoded.components,
             j.channels
         );
-
-        let shape = decoded.tensor.shape();
         require!(
-            shape.dims() == [j.height as usize, j.width as usize, j.channels as usize],
+            shape_ok,
             "shape dims mismatch on {}: {:?}",
             j.name,
             shape.dims()
@@ -1368,56 +1394,19 @@ fn test_every_fixjpeg_fixture_decodes_and_matches_golden_tensor_digest()
         );
 
         if j.channels == 1 {
-            let tensor_bytes = decoded.tensor.to_vec::<u8>()?;
             require!(
-                decoded.luma() == tensor_bytes.as_slice(),
+                decoded.luma() == decoded_pixel_bytes.as_slice(),
                 "luma() must equal tensor bytes byte-for-byte on grayscale fixture {}",
                 j.name
             );
         }
-
-        let luma_digest = ContentDigest::sha256(decoded.luma());
-        let mut luma_hex = String::with_capacity(64);
-        for b in luma_digest.bytes() {
-            use std::fmt::Write;
-            let _ = write!(&mut luma_hex, "{b:02x}");
-        }
         require!(
-            decoded.luma_sha256 == luma_hex,
+            luma_sha_ok,
             "luma_sha256 mismatch on {}: {} != {}",
             j.name,
             decoded.luma_sha256,
             luma_hex
         );
-
-        let src = source_pixels(&j.name)?;
-        let decoded_pixel_bytes = decoded.tensor.to_vec::<u8>()?;
-        let psnr = compute_psnr(&src, &decoded_pixel_bytes)?;
-
-        let actual_digest = decoded.tensor.content_digest()?.to_string();
-        let expected_golden = GOLDEN_TENSOR_DIGESTS
-            .iter()
-            .find(|(name, _)| *name == j.name)
-            .map(|(_, digest)| *digest)
-            .ok_or_else(|| format!("fixture {} missing from golden table", j.name))?;
-
-        let dims_ok = decoded.height == j.height
-            && decoded.width == j.width
-            && decoded.components == j.channels;
-        let psnr_ok = j
-            .psnr_threshold
-            .is_none_or(|min_psnr| psnr >= min_psnr && !psnr.is_nan());
-        let digest_ok = actual_digest == expected_golden;
-        let step = format!("decode_{}", j.name.trim_end_matches(".jpg"));
-        Record::new(&step)
-            .check(
-                "dims",
-                [j.height, j.width, u32::from(j.channels)],
-                [decoded.height, decoded.width, u32::from(decoded.components)],
-            )
-            .check("psnr_ok", true, psnr_ok)
-            .check("tensor_digest", expected_golden, &actual_digest)
-            .emit_checked(t0.elapsed().as_millis(), dims_ok && psnr_ok && digest_ok);
 
         if let Some(min_psnr) = j.psnr_threshold {
             require_psnr_ge(psnr, min_psnr, &j.name)?;
