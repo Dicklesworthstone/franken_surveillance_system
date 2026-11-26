@@ -63,3 +63,22 @@ if [[ -n "$TOOLCHAIN" ]]; then RUN=(rustup run "$TOOLCHAIN"); else RUN=(); fi
   --test resize_coordinates_standalone \
   --test resize_linear_coordinates_standalone \
   --test slo_detect_001_qualification_contract
+# FSS-144/FSS-145 differential oracle harness + shared optimized/scalar executor reference tests (run once):
+"${RUN[@]}" cargo --offline test -q -p fss-model-ir \
+  --test model_differential_harness_contract
+# Remaining 13 pure-Rust Model IR contract & ONNX operator suites (skip duplicated #[path]-included executor unit tests already verified above):
+"${RUN[@]}" cargo --offline test -q -p fss-model-ir \
+  --test model_invariants_contract \
+  --test model_runtime_contracts_suite \
+  --test model_scheduler_contract \
+  --test onnx_attention_execution \
+  --test onnx_batch_normalization_execution \
+  --test onnx_broadcast_execution \
+  --test onnx_clip_execution \
+  --test onnx_conv_transpose_execution \
+  --test onnx_hard_sigmoid_execution \
+  --test onnx_leaky_relu_execution \
+  --test onnx_normalization_execution \
+  --test onnx_resize_execution \
+  --test unary_math_execution \
+  -- --skip optimized_executor:: --skip scalar_executor::
