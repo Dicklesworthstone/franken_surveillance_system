@@ -195,6 +195,7 @@ run_runtime_contracts() {
   local status=0
   cargo "${TOOLCHAIN}" test --locked --offline -p fss-runtime \
     --test asupersync_admission_contract \
+    --test async_execution_contract \
     --test authority_scope_contract \
     --test cancellation_completion_contract \
     --test drained_blocking_contract \

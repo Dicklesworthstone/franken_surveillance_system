@@ -73,6 +73,7 @@ if [[ -n "$TOOLCHAIN" ]]; then RUN=(rustup run "$TOOLCHAIN"); else RUN=(); fi
   --test route_frontier_contract \
   --test screened_jpeg_tracking_contract \
   --test screened_tracking_contract \
+  --test screening_contract \
   --test temporal_feature_association_contract \
   --test temporal_feature_association_pipeline_contract \
   --test track_set_contract \
