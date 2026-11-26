@@ -8,7 +8,7 @@
 
 use std::collections::BTreeSet;
 
-use fss_cli::json_input::{self, Value};
+use fss_cli::json_input;
 use fss_cli::json_output::{array, object, string};
 use fss_cli::scene_rig::SceneRig;
 use fss_core::{ContentDigest, DigestAlgorithm};

@@ -1,7 +1,6 @@
 #![forbid(unsafe_code)]
 //! Exact, owner-approved conversion of retained HTTP originals into a recording import.
 
-use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::Path;
 use std::process::ExitCode;

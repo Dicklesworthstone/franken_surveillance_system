@@ -5,7 +5,6 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 
 use fss_cli::agent_json::{object, string};
-use fss_cli::json_input;
 use fss_cli::supervisor::retained::RetainedSupervisorError;
 use fss_cli::supervisor::retained::session::{
     checked_payload, execute_native_supervision, recover_native_supervision, scoped_request,
