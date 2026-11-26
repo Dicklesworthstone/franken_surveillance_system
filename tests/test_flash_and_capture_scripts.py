@@ -489,6 +489,7 @@ esac
         cap_src = E2E_CAPTURE.read_text(encoding="utf-8")
         self.assertIn('trap \'rm -f "$CFG"\' EXIT', cap_src)
         self.assertIn("umask 077", cap_src)
+        self.assertIn('rm -f "$CFG"', cap_src)
         self.assertNotIn("watch.log 2>&1 || true", cap_src)
         self.assertIn("> /tmp/e2e-orient.json", cap_src)
 
@@ -717,6 +718,41 @@ else:
             (fw_dir / "rootfs.c460").write_bytes(b"corrupted")
             self.assertFalse(fs.check_tapo_images(str(chain), fw_dirs=(str(fw_dir),)))
 
+            # Stale plist-doctor cache (>900s) MUST NOT false-pass when refresh fails!
+            cache_file = td_path / "plist_doctor_cache.json"
+            cache_file.write_text('{"checked": 2, "findings": 0, "items": []}\n', encoding="utf-8")
+            old_ts = 1_700_000_000.0
+            os.utime(cache_file, (old_ts, old_ts))
+            bad_doc = td_path / "bad_doctor.sh"
+            bad_doc.write_text("#!/bin/sh\necho 'not-json'\nexit 1\n", encoding="utf-8")
+            bad_doc.chmod(0o755)
+            val_stale, _ = fs.read_plist_doctor_plane(
+                cache=str(cache_file), doctor_script=str(bad_doc), max_age=900, now=old_ts + 2000
+            )
+            self.assertFalse(fs.plane_is_healthy("plist-doctor", val_stale))
+            self.assertIn("stale", str(val_stale))
+
+            # Fresh cache (<=900s) succeeds without running doctor
+            val_fresh, det_fresh = fs.read_plist_doctor_plane(
+                cache=str(cache_file), doctor_script=str(bad_doc), max_age=900, now=old_ts + 100
+            )
+            self.assertTrue(fs.plane_is_healthy("plist-doctor", val_fresh))
+            self.assertIn("0 findings", det_fresh)
+
+            # Working doctor refreshes expired cache atomically and leaves no .tmp files
+            ok_doc = td_path / "ok_doctor.sh"
+            ok_doc.write_text(
+                '#!/bin/sh\necho \'{"checked": 3, "findings": 0, "items": []}\'\n',
+                encoding="utf-8",
+            )
+            ok_doc.chmod(0o755)
+            val_ref, det_ref = fs.read_plist_doctor_plane(
+                cache=str(cache_file), doctor_script=str(ok_doc), max_age=900, now=old_ts + 2000
+            )
+            self.assertTrue(fs.plane_is_healthy("plist-doctor", val_ref))
+            self.assertIn("3 plists", det_ref)
+            self.assertEqual(list(td_path.glob("*.tmp.*")), [])
+
     def test_fleet_reconcile_missing_capsule_timeout_and_bootout_reload(self):
         import importlib.util
 
@@ -765,7 +801,15 @@ else:
                 self.assertTrue(any("launchctl bootout" in c for c in cmds), cmds)
                 self.assertTrue(any("launchctl bootstrap" in c for c in cmds), cmds)
 
-                # 3. r4_forge timeout on lsof (sh returning None) must not crash with AttributeError
+                # 3. r1_broker_md5 must fail closed (RuntimeError) if both bootstrap and kickstart fail
+                fr.ACTIONS.clear()
+                fr.sh = lambda cmd, timeout=60: subprocess.CompletedProcess(cmd, 1, "", "denied")
+                fr.r1_broker_md5(plan=False)
+                with self.assertRaises(RuntimeError):
+                    fr.ACTIONS[0]["fn"]()
+
+                # 4. r4_forge timeout on lsof (sh returning None) must not crash with AttributeError
+                #    and must fail closed (RuntimeError) when forge stays down after retry
                 fr.ACTIONS.clear()
                 fr.serving = lambda port, path="/", secs=4: False
                 fr.sh = lambda cmd, timeout=60: None
@@ -774,8 +818,23 @@ else:
                 try:
                     fr.r4_forge(plan=False)
                     self.assertEqual(len(fr.ACTIONS), 1)
-                    fr.ACTIONS[0]["fn"]()
+                    with self.assertRaises(RuntimeError):
+                        fr.ACTIONS[0]["fn"]()
                 finally:
+                    fr.time.sleep = orig_sleep
+
+                # 5. r3_backups must fail closed (RuntimeError) if ports remain down after retries
+                fr.ACTIONS.clear()
+                orig_port_open = fr.port_open
+                fr.port_open = lambda _p: False
+                fr.sh = lambda cmd, timeout=60: subprocess.CompletedProcess(cmd, 0, "", "")
+                fr.time.sleep = lambda _s: None
+                try:
+                    fr.r3_backups(plan=False)
+                    with self.assertRaises(RuntimeError):
+                        fr.ACTIONS[0]["fn"]()
+                finally:
+                    fr.port_open = orig_port_open
                     fr.time.sleep = orig_sleep
             finally:
                 fr.pb, fr.sh = orig_pb, orig_sh

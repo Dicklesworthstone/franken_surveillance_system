@@ -118,6 +118,52 @@ def plane_is_healthy(name, val):
     return False
 
 
+def read_plist_doctor_plane(cache="/tmp/plist_doctor_cache.json", doctor_script=None, max_age=900, now=None):
+    """Run/read cached plist_doctor.sh status; fail closed if an expired cache fails to refresh."""
+    if doctor_script is None:
+        doctor_script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "plist_doctor.sh")
+    cur_now = time.time() if now is None else now
+    try:
+        age = cur_now - os.path.getmtime(cache)
+    except OSError:
+        age = 1e9
+    if age > max_age:
+        refreshed = False
+        tmp_cache = f"{cache}.tmp.{os.getpid()}"
+        try:
+            proc = subprocess.run(
+                ["bash", doctor_script, "--json"],
+                capture_output=True, text=True, timeout=60,
+            )
+            if proc.stdout.strip():
+                doc = json.loads(proc.stdout)
+                if isinstance(doc, dict):
+                    with open(tmp_cache, "w", encoding="utf-8") as fh:
+                        fh.write(proc.stdout)
+                    os.replace(tmp_cache, cache)
+                    refreshed = True
+        except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError):
+            pass
+        finally:
+            if os.path.exists(tmp_cache):
+                try:
+                    os.unlink(tmp_cache)
+                except OSError:
+                    pass
+        if not refreshed:
+            msg = "stale cache (doctor refresh failed)" if os.path.exists(cache) else "no cache (doctor not yet run)"
+            return msg, ""
+    try:
+        with open(cache, encoding="utf-8") as fh:
+            doc = json.load(fh)
+        if not isinstance(doc, dict):
+            return "corrupt cache (doctor output not an object)", ""
+        f_ = doc.get("findings", 1)
+        return (f_ == 0), f"{f_} findings / {doc.get('checked', '?')} plists"
+    except (json.JSONDecodeError, OSError):
+        return "no cache (doctor not yet run)", ""
+
+
 def forge_serving(port, secs=6):
     """A wedged forge still accepts TCP — the :443 one did on 2026-11-09 and every port
     check called it green while nothing was served. Ask for a real response."""
@@ -183,35 +229,11 @@ def fleet_planes():
     for label in WATCHERS:
         key = "watch:" + label.rsplit(".", 1)[-1]
         planes[key] = "state = running" in sh(f"sudo -n launchctl print system/{label} 2>/dev/null")[1]
-    # plist doctor as a cached gate check: runs at most once/15min, written atomically
-    cache = "/tmp/plist_doctor_cache.json"
-    try:
-        age = time.time() - os.path.getmtime(cache)
-    except OSError:
-        age = 1e9
-    if age > 900:
-        here = os.path.dirname(os.path.abspath(__file__))
-        try:
-            proc = subprocess.run(
-                ["bash", os.path.join(here, "plist_doctor.sh"), "--json"],
-                capture_output=True, text=True, timeout=60,
-            )
-            if proc.stdout.strip():
-                json.loads(proc.stdout)
-                tmp_cache = f"{cache}.tmp.{os.getpid()}"
-                with open(tmp_cache, "w", encoding="utf-8") as fh:
-                    fh.write(proc.stdout)
-                os.replace(tmp_cache, cache)
-        except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError):
-            pass
-    try:
-        with open(cache, encoding="utf-8") as fh:
-            doc = json.load(fh)
-        f_ = doc.get("findings", 1)
-        planes["plist-doctor"] = f_ == 0
-        PLANE_DETAILS["plist-doctor"] = f"{f_} findings / {doc.get('checked', '?')} plists"
-    except (json.JSONDecodeError, OSError):
-        planes["plist-doctor"] = "no cache (doctor not yet run)"
+    # plist doctor as a cached gate check: runs at most once/15min, written atomically, fail-closed on stale refresh failure
+    p_val, p_detail = read_plist_doctor_plane()
+    planes["plist-doctor"] = p_val
+    if p_detail:
+        PLANE_DETAILS["plist-doctor"] = p_detail
     return planes
 
 

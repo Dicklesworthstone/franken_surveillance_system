@@ -19,13 +19,16 @@ BIN=$(dirname "$0")/../../target/debug
 
 trap 'rm -f "$CFG"' EXIT
 umask 077
+rm -f "$CFG"
 python3 - "$IP" "$CFG" <<'PY'
 import json, sys, subprocess
 ip, out = sys.argv[1], sys.argv[2]
 src = f"/Users/jemanuel/fss-exploit/cfg/{ip}.json"
-d = json.load(open(src))
+with open(src, encoding="utf-8") as fh:
+    d = json.load(fh)
 d["bind_ip"] = subprocess.run(["ipconfig", "getifaddr", "en1"], capture_output=True, text=True).stdout.strip()
-json.dump(d, open(out, "w"))
+with open(out, "w", encoding="utf-8") as fh:
+    json.dump(d, fh)
 PY
 chmod 600 "$CFG"
 

@@ -127,7 +127,9 @@ def r1_broker_md5(plan):
             sh("sudo -n launchctl enable system/com.jeffreyemanuel.wyze-broker 2>/dev/null || true")
             boot = sh(f"sudo -n launchctl bootstrap system '{BROKER_PLIST}'")
             if boot is None or boot.returncode != 0:
-                sh("sudo -n launchctl kickstart -k system/com.jeffreyemanuel.wyze-broker")
+                ks = sh("sudo -n launchctl kickstart -k system/com.jeffreyemanuel.wyze-broker")
+                if ks is None or ks.returncode != 0:
+                    raise RuntimeError("launchctl bootstrap and kickstart both failed for wyze-broker")
         action("R1-broker-md5", f"OTA_MD5 {md5v} -> {actual} (file truth; reload broker plist)", fix)
     else:
         action("R1-broker-md5", f"converged (env==file=={actual[:12]}…)", None)
@@ -161,6 +163,8 @@ def r2_pf_rules(plan):
                 current = fh.read()
         except OSError:
             current = ""
+        if current and not current.endswith("\n"):
+            current += "\n"
         for rule in rules:
             if rule not in current:
                 current += rule + "\n"
@@ -197,6 +201,9 @@ def r3_backups(plan):
                 return
             sh("sudo -n launchctl bootstrap system /Library/LaunchDaemons/com.jeffreyemanuel.fss-backup-recv.plist")
         time.sleep(5)
+        still = [p for p in range(444, 450) if not port_open(p)]
+        if still:
+            raise RuntimeError(f"backup receiver ports still down after kickstart/bootstrap: {still}")
     action("R3-backups", f"ports down {missing} → kickstart (bootstrap fallback)", fix)
 
 
@@ -224,8 +231,13 @@ def r4_forge(plan):
                 sh(f"sudo -n kill {pid}")
             sh(f"sudo -n launchctl kickstart -k system/com.jeffreyemanuel.{label[p]}")
         time.sleep(8)
-        if [p for p in down if not serving(p)]:
+        still = [p for p in down if not serving(p)]
+        if still:
             sh("sudo -n launchctl kickstart -k system/com.jeffreyemanuel.wyze-broker")
+            time.sleep(4)
+            still = [p for p in down if not serving(p)]
+            if still:
+                raise RuntimeError(f"forge still not serving after respawn on ports {still}")
     action("R4-forge", f"forge not serving on {down} → kill listener + respawn", fix)
 
 
