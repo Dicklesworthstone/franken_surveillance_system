@@ -42,6 +42,7 @@ use fss_core::contract_basis::{
     ContractBasisError, negotiate_basis_with_superseded, reference_contract_basis,
     refuse_stale_anchor, superseded_registry_digests,
 };
+use fss_core::json_input::MAX_MCP_TOOL_OUTPUT_BYTES;
 use fss_core::{
     BudgetVector, CanonicalEncoder, Completeness, ContentDigest, ContractBasis, KnowledgeState,
     LedgerAnchor, StaleBasis, TimestampNs,
@@ -54,7 +55,7 @@ use crate::fss_cmd::{execute_live_fss_with_exit, parse_fss_args};
 use crate::json_input::{Value, parse};
 use crate::mcp_region::{
     DEFAULT_REQUEST_DRAIN_TIMEOUT_NS, McpExecutionOutcome, McpRequestRegionManager,
-    default_request_budget, default_server_budget,
+    OUTPUT_CEILING_REFUSAL_TEXT, default_request_budget, default_server_budget,
 };
 use crate::protocol_taint::{
     EGRESS_CONTAINMENT_REFUSAL, detect_confused_deputy_directive, validate_privacy_projection,
@@ -184,6 +185,24 @@ struct RefusalEnvelopeMeta<'a> {
     response_revision: u64,
     equivalence_mode: EquivalenceMode,
     post_execution: bool,
+    scope_authorized: bool,
+    region_quiescence_digest: Option<ContentDigest>,
+}
+
+struct DispatchReceiptParams<'a> {
+    contract_basis_digest: ContentDigest,
+    operation: AgentOperation,
+    request_payload_schema: &'a str,
+    request_envelope_digest: ContentDigest,
+    principal_id: &'a str,
+    deployment_root_digest: ContentDigest,
+    evaluated_at: TimestampNs,
+    response_payload_schema: &'a str,
+    outcome: &'a str,
+    error_id: Option<String>,
+    region_quiescence_digest: Option<ContentDigest>,
+    projection_digest: ContentDigest,
+    egress_clean_verified: bool,
 }
 
 /// Typed, registry-validated operation payload compiled to exact native CLI argv tokens.
@@ -354,7 +373,7 @@ impl UniversalEnvelopeDispatcher {
         let response_rev = self.next_response_revision;
         self.next_response_revision = self.next_response_revision.saturating_add(1);
 
-        // Stage 1: ContractBasis negotiation, superseded-generation freshness, anchor & workspace fence.
+        // Stage 1: ContractBasis negotiation and superseded-generation freshness.
         let agreed_basis = match negotiate_basis_with_superseded(
             &ctx.server_basis,
             request.contract_basis(),
@@ -371,25 +390,124 @@ impl UniversalEnvelopeDispatcher {
                         response_revision: response_rev,
                         equivalence_mode,
                         post_execution: false,
+                        scope_authorized: false,
+                        region_quiescence_digest: None,
                     },
                     refusal,
                 );
             }
         };
 
+        let unauth_meta = RefusalEnvelopeMeta {
+            basis: &agreed_basis,
+            response_revision: response_rev,
+            equivalence_mode,
+            post_execution: false,
+            scope_authorized: false,
+            region_quiescence_digest: None,
+        };
+
+        // Stage 1b: Launcher root & principal isolation MUST precede anchor/workspace state
+        // checks so unauthorized callers cannot probe workspace revisions or learn granted
+        // capability inventories.
+        let ctx_root_digest =
+            ContentDigest::sha256(ctx.deployment_root.to_string_lossy().as_bytes());
+        if ctx_root_digest != self.deployment_root_digest {
+            return self.build_refusal_outcome(
+                request,
+                ctx,
+                unauth_meta,
+                DispatchRefusal {
+                    error_id: "ERR-AUTH-DENIED-001",
+                    outcome: ResponseOutcome::Refused,
+                    recovery_class: "operator_action_required",
+                    safe_retry: ResponseSafeRetry::No,
+                    resnapshot_required: false,
+                    detail: "dispatch context deployment root disagrees with launcher-pinned dispatcher root"
+                        .to_owned(),
+                    invalidated: Vec::new(),
+                },
+            );
+        }
+
+        let pinned_principal = self.region_manager.principal();
+        if let Some(ctx_principal) = ctx.principal_override.as_deref()
+            && ctx_principal != pinned_principal
+        {
+            return self.build_refusal_outcome(
+                request,
+                ctx,
+                unauth_meta,
+                DispatchRefusal {
+                    error_id: "ERR-AUTH-DENIED-001",
+                    outcome: ResponseOutcome::Refused,
+                    recovery_class: "operator_action_required",
+                    safe_retry: ResponseSafeRetry::No,
+                    resnapshot_required: false,
+                    detail: "dispatch context principal override disagrees with launcher-pinned dispatcher principal"
+                        .to_owned(),
+                    invalidated: Vec::new(),
+                },
+            );
+        }
+
+        if let Some(fixed_principal) = ctx.principal_override.as_deref()
+            && request.principal_id().as_str() != fixed_principal
+        {
+            return self.build_refusal_outcome(
+                request,
+                ctx,
+                unauth_meta,
+                DispatchRefusal {
+                    error_id: "ERR-AUTH-DENIED-001",
+                    outcome: ResponseOutcome::Refused,
+                    recovery_class: "operator_action_required",
+                    safe_retry: ResponseSafeRetry::No,
+                    resnapshot_required: false,
+                    detail: "request principal disagrees with operator-fixed launcher principal"
+                        .to_owned(),
+                    invalidated: Vec::new(),
+                },
+            );
+        }
+
+        if ctx.principal_override.is_none() && request.principal_id().as_str() != pinned_principal {
+            return self.build_refusal_outcome(
+                request,
+                ctx,
+                unauth_meta,
+                DispatchRefusal {
+                    error_id: "ERR-AUTH-DENIED-001",
+                    outcome: ResponseOutcome::Refused,
+                    recovery_class: "operator_action_required",
+                    safe_retry: ResponseSafeRetry::No,
+                    resnapshot_required: false,
+                    detail: "request principal disagrees with launcher-pinned dispatcher principal"
+                        .to_owned(),
+                    invalidated: Vec::new(),
+                },
+            );
+        }
+
         let pre_exec_meta = RefusalEnvelopeMeta {
             basis: &agreed_basis,
             response_revision: response_rev,
             equivalence_mode,
             post_execution: false,
+            scope_authorized: true,
+            region_quiescence_digest: None,
         };
-        let post_exec_meta = RefusalEnvelopeMeta {
-            basis: &agreed_basis,
-            response_revision: response_rev,
-            equivalence_mode,
-            post_execution: true,
-        };
+        let post_exec_meta =
+            |region_quiescence_digest: Option<ContentDigest>| RefusalEnvelopeMeta {
+                basis: &agreed_basis,
+                response_revision: response_rev,
+                equivalence_mode,
+                post_execution: true,
+                scope_authorized: true,
+                region_quiescence_digest,
+            };
 
+        // Stage 1c: Anchor & workspace revision fencing.
         if let (Some(req_anchor), Some(head_anchor)) =
             (request.input_anchor(), ctx.current_anchor.as_ref())
             && let Err(err) = refuse_stale_anchor(req_anchor, head_anchor)
@@ -482,86 +600,7 @@ impl UniversalEnvelopeDispatcher {
             );
         }
 
-        // Stage 3: Launcher root & principal isolation, capability grants, privacy projection, taint firewall.
-        let ctx_root_digest =
-            ContentDigest::sha256(ctx.deployment_root.to_string_lossy().as_bytes());
-        if ctx_root_digest != self.deployment_root_digest {
-            return self.build_refusal_outcome(
-                request,
-                ctx,
-                pre_exec_meta,
-                DispatchRefusal {
-                    error_id: "ERR-AUTH-DENIED-001",
-                    outcome: ResponseOutcome::Refused,
-                    recovery_class: "operator_action_required",
-                    safe_retry: ResponseSafeRetry::No,
-                    resnapshot_required: false,
-                    detail: "dispatch context deployment root disagrees with launcher-pinned dispatcher root"
-                        .to_owned(),
-                    invalidated: Vec::new(),
-                },
-            );
-        }
-
-        let pinned_principal = self.region_manager.principal();
-        if let Some(ctx_principal) = ctx.principal_override.as_deref()
-            && ctx_principal != pinned_principal
-        {
-            return self.build_refusal_outcome(
-                request,
-                ctx,
-                pre_exec_meta,
-                DispatchRefusal {
-                    error_id: "ERR-AUTH-DENIED-001",
-                    outcome: ResponseOutcome::Refused,
-                    recovery_class: "operator_action_required",
-                    safe_retry: ResponseSafeRetry::No,
-                    resnapshot_required: false,
-                    detail: "dispatch context principal override disagrees with launcher-pinned dispatcher principal"
-                        .to_owned(),
-                    invalidated: Vec::new(),
-                },
-            );
-        }
-
-        if let Some(fixed_principal) = ctx.principal_override.as_deref()
-            && request.principal_id().as_str() != fixed_principal
-        {
-            return self.build_refusal_outcome(
-                request,
-                ctx,
-                pre_exec_meta,
-                DispatchRefusal {
-                    error_id: "ERR-AUTH-DENIED-001",
-                    outcome: ResponseOutcome::Refused,
-                    recovery_class: "operator_action_required",
-                    safe_retry: ResponseSafeRetry::No,
-                    resnapshot_required: false,
-                    detail: "request principal disagrees with operator-fixed launcher principal"
-                        .to_owned(),
-                    invalidated: Vec::new(),
-                },
-            );
-        }
-
-        if ctx.principal_override.is_none() && request.principal_id().as_str() != pinned_principal {
-            return self.build_refusal_outcome(
-                request,
-                ctx,
-                pre_exec_meta,
-                DispatchRefusal {
-                    error_id: "ERR-AUTH-DENIED-001",
-                    outcome: ResponseOutcome::Refused,
-                    recovery_class: "operator_action_required",
-                    safe_retry: ResponseSafeRetry::No,
-                    resnapshot_required: false,
-                    detail: "request principal disagrees with launcher-pinned dispatcher principal"
-                        .to_owned(),
-                    invalidated: Vec::new(),
-                },
-            );
-        }
-
+        // Stage 3: Capability grants, privacy projection, ingress containment, and taint firewall.
         let missing_caps: Vec<&str> = request
             .operation()
             .required_capabilities()
@@ -608,7 +647,7 @@ impl UniversalEnvelopeDispatcher {
             );
         }
 
-        if verify_protocol_egress_clean(request.payload_json()).is_err() {
+        if !request_ingress_is_clean(request) {
             return self.build_refusal_outcome(
                 request,
                 ctx,
@@ -781,20 +820,24 @@ impl UniversalEnvelopeDispatcher {
 
         // Enforce egress containment strictly before emitting any bytes!
         if verify_protocol_egress_clean(&stdout).is_err() {
-            let _ = self.region_manager.close_request_region(
-                region,
-                McpExecutionOutcome::Failed {
-                    reason: "egress_containment_refused".to_owned(),
-                    panic_quarantined: false,
-                },
-                stdout.len(),
-                false,
-                ctx.now_ns,
-            );
+            let quiescence_digest = self
+                .region_manager
+                .close_request_region(
+                    region,
+                    McpExecutionOutcome::Failed {
+                        reason: "egress_containment_refused".to_owned(),
+                        panic_quarantined: false,
+                    },
+                    stdout.len(),
+                    stdout.len() > MAX_MCP_TOOL_OUTPUT_BYTES,
+                    ctx.now_ns,
+                )
+                .ok()
+                .map(|r| r.quiescence_proof_digest);
             return self.build_refusal_outcome(
                 request,
                 ctx,
-                post_exec_meta,
+                post_exec_meta(quiescence_digest),
                 DispatchRefusal {
                     error_id: "ERR-AUTH-DENIED-001",
                     outcome: ResponseOutcome::Refused,
@@ -815,6 +858,30 @@ impl UniversalEnvelopeDispatcher {
                 panic_quarantined: false,
             }
         };
+
+        // Enforce non-truncating output ceiling (`INV-108`) without mid-object truncation.
+        if stdout.len() > MAX_MCP_TOOL_OUTPUT_BYTES {
+            let quiescence_digest = self
+                .region_manager
+                .close_request_region(region, region_outcome, stdout.len(), true, ctx.now_ns)
+                .ok()
+                .map(|r| r.quiescence_proof_digest);
+            return self.build_refusal_outcome(
+                request,
+                ctx,
+                post_exec_meta(quiescence_digest),
+                DispatchRefusal {
+                    error_id: "ERR-BUDGET-EXHAUSTED-001",
+                    outcome: ResponseOutcome::Refused,
+                    recovery_class: "operator_action_required",
+                    safe_retry: ResponseSafeRetry::YesAfterRefresh,
+                    resnapshot_required: true,
+                    detail: OUTPUT_CEILING_REFUSAL_TEXT.to_owned(),
+                    invalidated: Vec::new(),
+                },
+            );
+        }
+
         let region_receipt = match self.region_manager.close_request_region(
             region,
             region_outcome,
@@ -827,7 +894,7 @@ impl UniversalEnvelopeDispatcher {
                 return self.build_refusal_outcome(
                     request,
                     ctx,
-                    post_exec_meta,
+                    post_exec_meta(None),
                     DispatchRefusal {
                         error_id: "ERR-OP-EXECUTION-FAILED-001",
                         outcome: ResponseOutcome::Error,
@@ -856,7 +923,7 @@ impl UniversalEnvelopeDispatcher {
                     return self.build_refusal_outcome(
                         request,
                         ctx,
-                        post_exec_meta,
+                        post_exec_meta(Some(region_receipt.quiescence_proof_digest)),
                         DispatchRefusal {
                             error_id: "ERR-AGENT-PROTOCOL-001",
                             outcome: ResponseOutcome::Error,
@@ -880,20 +947,21 @@ impl UniversalEnvelopeDispatcher {
             .or_else(|| projection.doctor_verdict.clone())
             .unwrap_or_else(|| if succeeded { "ok" } else { "error" }.to_owned());
 
-        let receipt = seal_dispatch_receipt(
-            agreed_basis.basis_digest(),
-            request.operation(),
-            request.payload_schema(),
-            request.request_digest(),
-            effective_principal,
-            self.deployment_root_digest,
-            ctx.now_ns,
-            &response_payload_schema,
-            &outcome_str,
-            projection.error_id.clone(),
-            Some(region_receipt.quiescence_proof_digest),
-            projection.canonical_digest(),
-        );
+        let receipt = seal_dispatch_receipt(DispatchReceiptParams {
+            contract_basis_digest: agreed_basis.basis_digest(),
+            operation: request.operation(),
+            request_payload_schema: request.payload_schema(),
+            request_envelope_digest: request.request_digest(),
+            principal_id: effective_principal,
+            deployment_root_digest: self.deployment_root_digest,
+            evaluated_at: ctx.now_ns,
+            response_payload_schema: &response_payload_schema,
+            outcome: &outcome_str,
+            error_id: projection.error_id.clone(),
+            region_quiescence_digest: Some(region_receipt.quiescence_proof_digest),
+            projection_digest: projection.canonical_digest(),
+            egress_clean_verified: true,
+        });
 
         UniversalDispatchOutcome {
             contract_basis: agreed_basis,
@@ -919,21 +987,30 @@ impl UniversalEnvelopeDispatcher {
             response_revision,
             equivalence_mode,
             post_execution,
+            scope_authorized,
+            region_quiescence_digest,
         } = meta;
-        let anchor = ctx
-            .current_anchor
-            .clone()
-            .or_else(|| request.input_anchor().cloned())
-            .unwrap_or_else(|| LedgerAnchor {
-                site_lineage: "site:universal-dispatch".to_owned(),
-                ledger_epoch: 1,
-                commit_sequence: 0,
-                state_root: self.deployment_root_digest,
-                adapter_registry_epoch: 1,
-                schema_epoch: 1,
-                policy_epoch: 1,
-                privacy_epoch: 1,
-            });
+        let anchor = if scope_authorized {
+            ctx.current_anchor
+                .clone()
+                .or_else(|| request.input_anchor().cloned())
+        } else {
+            request.input_anchor().cloned()
+        }
+        .unwrap_or_else(|| LedgerAnchor {
+            site_lineage: "site:universal-dispatch".to_owned(),
+            ledger_epoch: 1,
+            commit_sequence: 0,
+            state_root: if scope_authorized {
+                self.deployment_root_digest
+            } else {
+                ContentDigest::sha256(b"unauthorized:scope")
+            },
+            adapter_registry_epoch: 1,
+            schema_epoch: 1,
+            policy_epoch: 1,
+            privacy_epoch: 1,
+        });
         let payload_schema = request
             .operation()
             .response_payload_schemas()
@@ -986,7 +1063,12 @@ impl UniversalEnvelopeDispatcher {
                 agent_json::remaining(&request.budget(), &zero_budget),
             ),
         ]);
-        let effective_caps: Vec<String> = ctx.granted_capabilities.iter().cloned().collect();
+        // Never leak granted server capabilities to an unauthenticated/mismatched scope.
+        let effective_caps: Vec<String> = if scope_authorized {
+            ctx.granted_capabilities.iter().cloned().collect()
+        } else {
+            Vec::new()
+        };
         let boundary = if post_execution {
             ExecutionBoundary {
                 completed: Vec::new(),
@@ -1028,7 +1110,11 @@ impl UniversalEnvelopeDispatcher {
             trace_id,
             anchor,
             None,
-            ctx.current_workspace_revision,
+            if scope_authorized {
+                ctx.current_workspace_revision
+            } else {
+                None
+            },
             request.view(),
             effective_caps,
             privacy_json,
@@ -1061,7 +1147,7 @@ impl UniversalEnvelopeDispatcher {
         .ok()
         .filter(|env| env.validate().is_ok());
 
-        let rendered = typed_envelope
+        let raw_rendered = typed_envelope
             .as_ref()
             .and_then(|env| agent_json::response_envelope(env, &[]))
             .unwrap_or_else(|| {
@@ -1078,6 +1164,61 @@ impl UniversalEnvelopeDispatcher {
                     ("payload", payload_json),
                 ])
             });
+
+        // Verify refusal egress clean BEFORE sealing `egress_clean_verified`: outer request
+        // metadata (e.g. privacy fields or idempotency keys) must never echo secrets on refusal.
+        let (typed_envelope, rendered, final_error_id, final_outcome, final_recovery_class) =
+            if verify_protocol_egress_clean(&raw_rendered).is_ok() {
+                (
+                    typed_envelope,
+                    raw_rendered,
+                    refusal.error_id,
+                    refusal.outcome.as_str(),
+                    refusal.recovery_class,
+                )
+            } else {
+                let scrubbed_payload = agent_json::object(&[
+                    ("schema", agent_json::string(payload_schema)),
+                    (
+                        "status",
+                        agent_json::string(ResponseOutcome::Refused.as_str()),
+                    ),
+                    ("errorId", agent_json::string("ERR-AUTH-DENIED-001")),
+                    ("detail", agent_json::string(EGRESS_CONTAINMENT_REFUSAL)),
+                    ("epistemicState", agent_json::string("unknown")),
+                    ("provenanceClass", agent_json::string("policy")),
+                    (
+                        "invalidatedAssumptions",
+                        agent_json::strings(&[] as &[&str]),
+                    ),
+                ]);
+                let scrubbed_rendered = agent_json::object(&[
+                    (
+                        "schema",
+                        agent_json::string("fss.agent_response_envelope.v1"),
+                    ),
+                    ("operationId", agent_json::string(request.operation().id())),
+                    (
+                        "outcome",
+                        agent_json::string(ResponseOutcome::Refused.as_str()),
+                    ),
+                    ("errorId", agent_json::string("ERR-AUTH-DENIED-001")),
+                    (
+                        "recoveryClass",
+                        agent_json::string("operator_action_required"),
+                    ),
+                    ("payloadSchema", agent_json::string(payload_schema)),
+                    ("payload", scrubbed_payload),
+                ]);
+                (
+                    None,
+                    scrubbed_rendered,
+                    "ERR-AUTH-DENIED-001",
+                    ResponseOutcome::Refused.as_str(),
+                    "operator_action_required",
+                )
+            };
+        let egress_clean = verify_protocol_egress_clean(&rendered).is_ok();
         let exec = SurfaceExecution {
             surface: SurfaceKind::RustApi,
             succeeded: false,
@@ -1090,12 +1231,12 @@ impl UniversalEnvelopeDispatcher {
                 schema: "fss.agent_response_envelope.v1".to_owned(),
                 contract_version: Some("fss/1".to_owned()),
                 operation_id: Some(request.operation().id().to_owned()),
-                outcome: Some(refusal.outcome.as_str().to_owned()),
-                error_id: Some(refusal.error_id.to_owned()),
-                recovery_class: Some(refusal.recovery_class.to_owned()),
+                outcome: Some(final_outcome.to_owned()),
+                error_id: Some(final_error_id.to_owned()),
+                recovery_class: Some(final_recovery_class.to_owned()),
                 payload_schema: Some(payload_schema.to_owned()),
                 succeeded: false,
-                payload_state: Some(refusal.outcome.as_str().to_owned()),
+                payload_state: Some(final_outcome.to_owned()),
                 doctor_verdict: None,
                 has_authority_root: typed_envelope.is_some(),
                 degradation: Vec::new(),
@@ -1109,20 +1250,21 @@ impl UniversalEnvelopeDispatcher {
                 exact_authority_root: None,
             },
         };
-        let receipt = seal_dispatch_receipt(
-            basis.basis_digest(),
-            request.operation(),
-            request.payload_schema(),
-            request.request_digest(),
-            request.principal_id().as_str(),
-            self.deployment_root_digest,
-            ctx.now_ns,
-            payload_schema,
-            refusal.outcome.as_str(),
-            Some(refusal.error_id.to_owned()),
-            None,
-            projection.canonical_digest(),
-        );
+        let receipt = seal_dispatch_receipt(DispatchReceiptParams {
+            contract_basis_digest: basis.basis_digest(),
+            operation: request.operation(),
+            request_payload_schema: request.payload_schema(),
+            request_envelope_digest: request.request_digest(),
+            principal_id: request.principal_id().as_str(),
+            deployment_root_digest: self.deployment_root_digest,
+            evaluated_at: ctx.now_ns,
+            response_payload_schema: payload_schema,
+            outcome: final_outcome,
+            error_id: Some(final_error_id.to_owned()),
+            region_quiescence_digest,
+            projection_digest: projection.canonical_digest(),
+            egress_clean_verified: egress_clean,
+        });
 
         UniversalDispatchOutcome {
             contract_basis: basis.clone(),
@@ -1929,35 +2071,45 @@ pub fn stale_basis_is_superseded(marker: &StaleBasis) -> bool {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn seal_dispatch_receipt(
-    contract_basis_digest: ContentDigest,
-    operation: AgentOperation,
-    request_payload_schema: &str,
-    request_envelope_digest: ContentDigest,
-    principal_id: &str,
-    deployment_root_digest: ContentDigest,
-    evaluated_at: TimestampNs,
-    response_payload_schema: &str,
-    outcome: &str,
-    error_id: Option<String>,
-    region_quiescence_digest: Option<ContentDigest>,
-    projection_digest: ContentDigest,
-) -> EnvelopeDispatchReceipt {
+fn request_ingress_is_clean(request: &AgentRequestEnvelope) -> bool {
+    verify_protocol_egress_clean(request.payload_json()).is_ok()
+        && verify_protocol_egress_clean(request.request_id()).is_ok()
+        && request
+            .idempotency_key()
+            .is_none_or(|key| verify_protocol_egress_clean(key).is_ok())
+        && verify_protocol_egress_clean(&request.privacy().purpose).is_ok()
+        && verify_protocol_egress_clean(&request.privacy().policy_generation_id).is_ok()
+        && request
+            .privacy()
+            .allowed_domains
+            .iter()
+            .all(|d| verify_protocol_egress_clean(d).is_ok())
+        && request
+            .privacy()
+            .redacted_domains
+            .iter()
+            .all(|d| verify_protocol_egress_clean(d).is_ok())
+        && request
+            .target_uris()
+            .iter()
+            .all(|uri| verify_protocol_egress_clean(uri).is_ok())
+}
+
+fn seal_dispatch_receipt(params: DispatchReceiptParams<'_>) -> EnvelopeDispatchReceipt {
     let mut receipt = EnvelopeDispatchReceipt {
-        contract_basis_digest,
-        operation_id: operation.id().to_owned(),
-        request_payload_schema: request_payload_schema.to_owned(),
-        request_envelope_digest,
-        principal_id: principal_id.to_owned(),
-        deployment_root_digest,
-        evaluated_at,
-        response_payload_schema: response_payload_schema.to_owned(),
-        outcome: outcome.to_owned(),
-        error_id,
-        region_quiescence_digest,
-        projection_digest,
-        egress_clean_verified: true,
+        contract_basis_digest: params.contract_basis_digest,
+        operation_id: params.operation.id().to_owned(),
+        request_payload_schema: params.request_payload_schema.to_owned(),
+        request_envelope_digest: params.request_envelope_digest,
+        principal_id: params.principal_id.to_owned(),
+        deployment_root_digest: params.deployment_root_digest,
+        evaluated_at: params.evaluated_at,
+        response_payload_schema: params.response_payload_schema.to_owned(),
+        outcome: params.outcome.to_owned(),
+        error_id: params.error_id,
+        region_quiescence_digest: params.region_quiescence_digest,
+        projection_digest: params.projection_digest,
+        egress_clean_verified: params.egress_clean_verified,
         grants_ambient_effect_authority: false,
         receipt_digest: ContentDigest::sha256(b""),
     };
@@ -2064,6 +2216,8 @@ mod tests {
                 response_revision: 1,
                 equivalence_mode: EquivalenceMode::CanonicalSemanticClonedRoots,
                 post_execution: false,
+                scope_authorized: true,
+                region_quiescence_digest: None,
             },
             refusal.clone(),
         );
@@ -2081,6 +2235,7 @@ mod tests {
             vec!["authority_root_unchanged".to_owned()]
         );
 
+        let quiescence = ContentDigest::sha256(b"quiescence-proof-test");
         let post = dispatcher.build_refusal_outcome(
             &req,
             &ctx,
@@ -2089,6 +2244,8 @@ mod tests {
                 response_revision: 2,
                 equivalence_mode: EquivalenceMode::CanonicalSemanticClonedRoots,
                 post_execution: true,
+                scope_authorized: true,
+                region_quiescence_digest: Some(quiescence),
             },
             refusal,
         );
@@ -2105,6 +2262,11 @@ mod tests {
             post_env.execution_boundary.preserved_truth,
             vec!["native_execution_invoked_before_post_exec_refusal".to_owned()]
         );
+        assert_eq!(
+            post.dispatch_receipt.region_quiescence_digest,
+            Some(quiescence)
+        );
+        post.dispatch_receipt.verify()?;
         Ok(())
     }
 
@@ -2318,6 +2480,150 @@ mod tests {
             Some("ERR-AUTH-DENIED-001")
         );
         assert_eq!(dispatcher.active_regions(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn unauthorized_caller_cannot_probe_workspace_revision_or_learn_capabilities()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let pinned_root = PathBuf::from("/nonexistent-fss-pinned-root");
+        let mut dispatcher = UniversalEnvelopeDispatcher::new(&pinned_root, "principal:owner");
+        let budget = BudgetVector::new(BudgetVectorSpec {
+            tokens: 1_000,
+            ..BudgetVectorSpec::ZERO
+        })?;
+        let probe_req = AgentRequestEnvelope::new(AgentRequestEnvelopeParams {
+            contract_basis: reference_contract_basis(),
+            operation_name: AgentOperation::Doctor.name().to_owned(),
+            request_id: "req:rev-probe".to_owned(),
+            principal_id: PrincipalId::parse("principal:attacker")?,
+            session_id: SessionId::parse("session:probe")?,
+            mission_id: MissionId::parse("mission:probe")?,
+            input_anchor: None,
+            expected_workspace_revision: Some(0),
+            view_id: AgentOperation::Doctor.default_view().to_owned(),
+            target_uris: vec!["fss://deployment/unit-test/doctor".to_owned()],
+            privacy: PrivacyProjection {
+                purpose: "diagnostics".to_owned(),
+                policy_generation_id: "gen:policy:v1".to_owned(),
+                allowed_domains: vec!["ops".to_owned()],
+                redacted_domains: Vec::new(),
+            },
+            budget,
+            deadline_ns: None,
+            idempotency_key: None,
+            continuation: None,
+            expected_decision_fingerprint: None,
+            max_hydration_level: HydrationLevel::H1,
+            accept_compression: true,
+            payload_schema: AgentOperation::Doctor.request_payload_schema().to_owned(),
+            payload_json: r#"{"schema":"fss.agent_query_plan.v1"}"#.to_owned(),
+            taint: RequestTaint {
+                contains_untrusted_control_text: false,
+                sources: Vec::new(),
+            },
+            created_at: TimestampNs(1_000),
+        })?;
+        let mut ctx = DispatchContext::with_full_agent_capabilities(
+            &pinned_root,
+            "principal:owner",
+            TimestampNs(1_000),
+        );
+        ctx.current_workspace_revision = Some(42);
+        let out = dispatcher.dispatch(
+            &probe_req,
+            &ctx,
+            EquivalenceMode::CanonicalSemanticClonedRoots,
+        );
+        assert!(!out.succeeded);
+        assert_eq!(
+            out.projection.error_id.as_deref(),
+            Some("ERR-AUTH-DENIED-001"),
+            "unauthorized caller must fail with ERR-AUTH-DENIED-001 before workspace revision probing"
+        );
+        assert!(
+            !out.response_json.contains("current 42")
+                && !out.response_json.contains("\"workspaceRevision\":42"),
+            "refusal must not reveal server workspace revision to unauthorized principal"
+        );
+        let typed = out
+            .typed_refusal_envelope
+            .as_ref()
+            .ok_or("missing typed refusal")?;
+        assert_eq!(
+            typed.workspace_revision, None,
+            "unauthorized refusal must not leak server workspace revision"
+        );
+        assert!(
+            typed.effective_capabilities.is_empty(),
+            "unauthorized refusal must not leak dispatcher capability inventory"
+        );
+        out.dispatch_receipt.verify()?;
+        Ok(())
+    }
+
+    #[test]
+    fn refusal_egress_containment_scrubs_secrets_in_outer_envelope_metadata()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let pinned_root = PathBuf::from("/nonexistent-fss-pinned-root");
+        let mut dispatcher = UniversalEnvelopeDispatcher::new(&pinned_root, "principal:owner");
+        let budget = BudgetVector::new(BudgetVectorSpec {
+            tokens: 0, // triggers early Stage 2 budget refusal before Stage 3!
+            ..BudgetVectorSpec::ZERO
+        })?;
+        let tainted_meta_req = AgentRequestEnvelope::new(AgentRequestEnvelopeParams {
+            contract_basis: reference_contract_basis(),
+            operation_name: AgentOperation::Doctor.name().to_owned(),
+            request_id: "req:meta-secret".to_owned(),
+            principal_id: PrincipalId::parse("principal:owner")?,
+            session_id: SessionId::parse("session:meta-secret")?,
+            mission_id: MissionId::parse("mission:meta-secret")?,
+            input_anchor: None,
+            expected_workspace_revision: None,
+            view_id: AgentOperation::Doctor.default_view().to_owned(),
+            target_uris: vec!["fss://deployment/unit-test/doctor".to_owned()],
+            privacy: PrivacyProjection {
+                purpose: "check rtsp://admin:hunter2@10.0.0.5/live".to_owned(),
+                policy_generation_id: "gen:policy:v1".to_owned(),
+                allowed_domains: vec!["ops".to_owned()],
+                redacted_domains: Vec::new(),
+            },
+            budget,
+            deadline_ns: None,
+            idempotency_key: None,
+            continuation: None,
+            expected_decision_fingerprint: None,
+            max_hydration_level: HydrationLevel::H1,
+            accept_compression: true,
+            payload_schema: AgentOperation::Doctor.request_payload_schema().to_owned(),
+            payload_json: r#"{"schema":"fss.agent_query_plan.v1"}"#.to_owned(),
+            taint: RequestTaint {
+                contains_untrusted_control_text: false,
+                sources: Vec::new(),
+            },
+            created_at: TimestampNs(1_000),
+        })?;
+        let ctx = DispatchContext::with_full_agent_capabilities(
+            &pinned_root,
+            "principal:owner",
+            TimestampNs(1_000),
+        );
+        let out = dispatcher.dispatch(
+            &tainted_meta_req,
+            &ctx,
+            EquivalenceMode::CanonicalSemanticClonedRoots,
+        );
+        assert!(!out.succeeded);
+        assert_eq!(
+            out.projection.error_id.as_deref(),
+            Some("ERR-AUTH-DENIED-001")
+        );
+        assert!(
+            !out.response_json.contains("hunter2"),
+            "refusal envelope must never echo secrets smuggled in outer metadata"
+        );
+        assert!(out.typed_refusal_envelope.is_none());
+        out.dispatch_receipt.verify()?;
         Ok(())
     }
 }
