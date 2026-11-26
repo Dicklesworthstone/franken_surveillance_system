@@ -996,6 +996,9 @@ fn rehash_learning_corruption(
     children.push(publisher.stage_object(&binding_bytes)?);
     let replacement =
         ObjectManifest::new("agent-learning", children, Some(learning.experience_digest))?;
+    for digest in replacement.children() {
+        publisher.verify_object(*digest)?;
+    }
     let root = publisher.publish(&slot, &replacement)?.root;
     drop(publisher);
     assert_ne!(root, learning.root);

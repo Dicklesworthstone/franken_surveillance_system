@@ -284,6 +284,73 @@ run_jpeg_media() {
     --test decode_jpeg_contract
 }
 
+run_provision_contracts() {
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-provision --lib
+}
+
+run_custody_coverage_contracts() {
+  local status=0
+  cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-reference \
+    --test context_slot_hydration \
+    --test context_source_hydration \
+    --test deployment_backup_contract \
+    --test doc_028_adapter_compatibility_contract \
+    --test effect_journal_inspect_contract \
+    --test evidence_export_contract \
+    --test hydration_cursor_lifecycle \
+    --test legacy_effect_journal_contract \
+    --test reference_deployment_tamper_contract \
+    --test retention_deadline_contract \
+    --test retention_source_hydration || status=1
+  cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-reference \
+    --test corroboration_dependencies_contract \
+    --test cross_camera_extrinsics_contract \
+    --test cross_camera_global_contract \
+    --test decode_gap_coverage_contract \
+    --test geometry_coverage_contract \
+    --test ground_visibility_coverage_contract \
+    --test guarded_coverage_currency_contract \
+    --test historical_health_coverage_contract \
+    --test interval_corroboration_contract \
+    --test intrinsics_certificate_contract || status=1
+  cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-reference \
+    --test meaningful_delta_invariants \
+    --test pose_uncertainty_coverage_contract \
+    --test privacy_mask_reprojection_contract \
+    --test replay_admission_contract \
+    --test sensor_tamper_stickiness_contract \
+    --test session_source_hydration_contract \
+    --test site_clock_contract \
+    --test time_uncertainty_budget_contract \
+    --test virtual_clock_source_contract \
+    --test watchdog_provision_contract || status=1
+  return "${status}"
+}
+
+run_cli_analysis_contracts() {
+  local status=0
+  cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-cli \
+    --test coverage_timeline_cli \
+    --test decoded_media_cli_contract \
+    --test evaluation_cli \
+    --test event_review_cli_contract \
+    --test explain_availability_cli \
+    --test export_package_cli \
+    --test graph_analyze_cli_contract \
+    --test graph_failure_cuts_cli \
+    --test graph_reliability_cli || status=1
+  cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-cli \
+    --test graph_single_points_cli_contract \
+    --test hydration_rehearsal_cli \
+    --test onvif_metadata_tracks_cli \
+    --test onvif_metadata_zones_cli \
+    --test recording_analysis_cli_contract \
+    --test shared_failure_domains_cli_contract \
+    --test site_calibration_cli_contract \
+    --test site_calibration_frames_cli_contract || status=1
+  return "${status}"
+}
+
 run_fmt_follow() {
   rustup run "${TOOLCHAIN_CHANNEL}" rustfmt --check --edition 2024 --config skip_children=true \
     crates/fss-object/src/lib.rs \
@@ -441,6 +508,9 @@ case "${STAGE}" in
   cli-contracts) run_cli_contracts ;;
   calibration-clock-ops) run_calibration_clock_ops ;;
   jpeg-media) run_jpeg_media ;;
+  provision-contracts) run_provision_contracts ;;
+  custody-coverage-contracts) run_custody_coverage_contracts ;;
+  cli-analysis-contracts) run_cli_analysis_contracts ;;
   fmt-follow) run_fmt_follow ;;
   fmt-localization) run_fmt_localization ;;
   fmt-liveness) run_fmt_liveness ;;
@@ -456,6 +526,7 @@ case "${STAGE}" in
       run_adapter_protocols run_core_contracts run_runtime_contracts \
       run_agent_recordings run_authority_invariants run_cli_contracts \
       run_calibration_clock_ops run_jpeg_media \
+      run_provision_contracts run_custody_coverage_contracts run_cli_analysis_contracts \
       run_fmt_follow run_fmt_localization run_fmt_liveness run_fmt_dwell run_fmt_jpeg_media; do
       "$fn" || overall=1
     done
