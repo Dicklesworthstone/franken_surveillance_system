@@ -41,14 +41,22 @@ def _code_identifiers(names: frozenset[str]) -> list[str]:
     return sorted(name.replace("-", "_") for name in names)
 
 
+_FOREIGN_CRATE_IDENTS = "|".join(
+    re.escape(c) for c in _code_identifiers(FOREIGN_MODEL_RUNTIME_CRATES)
+)
+
 FOREIGN_BINDING_CONSTRUCT = re.compile(
-    r"\b(?:use|extern\s+crate)\s+(?:::)?(?:\w+::)*("
-    + "|".join(re.escape(c) for c in _code_identifiers(FOREIGN_MODEL_RUNTIME_CRATES))
+    r"\b(?:use|extern\s+crate)\s+(?:::)?(?:(?:r#)?\w+::)*(?:r#)?("
+    + _FOREIGN_CRATE_IDENTS
     + r")\b"
+    r"|\buse\s+(?:::)?(?:(?:r#)?\w+::)*\{[^{}]*\b(?:r#)?("
+    + _FOREIGN_CRATE_IDENTS
+    + r")\b[^{}]*\}"
 )
 
 FOREIGN_PROCESS = re.compile(
-    r"Command::new\s*\(\s*\"(?:ffmpeg|ffprobe|python|python3|node|onnxruntime|java)\""
+    r"Command::new\s*\(\s*(?:[&(]\s*)*(?:r#*)?\""
+    r"(?:[^\"\n]*/)?(?:ffmpeg|ffprobe|python(?:3(?:\.\d+)?)?|node|onnxruntime|java)(?:\.exe)?\""
 )
 DYNAMIC_LOADING = re.compile(r"\b(?:libloading|dlopen|LoadLibrary)\b")
 
@@ -95,7 +103,8 @@ def rule_sources() -> None:
             text = mask_string_literals(rs.read_text(encoding="utf-8"))
             rel = rs.relative_to(REPO)
             for m in FOREIGN_BINDING_CONSTRUCT.finditer(text):
-                violation("ERR-FR-MODEL-BIND-002", str(rel), f"foreign runtime binding '{m.group(1)}'")
+                matched_crate = m.group(1) or m.group(2)
+                violation("ERR-FR-MODEL-BIND-002", str(rel), f"foreign runtime binding '{matched_crate}'")
             # Foreign process invocation and dynamic loading keep literals
             # visible (they ARE the offense), so scan the raw text.
             if not any(seg in rs.as_posix() for seg in ("/tests/", "/benches/")):
@@ -116,17 +125,27 @@ def _strip_rust_comments(text: str) -> str:
 
 
 def rule_build_scripts() -> None:
-    for bs in sorted(REPO.glob("crates/*/build.rs")):
-        text = _strip_rust_comments(bs.read_text(encoding="utf-8"))
-        if BUILD_SCRIPT_NATIVE.search(text):
-            rel = bs.relative_to(REPO)
-            violation("ERR-FR-MODEL-BUILD-005", str(rel), "build script links/generates/downloads a foreign or network-acquired artifact")
+    repo_resolved = REPO.resolve()
+    build_scripts: set[Path] = {p.resolve() for p in REPO.glob("crates/*/build.rs")}
     for mf in sorted(REPO.glob("crates/*/Cargo.toml")):
         with mf.open("rb") as fh:
             doc = tomllib.load(fh)
         links = doc.get("package", {}).get("links")
         if isinstance(links, str) and links in FOREIGN_MODEL_RUNTIME_CRATES:
             violation("ERR-FR-MODEL-BUILD-005", str(mf.relative_to(REPO)), f"package.links = '{links}' names a foreign native library")
+        custom_build = doc.get("package", {}).get("build")
+        if isinstance(custom_build, str) and custom_build.strip():
+            candidate = (mf.parent / custom_build).resolve()
+            if candidate.is_file():
+                build_scripts.add(candidate)
+    for bs in sorted(build_scripts):
+        text = _strip_rust_comments(bs.read_text(encoding="utf-8"))
+        if BUILD_SCRIPT_NATIVE.search(text):
+            try:
+                rel = bs.relative_to(repo_resolved)
+            except ValueError:
+                rel = bs
+            violation("ERR-FR-MODEL-BUILD-005", str(rel), "build script links/generates/downloads a foreign or network-acquired artifact")
 
 
 def mask_rust(text: str) -> str:
@@ -145,7 +164,13 @@ def rule_negative_controls() -> tuple[int, int]:
         ("binding", "use ffmpeg_next::codec;"),
         ("binding", "use tract_onnx::model;"),
         ("binding", "use ::torch_sys::lib_torch;"),
+        ("binding", "use {ort};"),
+        ("binding", "use {serde, tch as t};"),
+        ("binding", "use r#ort::Session;"),
+        ("binding", "extern crate r#tch;"),
         ("process", 'Command::new("ffmpeg")'),
+        ("process", 'Command::new(&"/usr/bin/ffmpeg")'),
+        ("process", 'Command::new(("python3.12"))'),
         ("dyn", "let l = libloading::Library::new(\"x\").ok();"),
         ("build", "println!(\"cargo:rustc-link-lib=onnxruntime\");"),
     ]

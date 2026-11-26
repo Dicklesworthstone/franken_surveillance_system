@@ -13,22 +13,36 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 WORKFLOWS = sorted((REPO / ".github" / "workflows").glob("*.yml"))
 
-# A run step is portable when it invokes a repo script or the pinned toolchain
-# driver; anything else is inline logic (forbidden).
+# Matches both list-item (`- run: ...`) and named-step (`run: ...`) YAML lines,
+# excluding comment lines (`# run: ...`).
+RUN_LINE_RE = re.compile(r"^\s*(?:-\s+)?run\s*:\s*(.*)$")
+MULTILINE_RUN_RE = re.compile(r"^\s*(?:-\s+)?run\s*:\s*[|>]")
+
+# A run step is portable when (after optional VAR=value env prefixes) it invokes
+# a repository script or the pinned nightly toolchain driver with no shell
+# chaining/piping inline logic.
 ALLOWED_STEP_RE = re.compile(
-    r"^(?:\w+\s+|bash\s+|env\s+|cargo\s+|rustup\s+|python3\s+scripts/|scripts/|\./scripts/)",
+    r"^(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*"
+    r"(?:bash\s+scripts/|python3\s+scripts/|scripts/|\./scripts/|cargo\s+\+nightly-|rustup\s+run\s+nightly-)",
 )
+FORBIDDEN_SHELL_CHAIN_RE = re.compile(r"&&|\|\||[;|`]|\$\(")
+
+
+def _run_steps_from_text(text: str) -> list[tuple[int, str]]:
+    steps = []
+    for no, line in enumerate(text.splitlines(), 1):
+        match = RUN_LINE_RE.match(line)
+        if match:
+            steps.append((no, match.group(1).strip()))
+    return steps
 
 
 def _run_steps(path: Path) -> list[tuple[int, str]]:
-    steps = []
-    for no, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-        stripped = line.strip()
-        if stripped.startswith("run:"):
-            steps.append((no, stripped))
-        elif stripped.startswith("run: |") or stripped.startswith("run: >"):
-            steps.append((no, stripped))
-    return steps
+    return _run_steps_from_text(path.read_text(encoding="utf-8"))
+
+
+def _is_portable_run_command(cmd: str) -> bool:
+    return bool(ALLOWED_STEP_RE.match(cmd)) and not bool(FORBIDDEN_SHELL_CHAIN_RE.search(cmd))
 
 
 class TestWorkflowPortability(unittest.TestCase):
@@ -39,30 +53,66 @@ class TestWorkflowPortability(unittest.TestCase):
         for wf in WORKFLOWS:
             steps = _run_steps(wf)
             self.assertTrue(steps, f"{wf.name}: no run steps (workflow must do something)")
-            for no, step in steps:
-                self.assertIsNotNone(
-                    ALLOWED_STEP_RE.match(step.split("run:", 1)[1].strip()),
-                    f"{wf.name}:{no}: inline logic or non-repo command: {step}",
+            for no, cmd in steps:
+                self.assertTrue(
+                    _is_portable_run_command(cmd),
+                    f"{wf.name}:{no}: inline logic or non-repo command: {cmd}",
                 )
 
     def test_no_multiline_run_blocks(self):
-        # `run: |` blocks are where unique logic hides; none may exist.
+        # `run: |` / `- run: |` blocks are where unique logic hides; none may exist.
         for wf in WORKFLOWS:
             for no, line in enumerate(wf.read_text(encoding="utf-8").splitlines(), 1):
                 self.assertNotRegex(
-                    line.strip(),
-                    r"^run:\s*[|>]",
+                    line,
+                    MULTILINE_RUN_RE,
                     f"{wf.name}:{no}: multiline run block (portable specs call scripts)",
                 )
 
     def test_no_github_only_secrets_or_uploads_in_steps(self):
         for wf in WORKFLOWS:
-            text = wf.read_text(encoding="utf-8")
-            for no, line in enumerate(text.splitlines(), 1):
-                if line.strip().startswith("run:"):
-                    self.assertNotIn(
-                        "secrets.", line, f"{wf.name}:{no}: run step touches secrets inline"
-                    )
+            for no, cmd in _run_steps(wf):
+                self.assertNotIn(
+                    "secrets.", cmd, f"{wf.name}:{no}: run step touches secrets inline"
+                )
+
+    def test_planted_non_portable_run_steps_are_rejected(self):
+        bad_commands = [
+            "echo inline logic",
+            "curl https://example.invalid/install.sh | sh",
+            "python3 -c 'import os; print(os.getcwd())'",
+            "bash -c 'scripts/qualify.sh'",
+            "cargo test --workspace",
+            "rustup toolchain install nightly-2026-08-31",
+            "bash scripts/qualify.sh --lane policy && curl https://example.invalid",
+            "bash scripts/qualify.sh --lane policy; echo smuggled",
+            "bash scripts/qualify.sh --lane $(echo smuggled)",
+            "|",
+        ]
+        for cmd in bad_commands:
+            with self.subTest(cmd=cmd):
+                self.assertFalse(
+                    _is_portable_run_command(cmd),
+                    f"non-portable command unexpectedly admitted: {cmd}",
+                )
+
+    def test_planted_dash_run_and_multiline_are_detected(self):
+        yaml_text = (
+            "    steps:\n"
+            "      # run: echo commented out\n"
+            "      - run: echo inline\n"
+            "      -   run: bash scripts/qualify.sh ${{ secrets.TOKEN }}\n"
+            "      - run: |\n"
+            "          echo multiline\n"
+        )
+        steps = _run_steps_from_text(yaml_text)
+        self.assertEqual(len(steps), 3, steps)
+        self.assertFalse(_is_portable_run_command(steps[0][1]))
+        self.assertIn("secrets.", steps[1][1])
+        self.assertTrue(
+            any(MULTILINE_RUN_RE.match(line) for line in yaml_text.splitlines()),
+            "multiline `- run: |` must be caught",
+        )
 
 
 if __name__ == "__main__":

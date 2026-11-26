@@ -41,8 +41,24 @@ def violation(msg: str) -> None:
     VIOLATIONS.append(msg)
 
 
-def check_feature_default() -> None:
-    manifest = REPO / "crates" / "fss-runtime" / "Cargo.toml"
+def _dep_enables_lab_oracle(dep: object) -> bool:
+    return isinstance(dep, dict) and "lab-oracle" in dep.get("features", [])
+
+
+def _check_dep_table(mf: Path, section: str, table: object) -> None:
+    if not isinstance(table, dict):
+        return
+    for name, dep in table.items():
+        if _dep_enables_lab_oracle(dep):
+            violation(f"{mf}: [{section}] dependency '{name}' enables 'lab-oracle'")
+
+
+def check_feature_default(repo: Path | None = None) -> None:
+    root = REPO if repo is None else repo
+    manifest = root / "crates" / "fss-runtime" / "Cargo.toml"
+    if not manifest.is_file():
+        violation(f"{manifest}: missing fss-runtime Cargo.toml")
+        return
     with manifest.open("rb") as fh:
         doc = tomllib.load(fh)
     features = doc.get("features", {})
@@ -51,25 +67,72 @@ def check_feature_default() -> None:
         violation(f"{manifest}: 'lab-oracle' listed in default features")
     if "lab-oracle" not in features:
         violation(f"{manifest}: 'lab-oracle' feature missing entirely")
-    # No workspace member may enable the feature as a real dependency.
-    for member in (REPO / "crates").iterdir():
+
+    # Root [workspace.dependencies] may not enable lab-oracle either.
+    root_manifest = root / "Cargo.toml"
+    if root_manifest.is_file():
+        with root_manifest.open("rb") as fh:
+            ws_doc = tomllib.load(fh)
+        _check_dep_table(
+            root_manifest,
+            "workspace.dependencies",
+            ws_doc.get("workspace", {}).get("dependencies", {}),
+        )
+
+    # No workspace member may enable or re-export the feature outside dev-dependencies.
+    for member in sorted((root / "crates").iterdir()):
         mf = member / "Cargo.toml"
         if not mf.is_file():
             continue
         with mf.open("rb") as fh:
             doc = tomllib.load(fh)
-        for dep in doc.get("dependencies", {}).values():
-            if isinstance(dep, dict) and "lab-oracle" in dep.get("features", []):
-                violation(f"{mf}: dependency enables 'lab-oracle'")
+        _check_dep_table(mf, "dependencies", doc.get("dependencies", {}))
+        _check_dep_table(mf, "build-dependencies", doc.get("build-dependencies", {}))
+        targets = doc.get("target", {})
+        if isinstance(targets, dict):
+            for cfg_expr, cfg_tbl in targets.items():
+                if not isinstance(cfg_tbl, dict):
+                    continue
+                _check_dep_table(mf, f"target.{cfg_expr}.dependencies", cfg_tbl.get("dependencies", {}))
+                _check_dep_table(mf, f"target.{cfg_expr}.build-dependencies", cfg_tbl.get("build-dependencies", {}))
+        pkg_features = doc.get("features", {})
+        if isinstance(pkg_features, dict):
+            is_runtime = member.name == "fss-runtime"
+            for feat_name, entries in pkg_features.items():
+                if is_runtime and feat_name in ("lab-oracle", "default"):
+                    continue
+                if not isinstance(entries, list):
+                    continue
+                for entry in entries:
+                    if isinstance(entry, str) and (
+                        entry == "lab-oracle" or entry.endswith("/lab-oracle")
+                    ):
+                        violation(
+                            f"{mf}: feature '{feat_name}' propagates 'lab-oracle' via '{entry}'"
+                        )
 
 
-def check_sources() -> None:
-    src_root = REPO / "crates" / "fss-runtime" / "src"
-    for rs in sorted((REPO / "crates").glob("*/src/**/*.rs")):
+def check_sources(repo: Path | None = None) -> None:
+    root = (REPO if repo is None else repo).resolve()
+    src_root = root / "crates" / "fss-runtime" / "src"
+    lab_dir = src_root / "lab"
+    candidates: set[Path] = set()
+    candidates.update(p.resolve() for p in (root / "crates").glob("*/src/**/*.rs"))
+    candidates.update(p.resolve() for p in (root / "crates").glob("*/examples/**/*.rs"))
+    candidates.update(p.resolve() for p in (root / "crates").glob("*/build.rs"))
+    for mf in sorted((root / "crates").glob("*/Cargo.toml")):
+        with mf.open("rb") as fh:
+            doc = tomllib.load(fh)
+        custom_build = doc.get("package", {}).get("build")
+        if isinstance(custom_build, str) and custom_build.strip():
+            build_path = (mf.parent / custom_build).resolve()
+            if build_path.is_file():
+                candidates.add(build_path)
+    for rs in sorted(candidates):
         text = rs.read_text(encoding="utf-8")
         if not LAB_SYMBOLS.search(text):
             continue
-        if rs == src_root / "lab.rs":
+        if rs == src_root / "lab.rs" or lab_dir in rs.parents:
             continue  # the module itself
         if rs == src_root / "lib.rs":
             # Only a cfg-gated registration may mention the module: the gate
@@ -88,11 +151,28 @@ def check_sources() -> None:
         violation(f"{rs}: references the lab surface outside fss-runtime")
 
 
-def check_policy() -> None:
-    ws = REPO / "Cargo.toml"
-    text = ws.read_text(encoding="utf-8")
-    if 'foreign_runtime_role = "sealed_laboratory_oracle_only"' not in text:
-        violation(f"{ws}: foreign_runtime_role policy changed or missing")
+def check_policy(repo: Path | None = None) -> None:
+    root = REPO if repo is None else repo
+    ws = root / "Cargo.toml"
+    if not ws.is_file():
+        violation(f"{ws}: missing workspace Cargo.toml")
+        return
+    try:
+        with ws.open("rb") as fh:
+            doc = tomllib.load(fh)
+    except Exception as exc:
+        violation(f"{ws}: failed to parse Cargo.toml: {exc}")
+        return
+    role = (
+        doc.get("workspace", {})
+        .get("metadata", {})
+        .get("fss", {})
+        .get("foreign_runtime_role")
+    )
+    if role != "sealed_laboratory_oracle_only":
+        violation(
+            f"{ws}: foreign_runtime_role policy changed or missing (expected 'sealed_laboratory_oracle_only', got {role!r})"
+        )
 
 
 def main() -> int:

@@ -1,0 +1,231 @@
+#!/usr/bin/env python3
+"""Planted-negative regression tests for FSS-024 and FSS-149 production-absence gates.
+
+Verifies that scripts/lab_oracle_absence.py and scripts/foreign_model_runtime_absence.py
+fail closed on target-cfg/build/workspace dependencies, feature propagation, TOML
+comment spoofing, examples/custom build scripts, grouped/raw-ident Rust imports,
+and wrapped/path-qualified foreign process spawns.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS_DIR = REPO_ROOT / "scripts"
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import foreign_model_runtime_absence as fmra  # noqa: E402
+import lab_oracle_absence as loa  # noqa: E402
+
+
+def _make_clean_lab_repo(root: Path) -> None:
+    (root / "Cargo.toml").write_text(
+        '[workspace]\nmembers = ["crates/fss-runtime", "crates/fss-app"]\n'
+        '[workspace.metadata.fss]\nforeign_runtime_role = "sealed_laboratory_oracle_only"\n',
+        encoding="utf-8",
+    )
+    (root / "crates/fss-runtime/src").mkdir(parents=True)
+    (root / "crates/fss-runtime/Cargo.toml").write_text(
+        '[package]\nname = "fss-runtime"\nversion = "0.0.1"\n'
+        "[features]\ndefault = []\nlab-oracle = []\n",
+        encoding="utf-8",
+    )
+    (root / "crates/fss-runtime/src/lib.rs").write_text(
+        '#[cfg(any(feature = "lab-oracle", test))]\npub mod lab;\n',
+        encoding="utf-8",
+    )
+    (root / "crates/fss-runtime/src/lab.rs").write_text(
+        "pub struct LabSession;\n", encoding="utf-8"
+    )
+    (root / "crates/fss-app/src").mkdir(parents=True)
+    (root / "crates/fss-app/Cargo.toml").write_text(
+        '[package]\nname = "fss-app"\nversion = "0.0.1"\n',
+        encoding="utf-8",
+    )
+    (root / "crates/fss-app/src/lib.rs").write_text("pub fn ok() {}\n", encoding="utf-8")
+
+
+class LabOracleAbsenceGateTests(unittest.TestCase):
+    def tearDown(self) -> None:
+        loa.VIOLATIONS.clear()
+
+    def _run_all(self, root: Path) -> list[str]:
+        loa.VIOLATIONS.clear()
+        loa.check_feature_default(root)
+        loa.check_sources(root)
+        loa.check_policy(root)
+        return list(loa.VIOLATIONS)
+
+    def test_clean_fixture_and_dev_dependency_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _make_clean_lab_repo(root)
+            self.assertEqual(self._run_all(root), [])
+            (root / "crates/fss-app/Cargo.toml").write_text(
+                '[package]\nname = "fss-app"\nversion = "0.0.1"\n'
+                '[dev-dependencies]\nfss-runtime = { path = "../fss-runtime", features = ["lab-oracle"] }\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(self._run_all(root), [])
+
+    def test_target_cfg_and_build_and_workspace_deps_fail_closed(self) -> None:
+        cases = [
+            (
+                "target_cfg_dep",
+                "crates/fss-app/Cargo.toml",
+                '[package]\nname = "fss-app"\nversion = "0.0.1"\n'
+                '[target.\'cfg(unix)\'.dependencies]\n'
+                'fss-runtime = { path = "../fss-runtime", features = ["lab-oracle"] }\n',
+                "target.cfg(unix).dependencies",
+            ),
+            (
+                "build_dep",
+                "crates/fss-app/Cargo.toml",
+                '[package]\nname = "fss-app"\nversion = "0.0.1"\n'
+                '[build-dependencies]\n'
+                'fss-runtime = { path = "../fss-runtime", features = ["lab-oracle"] }\n',
+                "build-dependencies",
+            ),
+            (
+                "workspace_dep",
+                "Cargo.toml",
+                '[workspace]\nmembers = ["crates/fss-runtime", "crates/fss-app"]\n'
+                '[workspace.dependencies]\n'
+                'fss-runtime = { path = "crates/fss-runtime", features = ["lab-oracle"] }\n'
+                '[workspace.metadata.fss]\nforeign_runtime_role = "sealed_laboratory_oracle_only"\n',
+                "workspace.dependencies",
+            ),
+            (
+                "feature_propagation",
+                "crates/fss-app/Cargo.toml",
+                '[package]\nname = "fss-app"\nversion = "0.0.1"\n'
+                '[features]\nsneaky = ["fss-runtime?/lab-oracle"]\n',
+                "propagates 'lab-oracle'",
+            ),
+        ]
+        for label, rel_path, content, expected in cases:
+            with self.subTest(case=label):
+                with tempfile.TemporaryDirectory() as td:
+                    root = Path(td)
+                    _make_clean_lab_repo(root)
+                    (root / rel_path).write_text(content, encoding="utf-8")
+                    violations = self._run_all(root)
+                    self.assertEqual(len(violations), 1, violations)
+                    self.assertIn(expected, violations[0])
+
+    def test_commented_policy_spoof_and_example_or_custom_build_leak_fail(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _make_clean_lab_repo(root)
+            (root / "Cargo.toml").write_text(
+                '[workspace]\nmembers = ["crates/fss-runtime", "crates/fss-app"]\n'
+                '# foreign_runtime_role = "sealed_laboratory_oracle_only"\n'
+                '[workspace.metadata.fss]\nforeign_runtime_role = "production"\n',
+                encoding="utf-8",
+            )
+            violations = self._run_all(root)
+            self.assertEqual(len(violations), 1, violations)
+            self.assertIn("foreign_runtime_role", violations[0])
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _make_clean_lab_repo(root)
+            (root / "crates/fss-app/examples").mkdir()
+            (root / "crates/fss-app/examples/leak.rs").write_text(
+                "use fss_runtime::lab::LabSession;\n", encoding="utf-8"
+            )
+            violations = self._run_all(root)
+            self.assertEqual(len(violations), 1, violations)
+            self.assertIn("leak.rs", violations[0])
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _make_clean_lab_repo(root)
+            (root / "crates/fss-app/Cargo.toml").write_text(
+                '[package]\nname = "fss-app"\nversion = "0.0.1"\nbuild = "tools/custom_build.rs"\n',
+                encoding="utf-8",
+            )
+            (root / "crates/fss-app/tools").mkdir()
+            (root / "crates/fss-app/tools/custom_build.rs").write_text(
+                "use fss_runtime::lab::LabOracleExecutor;\n", encoding="utf-8"
+            )
+            violations = self._run_all(root)
+            self.assertEqual(len(violations), 1, violations)
+            self.assertIn("custom_build.rs", violations[0])
+
+    def test_live_repo_passes(self) -> None:
+        loa.VIOLATIONS.clear()
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = loa.main()
+        self.assertEqual(rc, 0, buf.getvalue())
+        self.assertIn("LAB-ORACLE ABSENCE: proven", buf.getvalue())
+
+
+class ForeignModelRuntimeAbsenceGateTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.old_repo = fmra.REPO
+        fmra.VIOLATIONS.clear()
+
+    def tearDown(self) -> None:
+        fmra.REPO = self.old_repo
+        fmra.VIOLATIONS.clear()
+
+    def test_negative_controls_all_fire(self) -> None:
+        fired, total = fmra.rule_negative_controls()
+        self.assertGreaterEqual(total, 14)
+        self.assertEqual(fired, total)
+        self.assertEqual(fmra.VIOLATIONS, [])
+
+    def test_planted_bypasses_fail_closed_in_temp_repo(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "Cargo.lock").write_text("version = 3\n", encoding="utf-8")
+            (root / "crates/fss-app/src").mkdir(parents=True)
+            (root / "crates/fss-app/tools").mkdir(parents=True)
+            (root / "crates/fss-app/Cargo.toml").write_text(
+                '[package]\nname = "fss-app"\nversion = "0.0.1"\nbuild = "tools/native_build.rs"\n',
+                encoding="utf-8",
+            )
+            (root / "crates/fss-app/src/lib.rs").write_text(
+                'use {serde, ort};\n'
+                'extern crate r#tch;\n'
+                'fn run() { let _ = std::process::Command::new(&"/usr/bin/ffmpeg"); }\n',
+                encoding="utf-8",
+            )
+            (root / "crates/fss-app/tools/native_build.rs").write_text(
+                'fn main() { println!("cargo:rustc-link-lib=onnxruntime"); }\n',
+                encoding="utf-8",
+            )
+            fmra.REPO = root
+            fmra.VIOLATIONS.clear()
+            fmra.rule_lockfile()
+            fmra.rule_sources()
+            fmra.rule_build_scripts()
+            joined = "\n".join(fmra.VIOLATIONS)
+            self.assertIn("ERR-FR-MODEL-BIND-002", joined)
+            self.assertIn("foreign runtime binding 'ort'", joined)
+            self.assertIn("foreign runtime binding 'tch'", joined)
+            self.assertIn("ERR-FR-MODEL-PROC-003", joined)
+            self.assertIn("ERR-FR-MODEL-BUILD-005", joined)
+            self.assertIn("native_build.rs", joined)
+
+    def test_live_repo_passes(self) -> None:
+        fmra.REPO = REPO_ROOT
+        fmra.VIOLATIONS.clear()
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = fmra.main()
+        self.assertEqual(rc, 0, out.getvalue() + err.getvalue())
+        self.assertIn("FOREIGN-MODEL-RUNTIME ABSENCE: proven", err.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()
