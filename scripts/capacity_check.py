@@ -72,7 +72,23 @@ def probe_sbh(need_bytes: int) -> dict:
 
 
 def main() -> int:
-    need = int(sys.argv[1]) if len(sys.argv) > 1 else 10 * 1024**3
+    if len(sys.argv) > 1:
+        raw_need = sys.argv[1]
+        try:
+            need = int(raw_need)
+        except ValueError:
+            need = -1
+        if need <= 0:
+            payload = {
+                "schema": SCHEMA,
+                "state": "error",
+                "needBytes": raw_need,
+                "evidence": f"invalid need_bytes argument {raw_need!r}: must be a positive integer",
+            }
+            print(json.dumps(payload, sort_keys=True))
+            return 3
+    else:
+        need = 10 * 1024**3
     result = probe_sbh(need)
     result["schema"] = SCHEMA
     result["needBytes"] = need

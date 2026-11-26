@@ -25,7 +25,8 @@ ALLOWED_STEP_RE = re.compile(
     r"^(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*"
     r"(?:bash\s+scripts/|python3\s+scripts/|scripts/|\./scripts/|cargo\s+\+nightly-|rustup\s+run\s+nightly-)",
 )
-FORBIDDEN_SHELL_CHAIN_RE = re.compile(r"&&|\|\||[;|`]|\$\(")
+FORBIDDEN_SHELL_CHAIN_RE = re.compile(r"&&|\|\||[;|`\r\n]|\$\(")
+FORBIDDEN_PATH_TRAVERSAL_RE = re.compile(r"(?:^|[\s/])\.\.(?:/|$|\s)")
 
 
 def _run_steps_from_text(text: str) -> list[tuple[int, str]]:
@@ -42,7 +43,11 @@ def _run_steps(path: Path) -> list[tuple[int, str]]:
 
 
 def _is_portable_run_command(cmd: str) -> bool:
-    return bool(ALLOWED_STEP_RE.match(cmd)) and not bool(FORBIDDEN_SHELL_CHAIN_RE.search(cmd))
+    return (
+        bool(ALLOWED_STEP_RE.match(cmd))
+        and not bool(FORBIDDEN_SHELL_CHAIN_RE.search(cmd))
+        and not bool(FORBIDDEN_PATH_TRAVERSAL_RE.search(cmd))
+    )
 
 
 class TestWorkflowPortability(unittest.TestCase):
@@ -87,6 +92,8 @@ class TestWorkflowPortability(unittest.TestCase):
             "bash scripts/qualify.sh --lane policy && curl https://example.invalid",
             "bash scripts/qualify.sh --lane policy; echo smuggled",
             "bash scripts/qualify.sh --lane $(echo smuggled)",
+            "bash scripts/../evil.sh",
+            "bash scripts/qualify.sh --lane policy\necho smuggled",
             "|",
         ]
         for cmd in bad_commands:

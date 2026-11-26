@@ -83,6 +83,15 @@ class TestCliContract(unittest.TestCase):
         self.assertIn(rc, (0, 1, 2, 3))
         self.assertEqual(payload["needBytes"], 10 * 1024**3)
 
+    def test_cli_rejects_invalid_and_nonpositive_need_as_typed_error(self):
+        for bad in ("0", "-5", "not-a-number"):
+            with self.subTest(bad=bad):
+                rc, payload = _run_cli([bad])
+                self.assertEqual(rc, 3)
+                self.assertEqual(payload["schema"], "fss.capacity_check.v1")
+                self.assertEqual(payload["state"], "error")
+                self.assertIn("positive integer", payload["evidence"])
+
 
 class TestQualifyWiring(unittest.TestCase):
     """The lane must actually run the preflight (not merely exist)."""

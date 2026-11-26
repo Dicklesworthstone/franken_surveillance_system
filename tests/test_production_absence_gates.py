@@ -160,6 +160,26 @@ class LabOracleAbsenceGateTests(unittest.TestCase):
             self.assertEqual(len(violations), 1, violations)
             self.assertIn("custom_build.rs", violations[0])
 
+    def test_malformed_manifest_and_non_list_features_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _make_clean_lab_repo(root)
+            (root / "crates/fss-app/Cargo.toml").write_text("not = [valid toml\n", encoding="utf-8")
+            violations = self._run_all(root)
+            self.assertTrue(any("failed to parse Cargo.toml" in v for v in violations), violations)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _make_clean_lab_repo(root)
+            (root / "crates/fss-app/Cargo.toml").write_text(
+                '[package]\nname = "fss-app"\nversion = "0.0.1"\n'
+                '[dependencies]\nfss-runtime = { path = "../fss-runtime", features = 123 }\n',
+                encoding="utf-8",
+            )
+            violations = self._run_all(root)
+            self.assertEqual(len(violations), 1, violations)
+            self.assertIn("non-list features", violations[0])
+
     def test_live_repo_passes(self) -> None:
         loa.VIOLATIONS.clear()
         buf = io.StringIO()
@@ -180,7 +200,7 @@ class ForeignModelRuntimeAbsenceGateTests(unittest.TestCase):
 
     def test_negative_controls_all_fire(self) -> None:
         fired, total = fmra.rule_negative_controls()
-        self.assertGreaterEqual(total, 14)
+        self.assertGreaterEqual(total, 15)
         self.assertEqual(fired, total)
         self.assertEqual(fmra.VIOLATIONS, [])
 
@@ -196,6 +216,7 @@ class ForeignModelRuntimeAbsenceGateTests(unittest.TestCase):
             )
             (root / "crates/fss-app/src/lib.rs").write_text(
                 'use {serde, ort};\n'
+                'use {std::{io}, onnxruntime};\n'
                 'extern crate r#tch;\n'
                 'fn run() { let _ = std::process::Command::new(&"/usr/bin/ffmpeg"); }\n',
                 encoding="utf-8",
@@ -212,6 +233,7 @@ class ForeignModelRuntimeAbsenceGateTests(unittest.TestCase):
             joined = "\n".join(fmra.VIOLATIONS)
             self.assertIn("ERR-FR-MODEL-BIND-002", joined)
             self.assertIn("foreign runtime binding 'ort'", joined)
+            self.assertIn("foreign runtime binding 'onnxruntime'", joined)
             self.assertIn("foreign runtime binding 'tch'", joined)
             self.assertIn("ERR-FR-MODEL-PROC-003", joined)
             self.assertIn("ERR-FR-MODEL-BUILD-005", joined)

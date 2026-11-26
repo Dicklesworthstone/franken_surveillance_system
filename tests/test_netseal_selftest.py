@@ -72,6 +72,13 @@ class TestSealSemantics(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertIn("degraded", out)
 
+    def test_unknown_mode_fails_closed(self):
+        for bad_mode in ("disabled", "none", "bogus"):
+            with self.subTest(mode=bad_mode):
+                rc, _out, err = _run(bad_mode, connect_succeeds=False)
+                self.assertEqual(rc, 1)
+                self.assertIn("unrecognized QUALIFY_SEAL_MODE", err)
+
 
 class TestQualifyWiring(unittest.TestCase):
     """The lane actually applies the seal: mode export + Cargo offline."""

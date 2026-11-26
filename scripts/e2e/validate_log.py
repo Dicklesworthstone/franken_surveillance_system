@@ -398,20 +398,34 @@ def validate_step_record(rec, line_no):
         )
 
     stdout_sha256 = rec.get("stdout_sha256")
-    if stdout_sha256 and (not isinstance(stdout_sha256, str) or not HEX_64_PATTERN.match(stdout_sha256)):
-        raise ValidationError(
-            "ERR_INVALID_HEX_DIGEST",
-            f"Step record (line {line_no}) field 'stdout_sha256' must be 64 hex characters",
-            line_no=line_no,
-        )
+    if stdout_sha256 is not None:
+        if not isinstance(stdout_sha256, str):
+            raise ValidationError(
+                "ERR_TYPE_MISMATCH",
+                f"Step record (line {line_no}) field 'stdout_sha256' must be str or null, got {type(stdout_sha256).__name__}",
+                line_no=line_no,
+            )
+        if stdout_sha256 and not HEX_64_PATTERN.match(stdout_sha256):
+            raise ValidationError(
+                "ERR_INVALID_HEX_DIGEST",
+                f"Step record (line {line_no}) field 'stdout_sha256' must be 64 hex characters",
+                line_no=line_no,
+            )
 
     digest = rec.get("digest")
-    if digest and (not isinstance(digest, str) or not HEX_64_PATTERN.match(digest)):
-        raise ValidationError(
-            "ERR_INVALID_HEX_DIGEST",
-            f"Step record (line {line_no}) field 'digest' must be 64 hex characters",
-            line_no=line_no,
-        )
+    if digest is not None:
+        if not isinstance(digest, str):
+            raise ValidationError(
+                "ERR_TYPE_MISMATCH",
+                f"Step record (line {line_no}) field 'digest' must be str or null, got {type(digest).__name__}",
+                line_no=line_no,
+            )
+        if digest and not HEX_64_PATTERN.match(digest):
+            raise ValidationError(
+                "ERR_INVALID_HEX_DIGEST",
+                f"Step record (line {line_no}) field 'digest' must be 64 hex characters",
+                line_no=line_no,
+            )
 
     stdout_excerpt = rec.get("stdout_excerpt", "")
     if not isinstance(stdout_excerpt, str):
@@ -637,7 +651,7 @@ def validate_file(file_path: Path) -> str:
     # retries producing no CAPLOG evidence) is internally consistent when its
     # summary documents the absence in run_failures.
     non_skip_count = sum(1 for r in step_records if r["verdict"] != "skip")
-    documented_no_evidence = set(rec.get("run_failures", [])) & {
+    documented_no_evidence = set(summary_record.get("run_failures", [])) & {
         "no_caplog_emitted", "all_steps_skipped", "cargo_test_failed", "caplog_parser_failed",
         "script_exit", "no_steps_executed",
     }
@@ -650,8 +664,11 @@ def validate_file(file_path: Path) -> str:
 
     # 3. pass implies no fail verdicts and an empty failures list
     failed_steps = [r["step"] for r in step_records if r["verdict"] == "fail"]
+    failed_step_set = set(failed_steps)
     skipped_steps = [r["step"] for r in step_records if r["verdict"] == "skip"]
+    skipped_step_set = set(skipped_steps)
 
+    seen_summary_failures = set()
     for f_step in summary_failures:
         if f_step not in seen_step_ids:
             raise ValidationError(
@@ -659,9 +676,22 @@ def validate_file(file_path: Path) -> str:
                 f"Summary failures contains unknown step id '{f_step}' (no record in log)",
                 line_no=summary_line_no,
             )
+        if f_step not in failed_step_set:
+            raise ValidationError(
+                "ERR_SUMMARY_INCONSISTENCY",
+                f"Summary failures lists non-failed step id '{f_step}'",
+                line_no=summary_line_no,
+            )
+        if f_step in seen_summary_failures:
+            raise ValidationError(
+                "ERR_SUMMARY_INCONSISTENCY",
+                f"Summary failures contains duplicate step id '{f_step}'",
+                line_no=summary_line_no,
+            )
+        seen_summary_failures.add(f_step)
 
     # Failed steps missing from a truncated list must be exactly the declared truncated count.
-    unlisted_failed = [fs for fs in failed_steps if fs not in summary_failures]
+    unlisted_failed = [fs for fs in failed_steps if fs not in seen_summary_failures]
     if len(unlisted_failed) != summary_record.get("failures_truncated", 0):
         if unlisted_failed:
             raise ValidationError(
@@ -683,6 +713,18 @@ def validate_file(file_path: Path) -> str:
             raise ValidationError(
                 "ERR_SUMMARY_INCONSISTENCY",
                 f"Summary skipped contains unknown step id '{s_name}' (no record in log)",
+                line_no=summary_line_no,
+            )
+        if s_name not in skipped_step_set:
+            raise ValidationError(
+                "ERR_SUMMARY_INCONSISTENCY",
+                f"Summary skipped lists non-skipped step id '{s_name}'",
+                line_no=summary_line_no,
+            )
+        if s_name in summary_skipped_names:
+            raise ValidationError(
+                "ERR_SUMMARY_INCONSISTENCY",
+                f"Summary skipped contains duplicate step id '{s_name}'",
                 line_no=summary_line_no,
             )
         summary_skipped_names.add(s_name)

@@ -41,15 +41,32 @@ def violation(msg: str) -> None:
     VIOLATIONS.append(msg)
 
 
-def _dep_enables_lab_oracle(dep: object) -> bool:
-    return isinstance(dep, dict) and "lab-oracle" in dep.get("features", [])
+def _load_toml(path: Path) -> dict | None:
+    try:
+        with path.open("rb") as fh:
+            doc = tomllib.load(fh)
+    except Exception as exc:
+        violation(f"{path}: failed to parse Cargo.toml: {exc}")
+        return None
+    if not isinstance(doc, dict):
+        violation(f"{path}: Cargo.toml top-level document is not a table")
+        return None
+    return doc
 
 
 def _check_dep_table(mf: Path, section: str, table: object) -> None:
     if not isinstance(table, dict):
         return
     for name, dep in table.items():
-        if _dep_enables_lab_oracle(dep):
+        if not isinstance(dep, dict):
+            continue
+        feats = dep.get("features")
+        if feats is None:
+            continue
+        if not isinstance(feats, list):
+            violation(f"{mf}: [{section}] dependency '{name}' has non-list features ({type(feats).__name__})")
+            continue
+        if "lab-oracle" in feats:
             violation(f"{mf}: [{section}] dependency '{name}' enables 'lab-oracle'")
 
 
@@ -59,33 +76,37 @@ def check_feature_default(repo: Path | None = None) -> None:
     if not manifest.is_file():
         violation(f"{manifest}: missing fss-runtime Cargo.toml")
         return
-    with manifest.open("rb") as fh:
-        doc = tomllib.load(fh)
+    doc = _load_toml(manifest)
+    if doc is None:
+        return
     features = doc.get("features", {})
     default = features.get("default", [])
-    if "lab-oracle" in default:
+    if isinstance(default, list) and "lab-oracle" in default:
         violation(f"{manifest}: 'lab-oracle' listed in default features")
-    if "lab-oracle" not in features:
+    elif not isinstance(default, list):
+        violation(f"{manifest}: 'default' feature list is malformed")
+    if not isinstance(features, dict) or "lab-oracle" not in features:
         violation(f"{manifest}: 'lab-oracle' feature missing entirely")
 
     # Root [workspace.dependencies] may not enable lab-oracle either.
     root_manifest = root / "Cargo.toml"
     if root_manifest.is_file():
-        with root_manifest.open("rb") as fh:
-            ws_doc = tomllib.load(fh)
-        _check_dep_table(
-            root_manifest,
-            "workspace.dependencies",
-            ws_doc.get("workspace", {}).get("dependencies", {}),
-        )
+        ws_doc = _load_toml(root_manifest)
+        if ws_doc is not None:
+            _check_dep_table(
+                root_manifest,
+                "workspace.dependencies",
+                ws_doc.get("workspace", {}).get("dependencies", {}),
+            )
 
     # No workspace member may enable or re-export the feature outside dev-dependencies.
     for member in sorted((root / "crates").iterdir()):
         mf = member / "Cargo.toml"
         if not mf.is_file():
             continue
-        with mf.open("rb") as fh:
-            doc = tomllib.load(fh)
+        doc = _load_toml(mf)
+        if doc is None:
+            continue
         _check_dep_table(mf, "dependencies", doc.get("dependencies", {}))
         _check_dep_table(mf, "build-dependencies", doc.get("build-dependencies", {}))
         targets = doc.get("target", {})
@@ -121,8 +142,9 @@ def check_sources(repo: Path | None = None) -> None:
     candidates.update(p.resolve() for p in (root / "crates").glob("*/examples/**/*.rs"))
     candidates.update(p.resolve() for p in (root / "crates").glob("*/build.rs"))
     for mf in sorted((root / "crates").glob("*/Cargo.toml")):
-        with mf.open("rb") as fh:
-            doc = tomllib.load(fh)
+        doc = _load_toml(mf)
+        if doc is None:
+            continue
         custom_build = doc.get("package", {}).get("build")
         if isinstance(custom_build, str) and custom_build.strip():
             build_path = (mf.parent / custom_build).resolve()

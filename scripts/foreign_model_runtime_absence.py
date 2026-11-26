@@ -45,14 +45,48 @@ _FOREIGN_CRATE_IDENTS = "|".join(
     re.escape(c) for c in _code_identifiers(FOREIGN_MODEL_RUNTIME_CRATES)
 )
 
+_FOREIGN_CRATE_SET = frozenset(_code_identifiers(FOREIGN_MODEL_RUNTIME_CRATES))
+
 FOREIGN_BINDING_CONSTRUCT = re.compile(
     r"\b(?:use|extern\s+crate)\s+(?:::)?(?:(?:r#)?\w+::)*(?:r#)?("
     + _FOREIGN_CRATE_IDENTS
     + r")\b"
-    r"|\buse\s+(?:::)?(?:(?:r#)?\w+::)*\{[^{}]*\b(?:r#)?("
-    + _FOREIGN_CRATE_IDENTS
-    + r")\b[^{}]*\}"
 )
+_ROOT_GROUPED_USE_RE = re.compile(r"\buse\s+(?:::)?\s*\{")
+_LEADING_IDENT_RE = re.compile(r"^\s*(?:::)?(?:r#)?([A-Za-z_][A-Za-z0-9_]*)\b")
+
+
+def find_foreign_bindings(text: str) -> list[str]:
+    """Return every foreign runtime crate identifier bound via `use` or `extern crate`,
+    including raw identifiers (`r#ort`) and arbitrarily nested root brace groups
+    (`use {std::{io}, ort};`)."""
+    hits: list[str] = [m.group(1) for m in FOREIGN_BINDING_CONSTRUCT.finditer(text)]
+    n = len(text)
+    for m in _ROOT_GROUPED_USE_RE.finditer(text):
+        i = m.end()
+        depth = 1
+        seg_start = i
+        while i < n and depth > 0:
+            ch = text[i]
+            if ch == "{":
+                if depth == 1:
+                    seg_match = _LEADING_IDENT_RE.match(text[seg_start:i])
+                    if seg_match and seg_match.group(1) in _FOREIGN_CRATE_SET:
+                        hits.append(seg_match.group(1))
+                depth += 1
+            elif ch == "}":
+                if depth == 1:
+                    seg_match = _LEADING_IDENT_RE.match(text[seg_start:i])
+                    if seg_match and seg_match.group(1) in _FOREIGN_CRATE_SET:
+                        hits.append(seg_match.group(1))
+                depth -= 1
+            elif ch == "," and depth == 1:
+                seg_match = _LEADING_IDENT_RE.match(text[seg_start:i])
+                if seg_match and seg_match.group(1) in _FOREIGN_CRATE_SET:
+                    hits.append(seg_match.group(1))
+                seg_start = i + 1
+            i += 1
+    return hits
 
 FOREIGN_PROCESS = re.compile(
     r"Command::new\s*\(\s*(?:[&(]\s*)*(?:r#*)?\""
@@ -102,8 +136,7 @@ def rule_sources() -> None:
                 continue
             text = mask_string_literals(rs.read_text(encoding="utf-8"))
             rel = rs.relative_to(REPO)
-            for m in FOREIGN_BINDING_CONSTRUCT.finditer(text):
-                matched_crate = m.group(1) or m.group(2)
+            for matched_crate in find_foreign_bindings(text):
                 violation("ERR-FR-MODEL-BIND-002", str(rel), f"foreign runtime binding '{matched_crate}'")
             # Foreign process invocation and dynamic loading keep literals
             # visible (they ARE the offense), so scan the raw text.
@@ -166,6 +199,7 @@ def rule_negative_controls() -> tuple[int, int]:
         ("binding", "use ::torch_sys::lib_torch;"),
         ("binding", "use {ort};"),
         ("binding", "use {serde, tch as t};"),
+        ("binding", "use {std::{io}, ort};"),
         ("binding", "use r#ort::Session;"),
         ("binding", "extern crate r#tch;"),
         ("process", 'Command::new("ffmpeg")'),
@@ -176,7 +210,7 @@ def rule_negative_controls() -> tuple[int, int]:
     ]
     for kind, sample in fixtures:
         hit = bool(
-            FOREIGN_BINDING_CONSTRUCT.search(mask_rust(sample))
+            find_foreign_bindings(mask_rust(sample))
             or FOREIGN_PROCESS.search(sample)
             or DYNAMIC_LOADING.search(mask_rust(sample))
             or BUILD_SCRIPT_NATIVE.search(sample)

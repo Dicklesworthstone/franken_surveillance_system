@@ -539,6 +539,60 @@ class TestValidateLog(unittest.TestCase):
         self.assertNotIn(tmpdirs_file, found)
         self.assertEqual(found, [good_log])
 
+    def test_n30_falsy_non_string_digest_and_sha256_rejected(self):
+        for field in ("stdout_sha256", "digest"):
+            for bad_val in (False, 0, [], {}):
+                with self.subTest(field=field, bad_val=bad_val):
+                    step = self._valid_step_record("s1", "pass")
+                    step[field] = bad_val
+                    self._write_records([
+                        self._valid_env_record(),
+                        step,
+                        self._valid_summary_record("pass", steps=1),
+                    ])
+                    with self.assertRaises(ValidationError) as ctx:
+                        validate_file(self.log_path)
+                    self.assertEqual(ctx.exception.code, "ERR_TYPE_MISMATCH")
+
+    def test_n31_summary_failures_non_failed_or_duplicate_rejected(self):
+        self._write_records([
+            self._valid_env_record(),
+            self._valid_step_record("s1", "pass"),
+            self._valid_summary_record("fail", steps=1, failures=["s1"]),
+        ])
+        with self.assertRaises(ValidationError) as ctx:
+            validate_file(self.log_path)
+        self.assertEqual(ctx.exception.code, "ERR_SUMMARY_INCONSISTENCY")
+
+        self._write_records([
+            self._valid_env_record(),
+            self._valid_step_record("s1", "fail", exit_code=1),
+            self._valid_summary_record("fail", steps=1, failures=["s1", "s1"]),
+        ])
+        with self.assertRaises(ValidationError) as ctx:
+            validate_file(self.log_path)
+        self.assertEqual(ctx.exception.code, "ERR_SUMMARY_INCONSISTENCY")
+
+    def test_n32_summary_skipped_non_skipped_or_duplicate_rejected(self):
+        self._write_records([
+            self._valid_env_record(),
+            self._valid_step_record("s1", "pass"),
+            self._valid_summary_record("pass", steps=1, skipped=["s1"]),
+        ])
+        with self.assertRaises(ValidationError) as ctx:
+            validate_file(self.log_path)
+        self.assertEqual(ctx.exception.code, "ERR_SUMMARY_INCONSISTENCY")
+
+        self._write_records([
+            self._valid_env_record(),
+            self._valid_step_record("s1", "pass"),
+            self._valid_step_record("s2", "skip"),
+            self._valid_summary_record("pass", steps=2, skipped=["s2", "s2"]),
+        ])
+        with self.assertRaises(ValidationError) as ctx:
+            validate_file(self.log_path)
+        self.assertEqual(ctx.exception.code, "ERR_SUMMARY_INCONSISTENCY")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -28,7 +28,15 @@ TIMEOUT_S = 2
 
 
 def main() -> int:
-    mode = os.environ.get("QUALIFY_SEAL_MODE", "unavailable")
+    raw_mode = os.environ.get("QUALIFY_SEAL_MODE", "").strip()
+    mode = raw_mode if raw_mode else "unavailable"
+    if mode not in ("namespace", "unavailable"):
+        print(
+            f"NETSEAL FAIL: unrecognized QUALIFY_SEAL_MODE={mode!r} "
+            "(expected 'namespace' or 'unavailable')",
+            file=sys.stderr,
+        )
+        return 1
     connected = False
     err = "no error"
     try:
