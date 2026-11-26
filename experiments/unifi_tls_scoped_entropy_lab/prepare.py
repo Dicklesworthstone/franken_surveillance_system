@@ -21,7 +21,7 @@ COPY_FILES = (
     "trial_restore_receipt_fixture.py",
     "trial_sweep_pin_fixture.py",
     "trial_sweep_setup_fixture.py",
-    "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "snapshot_fixture.py", "trial_profile_fixture.py", "trial_profile_resolution_fixture.py", "trial_profile_archive_resolution_fixture.py", "trial_stream_name_fixture.py", "trial_discovery_cli_fixture.py", "trial_auto_setup_fixture.py", "trial_live_media_probe.py", "trial_pin_discovery_fixture.py", "trial_neighbor_pin_fixture.py", "trial_neighbor_multiwindow_fixture.py", "trial_serializer_observation_fixture.py", "trial_http_record_fixture.py", "trial_http_av_record_fixture.py", "trial_http_av_camera_fixture.py", "trial_http_high_camera_fixture.py", "trial_http_restore_fixture.py", "trial_media_fixture.py", "src/lib.rs",
+    "Cargo.toml", "Cargo.lock", "snapshot_fixture.py", "trial_profile_fixture.py", "trial_profile_resolution_fixture.py", "trial_profile_archive_resolution_fixture.py", "trial_stream_name_fixture.py", "trial_discovery_cli_fixture.py", "trial_auto_setup_fixture.py", "trial_live_media_probe.py", "trial_pin_discovery_fixture.py", "trial_neighbor_pin_fixture.py", "trial_neighbor_multiwindow_fixture.py", "trial_serializer_observation_fixture.py", "trial_http_record_fixture.py", "trial_http_av_record_fixture.py", "trial_http_av_camera_fixture.py", "trial_http_high_camera_fixture.py", "trial_http_restore_fixture.py", "trial_media_fixture.py", "src/lib.rs",
     "src/server.rs", "src/owned.rs", "src/owned/client.rs", "src/owned/offload.rs", "src/client_handshake.rs",
     "src/camera_tls.rs", "src/camera_tls_owned.rs", "src/camera_tls_client.rs", "src/camera_setup.rs", "src/snapshot_auth.rs", "src/bin/live_tls_probe.rs", "src/bin/live_snapshot_probe.rs",
     "src/bin/unifi_scoped_direct_trial.rs", "src/bin/live_media_probe.rs", "src/bin/trial_checkpoint/mod.rs", "src/bin/trial_http_checkpoint/mod.rs", "src/bin/trial_local_history/mod.rs", "src/bin/trial_http_record/mod.rs", "src/bin/trial_http_av_record/mod.rs", "src/bin/trial_http_av_record/supervised.rs", "src/bin/trial_http_restore/mod.rs", "src/bin/trial_run_id/mod.rs", "src/bin/trial_setup_fence/mod.rs",
@@ -99,6 +99,9 @@ def main():
     if parent == project or project in parent.parents:
         raise ValueError("workspace must be outside the project checkout")
     validate_copy_manifest(ROOT, COPY_FILES)
+    root_toolchain = project / "rust-toolchain.toml"
+    if not root_toolchain.is_file():
+        raise ValueError("root rust-toolchain.toml missing")
     with args.crate.open("rb") as source:
         data = source.read(4_000_001)
     if len(data) > 4_000_000 or hashlib.sha256(data).hexdigest() != EXPECTED:
@@ -144,6 +147,8 @@ def main():
             content = manifest.encode("utf-8")
         with destination.open("xb") as output:
             output.write(content)
+    with (args.workspace / "rust-toolchain.toml").open("xb") as output:
+        output.write(root_toolchain.read_bytes())
     for patch in ("rustls-0.23.46-scoped-server.patch", "rustls-0.23.46-scoped-client.patch"):
         subprocess.run(["git", "apply", str(ROOT / patch)], cwd=args.workspace, check=True)
     fixtures = args.workspace / "tests" / "fixtures"
