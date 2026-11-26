@@ -198,3 +198,32 @@ check_file 2 bad-units-no-params crates/fss-container/tests/fixtures/fragmented_
   --test rtsp_movie_timeline_contract \
   --test timed_matroska_gray_contract \
   --test unifi_recorded_mp4_contract
+# Pure-Rust sans-IO RTP/AVC/HEVC/FLV/NTP/ONVIF/UniFi packet & framing contracts (27 zero-socket suites safe under unshare -n):
+"${RUN[@]}" cargo --offline test -q -p fss-packet \
+  --test access_unit_family \
+  --test avc_assembly_contract \
+  --test avc_receiver_contract \
+  --test avc_syntax_contract \
+  --test extended_flv_aac_adts_contract \
+  --test extended_flv_aac_clock_contract \
+  --test extended_flv_aac_contract \
+  --test extended_flv_aac_track_contract \
+  --test extended_flv_avc_contract \
+  --test extended_flv_contract \
+  --test extended_flv_metadata_contract \
+  --test extended_flv_stream_contract \
+  --test extended_flv_track_contract \
+  --test h264_contract \
+  --test h265_access_unit_family \
+  --test h265_contract \
+  --test h265_receiver_contract \
+  --test hevc_assembly_contract \
+  --test hevc_configuration_contract \
+  --test ntp_contract \
+  --test onvif_replay_contract \
+  --test receiver_contract \
+  --test reorder_contract \
+  --test scope_contract \
+  --test sequence_evidence_family \
+  --test time_family \
+  --test unifi_discovery_contract

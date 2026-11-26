@@ -23,6 +23,17 @@ if [[ -n "$TOOLCHAIN" ]]; then RUN=(rustup run "$TOOLCHAIN"); else RUN=(); fi
   --test work_budget_probe_contract
 # WP-100 pure-Rust capture mission, DJI recorded/live bridge, digital twin, localization, visibility coverage, cross-camera association & RISK-002/RISK-006 contracts:
 "${RUN[@]}" cargo --offline test -q -p fss-twin \
+  --test association_contract \
+  --test association_hypotheses_contract \
+  --test atlas_archive_contract \
+  --test calibration_gate_contract \
+  --test calibration_monitor_contract \
+  --test feature_association_contract \
+  --test focal_localization_contract \
+  --test foreground_contract \
+  --test foreground_pipeline_contract \
+  --test framed_hog_pipeline_contract \
+  --test frontier_handoff_contract \
   --test fss_093_capture_mission_manifest \
   --test fss_094_dji_recorded_importer \
   --test fss_095_dji_flip_live_capture_routes \
@@ -30,6 +41,19 @@ if [[ -n "$TOOLCHAIN" ]]; then RUN=(rustup run "$TOOLCHAIN"); else RUN=(); fi
   --test fss_097_sensor_localization_digital_twin \
   --test fss_098_visibility_coverage_map \
   --test fss_099_cross_camera_association \
+  --test hog_contract \
+  --test hog_scan_contract \
+  --test hog_zone_contract \
+  --test http_mjpeg_pipeline_contract \
+  --test image_foreground_tracking \
+  --test image_motion_pipeline_contract \
+  --test image_zone_pipeline_contract \
+  --test import_contract \
+  --test joint_refinement_contract \
+  --test jpeg_hog_pipeline_contract \
+  --test localization_contract \
+  --test mjpeg_pipeline_contract \
+  --test mjpeg_screening_contract \
   --test risk_002_dji_flip_sdk_risk \
   --test risk_006_metric_reconstruction_gauntlet
 # Pure-Rust certified graph analytics, coverage continuity, placement & SLO-CONTINUITY-001 (`fss-x4a.30.58`, GATE-030) contracts:
