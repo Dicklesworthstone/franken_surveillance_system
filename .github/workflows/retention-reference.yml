@@ -8,9 +8,13 @@ on:
     paths:
       - 'crates/fss-reference/src/deletion.rs'
       - 'crates/fss-reference/src/deletion/**'
-      - 'crates/fss-reference/tests/retention_contract.rs'
+      - 'crates/fss-reference/tests/retention_cohort_contract.rs'
+      - 'crates/fss-reference/tests/retention_cohort_contract/**'
+      - 'crates/fss-reference/tests/deletion_audit_role_contract.rs'
       - 'crates/fss-cli/src/bin/fss-event/delete.rs'
       - 'crates/fss-cli/tests/retention_cli_contract.rs'
+      - 'crates/fss-cli/tests/deletion_cli_contract.rs'
+      - 'crates/fss-cli/tests/deletion_scope_cli_contract.rs'
       - 'scripts/check_retention_reference.sh'
       - '.github/workflows/retention-reference.yml'
   workflow_dispatch:

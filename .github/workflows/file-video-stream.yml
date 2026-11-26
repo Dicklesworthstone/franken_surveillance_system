@@ -36,7 +36,7 @@ jobs:
         run: bash scripts/test_file_video_stream.sh "$RUNNER_TEMP/file-video-evidence"
       - name: Retain exact source and native results
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: file-video-${{ github.sha }}
           path: ${{ runner.temp }}/file-video-evidence

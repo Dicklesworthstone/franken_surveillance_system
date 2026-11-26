@@ -5,7 +5,8 @@ Validates that:
 - Every action reference in .github/workflows/*.yml is pinned to a full 40-char commit SHA
 - Every pinned action includes an audited release/tag version comment (e.g. # v4.2.2)
 - Mutable tags (@v4), branch references (@main), short SHAs, and expressions fail deterministically
-- Only reviewed allowlisted actions (actions/checkout) are permitted
+- Only reviewed allowlisted actions (actions/checkout, actions/upload-artifact) are permitted
+- Both list-item (`- uses:`) and named-step (`uses:`) action lines are audited
 - Emits structured, secret-free audit reports with diagnostics
 """
 
@@ -27,10 +28,13 @@ ALLOWED_ACTIONS: dict[str, dict[str, str]] = {
     "actions/checkout": {
         "11bd71901bbe5b1630ceea73d27597364c9af683": "v4.2.2",
     },
+    "actions/upload-artifact": {
+        "ea165f8d65b6e75b540449e92b4886f43607fa02": "v4.6.2",
+    },
 }
 
 ACTION_USES_LINE_REGEX = re.compile(
-    r"^\s*-\s*uses:\s*['\"]?([^@\s'\"]+)@([^#\s'\"]+)['\"]?(?:\s*#\s*(.+))?$"
+    r"^\s*(?:-\s*)?uses:\s*['\"]?([^@\s'\"]+)@([^#\s'\"]+)['\"]?(?:\s*#\s*(.+))?$"
 )
 
 
@@ -55,7 +59,7 @@ def parse_workflow_action_uses(content: str, filename: str = "<unknown>") -> lis
     findings: list[dict[str, Any]] = []
     for line_number, line in enumerate(content.splitlines(), 1):
         stripped = line.strip()
-        if not stripped.startswith("- uses:"):
+        if not (stripped.startswith("- uses:") or stripped.startswith("uses:")):
             continue
         match = ACTION_USES_LINE_REGEX.match(line)
         if match:
@@ -71,8 +75,13 @@ def parse_workflow_action_uses(content: str, filename: str = "<unknown>") -> lis
                 "comment": comment,
             })
         else:
-            # Fallback for unexpected format with - uses:
-            parts = stripped[len("- uses:"):].strip().split("@")
+            # Fallback for unexpected format with `- uses:` or named-step `uses:`
+            raw_val = (
+                stripped[len("- uses:"):].strip()
+                if stripped.startswith("- uses:")
+                else stripped[len("uses:"):].strip()
+            )
+            parts = raw_val.split("@")
             action_name = parts[0].strip() if parts else "unknown"
             action_ref = parts[1].strip() if len(parts) > 1 else ""
             findings.append({
@@ -184,11 +193,34 @@ class WorkflowActionPinsTests(unittest.TestCase):
         report = audit_workflow_files(self.workflow_paths)
         self.assertEqual(report["errors"], [], f"Live workflow policy errors: {report['errors']}")
         self.assertEqual(report["status"], "pass")
-        self.assertEqual(report["total_actions"], 7, "Expected exactly 7 actions across ci.yml and release.yml")
+        self.assertGreaterEqual(
+            report["total_actions"],
+            7,
+            "Expected at least 7 pinned action references across live workflows",
+        )
+        self.assertEqual(report["validated_count"], report["total_actions"])
         for rec in report["records"]:
-            self.assertEqual(rec["action"], "actions/checkout")
-            self.assertEqual(rec["commit"], "11bd71901bbe5b1630ceea73d27597364c9af683")
-            self.assertEqual(rec["version"], "v4.2.2")
+            self.assertIn(rec["action"], ALLOWED_ACTIONS)
+            approved = ALLOWED_ACTIONS[rec["action"]]
+            self.assertIn(rec["commit"], approved)
+            self.assertEqual(rec["version"], approved[rec["commit"]])
+
+    def test_planted_named_step_uses_without_dash_is_caught(self) -> None:
+        """Named steps (`- name: ...` followed by `uses:`) must also be audited."""
+        bad_workflow = """
+name: test
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Upload bundle
+        uses: actions/upload-artifact@v4
+"""
+        records = parse_workflow_action_uses(bad_workflow, "test.yml")
+        self.assertEqual(len(records), 1)
+        with self.assertRaises(UnpinnedActionError) as ctx:
+            validate_action_uses(records[0])
+        self.assertIn("mutable symbolic ref 'v4'", str(ctx.exception))
 
     def test_planted_tag_only_action_fails(self) -> None:
         """Planted mutable tag reference (@v4) must fail with UnpinnedActionError."""

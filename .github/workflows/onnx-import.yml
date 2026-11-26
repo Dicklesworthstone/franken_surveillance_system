@@ -63,7 +63,7 @@ jobs:
       - name: Preserve exact tracked source for reproducible offline debugging
         if: always()
         run: bash scripts/package_native_debug_source.sh gzip-source-only "$RUNNER_TEMP/onnx-source"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: onnx-native-source

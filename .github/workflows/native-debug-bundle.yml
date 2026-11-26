@@ -9,7 +9,9 @@ on:
       - 'scripts/package_native_debug_source.sh'
       - 'scripts/package_native_debug_dependencies.sh'
       - 'crates/fss-cli/src/bin/fss-capture-rtsp/reconnect_source.rs'
-      - 'crates/fss-cli/tests/capture_rtsp_source_reconnect_cli.rs'
+      - 'crates/fss-cli/tests/capture_rtsp_source_cli.rs'
+      - 'crates/fss-cli/tests/capture_rtsp_reconnect_cli.rs'
+      - 'crates/fss-cli/tests/capture_rtsp_interruption_reconnect_cli.rs'
   workflow_dispatch:
 permissions:
   contents: read
@@ -27,7 +29,7 @@ jobs:
         run: bash scripts/package_native_debug_source.sh gzip-toolchain "$RUNNER_TEMP/fss-debug"
       - name: Package locked public dependency closure
         run: bash scripts/package_native_debug_dependencies.sh "$RUNNER_TEMP/fss-debug"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: offline-native-debug
           path: ${{ runner.temp }}/fss-debug/
