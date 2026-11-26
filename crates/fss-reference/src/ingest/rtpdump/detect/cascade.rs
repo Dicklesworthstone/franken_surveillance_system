@@ -154,8 +154,8 @@ impl RtpSamplingDecision {
 }
 
 enum FrameResult {
-    Inferred(RtpDetectedFrame),
-    Skipped(RetainedRtpFrameReceipt),
+    Inferred(Box<RtpDetectedFrame>),
+    Skipped(Box<RetainedRtpFrameReceipt>),
 }
 
 /// One source-linked result for every decoded position, including intentionally skipped ones.
@@ -188,7 +188,7 @@ impl RtpCascadeFrame {
     /// None means "not executed", not "executed and found no objects".
     pub fn detection(&self) -> Option<&RtpDetectedFrame> {
         match &self.result {
-            FrameResult::Inferred(frame) => Some(frame),
+            FrameResult::Inferred(frame) => Some(frame.as_ref()),
             FrameResult::Skipped(_) => None,
         }
     }
@@ -440,10 +440,10 @@ impl<'a> RtpDetectionCascade<'a> {
                 self.stats.considered += 1;
                 self.stats.selected += usize::from(decision.selected());
                 let result = if decision.selected() {
-                    FrameResult::Inferred(self.inner.infer(frame, receipt, cx, scalar)?)
+                    FrameResult::Inferred(Box::new(self.inner.infer(frame, receipt, cx, scalar)?))
                 } else {
                     drop(frame);
-                    FrameResult::Skipped(receipt)
+                    FrameResult::Skipped(Box::new(receipt))
                 };
                 checkpoint(cx, scalar, "rtp_cascade:deliver")?;
                 if deployment.current_anchor() != &self.inner.basis {

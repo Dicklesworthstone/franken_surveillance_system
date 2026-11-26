@@ -434,10 +434,18 @@ pub fn import_http<'cx>(
         authority,
         cx,
         work,
-        proof,
-        media,
-        payloads,
+        PublishBundle {
+            proof,
+            media,
+            payloads,
+        },
     )
+}
+
+struct PublishBundle {
+    proof: Proof,
+    media: Vec<u8>,
+    payloads: BTreeMap<ContentDigest, Vec<u8>>,
 }
 
 fn publish(
@@ -446,10 +454,13 @@ fn publish(
     authority: &dyn HttpImportAuthority,
     cx: &ReplayCx,
     work: &mut WorkBudget<'_>,
-    proof: Proof,
-    media: Vec<u8>,
-    mut payloads: BTreeMap<ContentDigest, Vec<u8>>,
+    bundle: PublishBundle,
 ) -> Result<HttpImportReceipt, HttpImportError> {
+    let PublishBundle {
+        proof,
+        media,
+        mut payloads,
+    } = bundle;
     let proof_bytes = proof.encode()?;
     let proof_digest = ContentDigest::sha256(&proof_bytes);
     let identity = proof.identity()?;

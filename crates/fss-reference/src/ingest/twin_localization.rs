@@ -636,24 +636,35 @@ pub fn localize_recorded_frame(
         deployment,
         source,
         plan,
-        jpeg_budget,
-        video_budget,
-        geometry_budget,
+        LocalizationBudgets {
+            jpeg: jpeg_budget,
+            video: video_budget,
+            geometry: geometry_budget,
+        },
         cx,
         false,
     )
+}
+
+struct LocalizationBudgets<'a, 'j, 'g> {
+    jpeg: &'a mut DecodeBudget<'j>,
+    video: &'a mut RecordedVideoDecodeBudget,
+    geometry: &'a mut WorkBudget<'g>,
 }
 
 fn localize_inner(
     deployment: &mut ReferenceDeployment,
     source: &RecordedLocalizationSource,
     plan: RecordedLocalizationPlan<'_>,
-    jpeg_budget: &mut DecodeBudget<'_>,
-    video_budget: &mut RecordedVideoDecodeBudget,
-    geometry_budget: &mut WorkBudget<'_>,
+    budgets: LocalizationBudgets<'_, '_, '_>,
     cx: &ReplayCx,
     replay_jpeg: bool,
 ) -> Result<RecordedLocalization> {
+    let LocalizationBudgets {
+        jpeg: jpeg_budget,
+        video: video_budget,
+        geometry: geometry_budget,
+    } = budgets;
     checkpoint(cx, STAGE_LOCALIZATION_SOURCE)?;
     validate(plan, source)?;
     let work_start = geometry_budget.used();

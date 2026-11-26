@@ -368,12 +368,14 @@ pub fn prepare_create<G: ReplayAdmission>(
         .is_none();
     let (root, anchor) = publish(
         deployment,
-        identity,
-        &manifest,
-        &record.binding.source,
+        PublishTarget {
+            identity,
+            manifest: &manifest,
+            binding: &record.binding.source,
+            is_intent: true,
+            stage: STAGE_CREATE_INTENT_PUBLISH,
+        },
         &[encoded.as_slice()],
-        true,
-        STAGE_CREATE_INTENT_PUBLISH,
         cx,
     )?;
     let retained = RetainedCreateIntent {
@@ -425,17 +427,19 @@ pub fn retain_created<G: ReplayAdmission>(
     let retained_source = source.to_vec();
     let (root, anchor) = publish(
         deployment,
-        identity,
-        &manifest,
-        &source_binding,
+        PublishTarget {
+            identity,
+            manifest: &manifest,
+            binding: &source_binding,
+            is_intent: false,
+            stage: STAGE_CREATED_PUBLISH,
+        },
         &[
             encoded.as_slice(),
             source,
             intent_encoded.as_slice(),
             intent_manifest_bytes.as_slice(),
         ],
-        false,
-        STAGE_CREATED_PUBLISH,
         cx,
     )?;
     let retained = RetainedSubscription {
@@ -490,16 +494,27 @@ fn admit_write<G: ReplayAdmission>(
     Ok(())
 }
 
-fn publish<G: ReplayAdmission>(
-    deployment: &mut ReferenceDeployment,
+struct PublishTarget<'a> {
     identity: ContentDigest,
-    manifest: &ObjectManifest,
-    binding: &SourceBinding,
-    objects: &[&[u8]],
+    manifest: &'a ObjectManifest,
+    binding: &'a SourceBinding,
     is_intent: bool,
     stage: &'static str,
+}
+
+fn publish<G: ReplayAdmission>(
+    deployment: &mut ReferenceDeployment,
+    target: PublishTarget<'_>,
+    objects: &[&[u8]],
     cx: &ReplayCx<G>,
 ) -> Result<(ContentDigest, LedgerAnchor), MetadataError> {
+    let PublishTarget {
+        identity,
+        manifest,
+        binding,
+        is_intent,
+        stage,
+    } = target;
     let slot = slot(identity, is_intent)?;
     let manifest_bytes = manifest.canonical_bytes();
     lifecycle::check_available(

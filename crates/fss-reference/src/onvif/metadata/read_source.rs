@@ -201,7 +201,7 @@ pub(crate) fn read_source(
                 checkpoint,
             )?;
             let (source, xml) = reconstructed.finish(anchor);
-            (Source::Xml(source), Some(xml))
+            (Source::Xml(Box::new(source)), Some(xml))
         }
         TrackSourcePin::Rtp { identity, .. } => {
             let reconstructed = rtp::reconstruct_rtp(
@@ -219,7 +219,7 @@ pub(crate) fn read_source(
                 reconstructed.binding(),
                 checkpoint,
             )?;
-            (Source::Rtp(reconstructed.finish(anchor)), None)
+            (Source::Rtp(Box::new(reconstructed.finish(anchor))), None)
         }
     };
     let mut reference_digests: Vec<_> = std::iter::once(manifest.root())

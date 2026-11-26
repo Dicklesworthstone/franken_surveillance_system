@@ -191,12 +191,14 @@ pub fn retain_create_outcome<G: ReplayAdmission>(
     source_binding.receive_interval = receive_interval;
     let (root, anchor) = publish(
         deployment,
-        identity,
-        &manifest,
-        &source_binding,
+        super::PublishTarget {
+            identity,
+            manifest: &manifest,
+            binding: &source_binding,
+            is_intent: false,
+            stage: STAGE_CREATE_OUTCOME_PUBLISH,
+        },
         &[&encoded, source, &intent_bytes, &parent_manifest],
-        false,
-        STAGE_CREATE_OUTCOME_PUBLISH,
         cx,
     )?;
     // Interpretation cannot discard an admitted complete response: its raw closure is

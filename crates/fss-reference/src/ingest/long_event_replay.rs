@@ -588,12 +588,14 @@ fn load(
     }
     load_native_profile(
         deployment,
-        event,
-        current.payload_digest,
-        pins,
+        NativeProfileTarget {
+            event,
+            event_root: current.payload_digest,
+            pins,
+            basis,
+        },
         limits,
         reader,
-        basis,
         cx,
     )
 }
@@ -652,7 +654,18 @@ pub(crate) fn inspect_review_origin(
     {
         return Err(LongEventReplayError::UnsupportedProfile);
     }
-    let inspection = load_native_profile(deployment, event, root, None, limits, reader, basis, cx)?;
+    let inspection = load_native_profile(
+        deployment,
+        NativeProfileTarget {
+            event,
+            event_root: root,
+            pins: None,
+            basis,
+        },
+        limits,
+        reader,
+        cx,
+    )?;
     lineage
         .revalidate_basis(deployment, cx)
         .map_err(review_basis_error)?;
@@ -666,16 +679,26 @@ fn review_basis_error(error: crate::event_review::ReviewError) -> LongEventRepla
     }
 }
 
-fn load_native_profile(
-    deployment: &dyn RetainedSource,
+struct NativeProfileTarget {
     event: EventHypothesis,
     event_root: ContentDigest,
     pins: Option<LongEventReplayPins>,
+    basis: LedgerAnchor,
+}
+
+fn load_native_profile(
+    deployment: &dyn RetainedSource,
+    target: NativeProfileTarget,
     limits: &LongEventReplayLimits,
     mut reader: MetadataReader,
-    basis: LedgerAnchor,
     cx: &ReplayCx,
 ) -> Result<LongEventReplayInspection> {
+    let NativeProfileTarget {
+        event,
+        event_root,
+        pins,
+        basis,
+    } = target;
     let event_id = &event.event_id;
     let (prefix, kind) = native_event_profile(event_id)?;
     let identity = event_identity(

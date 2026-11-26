@@ -465,12 +465,14 @@ pub fn prepare_unsubscribe<G: ReplayAdmission>(
     source_binding.receive_interval = record.binding.receive_interval(None)?;
     let (root, anchor) = publish(
         deployment,
-        identity,
-        &manifest,
-        &source_binding,
+        super::super::PublishTarget {
+            identity,
+            manifest: &manifest,
+            binding: &source_binding,
+            is_intent: false,
+            stage: STAGE_UNSUBSCRIBE_INTENT_PUBLISH,
+        },
         &refs,
-        false,
-        STAGE_UNSUBSCRIBE_INTENT_PUBLISH,
         cx,
     )?;
     let retained = RetainedUnsubscribeIntent {
@@ -524,12 +526,14 @@ pub fn retain_unsubscribe_outcome<G: ReplayAdmission>(
     source_binding.receive_interval = receive_interval;
     let (root, anchor) = publish(
         deployment,
-        identity,
-        &manifest,
-        &source_binding,
+        super::super::PublishTarget {
+            identity,
+            manifest: &manifest,
+            binding: &source_binding,
+            is_intent: false,
+            stage: STAGE_UNSUBSCRIBE_OUTCOME_PUBLISH,
+        },
         &refs,
-        false,
-        STAGE_UNSUBSCRIBE_OUTCOME_PUBLISH,
         cx,
     )?;
     let retained = RetainedUnsubscribeOutcome {

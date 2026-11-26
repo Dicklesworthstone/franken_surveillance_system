@@ -363,16 +363,20 @@ pub fn import_rtsp_jpeg(
     guard(authority, request, destination, cx)?;
     let proof = provenance::Proof::new(request.clone(), &originals, &result)?;
     publication::publish(
-        publisher,
-        &prefix,
+        &publication::SourceContext {
+            publisher,
+            prefix: &prefix,
+            request,
+            authority,
+            reads: &reads,
+        },
         destination,
-        request,
-        authority,
         cx,
         work,
-        &reads,
-        proof,
-        result,
-        originals,
+        publication::PublishArtifacts {
+            proof,
+            result,
+            payloads: originals,
+        },
     )
 }

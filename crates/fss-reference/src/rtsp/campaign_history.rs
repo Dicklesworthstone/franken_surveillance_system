@@ -524,7 +524,7 @@ impl HistoryState {
                 if attempt.attempt.ordinal != *ordinal || attempt.finish.is_some() {
                     return Err(CampaignHistoryError::Mismatch);
                 }
-                attempt.finish = Some(finish.clone());
+                attempt.finish = Some((**finish).clone());
                 attempt.finish_pin = Some(pin);
             }
             Transition::Terminal(terminal) => {
@@ -778,7 +778,7 @@ impl CampaignWriter {
     ) -> Result<CampaignPin> {
         self.append(
             publisher,
-            Transition::Finish(ordinal, finish),
+            Transition::Finish(ordinal, Box::new(finish)),
             authority,
             cx,
             work,

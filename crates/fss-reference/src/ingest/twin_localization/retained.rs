@@ -379,9 +379,11 @@ impl RetainedLocalization {
                 image: self.recipe.image,
                 options: self.recipe.options,
             },
-            jpeg_budget,
-            video_budget,
-            geometry_budget,
+            super::LocalizationBudgets {
+                jpeg: jpeg_budget,
+                video: video_budget,
+                geometry: geometry_budget,
+            },
             cx,
             true,
         )?;

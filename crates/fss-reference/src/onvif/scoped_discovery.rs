@@ -633,10 +633,8 @@ fn validate_onvif_xaddr(
     }
     let (scheme, rest) = if let Some(r) = uri.strip_prefix("http://") {
         ("http://", r)
-    } else if let Some(r) = uri.strip_prefix("https://") {
-        ("https://", r)
     } else {
-        return None;
+        ("https://", uri.strip_prefix("https://")?)
     };
     let authority_end = rest.find('/').unwrap_or(rest.len());
     let authority = &rest[..authority_end];

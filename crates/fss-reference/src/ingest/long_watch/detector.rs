@@ -254,16 +254,26 @@ impl AnalysisBudget {
     }
 }
 
+pub(super) struct RunInput<'a> {
+    pub(super) plan: &'a WatchPlan,
+    pub(super) options: WatchOptions,
+    pub(super) scan: &'a ScanData,
+    pub(super) limits: &'a LongWatchLimits,
+}
+
 pub(super) fn run(
     deployment: &dyn RetainedSource,
-    plan: &WatchPlan,
-    options: WatchOptions,
-    scan: &ScanData,
-    limits: &LongWatchLimits,
+    input: RunInput<'_>,
     detector: &LongWatchDetector<'_>,
     selected: Select,
     cx: &ReplayCx,
 ) -> Result<Completed> {
+    let RunInput {
+        plan,
+        options,
+        scan,
+        limits,
+    } = input;
     let mut allowance = AnalysisBudget::new(detector);
     let completed = run_selected(
         deployment,

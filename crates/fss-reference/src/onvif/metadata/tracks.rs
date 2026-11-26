@@ -473,8 +473,8 @@ impl WorkBudget {
 }
 
 pub(crate) enum Source {
-    Xml(RetainedMetadata),
-    Rtp(RetainedRtpMetadata),
+    Xml(Box<RetainedMetadata>),
+    Rtp(Box<RetainedRtpMetadata>),
 }
 
 fn read_projection<A, T, F, E>(
@@ -505,18 +505,12 @@ where
         checkpoint(cx, "onvif_tracks:source")?;
         work.reader(deployment, *pin)?;
         let source = match *pin {
-            TrackSourcePin::Xml { identity, root } => Source::Xml(RetainedMetadata::open(
-                deployment,
-                identity,
-                Some(root),
-                cx,
-            )?),
-            TrackSourcePin::Rtp { identity, root } => Source::Rtp(RetainedRtpMetadata::open(
-                deployment,
-                identity,
-                Some(root),
-                cx,
-            )?),
+            TrackSourcePin::Xml { identity, root } => Source::Xml(Box::new(
+                RetainedMetadata::open(deployment, identity, Some(root), cx)?,
+            )),
+            TrackSourcePin::Rtp { identity, root } => Source::Rtp(Box::new(
+                RetainedRtpMetadata::open(deployment, identity, Some(root), cx)?,
+            )),
         };
         // Enforce aggregate shape capacity after each verified input and before reading the
         // next one. A small requested result cannot first accumulate every parsed source.

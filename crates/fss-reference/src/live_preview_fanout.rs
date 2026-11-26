@@ -1237,6 +1237,14 @@ impl fmt::Debug for LivePreviewFanoutHub {
     }
 }
 
+struct ReceiptMetrics {
+    polled_at_ns: TimestampNs,
+    end_to_end_latency_ns: u64,
+    skipped_fragments: u64,
+    target_sequence: u64,
+    payload_sha256: Option<ContentDigest>,
+}
+
 impl LivePreviewFanoutHub {
     /// Creates a validated, generation-pinned bounded fan-out hub.
     ///
@@ -1900,12 +1908,15 @@ impl LivePreviewFanoutHub {
         &self,
         lease: &SurfaceLeaseRef,
         principal: &str,
-        polled_at_ns: TimestampNs,
-        end_to_end_latency_ns: u64,
-        skipped_fragments: u64,
-        target_sequence: u64,
-        payload_sha256: Option<ContentDigest>,
+        metrics: ReceiptMetrics,
     ) -> PreviewDeliveryReceipt {
+        let ReceiptMetrics {
+            polled_at_ns,
+            end_to_end_latency_ns,
+            skipped_fragments,
+            target_sequence,
+            payload_sha256,
+        } = metrics;
         let obs_degraded =
             self.active_pressure_rung == MediaDegradationRung::Rung6MarkObservabilityDegraded;
         let (knowledge_state, completeness) = if obs_degraded {
@@ -1997,11 +2008,13 @@ impl LivePreviewFanoutHub {
             let receipt = self.build_delivery_receipt(
                 lease,
                 &authority.principal,
-                now_ns,
-                0,
-                skipped_fragments,
-                seq,
-                None,
+                ReceiptMetrics {
+                    polled_at_ns: now_ns,
+                    end_to_end_latency_ns: 0,
+                    skipped_fragments,
+                    target_sequence: seq,
+                    payload_sha256: None,
+                },
             );
             return Ok(FanoutPoll::DiscontinuityGap {
                 skipped_fragments,
@@ -2020,16 +2033,27 @@ impl LivePreviewFanoutHub {
             let receipt = self.build_delivery_receipt(
                 lease,
                 &authority.principal,
-                now_ns,
-                latency,
-                0,
-                seq,
-                Some(meta.payload_sha256),
+                ReceiptMetrics {
+                    polled_at_ns: now_ns,
+                    end_to_end_latency_ns: latency,
+                    skipped_fragments: 0,
+                    target_sequence: seq,
+                    payload_sha256: Some(meta.payload_sha256),
+                },
             );
             Ok(FanoutPoll::FragmentReady { meta, receipt })
         } else {
-            let receipt =
-                self.build_delivery_receipt(lease, &authority.principal, now_ns, 0, 0, seq, None);
+            let receipt = self.build_delivery_receipt(
+                lease,
+                &authority.principal,
+                ReceiptMetrics {
+                    polled_at_ns: now_ns,
+                    end_to_end_latency_ns: 0,
+                    skipped_fragments: 0,
+                    target_sequence: seq,
+                    payload_sha256: None,
+                },
+            );
             Ok(FanoutPoll::WaitingForNext { receipt })
         }
     }

@@ -203,7 +203,7 @@ enum Source<'a> {
     Cold {
         root: &'a Path,
         local: LocalPublicationLimits,
-        inspection: LocalInspection,
+        inspection: Box<LocalInspection>,
     },
 }
 impl Source<'_> {
@@ -391,7 +391,7 @@ impl VerifiedCampaignHistory {
         let source = Source::Cold {
             root,
             local: local_limits,
-            inspection,
+            inspection: Box::new(inspection),
         };
         load_source(source, expected, limits, authority, cx, work, &bytes, None)
     }

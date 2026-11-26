@@ -593,12 +593,14 @@ pub fn publish_feedback(
         && matches!(&request.target, FeedbackTarget::Plan(_))
     {
         match super::learning::capture(
-            root,
+            super::learning::CaptureContext {
+                root,
+                history: &history,
+                head: &head,
+            },
             request,
             &published,
             &position,
-            &history,
-            &head,
             &mut journal.store,
             now,
         ) {

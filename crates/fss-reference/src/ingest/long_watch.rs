@@ -273,7 +273,16 @@ impl LongWatchReport {
         };
         let detector = match (detector, selected) {
             (Some(detector), Some(selected)) => Some(detector::run(
-                deployment, plan, options, &scan, limits, detector, selected, cx,
+                deployment,
+                detector::RunInput {
+                    plan,
+                    options,
+                    scan: &scan,
+                    limits,
+                },
+                detector,
+                selected,
+                cx,
             )?),
             (None, None) => None,
             _ => return Err(WatchError::Conflict),

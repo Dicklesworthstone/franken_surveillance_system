@@ -18,7 +18,7 @@ pub(super) const MAX_RECORD_BYTES: usize = 256 * 1024;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum Transition {
     Start(u32),
-    Finish(u32, CampaignFinish),
+    Finish(u32, Box<CampaignFinish>),
     Terminal(CampaignTerminal),
 }
 
@@ -129,7 +129,7 @@ impl CampaignRecord {
             1 => Transition::Start(d.u32()?),
             2 => Transition::Finish(
                 d.u32()?,
-                CampaignFinish {
+                Box::new(CampaignFinish {
                     native: if d.bool()? {
                         Some(decode_native(&mut d)?)
                     } else {
@@ -138,7 +138,7 @@ impl CampaignRecord {
                     controller_error: decode_option_text(&mut d)?,
                     settled_success: d.bool()?,
                     next_attempt_planned: d.bool()?,
-                },
+                }),
             ),
             3 => Transition::Terminal(CampaignTerminal {
                 complete: d.bool()?,

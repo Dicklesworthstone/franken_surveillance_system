@@ -457,17 +457,26 @@ fn compile(sources: &Sources<'_>) -> Result<Blueprint, DeploymentSessionError> {
     })
 }
 
+pub(super) struct CaptureContext<'a> {
+    pub(super) root: &'a Path,
+    pub(super) history: &'a DeploymentHistory,
+    pub(super) head: &'a DeploymentSnapshot,
+}
+
 /// Called while the feedback command still holds its admitted session journal lock.
 pub(super) fn capture(
-    root: &Path,
+    context: CaptureContext<'_>,
     request: &FeedbackRequest,
     feedback: &PublishedFeedback,
     position: &SessionPosition,
-    history: &DeploymentHistory,
-    head: &DeploymentSnapshot,
     store: &mut DurableSessionStore,
     now: fss_core::TimestampNs,
 ) -> Result<PublishedLearning, DeploymentSessionError> {
+    let CaptureContext {
+        root,
+        history,
+        head,
+    } = context;
     let FeedbackTarget::Plan(plan_id) = &request.target else {
         return Err(refused(
             "this bounded learning profile requires an explicit plan target",

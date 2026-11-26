@@ -600,10 +600,12 @@ impl LongCorroborationReport {
             };
             let camera_scan = prepare_camera(
                 deployment,
-                plan,
-                index,
-                plan_digest,
-                &watch,
+                CameraPlanRef {
+                    plan,
+                    index,
+                    plan_digest,
+                    watch: &watch,
+                },
                 scan,
                 &consumer,
                 detector,
@@ -1183,16 +1185,26 @@ impl LongCorroborationReport {
     }
 }
 
-fn prepare_camera(
-    deployment: &ReferenceDeployment,
-    plan: &CorroborationPlan,
+struct CameraPlanRef<'a> {
+    plan: &'a CorroborationPlan,
     index: usize,
     plan_digest: ContentDigest,
-    watch: &WatchPlan,
+    watch: &'a WatchPlan,
+}
+
+fn prepare_camera(
+    deployment: &ReferenceDeployment,
+    camera_ref: CameraPlanRef<'_>,
     scan: ScanData,
     consumer: &GroundConsumer<'_>,
     detector: Option<CameraDetector>,
 ) -> Result<CameraScan> {
+    let CameraPlanRef {
+        plan,
+        index,
+        plan_digest,
+        watch,
+    } = camera_ref;
     let camera = &plan.cameras[index];
     let mut encoder = CanonicalEncoder::new();
     encoder.text(CAMERA_DOMAIN);

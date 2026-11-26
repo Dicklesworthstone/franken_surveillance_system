@@ -13,19 +13,38 @@ use fss_core::{
 use fss_object::ObjectManifest;
 use std::collections::BTreeSet;
 
+pub(super) struct SourceContext<'a> {
+    pub(super) publisher: &'a LocalRootPublisher,
+    pub(super) prefix: &'a DatagramPrefix,
+    pub(super) request: &'a JpegImportRequest,
+    pub(super) authority: &'a dyn JpegImportAuthority,
+    pub(super) reads: &'a ReadMeter,
+}
+
+pub(super) struct PublishArtifacts {
+    pub(super) proof: Proof,
+    pub(super) result: Reconstruction,
+    pub(super) payloads: BTreeMap<ContentDigest, Vec<u8>>,
+}
+
 pub(super) fn publish(
-    publisher: &LocalRootPublisher,
-    prefix: &DatagramPrefix,
+    source: &SourceContext<'_>,
     destination: &mut ReferenceDeployment,
-    request: &JpegImportRequest,
-    authority: &dyn JpegImportAuthority,
     cx: &ReplayCx,
     work: &mut WorkBudget<'_>,
-    reads: &ReadMeter,
-    proof: Proof,
-    result: Reconstruction,
-    mut payloads: BTreeMap<ContentDigest, Vec<u8>>,
+    artifacts: PublishArtifacts,
 ) -> Result<JpegImportReceipt, JpegImportError> {
+    let &SourceContext {
+        request,
+        authority,
+        reads,
+        ..
+    } = source;
+    let PublishArtifacts {
+        proof,
+        result,
+        mut payloads,
+    } = artifacts;
     let media = &result.media;
     let capture = CaptureInterval::new(TimestampNs(0), request.receive_time)?;
     let proof_bytes = proof.encode()?;
@@ -219,16 +238,7 @@ pub(super) fn publish(
                 return Err(JpegImportError::Invalid("completed custody differs"));
             }
         }
-        revalidate_source(
-            publisher,
-            prefix,
-            destination,
-            request,
-            authority,
-            cx,
-            reads,
-            work,
-        )?;
+        revalidate_source(source, destination, cx, work)?;
         return Ok(receipt(true));
     }
     publication.preflight_unstaged(
@@ -322,16 +332,7 @@ pub(super) fn publish(
         )?;
     }
     guard(authority, request, destination, cx)?;
-    revalidate_source(
-        publisher,
-        prefix,
-        destination,
-        request,
-        authority,
-        cx,
-        reads,
-        work,
-    )?;
+    revalidate_source(source, destination, cx, work)?;
     publication.publish_guarded(destination, &manifest, validity, cx, &|current| {
         checkpoint(cx)?;
         if !authority.permit(request, current) {
@@ -347,15 +348,18 @@ pub(super) fn publish(
     Ok(receipt(false))
 }
 fn revalidate_source(
-    publisher: &LocalRootPublisher,
-    prefix: &DatagramPrefix,
+    source: &SourceContext<'_>,
     destination: &ReferenceDeployment,
-    request: &JpegImportRequest,
-    authority: &dyn JpegImportAuthority,
     cx: &ReplayCx,
-    reads: &ReadMeter,
     work: &mut WorkBudget<'_>,
 ) -> Result<(), JpegImportError> {
+    let &SourceContext {
+        publisher,
+        prefix,
+        request,
+        authority,
+        reads,
+    } = source;
     guard(authority, request, destination, cx)?;
     reads.reserve(request.live_read_reservation())?;
     prefix

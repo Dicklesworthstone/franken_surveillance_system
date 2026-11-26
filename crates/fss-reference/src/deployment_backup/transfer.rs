@@ -93,16 +93,26 @@ fn create_tree(
     Ok(())
 }
 
-fn copy_files(
-    source: &Path,
-    destination: &Path,
-    manifest: &BackupManifest,
+struct CopyOptions<'a> {
+    source: &'a Path,
+    destination: &'a Path,
+    manifest: &'a BackupManifest,
     omit_layout: bool,
+}
+
+fn copy_files(
+    options: CopyOptions<'_>,
     io: &ReadIo<'_>,
     writer: &WriteTree,
     gate: &dyn Fn() -> Result<()>,
     cx: &ReplayCx,
 ) -> Result<()> {
+    let CopyOptions {
+        source,
+        destination,
+        manifest,
+        omit_layout,
+    } = options;
     for file in manifest.files() {
         if omit_layout && file.relative_path() == "LAYOUT" {
             continue;
@@ -180,10 +190,12 @@ pub fn create_backup(
     )?;
     create_tree(&mut writer, &payload, &manifest, &gate)?;
     copy_files(
-        &source_root,
-        &payload,
-        &manifest,
-        false,
+        CopyOptions {
+            source: &source_root,
+            destination: &payload,
+            manifest: &manifest,
+            omit_layout: false,
+        },
         &io,
         &writer,
         &gate,
@@ -526,10 +538,12 @@ pub fn restore_backup(
     }
     let writer = Arc::new(writer);
     copy_files(
-        &payload,
-        &destination_root,
-        &manifest,
-        true,
+        CopyOptions {
+            source: &payload,
+            destination: &destination_root,
+            manifest: &manifest,
+            omit_layout: true,
+        },
         &io,
         &writer,
         &gate,

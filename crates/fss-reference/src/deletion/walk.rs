@@ -307,9 +307,9 @@ fn checkpoint(cx: &ReplayCx, stage: &'static str) -> Result<(), DeletionError> {
 
 /// Framing and canonical decoding identify candidates, never their custody role.
 enum UnheldAudit {
-    Plan(DeletionPlan),
+    Plan(Box<DeletionPlan>),
     Completion,
-    Policy(super::retention::policy::RetentionPolicyRecord),
+    Policy(Box<super::retention::policy::RetentionPolicyRecord>),
     Other,
 }
 
@@ -332,7 +332,7 @@ fn unheld_audit_record(
         if plan.site_lineage != deployment.site_lineage() || !retained_basis(&plan.basis_anchor) {
             return Err(DeletionError::RecordMismatch);
         }
-        return Ok(UnheldAudit::Plan(plan));
+        return Ok(UnheldAudit::Plan(Box::new(plan)));
     }
     if DeletionCompletion::is_completion_bytes(bytes) {
         let completion = DeletionCompletion::decode(bytes, digest)?;
@@ -351,7 +351,7 @@ fn unheld_audit_record(
         if record.site() != deployment.site_lineage() || !retained_basis(record.basis()) {
             return Err(DeletionError::RecordMismatch);
         }
-        return Ok(UnheldAudit::Policy(record));
+        return Ok(UnheldAudit::Policy(Box::new(record)));
     }
     Ok(UnheldAudit::Other)
 }
@@ -660,10 +660,10 @@ impl Universe {
             let bytes = spool.read_bounded(digest, super::MAX_DELETION_RECORD_BYTES)?;
             match unheld_audit_record(deployment, index, &bytes, digest)? {
                 UnheldAudit::Plan(plan) => {
-                    proposed_plans.insert(digest, plan);
+                    proposed_plans.insert(digest, *plan);
                 }
                 UnheldAudit::Policy(record) => {
-                    proposed_policies.insert(digest, record);
+                    proposed_policies.insert(digest, *record);
                 }
                 UnheldAudit::Completion => {
                     records.insert(digest);

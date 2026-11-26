@@ -341,12 +341,14 @@ pub fn prepare_renew<G: ReplayAdmission>(
     source_binding.receive_interval = record.binding.receive_interval(None)?;
     let (root, anchor) = publish(
         deployment,
-        identity,
-        &manifest,
-        &source_binding,
+        super::PublishTarget {
+            identity,
+            manifest: &manifest,
+            binding: &source_binding,
+            is_intent: false,
+            stage: STAGE_RENEW_INTENT_PUBLISH,
+        },
         &refs,
-        false,
-        STAGE_RENEW_INTENT_PUBLISH,
         cx,
     )?;
     let retained = RetainedRenewIntent {
@@ -397,12 +399,14 @@ pub fn retain_renewal<G: ReplayAdmission>(
     source_binding.receive_interval = receive_interval;
     let (root, anchor) = publish(
         deployment,
-        identity,
-        &manifest,
-        &source_binding,
+        super::PublishTarget {
+            identity,
+            manifest: &manifest,
+            binding: &source_binding,
+            is_intent: false,
+            stage: STAGE_RENEWED_PUBLISH,
+        },
         &refs,
-        false,
-        STAGE_RENEWED_PUBLISH,
         cx,
     )?;
     let retained = RetainedRenewal {
