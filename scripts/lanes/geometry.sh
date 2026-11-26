@@ -54,8 +54,31 @@ if [[ -n "$TOOLCHAIN" ]]; then RUN=(rustup run "$TOOLCHAIN"); else RUN=(); fi
   --test localization_contract \
   --test mjpeg_pipeline_contract \
   --test mjpeg_screening_contract \
+  --test multiview_feature_association_contract \
+  --test multiview_motion_contract \
+  --test native_focal_localization_contract \
+  --test native_localization_contract \
+  --test navigation_contract \
+  --test observed_handoff_contract \
+  --test planar_localization_contract \
+  --test pretrained_hog_contract \
+  --test radial_localization_contract \
+  --test reconstruction_atlas_contract \
+  --test reconstruction_atlas_localization_contract \
+  --test rectification_contract \
+  --test rectified_feature_association_contract \
+  --test rectified_localization_contract \
   --test risk_002_dji_flip_sdk_risk \
-  --test risk_006_metric_reconstruction_gauntlet
+  --test risk_006_metric_reconstruction_gauntlet \
+  --test route_frontier_contract \
+  --test screened_jpeg_tracking_contract \
+  --test screened_tracking_contract \
+  --test temporal_feature_association_contract \
+  --test temporal_feature_association_pipeline_contract \
+  --test track_set_contract \
+  --test tracking_contract \
+  --test validated_radial_registration_contract \
+  --test validated_registration_contract
 # Pure-Rust certified graph analytics, coverage continuity, placement & SLO-CONTINUITY-001 (`fss-x4a.30.58`, GATE-030) contracts:
 "${RUN[@]}" cargo --offline test -q -p fss-graph-algorithms \
   --test atlas_completion_certification \
