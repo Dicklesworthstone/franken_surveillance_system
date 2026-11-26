@@ -2,6 +2,7 @@
 //! End-to-end contract, property, metamorphic, crash/restart, and adversarial fault suite for
 //! `FSS-121` (`fss-x4a.12.20` — Registered media pressure degradation ladder, `INV-040`).
 
+use std::error::Error;
 use std::time::Instant;
 
 use fss_core::media_kernel::{H264_CONTRACT, H265_CONTRACT, MJPEG_CONTRACT};
@@ -18,6 +19,8 @@ use fss_core::{
     Completeness, ContentDigest, DigestAlgorithm, Generation, KnowledgeState, ProvenanceClass,
     ResourcePressure, TimestampNs,
 };
+
+type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
 const REPRO_CMD: &str = "scripts/e2e/run.sh scripts/e2e/fss_121_media_pressure_ladder.sh";
 
@@ -59,16 +62,14 @@ fn base_telemetry(seq: u64, eval_ns: i128, peak_bps: u32) -> MediaPressureTeleme
 }
 
 #[test]
-fn fss_121_ordered_six_rung_ladder_and_work_admission_matrix() {
+fn fss_121_ordered_six_rung_ladder_and_work_admission_matrix() -> TestResult {
     let start = Instant::now();
     let mut last_audit_digest = ContentDigest::sha256(b"");
     for contract in [&H264_CONTRACT, &H265_CONTRACT, &MJPEG_CONTRACT] {
         let policy =
-            MediaPressureLadderPolicy::reference_for_contract("media-ladder-gen-1", contract)
-                .expect("reference policy must validate across all three pure-Rust media kernels");
+            MediaPressureLadderPolicy::reference_for_contract("media-ladder-gen-1", contract)?;
         let auth = make_authority(11, false, true);
-        let mut engine =
-            MediaPressureLadderEngine::new(policy.clone(), contract, 101, &auth).expect("engine");
+        let mut engine = MediaPressureLadderEngine::new(policy.clone(), contract, 101, &auth)?;
 
         // Escalate step by step through every rung 0 -> 1 -> 2 -> 3 -> 4 -> 5 -> 6.
         let stages = [
@@ -134,9 +135,7 @@ fn fss_121_ordered_six_rung_ladder_and_work_admission_matrix() {
             stages
         {
             let reading = base_telemetry(seq, i128::from(seq) * 1_000_000_000, bps);
-            let receipt = engine
-                .evaluate_telemetry(&auth, &reading, || false)
-                .expect("valid evaluation");
+            let receipt = engine.evaluate_telemetry(&auth, &reading, || false)?;
 
             assert_eq!(receipt.active_rung, expected_rung);
             assert_eq!(receipt.resource_pressure, expected_pressure);
@@ -162,9 +161,8 @@ fn fss_121_ordered_six_rung_ladder_and_work_admission_matrix() {
                     MediaSchedulingLane::Background,
                     MediaSchedulingLane::Qualification,
                 ] {
-                    let decision = engine
-                        .admit_work(&auth, lane, MediaWorkClass::Protected(protected))
-                        .expect("protected work admission");
+                    let decision =
+                        engine.admit_work(&auth, lane, MediaWorkClass::Protected(protected))?;
                     assert_eq!(
                         decision,
                         WorkAdmissionDecision::MustAdmitProtected { class: protected }
@@ -174,51 +172,39 @@ fn fss_121_ordered_six_rung_ladder_and_work_admission_matrix() {
             }
 
             // CriticalCapture lane is never starved by derived work.
-            let capture_decision = engine
-                .admit_work(
-                    &auth,
-                    MediaSchedulingLane::CriticalCapture,
-                    MediaWorkClass::RoutineAnalysisSampling,
-                )
-                .expect("critical capture admission");
+            let capture_decision = engine.admit_work(
+                &auth,
+                MediaSchedulingLane::CriticalCapture,
+                MediaWorkClass::RoutineAnalysisSampling,
+            )?;
             assert_eq!(capture_decision, WorkAdmissionDecision::AdmitFullFidelity);
 
             // Verify registered rung-specific behavior against owner policy floor.
-            let ui = engine
-                .admit_work(
-                    &auth,
-                    MediaSchedulingLane::Interactive,
-                    MediaWorkClass::OptionalUiThumbnail,
-                )
-                .expect("ui admit");
-            let refine = engine
-                .admit_work(
-                    &auth,
-                    MediaSchedulingLane::Background,
-                    MediaWorkClass::ExpensiveSemanticRefinement,
-                )
-                .expect("refine admit");
-            let analysis = engine
-                .admit_work(
-                    &auth,
-                    MediaSchedulingLane::Interactive,
-                    MediaWorkClass::RoutineAnalysisSampling,
-                )
-                .expect("analysis admit");
-            let archive = engine
-                .admit_work(
-                    &auth,
-                    MediaSchedulingLane::Durability,
-                    MediaWorkClass::NonUrgentArchiveReplication,
-                )
-                .expect("archive admit");
-            let optional = engine
-                .admit_work(
-                    &auth,
-                    MediaSchedulingLane::Interactive,
-                    MediaWorkClass::NewOptionalWork,
-                )
-                .expect("optional admit");
+            let ui = engine.admit_work(
+                &auth,
+                MediaSchedulingLane::Interactive,
+                MediaWorkClass::OptionalUiThumbnail,
+            )?;
+            let refine = engine.admit_work(
+                &auth,
+                MediaSchedulingLane::Background,
+                MediaWorkClass::ExpensiveSemanticRefinement,
+            )?;
+            let analysis = engine.admit_work(
+                &auth,
+                MediaSchedulingLane::Interactive,
+                MediaWorkClass::RoutineAnalysisSampling,
+            )?;
+            let archive = engine.admit_work(
+                &auth,
+                MediaSchedulingLane::Durability,
+                MediaWorkClass::NonUrgentArchiveReplication,
+            )?;
+            let optional = engine.admit_work(
+                &auth,
+                MediaSchedulingLane::Interactive,
+                MediaWorkClass::NewOptionalWork,
+            )?;
 
             match expected_rung {
                 MediaDegradationRung::Rung0Nominal => {
@@ -282,7 +268,7 @@ fn fss_121_ordered_six_rung_ladder_and_work_admission_matrix() {
                     let witness = receipt
                         .observability_witness
                         .as_ref()
-                        .expect("rung 6 must emit explicit ObservabilityDegradationWitness");
+                        .ok_or("rung 6 must emit explicit ObservabilityDegradationWitness")?;
                     assert!(!witness.certifies_physical_absence());
                     assert!(
                         witness
@@ -308,7 +294,7 @@ fn fss_121_ordered_six_rung_ladder_and_work_admission_matrix() {
             println!("{line}");
         }
 
-        let audit = engine.drain(&auth).expect("clean drain");
+        let audit = engine.drain(&auth)?;
         assert_eq!(audit.terminal_state, MediaPressureEngineState::Drained);
         assert_eq!(
             audit.max_rung_reached,
@@ -329,14 +315,14 @@ fn fss_121_ordered_six_rung_ladder_and_work_admission_matrix() {
         "{\"kernels\":3,\"rungs\":7,\"protected_classes_preserved\":210}",
         &last_audit_digest.to_text(),
     );
+    Ok(())
 }
 
 #[test]
-fn fss_121_hysteresis_dwell_and_metamorphic_monotonicity() {
+fn fss_121_hysteresis_dwell_and_metamorphic_monotonicity() -> TestResult {
     let start = Instant::now();
     let policy =
-        MediaPressureLadderPolicy::reference_for_contract("media-ladder-prop-1", &H264_CONTRACT)
-            .expect("policy");
+        MediaPressureLadderPolicy::reference_for_contract("media-ladder-prop-1", &H264_CONTRACT)?;
     assert_eq!(
         MEDIA_PRESSURE_LADDER_POLICY_DOMAIN,
         "fss.media_pressure_ladder_policy.v1"
@@ -436,15 +422,12 @@ fn fss_121_hysteresis_dwell_and_metamorphic_monotonicity() {
 
     // Verify anti-flapping hysteresis & gradual 1-rung-at-a-time recovery from Rung 6 -> Rung 0.
     let auth = make_authority(21, false, true);
-    let mut engine =
-        MediaPressureLadderEngine::new(policy.clone(), &H264_CONTRACT, 202, &auth).expect("engine");
+    let mut engine = MediaPressureLadderEngine::new(policy, &H264_CONTRACT, 202, &auth)?;
     let mut seq = 1u64;
     let mut ts = 10_000_000_000i128;
 
     // Jump directly to Rung 6.
-    let r = engine
-        .evaluate_telemetry(&auth, &base_telemetry(seq, ts, 9_700), || false)
-        .expect("jump to rung 6");
+    let r = engine.evaluate_telemetry(&auth, &base_telemetry(seq, ts, 9_700), || false)?;
     assert_eq!(
         r.active_rung,
         MediaDegradationRung::Rung6MarkObservabilityDegraded
@@ -456,9 +439,7 @@ fn fss_121_hysteresis_dwell_and_metamorphic_monotonicity() {
     for _ in 0..4 {
         seq += 1;
         ts += 500_000_000;
-        let rec = engine
-            .evaluate_telemetry(&auth, &base_telemetry(seq, ts, 9_100), || false)
-            .expect("hysteresis hold");
+        let rec = engine.evaluate_telemetry(&auth, &base_telemetry(seq, ts, 9_100), || false)?;
         assert_eq!(
             rec.active_rung,
             MediaDegradationRung::Rung6MarkObservabilityDegraded
@@ -478,20 +459,17 @@ fn fss_121_hysteresis_dwell_and_metamorphic_monotonicity() {
     for target in expected_descent {
         seq += 1;
         ts += 500_000_000;
-        let dwell1 = engine
-            .evaluate_telemetry(&auth, &base_telemetry(seq, ts, 1_000), || false)
-            .expect("dwell 1");
+        let dwell1 = engine.evaluate_telemetry(&auth, &base_telemetry(seq, ts, 1_000), || false)?;
         assert_eq!(dwell1.recovery_dwell_count, 1);
 
         seq += 1;
         ts += 500_000_000;
-        let step_down = engine
-            .evaluate_telemetry(&auth, &base_telemetry(seq, ts, 1_000), || false)
-            .expect("step down");
+        let step_down =
+            engine.evaluate_telemetry(&auth, &base_telemetry(seq, ts, 1_000), || false)?;
         assert_eq!(step_down.active_rung, target);
         assert_eq!(step_down.recovery_dwell_count, 0);
     }
-    let audit = engine.drain(&auth).expect("drain");
+    let audit = engine.drain(&auth)?;
     assert_eq!(audit.escalation_transitions, 1);
     assert_eq!(audit.recovery_transitions, 6);
     assert_eq!(audit.final_rung, MediaDegradationRung::Rung0Nominal);
@@ -507,14 +485,14 @@ fn fss_121_hysteresis_dwell_and_metamorphic_monotonicity() {
         ),
         &audit.audit_digest().to_text(),
     );
+    Ok(())
 }
 
 #[test]
-fn fss_121_faults_malformed_duplicate_reorder_clock_stale_cancel_crash_restart() {
+fn fss_121_faults_malformed_duplicate_reorder_clock_stale_cancel_crash_restart() -> TestResult {
     let start = Instant::now();
     let mut policy =
-        MediaPressureLadderPolicy::reference_for_contract("media-ladder-fault-1", &MJPEG_CONTRACT)
-            .expect("policy");
+        MediaPressureLadderPolicy::reference_for_contract("media-ladder-fault-1", &MJPEG_CONTRACT)?;
     policy.max_evaluations_per_lease = 6;
     let eval_auth = make_authority(33, false, true);
     let admin_auth = make_authority(33, true, true);
@@ -542,23 +520,20 @@ fn fss_121_faults_malformed_duplicate_reorder_clock_stale_cancel_crash_restart()
 
     // 2. Unauthorized / revoked / lab-digest refusal on engine creation.
     let revoked_auth = make_authority(33, false, false);
-    assert_eq!(
-        MediaPressureLadderEngine::new(policy.clone(), &MJPEG_CONTRACT, 303, &revoked_auth)
-            .unwrap_err(),
-        MediaPressureError::Unauthorized
-    );
+    assert!(matches!(
+        MediaPressureLadderEngine::new(policy.clone(), &MJPEG_CONTRACT, 303, &revoked_auth),
+        Err(MediaPressureError::Unauthorized)
+    ));
     let mut lab_auth = eval_auth.clone();
     lab_auth.contract_basis_digest =
         ContentDigest::new_laboratory(DigestAlgorithm::Sha256, [0xAB; 32]);
-    assert_eq!(
-        MediaPressureLadderEngine::new(policy.clone(), &MJPEG_CONTRACT, 303, &lab_auth)
-            .unwrap_err(),
-        MediaPressureError::LaboratoryDigestRefused
-    );
+    assert!(matches!(
+        MediaPressureLadderEngine::new(policy.clone(), &MJPEG_CONTRACT, 303, &lab_auth),
+        Err(MediaPressureError::LaboratoryDigestRefused)
+    ));
 
     let mut engine =
-        MediaPressureLadderEngine::new(policy.clone(), &MJPEG_CONTRACT, 303, &eval_auth)
-            .expect("engine");
+        MediaPressureLadderEngine::new(policy.clone(), &MJPEG_CONTRACT, 303, &eval_auth)?;
 
     // 3. Malformed telemetry & laboratory snapshot digest fail closed without mutating state.
     let mut bad_bps = base_telemetry(1, 5_000_000_000, 10_001);
@@ -588,18 +563,14 @@ fn fss_121_faults_malformed_duplicate_reorder_clock_stale_cancel_crash_restart()
 
     // 4. Commit sequence 1 at Rung 3, then test exact idempotent replay AND idempotency conflict.
     let s1 = base_telemetry(1, 10_000_000_000, 7_600);
-    let r1 = engine
-        .evaluate_telemetry(&eval_auth, &s1, || false)
-        .expect("seq 1");
+    let r1 = engine.evaluate_telemetry(&eval_auth, &s1, || false)?;
     assert_eq!(
         r1.active_rung,
         MediaDegradationRung::Rung3ReduceAnalysisSampling
     );
     assert!(!r1.replayed_idempotent);
 
-    let replay = engine
-        .evaluate_telemetry(&eval_auth, &s1, || false)
-        .expect("exact duplicate replay");
+    let replay = engine.evaluate_telemetry(&eval_auth, &s1, || false)?;
     assert!(replay.replayed_idempotent);
     assert_eq!(replay.active_rung, r1.active_rung);
     assert_eq!(replay.telemetry_digest, r1.telemetry_digest);
@@ -634,13 +605,13 @@ fn fss_121_faults_malformed_duplicate_reorder_clock_stale_cancel_crash_restart()
 
     // 6. Stale generation & incompatible contract basis fail closed.
     let stale_auth = make_authority(34, false, true);
-    let err_stale = engine
-        .evaluate_telemetry(
-            &stale_auth,
-            &base_telemetry(2, 11_000_000_000, 2_000),
-            || false,
-        )
-        .unwrap_err();
+    let Err(err_stale) = engine.evaluate_telemetry(
+        &stale_auth,
+        &base_telemetry(2, 11_000_000_000, 2_000),
+        || false,
+    ) else {
+        return Err("expected stale generation error".into());
+    };
     assert_eq!(
         err_stale.outcome_kind(),
         MediaPressureOutcomeKind::StaleGeneration
@@ -666,9 +637,7 @@ fn fss_121_faults_malformed_duplicate_reorder_clock_stale_cancel_crash_restart()
     // 7. Stale telemetry NEVER relaxes Rung 3; prolonged staleness escalates fail-closed to Rung 6!
     let mut stale_low = base_telemetry(2, 15_000_000_000, 1_000);
     stale_low.sample_timestamp_ns = TimestampNs(12_000_000_000); // 3s old > 2s max_telemetry_age_ns
-    let r2 = engine
-        .evaluate_telemetry(&eval_auth, &stale_low, || false)
-        .expect("stale low reading");
+    let r2 = engine.evaluate_telemetry(&eval_auth, &stale_low, || false)?;
     assert_eq!(
         r2.active_rung,
         MediaDegradationRung::Rung3ReduceAnalysisSampling
@@ -681,9 +650,7 @@ fn fss_121_faults_malformed_duplicate_reorder_clock_stale_cancel_crash_restart()
 
     let mut very_stale = base_telemetry(3, 25_000_000_000, 500);
     very_stale.sample_timestamp_ns = TimestampNs(12_000_000_000); // 13s old >= 10s fail-closed!
-    let r3 = engine
-        .evaluate_telemetry(&eval_auth, &very_stale, || false)
-        .expect("prolonged stale reading");
+    let r3 = engine.evaluate_telemetry(&eval_auth, &very_stale, || false)?;
     assert_eq!(
         r3.active_rung,
         MediaDegradationRung::Rung6MarkObservabilityDegraded
@@ -695,55 +662,45 @@ fn fss_121_faults_malformed_duplicate_reorder_clock_stale_cancel_crash_restart()
     let cp = engine.export_checkpoint();
     let mut tampered_cp = cp.clone();
     tampered_cp.active_rung = MediaDegradationRung::Rung0Nominal;
-    assert_eq!(
+    assert!(matches!(
         MediaPressureLadderEngine::restore_from_checkpoint(
             policy.clone(),
             &MJPEG_CONTRACT,
             &eval_auth,
             &tampered_cp,
-        )
-        .unwrap_err(),
-        MediaPressureError::CorruptCheckpoint
-    );
+        ),
+        Err(MediaPressureError::CorruptCheckpoint)
+    ));
 
     let mut restored = MediaPressureLadderEngine::restore_from_checkpoint(
         policy.clone(),
         &MJPEG_CONTRACT,
         &eval_auth,
         &cp,
-    )
-    .expect("checkpoint restore");
+    )?;
     let s4 = base_telemetry(4, 26_000_000_000, 1_000);
-    let r4_orig = engine
-        .evaluate_telemetry(&eval_auth, &s4, || false)
-        .expect("orig s4");
-    let r4_rest = restored
-        .evaluate_telemetry(&eval_auth, &s4, || false)
-        .expect("rest s4");
+    let r4_orig = engine.evaluate_telemetry(&eval_auth, &s4, || false)?;
+    let r4_rest = restored.evaluate_telemetry(&eval_auth, &s4, || false)?;
     assert_eq!(r4_orig.receipt_digest(), r4_rest.receipt_digest());
 
     // 9. Lease budget exhaustion (max_evaluations_per_lease == 6).
-    engine
-        .evaluate_telemetry(
-            &eval_auth,
-            &base_telemetry(5, 27_000_000_000, 1_000),
-            || false,
-        )
-        .expect("seq 5");
-    engine
-        .evaluate_telemetry(
-            &eval_auth,
-            &base_telemetry(6, 28_000_000_000, 1_000),
-            || false,
-        )
-        .expect("seq 6");
-    let budget_err = engine
-        .evaluate_telemetry(
-            &eval_auth,
-            &base_telemetry(7, 29_000_000_000, 1_000),
-            || false,
-        )
-        .unwrap_err();
+    engine.evaluate_telemetry(
+        &eval_auth,
+        &base_telemetry(5, 27_000_000_000, 1_000),
+        || false,
+    )?;
+    engine.evaluate_telemetry(
+        &eval_auth,
+        &base_telemetry(6, 28_000_000_000, 1_000),
+        || false,
+    )?;
+    let Err(budget_err) = engine.evaluate_telemetry(
+        &eval_auth,
+        &base_telemetry(7, 29_000_000_000, 1_000),
+        || false,
+    ) else {
+        return Err("expected lease budget exhaustion error".into());
+    };
     assert_eq!(
         budget_err,
         MediaPressureError::BudgetExhausted { max_evaluations: 6 }
@@ -755,18 +712,17 @@ fn fss_121_faults_malformed_duplicate_reorder_clock_stale_cancel_crash_restart()
 
     // 10. Cooperative cancellation -> cancelled drain -> post-drain refusal.
     let mut cancel_engine =
-        MediaPressureLadderEngine::new(policy.clone(), &MJPEG_CONTRACT, 304, &eval_auth)
-            .expect("cancel engine");
-    let cancel_err = cancel_engine
-        .evaluate_telemetry(
-            &eval_auth,
-            &base_telemetry(1, 30_000_000_000, 4_000),
-            || true,
-        )
-        .unwrap_err();
+        MediaPressureLadderEngine::new(policy.clone(), &MJPEG_CONTRACT, 304, &eval_auth)?;
+    let Err(cancel_err) = cancel_engine.evaluate_telemetry(
+        &eval_auth,
+        &base_telemetry(1, 30_000_000_000, 4_000),
+        || true,
+    ) else {
+        return Err("expected cooperative cancellation error".into());
+    };
     assert_eq!(cancel_err, MediaPressureError::Cancelled);
     assert_eq!(cancel_engine.state(), MediaPressureEngineState::Cancelled);
-    let cancelled_audit = cancel_engine.drain(&eval_auth).expect("drain after cancel");
+    let cancelled_audit = cancel_engine.drain(&eval_auth)?;
     assert_eq!(
         cancelled_audit.terminal_state,
         MediaPressureEngineState::Cancelled
@@ -778,14 +734,12 @@ fn fss_121_faults_malformed_duplicate_reorder_clock_stale_cancel_crash_restart()
 
     // 11. Indeterminate & permanent Quarantine require admin capability and fence all further ops.
     let mut fence_engine =
-        MediaPressureLadderEngine::new(policy, &MJPEG_CONTRACT, 305, &eval_auth).expect("fence");
+        MediaPressureLadderEngine::new(policy, &MJPEG_CONTRACT, 305, &eval_auth)?;
     assert_eq!(
         fence_engine.mark_indeterminate(&eval_auth),
         Err(MediaPressureError::Unauthorized)
     );
-    fence_engine
-        .mark_indeterminate(&admin_auth)
-        .expect("indeterminate");
+    fence_engine.mark_indeterminate(&admin_auth)?;
     assert_eq!(
         fence_engine.evaluate_telemetry(
             &eval_auth,
@@ -798,7 +752,7 @@ fn fss_121_faults_malformed_duplicate_reorder_clock_stale_cancel_crash_restart()
         fence_engine.quarantine(&eval_auth),
         Err(MediaPressureError::Unauthorized)
     );
-    fence_engine.quarantine(&admin_auth).expect("quarantine");
+    fence_engine.quarantine(&admin_auth)?;
     assert_eq!(fence_engine.state(), MediaPressureEngineState::Quarantined);
     assert_eq!(
         fence_engine.mark_indeterminate(&admin_auth),
@@ -815,4 +769,5 @@ fn fss_121_faults_malformed_duplicate_reorder_clock_stale_cancel_crash_restart()
         "{\"fault_classes_verified\":11,\"checkpoint_parity\":true,\"quarantine_fenced\":true}",
         &cancelled_audit.audit_digest().to_text(),
     );
+    Ok(())
 }

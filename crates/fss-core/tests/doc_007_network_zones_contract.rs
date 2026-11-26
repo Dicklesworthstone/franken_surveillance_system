@@ -5,6 +5,7 @@
 //! sanitized audit proof.
 
 use std::collections::BTreeSet;
+use std::error::Error;
 use std::time::Instant;
 
 use fss_core::config_lifecycle::DeploymentProfile;
@@ -16,20 +17,21 @@ use fss_core::network_zones::{
 use fss_core::telemetry::{AppendOnlyAuditLog, AuditOutcome, AuditSinkState, CorrelationContext};
 use fss_core::{OperationId, ResourcePressure, TimestampNs};
 
+type TestResult<T = ()> = Result<T, Box<dyn Error>>;
+
 fn emit_caplog(step: &str, duration_ms: u128, summary_json: &str) {
     println!(
         "CAPLOG {{\"step\":\"{step}\",\"verdict\":\"pass\",\"exit\":0,\"duration_ms\":{duration_ms},\"expected\":{summary_json},\"observed\":{summary_json}}}"
     );
 }
 
-fn corr(tag: &str) -> CorrelationContext {
-    let mut ctx =
-        CorrelationContext::new(format!("trace:doc007:{tag}"), format!("span:{tag}")).unwrap();
-    ctx.effect_operation_id = Some(OperationId::parse(format!("op:doc007-{tag}")).unwrap());
-    ctx
+fn corr(tag: &str) -> TestResult<CorrelationContext> {
+    let mut ctx = CorrelationContext::new(format!("trace:doc007:{tag}"), format!("span:{tag}"))?;
+    ctx.effect_operation_id = Some(OperationId::parse(format!("op:doc007-{tag}"))?);
+    Ok(ctx)
 }
 
-fn sample_policy(profile: DeploymentProfile, gen_num: u64) -> NetworkZonePolicy {
+fn sample_policy(profile: DeploymentProfile, gen_num: u64) -> TestResult<NetworkZonePolicy> {
     let rules = vec![
         DestinationAllowRule {
             rule_id: "rule:source-cam-driveway".to_owned(),
@@ -38,7 +40,7 @@ fn sample_policy(profile: DeploymentProfile, gen_num: u64) -> NetworkZonePolicy 
             allowed_adapter_id: "adapter:rtsp-driveway".to_owned(),
             protocol: TransportProtocol::RtspTcp,
             exact_hostname: None,
-            allowed_cidr: Ipv4Cidr::new(Ipv4AddrPure::new(192, 168, 10, 42), 32).unwrap(),
+            allowed_cidr: Ipv4Cidr::new(Ipv4AddrPure::new(192, 168, 10, 42), 32)?,
             min_port: 554,
             max_port: 554,
         },
@@ -49,7 +51,7 @@ fn sample_policy(profile: DeploymentProfile, gen_num: u64) -> NetworkZonePolicy 
             allowed_adapter_id: "service:alert-relay".to_owned(),
             protocol: TransportProtocol::HttpsTls,
             exact_hostname: Some("alerts.owner.example".to_owned()),
-            allowed_cidr: Ipv4Cidr::new(Ipv4AddrPure::new(203, 0, 113, 0), 24).unwrap(),
+            allowed_cidr: Ipv4Cidr::new(Ipv4AddrPure::new(203, 0, 113, 0), 24)?,
             min_port: 443,
             max_port: 443,
         },
@@ -60,7 +62,7 @@ fn sample_policy(profile: DeploymentProfile, gen_num: u64) -> NetworkZonePolicy 
             allowed_adapter_id: "service:atp-replicator".to_owned(),
             protocol: TransportProtocol::AtpQuic,
             exact_hostname: Some("vault-replica.owner.example".to_owned()),
-            allowed_cidr: Ipv4Cidr::new(Ipv4AddrPure::new(198, 51, 100, 10), 32).unwrap(),
+            allowed_cidr: Ipv4Cidr::new(Ipv4AddrPure::new(198, 51, 100, 10), 32)?,
             min_port: 8443,
             max_port: 8443,
         },
@@ -71,16 +73,21 @@ fn sample_policy(profile: DeploymentProfile, gen_num: u64) -> NetworkZonePolicy 
             allowed_adapter_id: "service:model-runner".to_owned(),
             protocol: TransportProtocol::HttpLocalOnly,
             exact_hostname: Some("localhost".to_owned()),
-            allowed_cidr: Ipv4Cidr::new(Ipv4AddrPure::new(127, 0, 0, 1), 32).unwrap(),
+            allowed_cidr: Ipv4Cidr::new(Ipv4AddrPure::new(127, 0, 0, 1), 32)?,
             min_port: 9000,
             max_port: 9000,
         },
     ];
-    NetworkZonePolicy::seal(gen_num, profile, rules, BTreeSet::new()).expect("seal valid policy")
+    Ok(NetworkZonePolicy::seal(
+        gen_num,
+        profile,
+        rules,
+        BTreeSet::new(),
+    )?)
 }
 
 #[test]
-fn doc_007_seven_zones_allowlist_rule_hygiene_and_positive_permits() {
+fn doc_007_seven_zones_allowlist_rule_hygiene_and_positive_permits() -> TestResult {
     let start = Instant::now();
     assert_eq!(NetworkZone::ALL.len(), 7);
 
@@ -97,7 +104,7 @@ fn doc_007_seven_zones_allowlist_rule_hygiene_and_positive_permits() {
         allowed_adapter_id: "service:alert-relay".to_owned(),
         protocol: TransportProtocol::HttpsTls,
         exact_hostname: Some("*.example.com".to_owned()),
-        allowed_cidr: Ipv4Cidr::new(Ipv4AddrPure::new(203, 0, 113, 1), 32).unwrap(),
+        allowed_cidr: Ipv4Cidr::new(Ipv4AddrPure::new(203, 0, 113, 1), 32)?,
         min_port: 443,
         max_port: 443,
     };
@@ -119,7 +126,7 @@ fn doc_007_seven_zones_allowlist_rule_hygiene_and_positive_permits() {
         allowed_adapter_id: "service:model-runner".to_owned(),
         protocol: TransportProtocol::HttpsTls,
         exact_hostname: Some("api.cloud-vlm.example".to_owned()),
-        allowed_cidr: Ipv4Cidr::new(Ipv4AddrPure::new(198, 51, 100, 99), 32).unwrap(),
+        allowed_cidr: Ipv4Cidr::new(Ipv4AddrPure::new(198, 51, 100, 99), 32)?,
         min_port: 443,
         max_port: 443,
     };
@@ -141,7 +148,7 @@ fn doc_007_seven_zones_allowlist_rule_hygiene_and_positive_permits() {
         allowed_adapter_id: "service:updater".to_owned(),
         protocol: TransportProtocol::HttpsTls,
         exact_hostname: Some("releases.example.org".to_owned()),
-        allowed_cidr: Ipv4Cidr::new(Ipv4AddrPure::new(203, 0, 113, 50), 32).unwrap(),
+        allowed_cidr: Ipv4Cidr::new(Ipv4AddrPure::new(203, 0, 113, 50), 32)?,
         min_port: 443,
         max_port: 443,
     };
@@ -163,7 +170,7 @@ fn doc_007_seven_zones_allowlist_rule_hygiene_and_positive_permits() {
         allowed_adapter_id: "adapter:rtsp-driveway".to_owned(),
         protocol: TransportProtocol::RtspTcp,
         exact_hostname: None,
-        allowed_cidr: Ipv4Cidr::new(Ipv4AddrPure::new(203, 0, 113, 8), 32).unwrap(),
+        allowed_cidr: Ipv4Cidr::new(Ipv4AddrPure::new(203, 0, 113, 8), 32)?,
         min_port: 554,
         max_port: 554,
     };
@@ -178,30 +185,28 @@ fn doc_007_seven_zones_allowlist_rule_hygiene_and_positive_permits() {
     );
 
     // 2. Positive authorized permits emit verified tamper-evident receipts and clean audit logs.
-    let policy = sample_policy(DeploymentProfile::OwnerPrivateSite, 7);
-    let mut audit = AppendOnlyAuditLog::new(128).unwrap();
+    let policy = sample_policy(DeploymentProfile::OwnerPrivateSite, 7)?;
+    let mut audit = AppendOnlyAuditLog::new(128)?;
 
-    let rtsp_auth = EffectAuthority::new("svc:ingest", "CAP-NET-SOURCE-RTSP-001", Some(1)).unwrap();
-    let rtsp_rec = policy
-        .evaluate_outbound(
-            &OutboundAccessRequest {
-                expected_policy_generation: 7,
-                caller_zone: NetworkZone::Source,
-                target_zone: NetworkZone::Source,
-                caller_adapter_id: "adapter:rtsp-driveway".to_owned(),
-                protocol: TransportProtocol::RtspTcp,
-                destination_hostname: None,
-                resolved_ip: Ipv4AddrPure::new(192, 168, 10, 42),
-                port: 554,
-                correlation: corr("rtsp-ok"),
-                now: TimestampNs(10),
-                pressure: ResourcePressure::Nominal,
-                cancelled: false,
-            },
-            &rtsp_auth,
-            &mut audit,
-        )
-        .expect("allow pinned LAN camera RTSP");
+    let rtsp_auth = EffectAuthority::new("svc:ingest", "CAP-NET-SOURCE-RTSP-001", Some(1))?;
+    let rtsp_rec = policy.evaluate_outbound(
+        &OutboundAccessRequest {
+            expected_policy_generation: 7,
+            caller_zone: NetworkZone::Source,
+            target_zone: NetworkZone::Source,
+            caller_adapter_id: "adapter:rtsp-driveway".to_owned(),
+            protocol: TransportProtocol::RtspTcp,
+            destination_hostname: None,
+            resolved_ip: Ipv4AddrPure::new(192, 168, 10, 42),
+            port: 554,
+            correlation: corr("rtsp-ok")?,
+            now: TimestampNs(10),
+            pressure: ResourcePressure::Nominal,
+            cancelled: false,
+        },
+        &rtsp_auth,
+        &mut audit,
+    )?;
     assert_eq!(rtsp_rec.outcome, AuditOutcome::Allowed);
     assert_eq!(
         rtsp_rec.matched_rule_id.as_deref(),
@@ -213,28 +218,25 @@ fn doc_007_seven_zones_allowlist_rule_hygiene_and_positive_permits() {
     tampered.port = 8080;
     assert_eq!(tampered.verify(), Err(NetworkZoneError::ReceiptTampered));
 
-    let notify_auth =
-        EffectAuthority::new("svc:alert", "CAP-NET-NOTIFY-WEBHOOK-001", Some(1)).unwrap();
-    let notify_rec = policy
-        .evaluate_outbound(
-            &OutboundAccessRequest {
-                expected_policy_generation: 7,
-                caller_zone: NetworkZone::Notification,
-                target_zone: NetworkZone::Notification,
-                caller_adapter_id: "service:alert-relay".to_owned(),
-                protocol: TransportProtocol::HttpsTls,
-                destination_hostname: Some("alerts.owner.example".to_owned()),
-                resolved_ip: Ipv4AddrPure::new(203, 0, 113, 19),
-                port: 443,
-                correlation: corr("notify-ok"),
-                now: TimestampNs(20),
-                pressure: ResourcePressure::Nominal,
-                cancelled: false,
-            },
-            &notify_auth,
-            &mut audit,
-        )
-        .expect("allow allowlisted webhook");
+    let notify_auth = EffectAuthority::new("svc:alert", "CAP-NET-NOTIFY-WEBHOOK-001", Some(1))?;
+    let notify_rec = policy.evaluate_outbound(
+        &OutboundAccessRequest {
+            expected_policy_generation: 7,
+            caller_zone: NetworkZone::Notification,
+            target_zone: NetworkZone::Notification,
+            caller_adapter_id: "service:alert-relay".to_owned(),
+            protocol: TransportProtocol::HttpsTls,
+            destination_hostname: Some("alerts.owner.example".to_owned()),
+            resolved_ip: Ipv4AddrPure::new(203, 0, 113, 19),
+            port: 443,
+            correlation: corr("notify-ok")?,
+            now: TimestampNs(20),
+            pressure: ResourcePressure::Nominal,
+            cancelled: false,
+        },
+        &notify_auth,
+        &mut audit,
+    )?;
     assert!(notify_rec.verify().is_ok());
     assert!(AppendOnlyAuditLog::verify_chain(audit.records()).is_ok());
 
@@ -246,18 +248,18 @@ fn doc_007_seven_zones_allowlist_rule_hygiene_and_positive_permits() {
             NETWORK_ZONE_DECISION_DOMAIN, rtsp_rec.receipt_digest
         ),
     );
+    Ok(())
 }
 
 #[test]
-fn doc_007_compromise_containment_dns_rebinding_ssrf_and_fail_closed_audit() {
+fn doc_007_compromise_containment_dns_rebinding_ssrf_and_fail_closed_audit() -> TestResult {
     let start = Instant::now();
-    let policy = sample_policy(DeploymentProfile::OwnerPrivateSite, 7);
-    let mut audit = AppendOnlyAuditLog::new(128).unwrap();
+    let policy = sample_policy(DeploymentProfile::OwnerPrivateSite, 7)?;
+    let mut audit = AppendOnlyAuditLog::new(128)?;
 
-    let notify_auth =
-        EffectAuthority::new("svc:alert", "CAP-NET-NOTIFY-WEBHOOK-001", Some(1)).unwrap();
-    let rtsp_auth = EffectAuthority::new("svc:ingest", "CAP-NET-SOURCE-RTSP-001", Some(1)).unwrap();
-    let model_auth = EffectAuthority::new("svc:model", "CAP-NET-MODEL-LOCAL-001", Some(1)).unwrap();
+    let notify_auth = EffectAuthority::new("svc:alert", "CAP-NET-NOTIFY-WEBHOOK-001", Some(1))?;
+    let rtsp_auth = EffectAuthority::new("svc:ingest", "CAP-NET-SOURCE-RTSP-001", Some(1))?;
+    let model_auth = EffectAuthority::new("svc:model", "CAP-NET-MODEL-LOCAL-001", Some(1))?;
 
     // 1. Anti-DNS-rebinding: allowlisted hostname resolves to an attacker/LAN IP outside CIDR!
     assert_eq!(
@@ -271,7 +273,7 @@ fn doc_007_compromise_containment_dns_rebinding_ssrf_and_fail_closed_audit() {
                 destination_hostname: Some("alerts.owner.example".to_owned()),
                 resolved_ip: Ipv4AddrPure::new(192, 168, 10, 42), // rebound onto internal LAN!
                 port: 443,
-                correlation: corr("dns-rebind"),
+                correlation: corr("dns-rebind")?,
                 now: TimestampNs(10),
                 pressure: ResourcePressure::Nominal,
                 cancelled: false,
@@ -302,7 +304,7 @@ fn doc_007_compromise_containment_dns_rebinding_ssrf_and_fail_closed_audit() {
                     destination_hostname: Some("alerts.owner.example".to_owned()),
                     resolved_ip: *meta_ip,
                     port: 443,
-                    correlation: corr(&format!("meta-{idx}")),
+                    correlation: corr(&format!("meta-{idx}"))?,
                     now: TimestampNs(20 + idx as i128),
                     pressure: ResourcePressure::Nominal,
                     cancelled: false,
@@ -327,12 +329,12 @@ fn doc_007_compromise_containment_dns_rebinding_ssrf_and_fail_closed_audit() {
                 destination_hostname: Some("vault-replica.owner.example".to_owned()),
                 resolved_ip: Ipv4AddrPure::new(198, 51, 100, 10),
                 port: 8443,
-                correlation: corr("pivot-lab"),
+                correlation: corr("pivot-lab")?,
                 now: TimestampNs(30),
                 pressure: ResourcePressure::Nominal,
                 cancelled: false,
             },
-            &EffectAuthority::new("lab:vendor", "CAP-NET-ARCHIVE-ATP-001", Some(1)).unwrap(),
+            &EffectAuthority::new("lab:vendor", "CAP-NET-ARCHIVE-ATP-001", Some(1))?,
             &mut audit,
         ),
         Err(NetworkZoneError::CrossZoneCompromiseDenied {
@@ -351,7 +353,7 @@ fn doc_007_compromise_containment_dns_rebinding_ssrf_and_fail_closed_audit() {
                 destination_hostname: Some("localhost".to_owned()),
                 resolved_ip: Ipv4AddrPure::new(127, 0, 0, 1),
                 port: 8080,
-                correlation: corr("pivot-src"),
+                correlation: corr("pivot-src")?,
                 now: TimestampNs(31),
                 pressure: ResourcePressure::Nominal,
                 cancelled: false,
@@ -377,7 +379,7 @@ fn doc_007_compromise_containment_dns_rebinding_ssrf_and_fail_closed_audit() {
                 destination_hostname: Some("external-inference.example".to_owned()),
                 resolved_ip: Ipv4AddrPure::new(203, 0, 113, 77),
                 port: 443,
-                correlation: corr("model-exfil"),
+                correlation: corr("model-exfil")?,
                 now: TimestampNs(40),
                 pressure: ResourcePressure::Nominal,
                 cancelled: false,
@@ -401,7 +403,7 @@ fn doc_007_compromise_containment_dns_rebinding_ssrf_and_fail_closed_audit() {
                 destination_hostname: None,
                 resolved_ip: Ipv4AddrPure::new(192, 168, 10, 42),
                 port: 554,
-                correlation: corr("stale-gen"),
+                correlation: corr("stale-gen")?,
                 now: TimestampNs(50),
                 pressure: ResourcePressure::Nominal,
                 cancelled: false,
@@ -420,8 +422,7 @@ fn doc_007_compromise_containment_dns_rebinding_ssrf_and_fail_closed_audit() {
         DeploymentProfile::OwnerPrivateSite,
         policy.rules.clone(),
         BTreeSet::from([NetworkZone::Source]),
-    )
-    .unwrap();
+    )?;
     assert_eq!(
         quarantined_policy.evaluate_outbound(
             &OutboundAccessRequest {
@@ -433,7 +434,7 @@ fn doc_007_compromise_containment_dns_rebinding_ssrf_and_fail_closed_audit() {
                 destination_hostname: None,
                 resolved_ip: Ipv4AddrPure::new(192, 168, 10, 42),
                 port: 554,
-                correlation: corr("quarantined"),
+                correlation: corr("quarantined")?,
                 now: TimestampNs(60),
                 pressure: ResourcePressure::Nominal,
                 cancelled: false,
@@ -455,7 +456,7 @@ fn doc_007_compromise_containment_dns_rebinding_ssrf_and_fail_closed_audit() {
                 destination_hostname: None,
                 resolved_ip: Ipv4AddrPure::new(192, 168, 10, 42),
                 port: 554,
-                correlation: corr("cancelled"),
+                correlation: corr("cancelled")?,
                 now: TimestampNs(70),
                 pressure: ResourcePressure::Nominal,
                 cancelled: true,
@@ -480,7 +481,7 @@ fn doc_007_compromise_containment_dns_rebinding_ssrf_and_fail_closed_audit() {
                 destination_hostname: None,
                 resolved_ip: Ipv4AddrPure::new(192, 168, 10, 42),
                 port: 554,
-                correlation: corr("audit-down"),
+                correlation: corr("audit-down")?,
                 now: TimestampNs(80),
                 pressure: ResourcePressure::Nominal,
                 cancelled: false,
@@ -501,4 +502,5 @@ fn doc_007_compromise_containment_dns_rebinding_ssrf_and_fail_closed_audit() {
             audit.records().len()
         ),
     );
+    Ok(())
 }

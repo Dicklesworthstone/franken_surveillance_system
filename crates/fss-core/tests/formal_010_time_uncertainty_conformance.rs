@@ -7,12 +7,15 @@
 //! `fss_core::CaptureInterval` and `fss_core::CaptureIntervalWithBasis` types,
 //! and closes the finite-width `i128` abstraction gap via checked overflow tests.
 
+use std::error::Error;
 use std::time::Instant;
 
 use fss_core::{
     CaptureInterval, CaptureIntervalWithBasis, ClockBasis, ContentDigest, ContractError,
     IntervalContainment, IntervalUnion, TemporalPrecedence, TimeIntervalError, TimestampNs,
 };
+
+type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
 const LEAN_PROOF_SOURCE: &str = include_str!("../../../proofs/lean4/Formal010TimeUncertainty.lean");
 
@@ -39,7 +42,7 @@ fn transit_compose(
 }
 
 #[test]
-fn formal_010_lean_proof_surface_and_counterexamples_replay() {
+fn formal_010_lean_proof_surface_and_counterexamples_replay() -> TestResult {
     let start = Instant::now();
     let model_digest = ContentDigest::sha256(LEAN_PROOF_SOURCE.as_bytes());
     // Ensure no non-comment Lean declaration uses `sorry` or introduces a custom `axiom`.
@@ -60,9 +63,9 @@ fn formal_010_lean_proof_surface_and_counterexamples_replay() {
 
     // Counterexample 1 (Narrowing violation witness): [100, 200] narrowed to [120, 180]
     // drops true instant t=105 and fabricates false StrictlyBefore against [190, 210].
-    let orig = CaptureInterval::new(TimestampNs(100), TimestampNs(200)).unwrap();
-    let narrowed = CaptureInterval::new(TimestampNs(120), TimestampNs(180)).unwrap();
-    let peer = CaptureInterval::new(TimestampNs(190), TimestampNs(210)).unwrap();
+    let orig = CaptureInterval::new(TimestampNs(100), TimestampNs(200))?;
+    let narrowed = CaptureInterval::new(TimestampNs(120), TimestampNs(180))?;
+    let peer = CaptureInterval::new(TimestampNs(190), TimestampNs(210))?;
     assert!(orig.contains_timestamp(TimestampNs(105)));
     assert!(!narrowed.contains_timestamp(TimestampNs(105)));
     assert!(orig.overlaps(peer));
@@ -72,11 +75,11 @@ fn formal_010_lean_proof_surface_and_counterexamples_replay() {
 
     // Counterexample 2 (Conservative widening transition): [100, 120] vs [130, 150]
     // transitions Before -> Indeterminate when widened by 10ns skew.
-    let a = CaptureInterval::new(TimestampNs(100), TimestampNs(120)).unwrap();
-    let b = CaptureInterval::new(TimestampNs(130), TimestampNs(150)).unwrap();
+    let a = CaptureInterval::new(TimestampNs(100), TimestampNs(120))?;
+    let b = CaptureInterval::new(TimestampNs(130), TimestampNs(150))?;
     assert!(a.temporal_precedence(b).is_definitely_before());
-    let a_w = a.widen_skew(10).unwrap();
-    let b_w = b.widen_skew(10).unwrap();
+    let a_w = a.widen_skew(10)?;
+    let b_w = b.widen_skew(10)?;
     assert!(a_w.contains(a));
     assert!(b_w.contains(b));
     assert_eq!(a_w.uncertainty_ns(), a.uncertainty_ns() + 20);
@@ -89,7 +92,7 @@ fn formal_010_lean_proof_surface_and_counterexamples_replay() {
             point: TimestampNs(130)
         } | TemporalPrecedence::Indeterminate { .. }
     ));
-    let a_w2 = a.widen_skew(11).unwrap();
+    let a_w2 = a.widen_skew(11)?;
     assert!(a_w2.temporal_precedence(b_w).is_indeterminate());
 
     // Counterexample 3 (Cross-basis comparison MUST fail closed with ClockBasisMismatch).
@@ -132,10 +135,11 @@ fn formal_010_lean_proof_surface_and_counterexamples_replay() {
             "{{\"theorem\":\"FORMAL-010\",\"model_digest\":\"{model_digest}\",\"counterexample_digest\":\"{cx_digest}\",\"counterexamples_replayed\":3}}"
         ),
     );
+    Ok(())
 }
 
 #[test]
-fn formal_010_exhaustive_grid_conformance_and_overflow_abstraction_gap() {
+fn formal_010_exhaustive_grid_conformance_and_overflow_abstraction_gap() -> TestResult {
     let start = Instant::now();
     // Deterministic seeded grid spanning negative, zero, abutting, overlapping, and disjoint
     // intervals exercising all algebraic theorems from Formal010TimeUncertainty.lean.
@@ -147,7 +151,7 @@ fn formal_010_exhaustive_grid_conformance_and_overflow_abstraction_gap() {
     let mut intervals = Vec::new();
     for &s in &starts {
         for &w in &widths {
-            intervals.push(CaptureInterval::new(TimestampNs(s), TimestampNs(s + w)).unwrap());
+            intervals.push(CaptureInterval::new(TimestampNs(s), TimestampNs(s + w))?);
         }
     }
 
@@ -156,7 +160,7 @@ fn formal_010_exhaustive_grid_conformance_and_overflow_abstraction_gap() {
     // 1. Widening soundness, exact width growth, additive composition, and rigid shift invariance.
     for &i in &intervals {
         for &(e1, l1) in &widens {
-            let w1 = i.widen_asymmetric(e1, l1).unwrap();
+            let w1 = i.widen_asymmetric(e1, l1)?;
             assert!(w1.contains(i));
             assert_eq!(w1.uncertainty_ns(), i.uncertainty_ns() + e1 + l1);
             assert!(w1.uncertainty_ns() >= i.uncertainty_ns());
@@ -165,13 +169,13 @@ fn formal_010_exhaustive_grid_conformance_and_overflow_abstraction_gap() {
             assert!(w1.contains_timestamp(i.latest));
 
             for &(e2, l2) in &widens {
-                let w12 = w1.widen_asymmetric(e2, l2).unwrap();
-                let w_sum = i.widen_asymmetric(e1 + e2, l1 + l2).unwrap();
+                let w12 = w1.widen_asymmetric(e2, l2)?;
+                let w_sum = i.widen_asymmetric(e1 + e2, l1 + l2)?;
                 assert_eq!(w12, w_sum);
                 checked_cases += 1;
             }
         }
-        let shifted = i.checked_shift(-77).unwrap();
+        let shifted = i.checked_shift(-77)?;
         assert_eq!(shifted.uncertainty_ns(), i.uncertainty_ns());
         assert!(shifted.contains_timestamp(TimestampNs(i.earliest.0 - 77)));
         assert!(shifted.contains_timestamp(TimestampNs(i.latest.0 - 77)));
@@ -214,8 +218,8 @@ fn formal_010_exhaustive_grid_conformance_and_overflow_abstraction_gap() {
             }
 
             // Antitone laws under widening (a -> a_w, b -> b_w)
-            let a_w = a.widen_asymmetric(3, 5).unwrap();
-            let b_w = b.widen_asymmetric(7, 2).unwrap();
+            let a_w = a.widen_asymmetric(3, 5)?;
+            let b_w = b.widen_asymmetric(7, 2)?;
             if a_w.is_strictly_before(b_w) {
                 assert!(a.is_strictly_before(b));
             }
@@ -228,8 +232,8 @@ fn formal_010_exhaustive_grid_conformance_and_overflow_abstraction_gap() {
 
             // Transit composition & PhysicallyImpossible antitone + two-hop associativity
             for &(d_min, d_max) in &transits {
-                let ta = transit_compose(a, d_min, d_max).unwrap();
-                let ta_w = transit_compose(a_w, d_min, d_max).unwrap();
+                let ta = transit_compose(a, d_min, d_max)?;
+                let ta_w = transit_compose(a_w, d_min, d_max)?;
                 assert_eq!(
                     ta.uncertainty_ns(),
                     a.uncertainty_ns() + (d_max - d_min) as u128
@@ -241,8 +245,8 @@ fn formal_010_exhaustive_grid_conformance_and_overflow_abstraction_gap() {
                     assert!(ta.intersection(b).is_none());
                 }
                 // Two-hop associativity
-                let hop2_seq = transit_compose(ta, 11, 29).unwrap();
-                let hop2_sum = transit_compose(a, d_min + 11, d_max + 29).unwrap();
+                let hop2_seq = transit_compose(ta, 11, 29)?;
+                let hop2_sum = transit_compose(a, d_min + 11, d_max + 29)?;
                 assert_eq!(hop2_seq, hop2_sum);
                 checked_cases += 1;
             }
@@ -301,4 +305,5 @@ fn formal_010_exhaustive_grid_conformance_and_overflow_abstraction_gap() {
             "{{\"theorem\":\"FORMAL-010\",\"checked_cases\":{checked_cases},\"overflow_refusals\":8,\"abstraction_gap_closed\":true}}"
         ),
     );
+    Ok(())
 }

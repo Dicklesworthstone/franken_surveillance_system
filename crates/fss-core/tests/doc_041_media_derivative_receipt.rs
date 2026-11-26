@@ -4,6 +4,7 @@
 //! ephemeral source omission, and graph-complete deletion suite for `DOC-041` (`fss-x4a.5.41`).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::error::Error;
 use std::time::Instant;
 
 use fss_core::media_derivative::{
@@ -17,6 +18,8 @@ use fss_core::{
     ClockBasis, Completeness, ContentDigest, DigestAlgorithm, Generation, KnowledgeState,
     ProvenanceClass, TimestampNs,
 };
+
+type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
 fn emit_caplog(step: &str, start: Instant, expected_json: &str, observed_json: &str, digest: &str) {
     println!(
@@ -38,16 +41,28 @@ fn base_generations(privacy_gen: u64) -> DerivativeGenerations {
     }
 }
 
-fn make_receipt(
-    id: &str,
+struct ReceiptSpec<'a> {
+    id: &'a str,
     kind: DerivativeKind,
-    bytes: &[u8],
-    parent_receipt: Option<(&MediaDerivativeReceipt, ContentDigest)>,
+    bytes: &'a [u8],
+    parent_receipt: Option<(&'a MediaDerivativeReceipt, ContentDigest)>,
     access_transform: DerivativeAccessTransform,
     repro: ReproducibilityClass,
     legal_hold: bool,
     scope_root: ContentDigest,
-) -> MediaDerivativeReceipt {
+}
+
+fn make_receipt(spec: ReceiptSpec<'_>) -> MediaDerivativeReceipt {
+    let ReceiptSpec {
+        id,
+        kind,
+        bytes,
+        parent_receipt,
+        access_transform,
+        repro,
+        legal_hold,
+        scope_root,
+    } = spec;
     let out_digest = ContentDigest::sha256(bytes);
     let mut params = BTreeMap::new();
     params.insert("role".to_owned(), kind.as_str().to_owned());
@@ -124,7 +139,7 @@ fn make_receipt(
 }
 
 #[test]
-fn doc_041_canonical_distinct_roles_dag_composition_and_root_last() {
+fn doc_041_canonical_distinct_roles_dag_composition_and_root_last() -> TestResult {
     let start = Instant::now();
     assert_eq!(
         MEDIA_DERIVATIVE_RECEIPT_DOMAIN,
@@ -132,31 +147,31 @@ fn doc_041_canonical_distinct_roles_dag_composition_and_root_last() {
     );
 
     let scope_root = ContentDigest::sha256(b"capsule-root-1");
-    let mut store = MediaDerivativeStore::new(Generation(5)).expect("store");
+    let mut store = MediaDerivativeStore::new(Generation(5))?;
 
     // 1. DATA_FORMATS §18: thumbnail, live proxy, VLM sequence, and redacted export MUST yield
     // distinct canonical receipt digests even on identical payload bytes!
     let shared_bytes = b"identical-derived-bytes-v1".to_vec();
-    let r_thumb = make_receipt(
-        "deriv-1",
-        DerivativeKind::Thumbnail,
-        &shared_bytes,
-        None,
-        DerivativeAccessTransform::UnredactedOwnerLocal,
-        ReproducibilityClass::DeterministicBitExact,
-        false,
+    let r_thumb = make_receipt(ReceiptSpec {
+        id: "deriv-1",
+        kind: DerivativeKind::Thumbnail,
+        bytes: &shared_bytes,
+        parent_receipt: None,
+        access_transform: DerivativeAccessTransform::UnredactedOwnerLocal,
+        repro: ReproducibilityClass::DeterministicBitExact,
+        legal_hold: false,
         scope_root,
-    );
-    let r_proxy = make_receipt(
-        "deriv-1",
-        DerivativeKind::LiveProxy,
-        &shared_bytes,
-        None,
-        DerivativeAccessTransform::UnredactedOwnerLocal,
-        ReproducibilityClass::DeterministicBitExact,
-        false,
+    });
+    let r_proxy = make_receipt(ReceiptSpec {
+        id: "deriv-1",
+        kind: DerivativeKind::LiveProxy,
+        bytes: &shared_bytes,
+        parent_receipt: None,
+        access_transform: DerivativeAccessTransform::UnredactedOwnerLocal,
+        repro: ReproducibilityClass::DeterministicBitExact,
+        legal_hold: false,
         scope_root,
-    );
+    });
     assert_ne!(r_thumb.receipt_digest(), r_proxy.receipt_digest());
     assert!(!r_thumb.may_claim_source_evidence());
     assert!(!r_thumb.grants_effect_authority());
@@ -167,9 +182,7 @@ fn doc_041_canonical_distinct_roles_dag_composition_and_root_last() {
         store.publish_receipt_root(r_thumb.clone(), true, || false),
         Err(DerivativeError::UnpublishedOrStagedOnly)
     );
-    let _staged_digest = store
-        .stage_derivative_bytes(shared_bytes.clone(), || false)
-        .expect("stage");
+    let _staged_digest = store.stage_derivative_bytes(shared_bytes, || false)?;
     // Simulate crash between staging bytes and sealing receipt root -> orphan bytes NEVER visible!
     assert_eq!(
         store.read_visible_derivative(r_thumb.receipt_digest()),
@@ -180,22 +193,18 @@ fn doc_041_canonical_distinct_roles_dag_composition_and_root_last() {
 
     // 3. Clean 3-hop composition: Crop (unredacted local) -> PrivacyMaskRedaction (masked gen 5) -> ModelTensorInput (masked gen 5)!
     let crop_bytes = b"cropped-frame-bytes".to_vec();
-    let r_crop = make_receipt(
-        "deriv-crop-1",
-        DerivativeKind::Crop,
-        &crop_bytes,
-        None,
-        DerivativeAccessTransform::UnredactedOwnerLocal,
-        ReproducibilityClass::DeterministicBitExact,
-        false,
+    let r_crop = make_receipt(ReceiptSpec {
+        id: "deriv-crop-1",
+        kind: DerivativeKind::Crop,
+        bytes: &crop_bytes,
+        parent_receipt: None,
+        access_transform: DerivativeAccessTransform::UnredactedOwnerLocal,
+        repro: ReproducibilityClass::DeterministicBitExact,
+        legal_hold: false,
         scope_root,
-    );
-    store
-        .stage_derivative_bytes(crop_bytes.clone(), || false)
-        .expect("stage crop");
-    let d_crop = store
-        .publish_receipt_root(r_crop.clone(), true, || false)
-        .expect("pub crop");
+    });
+    store.stage_derivative_bytes(crop_bytes, || false)?;
+    let d_crop = store.publish_receipt_root(r_crop.clone(), true, || false)?;
 
     let mask_bytes = b"masked-frame-bytes".to_vec();
     let masked_transform = DerivativeAccessTransform::MaskedBeforeEgress {
@@ -203,51 +212,41 @@ fn doc_041_canonical_distinct_roles_dag_composition_and_root_last() {
         mask_generation: Generation(5),
         masked_region_count: 2,
     };
-    let r_mask = make_receipt(
-        "deriv-mask-1",
-        DerivativeKind::PrivacyMaskRedaction,
-        &mask_bytes,
-        Some((&r_crop, d_crop)),
-        masked_transform.clone(),
-        ReproducibilityClass::DeterministicWithinTolerance {
+    let r_mask = make_receipt(ReceiptSpec {
+        id: "deriv-mask-1",
+        kind: DerivativeKind::PrivacyMaskRedaction,
+        bytes: &mask_bytes,
+        parent_receipt: Some((&r_crop, d_crop)),
+        access_transform: masked_transform.clone(),
+        repro: ReproducibilityClass::DeterministicWithinTolerance {
             max_abs_err_milli: 500,
         },
-        false,
+        legal_hold: false,
         scope_root,
-    );
-    store
-        .stage_derivative_bytes(mask_bytes.clone(), || false)
-        .expect("stage mask");
-    let d_mask = store
-        .publish_receipt_root(r_mask.clone(), true, || false)
-        .expect("pub mask");
+    });
+    store.stage_derivative_bytes(mask_bytes, || false)?;
+    let d_mask = store.publish_receipt_root(r_mask.clone(), true, || false)?;
 
     let tensor_bytes = b"model-input-tensor-bytes".to_vec();
-    let mut r_tensor = make_receipt(
-        "deriv-tensor-1",
-        DerivativeKind::ModelTensorInput,
-        &tensor_bytes,
-        Some((&r_mask, d_mask)),
-        masked_transform,
-        ReproducibilityClass::NondeterministicHardware {
+    let mut r_tensor = make_receipt(ReceiptSpec {
+        id: "deriv-tensor-1",
+        kind: DerivativeKind::ModelTensorInput,
+        bytes: &tensor_bytes,
+        parent_receipt: Some((&r_mask, d_mask)),
+        access_transform: masked_transform,
+        repro: ReproducibilityClass::NondeterministicHardware {
             accelerator_identity: "gpu-vulkan-gen-2".to_owned(),
             reason: "fp16 reduction order varies across warps".to_owned(),
         },
-        false,
+        legal_hold: false,
         scope_root,
-    );
+    });
     r_tensor.generations.model_generation = Some("detector-v1.2".to_owned());
-    store
-        .stage_derivative_bytes(tensor_bytes.clone(), || false)
-        .expect("stage tensor");
-    let d_tensor = store
-        .publish_receipt_root(r_tensor.clone(), true, || false)
-        .expect("pub tensor");
+    store.stage_derivative_bytes(tensor_bytes.clone(), || false)?;
+    let d_tensor = store.publish_receipt_root(r_tensor, true, || false)?;
 
     // Verify visible read matches exact published bytes & receipt!
-    let (read_rcpt, read_bytes) = store
-        .read_visible_derivative(d_tensor)
-        .expect("read visible");
+    let (read_rcpt, read_bytes) = store.read_visible_derivative(d_tensor)?;
     assert_eq!(read_bytes, tensor_bytes.as_slice());
     assert_eq!(read_rcpt.receipt_digest(), d_tensor);
 
@@ -257,12 +256,8 @@ fn doc_041_canonical_distinct_roles_dag_composition_and_root_last() {
         store.verify_mask_before_egress(d_crop),
         Err(DerivativeError::UnredactedEgressRefused)
     );
-    store
-        .verify_mask_before_egress(d_tensor)
-        .expect("current gen 5 masked tensor admitted for egress");
-    store
-        .advance_privacy_generation(Generation(6))
-        .expect("advance privacy gen");
+    store.verify_mask_before_egress(d_tensor)?;
+    store.advance_privacy_generation(Generation(6))?;
     assert_eq!(
         store.verify_mask_before_egress(d_tensor),
         Err(DerivativeError::StalePrivacyMask {
@@ -282,56 +277,53 @@ fn doc_041_canonical_distinct_roles_dag_composition_and_root_last() {
         "{\"published_chain\":3,\"crash_orphan_purged\":1,\"unredacted_egress_blocked\":true,\"stale_mask_blocked\":true}",
         &audit.audit_digest().to_text(),
     );
+    Ok(())
 }
 
 #[test]
-fn doc_041_composition_tamper_dag_cycle_ephemeral_omission_and_graph_deletion() {
+fn doc_041_composition_tamper_dag_cycle_ephemeral_omission_and_graph_deletion() -> TestResult {
     let start = Instant::now();
     let scope_a = ContentDigest::sha256(b"scope-root-A");
     let scope_b = ContentDigest::sha256(b"scope-root-B");
-    let mut store = MediaDerivativeStore::new(Generation(5)).expect("store");
+    let mut store = MediaDerivativeStore::new(Generation(5))?;
 
     // 1. Ephemeral source omission requires explicit policy authorization & principal (never silent!).
     let eph_bytes = b"ephemeral-live-proxy".to_vec();
-    let mut r_eph = make_receipt(
-        "deriv-ephemeral-1",
-        DerivativeKind::LiveProxy,
-        &eph_bytes,
-        None,
-        DerivativeAccessTransform::MaskedBeforeEgress {
+    let mut r_eph = make_receipt(ReceiptSpec {
+        id: "deriv-ephemeral-1",
+        kind: DerivativeKind::LiveProxy,
+        bytes: &eph_bytes,
+        parent_receipt: None,
+        access_transform: DerivativeAccessTransform::MaskedBeforeEgress {
             mask_policy_digest: ContentDigest::sha256(b"mask-pol-5"),
             mask_generation: Generation(5),
             masked_region_count: 1,
         },
-        ReproducibilityClass::DeterministicBitExact,
-        false,
-        scope_a,
-    );
+        repro: ReproducibilityClass::DeterministicBitExact,
+        legal_hold: false,
+        scope_root: scope_a,
+    });
     r_eph.source_link = SourceCustodyLink::IntentionalOmission {
         reason: SourceOmissionReason::EphemeralPolicyOmitted,
         policy_authorization_digest: ContentDigest::sha256(b"ephemeral-policy-auth-1"),
         authorized_principal: "owner.site.admin".to_owned(),
     };
-    store
-        .stage_derivative_bytes(eph_bytes, || false)
-        .expect("stage eph");
-    let d_eph = store
-        .publish_receipt_root(r_eph.clone(), true, || false)
-        .expect("pub eph");
+    store.stage_derivative_bytes(eph_bytes, || false)?;
+    let d_eph = store.publish_receipt_root(r_eph.clone(), true, || false)?;
 
     // 2. Hostile composition attacks MUST fail closed:
     // (a) Child attempting to erase parent's MaskedBeforeEgress back to UnredactedOwnerLocal!
     let bad_child_bytes = b"bad-child-unredacted".to_vec();
-    let bad_unredacted = make_receipt(
-        "deriv-bad-1",
-        DerivativeKind::RedactedExport,
-        &bad_child_bytes,
-        Some((&r_eph, d_eph)),
-        DerivativeAccessTransform::UnredactedOwnerLocal,
-        ReproducibilityClass::DeterministicBitExact,
-        false,
-        scope_a,
-    );
+    let bad_unredacted = make_receipt(ReceiptSpec {
+        id: "deriv-bad-1",
+        kind: DerivativeKind::RedactedExport,
+        bytes: &bad_child_bytes,
+        parent_receipt: Some((&r_eph, d_eph)),
+        access_transform: DerivativeAccessTransform::UnredactedOwnerLocal,
+        repro: ReproducibilityClass::DeterministicBitExact,
+        legal_hold: false,
+        scope_root: scope_a,
+    });
     assert_eq!(
         bad_unredacted.verify_composition_from(&r_eph),
         Err(DerivativeError::CompositionInvariantViolation {
@@ -340,16 +332,16 @@ fn doc_041_composition_tamper_dag_cycle_ephemeral_omission_and_graph_deletion() 
     );
 
     // (b) Child attempting to claim lossless over a lossy parent!
-    let mut bad_lossless = make_receipt(
-        "deriv-bad-2",
-        DerivativeKind::RedactedExport,
-        &bad_child_bytes,
-        Some((&r_eph, d_eph)),
-        r_eph.access_transform.clone(),
-        ReproducibilityClass::DeterministicBitExact,
-        false,
-        scope_a,
-    );
+    let mut bad_lossless = make_receipt(ReceiptSpec {
+        id: "deriv-bad-2",
+        kind: DerivativeKind::RedactedExport,
+        bytes: &bad_child_bytes,
+        parent_receipt: Some((&r_eph, d_eph)),
+        access_transform: r_eph.access_transform.clone(),
+        repro: ReproducibilityClass::DeterministicBitExact,
+        legal_hold: false,
+        scope_root: scope_a,
+    });
     bad_lossless.quality_loss.lossy = false;
     assert_eq!(
         bad_lossless.verify_composition_from(&r_eph),
@@ -400,22 +392,18 @@ fn doc_041_composition_tamper_dag_cycle_ephemeral_omission_and_graph_deletion() 
     // 3. Graph-complete deletion & legal-hold atomic fencing!
     // Scope A: parent (r_eph) -> child (r_child_a), NO legal hold -> BOTH deleted and tombstoned together!
     let child_a_bytes = b"child-a-bytes".to_vec();
-    let r_child_a = make_receipt(
-        "deriv-child-a",
-        DerivativeKind::RedactedExport,
-        &child_a_bytes,
-        Some((&r_eph, d_eph)),
-        r_eph.access_transform.clone(),
-        ReproducibilityClass::DeterministicBitExact,
-        false,
-        scope_a,
-    );
-    store
-        .stage_derivative_bytes(child_a_bytes, || false)
-        .expect("stage child a");
-    let d_child_a = store
-        .publish_receipt_root(r_child_a, true, || false)
-        .expect("pub child a");
+    let r_child_a = make_receipt(ReceiptSpec {
+        id: "deriv-child-a",
+        kind: DerivativeKind::RedactedExport,
+        bytes: &child_a_bytes,
+        parent_receipt: Some((&r_eph, d_eph)),
+        access_transform: r_eph.access_transform.clone(),
+        repro: ReproducibilityClass::DeterministicBitExact,
+        legal_hold: false,
+        scope_root: scope_a,
+    });
+    store.stage_derivative_bytes(child_a_bytes, || false)?;
+    let d_child_a = store.publish_receipt_root(r_child_a, true, || false)?;
 
     // Unauthorized or cancelled deletion fails closed without deleting anything!
     assert_eq!(
@@ -426,9 +414,7 @@ fn doc_041_composition_tamper_dag_cycle_ephemeral_omission_and_graph_deletion() 
         store.delete_scope_graph_complete(scope_a, true, || true),
         Err(DerivativeError::Cancelled)
     );
-    let deleted = store
-        .delete_scope_graph_complete(scope_a, true, || false)
-        .expect("graph-complete delete scope A");
+    let deleted = store.delete_scope_graph_complete(scope_a, true, || false)?;
     assert_eq!(deleted.len(), 2);
     assert_eq!(
         store.read_visible_derivative(d_eph),
@@ -441,40 +427,32 @@ fn doc_041_composition_tamper_dag_cycle_ephemeral_omission_and_graph_deletion() 
 
     // Scope B: parent (no hold) -> child (legal_hold_active = true) -> ATOMIC refusal protects BOTH!
     let parent_b_bytes = b"parent-b-bytes".to_vec();
-    let r_parent_b = make_receipt(
-        "deriv-parent-b",
-        DerivativeKind::Clip,
-        &parent_b_bytes,
-        None,
-        DerivativeAccessTransform::UnredactedOwnerLocal,
-        ReproducibilityClass::DeterministicBitExact,
-        false,
-        scope_b,
-    );
-    store
-        .stage_derivative_bytes(parent_b_bytes, || false)
-        .expect("stage pb");
-    let d_parent_b = store
-        .publish_receipt_root(r_parent_b.clone(), true, || false)
-        .expect("pub pb");
+    let r_parent_b = make_receipt(ReceiptSpec {
+        id: "deriv-parent-b",
+        kind: DerivativeKind::Clip,
+        bytes: &parent_b_bytes,
+        parent_receipt: None,
+        access_transform: DerivativeAccessTransform::UnredactedOwnerLocal,
+        repro: ReproducibilityClass::DeterministicBitExact,
+        legal_hold: false,
+        scope_root: scope_b,
+    });
+    store.stage_derivative_bytes(parent_b_bytes, || false)?;
+    let d_parent_b = store.publish_receipt_root(r_parent_b.clone(), true, || false)?;
 
     let child_b_bytes = b"child-b-held".to_vec();
-    let r_child_b = make_receipt(
-        "deriv-child-b-held",
-        DerivativeKind::RedactedExport,
-        &child_b_bytes,
-        Some((&r_parent_b, d_parent_b)),
-        DerivativeAccessTransform::RedactedMetadataOnly,
-        ReproducibilityClass::DeterministicBitExact,
-        true,
-        scope_b,
-    );
-    store
-        .stage_derivative_bytes(child_b_bytes, || false)
-        .expect("stage cb");
-    let d_child_b = store
-        .publish_receipt_root(r_child_b, true, || false)
-        .expect("pub cb");
+    let r_child_b = make_receipt(ReceiptSpec {
+        id: "deriv-child-b-held",
+        kind: DerivativeKind::RedactedExport,
+        bytes: &child_b_bytes,
+        parent_receipt: Some((&r_parent_b, d_parent_b)),
+        access_transform: DerivativeAccessTransform::RedactedMetadataOnly,
+        repro: ReproducibilityClass::DeterministicBitExact,
+        legal_hold: true,
+        scope_root: scope_b,
+    });
+    store.stage_derivative_bytes(child_b_bytes, || false)?;
+    let d_child_b = store.publish_receipt_root(r_child_b, true, || false)?;
 
     assert_eq!(
         store.delete_scope_graph_complete(scope_b, true, || false),
@@ -483,9 +461,7 @@ fn doc_041_composition_tamper_dag_cycle_ephemeral_omission_and_graph_deletion() 
         })
     );
     // Parent B MUST still be intact because legal-hold check is atomic!
-    store
-        .read_visible_derivative(d_parent_b)
-        .expect("parent B preserved when descendant holds legal hold");
+    store.read_visible_derivative(d_parent_b)?;
 
     let audit = store.audit();
     assert_eq!(audit.tombstoned_count, 2);
@@ -498,4 +474,5 @@ fn doc_041_composition_tamper_dag_cycle_ephemeral_omission_and_graph_deletion() 
         "{\"tombstoned\":2,\"legal_hold_preserved\":2,\"hostile_faults_blocked\":7}",
         &audit.audit_digest().to_text(),
     );
+    Ok(())
 }

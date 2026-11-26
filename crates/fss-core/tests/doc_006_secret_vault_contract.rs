@@ -4,6 +4,7 @@
 //! tombstoned revocation, fail-closed non-secret audit, and zero-secret fixture proof.
 
 use std::collections::BTreeSet;
+use std::error::Error;
 use std::time::Instant;
 
 use fss_core::config_lifecycle::DeploymentProfile;
@@ -17,21 +18,22 @@ use fss_core::secret_vault::{
 use fss_core::telemetry::{AppendOnlyAuditLog, AuditSinkState, CorrelationContext};
 use fss_core::{ContentDigest, OperationId, ResourcePressure, TimestampNs};
 
+type TestResult<T = ()> = Result<T, Box<dyn Error>>;
+
 fn emit_caplog(step: &str, duration_ms: u128, summary_json: &str) {
     println!(
         "CAPLOG {{\"step\":\"{step}\",\"verdict\":\"pass\",\"exit\":0,\"duration_ms\":{duration_ms},\"expected\":{summary_json},\"observed\":{summary_json}}}"
     );
 }
 
-fn corr(tag: &str) -> CorrelationContext {
-    let mut ctx =
-        CorrelationContext::new(format!("trace:doc006:{tag}"), format!("span:{tag}")).unwrap();
-    ctx.effect_operation_id = Some(OperationId::parse(format!("op:doc006-{tag}")).unwrap());
-    ctx
+fn corr(tag: &str) -> TestResult<CorrelationContext> {
+    let mut ctx = CorrelationContext::new(format!("trace:doc006:{tag}"), format!("span:{tag}"))?;
+    ctx.effect_operation_id = Some(OperationId::parse(format!("op:doc006-{tag}"))?);
+    Ok(ctx)
 }
 
 #[test]
-fn doc_006_provider_gating_scoped_borrow_and_zero_echo_diagnostics() {
+fn doc_006_provider_gating_scoped_borrow_and_zero_echo_diagnostics() -> TestResult {
     let start = Instant::now();
 
     // 1. MemoryReferenceTestProvider forbidden in production/air-gapped profiles;
@@ -66,18 +68,17 @@ fn doc_006_provider_gating_scoped_borrow_and_zero_echo_diagnostics() {
         "vault:site-alpha",
         SecretProviderKind::EncryptedLocalVault,
         DeploymentProfile::OwnerPrivateSite,
-    )
-    .expect("create vault");
-    let mut audit = AppendOnlyAuditLog::new(128).unwrap();
+    )?;
+    let mut audit = AppendOnlyAuditLog::new(128)?;
 
     let raw_bytes = b"rtsp-owner-credential-v1-alpha-991".to_vec();
-    let mat = ZeroizingSecretMaterial::new(raw_bytes.clone()).unwrap();
+    let mat = ZeroizingSecretMaterial::new(raw_bytes.clone())?;
     // Debug and Display NEVER echo bytes or length!
     assert_eq!(format!("{mat:?}"), "[REDACTED]");
     assert_eq!(format!("{mat}"), "[REDACTED]");
 
-    let rot_auth = EffectAuthority::new("operator:owner", CAP_SECRET_ROTATE, Some(1)).unwrap();
-    let bad_auth = EffectAuthority::new("agent:reader", "CAP-AGENT-QUERY-001", Some(1)).unwrap();
+    let rot_auth = EffectAuthority::new("operator:owner", CAP_SECRET_ROTATE, Some(1))?;
+    let bad_auth = EffectAuthority::new("agent:reader", "CAP-AGENT-QUERY-001", Some(1))?;
 
     // Unauthorized registration refused fail-closed and audited.
     assert!(matches!(
@@ -90,7 +91,7 @@ fn doc_006_provider_gating_scoped_borrow_and_zero_echo_diagnostics() {
                 material: mat.clone(),
             },
             &bad_auth,
-            &corr("unauth-reg"),
+            &corr("unauth-reg")?,
             &mut audit,
             TimestampNs(10),
         ),
@@ -98,21 +99,19 @@ fn doc_006_provider_gating_scoped_borrow_and_zero_echo_diagnostics() {
     ));
 
     // Authorized registration succeeds with verified non-secret handle & rotation receipt.
-    let (handle_v1, reg_receipt) = vault
-        .register_secret(
-            RegisterSecretParams {
-                key_id: "cam-driveway-rtsp".to_owned(),
-                required_capability: "CAP-ADAPTER-RTSP-001".to_owned(),
-                allowed_adapter_id: "adapter:rtsp-driveway".to_owned(),
-                policy_digest: ContentDigest::sha256(b"pol:doc006"),
-                material: mat,
-            },
-            &rot_auth,
-            &corr("reg-v1"),
-            &mut audit,
-            TimestampNs(20),
-        )
-        .expect("register v1");
+    let (handle_v1, reg_receipt) = vault.register_secret(
+        RegisterSecretParams {
+            key_id: "cam-driveway-rtsp".to_owned(),
+            required_capability: "CAP-ADAPTER-RTSP-001".to_owned(),
+            allowed_adapter_id: "adapter:rtsp-driveway".to_owned(),
+            policy_digest: ContentDigest::sha256(b"pol:doc006"),
+            material: mat,
+        },
+        &rot_auth,
+        &corr("reg-v1")?,
+        &mut audit,
+        TimestampNs(20),
+    )?;
     assert_eq!(handle_v1.version, 1);
     assert_eq!(handle_v1.state, SecretVersionState::Active);
     assert_eq!(
@@ -127,7 +126,7 @@ fn doc_006_provider_gating_scoped_borrow_and_zero_echo_diagnostics() {
     assert_eq!(bad_rec.verify(), Err(SecretVaultError::ReceiptTampered));
 
     // Cross-adapter reuse REFUSED even with matching capability!
-    let cam_auth = EffectAuthority::new("svc:rtsp", "CAP-ADAPTER-RTSP-001", Some(1)).unwrap();
+    let cam_auth = EffectAuthority::new("svc:rtsp", "CAP-ADAPTER-RTSP-001", Some(1))?;
     assert!(matches!(
         vault.borrow_for_capability(
             &BorrowSecretParams {
@@ -140,7 +139,7 @@ fn doc_006_provider_gating_scoped_borrow_and_zero_echo_diagnostics() {
                 cancelled: false,
             },
             &cam_auth,
-            &corr("cross-adapter"),
+            &corr("cross-adapter")?,
             &mut audit,
         ),
         Err(SecretVaultError::Unauthorized { .. })
@@ -159,34 +158,30 @@ fn doc_006_provider_gating_scoped_borrow_and_zero_echo_diagnostics() {
                 cancelled: false,
             },
             &cam_auth,
-            &corr("ttl-overflow"),
+            &corr("ttl-overflow")?,
             &mut audit,
         ),
         Err(SecretVaultError::InvalidLeaseTtl)
     ));
 
     // Exact adapter + capability borrow succeeds; material accessible ONLY while lease live.
-    let lease = vault
-        .borrow_for_capability(
-            &BorrowSecretParams {
-                key_id: "cam-driveway-rtsp".to_owned(),
-                version_pin: 1,
-                adapter_id: "adapter:rtsp-driveway".to_owned(),
-                lease_ttl_ns: 1_000,
-                now: TimestampNs(40),
-                pressure: ResourcePressure::Nominal,
-                cancelled: false,
-            },
-            &cam_auth,
-            &corr("borrow-v1"),
-            &mut audit,
-        )
-        .expect("borrow v1");
+    let lease = vault.borrow_for_capability(
+        &BorrowSecretParams {
+            key_id: "cam-driveway-rtsp".to_owned(),
+            version_pin: 1,
+            adapter_id: "adapter:rtsp-driveway".to_owned(),
+            lease_ttl_ns: 1_000,
+            now: TimestampNs(40),
+            pressure: ResourcePressure::Nominal,
+            cancelled: false,
+        },
+        &cam_auth,
+        &corr("borrow-v1")?,
+        &mut audit,
+    )?;
     assert!(lease.access_receipt.verify().is_ok());
     assert!(!format!("{lease:?}").contains("rtsp-owner-credential"));
-    let matched = lease
-        .use_material(&vault, TimestampNs(500), |b| b == raw_bytes.as_slice())
-        .expect("use live lease");
+    let matched = lease.use_material(&vault, TimestampNs(500), |b| b == raw_bytes.as_slice())?;
     assert!(matched);
 
     // Expired lease fails closed at use time!
@@ -219,63 +214,59 @@ fn doc_006_provider_gating_scoped_borrow_and_zero_echo_diagnostics() {
             audit.records().len()
         ),
     );
+    Ok(())
 }
 
 #[test]
-fn doc_006_monotone_rotation_revocation_tombstone_and_fail_closed_audit() {
+fn doc_006_monotone_rotation_revocation_tombstone_and_fail_closed_audit() -> TestResult {
     let start = Instant::now();
     let mut vault = SecretProviderVault::new(
         "vault:site-beta",
         SecretProviderKind::HardwareSecurityModule,
         DeploymentProfile::HardenedAirGapped,
-    )
-    .expect("create hsm vault");
-    let mut audit = AppendOnlyAuditLog::new(128).unwrap();
+    )?;
+    let mut audit = AppendOnlyAuditLog::new(128)?;
 
-    let rot_auth = EffectAuthority::new("operator:owner", CAP_SECRET_ROTATE, Some(1)).unwrap();
-    let rev_auth = EffectAuthority::new("operator:owner", CAP_SECRET_REVOKE, Some(1)).unwrap();
-    let cam_auth = EffectAuthority::new("svc:onvif", "CAP-ADAPTER-ONVIF-001", Some(1)).unwrap();
+    let rot_auth = EffectAuthority::new("operator:owner", CAP_SECRET_ROTATE, Some(1))?;
+    let rev_auth = EffectAuthority::new("operator:owner", CAP_SECRET_REVOKE, Some(1))?;
+    let cam_auth = EffectAuthority::new("svc:onvif", "CAP-ADAPTER-ONVIF-001", Some(1))?;
 
-    let (_, _) = vault
-        .register_secret(
-            RegisterSecretParams {
-                key_id: "cam-gate-onvif".to_owned(),
-                required_capability: "CAP-ADAPTER-ONVIF-001".to_owned(),
-                allowed_adapter_id: "adapter:onvif-gate".to_owned(),
-                policy_digest: ContentDigest::sha256(b"pol:gate"),
-                material: ZeroizingSecretMaterial::new(b"v1-gate-pass-9001".to_vec()).unwrap(),
-            },
-            &rot_auth,
-            &corr("reg"),
-            &mut audit,
-            TimestampNs(10),
-        )
-        .unwrap();
+    let (_, _) = vault.register_secret(
+        RegisterSecretParams {
+            key_id: "cam-gate-onvif".to_owned(),
+            required_capability: "CAP-ADAPTER-ONVIF-001".to_owned(),
+            allowed_adapter_id: "adapter:onvif-gate".to_owned(),
+            policy_digest: ContentDigest::sha256(b"pol:gate"),
+            material: ZeroizingSecretMaterial::new(b"v1-gate-pass-9001".to_vec())?,
+        },
+        &rot_auth,
+        &corr("reg")?,
+        &mut audit,
+        TimestampNs(10),
+    )?;
 
-    let lease_v1 = vault
-        .borrow_for_capability(
-            &BorrowSecretParams {
-                key_id: "cam-gate-onvif".to_owned(),
-                version_pin: 1,
-                adapter_id: "adapter:onvif-gate".to_owned(),
-                lease_ttl_ns: 60_000,
-                now: TimestampNs(20),
-                pressure: ResourcePressure::Nominal,
-                cancelled: false,
-            },
-            &cam_auth,
-            &corr("borrow-1"),
-            &mut audit,
-        )
-        .unwrap();
+    let lease_v1 = vault.borrow_for_capability(
+        &BorrowSecretParams {
+            key_id: "cam-gate-onvif".to_owned(),
+            version_pin: 1,
+            adapter_id: "adapter:onvif-gate".to_owned(),
+            lease_ttl_ns: 60_000,
+            now: TimestampNs(20),
+            pressure: ResourcePressure::Nominal,
+            cancelled: false,
+        },
+        &cam_auth,
+        &corr("borrow-1")?,
+        &mut audit,
+    )?;
 
     // Rotation refuses identical material reuse!
     assert_eq!(
         vault.rotate_secret(
             "cam-gate-onvif",
-            ZeroizingSecretMaterial::new(b"v1-gate-pass-9001".to_vec()).unwrap(),
+            ZeroizingSecretMaterial::new(b"v1-gate-pass-9001".to_vec())?,
             &rot_auth,
-            &corr("reuse"),
+            &corr("reuse")?,
             &mut audit,
             TimestampNs(30),
         ),
@@ -283,16 +274,14 @@ fn doc_006_monotone_rotation_revocation_tombstone_and_fail_closed_audit() {
     );
 
     // Valid rotation advances to v2 and immediately invalidates lease_v1!
-    let (h_v2, rot_rec) = vault
-        .rotate_secret(
-            "cam-gate-onvif",
-            ZeroizingSecretMaterial::new(b"v2-gate-pass-9002".to_vec()).unwrap(),
-            &rot_auth,
-            &corr("rot-2"),
-            &mut audit,
-            TimestampNs(40),
-        )
-        .unwrap();
+    let (h_v2, rot_rec) = vault.rotate_secret(
+        "cam-gate-onvif",
+        ZeroizingSecretMaterial::new(b"v2-gate-pass-9002".to_vec())?,
+        &rot_auth,
+        &corr("rot-2")?,
+        &mut audit,
+        TimestampNs(40),
+    )?;
     assert_eq!(h_v2.version, 2);
     assert_eq!(rot_rec.prior_version, Some(1));
     assert_eq!(rot_rec.target_version, 2);
@@ -317,7 +306,7 @@ fn doc_006_monotone_rotation_revocation_tombstone_and_fail_closed_audit() {
                 cancelled: false,
             },
             &cam_auth,
-            &corr("stale-borrow"),
+            &corr("stale-borrow")?,
             &mut audit,
         ),
         Err(SecretVaultError::StaleVersion {
@@ -327,32 +316,28 @@ fn doc_006_monotone_rotation_revocation_tombstone_and_fail_closed_audit() {
     ));
 
     // Borrow v2 succeeds, then permanent revocation tombstones v2 and kills lease_v2!
-    let lease_v2 = vault
-        .borrow_for_capability(
-            &BorrowSecretParams {
-                key_id: "cam-gate-onvif".to_owned(),
-                version_pin: 2,
-                adapter_id: "adapter:onvif-gate".to_owned(),
-                lease_ttl_ns: 60_000,
-                now: TimestampNs(60),
-                pressure: ResourcePressure::Nominal,
-                cancelled: false,
-            },
-            &cam_auth,
-            &corr("borrow-2"),
-            &mut audit,
-        )
-        .unwrap();
-    let rev_rec = vault
-        .revoke_secret(
-            "cam-gate-onvif",
-            2,
-            &rev_auth,
-            &corr("rev-2"),
-            &mut audit,
-            TimestampNs(70),
-        )
-        .unwrap();
+    let lease_v2 = vault.borrow_for_capability(
+        &BorrowSecretParams {
+            key_id: "cam-gate-onvif".to_owned(),
+            version_pin: 2,
+            adapter_id: "adapter:onvif-gate".to_owned(),
+            lease_ttl_ns: 60_000,
+            now: TimestampNs(60),
+            pressure: ResourcePressure::Nominal,
+            cancelled: false,
+        },
+        &cam_auth,
+        &corr("borrow-2")?,
+        &mut audit,
+    )?;
+    let rev_rec = vault.revoke_secret(
+        "cam-gate-onvif",
+        2,
+        &rev_auth,
+        &corr("rev-2")?,
+        &mut audit,
+        TimestampNs(70),
+    )?;
     assert_eq!(rev_rec.transition, SecretLifecycleTransition::Revoked);
     assert_eq!(rev_rec.invalidated_lease_count, 1);
     assert!(rev_rec.verify().is_ok());
@@ -376,23 +361,21 @@ fn doc_006_monotone_rotation_revocation_tombstone_and_fail_closed_audit() {
                 cancelled: false,
             },
             &cam_auth,
-            &corr("revoked-borrow"),
+            &corr("revoked-borrow")?,
             &mut audit,
         ),
         Err(SecretVaultError::Revoked { version: 2 })
     ));
 
     // Cancellation, critical resource pressure, and unavailable audit sink ALL fail closed!
-    let (_, _) = vault
-        .rotate_secret(
-            "cam-gate-onvif",
-            ZeroizingSecretMaterial::new(b"v3-gate-pass-9003".to_vec()).unwrap(),
-            &rot_auth,
-            &corr("rot-3"),
-            &mut audit,
-            TimestampNs(90),
-        )
-        .unwrap();
+    let (_, _) = vault.rotate_secret(
+        "cam-gate-onvif",
+        ZeroizingSecretMaterial::new(b"v3-gate-pass-9003".to_vec())?,
+        &rot_auth,
+        &corr("rot-3")?,
+        &mut audit,
+        TimestampNs(90),
+    )?;
     assert!(matches!(
         vault.borrow_for_capability(
             &BorrowSecretParams {
@@ -405,7 +388,7 @@ fn doc_006_monotone_rotation_revocation_tombstone_and_fail_closed_audit() {
                 cancelled: true,
             },
             &cam_auth,
-            &corr("cancel"),
+            &corr("cancel")?,
             &mut audit,
         ),
         Err(SecretVaultError::Cancelled)
@@ -422,7 +405,7 @@ fn doc_006_monotone_rotation_revocation_tombstone_and_fail_closed_audit() {
                 cancelled: false,
             },
             &cam_auth,
-            &corr("pressure"),
+            &corr("pressure")?,
             &mut audit,
         ),
         Err(SecretVaultError::ResourcePressureRefused)
@@ -443,7 +426,7 @@ fn doc_006_monotone_rotation_revocation_tombstone_and_fail_closed_audit() {
                 cancelled: false,
             },
             &cam_auth,
-            &corr("audit-down"),
+            &corr("audit-down")?,
             &mut audit,
         ),
         Err(SecretVaultError::AuditFailClosed(_))
@@ -463,4 +446,5 @@ fn doc_006_monotone_rotation_revocation_tombstone_and_fail_closed_audit() {
             refs.len()
         ),
     );
+    Ok(())
 }

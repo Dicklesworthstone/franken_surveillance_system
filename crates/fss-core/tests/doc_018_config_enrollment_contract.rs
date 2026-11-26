@@ -4,6 +4,7 @@
 //! opaque secret references, device onboarding/enrollment/revocation, capability
 //! grant/revocation, profile selection, and generated examples.
 
+use std::error::Error;
 use std::time::Instant;
 
 use fss_core::config_lifecycle::{
@@ -16,28 +17,30 @@ use fss_core::effect::EffectAuthority;
 use fss_core::telemetry::{AppendOnlyAuditLog, AuditSinkState, CorrelationContext};
 use fss_core::{ContentDigest, OperationId, ResourcePressure, TimestampNs};
 
+type TestResult<T = ()> = Result<T, Box<dyn Error>>;
+
 fn emit_caplog(step: &str, duration_ms: u128, summary_json: &str) {
     println!(
         "CAPLOG {{\"step\":\"{step}\",\"verdict\":\"pass\",\"exit\":0,\"duration_ms\":{duration_ms},\"expected\":{summary_json},\"observed\":{summary_json}}}"
     );
 }
 
-fn auth(cap: &str, fence: u64) -> EffectAuthority {
-    EffectAuthority::new("operator:owner", cap, Some(fence)).unwrap()
+fn auth(cap: &str, fence: u64) -> TestResult<EffectAuthority> {
+    Ok(EffectAuthority::new("operator:owner", cap, Some(fence))?)
 }
 
-fn corr(span: &str) -> CorrelationContext {
-    CorrelationContext::new("trace:doc018:001", span).unwrap()
+fn corr(span: &str) -> TestResult<CorrelationContext> {
+    Ok(CorrelationContext::new("trace:doc018:001", span)?)
 }
 
 #[test]
-fn doc_018_generated_examples_schema_validation_and_secret_hygiene() {
+fn doc_018_generated_examples_schema_validation_and_secret_hygiene() -> TestResult {
     let start = Instant::now();
     // 1. Both generated examples are deterministic, schema-valid, and secret-free.
     let ex_home = ConfigGenerationSpec::example_owner_private_site(TimestampNs(100));
     let ex_airgap = ConfigGenerationSpec::example_hardened_air_gapped(TimestampNs(100));
-    ex_home.validate().unwrap();
-    ex_airgap.validate().unwrap();
+    ex_home.validate()?;
+    ex_airgap.validate()?;
     assert_ne!(ex_home.generation_digest(), ex_airgap.generation_digest());
 
     // 2. Unknown future schema version fails closed!
@@ -69,7 +72,9 @@ fn doc_018_generated_examples_schema_validation_and_secret_hygiene() {
             revoked: false,
         },
     );
-    let err = bad_secret.validate().unwrap_err();
+    let Err(err) = bad_secret.validate() else {
+        return Err("expected plaintext secret validation refusal".into());
+    };
     assert!(matches!(err, ConfigError::PlaintextSecretForbidden { .. }));
     assert!(!err.to_string().contains("hunter2"));
 
@@ -98,18 +103,19 @@ fn doc_018_generated_examples_schema_validation_and_secret_hygiene() {
         start.elapsed().as_millis(),
         "{\"requirement\":\"DOC-018\",\"examples_valid\":2,\"refusals_verified\":5}",
     );
+    Ok(())
 }
 
 #[test]
-fn doc_018_dry_run_migration_idempotency_cancellation_pressure_and_rollback() {
+fn doc_018_dry_run_migration_idempotency_cancellation_pressure_and_rollback() -> TestResult {
     let start = Instant::now();
     let initial = ConfigGenerationSpec::example_owner_private_site(TimestampNs(100));
     let initial_digest = initial.generation_digest();
-    let mut mgr = ConfigLifecycleManager::bootstrap(initial.clone()).unwrap();
-    let mut audit = AppendOnlyAuditLog::new(64).unwrap();
+    let mut mgr = ConfigLifecycleManager::bootstrap(initial.clone())?;
+    let mut audit = AppendOnlyAuditLog::new(64)?;
 
     // 1. Prepare candidate v2 migration (dry-run NEVER mutates active generation!).
-    let mut v2 = initial.clone();
+    let mut v2 = initial;
     v2.generation_id = "cfg:owner-private:v2".into();
     v2.sequence_order = 2;
     v2.profile = DeploymentProfile::HardenedAirGapped;
@@ -130,15 +136,13 @@ fn doc_018_dry_run_migration_idempotency_cancellation_pressure_and_rollback() {
     assert!(matches!(
         mgr.dry_run_migration(
             v2.clone(),
-            &auth("CAP-AGENT-QUERY-001", 1),
+            &auth("CAP-AGENT-QUERY-001", 1)?,
             TimestampNs(200)
         ),
         Err(ConfigError::AuthorityRefused(_))
     ));
 
-    let plan = mgr
-        .dry_run_migration(v2, &auth(CAP_CONFIG_MIGRATE, 1), TimestampNs(200))
-        .unwrap();
+    let plan = mgr.dry_run_migration(v2, &auth(CAP_CONFIG_MIGRATE, 1)?, TimestampNs(200))?;
     assert_eq!(mgr.active_digest(), initial_digest);
     assert!(plan.diff.profile_changed);
     assert!(plan.diff.privacy_or_retention_changed);
@@ -146,14 +150,14 @@ fn doc_018_dry_run_migration_idempotency_cancellation_pressure_and_rollback() {
     // 2. Cancellation drains cleanly without mutating active state!
     assert_eq!(
         mgr.apply_migration(
-            OperationId::parse("op:mig-cancel").unwrap(),
+            OperationId::parse("op:mig-cancel")?,
             plan.plan_digest,
-            &auth(CAP_CONFIG_MIGRATE, 2),
+            &auth(CAP_CONFIG_MIGRATE, 2)?,
             ResourcePressure::Nominal,
             true,
             TimestampNs(210),
             &mut audit,
-            corr("span:cancel"),
+            corr("span:cancel")?,
         ),
         Err(ConfigError::Cancelled("apply_migration"))
     );
@@ -162,14 +166,14 @@ fn doc_018_dry_run_migration_idempotency_cancellation_pressure_and_rollback() {
     // 3. Critical resource pressure refuses non-emergency migration!
     assert_eq!(
         mgr.apply_migration(
-            OperationId::parse("op:mig-pressure").unwrap(),
+            OperationId::parse("op:mig-pressure")?,
             plan.plan_digest,
-            &auth(CAP_CONFIG_MIGRATE, 3),
+            &auth(CAP_CONFIG_MIGRATE, 3)?,
             ResourcePressure::Critical,
             false,
             TimestampNs(220),
             &mut audit,
-            corr("span:pressure"),
+            corr("span:pressure")?,
         ),
         Err(ConfigError::PressureRefused(ResourcePressure::Critical))
     );
@@ -180,14 +184,14 @@ fn doc_018_dry_run_migration_idempotency_cancellation_pressure_and_rollback() {
     });
     assert!(matches!(
         mgr.apply_migration(
-            OperationId::parse("op:mig-audit-fail").unwrap(),
+            OperationId::parse("op:mig-audit-fail")?,
             plan.plan_digest,
-            &auth(CAP_CONFIG_MIGRATE, 4),
+            &auth(CAP_CONFIG_MIGRATE, 4)?,
             ResourcePressure::Nominal,
             false,
             TimestampNs(230),
             &mut audit,
-            corr("span:audit-fail"),
+            corr("span:audit-fail")?,
         ),
         Err(ConfigError::AuditFailedClosed(_))
     ));
@@ -195,50 +199,44 @@ fn doc_018_dry_run_migration_idempotency_cancellation_pressure_and_rollback() {
     audit.set_sink_state(AuditSinkState::Healthy);
 
     // 5. Authorized apply commits atomically, and duplicate operation_id is idempotent!
-    let op_apply = OperationId::parse("op:mig-v2").unwrap();
-    let d1 = mgr
-        .apply_migration(
-            op_apply.clone(),
-            plan.plan_digest,
-            &auth(CAP_CONFIG_MIGRATE, 5),
-            ResourcePressure::Nominal,
-            false,
-            TimestampNs(240),
-            &mut audit,
-            corr("span:apply"),
-        )
-        .unwrap();
+    let op_apply = OperationId::parse("op:mig-v2")?;
+    let d1 = mgr.apply_migration(
+        op_apply.clone(),
+        plan.plan_digest,
+        &auth(CAP_CONFIG_MIGRATE, 5)?,
+        ResourcePressure::Nominal,
+        false,
+        TimestampNs(240),
+        &mut audit,
+        corr("span:apply")?,
+    )?;
     assert_eq!(d1, plan.target_digest);
     assert_eq!(mgr.activation_epoch(), 2);
-    let d_dup = mgr
-        .apply_migration(
-            op_apply,
-            plan.plan_digest,
-            &auth(CAP_CONFIG_MIGRATE, 5),
-            ResourcePressure::Nominal,
-            false,
-            TimestampNs(241),
-            &mut audit,
-            corr("span:dup"),
-        )
-        .unwrap();
+    let d_dup = mgr.apply_migration(
+        op_apply,
+        plan.plan_digest,
+        &auth(CAP_CONFIG_MIGRATE, 5)?,
+        ResourcePressure::Nominal,
+        false,
+        TimestampNs(241),
+        &mut audit,
+        corr("span:dup")?,
+    )?;
     assert_eq!(d_dup, d1);
     assert_eq!(mgr.activation_epoch(), 2);
 
     // 6. Emergency rollback restores v1 cleanly!
-    let rb = mgr
-        .rollback_to_previous(
-            OperationId::parse("op:rb-v1").unwrap(),
-            &auth(CAP_CONFIG_ROLLBACK, 6),
-            TimestampNs(250),
-            &mut audit,
-            corr("span:rb"),
-        )
-        .unwrap();
+    let rb = mgr.rollback_to_previous(
+        OperationId::parse("op:rb-v1")?,
+        &auth(CAP_CONFIG_ROLLBACK, 6)?,
+        TimestampNs(250),
+        &mut audit,
+        corr("span:rb")?,
+    )?;
     assert_eq!(rb, initial_digest);
     assert_eq!(mgr.active().profile, DeploymentProfile::OwnerPrivateSite);
     assert_eq!(mgr.activation_epoch(), 3);
-    AppendOnlyAuditLog::verify_chain(audit.records()).unwrap();
+    AppendOnlyAuditLog::verify_chain(audit.records())?;
 
     emit_caplog(
         "doc_018_migration_and_rollback",
@@ -248,10 +246,12 @@ fn doc_018_dry_run_migration_idempotency_cancellation_pressure_and_rollback() {
             audit.records().len()
         ),
     );
+    Ok(())
 }
 
 #[test]
-fn doc_018_device_onboarding_ownership_proof_capability_grants_and_revocation_tombstones() {
+fn doc_018_device_onboarding_ownership_proof_capability_grants_and_revocation_tombstones()
+-> TestResult {
     let start = Instant::now();
     let mut initial = ConfigGenerationSpec::example_owner_private_site(TimestampNs(100));
     initial.secret_refs.insert(
@@ -265,8 +265,8 @@ fn doc_018_device_onboarding_ownership_proof_capability_grants_and_revocation_to
             revoked: false,
         },
     );
-    let mut mgr = ConfigLifecycleManager::bootstrap(initial).unwrap();
-    let mut audit = AppendOnlyAuditLog::new(64).unwrap();
+    let mut mgr = ConfigLifecycleManager::bootstrap(initial)?;
+    let mut audit = AppendOnlyAuditLog::new(64)?;
 
     // 1. Unverified ownership proof MUST fail closed!
     let bad_proof = DeviceOwnershipProof {
@@ -281,10 +281,10 @@ fn doc_018_device_onboarding_ownership_proof_capability_grants_and_revocation_to
     assert!(matches!(
         mgr.enroll_device(
             bad_proof,
-            &auth(CAP_DEVICE_ENROLL, 1),
+            &auth(CAP_DEVICE_ENROLL, 1)?,
             TimestampNs(200),
             &mut audit,
-            corr("span:bad-proof"),
+            corr("span:bad-proof")?,
         ),
         Err(ConfigError::OwnershipProofInvalid(_))
     ));
@@ -301,12 +301,11 @@ fn doc_018_device_onboarding_ownership_proof_capability_grants_and_revocation_to
     };
     mgr.enroll_device(
         good_proof.clone(),
-        &auth(CAP_DEVICE_ENROLL, 2),
+        &auth(CAP_DEVICE_ENROLL, 2)?,
         TimestampNs(210),
         &mut audit,
-        corr("span:enroll"),
-    )
-    .unwrap();
+        corr("span:enroll")?,
+    )?;
     assert_eq!(
         mgr.active().devices["cam:garage"].state,
         EnrollmentState::Enrolled
@@ -315,13 +314,12 @@ fn doc_018_device_onboarding_ownership_proof_capability_grants_and_revocation_to
     // 3. Revoking the device tombstones it + revokes its secret slot + bumps anti-rollback floor!
     mgr.revoke_device(
         "cam:garage",
-        &auth(CAP_DEVICE_ENROLL, 3),
+        &auth(CAP_DEVICE_ENROLL, 3)?,
         true,
         TimestampNs(220),
         &mut audit,
-        corr("span:revoke-dev"),
-    )
-    .unwrap();
+        corr("span:revoke-dev")?,
+    )?;
     assert_eq!(
         mgr.active().devices["cam:garage"].state,
         EnrollmentState::Revoked
@@ -332,20 +330,20 @@ fn doc_018_device_onboarding_ownership_proof_capability_grants_and_revocation_to
     assert!(matches!(
         mgr.enroll_device(
             good_proof,
-            &auth(CAP_DEVICE_ENROLL, 4),
+            &auth(CAP_DEVICE_ENROLL, 4)?,
             TimestampNs(230),
             &mut audit,
-            corr("span:resurrect-dev"),
+            corr("span:resurrect-dev")?,
         ),
         Err(ConfigError::TombstoneResurrectionRefused { kind: "device", .. })
     ));
     assert!(matches!(
         mgr.rollback_to_previous(
-            OperationId::parse("op:rb-below-floor").unwrap(),
-            &auth(CAP_CONFIG_ROLLBACK, 5),
+            OperationId::parse("op:rb-below-floor")?,
+            &auth(CAP_CONFIG_ROLLBACK, 5)?,
             TimestampNs(235),
             &mut audit,
-            corr("span:rb-blocked"),
+            corr("span:rb-blocked")?,
         ),
         Err(ConfigError::AntiRollbackRefused { .. })
     ));
@@ -363,10 +361,10 @@ fn doc_018_device_onboarding_ownership_proof_capability_grants_and_revocation_to
                 granted_at: TimestampNs(240),
                 expires_at: TimestampNs(500),
             },
-            &auth(CAP_AUTHORITY_ADMIN, 6),
+            &auth(CAP_AUTHORITY_ADMIN, 6)?,
             TimestampNs(240),
             &mut audit,
-            corr("span:wildcard"),
+            corr("span:wildcard")?,
         ),
         Err(ConfigError::WildcardCapabilityForbidden(_))
     ));
@@ -382,12 +380,11 @@ fn doc_018_device_onboarding_ownership_proof_capability_grants_and_revocation_to
     };
     mgr.grant_capability(
         scoped_grant.clone(),
-        &auth(CAP_AUTHORITY_ADMIN, 7),
+        &auth(CAP_AUTHORITY_ADMIN, 7)?,
         TimestampNs(250),
         &mut audit,
-        corr("span:grant"),
-    )
-    .unwrap();
+        corr("span:grant")?,
+    )?;
     assert!(
         mgr.active().capability_grants["grant:export-incident-7"].is_effective_at(TimestampNs(500))
     );
@@ -398,12 +395,11 @@ fn doc_018_device_onboarding_ownership_proof_capability_grants_and_revocation_to
 
     mgr.revoke_capability(
         "grant:export-incident-7",
-        &auth(CAP_AUTHORITY_ADMIN, 8),
+        &auth(CAP_AUTHORITY_ADMIN, 8)?,
         TimestampNs(260),
         &mut audit,
-        corr("span:revoke-grant"),
-    )
-    .unwrap();
+        corr("span:revoke-grant")?,
+    )?;
     assert!(
         !mgr.active().capability_grants["grant:export-incident-7"]
             .is_effective_at(TimestampNs(500))
@@ -411,15 +407,15 @@ fn doc_018_device_onboarding_ownership_proof_capability_grants_and_revocation_to
     assert!(matches!(
         mgr.grant_capability(
             scoped_grant,
-            &auth(CAP_AUTHORITY_ADMIN, 9),
+            &auth(CAP_AUTHORITY_ADMIN, 9)?,
             TimestampNs(270),
             &mut audit,
-            corr("span:resurrect-grant"),
+            corr("span:resurrect-grant")?,
         ),
         Err(ConfigError::TombstoneResurrectionRefused { kind: "grant", .. })
     ));
 
-    AppendOnlyAuditLog::verify_chain(audit.records()).unwrap();
+    AppendOnlyAuditLog::verify_chain(audit.records())?;
 
     emit_caplog(
         "doc_018_enrollment_grants_and_revocation",
@@ -429,4 +425,5 @@ fn doc_018_device_onboarding_ownership_proof_capability_grants_and_revocation_to
             audit.head_digest()
         ),
     );
+    Ok(())
 }

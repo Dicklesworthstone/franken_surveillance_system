@@ -3,7 +3,7 @@
 //! Its existing hand-computed regression suite is included by the same source.
 
 #[path = "../../fss-reference/src/evaluation.rs"]
-mod evaluation;
+pub mod evaluation;
 
 use std::cell::Cell;
 

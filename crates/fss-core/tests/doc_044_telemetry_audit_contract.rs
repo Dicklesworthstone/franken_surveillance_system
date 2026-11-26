@@ -4,6 +4,7 @@
 //! and bounded-cardinality registered metrics.
 
 use std::collections::BTreeMap;
+use std::error::Error;
 use std::time::Instant;
 
 use fss_core::telemetry::{
@@ -18,32 +19,34 @@ use fss_core::{
     ResourcePressure, TimestampNs,
 };
 
+type TestResult<T = ()> = Result<T, Box<dyn Error>>;
+
 fn emit_caplog(step: &str, duration_ms: u128, summary_json: &str) {
     println!(
         "CAPLOG {{\"step\":\"{step}\",\"verdict\":\"pass\",\"exit\":0,\"duration_ms\":{duration_ms},\"expected\":{summary_json},\"observed\":{summary_json}}}"
     );
 }
 
-fn sample_correlation() -> CorrelationContext {
-    let mut ctx = CorrelationContext::new("trace:doc044:001", "span:root").unwrap();
+fn sample_correlation() -> TestResult<CorrelationContext> {
+    let mut ctx = CorrelationContext::new("trace:doc044:001", "span:root")?;
     ctx.mission_id = Some("mission:night-watch".into());
     ctx.session_id = Some("session:agent-1".into());
     ctx.workspace_id = Some("workspace:primary".into());
     ctx.request_id = Some("req:42".into());
-    ctx.region_id = Some(RegionId::new("region:camera-east").unwrap());
+    ctx.region_id = Some(RegionId::new("region:camera-east")?);
     ctx.subject_handle = Some(ContentDigest::sha256(b"subject:opaque-1"));
     ctx.source_session_id = Some("src-session:cam-east-01".into());
     ctx.evidence_batch_digest = Some(ContentDigest::sha256(b"batch:100"));
     ctx.plan_digest = Some(ContentDigest::sha256(b"plan:7"));
-    ctx.effect_operation_id = Some(OperationId::parse("op:alert-01").unwrap());
-    ctx.obligation_id = Some(ObligationId::parse("ob:alert-01").unwrap());
+    ctx.effect_operation_id = Some(OperationId::parse("op:alert-01")?);
+    ctx.obligation_id = Some(ObligationId::parse("ob:alert-01")?);
     ctx.proof_bundle_digest = Some(ContentDigest::sha256(b"proof:bundle-01"));
-    ctx.validate().unwrap();
-    ctx
+    ctx.validate()?;
+    Ok(ctx)
 }
 
 #[test]
-fn doc_044_plane_separation_and_privacy_scrubbing_before_emission() {
+fn doc_044_plane_separation_and_privacy_scrubbing_before_emission() -> TestResult {
     let start = Instant::now();
     // 1. Telemetry planes can NEVER upgrade evidence claims or grant authority.
     for plane in [
@@ -55,9 +58,9 @@ fn doc_044_plane_separation_and_privacy_scrubbing_before_emission() {
         assert!(!plane.can_upgrade_evidence_claim());
         assert!(!plane.grants_authority());
     }
-    let corr = sample_correlation();
+    let corr = sample_correlation()?;
     assert!(!corr.grants_authority());
-    let child = corr.child_span("span:child-1").unwrap();
+    let child = corr.child_span("span:child-1")?;
     assert_eq!(child.parent_span_id.as_deref(), Some("span:root"));
     assert!(!child.grants_authority());
 
@@ -72,7 +75,9 @@ fn doc_044_plane_separation_and_privacy_scrubbing_before_emission() {
         "password=my-secret-pass",
     ];
     for raw in hostile_payloads {
-        let err = validate_privacy_safe_text("detail", raw, 256).unwrap_err();
+        let Err(err) = validate_privacy_safe_text("detail", raw, 256) else {
+            return Err("expected prohibited content leak refusal".into());
+        };
         assert!(matches!(err, TelemetryError::ProhibitedContentLeak { .. }));
         // Error display MUST NOT leak the secret payload!
         let msg = err.to_string();
@@ -82,7 +87,7 @@ fn doc_044_plane_separation_and_privacy_scrubbing_before_emission() {
         assert!(!msg.contains("my-secret-pass"));
 
         // Under RedactToHandle mode, secret is replaced with an opaque handle + Redacted marker.
-        let (safe, transform) = sanitize_attribute("attr", raw, ScrubMode::RedactToHandle).unwrap();
+        let (safe, transform) = sanitize_attribute("attr", raw, ScrubMode::RedactToHandle)?;
         assert_eq!(transform, AccessTransform::Redacted);
         assert!(safe.starts_with("[REDACTED:"));
         assert!(!safe.contains("hunter2"));
@@ -97,28 +102,27 @@ fn doc_044_plane_separation_and_privacy_scrubbing_before_emission() {
             hostile_payloads.len()
         ),
     );
+    Ok(())
 }
 
 #[test]
-fn doc_044_non_droppable_sampling_and_bounded_trace_ring() {
+fn doc_044_non_droppable_sampling_and_bounded_trace_ring() -> TestResult {
     let start = Instant::now();
     // Even with 0% routine sampling (`routine_sample_ppm = 0`), ALL security/terminal/coverage
     // transitions MUST be retained 100%!
-    let mut tracer = PrivacySafeTracer::new(0, 8, ScrubMode::RedactToHandle).unwrap();
-    let corr = sample_correlation();
+    let mut tracer = PrivacySafeTracer::new(0, 8, ScrubMode::RedactToHandle)?;
+    let corr = sample_correlation()?;
 
     // Routine spans are sampled out cleanly at 0 ppm.
     for i in 0..20 {
-        let kept = tracer
-            .emit(
-                TimestampNs(100 + i),
-                "EVT-TRACE-ROUTINE-001",
-                TraceEventClass::RoutineSpan,
-                TelemetryPrivacyClass::PublicOperational,
-                corr.child_span(format!("span:routine-{i}")).unwrap(),
-                "routine decode step",
-            )
-            .unwrap();
+        let kept = tracer.emit(
+            TimestampNs(100 + i),
+            "EVT-TRACE-ROUTINE-001",
+            TraceEventClass::RoutineSpan,
+            TelemetryPrivacyClass::PublicOperational,
+            corr.child_span(format!("span:routine-{i}"))?,
+            "routine decode step",
+        )?;
         assert!(!kept);
     }
     assert_eq!(tracer.sampled_out_routine_count(), 20);
@@ -134,16 +138,14 @@ fn doc_044_non_droppable_sampling_and_bounded_trace_ring() {
         TraceEventClass::IndeterminateEffect,
     ];
     for (idx, class) in critical_classes.iter().enumerate() {
-        let kept = tracer
-            .emit(
-                TimestampNs(200 + idx as i128),
-                "EVT-TRACE-CRITICAL-001",
-                *class,
-                TelemetryPrivacyClass::ProtectedMetadata,
-                corr.clone(),
-                "rtsp://admin:hunter2@10.0.0.5/live failed auth",
-            )
-            .unwrap();
+        let kept = tracer.emit(
+            TimestampNs(200 + idx as i128),
+            "EVT-TRACE-CRITICAL-001",
+            *class,
+            TelemetryPrivacyClass::ProtectedMetadata,
+            corr.clone(),
+            "rtsp://admin:hunter2@10.0.0.5/live failed auth",
+        )?;
         assert!(kept);
     }
     assert_eq!(tracer.non_droppable_events().len(), 6);
@@ -155,16 +157,14 @@ fn doc_044_non_droppable_sampling_and_bounded_trace_ring() {
     // Fill remaining 2 non-droppable slots, then verify hard ceiling fails closed rather than
     // silently dropping a security/terminal/coverage event!
     for idx in 0..2 {
-        tracer
-            .emit(
-                TimestampNs(300 + idx),
-                "EVT-TRACE-COVERAGE-002",
-                TraceEventClass::CoverageTransition,
-                TelemetryPrivacyClass::PublicOperational,
-                corr.clone(),
-                "camera east entered gap",
-            )
-            .unwrap();
+        tracer.emit(
+            TimestampNs(300 + idx),
+            "EVT-TRACE-COVERAGE-002",
+            TraceEventClass::CoverageTransition,
+            TelemetryPrivacyClass::PublicOperational,
+            corr.clone(),
+            "camera east entered gap",
+        )?;
     }
     assert_eq!(
         tracer.emit(
@@ -183,45 +183,42 @@ fn doc_044_non_droppable_sampling_and_bounded_trace_ring() {
         start.elapsed().as_millis(),
         "{\"requirement\":\"DOC-044\",\"routine_sampled_out\":20,\"non_droppable_retained\":8,\"hard_ceiling_refused\":true}",
     );
+    Ok(())
 }
 
 #[test]
-fn doc_044_append_only_audit_hash_chain_fail_closed_and_privacy_projection() {
+fn doc_044_append_only_audit_hash_chain_fail_closed_and_privacy_projection() -> TestResult {
     let start = Instant::now();
-    let mut log = AppendOnlyAuditLog::new(16).unwrap();
-    let corr = sample_correlation();
+    let mut log = AppendOnlyAuditLog::new(16)?;
+    let corr = sample_correlation()?;
 
     // 1. Append key accountability events (authority, secret-access metadata, model activation, denial).
-    let r1 = log
-        .append_consequential(AuditAppendParams {
-            recorded_at: TimestampNs(1_000),
-            correlation: corr.clone(),
-            principal: "operator:owner".into(),
-            capability: "CAP-MODEL-ACTIVATE-001".into(),
-            action: AuditActionKind::ModelGenerationActivation,
-            outcome: AuditOutcome::Allowed,
-            target_digest: ContentDigest::sha256(b"model:v2"),
-            privacy_class: TelemetryPrivacyClass::InternalDiagnostic,
-            detail: "activated qualified model generation v2".into(),
-        })
-        .unwrap();
+    let r1 = log.append_consequential(AuditAppendParams {
+        recorded_at: TimestampNs(1_000),
+        correlation: corr.clone(),
+        principal: "operator:owner".into(),
+        capability: "CAP-MODEL-ACTIVATE-001".into(),
+        action: AuditActionKind::ModelGenerationActivation,
+        outcome: AuditOutcome::Allowed,
+        target_digest: ContentDigest::sha256(b"model:v2"),
+        privacy_class: TelemetryPrivacyClass::InternalDiagnostic,
+        detail: "activated qualified model generation v2".into(),
+    })?;
     assert_eq!(r1.sequence, 1);
     assert_eq!(r1.prev_digest, AppendOnlyAuditLog::genesis_digest());
     assert_eq!(r1.access_transform, AccessTransform::Clear);
 
-    let r2 = log
-        .append_consequential(AuditAppendParams {
-            recorded_at: TimestampNs(2_000),
-            correlation: corr.clone(),
-            principal: "service:adapter-rtsp".into(),
-            capability: "CAP-SECRET-HANDLE-001".into(),
-            action: AuditActionKind::SecretAccessMetadata,
-            outcome: AuditOutcome::Allowed,
-            target_digest: ContentDigest::sha256(b"secret:key-slot-east"),
-            privacy_class: TelemetryPrivacyClass::RestrictedAudit,
-            detail: "resolved key-slot metadata handle".into(),
-        })
-        .unwrap();
+    let r2 = log.append_consequential(AuditAppendParams {
+        recorded_at: TimestampNs(2_000),
+        correlation: corr.clone(),
+        principal: "service:adapter-rtsp".into(),
+        capability: "CAP-SECRET-HANDLE-001".into(),
+        action: AuditActionKind::SecretAccessMetadata,
+        outcome: AuditOutcome::Allowed,
+        target_digest: ContentDigest::sha256(b"secret:key-slot-east"),
+        privacy_class: TelemetryPrivacyClass::RestrictedAudit,
+        detail: "resolved key-slot metadata handle".into(),
+    })?;
     assert_eq!(r2.sequence, 2);
     assert_eq!(r2.prev_digest, r1.record_digest);
     assert_eq!(r2.access_transform, AccessTransform::HandleOnly);
@@ -280,7 +277,7 @@ fn doc_044_append_only_audit_hash_chain_fail_closed_and_privacy_projection() {
 
     // 5. Chain verification detects tampering; privacy projection withholds restricted entries!
     assert_eq!(
-        AppendOnlyAuditLog::verify_chain(log.records()).unwrap(),
+        AppendOnlyAuditLog::verify_chain(log.records())?,
         log.head_digest()
     );
     let mut tampered = log.records().to_vec();
@@ -304,12 +301,13 @@ fn doc_044_append_only_audit_hash_chain_fail_closed_and_privacy_projection() {
             log.head_digest()
         ),
     );
+    Ok(())
 }
 
 #[test]
-fn doc_044_multidimensional_health_and_bounded_cardinality_metrics() {
+fn doc_044_multidimensional_health_and_bounded_cardinality_metrics() -> TestResult {
     let start = Instant::now();
-    let corr = sample_correlation();
+    let corr = sample_correlation()?;
 
     // 1. Multidimensional health: reachable camera that is optically obstructed (security-useless)
     //    AND has stale calibration MUST NOT flatten into Healthy!
@@ -344,8 +342,7 @@ fn doc_044_multidimensional_health_and_bounded_cardinality_metrics() {
         });
     }
     let snap =
-        MultidimensionalHealthSnapshot::evaluate_and_seal(TimestampNs(1_000), corr, readings)
-            .unwrap();
+        MultidimensionalHealthSnapshot::evaluate_and_seal(TimestampNs(1_000), corr, readings)?;
     assert!(!snap.can_upgrade_evidence_claim());
     assert_eq!(snap.worst_status, HealthStatus::Impaired);
     assert_eq!(
@@ -376,28 +373,18 @@ fn doc_044_multidimensional_health_and_bounded_cardinality_metrics() {
         Err(TelemetryError::HighCardinalityLabelRefused { .. })
     ));
 
-    metrics
-        .register(
-            MetricSchema::new(
-                "fss_ingest_packets_total",
-                MetricKind::Counter,
-                vec!["codec".into(), "outcome".into()],
-                2,
-            )
-            .unwrap(),
-        )
-        .unwrap();
-    metrics
-        .register(
-            MetricSchema::new(
-                "fss_pipeline_latency_ms",
-                MetricKind::Histogram,
-                vec!["stage".into()],
-                4,
-            )
-            .unwrap(),
-        )
-        .unwrap();
+    metrics.register(MetricSchema::new(
+        "fss_ingest_packets_total",
+        MetricKind::Counter,
+        vec!["codec".into(), "outcome".into()],
+        2,
+    )?)?;
+    metrics.register(MetricSchema::new(
+        "fss_pipeline_latency_ms",
+        MetricKind::Histogram,
+        vec!["stage".into()],
+        4,
+    )?)?;
 
     let l1 = BTreeMap::from([
         ("codec".into(), "h264".into()),
@@ -411,18 +398,8 @@ fn doc_044_multidimensional_health_and_bounded_cardinality_metrics() {
         ("codec".into(), "mjpeg".into()),
         ("outcome".into(), "ok".into()),
     ]);
-    assert_eq!(
-        metrics
-            .inc_counter("fss_ingest_packets_total", l1.clone(), 5)
-            .unwrap(),
-        5
-    );
-    assert_eq!(
-        metrics
-            .inc_counter("fss_ingest_packets_total", l2, 3)
-            .unwrap(),
-        3
-    );
+    assert_eq!(metrics.inc_counter("fss_ingest_packets_total", l1, 5)?, 5);
+    assert_eq!(metrics.inc_counter("fss_ingest_packets_total", l2, 3)?, 3);
     // 3rd distinct series exceeds max_series=2 -> fail closed!
     assert_eq!(
         metrics.inc_counter("fss_ingest_packets_total", l3, 1),
@@ -439,12 +416,8 @@ fn doc_044_multidimensional_health_and_bounded_cardinality_metrics() {
     ));
 
     let hl = BTreeMap::from([("stage".into(), "detect".into())]);
-    metrics
-        .observe_histogram("fss_pipeline_latency_ms", hl.clone(), 12, &[10, 50, 100])
-        .unwrap();
-    metrics
-        .observe_histogram("fss_pipeline_latency_ms", hl.clone(), 4, &[10, 50, 100])
-        .unwrap();
+    metrics.observe_histogram("fss_pipeline_latency_ms", hl.clone(), 12, &[10, 50, 100])?;
+    metrics.observe_histogram("fss_pipeline_latency_ms", hl.clone(), 4, &[10, 50, 100])?;
     assert!(matches!(
         metrics.get("fss_pipeline_latency_ms", &hl),
         Some(MetricValue::Histogram {
@@ -465,4 +438,5 @@ fn doc_044_multidimensional_health_and_bounded_cardinality_metrics() {
             snap.snapshot_digest, m_snap.snapshot_digest
         ),
     );
+    Ok(())
 }
