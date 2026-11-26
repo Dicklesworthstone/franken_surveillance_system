@@ -25,6 +25,10 @@ use std::error::Error;
 use std::fs;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::PathBuf;
+use std::time::Instant;
+
+mod caplog_support;
+use caplog_support::Record;
 
 use fss_core::{BudgetVector, ContentDigest, ContextAuthority, OperationId, RootAuthoritySpec};
 use fss_reference::media_fixture::jpeg::{
@@ -126,37 +130,42 @@ fn marker_pos(bytes: &[u8], marker: u8) -> Result<usize, Box<dyn Error>> {
 
 #[test]
 fn test_invalid_header_rejection() -> Result<(), Box<dyn Error>> {
+    let t0 = Instant::now();
     let cx = test_cx()?;
     let limits = JpegDecodeLimits::default();
 
     // 1. Empty buffer
     let res = decode_baseline_jpeg(&[], limits, &cx);
-    require!(
-        matches!(res, Err(JpegDecodeError::InvalidHeader(_))),
-        "empty buffer must return InvalidHeader"
-    );
+    let empty_ok = matches!(res, Err(JpegDecodeError::InvalidHeader(_)));
 
     // 2. Single byte
     let res = decode_baseline_jpeg(&[0xFF], limits, &cx);
-    require!(
-        matches!(res, Err(JpegDecodeError::InvalidHeader(_))),
-        "single byte must return InvalidHeader"
-    );
+    let single_ok = matches!(res, Err(JpegDecodeError::InvalidHeader(_)));
 
     // 3. Incorrect magic bytes
     let res = decode_baseline_jpeg(&[0x00, 0x11, 0x22, 0x33], limits, &cx);
-    require!(
-        matches!(res, Err(JpegDecodeError::InvalidHeader(_))),
-        "arbitrary magic bytes must return InvalidHeader"
-    );
+    let magic_ok = matches!(res, Err(JpegDecodeError::InvalidHeader(_)));
 
     // 4. SOI followed immediately by EOF
     let res = decode_baseline_jpeg(&[0xFF, 0xD8], limits, &cx);
+    let soi_eof_ok = matches!(
+        res,
+        Err(JpegDecodeError::InvalidSyntax(_)) | Err(JpegDecodeError::Truncated { .. })
+    );
+
+    let all_ok = empty_ok && single_ok && magic_ok && soi_eof_ok;
+    Record::new("decode_neg_invalid_header")
+        .check("empty_invalid_header", true, empty_ok)
+        .check("single_invalid_header", true, single_ok)
+        .check("magic_invalid_header", true, magic_ok)
+        .check("soi_eof_rejected", true, soi_eof_ok)
+        .emit_checked(t0.elapsed().as_millis(), all_ok);
+
+    require!(empty_ok, "empty buffer must return InvalidHeader");
+    require!(single_ok, "single byte must return InvalidHeader");
+    require!(magic_ok, "arbitrary magic bytes must return InvalidHeader");
     require!(
-        matches!(
-            res,
-            Err(JpegDecodeError::InvalidSyntax(_)) | Err(JpegDecodeError::Truncated { .. })
-        ),
+        soi_eof_ok,
         "SOI without subsequent segments must return error"
     );
 
@@ -298,6 +307,13 @@ fn test_unsupported_processes_refusal() -> Result<(), Box<dyn Error>> {
     dqt_16bit_bytes.resize(71, 0x01);
     dqt_16bit_bytes.extend_from_slice(&[0xFF, 0xD9]);
     let res = decode_baseline_jpeg(&dqt_16bit_bytes, limits, &cx);
+    let dqt16_ok = matches!(
+        res,
+        Err(JpegDecodeError::Unsupported { ref process }) if process.contains("16-bit DQT")
+    );
+    Record::new("decode_neg_unsupported_processes")
+        .check("unsupported_vectors_rejected", true, dqt16_ok)
+        .emit_checked(0, dqt16_ok);
     match res {
         Err(JpegDecodeError::Unsupported { process }) => {
             require!(
@@ -455,8 +471,15 @@ fn test_limit_exceeded_before_allocation() -> Result<(), Box<dyn Error>> {
         0x01, 0x11, 0x00, 0x02, 0x11, 0x00, 0x03, 0x11, 0x00, 0xFF, 0xD9, // EOI
     ];
     let res_huge = decode_baseline_jpeg(&huge_hdr, limits_clamped, &cx);
+    let huge_ok = matches!(
+        res_huge,
+        Err(JpegDecodeError::LimitExceeded { ref limit }) if limit.contains("exceeds max_tensor_bytes")
+    );
+    Record::new("decode_neg_limits")
+        .check("limits_enforced_before_alloc", true, huge_ok)
+        .emit_checked(0, huge_ok);
     require!(
-        matches!(res_huge, Err(JpegDecodeError::LimitExceeded { ref limit }) if limit.contains("exceeds max_tensor_bytes")),
+        huge_ok,
         "huge dimensions must exceed clamped MAX_STORAGE_BYTES before allocation"
     );
 
@@ -465,6 +488,7 @@ fn test_limit_exceeded_before_allocation() -> Result<(), Box<dyn Error>> {
 
 #[test]
 fn test_truncation_detection() -> Result<(), Box<dyn Error>> {
+    let t0 = Instant::now();
     let cx = test_cx()?;
     let limits = JpegDecodeLimits::default();
 
@@ -492,6 +516,32 @@ fn test_truncation_detection() -> Result<(), Box<dyn Error>> {
         }
         other => return Err(format!("expected Truncated error, got {other:?}").into()),
     }
+
+    // Truncation at every 128th byte must return a typed error (never Ok).
+    let mut step_cuts_checked = 0usize;
+    let mut step_cuts_failed = 0usize;
+    for cut in (0..encoded.len()).step_by(128) {
+        step_cuts_checked += 1;
+        let step_res = decode_baseline_jpeg(&encoded[..cut], limits, &cx);
+        let typed_err = matches!(
+            step_res,
+            Err(JpegDecodeError::InvalidHeader(_)
+                | JpegDecodeError::InvalidSyntax(_)
+                | JpegDecodeError::Truncated { .. })
+        );
+        if !typed_err {
+            step_cuts_failed += 1;
+        }
+    }
+    let all_cuts_rejected = step_cuts_checked > 0 && step_cuts_failed == 0;
+    Record::new("decode_neg_truncation_128")
+        .check("all_128_step_cuts_rejected", true, all_cuts_rejected)
+        .check("cuts_checked", step_cuts_checked, step_cuts_checked)
+        .emit_checked(t0.elapsed().as_millis(), all_cuts_rejected);
+    require!(
+        all_cuts_rejected,
+        "{step_cuts_failed} of {step_cuts_checked} 128-byte truncation cuts did not return a typed error"
+    );
 
     Ok(())
 }
@@ -1168,8 +1218,13 @@ fn test_corrupt_fuzzed_no_panic() -> Result<(), Box<dyn Error>> {
         }
     }
 
+    let fuzz_ok = panics == 0;
+    Record::new("decode_neg_fuzz_10k")
+        .check("panics", 0usize, panics)
+        .check("trials", total, total)
+        .emit_checked(0, fuzz_ok);
     require!(
-        panics == 0,
+        fuzz_ok,
         "decoder panicked {panics} times out of {total} fuzz trials"
     );
 
@@ -1250,10 +1305,11 @@ fn test_every_fixjpeg_fixture_decodes_and_matches_golden_tensor_digest()
         .ok_or("Failed to locate repo root")?;
 
     let jpeg_dir = repo_root.join("tests/fixtures/media/jpeg");
-    let jpegs = generate_all_jpeg_fixtures()?;
+    let jpegs = manifest_checked_fixtures()?;
     require!(jpegs.len() == 13, "expected 13 JPEG fixtures");
 
     for j in &jpegs {
+        let t0 = Instant::now();
         let path = jpeg_dir.join(&j.name);
         require!(path.is_file(), "missing fixture file: {}", path.display());
         let disk_bytes = fs::read(&path)?;
@@ -1337,9 +1393,6 @@ fn test_every_fixjpeg_fixture_decodes_and_matches_golden_tensor_digest()
         let src = source_pixels(&j.name)?;
         let decoded_pixel_bytes = decoded.tensor.to_vec::<u8>()?;
         let psnr = compute_psnr(&src, &decoded_pixel_bytes)?;
-        if let Some(min_psnr) = j.psnr_threshold {
-            require_psnr_ge(psnr, min_psnr, &j.name)?;
-        }
 
         let actual_digest = decoded.tensor.content_digest()?.to_string();
         let expected_golden = GOLDEN_TENSOR_DIGESTS
@@ -1348,8 +1401,29 @@ fn test_every_fixjpeg_fixture_decodes_and_matches_golden_tensor_digest()
             .map(|(_, digest)| *digest)
             .ok_or_else(|| format!("fixture {} missing from golden table", j.name))?;
 
+        let dims_ok = decoded.height == j.height
+            && decoded.width == j.width
+            && decoded.components == j.channels;
+        let psnr_ok = j
+            .psnr_threshold
+            .is_none_or(|min_psnr| psnr >= min_psnr && !psnr.is_nan());
+        let digest_ok = actual_digest == expected_golden;
+        let step = format!("decode_{}", j.name.trim_end_matches(".jpg"));
+        Record::new(&step)
+            .check(
+                "dims",
+                [j.height, j.width, u32::from(j.channels)],
+                [decoded.height, decoded.width, u32::from(decoded.components)],
+            )
+            .check("psnr_ok", true, psnr_ok)
+            .check("tensor_digest", expected_golden, &actual_digest)
+            .emit_checked(t0.elapsed().as_millis(), dims_ok && psnr_ok && digest_ok);
+
+        if let Some(min_psnr) = j.psnr_threshold {
+            require_psnr_ge(psnr, min_psnr, &j.name)?;
+        }
         require!(
-            actual_digest == expected_golden,
+            digest_ok,
             "golden tensor digest mismatch on {}: actual {} != expected {}",
             j.name,
             actual_digest,
@@ -1854,5 +1928,116 @@ fn test_com_or_app_segment_length_zero_or_one_before_eoi_refused() -> Result<(),
         }
     }
 
+    Ok(())
+}
+
+#[test]
+fn test_rgb_33x17_color_luma_plane_and_psnr() -> Result<(), Box<dyn Error>> {
+    let t0 = Instant::now();
+    let cx = test_cx()?;
+    let limits = JpegDecodeLimits::default();
+    let jpegs = manifest_checked_fixtures()?;
+    let fix = jpegs
+        .iter()
+        .find(|j| j.name == "rgb_33x17_checkerboard_420.jpg")
+        .ok_or("rgb_33x17_checkerboard_420.jpg missing")?;
+    let decoded = decode_baseline_jpeg(&fix.file_bytes, limits, &cx)?;
+
+    let shape = decoded.tensor.shape().dims();
+    let luma_len = decoded.luma().len();
+    let src_rgb = source_pixels(&fix.name)?;
+    let mut expected_y = Vec::with_capacity(33 * 17);
+    for px in src_rgb.chunks_exact(3) {
+        let y = (0.299 * f64::from(px[0]) + 0.587 * f64::from(px[1]) + 0.114 * f64::from(px[2]))
+            .round()
+            .clamp(0.0, 255.0) as u8;
+        expected_y.push(y);
+    }
+    let luma_psnr = compute_psnr(&expected_y, decoded.luma())?;
+    let shape_ok = shape == [17, 33, 3];
+    let len_ok = luma_len == 561;
+    let psnr_ok = !luma_psnr.is_nan() && luma_psnr >= 30.0;
+    Record::new("decode_rgb_33x17_luma")
+        .check("shape", [17usize, 33, 3], shape)
+        .check("luma_len", 561usize, luma_len)
+        .check("luma_psnr_ge_30", true, psnr_ok)
+        .emit_checked(t0.elapsed().as_millis(), shape_ok && len_ok && psnr_ok);
+
+    require!(shape_ok, "expected shape [17, 33, 3], got {:?}", shape);
+    require!(len_ok, "expected luma().len() == 561, got {luma_len}");
+    require_psnr_ge(luma_psnr, 30.0, "rgb_33x17_checkerboard_420 luma")?;
+    Ok(())
+}
+
+/// Builds a minimal valid 8x8 grayscale baseline JPEG with an all-ones DQT and
+/// minimal 2-symbol DC/AC Huffman tables for exact IDCT basis verification.
+fn build_minimal_8x8_gray_jpeg(scan_payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    // SOI
+    out.extend_from_slice(&[0xFF, 0xD8]);
+    // DQT: precision 0, id 0, all 1s
+    out.extend_from_slice(&[0xFF, 0xDB, 0x00, 0x43, 0x00]);
+    out.extend_from_slice(&[1u8; 64]);
+    // SOF0: 8-bit, 8x8, 1 component (id=1, 1x1, qt=0)
+    out.extend_from_slice(&[
+        0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x08, 0x00, 0x08, 0x01, 0x01, 0x11, 0x00,
+    ]);
+    // DHT DC table 0: len1 -> sym 0x00 (code 0), len2 -> sym 0x09 (code 10)
+    out.extend_from_slice(&[0xFF, 0xC4, 0x00, 0x15, 0x00]);
+    out.extend_from_slice(&[1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    out.extend_from_slice(&[0x00, 0x09]);
+    // DHT AC table 0: len1 -> sym 0x00 EOB (code 0), len2 -> sym 0x07 run0/size7 (code 10)
+    out.extend_from_slice(&[0xFF, 0xC4, 0x00, 0x15, 0x10]);
+    out.extend_from_slice(&[1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    out.extend_from_slice(&[0x00, 0x07]);
+    // SOS: 1 component (id=1, dc=0, ac=0), Ss=0, Se=63, Ah/Al=0
+    out.extend_from_slice(&[0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00]);
+    out.extend_from_slice(scan_payload);
+    // EOI
+    out.extend_from_slice(&[0xFF, 0xD9]);
+    out
+}
+
+#[test]
+fn test_idct_dc_only_and_single_ac_basis_reference() -> Result<(), Box<dyn Error>> {
+    let t0 = Instant::now();
+    let cx = test_cx()?;
+    let limits = JpegDecodeLimits::default();
+
+    // 1. DC-only block: F[0][0] = 336 (cat 9 -> code 10 + 101010000), EOB (0) + 1-pad -> 0xAA 0x0F.
+    // Expected exact flat block: 128 + 336 / 8 = 170 on every pixel.
+    let dc_jpeg = build_minimal_8x8_gray_jpeg(&[0xAA, 0x0F]);
+    let dc_dec = decode_baseline_jpeg(&dc_jpeg, limits, &cx)?;
+    let dc_expected = [170u8; 64];
+    let dc_exact = dc_dec.luma() == dc_expected;
+
+    // 2. Single-AC-basis block: DC = 0 (code 0), F[0][1] = 80 (run0/size7 -> code 10 + 1010000),
+    // EOB (0) + 1-pad -> 0x54 0x1F.
+    // Exact integer IDCT reference row: [142, 140, 136, 131, 125, 120, 116, 114] on all 8 rows.
+    let ac_jpeg = build_minimal_8x8_gray_jpeg(&[0x54, 0x1F]);
+    let ac_dec = decode_baseline_jpeg(&ac_jpeg, limits, &cx)?;
+    let expected_row: [u8; 8] = [142, 140, 136, 131, 125, 120, 116, 114];
+    let mut ac_expected = Vec::with_capacity(64);
+    for _ in 0..8 {
+        ac_expected.extend_from_slice(&expected_row);
+    }
+    let ac_exact = ac_dec.luma() == ac_expected.as_slice();
+
+    Record::new("decode_idct_basis_reference")
+        .check("dc_only_flat_exact", true, dc_exact)
+        .check("single_ac_basis_exact", true, ac_exact)
+        .emit_checked(t0.elapsed().as_millis(), dc_exact && ac_exact);
+
+    require!(
+        dc_exact,
+        "DC-only 8x8 block mismatch: got {:?}",
+        dc_dec.luma()
+    );
+    require!(
+        ac_exact,
+        "single-AC-basis 8x8 block mismatch: expected {:?}, got {:?}",
+        ac_expected,
+        ac_dec.luma()
+    );
     Ok(())
 }

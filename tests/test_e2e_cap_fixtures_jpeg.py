@@ -1,0 +1,316 @@
+#!/usr/bin/env python3
+"""Tests for scripts/e2e/cap_fixtures_jpeg.sh (fss-2h5zq.6) and cap_decode_jpeg.sh (fss-2h5zq.40).
+
+Covers:
+- Exactly one summary per run, validate_log.py compliance, and pass verdict across all 13 JPEG
+  + 5 MJPEG committed fixtures.
+- Lab oracle step runs when djpeg/ffmpeg is available and logs explicit e2e_skip (never pass)
+  when absent.
+- Fail-closed behavior on tampered JPEG fixture, tampered MJPEG fixture, red cargo step, and
+  missing CAPLOG.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT_FIXTURES = ROOT / "scripts/e2e/cap_fixtures_jpeg.sh"
+SCRIPT_DECODE = ROOT / "scripts/e2e/cap_decode_jpeg.sh"
+SCRATCH_BASE = ROOT / "target" / "test-e2e-cap-fixtures-jpeg"
+
+sys.path.insert(0, str(ROOT / "scripts" / "e2e"))
+from validate_log import validate_file  # noqa: E402
+
+
+def cap(payload: dict) -> str:
+    return "'" + json.dumps(payload, separators=(",", ":")) + "'"
+
+
+class TestE2eCapFixturesAndDecodeJpeg(unittest.TestCase):
+    def setUp(self) -> None:
+        SCRATCH_BASE.mkdir(parents=True, exist_ok=True)
+        self.tmp_dir = tempfile.TemporaryDirectory(dir=SCRATCH_BASE, prefix="run-")
+        self.tmp_path = Path(self.tmp_dir.name)
+        self.bin_dir = self.tmp_path / "bin"
+        self.bin_dir.mkdir()
+        self.log_dir = self.tmp_path / "logs"
+        self.log_dir.mkdir()
+        self.calls_file = self.tmp_path / "stub_calls.txt"
+
+        cap_pass = cap(
+            {
+                "step": "caplog_jpeg_brown_luma_q100",
+                "verdict": "pass",
+                "exit": 0,
+                "duration_ms": 1,
+                "expected": {"bytes_match": True},
+                "observed": {"bytes_match": True},
+            }
+        )
+        cap_fail = cap(
+            {
+                "step": "caplog_jpeg_brown_luma_q100",
+                "verdict": "fail",
+                "exit": 1,
+                "duration_ms": 1,
+                "expected": {"bytes_match": True},
+                "observed": {"bytes_match": False},
+            }
+        )
+        stub_rch = self.bin_dir / "rch"
+        stub_rch.write_text(
+            f"""#!/usr/bin/env bash
+echo "$@" >> "{self.calls_file}"
+case "${{STUB_MODE:-pass}}" in
+  pass)
+    echo CAPLOG {cap_pass}
+    printf "test result: ok. 15 passed\\n"
+    exit 0
+    ;;
+  failverdict)
+    echo CAPLOG {cap_fail}
+    exit 0
+    ;;
+  nocaplog)
+    printf "test result: ok. 15 passed\\n"
+    exit 0
+    ;;
+esac
+""",
+            encoding="utf-8",
+        )
+        stub_rch.chmod(stub_rch.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+    def tearDown(self) -> None:
+        self.tmp_dir.cleanup()
+
+    def run_script(
+        self,
+        script: Path,
+        args: list[str] | None = None,
+        extra_env: dict[str, str] | None = None,
+        path_override: str | None = None,
+    ) -> subprocess.CompletedProcess:
+        env = dict(os.environ)
+        env["PATH"] = path_override if path_override is not None else f"{self.bin_dir}:{env.get('PATH', '')}"
+        env["FSS_E2E_LOG_DIR"] = str(self.log_dir)
+        env["RCH_REQUIRE_REMOTE"] = "1"
+        if extra_env:
+            env.update(extra_env)
+        cmd = ["bash", str(script)]
+        if args:
+            cmd.extend(args)
+        return subprocess.run(cmd, cwd=str(ROOT), env=env, capture_output=True, text=True, timeout=60)
+
+    def read_latest_log(self, suite_name: str) -> tuple[Path, list[dict]]:
+        suite_dir = self.log_dir / suite_name
+        self.assertTrue(suite_dir.is_dir(), f"Suite log directory {suite_dir} missing")
+        log_files = sorted(suite_dir.glob("run_*.log"))
+        self.assertTrue(log_files, "No log files found")
+        log_path = log_files[-1]
+        validate_file(log_path)
+        records = []
+        with open(log_path, "r", encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if line:
+                    records.append(json.loads(line))
+        return log_path, records
+
+    def summaries(self, records: list[dict]) -> list[dict]:
+        return [r for r in records if r.get("step") == "summary"]
+
+    def test_committed_jpeg_and_mjpeg_fixtures_pass(self) -> None:
+        proc = self.run_script(SCRIPT_FIXTURES, extra_env={"STUB_MODE": "pass"})
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        _, records = self.read_latest_log("cap_fixtures_jpeg")
+        summaries = self.summaries(records)
+        self.assertEqual(len(summaries), 1, "exactly one summary")
+        summary = summaries[0]
+        self.assertEqual(summary["verdict"], "pass")
+        self.assertEqual(summary["failures"], [])
+        self.assertEqual(summary["run_failures"], [])
+
+        jpeg_exit = next(r for r in records if r.get("step") == "jpeg_manifest_verify_exit")
+        mjpeg_exit = next(r for r in records if r.get("step") == "mjpeg_manifest_verify_exit")
+        self.assertEqual(jpeg_exit["verdict"], "pass")
+        self.assertEqual(mjpeg_exit["verdict"], "pass")
+
+        calls = self.calls_file.read_text(encoding="utf-8")
+        self.assertIn("--locked", calls)
+        self.assertIn("--offline", calls)
+        self.assertIn("media_fixture_jpeg_contract", calls)
+
+    def test_missing_lab_oracle_logs_skip_never_pass(self) -> None:
+        # Symlink all system utilities except djpeg/ffmpeg so lib.sh has full POSIX tooling
+        # while the lab oracle is demonstrably absent from PATH.
+        no_oracle_bin = self.tmp_path / "no_oracle_bin"
+        no_oracle_bin.mkdir()
+        os.symlink(self.bin_dir / "rch", no_oracle_bin / "rch")
+        for directory in ("/usr/bin", "/bin"):
+            if not os.path.isdir(directory):
+                continue
+            for entry in os.listdir(directory):
+                if entry in ("djpeg", "ffmpeg", "rch"):
+                    continue
+                target = Path(no_oracle_bin) / entry
+                if not target.exists():
+                    src = os.path.join(directory, entry)
+                    if os.path.isfile(src) and os.access(src, os.X_OK):
+                        os.symlink(src, target)
+
+        proc = self.run_script(
+            SCRIPT_FIXTURES,
+            extra_env={"STUB_MODE": "pass"},
+            path_override=str(no_oracle_bin),
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        _, records = self.read_latest_log("cap_fixtures_jpeg")
+        oracle_recs = [r for r in records if r.get("step") == "lab_oracle_decode"]
+        self.assertEqual(len(oracle_recs), 1)
+        self.assertEqual(oracle_recs[0]["verdict"], "skip")
+
+    def _copy_media_fixtures(self) -> Path:
+        dst = self.tmp_path / "media_copy"
+        shutil.copytree(ROOT / "tests/fixtures/media/jpeg", dst / "jpeg")
+        shutil.copytree(ROOT / "tests/fixtures/media/mjpeg", dst / "mjpeg")
+        return dst
+
+    def test_tampered_jpeg_fixture_fails_closed(self) -> None:
+        media_copy = self._copy_media_fixtures()
+        fixture = media_copy / "jpeg/brown_luma_q100.jpg"
+        tampered = bytearray(fixture.read_bytes())
+        tampered[20] ^= 0xFF
+        fixture.write_bytes(bytes(tampered))
+        proc = self.run_script(
+            SCRIPT_FIXTURES,
+            extra_env={"STUB_MODE": "pass", "FSS_E2E_FIXTURE_MEDIA_DIR": str(media_copy)},
+        )
+        self.assertNotEqual(proc.returncode, 0, "tampered JPEG must fail closed")
+        _, records = self.read_latest_log("cap_fixtures_jpeg")
+        summaries = self.summaries(records)
+        self.assertEqual(len(summaries), 1)
+        self.assertEqual(summaries[0]["verdict"], "fail")
+        self.assertIn("jpeg_manifest_verify_exit", summaries[0]["failures"])
+
+    def test_tampered_mjpeg_fixture_fails_closed(self) -> None:
+        media_copy = self._copy_media_fixtures()
+        fixture = media_copy / "mjpeg/mjpeg_clean_3frames.mjpeg"
+        tampered = bytearray(fixture.read_bytes())
+        tampered[40] ^= 0xFF
+        fixture.write_bytes(bytes(tampered))
+        proc = self.run_script(
+            SCRIPT_FIXTURES,
+            extra_env={"STUB_MODE": "pass", "FSS_E2E_FIXTURE_MEDIA_DIR": str(media_copy)},
+        )
+        self.assertNotEqual(proc.returncode, 0, "tampered MJPEG must fail closed")
+        _, records = self.read_latest_log("cap_fixtures_jpeg")
+        summaries = self.summaries(records)
+        self.assertEqual(len(summaries), 1)
+        self.assertEqual(summaries[0]["verdict"], "fail")
+        self.assertIn("mjpeg_manifest_verify_exit", summaries[0]["failures"])
+
+    def test_red_cargo_and_missing_caplog_fail_closed_for_both_scripts(self) -> None:
+        for script, suite in ((SCRIPT_FIXTURES, "cap_fixtures_jpeg"), (SCRIPT_DECODE, "cap_decode_jpeg")):
+            proc_fail = self.run_script(script, extra_env={"STUB_MODE": "failverdict"})
+            self.assertNotEqual(proc_fail.returncode, 0, f"{suite} failverdict must fail")
+            _, recs_fail = self.read_latest_log(suite)
+            s_fail = self.summaries(recs_fail)
+            self.assertEqual(len(s_fail), 1)
+            self.assertEqual(s_fail[0]["verdict"], "fail")
+
+            proc_no = self.run_script(script, extra_env={"STUB_MODE": "nocaplog"})
+            self.assertNotEqual(proc_no.returncode, 0, f"{suite} nocaplog must fail")
+            _, recs_no = self.read_latest_log(suite)
+            s_no = self.summaries(recs_no)
+            self.assertEqual(len(s_no), 1)
+            self.assertEqual(s_no[0]["verdict"], "fail")
+            self.assertIn("no_caplog_emitted", s_no[0]["run_failures"])
+
+    def test_djpeg_oracle_pass_and_low_psnr_fail_closed(self) -> None:
+        stub_djpeg = self.bin_dir / "djpeg"
+        brown_path = ROOT / "crates/fss-twin/tests/fixtures/brown_luma_96x96.gray"
+        manifest_path = ROOT / "tests/fixtures/media/jpeg/fixture_manifest.json"
+        stub_djpeg.write_text(
+            f"""#!/usr/bin/env python3
+import json, os, sys
+name = os.path.basename(sys.argv[-1])
+man = json.load(open({str(manifest_path)!r}, "r", encoding="utf-8"))
+entry = next(e for e in man["fixtures"] if e["name"] == name)
+w, h, ch = int(entry["width"]), int(entry["height"]), int(entry["channels"])
+magic = b"P5" if ch == 1 else b"P6"
+header = f"{{magic.decode()}}\\n{{w}} {{h}}\\n255\\n".encode("ascii")
+if name in ("brown_luma_q100.jpg", "brown_luma_qfix.jpg"):
+    if os.environ.get("DJPEG_BAD_PSNR") == "1":
+        pixels = bytes(w * h)
+    else:
+        pixels = open({str(brown_path)!r}, "rb").read()
+else:
+    pixels = bytes([128] * (w * h * ch))
+sys.stdout.buffer.write(header + pixels)
+""",
+            encoding="utf-8",
+        )
+        stub_djpeg.chmod(stub_djpeg.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+        proc_ok = self.run_script(SCRIPT_FIXTURES, extra_env={"STUB_MODE": "pass"})
+        self.assertEqual(proc_ok.returncode, 0, proc_ok.stderr)
+        _, recs_ok = self.read_latest_log("cap_fixtures_jpeg")
+        oracle_rec = next(r for r in recs_ok if r.get("step") == "lab_oracle_decode")
+        self.assertIn('"oracle": "djpeg"', oracle_rec.get("stdout_excerpt", ""))
+        self.assertEqual(self.summaries(recs_ok)[0]["verdict"], "pass")
+
+        proc_bad = self.run_script(
+            SCRIPT_FIXTURES,
+            extra_env={"STUB_MODE": "pass", "DJPEG_BAD_PSNR": "1"},
+        )
+        self.assertNotEqual(proc_bad.returncode, 0, "low PSNR from djpeg must fail closed")
+        _, recs_bad = self.read_latest_log("cap_fixtures_jpeg")
+        s_bad = self.summaries(recs_bad)[0]
+        self.assertEqual(s_bad["verdict"], "fail")
+        self.assertIn("lab_oracle_decode_exit", s_bad["failures"])
+
+    def test_cap_decode_jpeg_pass_and_djpeg_skip_or_oracle(self) -> None:
+        # Without djpeg in PATH: logs explicit skip for lab_oracle_djpeg (never pass).
+        no_djpeg_bin = self.tmp_path / "no_djpeg_bin"
+        no_djpeg_bin.mkdir()
+        os.symlink(self.bin_dir / "rch", no_djpeg_bin / "rch")
+        for directory in ("/usr/bin", "/bin"):
+            if not os.path.isdir(directory):
+                continue
+            for entry in os.listdir(directory):
+                if entry in ("djpeg", "rch"):
+                    continue
+                target = Path(no_djpeg_bin) / entry
+                if not target.exists():
+                    src = os.path.join(directory, entry)
+                    if os.path.isfile(src) and os.access(src, os.X_OK):
+                        os.symlink(src, target)
+
+        proc = self.run_script(
+            SCRIPT_DECODE,
+            extra_env={"STUB_MODE": "pass"},
+            path_override=str(no_djpeg_bin),
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        _, records = self.read_latest_log("cap_decode_jpeg")
+        summaries = self.summaries(records)
+        self.assertEqual(len(summaries), 1)
+        self.assertEqual(summaries[0]["verdict"], "pass")
+        oracle_recs = [r for r in records if r.get("step") == "lab_oracle_djpeg"]
+        self.assertEqual(len(oracle_recs), 1)
+        self.assertEqual(oracle_recs[0]["verdict"], "skip")
+        calls = self.calls_file.read_text(encoding="utf-8")
+        self.assertIn("decode_jpeg_contract", calls)
+
+
+if __name__ == "__main__":
+    unittest.main()
