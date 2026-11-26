@@ -1569,13 +1569,17 @@ mod tests {
 
     #[test]
     fn policy_validation_and_pressure_bands_are_exact_integer_bps() -> Result<(), AccountingError> {
-        let mut bad = BufferAccountingPolicy::default();
-        bad.max_total_bytes = 0;
+        let bad = BufferAccountingPolicy {
+            max_total_bytes: 0,
+            ..BufferAccountingPolicy::default()
+        };
         assert_eq!(bad.validate(), Err(AccountingError::InvalidPolicy));
 
-        let mut inverted = BufferAccountingPolicy::default();
-        inverted.elevated_bps = 9_000;
-        inverted.high_bps = 8_000;
+        let inverted = BufferAccountingPolicy {
+            elevated_bps: 9_000,
+            high_bps: 8_000,
+            ..BufferAccountingPolicy::default()
+        };
         assert_eq!(inverted.validate(), Err(AccountingError::InvalidPolicy));
 
         let policy = BufferAccountingPolicy {

@@ -1,4 +1,7 @@
 #![forbid(unsafe_code)]
+// This test shim compiles only the JPEG-relevant subset of `fss-reference::rtsp`;
+// AVC/HEVC-only items in shared modules (e.g., `SenderBinding`) are unreferenced here.
+#![allow(dead_code, unused_imports)]
 //! Exact production RTSP modules, compiled natively without the reference runtime closure.
 
 #[path = "../../../fss-reference/src/rtsp/authentication.rs"]

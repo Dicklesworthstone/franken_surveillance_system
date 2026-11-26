@@ -24,6 +24,8 @@ use fss_core::{
 
 const REPRO_CMD: &str = "scripts/e2e/run.sh scripts/e2e/fss_055_encode_rendition.sh";
 
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
 fn emit_caplog(step: &str, start: Instant, expected_json: &str, observed_json: &str, digest: &str) {
     println!(
         "CAPLOG {{\"step\":\"{step}\",\"verdict\":\"pass\",\"exit\":0,\"duration_ms\":{},\"digest\":\"{digest}\",\"expected\":{expected_json},\"observed\":{observed_json}}}",
@@ -31,7 +33,7 @@ fn emit_caplog(step: &str, start: Instant, expected_json: &str, observed_json: &
     );
 }
 
-fn verify_mjpeg_round_trip(out: &RenditionOutput) -> (u64, u8) {
+fn verify_mjpeg_round_trip(out: &RenditionOutput) -> TestResult<(u64, u8)> {
     let dec_limits = DecodeLimits::default();
     let mut dec_budget = DecodeBudget::new(dec_limits.luma_work_bound());
     let interp = match out.receipt.output_format {
@@ -44,11 +46,10 @@ fn verify_mjpeg_round_trip(out: &RenditionOutput) -> (u64, u8) {
         interp,
         dec_limits,
         &mut dec_budget,
-    )
-    .expect("pure-Rust fss-codec-mjpeg must decode emitted JPEG cleanly");
+    )?;
     assert_eq!(decoded.dimensions(), out.receipt.output_dimensions);
     assert_eq!(decoded.pixels().len(), out.pre_encode_luma.len());
-    luma_error_metrics(&out.pre_encode_luma, decoded.pixels())
+    Ok(luma_error_metrics(&out.pre_encode_luma, decoded.pixels()))
 }
 
 fn make_authority(admin: bool, gen_val: u64, granted: bool) -> RenditionAuthority {
@@ -89,26 +90,22 @@ fn gradient_gray(width: u32, height: u32) -> Vec<u8> {
 }
 
 #[test]
-fn fss_055_pure_rust_rendition_pipeline_and_mjpeg_round_trip() {
+fn fss_055_pure_rust_rendition_pipeline_and_mjpeg_round_trip() -> TestResult {
     let start = Instant::now();
     assert_eq!(RENDITION_POLICY_DOMAIN, "fss.encode_rendition_policy.v1");
 
-    let p_pol = MediaPressureLadderPolicy::reference_for_contract("p-gen-55", &MJPEG_CONTRACT)
-        .expect("pressure policy");
+    let p_pol = MediaPressureLadderPolicy::reference_for_contract("p-gen-55", &MJPEG_CONTRACT)?;
     let r_pol = RenditionPolicy::reference_for(
         "rendition-gen-1",
         &MJPEG_CONTRACT,
         &p_pol,
         ContentDigest::sha256(b"fss-055-privacy-policy-v1"),
-    )
-    .expect("rendition policy");
+    )?;
     let auth = make_authority(false, 15, true);
 
     let mut eng_a =
-        RenditionEngine::new(r_pol.clone(), &MJPEG_CONTRACT, p_pol.clone(), 5501, &auth)
-            .expect("eng_a");
-    let mut eng_b =
-        RenditionEngine::new(r_pol, &MJPEG_CONTRACT, p_pol, 5501, &auth).expect("eng_b");
+        RenditionEngine::new(r_pol.clone(), &MJPEG_CONTRACT, p_pol.clone(), 5501, &auth)?;
+    let mut eng_b = RenditionEngine::new(r_pol, &MJPEG_CONTRACT, p_pol, 5501, &auth)?;
 
     let rgb_src = gradient_rgb(64, 48);
     let rgb_sha = ContentDigest::sha256(&rgb_src);
@@ -147,8 +144,8 @@ fn fss_055_pure_rust_rendition_pipeline_and_mjpeg_round_trip() {
         quality: 85,
         audio_attached: false,
     };
-    let out1_a = eng_a.render_jpeg(&auth, &req1, &|| false).expect("out1_a");
-    let out1_b = eng_b.render_jpeg(&auth, &req1, &|| false).expect("out1_b");
+    let out1_a = eng_a.render_jpeg(&auth, &req1, &|| false)?;
+    let out1_b = eng_b.render_jpeg(&auth, &req1, &|| false)?;
     assert_eq!(out1_a.jpeg_bytes, out1_b.jpeg_bytes);
     assert_eq!(
         out1_a.receipt.receipt_digest(),
@@ -165,7 +162,7 @@ fn fss_055_pure_rust_rendition_pipeline_and_mjpeg_round_trip() {
     assert!(!out1_a.receipt.certifies_physical_absence());
     assert!(!out1_a.receipt.lossy_mask_boundary_certified());
     assert_eq!(out1_a.receipt.provenance_class, ProvenanceClass::Derived);
-    let (mae1, _) = verify_mjpeg_round_trip(&out1_a);
+    let (mae1, _) = verify_mjpeg_round_trip(&out1_a)?;
     assert!(mae1 < 6_000);
 
     // 2. RGB -> Grayscale EvidenceThumbnail rendition.
@@ -190,10 +187,10 @@ fn fss_055_pure_rust_rendition_pipeline_and_mjpeg_round_trip() {
         quality: 70,
         audio_attached: false,
     };
-    let out2 = eng_a.render_jpeg(&auth, &req2, &|| false).expect("out2");
+    let out2 = eng_a.render_jpeg(&auth, &req2, &|| false)?;
     assert_eq!(out2.receipt.output_format, PixelFormat::Grayscale);
     assert_eq!(out2.receipt.output_dimensions, [32, 24]);
-    let (mae2, _) = verify_mjpeg_round_trip(&out2);
+    let (mae2, _) = verify_mjpeg_round_trip(&out2)?;
     assert!(mae2 < 6_000);
 
     // 3. Grayscale -> Grayscale HighDetailStill rendition.
@@ -218,9 +215,9 @@ fn fss_055_pure_rust_rendition_pipeline_and_mjpeg_round_trip() {
         quality: 92,
         audio_attached: false,
     };
-    let out3 = eng_a.render_jpeg(&auth, &req3, &|| false).expect("out3");
+    let out3 = eng_a.render_jpeg(&auth, &req3, &|| false)?;
     assert_eq!(out3.receipt.output_dimensions, [48, 32]);
-    let (mae3, _) = verify_mjpeg_round_trip(&out3);
+    let (mae3, _) = verify_mjpeg_round_trip(&out3)?;
     assert!(mae3 < 3_000);
 
     let line = out1_a
@@ -230,7 +227,7 @@ fn fss_055_pure_rust_rendition_pipeline_and_mjpeg_round_trip() {
     assert!(!line.contains("secret"));
     assert!(!line.contains("password"));
 
-    let audit = eng_a.drain(&auth).expect("drain");
+    let audit = eng_a.drain(&auth)?;
     assert_eq!(audit.terminal_state, RenditionEngineState::Drained);
     assert_eq!(audit.frames_encoded, 3);
     assert!(audit.audio_off_verified);
@@ -244,23 +241,21 @@ fn fss_055_pure_rust_rendition_pipeline_and_mjpeg_round_trip() {
         "{\"frames_encoded\":3,\"bit_exact_determinism\":true,\"mjpeg_round_trip_verified\":true,\"audio_off_verified\":true}",
         &audit.audit_digest().to_text(),
     );
+    Ok(())
 }
 
 #[test]
-fn fss_055_pressure_scaling_quality_monotonicity_and_metamorphic() {
+fn fss_055_pressure_scaling_quality_monotonicity_and_metamorphic() -> TestResult {
     let start = Instant::now();
-    let p_pol = MediaPressureLadderPolicy::reference_for_contract("p-gen-meta", &MJPEG_CONTRACT)
-        .expect("pressure policy");
+    let p_pol = MediaPressureLadderPolicy::reference_for_contract("p-gen-meta", &MJPEG_CONTRACT)?;
     let r_pol = RenditionPolicy::reference_for(
         "rendition-meta-1",
         &MJPEG_CONTRACT,
         &p_pol,
         ContentDigest::sha256(b"fss-055-privacy-policy-v1"),
-    )
-    .expect("rendition policy");
+    )?;
     let auth = make_authority(false, 22, true);
-    let mut engine =
-        RenditionEngine::new(r_pol, &MJPEG_CONTRACT, p_pol, 5502, &auth).expect("engine");
+    let mut engine = RenditionEngine::new(r_pol, &MJPEG_CONTRACT, p_pol, 5502, &auth)?;
 
     let gray_src = gradient_gray(64, 64);
     let gray_sha = ContentDigest::sha256(&gray_src);
@@ -287,9 +282,7 @@ fn fss_055_pressure_scaling_quality_monotonicity_and_metamorphic() {
         quality: 80,
         audio_attached: false,
     };
-    let out_nocrop = engine
-        .render_jpeg(&auth, &req_nocrop, &|| false)
-        .expect("no crop");
+    let out_nocrop = engine.render_jpeg(&auth, &req_nocrop, &|| false)?;
 
     let req_fullcrop = RenditionRequest {
         sequence: 2,
@@ -302,9 +295,7 @@ fn fss_055_pressure_scaling_quality_monotonicity_and_metamorphic() {
         }),
         ..req_nocrop.clone()
     };
-    let out_fullcrop = engine
-        .render_jpeg(&auth, &req_fullcrop, &|| false)
-        .expect("full crop");
+    let out_fullcrop = engine.render_jpeg(&auth, &req_fullcrop, &|| false)?;
     assert_eq!(out_nocrop.jpeg_bytes, out_fullcrop.jpeg_bytes);
 
     // Metamorphic relation 2: Quality q=95 yields lower-or-equal round-trip MAE than q=25.
@@ -320,31 +311,23 @@ fn fss_055_pressure_scaling_quality_monotonicity_and_metamorphic() {
         quality: 95,
         ..req_nocrop.clone()
     };
-    let out_low_q = engine
-        .render_jpeg(&auth, &req_low_q, &|| false)
-        .expect("low q");
-    let out_high_q = engine
-        .render_jpeg(&auth, &req_high_q, &|| false)
-        .expect("high q");
-    let (mae_low, _) = verify_mjpeg_round_trip(&out_low_q);
-    let (mae_high, _) = verify_mjpeg_round_trip(&out_high_q);
+    let out_low_q = engine.render_jpeg(&auth, &req_low_q, &|| false)?;
+    let out_high_q = engine.render_jpeg(&auth, &req_high_q, &|| false)?;
+    let (mae_low, _) = verify_mjpeg_round_trip(&out_low_q)?;
+    let (mae_high, _) = verify_mjpeg_round_trip(&out_high_q)?;
     assert!(
         mae_high <= mae_low,
         "quality monotonicity violated: q95 mae={mae_high} > q25 mae={mae_low}"
     );
 
     // FSS-121 Pressure Rung 3 scales target resolution to policy floor (5000 bps = 50% -> 16x16)!
-    engine
-        .apply_pressure_rung(MediaDegradationRung::Rung3ReduceAnalysisSampling, &auth)
-        .expect("rung 3");
+    engine.apply_pressure_rung(MediaDegradationRung::Rung3ReduceAnalysisSampling, &auth)?;
     let req_r3 = RenditionRequest {
         sequence: 5,
         evaluated_at_ns: TimestampNs(5_000_000_000),
         ..req_nocrop.clone()
     };
-    let out_r3 = engine
-        .render_jpeg(&auth, &req_r3, &|| false)
-        .expect("rung 3 render");
+    let out_r3 = engine.render_jpeg(&auth, &req_r3, &|| false)?;
     assert_eq!(out_r3.receipt.output_dimensions, [16, 16]);
     assert_eq!(out_r3.receipt.completeness, Completeness::Partial);
     assert_eq!(
@@ -353,18 +336,16 @@ fn fss_055_pressure_scaling_quality_monotonicity_and_metamorphic() {
     );
 
     // FSS-121 Pressure Rung 6 rejects optional EvidenceThumbnail while preserving Incident renditions!
-    engine
-        .apply_pressure_rung(MediaDegradationRung::Rung6MarkObservabilityDegraded, &auth)
-        .expect("rung 6");
+    engine.apply_pressure_rung(MediaDegradationRung::Rung6MarkObservabilityDegraded, &auth)?;
     let req_opt_r6 = RenditionRequest {
         sequence: 6,
         evaluated_at_ns: TimestampNs(6_000_000_000),
         tier: RenditionTier::EvidenceThumbnail,
         ..req_nocrop.clone()
     };
-    let pressure_err = engine
-        .render_jpeg(&auth, &req_opt_r6, &|| false)
-        .unwrap_err();
+    let Err(pressure_err) = engine.render_jpeg(&auth, &req_opt_r6, &|| false) else {
+        return Err("expected optional EvidenceThumbnail rejection at rung 6".into());
+    };
     assert_eq!(
         pressure_err,
         RenditionError::RejectedUnderPressure {
@@ -387,9 +368,7 @@ fn fss_055_pressure_scaling_quality_monotonicity_and_metamorphic() {
         tier: RenditionTier::HighDetailStill,
         ..req_nocrop
     };
-    let out_inc = engine
-        .render_jpeg(&auth, &req_inc_r6, &|| false)
-        .expect("incident preserved at rung 6");
+    let out_inc = engine.render_jpeg(&auth, &req_inc_r6, &|| false)?;
     assert_eq!(
         out_inc.receipt.knowledge_state,
         KnowledgeState::NotObservable
@@ -399,7 +378,7 @@ fn fss_055_pressure_scaling_quality_monotonicity_and_metamorphic() {
         ResourcePressure::Critical
     );
 
-    let audit = engine.drain(&auth).expect("drain");
+    let audit = engine.drain(&auth)?;
     assert_eq!(audit.pressure_refusals, 1);
 
     emit_caplog(
@@ -409,20 +388,19 @@ fn fss_055_pressure_scaling_quality_monotonicity_and_metamorphic() {
         "{\"crop_identity\":true,\"quality_monotonic\":true,\"rung3_scaled_dim\":16,\"rung6_optional_refused\":1}",
         &audit.audit_digest().to_text(),
     );
+    Ok(())
 }
 
 #[test]
-fn fss_055_faults_audio_off_tamper_stale_budget_cancel_crash_restart_quarantine() {
+fn fss_055_faults_audio_off_tamper_stale_budget_cancel_crash_restart_quarantine() -> TestResult {
     let start = Instant::now();
-    let p_pol = MediaPressureLadderPolicy::reference_for_contract("p-gen-fault", &MJPEG_CONTRACT)
-        .expect("pressure policy");
+    let p_pol = MediaPressureLadderPolicy::reference_for_contract("p-gen-fault", &MJPEG_CONTRACT)?;
     let mut r_pol = RenditionPolicy::reference_for(
         "rendition-fault-1",
         &MJPEG_CONTRACT,
         &p_pol,
         ContentDigest::sha256(b"fss-055-privacy-policy-v1"),
-    )
-    .expect("rendition policy");
+    )?;
     r_pol.max_frames_per_lease = 3;
 
     let enc_auth = make_authority(false, 40, true);
@@ -451,17 +429,16 @@ fn fss_055_faults_audio_off_tamper_stale_budget_cancel_crash_restart_quarantine(
     );
 
     let revoked = make_authority(false, 40, false);
-    assert_eq!(
+    assert!(matches!(
         RenditionEngine::new(
             r_pol.clone(),
             &MJPEG_CONTRACT,
             p_pol.clone(),
             5503,
             &revoked
-        )
-        .unwrap_err(),
-        RenditionError::Unauthorized
-    );
+        ),
+        Err(RenditionError::Unauthorized)
+    ));
 
     let mut engine = RenditionEngine::new(
         r_pol.clone(),
@@ -469,8 +446,7 @@ fn fss_055_faults_audio_off_tamper_stale_budget_cancel_crash_restart_quarantine(
         p_pol.clone(),
         5503,
         &enc_auth,
-    )
-    .expect("engine");
+    )?;
     let pixels = gradient_gray(16, 16);
     let pix_sha = ContentDigest::sha256(&pixels);
     let base_req = RenditionRequest {
@@ -547,13 +523,9 @@ fn fss_055_faults_audio_off_tamper_stale_budget_cancel_crash_restart_quarantine(
         })
     );
 
-    let r1 = engine
-        .render_jpeg(&enc_auth, &base_req, &|| false)
-        .expect("seq 1");
+    let r1 = engine.render_jpeg(&enc_auth, &base_req, &|| false)?;
     assert!(!r1.receipt.replayed_idempotent);
-    let replay = engine
-        .render_jpeg(&enc_auth, &base_req, &|| false)
-        .expect("replay");
+    let replay = engine.render_jpeg(&enc_auth, &base_req, &|| false)?;
     assert!(replay.receipt.replayed_idempotent);
     assert_eq!(replay.jpeg_bytes, r1.jpeg_bytes);
 
@@ -597,31 +569,25 @@ fn fss_055_faults_audio_off_tamper_stale_budget_cancel_crash_restart_quarantine(
     let cp = engine.export_checkpoint();
     let mut bad_cp = cp.clone();
     bad_cp.frames_encoded = 0;
-    assert_eq!(
+    assert!(matches!(
         RenditionEngine::restore_from_checkpoint(
             r_pol.clone(),
             &MJPEG_CONTRACT,
             p_pol.clone(),
             &enc_auth,
             &bad_cp,
-        )
-        .unwrap_err(),
-        RenditionError::CorruptCheckpoint
-    );
+        ),
+        Err(RenditionError::CorruptCheckpoint)
+    ));
     let mut restored = RenditionEngine::restore_from_checkpoint(
         r_pol.clone(),
         &MJPEG_CONTRACT,
         p_pol.clone(),
         &enc_auth,
         &cp,
-    )
-    .expect("restore");
-    let r2_orig = engine
-        .render_jpeg(&enc_auth, &seq2, &|| false)
-        .expect("orig seq 2");
-    let r2_rest = restored
-        .render_jpeg(&enc_auth, &seq2, &|| false)
-        .expect("rest seq 2");
+    )?;
+    let r2_orig = engine.render_jpeg(&enc_auth, &seq2, &|| false)?;
+    let r2_rest = restored.render_jpeg(&enc_auth, &seq2, &|| false)?;
     assert_eq!(
         r2_orig.receipt.receipt_digest(),
         r2_rest.receipt.receipt_digest()
@@ -630,9 +596,7 @@ fn fss_055_faults_audio_off_tamper_stale_budget_cancel_crash_restart_quarantine(
     let mut seq3 = seq2.clone();
     seq3.sequence = 3;
     seq3.evaluated_at_ns = TimestampNs(12_000_000_000);
-    engine
-        .render_jpeg(&enc_auth, &seq3, &|| false)
-        .expect("seq 3");
+    engine.render_jpeg(&enc_auth, &seq3, &|| false)?;
     let mut seq4 = seq3.clone();
     seq4.sequence = 4;
     seq4.evaluated_at_ns = TimestampNs(13_000_000_000);
@@ -649,14 +613,13 @@ fn fss_055_faults_audio_off_tamper_stale_budget_cancel_crash_restart_quarantine(
         p_pol.clone(),
         5504,
         &enc_auth,
-    )
-    .expect("cancel eng");
+    )?;
     assert_eq!(
         cancel_eng.render_jpeg(&enc_auth, &base_req, &|| true),
         Err(RenditionError::Cancelled)
     );
     assert_eq!(cancel_eng.state(), RenditionEngineState::Cancelled);
-    let c_audit = cancel_eng.drain(&enc_auth).expect("drain cancelled");
+    let c_audit = cancel_eng.drain(&enc_auth)?;
     assert_eq!(c_audit.terminal_state, RenditionEngineState::Cancelled);
     assert_eq!(
         cancel_eng.drain(&enc_auth),
@@ -667,11 +630,9 @@ fn fss_055_faults_audio_off_tamper_stale_budget_cancel_crash_restart_quarantine(
         engine.quarantine(&enc_auth),
         Err(RenditionError::Unauthorized)
     );
-    engine
-        .mark_indeterminate(&admin_auth)
-        .expect("indeterminate");
+    engine.mark_indeterminate(&admin_auth)?;
     assert_eq!(engine.state(), RenditionEngineState::Indeterminate);
-    engine.quarantine(&admin_auth).expect("quarantine");
+    engine.quarantine(&admin_auth)?;
     assert_eq!(engine.state(), RenditionEngineState::Quarantined);
     assert_eq!(engine.drain(&admin_auth), Err(RenditionError::Quarantined));
 
@@ -682,4 +643,5 @@ fn fss_055_faults_audio_off_tamper_stale_budget_cancel_crash_restart_quarantine(
         "{\"fault_classes_verified\":12,\"checkpoint_parity\":true,\"quarantine_fenced\":true}",
         &c_audit.audit_digest().to_text(),
     );
+    Ok(())
 }

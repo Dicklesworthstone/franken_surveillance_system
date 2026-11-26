@@ -96,7 +96,7 @@ fn poly1305_rfc8439() {
 }
 
 #[test]
-fn aead_rfc8439_vector() {
+fn aead_rfc8439_vector() -> Result<(), Box<dyn std::error::Error>> {
     // RFC 8439 §2.8.2 full AEAD vector
     let pt = unhex(
         "4c616469657320616e642047656e746c656d656e206f662074686520636c617373206f66202739393a204966204920636f756c64206f6666657220796f75206f6e6c79206f6e652074697020666f7220746865206675747572652c2073756e73637265656e20776f756c642062652069742e",
@@ -114,7 +114,7 @@ fn aead_rfc8439_vector() {
     assert_eq!(&hex(&ct)[..want_ct_prefix.len()], want_ct_prefix);
     assert_eq!(hex(&tag), want_tag);
     // decrypt round-trip + wrong-tag rejection
-    let back = aead_decrypt(&k, &n, &aad, &ct, &tag).expect("decrypt must succeed");
+    let back = aead_decrypt(&k, &n, &aad, &ct, &tag).ok_or("decrypt must succeed")?;
     assert_eq!(back, pt);
     let mut bad_tag = tag;
     bad_tag[0] ^= 1;
@@ -123,4 +123,5 @@ fn aead_rfc8439_vector() {
     let mut ct2 = ct.clone();
     ct2[0] ^= 1;
     assert!(aead_decrypt(&k, &n, &aad, &ct2, &tag).is_none());
+    Ok(())
 }

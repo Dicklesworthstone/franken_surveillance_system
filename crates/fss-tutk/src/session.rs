@@ -1030,9 +1030,11 @@ mod tests {
         assert_ne!(cr_a, es_a);
     }
 
+    type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
     #[test]
-    fn forged_outer_dtls_hmac_is_dropped_and_counted() {
-        let (mut s, _) = session_in_dtls();
+    fn forged_outer_dtls_hmac_is_dropped_and_counted() -> TestResult {
+        let (mut s, _) = session_in_dtls()?;
         let mut forged =
             s.proto
                 .wrap_dtls(&[0x16, 0xfe, 0xfd, 0, 0], 0x42, &s.session_id, CHANNEL_MAIN);
@@ -1041,6 +1043,7 @@ mod tests {
         s.feed_datagram(&forged, 300_000_000);
         assert_eq!(s.stats().outer_auth_dropped, 1);
         assert!(matches!(s.phase(), PhaseName::Dtls));
+        Ok(())
     }
 
     fn test_cfg() -> SessionConfig {
@@ -1058,15 +1061,15 @@ mod tests {
 
     /// Drive discovery to completion with scripted camera responses; returns
     /// the session in DTLS phase and the count of DTLS datagrams queued.
-    fn session_in_dtls() -> (TutkSession, usize) {
-        let mut s = TutkSession::new(test_cfg()).unwrap();
-        let first = s.poll_send().expect("discovery seq=0 queued");
+    fn session_in_dtls() -> TestResult<(TutkSession, usize)> {
+        let mut s = TutkSession::new(test_cfg()).ok_or("valid test session config")?;
+        let first = s.poll_send().ok_or("discovery seq=0 queued")?;
         assert_eq!(first.len(), 52);
         // camera answers seq=1 with ticket 0x42
         let resp1 = s.proto.build_discovery_response(1, 0x42, &s.session_id);
         s.feed_datagram(&resp1, 100_000_000);
         // session queues seq=2 echo
-        let echo = s.poll_send().expect("seq=2 echo queued");
+        let echo = s.poll_send().ok_or("seq=2 echo queued")?;
         assert_eq!(echo.len(), 52);
         // camera completes with seq=3
         let resp3 = s.proto.build_discovery_response(3, 0x42, &s.session_id);
@@ -1088,31 +1091,29 @@ mod tests {
             first_flight.push(d);
         }
         assert!(dtls_dgrams >= 1, "ClientHello flight queued");
-        (s, dtls_dgrams)
+        Ok((s, dtls_dgrams))
     }
 
     #[test]
-    fn discovery_handshake_drives_to_dtls() {
-        let (s, _) = session_in_dtls();
+    fn discovery_handshake_drives_to_dtls() -> TestResult {
+        let (s, _) = session_in_dtls()?;
         assert!(matches!(s.phase(), PhaseName::Dtls));
+        Ok(())
     }
 
     #[test]
-    fn stream_silence_fails_closed() {
-        let mut s = TutkSession::new(test_cfg()).unwrap();
+    fn stream_silence_fails_closed() -> TestResult {
+        let mut s = TutkSession::new(test_cfg()).ok_or("valid test session config")?;
         s.phase = Phase::Login;
         // Drive to streaming via the internal handler (unit scope).
         s.handle_msg(
-            StreamMsg::LoginResp(
-                crate::av::parse_av_login_response(&{
-                    let mut l = vec![0u8; 44];
-                    l[0..2].copy_from_slice(&0x2100u16.to_le_bytes());
-                    l[4] = 0x10;
-                    l[16..20].copy_from_slice(&20u32.to_le_bytes());
-                    l
-                })
-                .unwrap(),
-            ),
+            StreamMsg::LoginResp(crate::av::parse_av_login_response(&{
+                let mut l = vec![0u8; 44];
+                l[0..2].copy_from_slice(&0x2100u16.to_le_bytes());
+                l[4] = 0x10;
+                l[16..20].copy_from_slice(&20u32.to_le_bytes());
+                l
+            })?),
             1_000,
         );
         s.handle_msg(StreamMsg::Ioctrl(10003, br#"{"connectionRes":"1","cameraInfo":{"basicInfo":{"model":"SIM-CAM","firmware":"9.99.0.SIM","type":"normal"}}}"#.to_vec(), 7), 1_100);
@@ -1135,33 +1136,31 @@ mod tests {
             }) => {
                 assert!(reason.contains("silent"), "reason: {reason}");
             }
-            other => panic!("expected stream-silence failure, got {other:?}"),
+            other => return Err(format!("expected stream-silence failure, got {other:?}").into()),
         }
         // Within the budget it stays streaming (ACK ticker does not kill it).
-        let mut s2 = TutkSession::new(test_cfg()).unwrap();
+        let mut s2 = TutkSession::new(test_cfg()).ok_or("valid test session config")?;
         s2.phase = Phase::Login;
         s2.handle_msg(
-            StreamMsg::LoginResp(
-                crate::av::parse_av_login_response(&{
-                    let mut l = vec![0u8; 44];
-                    l[0..2].copy_from_slice(&0x2100u16.to_le_bytes());
-                    l[4] = 0x10;
-                    l[16..20].copy_from_slice(&20u32.to_le_bytes());
-                    l
-                })
-                .unwrap(),
-            ),
+            StreamMsg::LoginResp(crate::av::parse_av_login_response(&{
+                let mut l = vec![0u8; 44];
+                l[0..2].copy_from_slice(&0x2100u16.to_le_bytes());
+                l[4] = 0x10;
+                l[16..20].copy_from_slice(&20u32.to_le_bytes());
+                l
+            })?),
             1_000,
         );
         s2.handle_msg(StreamMsg::Ioctrl(10003, br#"{"connectionRes":"1","cameraInfo":{"basicInfo":{"model":"SIM-CAM","firmware":"9.99.0.SIM","type":"normal"}}}"#.to_vec(), 7), 1_100);
         s2.handle_msg(StreamMsg::Ioctrl(10011, b"ok".to_vec(), 8), 1_200);
         s2.advance(1_200 + STREAM_SILENCE_TIMEOUT_NS - 1);
         assert!(matches!(s2.phase(), PhaseName::Streaming));
+        Ok(())
     }
 
     #[test]
-    fn dtls_flight_retransmits_bounded_then_fails() {
-        let (mut s, initial) = session_in_dtls();
+    fn dtls_flight_retransmits_bounded_then_fails() -> TestResult {
+        let (mut s, initial) = session_in_dtls()?;
         let mut retransmits = 0u32;
         // no peer answers; advance through resend schedule (1s) x budget (5)
         for step in 1..=6u64 {
@@ -1193,5 +1192,6 @@ mod tests {
             matches!(ev, Some(SessionEvent::Failed { stage: "dtls", .. })),
             "{ev:?}"
         );
+        Ok(())
     }
 }

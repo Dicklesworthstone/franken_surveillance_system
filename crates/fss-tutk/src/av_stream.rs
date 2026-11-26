@@ -157,8 +157,7 @@ impl AvStreamParser {
                 if view.len() < 20 {
                     return Dispatch::NeedMore;
                 }
-                let psize =
-                    u32::from_le_bytes([view[16], view[17], view[18], view[19]]) as usize;
+                let psize = u32::from_le_bytes([view[16], view[17], view[18], view[19]]) as usize;
                 if psize == 0 || psize > 4096 {
                     return Dispatch::Resync;
                 }
@@ -296,8 +295,10 @@ mod tests {
     use super::*;
     use crate::av::{build_hl, build_ioctrl};
 
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
     #[test]
-    fn ack_and_login_dispatch() {
+    fn ack_and_login_dispatch() -> TestResult {
         let mut p = AvStreamParser::new();
         let mut wire = crate::av::build_ack(7, 1, 2, 3, 99);
         let mut login = vec![0u8; 44];
@@ -305,18 +306,19 @@ mod tests {
         login[4] = 0x10;
         login[16..20].copy_from_slice(&20u32.to_le_bytes()); // psize=20 -> total 44
         wire.extend_from_slice(&login);
-        let msgs = p.feed(&wire).unwrap();
+        let msgs = p.feed(&wire)?;
         assert_eq!(msgs.len(), 2);
         assert!(matches!(msgs[0], StreamMsg::Ack(_)));
         assert!(matches!(&msgs[1], StreamMsg::LoginResp(r) if r.success));
+        Ok(())
     }
 
     #[test]
-    fn ioctrl_dispatch_and_wseq() {
+    fn ioctrl_dispatch_and_wseq() -> TestResult {
         let mut p = AvStreamParser::new();
         let hl = build_hl(10001, b"\x03abcdefghijklmnop");
         let frame = build_ioctrl(0x1234, 2, &hl);
-        let msgs = p.feed(&frame).unwrap();
+        let msgs = p.feed(&frame)?;
         assert_eq!(msgs.len(), 1);
         match &msgs[0] {
             StreamMsg::Ioctrl(cmd, payload, wseq) => {
@@ -324,37 +326,40 @@ mod tests {
                 assert_eq!(payload, b"\x03abcdefghijklmnop");
                 assert_eq!(*wseq, 0x1234);
             }
-            other => panic!("unexpected {other:?}"),
+            other => return Err(format!("unexpected {other:?}").into()),
         }
+        Ok(())
     }
 
     #[test]
-    fn resync_counts_dropped_bytes() {
+    fn resync_counts_dropped_bytes() -> TestResult {
         let mut p = AvStreamParser::new();
         let mut wire = vec![0xAA, 0xBB, 0xCC];
         wire.extend_from_slice(&crate::av::build_ack(1, 0, 0, 1, 0));
-        let msgs = p.feed(&wire).unwrap();
+        let msgs = p.feed(&wire)?;
         assert_eq!(msgs.len(), 1);
         assert!(p.dropped_bytes() >= 3);
+        Ok(())
     }
 
     #[test]
-    fn fragmented_delivery_reassembles() {
+    fn fragmented_delivery_reassembles() -> TestResult {
         let mut p = AvStreamParser::new();
         let hl = build_hl(10010, b"\x01\x01");
         let frame = build_ioctrl(9, 0, &hl);
         let (a, b) = frame.split_at(17);
-        assert!(p.feed(a).unwrap().is_empty());
-        let msgs = p.feed(b).unwrap();
+        assert!(p.feed(a)?.is_empty());
+        let msgs = p.feed(b)?;
         assert_eq!(msgs.len(), 1);
         assert!(matches!(msgs[0], StreamMsg::Ioctrl(10010, _, 9)));
+        Ok(())
     }
 
     /// Every split position of a valid IOCTRL frame must deliver exactly one
     /// event with exact fields and zero dropped bytes (review finding: the
     /// 48..55-byte prefix window must wait, never resync).
     #[test]
-    fn all_split_positions_preserve_valid_frames() {
+    fn all_split_positions_preserve_valid_frames() -> TestResult {
         for plen in [0usize, 1, 3, 17, 64] {
             let payload = vec![0x5Au8; plen];
             let hl = build_hl(10001, &payload);
@@ -362,8 +367,8 @@ mod tests {
             for cut in 0..frame.len() {
                 let mut p = AvStreamParser::new();
                 let (a, b) = frame.split_at(cut);
-                let mut msgs = p.feed(a).unwrap();
-                msgs.extend(p.feed(b).unwrap());
+                let mut msgs = p.feed(a)?;
+                msgs.extend(p.feed(b)?);
                 assert_eq!(msgs.len(), 1, "cut={cut} plen={plen}");
                 match &msgs[0] {
                     StreamMsg::Ioctrl(cmd, got, wseq) => {
@@ -371,21 +376,24 @@ mod tests {
                         assert_eq!(got, &payload, "cut={cut} plen={plen}");
                         assert_eq!(*wseq, 0xBEEF, "cut={cut} plen={plen}");
                     }
-                    other => panic!("cut={cut} plen={plen}: unexpected {other:?}"),
+                    other => {
+                        return Err(format!("cut={cut} plen={plen}: unexpected {other:?}").into());
+                    }
                 }
                 assert_eq!(p.dropped_bytes(), 0, "cut={cut} plen={plen}");
             }
         }
+        Ok(())
     }
 
     /// Adversarial garbage must cost linear time (cursor, not O(n^2) pops)
     /// and count every resynced byte.
     #[test]
-    fn garbage_stream_resyncs_in_linear_time() {
+    fn garbage_stream_resyncs_in_linear_time() -> TestResult {
         let mut p = AvStreamParser::new();
         let garbage = vec![0xEEu8; 200_000];
         let start = std::time::Instant::now();
-        let msgs = p.feed(&garbage).unwrap();
+        let msgs = p.feed(&garbage)?;
         assert!(msgs.is_empty());
         // 199_999 resynced; the final lone byte is retained — it could be the
         // first byte of a valid message (cannot classify under 2 bytes).
@@ -396,18 +404,20 @@ mod tests {
             start.elapsed()
         );
         assert_eq!(p.buffered(), 1);
+        Ok(())
     }
 
     /// The hard cap is admitted before allocation: a feed that would exceed
     /// it errors without growing the buffer.
     #[test]
-    fn overflow_is_refused_before_allocation() {
+    fn overflow_is_refused_before_allocation() -> TestResult {
         let mut p = AvStreamParser::new();
         let big = vec![0xEEu8; STREAM_BUFFER_MAX / 2];
-        p.feed(&big).unwrap();
+        p.feed(&big)?;
         let before = p.buffered();
         let over = vec![0xEEu8; STREAM_BUFFER_MAX];
         assert!(matches!(p.feed(&over), Err(StreamError::Overflow)));
         assert_eq!(p.buffered(), before, "refused feed must not grow buffer");
+        Ok(())
     }
 }

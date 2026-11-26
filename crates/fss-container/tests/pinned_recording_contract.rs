@@ -80,10 +80,9 @@ mod closure_contract;
 mod metadata_regression;
 #[path = "../../fss-publication/tests/pinned_namespace_contract.rs"]
 mod namespace_regression;
-#[path = "../../fss-reference/tests/rtsp_replay_time_pinned_contract/io.rs"]
-mod replay_read_io;
 #[path = "../../fss-reference/tests/rtsp_replay_time_pinned_contract.rs"]
 mod replay_time_regression;
+use replay_time_regression::read_io as replay_read_io;
 
 use std::fs;
 use std::path::PathBuf;

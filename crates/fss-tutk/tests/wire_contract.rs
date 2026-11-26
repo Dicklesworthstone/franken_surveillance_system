@@ -4,28 +4,35 @@
 //! public doc's own PSK NUL-truncation example.
 
 use fss_tutk::wire::{
-    auth_key, derive_psk, derive_psk_truncated, new_session_id, NewProto, CHANNEL_MAIN,
+    CHANNEL_MAIN, NewProto, auth_key, derive_psk, derive_psk_truncated, new_session_id,
 };
-use fss_tutk::xxtea::{challenge_response, decrypt, encrypt, ChallengeKey};
+use fss_tutk::xxtea::{ChallengeKey, challenge_response, decrypt, encrypt};
 
 const UID: &str = "SIMCAMSIMCAMSIMCAM11";
 const ENR: &str = "sim-enr-16byte!!";
 const MAC: &str = "00AA11BB22CC";
 
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
 fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-fn unhex(s: &str) -> Vec<u8> {
-    (0..s.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
-        .collect()
+fn unhex(s: &str) -> TestResult<Vec<u8>> {
+    if !s.len().is_multiple_of(2) {
+        return Err(format!("odd-length hex string ({} chars)", s.len()).into());
+    }
+    let mut out = Vec::with_capacity(s.len() / 2);
+    for i in (0..s.len()).step_by(2) {
+        out.push(u8::from_str_radix(&s[i..i + 2], 16)?);
+    }
+    Ok(out)
 }
 
 #[test]
-fn authkey_matches_python_reference() {
-    assert_eq!(std::str::from_utf8(&auth_key(ENR, MAC)).unwrap(), "vW28cYGv");
+fn authkey_matches_python_reference() -> TestResult {
+    assert_eq!(std::str::from_utf8(&auth_key(ENR, MAC))?, "vW28cYGv");
+    Ok(())
 }
 
 #[test]
@@ -49,99 +56,110 @@ fn psk_derivations() {
 }
 
 #[test]
-fn discovery_packet_exact_bytes() {
+fn discovery_packet_exact_bytes() -> TestResult {
     let sid = new_session_id([0x1c, 0x24]);
     assert_eq!(hex(&sid), "1c24760a9d2488ba");
-    let proto = NewProto::new(UID, ENR, MAC).expect("valid uid");
-    let pkt = proto.build_discovery(0, 0, &sid).expect("build");
+    let proto = NewProto::new(UID, ENR, MAC).ok_or("valid uid")?;
+    let pkt = proto.build_discovery(0, 0, &sid)?;
     assert_eq!(
         hex(&pkt),
         "51cc00000210280000000000000000001c24760a9d2488ba000803041d0000009eb97cc8ef722832eb3597d189ee3b1f4a14b61e"
     );
     // round-trip: parse sees the same fields and a valid auth trailer
-    let parsed = proto.parse_discovery(&pkt).expect("parse");
+    let parsed = proto.parse_discovery(&pkt)?;
     assert_eq!(parsed.seq, 0);
     assert_eq!(parsed.ticket, 0);
     assert_eq!(parsed.session_id, sid);
     assert!(parsed.auth_ok);
+    Ok(())
 }
 
 #[test]
-fn discovery_response_and_keepalive() {
+fn discovery_response_and_keepalive() -> TestResult {
     let sid = new_session_id([0x1c, 0x24]);
-    let proto = NewProto::new(UID, ENR, MAC).expect("valid uid");
+    let proto = NewProto::new(UID, ENR, MAC).ok_or("valid uid")?;
     let ka = proto.build_keepalive_echo(42, &sid);
     assert_eq!(
         hex(&ka),
         "51cc00000212240000000000000000002a0000001c24760a9d2488bacd5d46600e30eb06626d7ae0e488c42e834652a4"
     );
-    let (counter, ksid, auth_ok) = proto.parse_keepalive(&ka).expect("parse");
+    let (counter, ksid, auth_ok) = proto.parse_keepalive(&ka)?;
     assert_eq!(counter, 42);
     assert_eq!(ksid, sid);
     assert!(auth_ok);
+    Ok(())
 }
 
 #[test]
-fn dtls_wrapper_exact_bytes() {
+fn dtls_wrapper_exact_bytes() -> TestResult {
     let sid = new_session_id([0x1c, 0x24]);
-    let proto = NewProto::new(UID, ENR, MAC).expect("valid uid");
-    let wrapped = proto.wrap_dtls(&unhex("16fefd0000"), 0x05e0, &sid, CHANNEL_MAIN);
+    let proto = NewProto::new(UID, ENR, MAC).ok_or("valid uid")?;
+    let wrapped = proto.wrap_dtls(&unhex("16fefd0000")?, 0x05e0, &sid, CHANNEL_MAIN);
     assert_eq!(
         hex(&wrapped),
         "51cc000002152900000000001000e0051c24760a9d2488ba0100000016fefd00009efef5d660606309a7ba11b23b80ed4cb5199eb4"
     );
-    let (payload, auth_ok, channel) = proto.unwrap_dtls(&wrapped, true).expect("unwrap");
+    let (payload, auth_ok, channel) = proto.unwrap_dtls(&wrapped, true)?;
     assert_eq!(hex(payload), "16fefd0000");
     assert!(auth_ok);
     assert_eq!(channel, CHANNEL_MAIN);
+    Ok(())
 }
 
 #[test]
-fn unwrap_rejects_tampered_payload_size() {
+fn unwrap_rejects_tampered_payload_size() -> TestResult {
     let sid = new_session_id([0x1c, 0x24]);
-    let proto = NewProto::new(UID, ENR, MAC).expect("valid uid");
-    let mut wrapped = proto.wrap_dtls(&unhex("16fefd0000"), 0x05e0, &sid, CHANNEL_MAIN);
+    let proto = NewProto::new(UID, ENR, MAC).ok_or("valid uid")?;
+    let mut wrapped = proto.wrap_dtls(&unhex("16fefd0000")?, 0x05e0, &sid, CHANNEL_MAIN);
     wrapped[7] ^= 0xFF; // payload-size field
     assert!(proto.unwrap_dtls(&wrapped, false).is_err());
+    Ok(())
 }
 
 #[test]
-fn xxtea_vectors_from_python_reference() {
-    let c = encrypt(&unhex("0011223344556677"), b"0123456789abcdef").expect("enc");
+fn xxtea_vectors_from_python_reference() -> TestResult {
+    let c = encrypt(&unhex("0011223344556677")?, b"0123456789abcdef")?;
     assert_eq!(hex(&c), "910d06dd55597012");
-    let p = decrypt(&c, b"0123456789abcdef").expect("dec");
+    let p = decrypt(&c, b"0123456789abcdef")?;
     assert_eq!(hex(&p), "0011223344556677");
 
-    let c16 = encrypt(&unhex("000102030405060708090a0b0c0d0e0f"), b"0123456789abcdef").expect("enc16");
+    let c16 = encrypt(
+        &unhex("000102030405060708090a0b0c0d0e0f")?,
+        b"0123456789abcdef",
+    )?;
     assert_eq!(hex(&c16), "8d9ed214cc86fe675ca1c4ba9a70aca5");
-    let p16 = decrypt(&c16, b"0123456789abcdef").expect("dec16");
+    let p16 = decrypt(&c16, b"0123456789abcdef")?;
     assert_eq!(hex(&p16), "000102030405060708090a0b0c0d0e0f");
+    Ok(())
 }
 
 #[test]
-fn challenge_response_modes() {
-    let ch = unhex("00e1d2c3b4a5968778695a4b3c2d1e0f");
+fn challenge_response_modes() -> TestResult {
+    let ch = unhex("00e1d2c3b4a5968778695a4b3c2d1e0f")?;
     let enr = "0123456789abcdef0123456789abcdef";
     assert_eq!(
-        hex(&challenge_response(ChallengeKey::Default, &ch, enr).expect("s1")),
+        hex(&challenge_response(ChallengeKey::Default, &ch, enr)?),
         "91263c38706f6d75c5d0835ab2003366"
     );
     assert_eq!(
-        hex(&challenge_response(ChallengeKey::Enr, &ch, enr).expect("s3")),
+        hex(&challenge_response(ChallengeKey::Enr, &ch, enr)?),
         "29ecfbc95fdbb2e20db33eeff528daa4"
     );
     assert_eq!(
-        hex(&challenge_response(ChallengeKey::EnrDouble, &ch, enr).expect("s6")),
+        hex(&challenge_response(ChallengeKey::EnrDouble, &ch, enr)?),
         "fbcce3120a41d045950880f491675821"
     );
+    Ok(())
 }
 
 #[test]
-fn round_trip_randomized() {
+fn round_trip_randomized() -> TestResult {
     // deterministic PRNG so failures reproduce
     let mut state = 0x1234_5678_9abc_def0u64;
     let mut next = || {
-        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         (state >> 33) as u8
     };
     for len in [8usize, 12, 16, 20, 32, 64] {
@@ -150,8 +168,9 @@ fn round_trip_randomized() {
         for k in key.iter_mut() {
             *k = next();
         }
-        let c = encrypt(&data, &key).expect("enc");
-        let p = decrypt(&c, &key).expect("dec");
+        let c = encrypt(&data, &key)?;
+        let p = decrypt(&c, &key)?;
         assert_eq!(p, data, "round trip failed at len {len}");
     }
+    Ok(())
 }

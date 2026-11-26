@@ -215,49 +215,54 @@ mod tests {
         bytes
     }
 
-    fn identify(bytes: &[u8], limits: &ProbeLimits) -> ContainerKind {
+    fn identify(bytes: &[u8], limits: &ProbeLimits) -> Result<ContainerKind, String> {
         match probe(bytes, limits) {
-            ProbeOutcome::Identified { container, .. } => container,
-            other => panic!("expected identification, got {other:?}"),
+            ProbeOutcome::Identified { container, .. } => Ok(container),
+            other => Err(format!("expected identification, got {other:?}")),
         }
     }
 
     #[test]
-    fn identifies_each_recognized_family() {
+    fn identifies_each_recognized_family() -> Result<(), String> {
         let limits = ProbeLimits::default();
         assert_eq!(
-            identify(&head(b"\x00\x00\x00\x18ftypisom"), &limits),
+            identify(&head(b"\x00\x00\x00\x18ftypisom"), &limits)?,
             ContainerKind::IsoBmff
         );
         assert_eq!(
-            identify(&head(&[0x1A, 0x45, 0xDF, 0xA3]), &limits),
+            identify(&head(&[0x1A, 0x45, 0xDF, 0xA3]), &limits)?,
             ContainerKind::Matroska
         );
-        assert_eq!(identify(&head(b"FLV\x01\x05"), &limits), ContainerKind::Flv);
         assert_eq!(
-            identify(&head(&[0xFF, 0xD8, 0xFF, 0xE0]), &limits),
+            identify(&head(b"FLV\x01\x05"), &limits)?,
+            ContainerKind::Flv
+        );
+        assert_eq!(
+            identify(&head(&[0xFF, 0xD8, 0xFF, 0xE0]), &limits)?,
             ContainerKind::Jpeg
         );
         assert_eq!(
-            identify(&head(&[0x00, 0x00, 0x00, 0x01, 0x67]), &limits),
+            identify(&head(&[0x00, 0x00, 0x00, 0x01, 0x67]), &limits)?,
             ContainerKind::AnnexB
         );
         assert_eq!(
-            identify(&head(&[0x00, 0x00, 0x01, 0xBA]), &limits),
+            identify(&head(&[0x00, 0x00, 0x01, 0xBA]), &limits)?,
             ContainerKind::AnnexB
         );
+        Ok(())
     }
 
     #[test]
-    fn transport_stream_needs_the_second_sync_byte() {
+    fn transport_stream_needs_the_second_sync_byte() -> Result<(), String> {
         let limits = ProbeLimits::default();
         let mut packet = vec![0u8; 376];
         packet[0] = 0x47;
         packet[188] = 0x47;
-        assert_eq!(identify(&packet, &limits), ContainerKind::MpegTs);
+        assert_eq!(identify(&packet, &limits)?, ContainerKind::MpegTs);
         // A single 0x47 is also the first byte of a plausible Annex-B or junk head.
         packet[188] = 0x00;
         assert_eq!(probe(&packet, &limits), ProbeOutcome::Unsupported);
+        Ok(())
     }
 
     #[test]
@@ -267,12 +272,13 @@ mod tests {
     }
 
     #[test]
-    fn brand_is_returned_verbatim() {
+    fn brand_is_returned_verbatim() -> Result<(), String> {
         let bytes = head(b"\x00\x00\x00\x18ftypavc1");
         match probe(&bytes, &ProbeLimits::default()) {
             ProbeOutcome::Identified { brand, .. } => assert_eq!(brand, Some(&b"avc1"[..])),
-            other => panic!("expected identification, got {other:?}"),
+            other => return Err(format!("expected identification, got {other:?}")),
         }
+        Ok(())
     }
 
     #[test]
@@ -319,7 +325,7 @@ mod tests {
     }
 
     #[test]
-    fn transport_sync_outside_the_budget_cannot_affect_the_answer() {
+    fn transport_sync_outside_the_budget_cannot_affect_the_answer() -> Result<(), String> {
         let mut packet = vec![0u8; 376];
         packet[0] = 0x47;
         for budget in [12, 32, 188] {
@@ -335,9 +341,10 @@ mod tests {
         }
         packet[188] = 0x47;
         assert_eq!(
-            identify(&packet, &ProbeLimits::new(189)),
+            identify(&packet, &ProbeLimits::new(189))?,
             ContainerKind::MpegTs
         );
+        Ok(())
     }
 
     #[test]
@@ -364,7 +371,7 @@ mod tests {
     }
 
     #[test]
-    fn extended_size_bmff_uses_the_actual_brand_offset() {
+    fn extended_size_bmff_uses_the_actual_brand_offset() -> Result<(), String> {
         let bytes = b"\x00\x00\x00\x01ftyp\x00\x00\x00\x00\x00\x00\x00\x18iso6\x00\x00\x00\x00";
         assert_eq!(
             probe(bytes, &ProbeLimits::new(19)),
@@ -377,7 +384,7 @@ mod tests {
                 assert_eq!(container, ContainerKind::IsoBmff);
                 assert_eq!(brand, Some(&b"iso6"[..]));
             }
-            other => panic!("expected extended-size brand, got {other:?}"),
+            other => return Err(format!("expected extended-size brand, got {other:?}")),
         }
         let mut malformed = *bytes;
         malformed[15] = 23;
@@ -389,5 +396,6 @@ mod tests {
             probe(b"\x00\x00\x00\x0cftypisom", &ProbeLimits::default()),
             ProbeOutcome::Unsupported
         );
+        Ok(())
     }
 }

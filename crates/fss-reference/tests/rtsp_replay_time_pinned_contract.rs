@@ -3,7 +3,7 @@
 
 mod hevc_recording_support;
 #[path = "rtsp_replay_time_pinned_contract/io.rs"]
-mod read_io;
+pub(crate) mod read_io;
 mod recording_support;
 
 use std::path::PathBuf;

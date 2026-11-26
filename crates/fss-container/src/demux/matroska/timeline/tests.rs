@@ -165,8 +165,11 @@ fn implicit_duration_uses_next_display_timestamp_and_never_invents_the_final_end
         Some(300 * i128::from(NS))
     );
     assert_eq!(selected.samples[2].presentation_end_ns, None);
-    assert_eq!(selected.gaps_ns, [50 * NS..100 * NS]);
-    assert_eq!(selected.unresolved_ns, [300 * NS..400 * NS]);
+    assert_eq!(selected.gaps_ns, std::slice::from_ref(&(50 * NS..100 * NS)));
+    assert_eq!(
+        selected.unresolved_ns,
+        std::slice::from_ref(&(300 * NS..400 * NS))
+    );
     let later = select(&video, 800 * NS..900 * NS)?;
     assert_eq!(later.samples.len(), 1);
     assert_eq!(later.samples[0].sample_index, 1);
@@ -174,7 +177,10 @@ fn implicit_duration_uses_next_display_timestamp_and_never_invents_the_final_end
         later.samples[0].duration_source,
         MatroskaDurationSource::Unknown
     );
-    assert_eq!(later.unresolved_ns, [800 * NS..900 * NS]);
+    assert_eq!(
+        later.unresolved_ns,
+        std::slice::from_ref(&(800 * NS..900 * NS))
+    );
     assert!(later.gaps_ns.is_empty());
     Ok(())
 }
@@ -195,7 +201,7 @@ fn codec_delay_negative_presentations_are_preroll_only() -> Test {
         selected.samples[0].presentation_start_ns,
         50 * i128::from(NS)
     );
-    assert_eq!(selected.gaps_ns, [0..50 * NS]);
+    assert_eq!(selected.gaps_ns, std::slice::from_ref(&(0..50 * NS)));
     assert_eq!(selected.decode_spans[0].first_sample, 0);
     assert_eq!(selected.decode_spans[0].sample_count, 2);
     Ok(())

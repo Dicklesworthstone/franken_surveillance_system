@@ -458,7 +458,15 @@ fn fss_124_admitted_profile_tiers_bit_exact_ffmpeg_oracle_and_capability_matrix(
     assert_eq!(matrix.admitted_poc_types, &[0, 1, 2]);
 
     // 2. Verify bit-exact FFmpeg offline oracle parity across all three admitted tiers.
-    let fixtures: [(&str, AdmittedH264ProfileTier, &[u8], &str, u8, bool); 12] = [
+    type H264OracleFixture<'a> = (
+        &'a str,
+        AdmittedH264ProfileTier,
+        &'a [u8],
+        &'a str,
+        u8,
+        bool,
+    );
+    let fixtures: [H264OracleFixture<'_>; 12] = [
         (
             "baseline_i_qcif_qp28",
             AdmittedH264ProfileTier::ConstrainedBaseline8Bit420,
@@ -827,22 +835,22 @@ fn fss_124_unsupported_profiles_tools_level_and_pressure_degradation() -> TestRe
     let strict_policy = test_policy(AdmittedH264ProfileTier::BaselineMainHigh8Bit420, false);
     let mut strict_decoder =
         AdmittedH264SubsetDecoder::new(&authority, 304, Generation(2), strict_policy)?;
-    let strict_err = strict_decoder
-        .decode_batch(
-            &authority,
-            &make_request(
-                1,
-                3501,
-                1_000_000,
-                &sps_interlaced,
-                MediaDegradationRung::Rung0Nominal,
-                false,
-                false,
-            ),
-            || Generation(2),
-            || false,
-        )
-        .unwrap_err();
+    let Err(strict_err) = strict_decoder.decode_batch(
+        &authority,
+        &make_request(
+            1,
+            3501,
+            1_000_000,
+            &sps_interlaced,
+            MediaDegradationRung::Rung0Nominal,
+            false,
+            false,
+        ),
+        || Generation(2),
+        || false,
+    ) else {
+        return Err("expected strict decoder refusal for interlaced SPS".into());
+    };
     assert_eq!(
         strict_err,
         H264SubsetError::UnsupportedSubset(H264SubsetRefusalReason::UnsupportedInterlaced)
@@ -1033,10 +1041,10 @@ fn fss_124_faults_malformed_authority_privacy_stale_idempotency_cancel_crash_res
     // 2. Unauthorized construction & mid-stream revocation.
     let mut unauth = authority.clone();
     unauth.authorized = false;
-    assert_eq!(
-        AdmittedH264SubsetDecoder::new(&unauth, 501, Generation(9), policy.clone()).unwrap_err(),
-        H264SubsetError::Unauthorized
-    );
+    assert!(matches!(
+        AdmittedH264SubsetDecoder::new(&unauth, 501, Generation(9), policy.clone()),
+        Err(H264SubsetError::Unauthorized)
+    ));
     assert_eq!(
         dec.decode_batch(
             &unauth,

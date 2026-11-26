@@ -166,11 +166,15 @@ pub fn x25519_base(scalar: &[u8; 32]) -> [u8; 32] {
 mod tests {
     use super::*;
 
-    fn unhex(s: &str) -> Vec<u8> {
-        (0..s.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
-            .collect()
+    fn unhex(s: &str) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+        if !s.len().is_multiple_of(2) {
+            return Err(format!("odd-length hex string ({} chars)", s.len()).into());
+        }
+        let mut out = Vec::with_capacity(s.len() / 2);
+        for i in (0..s.len()).step_by(2) {
+            out.push(u8::from_str_radix(&s[i..i + 2], 16)?);
+        }
+        Ok(out)
     }
 
     fn hex(b: &[u8]) -> String {
@@ -178,9 +182,9 @@ mod tests {
     }
 
     #[test]
-    fn gf_ops_match_python_clone() {
-        let x = unhex("a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4");
-        let y = unhex("e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6c0ab1c4c");
+    fn gf_ops_match_python_clone() -> Result<(), Box<dyn std::error::Error>> {
+        let x = unhex("a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4")?;
+        let y = unhex("e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6c0ab1c4c")?;
         let mut xb = [0u8; 32];
         xb.copy_from_slice(&x);
         let mut yb = [0u8; 32];
@@ -189,19 +193,36 @@ mod tests {
         let yg = unpack25519(&yb);
         let mut out = [0u8; 32];
         pack25519(&mut out, &mul(&xg, &yg));
-        assert_eq!(hex(&out), "47d4bd46c676f43eee7e07da44f1ffb6656106cb7ace00722eeeae5c65a4e051", "mul");
+        assert_eq!(
+            hex(&out),
+            "47d4bd46c676f43eee7e07da44f1ffb6656106cb7ace00722eeeae5c65a4e051",
+            "mul"
+        );
         pack25519(&mut out, &sqr(&xg));
-        assert_eq!(hex(&out), "581409f3383b3d900fc0102b4d0d600a07756955d93a920d036aea4272265213", "sqr");
+        assert_eq!(
+            hex(&out),
+            "581409f3383b3d900fc0102b4d0d600a07756955d93a920d036aea4272265213",
+            "sqr"
+        );
         pack25519(&mut out, &inv25519(&xg));
-        assert_eq!(hex(&out), "03279bd555cf9329dc17dc18a89e564f0bfb98f1623cb1e0389a43419bfc4c21", "inv");
+        assert_eq!(
+            hex(&out),
+            "03279bd555cf9329dc17dc18a89e564f0bfb98f1623cb1e0389a43419bfc4c21",
+            "inv"
+        );
         pack25519(&mut out, &xg);
-        assert_eq!(hex(&out), "a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449a44", "pack");
+        assert_eq!(
+            hex(&out),
+            "a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449a44",
+            "pack"
+        );
+        Ok(())
     }
 
     #[test]
-    fn ladder_intermediate_state() {
-        let s = unhex("a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4");
-        let u = unhex("e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6c0ab1c4c");
+    fn ladder_intermediate_state() -> Result<(), Box<dyn std::error::Error>> {
+        let s = unhex("a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4")?;
+        let u = unhex("e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6c0ab1c4c")?;
         let mut k = [0u8; 32];
         k.copy_from_slice(&s);
         let mut pt = [0u8; 32];
@@ -248,5 +269,6 @@ mod tests {
         assert_eq!(z3[0] & 0xffff, 0x43f2, "z3[0]");
         assert_eq!(z3[1] & 0xffff, 0xa76a, "z3[1]");
         assert_eq!(z3[2] & 0xffff, 0xa2a6, "z3[2]");
+        Ok(())
     }
 }

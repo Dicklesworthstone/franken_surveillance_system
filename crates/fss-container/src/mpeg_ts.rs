@@ -1070,7 +1070,14 @@ mod tests {
             ((value as u8 & 127) << 1) | 1,
         ]
     }
-    fn pes_bytes(video: &[u8], pts: Option<u64>, dts: Option<u64>, bounded: bool) -> Vec<u8> {
+    type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+    fn pes_bytes(
+        video: &[u8],
+        pts: Option<u64>,
+        dts: Option<u64>,
+        bounded: bool,
+    ) -> TestResult<Vec<u8>> {
         let mut bytes = vec![0, 0, 1, 0xe0, 0, 0, 0x80, 0, 0];
         if let Some(pts) = pts {
             bytes[7] = if dts.is_some() { 0xc0 } else { 0x80 };
@@ -1082,25 +1089,25 @@ mod tests {
         }
         bytes.extend_from_slice(video);
         if bounded {
-            let length = u16::try_from(bytes.len() - 6).unwrap().to_be_bytes();
+            let length = u16::try_from(bytes.len() - 6)?.to_be_bytes();
             bytes[4..6].copy_from_slice(&length);
         }
-        bytes
+        Ok(bytes)
     }
     fn tables(stream_type: u8) -> Vec<u8> {
         let mut bytes = psi(0, &pat(&[(1, PMT_PID)]), 0);
         bytes.extend(psi(PMT_PID, &pmt(1, &[(stream_type, VIDEO_PID)]), 0));
         bytes
     }
-    fn stream(video: &[u8], stream_type: u8) -> Vec<u8> {
+    fn stream(video: &[u8], stream_type: u8) -> TestResult<Vec<u8>> {
         let mut bytes = tables(stream_type);
         bytes.extend(packetize(
             VIDEO_PID,
-            &pes_bytes(video, Some(90_000), None, true),
+            &pes_bytes(video, Some(90_000), None, true)?,
             0,
             184,
         ));
-        bytes
+        Ok(bytes)
     }
     fn parse(bytes: &[u8]) -> Result<MpegTsVideo<'_>, TsError> {
         MpegTsVideo::parse(bytes, TsSelection::default(), TsLimits::default())
@@ -1141,12 +1148,12 @@ mod tests {
         assert_eq!(mpeg_crc(&pat(&[(1, PMT_PID)])), 0);
     }
     #[test]
-    fn independent_offline_muxed_avc_and_hevc_preserve_original_spans() {
+    fn independent_offline_muxed_avc_and_hevc_preserve_original_spans() -> TestResult {
         for (bytes, codec, size) in [
             (AVC_TS, VideoCodec::Avc, 3647),
             (HEVC_TS, VideoCodec::Hevc, 3436),
         ] {
-            let video = parse(bytes).unwrap();
+            let video = parse(bytes)?;
             assert_eq!(video.codec(), codec);
             assert_eq!(video.program(), 1);
             assert_eq!(video.video_pid(), VIDEO_PID);
@@ -1157,16 +1164,22 @@ mod tests {
             assert!(video.pes().iter().all(|pes| pes.pts.is_some()));
             assert_map(&video);
         }
+        Ok(())
     }
     #[test]
-    fn real_codec_bytes_cross_pes_and_transport_boundaries_without_invention() {
+    fn real_codec_bytes_cross_pes_and_transport_boundaries_without_invention() -> TestResult {
         for (elementary, stream_type, codec) in
             [(AVC, 0x1b, VideoCodec::Avc), (HEVC, 0x24, VideoCodec::Hevc)]
         {
             let mut bytes = tables(stream_type);
             let mut counter = 14u8;
             for (index, piece) in elementary.chunks(251).enumerate() {
-                let payload = pes_bytes(piece, Some(index as u64 * 3600), None, index % 2 == 0);
+                let payload = pes_bytes(
+                    piece,
+                    Some(index as u64 * 3600),
+                    None,
+                    index.is_multiple_of(2),
+                )?;
                 let packets = packetize(
                     VIDEO_PID,
                     &payload,
@@ -1176,16 +1189,17 @@ mod tests {
                 counter = counter.wrapping_add((packets.len() / TS_PACKET_BYTES) as u8) & 15;
                 bytes.extend(packets);
             }
-            let video = parse(&bytes).unwrap();
+            let video = parse(&bytes)?;
             assert_eq!(video.codec(), codec);
             assert_eq!(video.elementary_stream(), elementary);
             assert_eq!(video.pes().len(), elementary.len().div_ceil(251));
             assert_map(&video);
             assert_eq!(video.into_elementary_stream(), elementary);
         }
+        Ok(())
     }
     #[test]
-    fn timestamps_remain_raw_wrapping_media_values() {
+    fn timestamps_remain_raw_wrapping_media_values() -> TestResult {
         let mut bytes = tables(0x1b);
         bytes.extend(packetize(
             VIDEO_PID,
@@ -1194,26 +1208,27 @@ mod tests {
                 Some((1u64 << 33) - 1),
                 Some((1u64 << 33) - 3),
                 true,
-            ),
+            )?,
             0,
             12,
         ));
         bytes.extend(packetize(
             VIDEO_PID,
-            &pes_bytes(&AVC[17..31], Some(5), Some(1), false),
+            &pes_bytes(&AVC[17..31], Some(5), Some(1), false)?,
             2,
             184,
         ));
-        let video = parse(&bytes).unwrap();
+        let video = parse(&bytes)?;
         assert_eq!(
             (video.pes()[0].pts, video.pes()[0].dts),
             (Some((1u64 << 33) - 1), Some((1u64 << 33) - 3))
         );
         assert_eq!((video.pes()[1].pts, video.pes()[1].dts), (Some(5), Some(1)));
         assert_eq!(video.elementary_stream(), &AVC[..31]);
+        Ok(())
     }
     #[test]
-    fn psi_headers_and_pes_headers_can_span_packets() {
+    fn psi_headers_and_pes_headers_can_span_packets() -> TestResult {
         let mut bytes = Vec::new();
         for (pid, section) in [
             (0, pat(&[(1, PMT_PID)])),
@@ -1225,16 +1240,17 @@ mod tests {
         }
         bytes.extend(packetize(
             VIDEO_PID,
-            &pes_bytes(HEVC, Some(7), Some(3), true),
+            &pes_bytes(HEVC, Some(7), Some(3), true)?,
             15,
             1,
         ));
-        let video = parse(&bytes).unwrap();
+        let video = parse(&bytes)?;
         assert_eq!(video.elementary_stream(), HEVC);
         assert_map(&video);
+        Ok(())
     }
     #[test]
-    fn psi_pointer_completes_previous_section_before_next_section() {
+    fn psi_pointer_completes_previous_section_before_next_section() -> TestResult {
         let section = pat(&[(1, PMT_PID)]);
         let mut first = vec![0];
         first.extend_from_slice(&section[..7]);
@@ -1247,67 +1263,72 @@ mod tests {
         bytes.extend(psi(PMT_PID, &pmt(1, &[(0x1b, VIDEO_PID)]), 0));
         bytes.extend(packetize(
             VIDEO_PID,
-            &pes_bytes(AVC, None, None, true),
+            &pes_bytes(AVC, None, None, true)?,
             0,
             184,
         ));
-        let video = parse(&bytes).unwrap();
+        let video = parse(&bytes)?;
         assert_eq!(video.psi_sections_inspected(), 3);
         assert_eq!(video.elementary_stream(), AVC);
+        Ok(())
     }
     #[test]
-    fn crc_failures_are_refused_for_both_selected_tables() {
+    fn crc_failures_are_refused_for_both_selected_tables() -> TestResult {
         for offset in [0, TS_PACKET_BYTES] {
-            let mut bytes = stream(AVC, 0x1b);
+            let mut bytes = stream(AVC, 0x1b)?;
             bytes[offset + TS_PACKET_BYTES - 1] ^= 1;
-            assert_eq!(parse(&bytes).unwrap_err(), TsError::Checksum);
+            assert_eq!(parse(&bytes).err(), Some(TsError::Checksum));
         }
+        Ok(())
     }
     #[test]
-    fn exact_duplicate_is_checked_once_and_not_copied_twice() {
-        let original = stream(AVC, 0x1b);
+    fn exact_duplicate_is_checked_once_and_not_copied_twice() -> TestResult {
+        let original = stream(AVC, 0x1b)?;
         let start = 2 * TS_PACKET_BYTES;
         let mut bytes = original[..start + TS_PACKET_BYTES].to_vec();
         bytes.extend_from_slice(&original[start..start + TS_PACKET_BYTES]);
         bytes.extend_from_slice(&original[start + TS_PACKET_BYTES..]);
-        let video = parse(&bytes).unwrap();
+        let video = parse(&bytes)?;
         assert_eq!(video.duplicate_packets(), 1);
         assert_eq!(video.elementary_stream(), AVC);
         assert_map(&video);
         let mut excessive = bytes[..start + 2 * TS_PACKET_BYTES].to_vec();
         excessive.extend_from_slice(&original[start..start + TS_PACKET_BYTES]);
         excessive.extend_from_slice(&original[start + TS_PACKET_BYTES..]);
-        assert_eq!(parse(&excessive).unwrap_err(), TsError::Continuity);
+        assert_eq!(parse(&excessive).err(), Some(TsError::Continuity));
         bytes[start + 2 * TS_PACKET_BYTES - 1] ^= 1;
-        assert_eq!(parse(&bytes).unwrap_err(), TsError::Continuity);
+        assert_eq!(parse(&bytes).err(), Some(TsError::Continuity));
+        Ok(())
     }
     #[test]
-    fn packet_loss_reordering_and_counter_wrap_are_checked() {
-        let original = stream(AVC, 0x1b);
+    fn packet_loss_reordering_and_counter_wrap_are_checked() -> TestResult {
+        let original = stream(AVC, 0x1b)?;
         let mut missing = original[..3 * TS_PACKET_BYTES].to_vec();
         missing.extend_from_slice(&original[4 * TS_PACKET_BYTES..]);
-        assert_eq!(parse(&missing).unwrap_err(), TsError::Continuity);
+        assert_eq!(parse(&missing).err(), Some(TsError::Continuity));
         let mut reordered = original.clone();
         reordered[3 * TS_PACKET_BYTES..4 * TS_PACKET_BYTES]
             .copy_from_slice(&original[4 * TS_PACKET_BYTES..5 * TS_PACKET_BYTES]);
-        assert_eq!(parse(&reordered).unwrap_err(), TsError::Continuity);
-        assert_eq!(parse(&original).unwrap().elementary_stream(), AVC);
+        assert_eq!(parse(&reordered).err(), Some(TsError::Continuity));
+        assert_eq!(parse(&original)?.elementary_stream(), AVC);
+        Ok(())
     }
     #[test]
-    fn adaptation_only_pcr_packets_do_not_increment_continuity() {
-        let original = stream(AVC, 0x1b);
+    fn adaptation_only_pcr_packets_do_not_increment_continuity() -> TestResult {
+        let original = stream(AVC, 0x1b)?;
         let mut adaptation = vec![0xff; TS_PACKET_BYTES];
         adaptation[..12].copy_from_slice(&[0x47, 1, 0, 0x20, 183, 0x10, 0, 0, 0, 0, 0x7e, 0]);
         let mut bytes = original[..3 * TS_PACKET_BYTES].to_vec();
         bytes.extend_from_slice(&adaptation);
         bytes.extend_from_slice(&original[3 * TS_PACKET_BYTES..]);
-        assert_eq!(parse(&bytes).unwrap().elementary_stream(), AVC);
+        assert_eq!(parse(&bytes)?.elementary_stream(), AVC);
         bytes[3 * TS_PACKET_BYTES + 3] = 0x21;
-        assert_eq!(parse(&bytes).unwrap_err(), TsError::Continuity);
+        assert_eq!(parse(&bytes).err(), Some(TsError::Continuity));
+        Ok(())
     }
     #[test]
-    fn transport_errors_scrambling_discontinuity_and_bad_adaptation_refuse() {
-        let original = stream(&AVC[..20], 0x1b);
+    fn transport_errors_scrambling_discontinuity_and_bad_adaptation_refuse() -> TestResult {
+        let original = stream(&AVC[..20], 0x1b)?;
         let offset = 2 * TS_PACKET_BYTES;
         for (index, mask, error) in [
             (1, 0x80, TsError::TransportError),
@@ -1317,33 +1338,35 @@ mod tests {
         ] {
             let mut bytes = original.clone();
             bytes[offset + index] |= mask;
-            assert_eq!(parse(&bytes).unwrap_err(), error);
+            assert_eq!(parse(&bytes).err(), Some(error));
         }
         let mut bytes = original.clone();
         bytes[offset + 4] = 183;
-        assert_eq!(parse(&bytes).unwrap_err(), TsError::Packet);
+        assert_eq!(parse(&bytes).err(), Some(TsError::Packet));
         let mut bytes = original;
         bytes[offset + 6] = 0;
-        assert_eq!(parse(&bytes).unwrap_err(), TsError::Packet);
+        assert_eq!(parse(&bytes).err(), Some(TsError::Packet));
+        Ok(())
     }
     #[test]
-    fn selected_video_requires_preceding_complete_tables_and_a_pes_start() {
-        let original = stream(AVC, 0x1b);
+    fn selected_video_requires_preceding_complete_tables_and_a_pes_start() -> TestResult {
+        let original = stream(AVC, 0x1b)?;
         let mut late = original[2 * TS_PACKET_BYTES..3 * TS_PACKET_BYTES].to_vec();
         late.extend_from_slice(&original[..2 * TS_PACKET_BYTES]);
         late.extend_from_slice(&original[3 * TS_PACKET_BYTES..]);
-        assert_eq!(parse(&late).unwrap_err(), TsError::MissingTables);
+        assert_eq!(parse(&late).err(), Some(TsError::MissingTables));
         assert_eq!(
-            parse(&original[2 * TS_PACKET_BYTES..]).unwrap_err(),
-            TsError::MissingTables
+            parse(&original[2 * TS_PACKET_BYTES..]).err(),
+            Some(TsError::MissingTables)
         );
         let mut missing_start = original;
         missing_start[2 * TS_PACKET_BYTES + 1] &= !0x40;
-        assert_eq!(parse(&missing_start).unwrap_err(), TsError::Pes);
-        assert_eq!(parse(&tables(0x1b)).unwrap_err(), TsError::MissingVideo);
+        assert_eq!(parse(&missing_start).err(), Some(TsError::Pes));
+        assert_eq!(parse(&tables(0x1b)).err(), Some(TsError::MissingVideo));
+        Ok(())
     }
     #[test]
-    fn ambiguous_program_and_video_selections_require_explicit_choices() {
+    fn ambiguous_program_and_video_selections_require_explicit_choices() -> TestResult {
         let mut bytes = psi(0, &pat(&[(1, PMT_PID), (2, PMT_PID + 1)]), 0);
         bytes.extend(psi(
             PMT_PID + 1,
@@ -1352,16 +1375,16 @@ mod tests {
         ));
         bytes.extend(packetize(
             VIDEO_PID,
-            &pes_bytes(HEVC, None, None, true),
+            &pes_bytes(HEVC, None, None, true)?,
             0,
             184,
         ));
-        assert_eq!(parse(&bytes).unwrap_err(), TsError::Selection);
+        assert_eq!(parse(&bytes).err(), Some(TsError::Selection));
         let selected = TsSelection {
             program: Some(2),
             video_pid: Some(VIDEO_PID),
         };
-        let video = MpegTsVideo::parse(&bytes, selected, TsLimits::default()).unwrap();
+        let video = MpegTsVideo::parse(&bytes, selected, TsLimits::default())?;
         assert_eq!(video.codec(), VideoCodec::Hevc);
         assert_eq!(video.program(), 2);
         assert_eq!(video.elementary_stream(), HEVC);
@@ -1374,14 +1397,15 @@ mod tests {
                 },
                 TsLimits::default()
             )
-            .unwrap_err(),
-            TsError::Selection
+            .err(),
+            Some(TsError::Selection)
         );
+        Ok(())
     }
     #[test]
-    fn changed_tables_future_tables_and_multisection_tables_refuse() {
+    fn changed_tables_future_tables_and_multisection_tables_refuse() -> TestResult {
         for pid in [0, PMT_PID] {
-            let mut bytes = stream(AVC, 0x1b);
+            let mut bytes = stream(AVC, 0x1b)?;
             let mut changed = if pid == 0 {
                 pat(&[(1, PMT_PID)])
             } else {
@@ -1390,14 +1414,15 @@ mod tests {
             changed[5] += 2;
             refresh_crc(&mut changed, true);
             bytes.extend(psi(pid, &changed, 1));
-            assert_eq!(parse(&bytes).unwrap_err(), TsError::ProgramChanged);
+            assert_eq!(parse(&bytes).err(), Some(TsError::ProgramChanged));
         }
         for (index, value) in [(5, 0xc0), (6, 1), (7, 1)] {
             let mut table = pat(&[(1, PMT_PID)]);
             table[index] = value;
             refresh_crc(&mut table, true);
-            assert_eq!(parse(&psi(0, &table, 0)).unwrap_err(), TsError::Unsupported);
+            assert_eq!(parse(&psi(0, &table, 0)).err(), Some(TsError::Unsupported));
         }
+        Ok(())
     }
     #[test]
     fn selected_conditional_access_and_malformed_descriptors_refuse() {
@@ -1407,38 +1432,39 @@ mod tests {
         refresh_crc(&mut table, true);
         let mut bytes = psi(0, &pat(&[(1, PMT_PID)]), 0);
         bytes.extend(psi(PMT_PID, &table, 0));
-        assert_eq!(parse(&bytes).unwrap_err(), TsError::Scrambled);
+        assert_eq!(parse(&bytes).err(), Some(TsError::Scrambled));
         table[18] = 255;
         refresh_crc(&mut table, true);
         let mut bytes = psi(0, &pat(&[(1, PMT_PID)]), 0);
         bytes.extend(psi(PMT_PID, &table, 0));
-        assert_eq!(parse(&bytes).unwrap_err(), TsError::Psi);
+        assert_eq!(parse(&bytes).err(), Some(TsError::Psi));
     }
     #[test]
-    fn truncated_packets_tables_and_declared_pes_lengths_refuse() {
-        let original = stream(AVC, 0x1b);
+    fn truncated_packets_tables_and_declared_pes_lengths_refuse() -> TestResult {
+        let original = stream(AVC, 0x1b)?;
         assert_eq!(
-            parse(&original[..original.len() - 1]).unwrap_err(),
-            TsError::Truncated
+            parse(&original[..original.len() - 1]).err(),
+            Some(TsError::Truncated)
         );
         assert_eq!(
-            parse(&original[..original.len() - TS_PACKET_BYTES]).unwrap_err(),
-            TsError::Truncated
+            parse(&original[..original.len() - TS_PACKET_BYTES]).err(),
+            Some(TsError::Truncated)
         );
         let section = pat(&[(1, PMT_PID)]);
         let mut payload = vec![0];
         payload.extend_from_slice(&section[..10]);
         assert_eq!(
-            parse(&packet(0, true, 0, &payload)).unwrap_err(),
-            TsError::Truncated
+            parse(&packet(0, true, 0, &payload)).err(),
+            Some(TsError::Truncated)
         );
         let mut trailing = original;
         trailing.extend(packet(0, true, 1, &payload));
-        assert_eq!(parse(&trailing).unwrap_err(), TsError::Truncated);
+        assert_eq!(parse(&trailing).err(), Some(TsError::Truncated));
+        Ok(())
     }
     #[test]
-    fn timestamp_markers_header_lengths_and_pes_flags_are_checked() {
-        let original = pes_bytes(&AVC[..20], Some(123), Some(122), true);
+    fn timestamp_markers_header_lengths_and_pes_flags_are_checked() -> TestResult {
+        let original = pes_bytes(&AVC[..20], Some(123), Some(122), true)?;
         for (index, value, expected) in [
             (9, 0x20, TsError::Pes),
             (11, 0, TsError::Pes),
@@ -1451,12 +1477,13 @@ mod tests {
             payload[index] = value;
             let mut bytes = tables(0x1b);
             bytes.extend(packetize(VIDEO_PID, &payload, 0, 184));
-            assert_eq!(parse(&bytes).unwrap_err(), expected);
+            assert_eq!(parse(&bytes).err(), Some(expected));
         }
+        Ok(())
     }
     #[test]
-    fn all_resource_limits_and_cancellation_are_enforced() {
-        let original = stream(AVC, 0x1b);
+    fn all_resource_limits_and_cancellation_are_enforced() -> TestResult {
+        let original = stream(AVC, 0x1b)?;
         let baseline = TsLimits::default();
         for limits in [
             TsLimits {
@@ -1485,15 +1512,15 @@ mod tests {
             },
         ] {
             assert_eq!(
-                MpegTsVideo::parse(&original, TsSelection::default(), limits).unwrap_err(),
-                TsError::Limit
+                MpegTsVideo::parse(&original, TsSelection::default(), limits).err(),
+                Some(TsError::Limit)
             );
         }
         let mut two = original.clone();
         let count = original.len() / TS_PACKET_BYTES - 2;
         two.extend(packetize(
             VIDEO_PID,
-            &pes_bytes(&AVC[..20], None, None, true),
+            &pes_bytes(&AVC[..20], None, None, true)?,
             count as u8 & 15,
             184,
         ));
@@ -1506,8 +1533,8 @@ mod tests {
                     ..baseline
                 }
             )
-            .unwrap_err(),
-            TsError::Limit
+            .err(),
+            Some(TsError::Limit)
         );
         for stop in [0, 2, original.len() / TS_PACKET_BYTES + 2] {
             let mut calls = 0;
@@ -1523,7 +1550,7 @@ mod tests {
                     Ok(())
                 },
             );
-            assert_eq!(result.unwrap_err(), TsError::Cancelled);
+            assert_eq!(result.err(), Some(TsError::Cancelled));
         }
         assert_eq!(
             MpegTsVideo::parse(
@@ -1534,8 +1561,8 @@ mod tests {
                 },
                 baseline
             )
-            .unwrap_err(),
-            TsError::Configuration
+            .err(),
+            Some(TsError::Configuration)
         );
         assert_eq!(
             MpegTsVideo::parse(
@@ -1546,18 +1573,19 @@ mod tests {
                     ..baseline
                 }
             )
-            .unwrap_err(),
-            TsError::Configuration
+            .err(),
+            Some(TsError::Configuration)
         );
+        Ok(())
     }
     #[test]
-    fn interleaved_audio_and_null_packets_remain_original_source_only() {
-        let original = stream(AVC, 0x1b);
+    fn interleaved_audio_and_null_packets_remain_original_source_only() -> TestResult {
+        let original = stream(AVC, 0x1b)?;
         let mut bytes = original[..3 * TS_PACKET_BYTES].to_vec();
         bytes.extend(packet(VIDEO_PID + 1, true, 7, &[0x55; 184]));
         bytes.extend(packet(0x1fff, false, 13, &[0xff; 184]));
         bytes.extend_from_slice(&original[3 * TS_PACKET_BYTES..]);
-        let video = parse(&bytes).unwrap();
+        let video = parse(&bytes)?;
         assert_eq!(video.elementary_stream(), AVC);
         assert_eq!(
             video.packets_inspected(),
@@ -1567,13 +1595,14 @@ mod tests {
         let first = &video.payload_spans()[0];
         let second = &video.payload_spans()[1];
         assert!(second.source.start - first.source.end >= 2 * TS_PACKET_BYTES);
+        Ok(())
     }
     #[test]
     fn invalid_psi_pointers_and_all_retained_fixture_prefixes_are_bounded() {
         for payload in [vec![255, 0], vec![0, 0xff], vec![1, 0, 0]] {
             assert_eq!(
-                parse(&packet(0, true, 0, &payload)).unwrap_err(),
-                TsError::Psi
+                parse(&packet(0, true, 0, &payload)).err(),
+                Some(TsError::Psi)
             );
         }
         for fixture in [AVC_TS, HEVC_TS] {
@@ -1586,32 +1615,33 @@ mod tests {
     }
 
     #[test]
-    fn source_envelopes_include_only_required_original_extents() {
-        let bytes = stream(AVC, 0x1b);
-        let video = parse(&bytes).unwrap();
+    fn source_envelopes_include_only_required_original_extents() -> TestResult {
+        let bytes = stream(AVC, 0x1b)?;
+        let video = parse(&bytes)?;
         let first = &video.payload_spans()[0];
         let second = &video.payload_spans()[1];
         let range = first.elementary.end - 2..second.elementary.start + 3;
-        let envelope = video.source_envelope(range.clone()).unwrap();
+        let envelope = video.source_envelope(range.clone())?;
         assert_eq!(envelope, first.source.end - 2..second.source.start + 3);
         assert!(envelope.len() > range.len());
         assert_eq!(
-            video.source_envelope(0..1).unwrap(),
+            video.source_envelope(0..1)?,
             first.source.start..first.source.start + 1
         );
-        let last = video.payload_spans().last().unwrap();
+        let last = video.payload_spans().last().ok_or("missing payload span")?;
         let end = video.elementary_stream().len();
         assert_eq!(
-            video.source_envelope(end - 1..end).unwrap(),
+            video.source_envelope(end - 1..end)?,
             last.source.end - 1..last.source.end
         );
         assert_eq!(
-            video.source_envelope(0..0).unwrap_err(),
-            TsError::Configuration
+            video.source_envelope(0..0).err(),
+            Some(TsError::Configuration)
         );
         assert_eq!(
-            video.source_envelope(0..end + 1).unwrap_err(),
-            TsError::Configuration
+            video.source_envelope(0..end + 1).err(),
+            Some(TsError::Configuration)
         );
+        Ok(())
     }
 }

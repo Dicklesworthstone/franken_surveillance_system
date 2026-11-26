@@ -5,8 +5,10 @@ use super::*;
 const AVC: &[u8] = include_bytes!("../../../tests/fixtures/avc_i64.ts");
 const HEVC: &[u8] = include_bytes!("../../../tests/fixtures/hevc_i64.ts");
 
-fn video(bytes: &[u8]) -> MpegTsVideo<'_> {
-    MpegTsVideo::parse(bytes, TsSelection::default(), TsLimits::default()).unwrap()
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+fn video(bytes: &[u8]) -> Result<MpegTsVideo<'_>, TsError> {
+    MpegTsVideo::parse(bytes, TsSelection::default(), TsLimits::default())
 }
 
 fn reseal(bytes: &mut [u8]) {
@@ -16,18 +18,16 @@ fn reseal(bytes: &mut [u8]) {
 }
 
 #[test]
-fn avc_and_hevc_receipts_round_trip_and_reconstruct_exact_mapping() {
+fn avc_and_hevc_receipts_round_trip_and_reconstruct_exact_mapping() -> TestResult {
     for source in [AVC, HEVC] {
-        let parsed = video(source);
-        let receipt = TsExtractionReceipt::from_extraction(&parsed).unwrap();
-        let encoded = receipt.to_bytes().unwrap();
+        let parsed = video(source)?;
+        let receipt = TsExtractionReceipt::from_extraction(&parsed)?;
+        let encoded = receipt.to_bytes()?;
         assert!(encoded.len() <= MAX_RECEIPT_BYTES);
-        let loaded = TsExtractionReceipt::from_bytes(&encoded).unwrap();
+        let loaded = TsExtractionReceipt::from_bytes(&encoded)?;
         assert_eq!(loaded, receipt);
-        assert_eq!(loaded.to_bytes().unwrap(), encoded);
-        let reconstructed = loaded
-            .verify_with_checkpoint(source, &mut || Ok(()))
-            .unwrap();
+        assert_eq!(loaded.to_bytes()?, encoded);
+        let reconstructed = loaded.verify_with_checkpoint(source, &mut || Ok(()))?;
         assert_eq!(reconstructed.source(), source);
         assert_eq!(
             reconstructed.elementary_stream(),
@@ -59,36 +59,36 @@ fn avc_and_hevc_receipts_round_trip_and_reconstruct_exact_mapping() {
             parsed.payload_spans().len() as u64
         );
     }
+    Ok(())
 }
 
 #[test]
-fn original_nonvideo_bytes_are_part_of_custody() {
+fn original_nonvideo_bytes_are_part_of_custody() -> TestResult {
     let mut source = AVC.to_vec();
     let mut null = [0xff; TS_PACKET_BYTES];
     null[..4].copy_from_slice(&[0x47, 0x1f, 0xff, 0x10]);
     source.extend_from_slice(&null);
-    let parsed = video(&source);
-    let receipt = TsExtractionReceipt::from_extraction(&parsed).unwrap();
+    let parsed = video(&source)?;
+    let receipt = TsExtractionReceipt::from_extraction(&parsed)?;
     let original_elementary = parsed.elementary_stream().to_vec();
-    source.last_mut().map(|byte| *byte ^= 1).unwrap();
-    let changed = video(&source);
+    *source.last_mut().ok_or("empty source")? ^= 1;
+    let changed = video(&source)?;
     assert_eq!(changed.elementary_stream(), original_elementary);
     assert_eq!(
         changed.packets_inspected() as u64,
         receipt.packets_inspected()
     );
-    assert_eq!(
-        receipt
-            .verify_with_checkpoint(&source, &mut || Ok(()))
-            .unwrap_err(),
-        TsError::Receipt
-    );
+    assert!(matches!(
+        receipt.verify_with_checkpoint(&source, &mut || Ok(())),
+        Err(TsError::Receipt)
+    ));
+    Ok(())
 }
 
 #[test]
-fn selection_and_actual_parser_limits_are_bound_without_changing_media() {
-    let automatic = video(AVC);
-    let original = TsExtractionReceipt::from_extraction(&automatic).unwrap();
+fn selection_and_actual_parser_limits_are_bound_without_changing_media() -> TestResult {
+    let automatic = video(AVC)?;
+    let original = TsExtractionReceipt::from_extraction(&automatic)?;
     let selection = TsSelection {
         program: Some(automatic.program()),
         video_pid: Some(automatic.video_pid()),
@@ -98,21 +98,22 @@ fn selection_and_actual_parser_limits_are_bound_without_changing_media() {
         max_packets: AVC.len() / TS_PACKET_BYTES,
         ..TsLimits::default()
     };
-    let explicit = MpegTsVideo::parse(AVC, selection, limits).unwrap();
-    let receipt = TsExtractionReceipt::from_extraction(&explicit).unwrap();
+    let explicit = MpegTsVideo::parse(AVC, selection, limits)?;
+    let receipt = TsExtractionReceipt::from_extraction(&explicit)?;
     assert_eq!(receipt.selection(), selection);
     assert_eq!(receipt.limits(), limits);
     assert_eq!(receipt.source_digest(), original.source_digest());
     assert_eq!(receipt.elementary_digest(), original.elementary_digest());
     assert_eq!(receipt.mapping_digest(), original.mapping_digest());
-    assert_ne!(receipt.to_bytes().unwrap(), original.to_bytes().unwrap());
+    assert_ne!(receipt.to_bytes()?, original.to_bytes()?);
     assert!(receipt.verify_with_checkpoint(AVC, &mut || Ok(())).is_ok());
+    Ok(())
 }
 
 #[test]
-fn current_resource_ceilings_only_narrow_historical_policy() {
-    let parsed = video(AVC);
-    let receipt = TsExtractionReceipt::from_extraction(&parsed).unwrap();
+fn current_resource_ceilings_only_narrow_historical_policy() -> TestResult {
+    let parsed = video(AVC)?;
+    let receipt = TsExtractionReceipt::from_extraction(&parsed)?;
     let exact = TsLimits {
         max_input_bytes: AVC.len(),
         max_packets: parsed.packets_inspected(),
@@ -122,9 +123,7 @@ fn current_resource_ceilings_only_narrow_historical_policy() {
         max_elementary_bytes: parsed.elementary_stream().len(),
         ..TsLimits::default()
     };
-    let result = receipt
-        .verify_bounded_with_checkpoint(AVC, exact, &mut || Ok(()))
-        .unwrap();
+    let result = receipt.verify_bounded_with_checkpoint(AVC, exact, &mut || Ok(()))?;
     assert_eq!(result.limits(), exact);
     assert_eq!(result.elementary_stream(), parsed.elementary_stream());
     for limits in [
@@ -153,65 +152,65 @@ fn current_resource_ceilings_only_narrow_historical_policy() {
             ..exact
         },
     ] {
-        assert_eq!(
-            receipt
-                .verify_bounded_with_checkpoint(AVC, limits, &mut || Ok(()))
-                .unwrap_err(),
-            TsError::Limit
-        );
+        assert!(matches!(
+            receipt.verify_bounded_with_checkpoint(AVC, limits, &mut || Ok(())),
+            Err(TsError::Limit)
+        ));
     }
     let mut forged = receipt.clone();
     forged.limits.max_input_bytes = 1;
-    assert_eq!(forged.to_bytes().unwrap_err(), TsError::Receipt);
+    assert_eq!(forged.to_bytes(), Err(TsError::Receipt));
+    Ok(())
 }
 
 #[test]
-fn malformed_unknown_truncated_and_noncanonical_encodings_refuse() {
-    let receipt = TsExtractionReceipt::from_extraction(&video(AVC)).unwrap();
-    let encoded = receipt.to_bytes().unwrap();
+fn malformed_unknown_truncated_and_noncanonical_encodings_refuse() -> TestResult {
+    let receipt = TsExtractionReceipt::from_extraction(&video(AVC)?)?;
+    let encoded = receipt.to_bytes()?;
     for end in 0..encoded.len() {
         assert_eq!(
-            TsExtractionReceipt::from_bytes(&encoded[..end]).unwrap_err(),
-            TsError::Receipt
+            TsExtractionReceipt::from_bytes(&encoded[..end]),
+            Err(TsError::Receipt)
         );
     }
     let mut corrupt = encoded.clone();
     corrupt[20] ^= 1;
     assert_eq!(
-        TsExtractionReceipt::from_bytes(&corrupt).unwrap_err(),
-        TsError::Receipt
+        TsExtractionReceipt::from_bytes(&corrupt),
+        Err(TsError::Receipt)
     );
     let mut unknown = encoded.clone();
     unknown[8 + RECEIPT_SCHEMA.len() - 1] = b'2';
     reseal(&mut unknown);
     assert_eq!(
-        TsExtractionReceipt::from_bytes(&unknown).unwrap_err(),
-        TsError::Receipt
+        TsExtractionReceipt::from_bytes(&unknown),
+        Err(TsError::Receipt)
     );
     let mut bad_bool = encoded.clone();
     bad_bool[8 + RECEIPT_SCHEMA.len()] = 2;
     reseal(&mut bad_bool);
     assert_eq!(
-        TsExtractionReceipt::from_bytes(&bad_bool).unwrap_err(),
-        TsError::Receipt
+        TsExtractionReceipt::from_bytes(&bad_bool),
+        Err(TsError::Receipt)
     );
     let mut extra = encoded[..encoded.len() - 32].to_vec();
     extra.push(0);
     extra.extend_from_slice(&[0; 32]);
     reseal(&mut extra);
     assert_eq!(
-        TsExtractionReceipt::from_bytes(&extra).unwrap_err(),
-        TsError::Receipt
+        TsExtractionReceipt::from_bytes(&extra),
+        Err(TsError::Receipt)
     );
     assert_eq!(
-        TsExtractionReceipt::from_bytes(&[0; MAX_RECEIPT_BYTES + 1]).unwrap_err(),
-        TsError::Receipt
+        TsExtractionReceipt::from_bytes(&[0; MAX_RECEIPT_BYTES + 1]),
+        Err(TsError::Receipt)
     );
+    Ok(())
 }
 
 #[test]
-fn well_formed_forged_claims_do_not_verify_against_the_source() {
-    let receipt = TsExtractionReceipt::from_extraction(&video(AVC)).unwrap();
+fn well_formed_forged_claims_do_not_verify_against_the_source() -> TestResult {
+    let receipt = TsExtractionReceipt::from_extraction(&video(AVC)?)?;
     let mut claims = Vec::new();
     let mut mapping = receipt.clone();
     mapping.mapping_digest = ContentDigest::sha256(b"other mapping");
@@ -226,32 +225,28 @@ fn well_formed_forged_claims_do_not_verify_against_the_source() {
     program.program += 1;
     claims.push(program);
     for claim in claims {
-        let encoded = claim.to_bytes().unwrap();
-        let loaded = TsExtractionReceipt::from_bytes(&encoded).unwrap();
-        assert_eq!(
-            loaded
-                .verify_with_checkpoint(AVC, &mut || Ok(()))
-                .unwrap_err(),
-            TsError::Receipt
-        );
+        let encoded = claim.to_bytes()?;
+        let loaded = TsExtractionReceipt::from_bytes(&encoded)?;
+        assert!(matches!(
+            loaded.verify_with_checkpoint(AVC, &mut || Ok(())),
+            Err(TsError::Receipt)
+        ));
     }
-    assert_eq!(
-        receipt
-            .verify_with_checkpoint(&AVC[..AVC.len() - 1], &mut || Ok(()))
-            .unwrap_err(),
-        TsError::Receipt
-    );
+    assert!(matches!(
+        receipt.verify_with_checkpoint(&AVC[..AVC.len() - 1], &mut || Ok(())),
+        Err(TsError::Receipt)
+    ));
+    Ok(())
 }
 
 #[test]
-fn cancellation_withholds_hashing_and_reconstruction_results() {
-    let parsed = video(AVC);
+fn cancellation_withholds_hashing_and_reconstruction_results() -> TestResult {
+    let parsed = video(AVC)?;
     let mut checkpoints = 0;
     let receipt = TsExtractionReceipt::from_extraction_with_checkpoint(&parsed, &mut || {
         checkpoints += 1;
         Ok(())
-    })
-    .unwrap();
+    })?;
     for stop in [0, 1, 2, checkpoints - 1] {
         let mut calls = 0;
         let result = TsExtractionReceipt::from_extraction_with_checkpoint(&parsed, &mut || {
@@ -261,15 +256,13 @@ fn cancellation_withholds_hashing_and_reconstruction_results() {
             calls += 1;
             Ok(())
         });
-        assert_eq!(result.unwrap_err(), TsError::Cancelled);
+        assert_eq!(result, Err(TsError::Cancelled));
     }
     let mut verify_checkpoints = 0;
-    receipt
-        .verify_with_checkpoint(AVC, &mut || {
-            verify_checkpoints += 1;
-            Ok(())
-        })
-        .unwrap();
+    receipt.verify_with_checkpoint(AVC, &mut || {
+        verify_checkpoints += 1;
+        Ok(())
+    })?;
     for stop in [0, 1, verify_checkpoints / 2, verify_checkpoints - 1] {
         let mut calls = 0;
         let result = receipt.verify_with_checkpoint(AVC, &mut || {
@@ -279,6 +272,7 @@ fn cancellation_withholds_hashing_and_reconstruction_results() {
             calls += 1;
             Ok(())
         });
-        assert_eq!(result.unwrap_err(), TsError::Cancelled);
+        assert!(matches!(result, Err(TsError::Cancelled)));
     }
+    Ok(())
 }
