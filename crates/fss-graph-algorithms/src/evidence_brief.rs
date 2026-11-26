@@ -305,9 +305,10 @@ pub fn explain_current_support(
     })
 }
 
-/// Availability-conditioned support over the same exact history projection.
 pub mod availability {
     #![forbid(unsafe_code)]
+    //! Availability-conditioned support over the same exact history projection.
+    //!
     //! Availability-conditioned paths through exact retained event support.
     //!
     //! A verified-reference path is not a proof of the event, an AND/OR evidence

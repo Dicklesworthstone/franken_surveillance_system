@@ -207,7 +207,9 @@ pub fn centrality_family(
                 for &(v, arc_idx) in &preds[w as usize] {
                     meter.tick("dependency_updates")?;
                     let sv = sigma[v as usize];
-                    let contrib = (sv * (u128::from(SCALE_PPB) + dw)) / sw;
+                    let Some(contrib) = (sv * (u128::from(SCALE_PPB) + dw)).checked_div(sw) else {
+                        continue;
+                    };
                     delta_ppb[v as usize] = delta_ppb[v as usize].saturating_add(contrib);
                     edge_betweenness[arc_idx as usize] =
                         edge_betweenness[arc_idx as usize].saturating_add(contrib);

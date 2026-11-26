@@ -1797,13 +1797,13 @@ fn resize_bilinear_plane(
     }
     let mut out = Vec::with_capacity(dst_w * dst_h);
     for dy in 0..dst_h {
-        let sy_raw = ((2 * dy as u64 + 1) * (src_h as u64) << 16) / (2 * dst_h as u64);
+        let sy_raw = (((2 * dy as u64 + 1) * (src_h as u64)) << 16) / (2 * dst_h as u64);
         let sy = sy_raw.saturating_sub(1 << 15);
         let y0 = ((sy >> 16) as usize).min(src_h - 1);
         let y1 = (y0 + 1).min(src_h - 1);
         let fy = sy & 0xFFFF;
         for dx in 0..dst_w {
-            let sx_raw = ((2 * dx as u64 + 1) * (src_w as u64) << 16) / (2 * dst_w as u64);
+            let sx_raw = (((2 * dx as u64 + 1) * (src_w as u64)) << 16) / (2 * dst_w as u64);
             let sx = sx_raw.saturating_sub(1 << 15);
             let x0 = ((sx >> 16) as usize).min(src_w - 1);
             let x1 = (x0 + 1).min(src_w - 1);
@@ -1835,7 +1835,7 @@ fn resize_bilinear_rgb(
     let mut r_plane = Vec::with_capacity(count);
     let mut g_plane = Vec::with_capacity(count);
     let mut b_plane = Vec::with_capacity(count);
-    for px in src.chunks_exact(3) {
+    for px in src.as_chunks::<3>().0 {
         r_plane.push(px[0]);
         g_plane.push(px[1]);
         b_plane.push(px[2]);
@@ -1854,7 +1854,7 @@ fn resize_bilinear_rgb(
 
 fn bt601_rgb_to_luma(rgb: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(rgb.len() / 3);
-    for px in rgb.chunks_exact(3) {
+    for px in rgb.as_chunks::<3>().0 {
         let val =
             (u32::from(px[0]) * 77 + u32::from(px[1]) * 150 + u32::from(px[2]) * 29 + 128) >> 8;
         out.push(val.min(255) as u8);
