@@ -849,13 +849,13 @@ pub(super) fn projection_current(
     let Some(assessment) = revision.assessment() else {
         return Ok(criterion.baseline_anchor == snapshot.anchor);
     };
-    if let Some(retained) = &assessment.episode {
-        if episode.as_ref().is_none_or(|current| {
+    if let Some(retained) = &assessment.episode
+        && episode.as_ref().is_none_or(|current| {
             current.record_digest != retained.record_digest
                 || current.publication_root != retained.publication_root
-        }) {
-            return Err(MissionError::InvalidProof);
-        }
+        })
+    {
+        return Err(MissionError::InvalidProof);
     }
     // An immutable episode may be newer than this view. Verify its custody above, then
     // classify the retained assessment as historical before comparing receipts across times.
@@ -921,13 +921,12 @@ pub fn execute(
     if plan_id.is_empty() || plan_id.len() > PLAN_ID_LIMIT || !plan_id.starts_with("plan:") {
         return Err(MissionError::Contract(ContractError::InvalidIdentifier));
     }
-    if let MissionAction::Assess { expected, .. } = &request.action {
-        if expected.algorithm() != DigestAlgorithm::Sha256
+    if let MissionAction::Assess { expected, .. } = &request.action
+        && (expected.algorithm() != DigestAlgorithm::Sha256
             || expected.bytes() == [0; 32]
-            || expected.is_laboratory()
-        {
-            return Err(MissionError::Contract(ContractError::InvalidDigest));
-        }
+            || expected.is_laboratory())
+    {
+        return Err(MissionError::Contract(ContractError::InvalidDigest));
     }
     let limits = OrientLimits::default();
     let history = DeploymentHistory::read(root, &limits).map_err(DeploymentSessionError::from)?;

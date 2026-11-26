@@ -458,7 +458,7 @@ fn append_fence(
     let anchor = owner
         .append(batch)
         .map_err(|_| BackupError::RecoveryRequired("restore_fence_append"))?;
-    drop(owner);
+    let _ = owner;
     writer.check()?;
     let root = ledger.journal_root();
     Ok((publisher, ledger, anchor, root, journal_pin))

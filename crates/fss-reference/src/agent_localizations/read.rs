@@ -27,7 +27,7 @@ fn identity(text: &str) -> Result<ContentDigest, LocalizationsQueryError> {
     {
         return Err(LocalizationsQueryError::InvalidRecord);
     }
-    let digest = ContentDigest::parse(&format!("sha256:{hex}"))
+    let digest = ContentDigest::parse(format!("sha256:{hex}"))
         .map_err(|_| LocalizationsQueryError::InvalidRecord)?;
     if digest.bytes() == [0; 32] {
         return Err(LocalizationsQueryError::InvalidRecord);

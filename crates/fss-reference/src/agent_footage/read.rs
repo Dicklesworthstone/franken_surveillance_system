@@ -240,13 +240,11 @@ impl<'a> Index<'a> {
                 .as_str()
                 .strip_prefix("batch:file-import:")
                 .and_then(|v| v.split_once(':'))
-            {
-                if suffix
+                && suffix
                     .strip_prefix('c')
                     .is_some_and(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
-                {
-                    result.capsules.entry(identity).or_default().push(batch);
-                }
+            {
+                result.capsules.entry(identity).or_default().push(batch);
             }
             for delta in &batch.deltas {
                 if !result.latest.contains_key(delta.object_id.as_str())
@@ -523,16 +521,15 @@ fn import_rows(
                     return invalid();
                 }
                 initial = true;
-            } else if delta.family == "sensor_capsule" {
-                if delta.plane != Plane::Authority
+            } else if delta.family == "sensor_capsule"
+                && (delta.plane != Plane::Authority
                     || delta.prior_generation.is_some()
                     || delta.new_generation != 1
                     || !batch.children.contains(&delta.payload_digest)
                     || !held.contains(&delta.payload_digest)
-                    || capsules.insert(delta.object_id.as_str(), delta).is_some()
-                {
-                    return invalid();
-                }
+                    || capsules.insert(delta.object_id.as_str(), delta).is_some())
+            {
+                return invalid();
             }
         }
     }

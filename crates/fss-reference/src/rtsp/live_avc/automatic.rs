@@ -6,7 +6,7 @@
 //! retains credentials. Owners still schedule readiness/deadlines and retain every
 //! wire/media/retirement output before polling again.
 
-mod control;
+pub(in crate::rtsp) mod control;
 /// Separately granted, finite reconnection using fresh native owners and generations.
 pub mod reconnect;
 

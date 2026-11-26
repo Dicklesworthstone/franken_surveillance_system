@@ -812,8 +812,8 @@ impl ReferenceMissionStore {
         // A source prefix already observed by this owner is an independent custody pin. A
         // shorter or replaced valid journal cannot masquerade as fresh missing evidence.
         // Exact retained retries above still return their immutable historical result.
-        if let Some(previous) = &head.assessment {
-            if facts.anchor.site_lineage != previous.anchor.site_lineage
+        if let Some(previous) = &head.assessment
+            && (facts.anchor.site_lineage != previous.anchor.site_lineage
                 || facts.anchor.ledger_epoch != previous.anchor.ledger_epoch
                 || facts.anchor.commit_sequence < previous.anchor.commit_sequence
                 || (facts.anchor.commit_sequence == previous.anchor.commit_sequence
@@ -821,10 +821,9 @@ impl ReferenceMissionStore {
                 || (previous.effect_journal_present && !facts.effect_journal_present)
                 || facts.effect_record_count < previous.effect_record_count
                 || (facts.effect_record_count == previous.effect_record_count
-                    && facts.effect_journal_root != previous.effect_journal_root)
-            {
-                return Err(MissionError::ScopeMismatch);
-            }
+                    && facts.effect_journal_root != previous.effect_journal_root))
+        {
+            return Err(MissionError::ScopeMismatch);
         }
         if head.digest != expected_head {
             return Err(MissionError::Conflict);

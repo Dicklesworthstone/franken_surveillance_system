@@ -79,10 +79,9 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Observation, WebhookRetentionError>
     }
     if let WebhookOutcome::ReceiverAccepted(status) | WebhookOutcome::ReceiverStatus(status) =
         outcome
+        && (sent != request.len() || wire::response(response) != Ok(Some(status)))
     {
-        if sent != request.len() || wire::response(response) != Ok(Some(status)) {
-            return Err(WebhookRetentionError::Invalid);
-        }
+        return Err(WebhookRetentionError::Invalid);
     }
     Ok(Observation {
         intent,

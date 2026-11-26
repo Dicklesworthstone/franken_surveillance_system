@@ -703,13 +703,12 @@ fn execute(
             {
                 return Err(SupervisionSessionError::ChangedAuthority);
             }
-            if let SupervisionAction::Acknowledge(receipt) = action {
-                if pending
+            if let SupervisionAction::Acknowledge(receipt) = action
+                && pending
                     .as_ref()
                     .is_none_or(|pending| pending.receipt() != receipt)
-                {
-                    return Err(SupervisionSessionError::InvalidRequest);
-                }
+            {
+                return Err(SupervisionSessionError::InvalidRequest);
             }
             admit(control, &binding, SupervisionSessionBoundary::ReserveRead)?;
             state = journal

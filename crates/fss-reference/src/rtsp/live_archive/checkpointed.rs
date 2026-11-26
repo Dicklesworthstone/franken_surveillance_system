@@ -11,11 +11,9 @@ use crate::rtsp::recording_archive::checkpoint::write_ahead::{
     ArchiveCheckpoint, CheckpointBarrier, CheckpointedArchiveProgress,
 };
 
-// Compile the same pure sequencer privately for both native ownership paths. No public
+// Share the pure sequencer privately inside crate::rtsp for both native ownership paths. No public
 // injection API or alternate control implementation can bypass either owner's admission.
-#[path = "../live_avc/automatic/control.rs"]
-mod automatic_control;
-use automatic_control::{Action, ControlDriver};
+use crate::rtsp::live_avc::automatic::control::{Action, ControlDriver};
 
 /// Original terminal source/network/archive ownership plus the exact recovery candidates.
 /// Pins alone are neither durable publication receipts nor current disclosure authority.

@@ -1200,17 +1200,16 @@ pub fn validate_config(config: &PullPointConfig) -> Result<(), PullPointError> {
     {
         return Err(PullPointError::Configuration);
     }
-    if let Some(auth) = &config.auth {
-        if auth.expected_realm.is_empty()
+    if let Some(auth) = &config.auth
+        && (auth.expected_realm.is_empty()
             || auth.expected_realm.len() > 512
             || !auth
                 .expected_realm
                 .bytes()
                 .all(|byte| (32..127).contains(&byte))
-            || auth.policy.allow_legacy_no_qop && !auth.policy.allow_legacy_md5
-        {
-            return Err(PullPointError::Configuration);
-        }
+            || auth.policy.allow_legacy_no_qop && !auth.policy.allow_legacy_md5)
+    {
+        return Err(PullPointError::Configuration);
     }
     Ok(())
 }

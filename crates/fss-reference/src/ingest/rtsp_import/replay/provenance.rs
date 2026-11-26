@@ -647,7 +647,7 @@ fn selected_digest(
         .strip_prefix(GENERATION)
         .filter(|v| v.len() == 64)
         .ok_or_else(|| corrupt("replay adapter generation"))?;
-    Ok(Some(ContentDigest::parse(&format!("sha256:{value}"))?))
+    Ok(Some(ContentDigest::parse(format!("sha256:{value}"))?))
 }
 fn live(
     deployment: &dyn RetainedSource,

@@ -412,14 +412,12 @@ fn verify_history_binding(
             result_digest,
             ..
         } = EffectJournalTransition::from_canonical_bytes(record.payload())?
+            && operation_id == prepared.intent.operation_id
+            && next == expected
+            && result_digest == Some(digest)
+            && now >= TimestampNs(i128::from(observation.last_admission_ns))
         {
-            if operation_id == prepared.intent.operation_id
-                && next == expected
-                && result_digest == Some(digest)
-                && now >= TimestampNs(i128::from(observation.last_admission_ns))
-            {
-                return Ok(true);
-            }
+            return Ok(true);
         }
     }
     Ok(false)

@@ -122,7 +122,7 @@ pub fn query_retained_replay_time(
         .strip_prefix(GENERATION)
         .ok_or_else(|| corrupt("retained replay query origin generation"))?;
     let proof_digest =
-        ContentDigest::parse(&format!("sha256:{suffix}")).map_err(FileIngestError::from)?;
+        ContentDigest::parse(format!("sha256:{suffix}")).map_err(FileIngestError::from)?;
     let mut remaining = query
         .limits
         .max_source_bytes

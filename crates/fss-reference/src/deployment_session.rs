@@ -1929,8 +1929,8 @@ pub fn open_session(
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(error) => return Err(io_failure("session journal lookup", &error)),
         };
-    if let Some(journal) = existing_journal.as_mut() {
-        if let Some(opened) = opening_retry::resume_if_present(
+    if let Some(journal) = existing_journal.as_mut()
+        && let Some(opened) = opening_retry::resume_if_present(
             root,
             journal,
             &snapshot,
@@ -1939,9 +1939,9 @@ pub fn open_session(
             request_digest,
             &limits,
             now,
-        )? {
-            return Ok(opened);
-        }
+        )?
+    {
+        return Ok(opened);
     }
     let mission_digest = mission.digest();
     let orientation = orient_bound(

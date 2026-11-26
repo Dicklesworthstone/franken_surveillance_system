@@ -289,7 +289,7 @@ impl Source<'_> {
                     &io,
                 );
                 let failure = io.error();
-                drop(io);
+                let _ = io;
                 raw.map_err(|_| failure.unwrap_or(Error::Storage))?
             }
         };
@@ -378,7 +378,7 @@ impl VerifiedCampaignHistory {
             WriterDetectionOptions::default(),
         );
         let failure = io.error();
-        drop(io);
+        let _ = io;
         // The common classifier may represent a failed underlying read as a broken object.
         // A current denial/budget refusal must remain that refusal, never corruption or success.
         if let Some(error) = failure {

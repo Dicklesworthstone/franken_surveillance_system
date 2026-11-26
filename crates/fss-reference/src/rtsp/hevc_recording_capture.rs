@@ -754,10 +754,10 @@ pub mod live {
             match self.capture.poll(now) {
                 Ok(HevcCapturePoll::Pending { .. }) => {}
                 Ok(event) => {
-                    if let HevcCapturePoll::Receiver(source) = &event {
-                        if let Some(control) = control(source) {
-                            self.next = Some(control);
-                        }
+                    if let HevcCapturePoll::Receiver(source) = &event
+                        && let Some(control) = control(source)
+                    {
+                        self.next = Some(control);
                     }
                     let terminal = matches!(
                         &event,
