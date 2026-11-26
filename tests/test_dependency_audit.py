@@ -580,6 +580,37 @@ members = ["crates/crate-a"]
         bad_findings = [f for f in report_bad["findings"] if f["code"] == "DEP-AUD-022"]
         self.assertTrue(any("foreign production command" in f.get("message", "") for f in bad_findings))
 
+    def test_foreign_media_model_binding_case_sensitive_crate_tokens(self) -> None:
+        """Lowercase foreign binding tokens (opencv/ort/pyo3) fail DEP-AUD-022;
+        pure-Rust PascalCase camera distortion enum variants (e.g. OpenCv) do not false-positive."""
+        root_cargo = """[workspace]
+resolver = "3"
+members = ["crates/crate-a"]
+"""
+        (self.root / "Cargo.toml").write_text(root_cargo, encoding="utf-8")
+        make_valid_crate(self.root / "crates" / "crate-a", "crate-a")
+
+        model_src = self.root / "crates" / "crate-a" / "src" / "camera_model.rs"
+        model_src.write_text(
+            "#![forbid(unsafe_code)]\npub enum ColmapCameraModel { Pinhole, OpenCv }\n",
+            encoding="utf-8",
+        )
+        report_ok, rc_ok = dependency_audit.audit_workspace(self.root, self.policy_path)
+        self.assertEqual(rc_ok, 0, f"Pure-Rust OpenCv enum variant must not false-positive: {report_ok.get('findings')}")
+
+        for token in ("use opencv::core::Mat;", "use ort::session::Session;"):
+            bad_src = self.root / "crates" / "crate-a" / "src" / "foreign_binding.rs"
+            bad_src.write_text(f"#![forbid(unsafe_code)]\n{token}\n", encoding="utf-8")
+            report_bad, rc_bad = dependency_audit.audit_workspace(self.root, self.policy_path)
+            self.assertEqual(rc_bad, 1, f"Expected DEP-AUD-022 rejection for {token}")
+            self.assertTrue(
+                any(
+                    f["code"] == "DEP-AUD-022" and f["params"].get("label") == "foreign media/model binding"
+                    for f in report_bad["findings"]
+                ),
+                report_bad["findings"],
+            )
+
     def test_property_monotonic_violation(self) -> None:
         root_cargo = """[workspace]
 resolver = "3"

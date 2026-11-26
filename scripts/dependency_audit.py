@@ -1939,7 +1939,7 @@ def rust_source_audit(findings: list[Finding], root: Path = ROOT, manifests: lis
         "native link attribute": re.compile(r"#\s*\[\s*link\s*\("),
         "dynamic loading": re.compile(r"\b(?:libloading|dlopen|LoadLibrary)\b"),
         "second async runtime": re.compile(r"\b(?:tokio|async_std|async-std|smol|glommio|monoio)\b"),
-        "foreign media/model binding": re.compile(r"\b(?:pyo3|opencv|ffmpeg_next|gstreamer|onnxruntime|ort|tch)\b", re.I),
+        "foreign media/model binding": re.compile(r"\b(?:pyo3|opencv|ffmpeg_next|gstreamer|onnxruntime|ort|tch)\b"),
         "foreign production command": re.compile(r"Command::new\s*\(\s*\"(?:ffmpeg|ffprobe|python|python3|node)\""),
     }
     for path in rust_files:

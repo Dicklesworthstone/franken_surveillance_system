@@ -43,7 +43,7 @@ fss-tensor = { path = "../fss-tensor" }
 fss-tutk = { path = "../fss-tutk" }
 fss-tuya = { path = "../fss-tuya" }
 fss-twin = { path = "../fss-twin" }
-zeroize = "=1.9.1"
+zeroize = { version = "=1.9.1", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
 fss-core = { path = "../fss-core", features = ["test-support"] }
