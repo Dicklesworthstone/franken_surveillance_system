@@ -2,11 +2,22 @@
 
 use super::*;
 use std::collections::VecDeque;
+use std::path::PathBuf;
+
+fn test_parent() -> PathBuf {
+    std::fs::canonicalize(std::env::temp_dir()).expect("canonical temp dir")
+}
+
+fn test_path(name: &str) -> String {
+    test_parent().join(name).to_string_lossy().into_owned()
+}
 
 fn args() -> Vec<OsString> {
+    let root = test_path("fss-reconnect-test-archive");
+    let pins = test_path("fss-reconnect-test-pins");
     let mut input: Vec<_> = [
-        ("--root", "/owner/private/archive"),
-        ("--pins", "/owner/private/pins"),
+        ("--root", root.as_str()),
+        ("--pins", pins.as_str()),
         ("--peer", "127.0.0.1:8554"),
         ("--authority", "camera.test:8554"),
         ("--presentation", "/camera/main"),
@@ -48,7 +59,8 @@ fn set(input: &mut Vec<OsString>, key: &str, value: &str) {
 
 fn history_args() -> Vec<OsString> {
     let mut input = args();
-    set(&mut input, "--history-root", "/owner/private/history");
+    let history = test_path("fss-reconnect-test-history");
+    set(&mut input, "--history-root", &history);
     input
 }
 
@@ -81,12 +93,14 @@ fn history_grant_changes_outer_approval_without_rewriting_any_child() {
     for (a, b) in legacy.attempts.iter().zip(&retained.attempts) {
         assert_eq!(a.digest().unwrap(), b.digest().unwrap());
     }
+    let expected_history = test_parent().join("fss-reconnect-test-history");
     assert_eq!(
         retained.output_paths().unwrap().last().unwrap(),
-        &Path::new("/owner/private/history")
+        &expected_history
     );
+    let another_history = test_path("fss-reconnect-test-another-history");
     for (key, value) in [
-        ("--history-root", "/owner/private/another-history"),
+        ("--history-root", another_history.as_str()),
         ("--history-max-records", "32"),
         ("--history-object-bytes", "131072"),
         ("--history-max-scan-entries", "2048"),
@@ -114,16 +128,20 @@ fn history_parser_refuses_partial_overflow_duplicate_and_overlapping_grants() {
     let mut input = args();
     set(&mut input, "--history-work", "10");
     assert!(ReconnectPlan::parse(&input).is_err());
+    let parent = test_parent();
+    let traverse = format!("{}/../fss-reconnect-test-history", parent.display());
+    let overlap_archive = test_path("fss-reconnect-test-archive.attempt-0002");
+    let overlap_pins = test_path("fss-reconnect-test-pins.attempt-0001");
+    let overlap_parent = parent.to_string_lossy().into_owned();
+    let missing_parent = "/nonexistent-fss-history-parent-xyz/history";
     for (key, value) in [
         ("--history-root", "relative"),
         ("--history-root", "/"),
-        ("--history-root", "/owner/private/../history"),
-        (
-            "--history-root",
-            "/owner/private/archive.attempt-0002/inside",
-        ),
-        ("--history-root", "/owner/private/pins.attempt-0001"),
-        ("--history-root", "/owner/private"),
+        ("--history-root", traverse.as_str()),
+        ("--history-root", missing_parent),
+        ("--history-root", overlap_archive.as_str()),
+        ("--history-root", overlap_pins.as_str()),
+        ("--history-root", overlap_parent.as_str()),
         ("--history-max-records", "4"),
         ("--history-max-records", "34"),
         ("--history-work", "0"),
@@ -137,28 +155,30 @@ fn history_parser_refuses_partial_overflow_duplicate_and_overlapping_grants() {
         assert!(ReconnectPlan::parse(&input).is_err(), "{key} {value}");
     }
     let mut input = history_args();
-    input.extend(["--history-root".into(), "/other/history".into()]);
+    input.extend([
+        "--history-root".into(),
+        test_path("fss-reconnect-test-other-history").into(),
+    ]);
     assert!(ReconnectPlan::parse(&input).is_err());
     let mut input = history_args();
-    set(
-        &mut input,
-        "--credential-file",
-        "/owner/private/history/secret",
-    );
+    let secret_inside_history = parent
+        .join("fss-reconnect-test-history")
+        .join("secret")
+        .to_string_lossy()
+        .into_owned();
+    set(&mut input, "--credential-file", &secret_inside_history);
     set(&mut input, "--auth-realm", "camera");
     assert!(ReconnectPlan::parse(&input).is_err());
     let mut input = history_args();
-    set(&mut input, "--source-root", "/owner/private/source");
+    let source_root = test_path("fss-reconnect-test-source");
+    let overlap_source = test_path("fss-reconnect-test-source.attempt-0002");
+    set(&mut input, "--source-root", &source_root);
     set(
         &mut input,
         "--source-retention-evidence",
         &ContentDigest::sha256(b"approved raw datagrams").to_text(),
     );
-    set(
-        &mut input,
-        "--history-root",
-        "/owner/private/source.attempt-0002/inside",
-    );
+    set(&mut input, "--history-root", &overlap_source);
     assert!(ReconnectPlan::parse(&input).is_err());
 }
 

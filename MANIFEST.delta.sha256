@@ -49,6 +49,7 @@ c3ec72314925ad1eb20bff1fe0d7fa51dc3802c98c81b9ec44d3a5b4ad84f95d  crates/fss-cli
 04ad31cf9c0fb4d6bb201401bb971cb7e52a58c7ba7604a5b50e766b782975d9  crates/fss-cli/src/bin/fss-capture-rtsp/from_onvif_replay.rs
 9cacd15c0967b88b9762dc7ddd629dfdc3be72fa035978dc94e0ea24d82d4f67  crates/fss-cli/src/bin/fss-capture-rtsp/jpeg/plan.rs
 4e16ca549128237571862a27fb0e5f7ef6be1b0c224a2cf53200fb6e71ade491  crates/fss-cli/src/bin/fss-capture-rtsp/plan.rs
+52403907e770f1287a091f5676dc7af09d1dcb43930f5a564583d5573c552c4d  crates/fss-cli/src/bin/fss-capture-rtsp/reconnect_history_tests.rs
 13adbfb8cf9793597c652dafc9674546d58739cae117d9c5f45d50730c72298b  crates/fss-cli/src/bin/fss-capture-rtsp/replay_capture.rs
 67779ad9a4f0304f19ff808ef15082ad543c34cf3ac3c4a087cd8ae3b86bf50e  crates/fss-cli/src/bin/fss-capture-rtsp/replay_plan.rs
 3ff5e89b65499ba4db928ecfc3d48cf9017475bda013312b8b38f4a9b01c8801  crates/fss-cli/src/bin/fss-decode-rtp/receipt_cmd.rs
