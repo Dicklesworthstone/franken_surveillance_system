@@ -80,14 +80,14 @@ It is not authentication; a changed sender closes the attempt. Integer SSRCs (in
 zero) stay exact pins. Auto is supported for single AVC/HEVC capture, not reconnect\n\
 or retain-source mode. Its policy has a distinct approval and decode-clock identity.\n\
 By default an authentication challenge stops capture without sending Authorization.\n\
-Linux Digest opt-in: --credential-file /PRIVATE_FILE --auth-realm EXACT_REALM\n\
+Linux/macOS Digest opt-in: --credential-file /PRIVATE_FILE --auth-realm EXACT_REALM\n\
 The private regular file contains exactly username LF password LF (bounded printable ASCII).\n\
 It must have one hard link and no group/other permissions; symlinks are refused. Secret bytes\n\
 are read only after exact approval, never from argv, environment, stdin or camera metadata.\n\
 Replacement, modification, removal or permission drift revokes the live credential lease.\n\
 SHA-256/qop=auth is the default. Explicit legacy interoperability: --legacy-md5 yes\n\
 and, only with it, --legacy-no-qop yes. No Basic auth or automatic downgrade.\n\
-Digest does not encrypt media or authenticate the server. Linux /dev/urandom supplies cnonces.\n\
+Digest does not encrypt media or authenticate the server. Verified /dev/urandom supplies cnonces.\n\
 Keepalive: --keepalive-method options (default) or get-parameter. The latter sends only\n\
 an empty GET_PARAMETER to the negotiated session URI, never parameter queries or changes.\n\
 The selection is approval-bound for AVC and HEVC and preserved across reconnect attempts.\n\

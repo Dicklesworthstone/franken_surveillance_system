@@ -12,6 +12,9 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 TOOLCHAIN="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml 2>/dev/null || true)"
 if [[ -n "$TOOLCHAIN" ]]; then RUN=(rustup run "$TOOLCHAIN"); else RUN=(); fi
+"${RUN[@]}" cargo --offline test -q -p fss-reference \
+  --test vit_019_clock_witness_e2e \
+  --test vit_022_recorder_retrieval
 "${RUN[@]}" cargo --offline test -q -p fss-cli \
   --test capture_rtsp_cli \
   --test capture_rtsp_duration_cli \
@@ -19,4 +22,5 @@ if [[ -n "$TOOLCHAIN" ]]; then RUN=(rustup run "$TOOLCHAIN"); else RUN=(); fi
   --test capture_rtsp_interruption_cli \
   --test capture_rtsp_interruption_reconnect_cli \
   --test capture_rtsp_keepalive_cli \
-  --test capture_rtsp_progress_cli
+  --test capture_rtsp_progress_cli \
+  --test vit_007_digest_macos_e2e

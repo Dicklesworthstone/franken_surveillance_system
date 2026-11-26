@@ -25,15 +25,19 @@ pub(crate) fn absolute_path(text: &str) -> Result<PathBuf, &'static str> {
     Ok(path)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod native {
     use super::*;
     use std::fs::{self, File, Metadata, OpenOptions};
     use std::io::{ErrorKind, Read, Write};
+    #[cfg(target_os = "linux")]
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
+    #[cfg(target_os = "linux")]
     const OPEN_FLAGS: i32 = 0o4000 | 0o400000; // O_NONBLOCK | O_NOFOLLOW, Linux ABI.
+    #[cfg(target_os = "macos")]
+    const OPEN_FLAGS: i32 = 0x0004 | 0x0100; // O_NONBLOCK | O_NOFOLLOW, Darwin ABI.
 
     #[derive(Clone, Copy, Eq, PartialEq)]
     struct Identity {
@@ -144,6 +148,10 @@ mod native {
 
         /// Stable identity for approval across separate preview/execution processes.
         /// Access time is deliberately excluded because reading is not a change.
+        #[allow(
+            dead_code,
+            reason = "Used by fss-capture-rtsp private handoff consumers sharing this module"
+        )]
         pub(crate) fn fingerprint(&self) -> [u8; 88] {
             let identity = self.identity;
             let values = [
@@ -160,7 +168,7 @@ mod native {
                 identity.changed.1 as u64,
             ];
             let mut bytes = [0_u8; 88];
-            for (chunk, value) in bytes.chunks_exact_mut(8).zip(values) {
+            for (chunk, value) in bytes.as_chunks_mut::<8>().0.iter_mut().zip(values) {
                 chunk.copy_from_slice(&value.to_be_bytes());
             }
             bytes
@@ -299,14 +307,17 @@ mod native {
                 return Err(FILE);
             }
             self.check(check)?;
-            let pinned = PathBuf::from(format!("/proc/self/fd/{}", self.parent.as_raw_fd()))
+            #[cfg(target_os = "linux")]
+            let create_target = PathBuf::from(format!("/proc/self/fd/{}", self.parent.as_raw_fd()))
                 .join(self.path.file_name().ok_or(FILE)?);
+            #[cfg(target_os = "macos")]
+            let create_target = self.path.clone();
             let mut file = OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .mode(0o600)
                 .custom_flags(OPEN_FLAGS)
-                .open(pinned)
+                .open(create_target)
                 .map_err(|_| FILE)?;
             let mut written = 0;
             for _ in 0..MAX_IO_CALLS {
@@ -351,7 +362,7 @@ mod native {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 mod native {
     use super::*;
     pub(crate) struct InputLease;
@@ -406,6 +417,6 @@ mod native {
 
 pub(crate) use native::{InputLease, Output};
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 #[path = "private_file_tests.rs"]
 mod tests;

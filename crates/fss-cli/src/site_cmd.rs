@@ -14,8 +14,16 @@ use std::path::{Path, PathBuf};
 
 use fss_core::ContentDigest;
 use fss_core::json_input::MAX_INPUT_BYTES;
+use fss_reference::site::clock_evidence::{
+    DEFAULT_MAX_CLOCK_UNCERTAINTY_NS, SITE_CLOCK_ADMISSION_DOMAIN, SiteClockAdmissionReport,
+    evaluate_site_clock_admission, parse_vendor_clock_claims,
+};
 use fss_reference::site::payment_zone::{
     SitePaymentAdmissionReport, evaluate_site_payment_admission, parse_payment_zone_attestations,
+};
+use fss_reference::site::recorder_retrieval::{
+    AdmittedRecorderRetrieval, evaluate_site_recorder_retrieval_admission,
+    parse_recorder_window_request_json,
 };
 use fss_reference::site::rights_lease::{
     RightsUseContext, SiteRightsAdmissionReport, evaluate_site_rights_admission,
@@ -36,6 +44,10 @@ pub const SITE_VALIDATION_SCHEMA: &str = "fss.site_validation.v1";
 pub const SITE_PAYMENT_ADMISSION_SCHEMA: &str = "fss.site_payment_admission.v1";
 /// Schema of the bounded, non-disclosing FLDT rights verdict lease admission summary (`VIT-010`).
 pub const SITE_RIGHTS_ADMISSION_SCHEMA: &str = "fss.site_rights_admission.v1";
+/// Schema of the bounded, non-disclosing site clock-witness admission summary (`VIT-019`).
+pub const SITE_CLOCK_ADMISSION_SCHEMA: &str = SITE_CLOCK_ADMISSION_DOMAIN;
+/// Schema of the bounded, non-disclosing recorder-of-record window retrieval admission summary (`VIT-022`).
+pub const SITE_RETRIEVAL_ADMISSION_SCHEMA: &str = "fss.site_retrieval_admission.v1";
 /// Complete site command output ceiling; results are refused rather than truncated.
 pub const MAX_SITE_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
 const MAX_INPUT_OPERATIONS: usize = 1024;
@@ -102,6 +114,35 @@ pub enum SiteCommand {
         /// Optional evidence-object digest to bind with `policy_epoch` and `decision_key`.
         evidence_digest: Option<ContentDigest>,
     },
+    /// Verify node-owned clock witnesses on probe receipts and compare optional vendor clock claims (`VIT-019`).
+    ClockCheck {
+        /// Exact manifest file to read.
+        manifest: PathBuf,
+        /// Exact file containing the complete array of supplied probe receipts.
+        probes: PathBuf,
+        /// Optional file containing separate unverified camera/NVR clock claims.
+        vendor_claims: Option<PathBuf>,
+        /// Maximum permitted NTP witness uncertainty in nanoseconds (default 2_000_000_000 ns).
+        max_uncertainty_ns: u64,
+        /// Explicit source subset, or the complete manifest inventory when omitted.
+        source_ids: Option<Vec<String>>,
+    },
+    /// Verify a `VIT-022` read-only recorder-of-record window retrieval request against manifest,
+    /// `VIT-010` signed FLDT rights leases, and `VIT-011` payment-zone floor without network I/O.
+    RetrievalCheck {
+        /// Exact manifest file to read.
+        manifest: PathBuf,
+        /// Exact file containing the bounded JSON `RecorderWindowRequest`.
+        request: PathBuf,
+        /// Exact file containing the bounded JSON array of signed FLDT verdict leases.
+        leases: PathBuf,
+        /// Exact file containing the trusted Ed25519 verifying keyring (public keys only).
+        keyring: PathBuf,
+        /// Optional file containing the bounded JSON array of payment-zone attestations.
+        attestations: Option<PathBuf>,
+        /// Explicit caller-supplied UTC Unix nanoseconds for lease & attestation expiry checks.
+        now_unix_ns: u64,
+    },
 }
 
 /// Parse site validation, recorded/native probing or planning with exact exhaustion.
@@ -109,7 +150,8 @@ pub fn parse_site_args(tokens: &[ArgToken]) -> Result<SiteCommand, CliError> {
     let action = tokens.get(1).ok_or_else(|| CliError::MissingValue {
         option: "site".to_owned(),
         command: Some("site".to_owned()),
-        expected: "validate, plan, probe, probe-file, check-payment or check-rights".to_owned(),
+        expected: "validate, plan, probe, probe-file, check-payment, check-rights, check-clock or check-retrieval"
+            .to_owned(),
     })?;
     if action.as_str() == "probe" {
         let (manifest, options) = parse_probe_args(tokens)?;
@@ -124,6 +166,8 @@ pub fn parse_site_args(tokens: &[ArgToken]) -> Result<SiteCommand, CliError> {
         "plan" => "site plan",
         "check-payment" => "site check-payment",
         "check-rights" => "site check-rights",
+        "check-clock" => "site check-clock",
+        "check-retrieval" => "site check-retrieval",
         _ => {
             return Err(CliError::UnknownCommand {
                 command: "site: unsupported subcommand".to_owned(),
@@ -145,6 +189,23 @@ pub fn parse_site_args(tokens: &[ArgToken]) -> Result<SiteCommand, CliError> {
             "--context",
             "--source",
             "--evidence-digest",
+        ]
+    } else if action.as_str() == "check-clock" {
+        &[
+            "--manifest",
+            "--probes",
+            "--vendor-claims",
+            "--max-uncertainty-ns",
+            "--source",
+        ]
+    } else if action.as_str() == "check-retrieval" {
+        &[
+            "--manifest",
+            "--request",
+            "--leases",
+            "--keyring",
+            "--attestations",
+            "--now-unix-ns",
         ]
     } else {
         &[
@@ -265,6 +326,31 @@ pub fn parse_site_args(tokens: &[ArgToken]) -> Result<SiteCommand, CliError> {
             evidence_digest,
         });
     }
+    if action.as_str() == "check-clock" {
+        let max_uncertainty_ns = if take(&values, "--max-uncertainty-ns").is_some() {
+            number("--max-uncertainty-ns")?
+        } else {
+            DEFAULT_MAX_CLOCK_UNCERTAINTY_NS
+        };
+        return Ok(SiteCommand::ClockCheck {
+            manifest,
+            probes: PathBuf::from(required("--probes")?),
+            vendor_claims: take(&values, "--vendor-claims")
+                .map(|(_, value, _)| PathBuf::from(value)),
+            max_uncertainty_ns,
+            source_ids: (!source_ids.is_empty()).then_some(source_ids),
+        });
+    }
+    if action.as_str() == "check-retrieval" {
+        return Ok(SiteCommand::RetrievalCheck {
+            manifest,
+            request: PathBuf::from(required("--request")?),
+            leases: PathBuf::from(required("--leases")?),
+            keyring: PathBuf::from(required("--keyring")?),
+            attestations: take(&values, "--attestations").map(|(_, value, _)| PathBuf::from(value)),
+            now_unix_ns: number("--now-unix-ns")?,
+        });
+    }
     Ok(SiteCommand::Plan {
         manifest,
         probes: PathBuf::from(required("--probes")?),
@@ -342,6 +428,40 @@ impl InputAuthority {
                 (leases.as_path(), MAX_INPUT_BYTES),
                 (keyring.as_path(), MAX_INPUT_BYTES),
             ]),
+            SiteCommand::ClockCheck {
+                manifest,
+                probes,
+                vendor_claims,
+                ..
+            } => {
+                let mut inputs = vec![
+                    (manifest.as_path(), MAX_INPUT_BYTES),
+                    (probes.as_path(), MAX_INPUT_BYTES),
+                ];
+                if let Some(claims) = vendor_claims {
+                    inputs.push((claims.as_path(), MAX_INPUT_BYTES));
+                }
+                Self::for_inputs(&inputs)
+            }
+            SiteCommand::RetrievalCheck {
+                manifest,
+                request,
+                leases,
+                keyring,
+                attestations,
+                ..
+            } => {
+                let mut inputs = vec![
+                    (manifest.as_path(), MAX_INPUT_BYTES),
+                    (request.as_path(), MAX_INPUT_BYTES),
+                    (leases.as_path(), MAX_INPUT_BYTES),
+                    (keyring.as_path(), MAX_INPUT_BYTES),
+                ];
+                if let Some(att) = attestations {
+                    inputs.push((att.as_path(), MAX_INPUT_BYTES));
+                }
+                Self::for_inputs(&inputs)
+            }
         }
     }
 
@@ -391,12 +511,12 @@ impl InputAuthority {
         #[cfg(target_os = "linux")]
         {
             use std::os::unix::fs::OpenOptionsExt;
-            options.custom_flags(0o4000 | 0o400000); // O_NONBLOCK | O_NOFOLLOW.
+            options.custom_flags(crate::digest_platform::LINUX_OPEN_FLAGS);
         }
         #[cfg(target_os = "macos")]
         {
             use std::os::unix::fs::OpenOptionsExt;
-            options.custom_flags(0x0004 | 0x0100); // O_NONBLOCK | O_NOFOLLOW.
+            options.custom_flags(crate::digest_platform::DARWIN_OPEN_FLAGS);
         }
         self.boundary(path)?;
         let mut file = options.open(path).map_err(|_| INPUT_ERROR)?;
@@ -474,7 +594,9 @@ pub fn execute_site(command: &SiteCommand) -> (String, ExitIdentity) {
         | SiteCommand::Plan { manifest, .. }
         | SiteCommand::Probe { manifest, .. }
         | SiteCommand::PaymentCheck { manifest, .. }
-        | SiteCommand::RightsCheck { manifest, .. } => manifest,
+        | SiteCommand::RightsCheck { manifest, .. }
+        | SiteCommand::ClockCheck { manifest, .. }
+        | SiteCommand::RetrievalCheck { manifest, .. } => manifest,
         SiteCommand::ProbeFile(args) => &args.manifest,
     };
     let bytes = match authority.read(manifest_path) {
@@ -597,6 +719,170 @@ pub fn execute_site(command: &SiteCommand) -> (String, ExitIdentity) {
                         &error.to_string(),
                         &error.cited_constraints(),
                         idx,
+                    );
+                }
+            }
+        }
+        SiteCommand::ClockCheck {
+            probes,
+            vendor_claims,
+            max_uncertainty_ns,
+            source_ids,
+            ..
+        } => {
+            let probe_bytes = match authority.read(probes) {
+                Ok(bytes) => bytes,
+                Err(code) => {
+                    return refusal(
+                        code,
+                        "probe input could not be read within its bounds",
+                        None,
+                    );
+                }
+            };
+            let receipts = match parse_probe_receipts(&probe_bytes) {
+                Ok(receipts) => receipts,
+                Err(error) => return refusal(error.code(), &error.to_string(), None),
+            };
+            let claims = if let Some(path) = vendor_claims {
+                let claim_bytes = match authority.read(path) {
+                    Ok(bytes) => bytes,
+                    Err(code) => {
+                        return refusal(
+                            code,
+                            "vendor clock claims input could not be read within its bounds",
+                            None,
+                        );
+                    }
+                };
+                match parse_vendor_clock_claims(&claim_bytes) {
+                    Ok(parsed) => parsed,
+                    Err(error) => return refusal(error.code(), &error.to_string(), None),
+                }
+            } else {
+                BTreeMap::new()
+            };
+            match evaluate_site_clock_admission(
+                &manifest,
+                &receipts,
+                &claims,
+                *max_uncertainty_ns,
+                source_ids.as_deref(),
+            ) {
+                Ok(report) => render_clock_admission(&report),
+                Err((idx, error)) => return refusal(error.code(), &error.to_string(), idx),
+            }
+        }
+        SiteCommand::RetrievalCheck {
+            request,
+            leases,
+            keyring,
+            attestations,
+            now_unix_ns,
+            ..
+        } => {
+            let req_bytes = match authority.read(request) {
+                Ok(bytes) => bytes,
+                Err(code) => {
+                    return rights_refusal(
+                        code,
+                        "recorder retrieval request input could not be read within its bounds",
+                        &[],
+                        None,
+                    );
+                }
+            };
+            let parsed_req = match parse_recorder_window_request_json(&req_bytes) {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    return rights_refusal(
+                        error.code(),
+                        &error.to_string(),
+                        &error.cited_constraints(),
+                        None,
+                    );
+                }
+            };
+            let keyring_bytes = match authority.read(keyring) {
+                Ok(bytes) => bytes,
+                Err(code) => {
+                    return rights_refusal(
+                        code,
+                        "rights verifying keyring input could not be read within its bounds",
+                        &[],
+                        None,
+                    );
+                }
+            };
+            let parsed_keyring = match parse_rights_verifying_keyring(&keyring_bytes) {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    return rights_refusal(
+                        error.code(),
+                        &error.to_string(),
+                        &error.cited_constraints(),
+                        None,
+                    );
+                }
+            };
+            let lease_bytes = match authority.read(leases) {
+                Ok(bytes) => bytes,
+                Err(code) => {
+                    return rights_refusal(
+                        code,
+                        "rights verdict lease input could not be read within its bounds",
+                        &[],
+                        None,
+                    );
+                }
+            };
+            let parsed_leases = match parse_rights_verdict_leases(&lease_bytes) {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    return rights_refusal(
+                        error.code(),
+                        &error.to_string(),
+                        &error.cited_constraints(),
+                        None,
+                    );
+                }
+            };
+            let parsed_attestations = if let Some(path) = attestations {
+                let att_bytes = match authority.read(path) {
+                    Ok(bytes) => bytes,
+                    Err(code) => {
+                        return rights_refusal(
+                            code,
+                            "payment attestation input could not be read within its bounds",
+                            &[],
+                            None,
+                        );
+                    }
+                };
+                match parse_payment_zone_attestations(&att_bytes) {
+                    Ok(parsed) => parsed,
+                    Err(error) => {
+                        return rights_refusal(error.code(), &error.to_string(), &[], None);
+                    }
+                }
+            } else {
+                Vec::new()
+            };
+            match evaluate_site_recorder_retrieval_admission(
+                &manifest,
+                &parsed_req,
+                &parsed_leases,
+                &parsed_keyring,
+                &parsed_attestations,
+                *now_unix_ns,
+            ) {
+                Ok(admitted) => render_retrieval_admission(&admitted),
+                Err(error) => {
+                    return rights_refusal(
+                        error.code(),
+                        &error.to_string(),
+                        &error.cited_constraints(),
+                        None,
                     );
                 }
             }
@@ -862,6 +1148,250 @@ fn render_rights_admission(report: &SiteRightsAdmissionReport) -> String {
         ("device_contacted", "false".to_owned()),
         ("credentials_read", "false".to_owned()),
         ("grants_capture_authority", "false".to_owned()),
+    ])
+}
+
+fn render_clock_admission(report: &SiteClockAdmissionReport) -> String {
+    let sources: Vec<_> = report
+        .admitted_sources
+        .iter()
+        .map(|ev| {
+            let comparisons: Vec<_> = ev
+                .vendor_clock_comparisons
+                .iter()
+                .map(|cmp| {
+                    object(&[
+                        ("origin", string(cmp.claim.origin.as_str())),
+                        ("label", string(&cmp.claim.label)),
+                        ("claimed_utc_ns", cmp.claim.claimed_utc_ns.to_string()),
+                        (
+                            "raw_claim_digest",
+                            cmp.claim
+                                .raw_claim_digest
+                                .map_or_else(|| "null".to_owned(), |d| string(&d.to_text())),
+                        ),
+                        ("vendor_provenance", string(cmp.vendor_provenance.as_str())),
+                        ("disposition", string(cmp.disposition.as_str())),
+                        ("skew_direction", string(cmp.skew_direction.as_str())),
+                        (
+                            "offset_outside_witness_ns",
+                            cmp.offset_outside_witness_ns.to_string(),
+                        ),
+                        ("knowledge_state", string(cmp.knowledge_state.as_str())),
+                        (
+                            "narrowed_node_window",
+                            if cmp.narrowed_node_window {
+                                "true".to_owned()
+                            } else {
+                                "false".to_owned()
+                            },
+                        ),
+                        (
+                            "promoted_to_node_witness",
+                            if cmp.promoted_to_node_witness {
+                                "true".to_owned()
+                            } else {
+                                "false".to_owned()
+                            },
+                        ),
+                    ])
+                })
+                .collect();
+            object(&[
+                ("source_id", string(&ev.source_id)),
+                ("source_generation", ev.source_generation.to_string()),
+                ("target", string(ev.target.as_str())),
+                ("target_digest", string(&ev.target_digest.to_text())),
+                ("earliest_ns", ev.utc_interval.earliest_ns.to_string()),
+                ("latest_ns", ev.utc_interval.latest_ns.to_string()),
+                (
+                    "wall_clock_unix_ns",
+                    ev.witness.wall_clock_unix_ns.to_string(),
+                ),
+                ("monotonic_ns", ev.witness.monotonic_ns.to_string()),
+                ("ntp_offset_ns", ev.witness.ntp_offset_ns.to_string()),
+                (
+                    "ntp_offset_direction",
+                    string(ev.witness.ntp_offset_direction.as_str()),
+                ),
+                (
+                    "ntp_uncertainty_ns",
+                    ev.witness.ntp_uncertainty_ns.to_string(),
+                ),
+                (
+                    "synchronization_source_digest",
+                    string(&ev.synchronization_source_digest.to_text()),
+                ),
+                ("heartbeat_count", ev.heartbeat_count.to_string()),
+                ("vendor_clock_comparisons", array(&comparisons)),
+                (
+                    "has_vendor_clock_disagreement",
+                    if ev.has_vendor_clock_disagreement {
+                        "true".to_owned()
+                    } else {
+                        "false".to_owned()
+                    },
+                ),
+                ("knowledge_state", string(ev.knowledge_state.as_str())),
+                (
+                    "node_witness_provenance",
+                    string(ev.node_witness_provenance.as_str()),
+                ),
+                (
+                    "camera_clock_promoted",
+                    if ev.camera_clock_promoted {
+                        "true".to_owned()
+                    } else {
+                        "false".to_owned()
+                    },
+                ),
+                (
+                    "certifies_camera_exposure_time",
+                    if ev.certifies_camera_exposure_time {
+                        "true".to_owned()
+                    } else {
+                        "false".to_owned()
+                    },
+                ),
+                ("evidence_digest", string(&ev.evidence_digest.to_text())),
+            ])
+        })
+        .collect();
+    object(&[
+        ("schema", string(SITE_CLOCK_ADMISSION_SCHEMA)),
+        ("status", string("admitted")),
+        ("site_id", string(&report.site_id)),
+        (
+            "manifest_generation",
+            report.manifest_generation.to_string(),
+        ),
+        ("manifest_digest", string(&report.manifest_digest.to_text())),
+        ("max_uncertainty_ns", report.max_uncertainty_ns.to_string()),
+        (
+            "has_vendor_clock_disagreement",
+            if report.has_vendor_clock_disagreement {
+                "true".to_owned()
+            } else {
+                "false".to_owned()
+            },
+        ),
+        ("knowledge_state", string(report.knowledge_state.as_str())),
+        ("decision_digest", string(&report.decision_digest.to_text())),
+        ("admitted_sources", array(&sources)),
+        ("camera_clock_promoted", "false".to_owned()),
+        ("certifies_camera_exposure_time", "false".to_owned()),
+        ("device_contacted", "false".to_owned()),
+        ("credentials_read", "false".to_owned()),
+        ("grants_capture_authority", "false".to_owned()),
+    ])
+}
+
+fn render_retrieval_admission(admitted: &AdmittedRecorderRetrieval) -> String {
+    object(&[
+        ("schema", string(SITE_RETRIEVAL_ADMISSION_SCHEMA)),
+        ("status", string("admitted")),
+        ("site_id", string(&admitted.site_id)),
+        ("source_id", string(&admitted.source_id)),
+        ("source_generation", admitted.source_generation.to_string()),
+        (
+            "manifest_digest",
+            string(&admitted.manifest_digest.to_text()),
+        ),
+        (
+            "evaluated_at_unix_ns",
+            admitted.evaluated_at_unix_ns.to_string(),
+        ),
+        ("request_digest", string(&admitted.request_digest.to_text())),
+        ("protocol", string(admitted.protocol.as_str())),
+        (
+            "requested_start_utc_ns",
+            admitted.requested_start_utc_ns.to_string(),
+        ),
+        (
+            "requested_end_utc_ns",
+            admitted.requested_end_utc_ns.to_string(),
+        ),
+        (
+            "allow_audio",
+            if admitted.allow_audio {
+                "true".to_owned()
+            } else {
+                "false".to_owned()
+            },
+        ),
+        (
+            "collect_policy_epoch",
+            admitted.collect_binding.policy_epoch.to_string(),
+        ),
+        (
+            "collect_decision_key",
+            string(&admitted.collect_binding.decision_key),
+        ),
+        (
+            "collect_lease_digest",
+            string(&admitted.collect_binding.lease_digest.to_text()),
+        ),
+        (
+            "persist_policy_epoch",
+            admitted.persist_binding.policy_epoch.to_string(),
+        ),
+        (
+            "persist_decision_key",
+            string(&admitted.persist_binding.decision_key),
+        ),
+        (
+            "persist_lease_digest",
+            string(&admitted.persist_binding.lease_digest.to_text()),
+        ),
+        (
+            "audio_verified",
+            if admitted.audio_binding.is_some() {
+                "true".to_owned()
+            } else {
+                "false".to_owned()
+            },
+        ),
+        (
+            "audio_lease_digest",
+            admitted
+                .audio_binding
+                .as_ref()
+                .map_or_else(|| "null".to_owned(), |b| string(&b.lease_digest.to_text())),
+        ),
+        (
+            "payment_floor_required",
+            if admitted.payment_admission.payment_floor_required {
+                "true".to_owned()
+            } else {
+                "false".to_owned()
+            },
+        ),
+        (
+            "payment_attestation_digest",
+            admitted
+                .payment_admission
+                .attestation_digest
+                .map_or_else(|| "null".to_owned(), |d| string(&d.to_text())),
+        ),
+        ("read_only_verified", "true".to_owned()),
+        ("device_contacted", "false".to_owned()),
+        ("credentials_read", "false".to_owned()),
+        (
+            "grants_control_authority",
+            if admitted.grants_control_authority {
+                "true".to_owned()
+            } else {
+                "false".to_owned()
+            },
+        ),
+        (
+            "grants_capture_authority",
+            if admitted.grants_capture_authority {
+                "true".to_owned()
+            } else {
+                "false".to_owned()
+            },
+        ),
     ])
 }
 

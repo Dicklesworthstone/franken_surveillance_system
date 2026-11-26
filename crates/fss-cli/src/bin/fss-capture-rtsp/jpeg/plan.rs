@@ -54,7 +54,7 @@ Bounds: --timeout-ms 30000 --max-steps 100000 --max-source-bytes 67108864\n\
         --max-io-calls 1000000 --connect-timeout-ms 5000 --response-timeout-ms 5000\n\
         --max-frame-bytes 8388608 --max-dimension 2040 --max-fragments 4096\n\
         --frame-timeout-ms 2000 --reorder-delay-ms 100 --max-cached-quantizers 127\n\
-Linux Digest opt-in for capture: --credential-file /PRIVATE_FILE --auth-realm EXACT_REALM\n\
+Linux/macOS Digest opt-in for capture: --credential-file /PRIVATE_FILE --auth-realm EXACT_REALM\n\
   [--legacy-md5 yes] [--legacy-no-qop yes]. Reuses the existing bounded private-file lease\n\
 and native entropy boundary; secret values never enter argv, plans, reports or source storage.\n\
 No DNS, redirect, automatic credential fallback, reconnect, source deletion or retention rollover.\n";

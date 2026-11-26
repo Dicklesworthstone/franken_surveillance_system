@@ -17,8 +17,9 @@ struct Fixture(PathBuf);
 
 impl Fixture {
     fn new() -> Result<Self, std::io::Error> {
-        let path = PathBuf::from(format!(
-            "/tmp/fss-onvif-private-file-{}-{}-{}",
+        let base = fs::canonicalize(std::env::temp_dir())?;
+        let path = base.join(format!(
+            "fss-onvif-private-file-{}-{}-{}",
             std::process::id(),
             module_path!(),
             NEXT.fetch_add(1, Ordering::Relaxed)

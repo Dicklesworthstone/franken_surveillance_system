@@ -37,6 +37,8 @@ pub mod crosswalk;
 /// Checked custody observations over verified local event authority; no effect or export grant.
 pub mod custody_review;
 pub mod diagnostic;
+/// Platform-explicit Digest credential-file and `/dev/urandom` entropy verification boundary (`VIT-007`).
+pub mod digest_platform;
 /// `fss plan` / `commit` / `wait` / `cancel` (AOP-007..010): the canonical effect grammar.
 pub mod effect_cmd;
 /// Universal `AgentRequestEnvelope`/`AgentResponseEnvelope` dispatch with registry payload validation (FSS-242).
@@ -102,6 +104,8 @@ pub mod replay_time_json;
 pub mod report_catalog_query_cmd;
 /// Import explicitly bound camera poses from an authored property scene.
 pub mod scene_rig;
+/// Read-only service specification validation, hardened unit rendering, and `SVLC` v1 checkpoint inspection (`DOC-019`).
+pub mod service_cmd;
 /// Exact owner-approved session authority revocation through AOP-010.
 pub mod session_cancel_cmd;
 /// Durable agent sessions: `session open` (AOP-001), `session handoff` (AOP-012), and

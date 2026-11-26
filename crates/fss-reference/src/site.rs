@@ -18,6 +18,9 @@ pub mod clock;
 /// Replayable local-daemon synchronization evidence for native site observations.
 pub mod clock_proof;
 
+/// FLDT `ClockEvidence` projection, heartbeat discontinuity fencing, and labeled vendor-clock disagreement (`VIT-019`).
+pub mod clock_evidence;
+
 /// Pure bounded observations for native RTSP site probe receipts.
 pub mod probe_observation;
 
@@ -38,6 +41,9 @@ pub mod ed25519;
 
 /// Signed FLDT `FootageRightsProfile` verdict lease capability gating (`VIT-010`).
 pub mod rights_lease;
+
+/// Read-only recorder-of-record window retrieval via ONVIF Profile G or vendor playback (`VIT-022`).
+pub mod recorder_retrieval;
 
 #[cfg(test)]
 mod tests;

@@ -82,8 +82,19 @@ impl AuthPlan {
                 "allow_legacy_no_qop",
                 self.policy.allow_legacy_no_qop.to_string(),
             ),
-            ("credential_backend", string("linux_private_regular_file")),
-            ("entropy_backend", string("linux_urandom")),
+            (
+                "credential_backend",
+                string(
+                    fss_cli::digest_platform::AuthTargetPlatform::current()
+                        .credential_backend_label(),
+                ),
+            ),
+            (
+                "entropy_backend",
+                string(
+                    fss_cli::digest_platform::AuthTargetPlatform::current().entropy_backend_label(),
+                ),
+            ),
             ("credentials_read", "false".into()),
             ("server_identity_verified", "false".into()),
             ("transport_encrypted", "false".into()),
