@@ -260,6 +260,24 @@ run_cli_contracts() {
     --test trauma_guard_cli_contract
 }
 
+run_calibration_clock_ops() {
+  local status=0
+  cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-reference \
+    --test calibration_invalidation_contract \
+    --test calibration_invalidation_coverage_contract \
+    --test calibration_invalidators_rollback_contract \
+    --test clock_projection_contract \
+    --test clock_recalibration_contract \
+    --test clock_skew_estimator_contract || status=1
+  cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-cli \
+    --test alert_lifecycle_cli \
+    --test clock_alignment_cli \
+    --test clock_drift_cli \
+    --test clock_validation_cli \
+    --test deployment_backup_cli || status=1
+  return "${status}"
+}
+
 run_fmt_follow() {
   rustup run "${TOOLCHAIN_CHANNEL}" rustfmt --check --edition 2024 --config skip_children=true \
     crates/fss-object/src/lib.rs \
@@ -407,6 +425,7 @@ case "${STAGE}" in
   agent-recordings) run_agent_recordings ;;
   authority-invariants) run_authority_invariants ;;
   cli-contracts) run_cli_contracts ;;
+  calibration-clock-ops) run_calibration_clock_ops ;;
   fmt-follow) run_fmt_follow ;;
   fmt-localization) run_fmt_localization ;;
   fmt-liveness) run_fmt_liveness ;;
@@ -420,6 +439,7 @@ case "${STAGE}" in
       run_discovery_liveness run_localization run_dwell run_follow \
       run_adapter_protocols run_core_contracts run_runtime_contracts \
       run_agent_recordings run_authority_invariants run_cli_contracts \
+      run_calibration_clock_ops \
       run_fmt_follow run_fmt_localization run_fmt_liveness run_fmt_dwell; do
       "$fn" || overall=1
     done
