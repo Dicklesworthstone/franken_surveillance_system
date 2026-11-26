@@ -72,28 +72,109 @@ pub const CHROMA_AC_VALS: [u8; 162] = [
     0xf9, 0xfa,
 ];
 
-/// Computes the 8x8 orthonormal DCT-II basis matrix constants in f64.
+/// Pinned 8x8 orthonormal DCT-II basis matrix in exact IEEE-754 `f64` bits:
+/// `A[u][x] = C(u) * 0.5 * cos((2x + 1) * u * pi / 16)`.
+///
+/// Pinned as bit-exact constants rather than computed via runtime `libm::cos()` so
+/// fixture regeneration is 100% deterministic across CPU architectures, OSes, and
+/// `libm` implementations (on quality-100 fixtures such as `brown_luma_q100.jpg`,
+/// exact half-integer `(0,4)/(4,0)/(4,4)` DCT coefficients flip on 1-ULP `libm::cos`
+/// drift at `u = 4, x = 6`).
+const DCT_BASIS: [[f64; 8]; 8] = [
+    // u = 0
+    [
+        f64::from_bits(0x3fd6_a09e_667f_3bcc),
+        f64::from_bits(0x3fd6_a09e_667f_3bcc),
+        f64::from_bits(0x3fd6_a09e_667f_3bcc),
+        f64::from_bits(0x3fd6_a09e_667f_3bcc),
+        f64::from_bits(0x3fd6_a09e_667f_3bcc),
+        f64::from_bits(0x3fd6_a09e_667f_3bcc),
+        f64::from_bits(0x3fd6_a09e_667f_3bcc),
+        f64::from_bits(0x3fd6_a09e_667f_3bcc),
+    ],
+    // u = 1
+    [
+        f64::from_bits(0x3fdf_6297_cff7_5cb0),
+        f64::from_bits(0x3fda_9b66_290e_a1a3),
+        f64::from_bits(0x3fd1_c73b_39ae_68c9),
+        f64::from_bits(0x3fb8_f8b8_3c69_a60d),
+        f64::from_bits(0xbfb8_f8b8_3c69_a608),
+        f64::from_bits(0xbfd1_c73b_39ae_68c6),
+        f64::from_bits(0xbfda_9b66_290e_a1a4),
+        f64::from_bits(0xbfdf_6297_cff7_5cb0),
+    ],
+    // u = 2
+    [
+        f64::from_bits(0x3fdd_906b_cf32_8d46),
+        f64::from_bits(0x3fc8_7de2_a6ae_a964),
+        f64::from_bits(0xbfc8_7de2_a6ae_a962),
+        f64::from_bits(0xbfdd_906b_cf32_8d46),
+        f64::from_bits(0xbfdd_906b_cf32_8d47),
+        f64::from_bits(0xbfc8_7de2_a6ae_a96d),
+        f64::from_bits(0x3fc8_7de2_a6ae_a967),
+        f64::from_bits(0x3fdd_906b_cf32_8d44),
+    ],
+    // u = 3
+    [
+        f64::from_bits(0x3fda_9b66_290e_a1a3),
+        f64::from_bits(0xbfb8_f8b8_3c69_a608),
+        f64::from_bits(0xbfdf_6297_cff7_5cb0),
+        f64::from_bits(0xbfd1_c73b_39ae_68c8),
+        f64::from_bits(0x3fd1_c73b_39ae_68c5),
+        f64::from_bits(0x3fdf_6297_cff7_5cb0),
+        f64::from_bits(0x3fb8_f8b8_3c69_a61d),
+        f64::from_bits(0xbfda_9b66_290e_a1a2),
+    ],
+    // u = 4
+    [
+        f64::from_bits(0x3fd6_a09e_667f_3bcd),
+        f64::from_bits(0xbfd6_a09e_667f_3bcc),
+        f64::from_bits(0xbfd6_a09e_667f_3bce),
+        f64::from_bits(0x3fd6_a09e_667f_3bcb),
+        f64::from_bits(0x3fd6_a09e_667f_3bce),
+        f64::from_bits(0xbfd6_a09e_667f_3bc5),
+        f64::from_bits(0xbfd6_a09e_667f_3bca),
+        f64::from_bits(0x3fd6_a09e_667f_3bc4),
+    ],
+    // u = 5
+    [
+        f64::from_bits(0x3fd1_c73b_39ae_68c9),
+        f64::from_bits(0xbfdf_6297_cff7_5cb0),
+        f64::from_bits(0x3fb8_f8b8_3c69_a60c),
+        f64::from_bits(0x3fda_9b66_290e_a1a5),
+        f64::from_bits(0xbfda_9b66_290e_a1a2),
+        f64::from_bits(0xbfb8_f8b8_3c69_a602),
+        f64::from_bits(0x3fdf_6297_cff7_5cb2),
+        f64::from_bits(0xbfd1_c73b_39ae_68c2),
+    ],
+    // u = 6
+    [
+        f64::from_bits(0x3fc8_7de2_a6ae_a964),
+        f64::from_bits(0xbfdd_906b_cf32_8d47),
+        f64::from_bits(0x3fdd_906b_cf32_8d44),
+        f64::from_bits(0xbfc8_7de2_a6ae_a965),
+        f64::from_bits(0xbfc8_7de2_a6ae_a971),
+        f64::from_bits(0x3fdd_906b_cf32_8d46),
+        f64::from_bits(0xbfdd_906b_cf32_8d43),
+        f64::from_bits(0x3fc8_7de2_a6ae_a95f),
+    ],
+    // u = 7
+    [
+        f64::from_bits(0x3fb8_f8b8_3c69_a60d),
+        f64::from_bits(0xbfd1_c73b_39ae_68c8),
+        f64::from_bits(0x3fda_9b66_290e_a1a5),
+        f64::from_bits(0xbfdf_6297_cff7_5cb2),
+        f64::from_bits(0x3fdf_6297_cff7_5cb0),
+        f64::from_bits(0xbfda_9b66_290e_a1a1),
+        f64::from_bits(0x3fd1_c73b_39ae_68c2),
+        f64::from_bits(0xbfb8_f8b8_3c69_a616),
+    ],
+];
+
+/// Returns the deterministic 8x8 orthonormal DCT-II basis matrix constants in f64.
 /// `A[u][x] = C(u) * 0.5 * cos((2x + 1) * u * pi / 16)`.
 pub fn compute_dct_basis() -> [[f64; 8]; 8] {
-    let mut a = [[0.0f64; 8]; 8];
-    let inv_sqrt8 = 1.0f64 / 8.0f64.sqrt();
-    let mut x = 0;
-    while x < 8 {
-        a[0][x] = inv_sqrt8;
-        x += 1;
-    }
-    let mut u = 1;
-    while u < 8 {
-        let u_f = u as f64;
-        let mut x2 = 0;
-        while x2 < 8 {
-            let x_f = x2 as f64;
-            a[u][x2] = 0.5f64 * ((2.0 * x_f + 1.0) * u_f * core::f64::consts::PI / 16.0).cos();
-            x2 += 1;
-        }
-        u += 1;
-    }
-    a
+    DCT_BASIS
 }
 
 /// Chroma subsampling formats supported by baseline JPEG fixtures.

@@ -20,6 +20,10 @@
 use std::error::Error;
 use std::fs;
 use std::path::PathBuf;
+use std::time::Instant;
+
+mod caplog_support;
+use caplog_support::Record;
 
 use fss_reference::media_fixture::jpeg::{
     BASE_CHROMA_QUANT, BASE_LUMA_QUANT, brown_luma_96x96, build_jpeg_manifest_json,
@@ -460,18 +464,29 @@ fn test_base_quantization_tables_match_annex_k() -> Result<(), Box<dyn Error>> {
 
 #[test]
 fn test_brown_luma_source_parity() -> Result<(), Box<dyn Error>> {
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .map(|p| p.to_path_buf())
+        .ok_or("Failed to locate repo root")?;
+    let disk_brown =
+        fs::read(repo_root.join("crates/fss-twin/tests/fixtures/brown_luma_96x96.gray"))?;
     let ref_bytes = brown_luma_96x96();
     assert_eq!(ref_bytes.len(), 96 * 96);
-    let ref_sha = compute_sha256_hex(ref_bytes);
+    assert_eq!(
+        disk_brown, ref_bytes,
+        "brown_luma_96x96() must match crates/fss-twin/tests/fixtures/brown_luma_96x96.gray"
+    );
+    let ref_sha = compute_sha256_hex(&disk_brown);
 
     let src_q100 = source_pixels("brown_luma_q100")?;
     assert_eq!(src_q100.len(), 96 * 96);
-    assert_eq!(src_q100, ref_bytes);
+    assert_eq!(src_q100, disk_brown);
     assert_eq!(compute_sha256_hex(&src_q100), ref_sha);
 
     let src_qfix = source_pixels("brown_luma_qfix")?;
     assert_eq!(src_qfix.len(), 96 * 96);
-    assert_eq!(src_qfix, ref_bytes);
+    assert_eq!(src_qfix, disk_brown);
     assert_eq!(compute_sha256_hex(&src_qfix), ref_sha);
 
     Ok(())
@@ -1098,18 +1113,32 @@ fn test_on_disk_fixtures_match_regeneration() -> Result<(), Box<dyn Error>> {
     );
     let jpegs = generate_all_jpeg_fixtures()?;
     for j in &jpegs {
+        let t0 = Instant::now();
         let p = jpeg_dir.join(&j.name);
         assert!(p.exists(), "Committed fixture missing: {}", p.display());
         let disk_bytes = fs::read(&p)?;
+        let disk_sha = compute_sha256_hex(&disk_bytes);
+        let bytes_match = disk_bytes == j.file_bytes;
+        let sha_match = disk_sha == j.file_sha256;
+        let step = format!("caplog_jpeg_{}", j.name.trim_end_matches(".jpg"));
+        Record::new(&step)
+            .check("bytes_match", true, bytes_match)
+            .check("file_sha256", &j.file_sha256, &disk_sha)
+            .emit_checked(t0.elapsed().as_millis(), bytes_match && sha_match);
         assert_eq!(
             disk_bytes, j.file_bytes,
             "Committed fixture bytes differ from generator: {}",
             j.name
         );
-        assert_eq!(compute_sha256_hex(&disk_bytes), j.file_sha256);
+        assert_eq!(disk_sha, j.file_sha256);
     }
+    let t_jman = Instant::now();
     let manifest_disk = fs::read_to_string(&jpeg_manifest_path)?;
     let manifest_gen = build_jpeg_manifest_json(&jpegs);
+    let jman_match = manifest_disk == manifest_gen;
+    Record::new("caplog_jpeg_manifest")
+        .check("manifest_match", true, jman_match)
+        .emit_checked(t_jman.elapsed().as_millis(), jman_match);
     assert_eq!(
         manifest_disk, manifest_gen,
         "JPEG manifest differs from generator"
@@ -1123,6 +1152,7 @@ fn test_on_disk_fixtures_match_regeneration() -> Result<(), Box<dyn Error>> {
     );
     let mjpegs = generate_all_mjpeg_fixtures()?;
     for m in &mjpegs {
+        let t0 = Instant::now();
         let p = mjpeg_dir.join(&m.name);
         assert!(
             p.exists(),
@@ -1130,15 +1160,28 @@ fn test_on_disk_fixtures_match_regeneration() -> Result<(), Box<dyn Error>> {
             p.display()
         );
         let disk_bytes = fs::read(&p)?;
+        let disk_sha = compute_sha256_hex(&disk_bytes);
+        let bytes_match = disk_bytes == m.file_bytes;
+        let sha_match = disk_sha == m.file_sha256;
+        let step = format!("caplog_mjpeg_{}", m.name.trim_end_matches(".mjpeg"));
+        Record::new(&step)
+            .check("bytes_match", true, bytes_match)
+            .check("file_sha256", &m.file_sha256, &disk_sha)
+            .emit_checked(t0.elapsed().as_millis(), bytes_match && sha_match);
         assert_eq!(
             disk_bytes, m.file_bytes,
             "Committed MJPEG bytes differ from generator: {}",
             m.name
         );
-        assert_eq!(compute_sha256_hex(&disk_bytes), m.file_sha256);
+        assert_eq!(disk_sha, m.file_sha256);
     }
+    let t_mman = Instant::now();
     let manifest_disk = fs::read_to_string(&mjpeg_manifest_path)?;
     let manifest_gen = build_mjpeg_manifest_json(&mjpegs);
+    let mman_match = manifest_disk == manifest_gen;
+    Record::new("caplog_mjpeg_manifest")
+        .check("manifest_match", true, mman_match)
+        .emit_checked(t_mman.elapsed().as_millis(), mman_match);
     assert_eq!(
         manifest_disk, manifest_gen,
         "MJPEG manifest differs from generator"
