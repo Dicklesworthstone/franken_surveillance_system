@@ -33,8 +33,10 @@ ALLOWED_ACTIONS: dict[str, dict[str, str]] = {
     },
 }
 
+USES_LINE_PREFIX_REGEX = re.compile(r"^\s*(?:-\s+)?uses\s*:\s*(.*)$")
+
 ACTION_USES_LINE_REGEX = re.compile(
-    r"^\s*(?:-\s*)?uses:\s*['\"]?([^@\s'\"]+)@([^#\s'\"]+)['\"]?(?:\s*#\s*(.+))?$"
+    r"^\s*(?:-\s+)?uses\s*:\s*['\"]?([^@\s'\"]+)@([^#\s'\"]+)['\"]?(?:\s*#\s*(.+))?$"
 )
 
 
@@ -58,9 +60,10 @@ def parse_workflow_action_uses(content: str, filename: str = "<unknown>") -> lis
     """Extract action uses from workflow YAML content line-by-line."""
     findings: list[dict[str, Any]] = []
     for line_number, line in enumerate(content.splitlines(), 1):
-        stripped = line.strip()
-        if not (stripped.startswith("- uses:") or stripped.startswith("uses:")):
+        prefix_match = USES_LINE_PREFIX_REGEX.match(line)
+        if not prefix_match:
             continue
+        stripped = line.strip()
         match = ACTION_USES_LINE_REGEX.match(line)
         if match:
             action_name = match.group(1).strip()
@@ -76,12 +79,8 @@ def parse_workflow_action_uses(content: str, filename: str = "<unknown>") -> lis
             })
         else:
             # Fallback for unexpected format with `- uses:` or named-step `uses:`
-            raw_val = (
-                stripped[len("- uses:"):].strip()
-                if stripped.startswith("- uses:")
-                else stripped[len("uses:"):].strip()
-            )
-            parts = raw_val.split("@")
+            raw_val = prefix_match.group(1).split("#", 1)[0].strip().strip("'\"")
+            parts = raw_val.split("@", 1)
             action_name = parts[0].strip() if parts else "unknown"
             action_ref = parts[1].strip() if len(parts) > 1 else ""
             findings.append({
@@ -221,6 +220,40 @@ jobs:
         with self.assertRaises(UnpinnedActionError) as ctx:
             validate_action_uses(records[0])
         self.assertIn("mutable symbolic ref 'v4'", str(ctx.exception))
+
+    def test_planted_multi_space_dash_uses_is_caught(self) -> None:
+        """YAML list items with multiple spaces after `-` must not bypass auditing."""
+        bad_workflow = """
+name: test
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      -   uses: actions/checkout@v4
+"""
+        records = parse_workflow_action_uses(bad_workflow, "test.yml")
+        self.assertEqual(len(records), 1)
+        with self.assertRaises(UnpinnedActionError) as ctx:
+            validate_action_uses(records[0])
+        self.assertIn("mutable symbolic ref 'v4'", str(ctx.exception))
+
+    def test_planted_missing_at_ref_with_comment_is_caught(self) -> None:
+        """An action missing `@<sha>` fails as unpinned without folding the comment into its name."""
+        bad_workflow = """
+name: test
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Missing ref
+        uses: actions/checkout # v4.2.2
+"""
+        records = parse_workflow_action_uses(bad_workflow, "test.yml")
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]["action"], "actions/checkout")
+        self.assertEqual(records[0]["ref"], "")
+        with self.assertRaises(UnpinnedActionError):
+            validate_action_uses(records[0])
 
     def test_planted_tag_only_action_fails(self) -> None:
         """Planted mutable tag reference (@v4) must fail with UnpinnedActionError."""
