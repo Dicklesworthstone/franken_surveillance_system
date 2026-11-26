@@ -211,6 +211,53 @@ run_runtime_contracts() {
   return "${status}"
 }
 
+run_agent_recordings() {
+  cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-reference \
+    --test agent_native_footage_contract \
+    --test agent_recording_set_context_contract \
+    --test agent_recording_utc_sessions_context_contract \
+    --test agent_recordings_contract \
+    --test agent_recordings_discovery_contract \
+    --test agent_recordings_set_contract \
+    --test agent_recordings_utc_contract \
+    --test agent_recordings_utc_discovery_contract \
+    --test agent_recordings_utc_sessions_contract \
+    --test agent_recordings_utc_set_contract
+}
+
+run_authority_invariants() {
+  cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-reference \
+    --test activity_gate \
+    --test adapter_aosu_contract \
+    --test adapter_rows_batch_contract \
+    --test adapter_wyze_contract \
+    --test annexb_contract \
+    --test context_selection_inv092_contract \
+    --test deletion_custody_refusal_contract \
+    --test deployment_mission_objective_contract \
+    --test doctor0_deployment_inspect \
+    --test durable_context_disclosure \
+    --test durable_effect_authority \
+    --test effect_plane_contract \
+    --test evidence_hold_contract \
+    --test situation_invariants_contract
+}
+
+run_cli_contracts() {
+  cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-cli \
+    --test cli_argument_parsing \
+    --test coverage_cli_contract \
+    --test custody_authority_cli \
+    --test evidence_hold_cli_contract \
+    --test negative_evidence_cli_contract \
+    --test onvif_agent_query_cli \
+    --test orient_cli_contract \
+    --test qsr_cli_contract \
+    --test recorded_health_cli_contract \
+    --test recording_query_contract \
+    --test retention_deadline_cli_contract
+}
+
 run_fmt_follow() {
   rustup run "${TOOLCHAIN_CHANNEL}" rustfmt --check --edition 2024 --config skip_children=true \
     crates/fss-object/src/lib.rs \
@@ -355,6 +402,9 @@ case "${STAGE}" in
   adapter-protocols) run_adapter_protocols ;;
   core-contracts) run_core_contracts ;;
   runtime-contracts) run_runtime_contracts ;;
+  agent-recordings) run_agent_recordings ;;
+  authority-invariants) run_authority_invariants ;;
+  cli-contracts) run_cli_contracts ;;
   fmt-follow) run_fmt_follow ;;
   fmt-localization) run_fmt_localization ;;
   fmt-liveness) run_fmt_liveness ;;
@@ -367,6 +417,7 @@ case "${STAGE}" in
       run_export run_status run_doctor run_deployment_session run_writer_recovery \
       run_discovery_liveness run_localization run_dwell run_follow \
       run_adapter_protocols run_core_contracts run_runtime_contracts \
+      run_agent_recordings run_authority_invariants run_cli_contracts \
       run_fmt_follow run_fmt_localization run_fmt_liveness run_fmt_dwell; do
       "$fn" || overall=1
     done
