@@ -78,7 +78,7 @@ fn test_cx(label: &str) -> Result<ReplayCx, Box<dyn Error>> {
 }
 
 #[test]
-fn open_and_reopen_empty_and_existing_root() -> Result<(), Box<dyn Error>> {
+fn open_reopen_clean_cycle() -> Result<(), Box<dyn Error>> {
     let started = Instant::now();
     let dir = temp_deployment_dir("open-reopen")?;
     let cx = test_cx("open-reopen")?;
@@ -154,8 +154,8 @@ fn open_and_reopen_empty_and_existing_root() -> Result<(), Box<dyn Error>> {
 }
 
 #[test]
-fn repeated_payload_roles_share_a_canonical_child_and_retry_after_cold_reopen()
--> Result<(), Box<dyn Error>> {
+fn repeated_payload_roles_retry_after_reopen() -> Result<(), Box<dyn Error>> {
+    let started = Instant::now();
     let dir = temp_deployment_dir("equal-payload-roles")?;
     let cx = test_cx("equal-payload-roles")?;
     let slot = SlotName::parse("slot-equal-payload-roles")?;
@@ -228,15 +228,14 @@ fn repeated_payload_roles_share_a_canonical_child_and_retry_after_cold_reopen()
         )
         .check("closure_objects", 3_usize, retry.closure_object_count)
         .check("batches", 1_usize, dep.ledger().batches().len())
-        .emit_checked(0, true);
+        .emit_checked(started.elapsed().as_millis(), true);
     drop(dep);
     fs::remove_dir_all(dir)?;
     Ok(())
 }
 
 #[test]
-fn repeated_payload_roles_cannot_evade_pre_deduplication_input_limit() -> Result<(), Box<dyn Error>>
-{
+fn repeated_payload_roles_input_limit() -> Result<(), Box<dyn Error>> {
     let started = Instant::now();
     let dir = temp_deployment_dir("equal-payload-input-limit")?;
     let cx = test_cx("equal-payload-input-limit")?;
@@ -249,20 +248,26 @@ fn repeated_payload_roles_cannot_evade_pre_deduplication_input_limit() -> Result
         ReferenceDeployment::open_with_limits(&dir, "site:equal-payload-input-limit", limits, &cx)?;
     let anchor = dep.current_anchor().clone();
     let payload = b"identical payload".as_slice();
-    assert!(matches!(
-        dep.stage_and_publish(&slot, &[payload, payload, payload], &cx),
-        Err(ReferenceError::CapacityExceeded {
-            limit: "manifest_children_max",
-            maximum: 2,
-            actual: 3,
-        })
-    ));
+    let (observed_limit, observed_max, observed_actual) =
+        match dep.stage_and_publish(&slot, &[payload, payload, payload], &cx) {
+            Err(ReferenceError::CapacityExceeded {
+                limit,
+                maximum,
+                actual,
+            }) => (limit, maximum, actual),
+            other => return Err(format!("expected CapacityExceeded, got {other:?}").into()),
+        };
+    assert_eq!(observed_limit, "manifest_children_max");
+    assert_eq!(observed_max, 2);
+    assert_eq!(observed_actual, 3);
     assert_eq!(dep.publisher().spool().object_count(), 0);
     assert!(dep.publisher().root(&slot).is_none());
     assert_eq!(dep.current_anchor(), &anchor);
     assert!(dep.ledger().batches().is_empty());
     Record::new("repeated_payload_roles_input_limit")
-        .check("limit", "manifest_children_max", "manifest_children_max")
+        .check("limit", "manifest_children_max", observed_limit)
+        .check("maximum", 2_u64, observed_max)
+        .check("actual", 3_u64, observed_actual)
         .check(
             "spool_objects",
             0_usize,
@@ -284,7 +289,8 @@ fn dir_entry_names(dir: &std::path::Path) -> Result<Vec<String>, Box<dyn Error>>
 }
 
 #[test]
-fn not_a_deployment_on_non_empty_root_without_layout() -> Result<(), Box<dyn Error>> {
+fn not_a_deployment_non_empty_without_layout() -> Result<(), Box<dyn Error>> {
+    let started = Instant::now();
     let dir = temp_deployment_dir("not-a-deployment")?;
     let cx = test_cx("not-a-deployment")?;
 
@@ -324,7 +330,7 @@ fn not_a_deployment_on_non_empty_root_without_layout() -> Result<(), Box<dyn Err
             true,
             !dir.join(DEPLOYMENT_LAYOUT_FILENAME).exists(),
         )
-        .emit_checked(0, true);
+        .emit_checked(started.elapsed().as_millis(), true);
 
     let _ = fs::remove_dir_all(&dir);
     Ok(())
@@ -372,7 +378,7 @@ fn sample_situation_request<'a>(
 }
 
 #[test]
-fn path_independence_produces_identical_digests_and_anchors() -> Result<(), Box<dyn Error>> {
+fn path_independence_anchor_publication_handoff() -> Result<(), Box<dyn Error>> {
     let started = Instant::now();
     let dir_a = temp_deployment_dir("path-indep-a")?;
     let dir_b = temp_deployment_dir("path-indep-b")?;
@@ -463,7 +469,8 @@ fn path_independence_produces_identical_digests_and_anchors() -> Result<(), Box<
 }
 
 #[test]
-fn second_concurrent_open_returns_deployment_locked() -> Result<(), Box<dyn Error>> {
+fn second_concurrent_open_deployment_locked() -> Result<(), Box<dyn Error>> {
+    let started = Instant::now();
     let dir = temp_deployment_dir("locked")?;
     let cx = test_cx("locked")?;
 
@@ -475,7 +482,8 @@ fn second_concurrent_open_returns_deployment_locked() -> Result<(), Box<dyn Erro
         Ok(_) => return Err("expected second open to fail with deployment locked".into()),
     };
 
-    assert!(err.is_deployment_locked());
+    let is_locked = err.is_deployment_locked();
+    assert!(is_locked);
     match err {
         ReferenceError::DeploymentLocked { path } => {
             assert_eq!(path, dir.join("objects").join("LOCK"));
@@ -488,9 +496,9 @@ fn second_concurrent_open_returns_deployment_locked() -> Result<(), Box<dyn Erro
     let dep2 = ReferenceDeployment::open(&dir, "site:lock:test", &cx)?;
     assert_eq!(dep2.site_lineage(), "site:lock:test");
     Record::new("second_concurrent_open_deployment_locked")
-        .check("locked_error", true, true)
+        .check("locked_error", true, is_locked)
         .check("reopen_after_drop", "site:lock:test", dep2.site_lineage())
-        .emit_checked(0, true);
+        .emit_checked(started.elapsed().as_millis(), true);
 
     drop(dep2);
     let _ = fs::remove_dir_all(&dir);
@@ -498,7 +506,8 @@ fn second_concurrent_open_returns_deployment_locked() -> Result<(), Box<dyn Erro
 }
 
 #[test]
-fn refused_second_open_leaves_both_journals_byte_identical() -> Result<(), Box<dyn Error>> {
+fn refused_second_open_journals_byte_identical() -> Result<(), Box<dyn Error>> {
+    let started = Instant::now();
     let dir = temp_deployment_dir("journals-untouched")?;
     let cx = test_cx("journals-untouched")?;
 
@@ -538,7 +547,7 @@ fn refused_second_open_leaves_both_journals_byte_identical() -> Result<(), Box<d
             true,
             effects_bytes_before == effects_bytes_after,
         )
-        .emit_checked(0, true);
+        .emit_checked(started.elapsed().as_millis(), true);
 
     drop(dep1);
     let _ = fs::remove_dir_all(&dir);
@@ -546,8 +555,8 @@ fn refused_second_open_leaves_both_journals_byte_identical() -> Result<(), Box<d
 }
 
 #[test]
-fn incomplete_journal_tail_surfaces_typed_error_and_open_for_recovery_truncates()
--> Result<(), Box<dyn Error>> {
+fn ledger_incomplete_tail_truncate_recovery() -> Result<(), Box<dyn Error>> {
+    let started = Instant::now();
     let dir = temp_deployment_dir("incomplete-tail")?;
     let cx = test_cx("incomplete-tail")?;
 
@@ -622,7 +631,7 @@ fn incomplete_journal_tail_surfaces_typed_error_and_open_for_recovery_truncates(
             fs::metadata(&ledger_path)?.len(),
         )
         .check("reopen_ok", "site:tail:test", dep2.site_lineage())
-        .emit_checked(0, true);
+        .emit_checked(started.elapsed().as_millis(), true);
 
     drop(dep2);
     let _ = fs::remove_dir_all(&dir);
@@ -630,7 +639,8 @@ fn incomplete_journal_tail_surfaces_typed_error_and_open_for_recovery_truncates(
 }
 
 #[test]
-fn recovery_refuses_corrupt_history_with_structurally_valid_record() -> Result<(), Box<dyn Error>> {
+fn recovery_refuses_corrupt_history() -> Result<(), Box<dyn Error>> {
+    let started = Instant::now();
     let dir = temp_deployment_dir("corrupt-history")?;
     let cx = test_cx("corrupt-history")?;
 
@@ -700,7 +710,8 @@ fn recovery_refuses_corrupt_history_with_structurally_valid_record() -> Result<(
         Ok(_) => return Err("expected recovery to refuse corrupt history".into()),
     };
 
-    assert!(err.is_recover_corrupt_history());
+    let is_corrupt_history = err.is_recover_corrupt_history();
+    assert!(is_corrupt_history);
     match err {
         ReferenceError::RecoverCorruptHistory { path, offset } => {
             assert_eq!(path, ledger_path);
@@ -711,20 +722,21 @@ fn recovery_refuses_corrupt_history_with_structurally_valid_record() -> Result<(
     let journal_after_refusal = fs::read(&ledger_path)?;
     assert_eq!(journal_before_refusal, journal_after_refusal);
     Record::new("recovery_refuses_corrupt_history")
-        .check("refused_corrupt_history", true, true)
+        .check("refused_corrupt_history", true, is_corrupt_history)
         .check(
             "journal_unchanged",
             true,
             journal_before_refusal == journal_after_refusal,
         )
-        .emit_checked(0, true);
+        .emit_checked(started.elapsed().as_millis(), true);
 
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }
 
 #[test]
-fn recovery_applies_sealed_repair_for_non_record_foreign_bytes() -> Result<(), Box<dyn Error>> {
+fn ledger_sealed_repair_quarantine_sidecar() -> Result<(), Box<dyn Error>> {
+    let started = Instant::now();
     let dir = temp_deployment_dir("quarantine-garbage")?;
     let cx = test_cx("quarantine-garbage")?;
 
@@ -760,11 +772,12 @@ fn recovery_applies_sealed_repair_for_non_record_foreign_bytes() -> Result<(), B
         },
         &cx,
     );
-    assert!(matches!(
+    let mismatch_refused = matches!(
         mismatch,
         Err(ReferenceError::PlanDigestMismatch { expected, actual })
             if expected == wrong_digest && actual == plan.plan_digest()
-    ));
+    );
+    assert!(mismatch_refused);
     assert_eq!(fs::read(&ledger_path)?, bytes_before_mismatch);
 
     let recovery_receipt = ReferenceDeployment::open_for_recovery(
@@ -792,14 +805,14 @@ fn recovery_applies_sealed_repair_for_non_record_foreign_bytes() -> Result<(), B
     let dep2 = ReferenceDeployment::open(&dir, "site:garbage:test", &cx)?;
     assert_eq!(dep2.site_lineage(), "site:garbage:test");
     Record::new("ledger_sealed_repair_quarantine_sidecar")
-        .check("mismatch_refused", true, true)
+        .check("mismatch_refused", true, mismatch_refused)
         .check("sidecar_exists", true, sidecar.is_file())
         .check(
             "quarantined_len",
             foreign_bytes.len() as u64,
             fs::metadata(&sidecar)?.len(),
         )
-        .emit_checked(0, true);
+        .emit_checked(started.elapsed().as_millis(), true);
 
     drop(dep2);
     let _ = fs::remove_dir_all(&dir);
@@ -808,6 +821,7 @@ fn recovery_applies_sealed_repair_for_non_record_foreign_bytes() -> Result<(), B
 
 #[test]
 fn append_batch_idempotency_and_conflict() -> Result<(), Box<dyn Error>> {
+    let started = Instant::now();
     let dir = temp_deployment_dir("batch-idempotency")?;
     let cx = test_cx("batch-idempotency")?;
 
@@ -916,7 +930,7 @@ fn append_batch_idempotency_and_conflict() -> Result<(), Box<dyn Error>> {
         vec![payload_digest_1],
         &cx,
     );
-    match conflict_err {
+    let conflict_refused = match conflict_err {
         Err(ReferenceError::DurableLedger(boxed)) => match *boxed {
             DurableLedgerError::BatchIdConflict {
                 batch_id,
@@ -928,16 +942,17 @@ fn append_batch_idempotency_and_conflict() -> Result<(), Box<dyn Error>> {
                 assert_eq!(committed_sequence, 1);
                 assert_eq!(committed_digest, committed.batch_digest);
                 assert_eq!(offered_digest, offered);
+                true
             }
             other => return Err(format!("expected BatchIdConflict, got {other:?}").into()),
         },
         other => return Err(format!("expected a durable ledger refusal, got {other:?}").into()),
-    }
+    };
 
     Record::new("append_batch_idempotency_and_conflict")
         .check("idempotent_after_reopen", true, retry_reopened == anchor_1)
-        .check("conflict_refused", true, true)
-        .emit_checked(0, true);
+        .check("conflict_refused", true, conflict_refused)
+        .emit_checked(started.elapsed().as_millis(), true);
 
     drop(dep_reopened);
     let _ = fs::remove_dir_all(&dir);
@@ -945,7 +960,8 @@ fn append_batch_idempotency_and_conflict() -> Result<(), Box<dyn Error>> {
 }
 
 #[test]
-fn capacity_limits_refusals_name_limits() -> Result<(), Box<dyn Error>> {
+fn capacity_limits_refusal_names_limit() -> Result<(), Box<dyn Error>> {
+    let started = Instant::now();
     let dir = temp_deployment_dir("capacity-limits")?;
     let cx = test_cx("capacity-limits")?;
 
@@ -977,7 +993,7 @@ fn capacity_limits_refusals_name_limits() -> Result<(), Box<dyn Error>> {
                 .check("limit", "spool_object_max_bytes", limit)
                 .check("maximum", 50_u64, maximum)
                 .check("actual", 100_u64, actual)
-                .emit_checked(0, true);
+                .emit_checked(started.elapsed().as_millis(), true);
         }
         other => return Err(format!("unexpected error: {other:?}").into()),
     }
@@ -1054,7 +1070,8 @@ fn corroborated_decision(
 }
 
 #[test]
-fn simulated_alert_dispatch_routes_through_deployment_provider() -> Result<(), Box<dyn Error>> {
+fn simulated_alert_dispatch_and_duplicate_refusal() -> Result<(), Box<dyn Error>> {
+    let started = Instant::now();
     let dir = temp_deployment_dir("alert-dispatch")?;
     let cx = test_cx("alert-dispatch")?;
 
@@ -1103,28 +1120,30 @@ fn simulated_alert_dispatch_routes_through_deployment_provider() -> Result<(), B
         t_outcome,
         &cx,
     );
-    match repeat {
-        Err(ReferenceError::DurableEffect(boxed)) => assert!(
-            matches!(
+    let duplicate_refused = match repeat {
+        Err(ReferenceError::DurableEffect(boxed)) => {
+            let matched = matches!(
                 *boxed,
                 DurableEffectError::Contract(fss_core::ContractError::InvalidEffectTransition)
-            ),
-            "{boxed:?}"
-        ),
+            );
+            assert!(matched, "{boxed:?}");
+            matched
+        }
         other => {
             return Err(format!("expected a refused repeat dispatch, got {other:?}").into());
         }
-    }
+    };
     assert_eq!(dep.alert_provider().message_count(), 1);
+    let first_state = format!("{:?}", receipt.state);
     Record::new("simulated_alert_dispatch_and_duplicate_refusal")
-        .check("first_state", "AdapterAccepted", "AdapterAccepted")
+        .check("first_state", "AdapterAccepted", first_state.as_str())
         .check(
             "provider_messages",
             1_usize,
             dep.alert_provider().message_count(),
         )
-        .check("duplicate_refused", true, true)
-        .emit_checked(0, true);
+        .check("duplicate_refused", true, duplicate_refused)
+        .emit_checked(started.elapsed().as_millis(), true);
 
     drop(dep);
     let _ = fs::remove_dir_all(&dir);
@@ -1132,7 +1151,8 @@ fn simulated_alert_dispatch_routes_through_deployment_provider() -> Result<(), B
 }
 
 #[test]
-fn cooperative_cancellation_aborts_operations_and_drains() -> Result<(), Box<dyn Error>> {
+fn cooperative_cancellation_drains() -> Result<(), Box<dyn Error>> {
+    let started = Instant::now();
     let dir = temp_deployment_dir("cancellation")?;
     let cx = test_cx("cancellation")?;
     cx.request_cancellation();
@@ -1149,7 +1169,7 @@ fn cooperative_cancellation_aborts_operations_and_drains() -> Result<(), Box<dyn
             Record::new("cooperative_cancellation_drains")
                 .check("stage", "stage_objects", stage)
                 .check("drain_completed", true, cx.is_drain_completed())
-                .emit_checked(0, true);
+                .emit_checked(started.elapsed().as_millis(), true);
         }
         Err(other) => return Err(format!("unexpected cancellation error: {other:?}").into()),
         Ok(_) => return Err("expected cancellation to fail operation".into()),
@@ -1162,6 +1182,7 @@ fn cooperative_cancellation_aborts_operations_and_drains() -> Result<(), Box<dyn
 
 #[test]
 fn exported_constants_and_tables_integrity() -> Result<(), Box<dyn Error>> {
+    let started = Instant::now();
     // 10 = 9 + FAMILY_FILE_IMPORT (fss-2h5zq.23).
     // 11 = 10 + FAMILY_COVERAGE_WITNESS (fss-fnrgr).
     // 12 = 11 + FAMILY_PRIVACY_MASK_POLICY (fss-bgqkd).
@@ -1224,160 +1245,173 @@ fn exported_constants_and_tables_integrity() -> Result<(), Box<dyn Error>> {
     Record::new("exported_constants_and_tables_integrity")
         .check("families", 21_usize, KNOWN_LEDGER_DELTA_FAMILIES.len())
         .check("cancel_stages", 14_usize, DEPLOYMENT_CANCEL_STAGES.len())
-        .emit_checked(0, true);
+        .emit_checked(started.elapsed().as_millis(), true);
     Ok(())
 }
 
 /// Exhaustive match over every [`PublishCutPoint`] (no wildcard arm): crash injection at each cut
 /// point reports the literal root and orphaned-temp state on reopen and leaves the ledger empty.
-#[test]
-fn publish_cut_points_exhaustive_reopen_states() -> Result<(), Box<dyn Error>> {
-    let all_points = [
-        PublishCutPoint::AfterChildrenVerified,
-        PublishCutPoint::AfterManifestBody,
-        PublishCutPoint::AfterRootTempWrite,
-        PublishCutPoint::AfterRootRename,
-    ];
-    for point in all_points {
-        let started = Instant::now();
-        let (step, expect_before, expect_after, expect_orphan_temp) = match point {
-            PublishCutPoint::AfterChildrenVerified => {
-                ("publish_cut_after_children_verified", None, None, false)
-            }
-            PublishCutPoint::AfterManifestBody => {
-                ("publish_cut_after_manifest_body", None, None, false)
-            }
-            PublishCutPoint::AfterRootTempWrite => {
-                ("publish_cut_after_root_temp_write", None, None, true)
-            }
-            PublishCutPoint::AfterRootRename => (
-                "publish_cut_after_root_rename",
-                Some(LocalPublicationState::Visible),
-                Some(LocalPublicationState::Durable),
-                false,
-            ),
+fn verify_publish_cut_point(point: PublishCutPoint) -> Result<(), Box<dyn Error>> {
+    let started = Instant::now();
+    let (step, expect_before, expect_after, expect_orphan_temp) = match point {
+        PublishCutPoint::AfterChildrenVerified => {
+            ("publish_cut_after_children_verified", None, None, false)
+        }
+        PublishCutPoint::AfterManifestBody => {
+            ("publish_cut_after_manifest_body", None, None, false)
+        }
+        PublishCutPoint::AfterRootTempWrite => {
+            ("publish_cut_after_root_temp_write", None, None, true)
+        }
+        PublishCutPoint::AfterRootRename => (
+            "publish_cut_after_root_rename",
+            Some(LocalPublicationState::Visible),
+            Some(LocalPublicationState::Durable),
+            false,
+        ),
+    };
+    let dir = temp_deployment_dir(step)?;
+    let cx = test_cx(step)?;
+    let slot = SlotName::parse("slot-cut")?;
+    let observed_before = {
+        let mut dep = ReferenceDeployment::open(&dir, "site:refdep:cut", &cx)?;
+        let payload = dep.stage_payload(b"cut-point-payload")?;
+        let manifest = ObjectManifest::new("slot-cut", [payload], None)?;
+        dep.publisher_mut().inject_crash_at(point);
+        let err = match dep.publish_and_commit(&slot, &manifest, sample_interval(1, 2)?, &cx) {
+            Err(e) => e,
+            Ok(_) => return Err(format!("{step}: expected injected crash").into()),
         };
-        let dir = temp_deployment_dir(step)?;
-        let cx = test_cx(step)?;
-        let slot = SlotName::parse("slot-cut")?;
-        let observed_before = {
-            let mut dep = ReferenceDeployment::open(&dir, "site:refdep:cut", &cx)?;
-            let payload = dep.stage_payload(b"cut-point-payload")?;
-            let manifest = ObjectManifest::new("slot-cut", [payload], None)?;
-            dep.publisher_mut().inject_crash_at(point);
-            let err = match dep.publish_and_commit(&slot, &manifest, sample_interval(1, 2)?, &cx) {
-                Err(e) => e,
-                Ok(_) => return Err(format!("{step}: expected injected crash").into()),
-            };
-            match err {
-                ReferenceError::LocalPublication(boxed) => {
-                    assert_eq!(*boxed, LocalPublicationError::InjectedCrash { point });
-                }
-                other => return Err(format!("{step}: unexpected error {other:?}").into()),
+        match err {
+            ReferenceError::LocalPublication(boxed) => {
+                assert_eq!(*boxed, LocalPublicationError::InjectedCrash { point });
             }
-            let before = dep.publisher().root(&slot).map(|r| r.state);
-            assert_eq!(before, expect_before);
-            assert!(dep.ledger().batches().is_empty());
-            before
-        };
-        let mut dep2 = ReferenceDeployment::open(&dir, "site:refdep:cut", &cx)?;
-        let observed_after = dep2.publisher().root(&slot).map(|r| r.state);
-        let expected_temps = if expect_orphan_temp {
-            vec![
-                PathBuf::from(LOCAL_ROOTS_DIR)
-                    .join(format!("slot-cut{ROOT_RECORD_SUFFIX}{ROOT_TEMP_SUFFIX}")),
-            ]
-        } else {
-            Vec::new()
-        };
-        let observed_temps = dep2.recovery_report().orphaned_temps.clone();
-        let pending_count = dep2.reconcile()?.pending.len();
-        let expected_pending = usize::from(expect_after.is_some());
-        assert_eq!(observed_after, expect_after);
-        assert_eq!(observed_temps, expected_temps);
-        assert!(dep2.ledger().batches().is_empty());
-        assert_eq!(pending_count, expected_pending);
+            other => return Err(format!("{step}: unexpected error {other:?}").into()),
+        }
+        let before = dep.publisher().root(&slot).map(|r| r.state);
+        assert_eq!(before, expect_before);
+        assert!(dep.ledger().batches().is_empty());
+        before
+    };
+    let mut dep2 = ReferenceDeployment::open(&dir, "site:refdep:cut", &cx)?;
+    let observed_after = dep2.publisher().root(&slot).map(|r| r.state);
+    let expected_temps = if expect_orphan_temp {
+        vec![
+            PathBuf::from(LOCAL_ROOTS_DIR)
+                .join(format!("slot-cut{ROOT_RECORD_SUFFIX}{ROOT_TEMP_SUFFIX}")),
+        ]
+    } else {
+        Vec::new()
+    };
+    let observed_temps = dep2.recovery_report().orphaned_temps.clone();
+    let pending_count = dep2.reconcile()?.pending.len();
+    let expected_pending = usize::from(expect_after.is_some());
+    assert_eq!(observed_after, expect_after);
+    assert_eq!(observed_temps, expected_temps);
+    assert!(dep2.ledger().batches().is_empty());
+    assert_eq!(pending_count, expected_pending);
 
-        let expect_before_label = format!("{expect_before:?}");
-        let observed_before_label = format!("{observed_before:?}");
-        let after_label = format!("{observed_after:?}");
-        let expect_after_label = format!("{expect_after:?}");
-        Record::new(step)
-            .check(
-                "root_before_reopen",
-                expect_before_label.as_str(),
-                observed_before_label.as_str(),
-            )
-            .check(
-                "root_after_reopen",
-                expect_after_label.as_str(),
-                after_label.as_str(),
-            )
-            .check(
-                "orphan_temp_matches",
-                true,
-                observed_temps == expected_temps,
-            )
-            .check("ledger_batches", 0_usize, dep2.ledger().batches().len())
-            .check("pending_roots", expected_pending, pending_count)
-            .emit_checked(started.elapsed().as_millis(), true);
+    let expect_before_label = format!("{expect_before:?}");
+    let observed_before_label = format!("{observed_before:?}");
+    let after_label = format!("{observed_after:?}");
+    let expect_after_label = format!("{expect_after:?}");
+    Record::new(step)
+        .check(
+            "root_before_reopen",
+            expect_before_label.as_str(),
+            observed_before_label.as_str(),
+        )
+        .check(
+            "root_after_reopen",
+            expect_after_label.as_str(),
+            after_label.as_str(),
+        )
+        .check(
+            "orphan_temp_matches",
+            true,
+            observed_temps == expected_temps,
+        )
+        .check("ledger_batches", 0_usize, dep2.ledger().batches().len())
+        .check("pending_roots", expected_pending, pending_count)
+        .emit_checked(started.elapsed().as_millis(), true);
 
-        drop(dep2);
-        let _ = fs::remove_dir_all(&dir);
-    }
+    drop(dep2);
+    let _ = fs::remove_dir_all(&dir);
     Ok(())
+}
+
+#[test]
+fn publish_cut_after_children_verified() -> Result<(), Box<dyn Error>> {
+    verify_publish_cut_point(PublishCutPoint::AfterChildrenVerified)
+}
+
+#[test]
+fn publish_cut_after_manifest_body() -> Result<(), Box<dyn Error>> {
+    verify_publish_cut_point(PublishCutPoint::AfterManifestBody)
+}
+
+#[test]
+fn publish_cut_after_root_temp_write() -> Result<(), Box<dyn Error>> {
+    verify_publish_cut_point(PublishCutPoint::AfterRootTempWrite)
+}
+
+#[test]
+fn publish_cut_after_root_rename() -> Result<(), Box<dyn Error>> {
+    verify_publish_cut_point(PublishCutPoint::AfterRootRename)
 }
 
 /// Exhaustive match over [`LedgerCutPoint`] (no wildcard arm): crashing after the root is durable
 /// surfaces as pending in `reconcile()` rather than silently visible, and recommit closes it cleanly.
-#[test]
-fn ledger_cut_point_after_root_durable_reconcile_and_recommit() -> Result<(), Box<dyn Error>> {
-    for point in [LedgerCutPoint::AfterRootDurable] {
-        let started = Instant::now();
-        let step = match point {
-            LedgerCutPoint::AfterRootDurable => "ledger_cut_after_root_durable",
-        };
-        let dir = temp_deployment_dir(step)?;
-        let cx = test_cx(step)?;
-        let slot = SlotName::parse("slot-ledger-cut")?;
-        let manifest = {
-            let mut dep = ReferenceDeployment::open(&dir, "site:refdep:lcut", &cx)?;
-            let payload = dep.stage_payload(b"ledger-cut-payload")?;
-            let manifest = ObjectManifest::new("slot-ledger-cut", [payload], None)?;
-            let mut lp = dep.ledgered_publisher();
-            lp.inject_crash_at(point);
-            let res = lp.publish_and_commit(&slot, &manifest, sample_interval(1, 2)?);
-            assert!(res.is_err(), "{step}: injected crash must fail");
-            manifest
-        };
-        let mut dep2 = ReferenceDeployment::open(&dir, "site:refdep:lcut", &cx)?;
-        let rec_before = dep2.reconcile()?;
-        assert_eq!(rec_before.pending.len(), 1);
-        assert!(!rec_before.is_clean());
-        assert!(dep2.ledger().batches().is_empty());
+fn verify_ledger_cut_point(point: LedgerCutPoint) -> Result<(), Box<dyn Error>> {
+    let started = Instant::now();
+    let step = match point {
+        LedgerCutPoint::AfterRootDurable => "ledger_cut_after_root_durable",
+    };
+    let dir = temp_deployment_dir(step)?;
+    let cx = test_cx(step)?;
+    let slot = SlotName::parse("slot-ledger-cut")?;
+    let manifest = {
+        let mut dep = ReferenceDeployment::open(&dir, "site:refdep:lcut", &cx)?;
+        let payload = dep.stage_payload(b"ledger-cut-payload")?;
+        let manifest = ObjectManifest::new("slot-ledger-cut", [payload], None)?;
+        let mut lp = dep.ledgered_publisher();
+        lp.inject_crash_at(point);
+        let res = lp.publish_and_commit(&slot, &manifest, sample_interval(1, 2)?);
+        assert!(res.is_err(), "{step}: injected crash must fail");
+        manifest
+    };
+    let mut dep2 = ReferenceDeployment::open(&dir, "site:refdep:lcut", &cx)?;
+    let rec_before = dep2.reconcile()?;
+    assert_eq!(rec_before.pending.len(), 1);
+    assert!(!rec_before.is_clean());
+    assert!(dep2.ledger().batches().is_empty());
 
-        let committed = dep2.publish_and_commit(&slot, &manifest, sample_interval(1, 2)?, &cx)?;
-        assert_eq!(committed.outcome, RootLedgerOutcome::Committed);
-        let rec_after = dep2.reconcile()?;
-        assert!(rec_after.is_clean());
-        drop(dep2);
+    let committed = dep2.publish_and_commit(&slot, &manifest, sample_interval(1, 2)?, &cx)?;
+    assert_eq!(committed.outcome, RootLedgerOutcome::Committed);
+    let rec_after = dep2.reconcile()?;
+    assert!(rec_after.is_clean());
+    drop(dep2);
 
-        let mut dep3 = ReferenceDeployment::reopen(&dir, "site:refdep:lcut", &cx)?;
-        let unreferenced = dep3.recovery_report().unreferenced_objects.len();
-        let clean = dep3.reconcile()?.is_clean();
-        assert_eq!(unreferenced, 0);
-        assert!(clean);
+    let mut dep3 = ReferenceDeployment::reopen(&dir, "site:refdep:lcut", &cx)?;
+    let unreferenced = dep3.recovery_report().unreferenced_objects.len();
+    let clean = dep3.reconcile()?.is_clean();
+    assert_eq!(unreferenced, 0);
+    assert!(clean);
 
-        Record::new(step)
-            .check("pending_before_recommit", 1_usize, rec_before.pending.len())
-            .check("reconcile_clean_after", true, clean)
-            .check("unreferenced_objects", 0_usize, unreferenced)
-            .emit_checked(started.elapsed().as_millis(), true);
+    Record::new(step)
+        .check("pending_before_recommit", 1_usize, rec_before.pending.len())
+        .check("reconcile_clean_after", true, clean)
+        .check("unreferenced_objects", 0_usize, unreferenced)
+        .emit_checked(started.elapsed().as_millis(), true);
 
-        drop(dep3);
-        let _ = fs::remove_dir_all(&dir);
-    }
+    drop(dep3);
+    let _ = fs::remove_dir_all(&dir);
     Ok(())
+}
+
+#[test]
+fn ledger_cut_after_root_durable() -> Result<(), Box<dyn Error>> {
+    verify_ledger_cut_point(LedgerCutPoint::AfterRootDurable)
 }
 
 const fn append_phase_step(phase: AppendPhase) -> &'static str {
@@ -1395,205 +1429,233 @@ const fn append_phase_step(phase: AppendPhase) -> &'static str {
 
 /// Exhaustive match over all 8 [`AppendPhase`] variants (no wildcard arm) following the round-3
 /// contract for `fss-2h5zq.10`.
-#[test]
-fn append_phase_exhaustive_round3_recovery_and_idempotency() -> Result<(), Box<dyn Error>> {
-    let all_phases = [
-        AppendPhase::BodyWrite,
-        AppendPhase::BodySync,
-        AppendPhase::CommitWrite,
-        AppendPhase::CommitSync,
-        AppendPhase::ReconcileRead,
-        AppendPhase::ReconcileTruncate,
-        AppendPhase::ReconcileSync,
-        AppendPhase::ReconcileSeek,
-    ];
-    for phase in all_phases {
-        let started = Instant::now();
-        let step = append_phase_step(phase);
-        match phase {
-            AppendPhase::BodyWrite | AppendPhase::BodySync => {
-                let dir = temp_deployment_dir(step)?;
-                let cx = test_cx(step)?;
-                let site = format!("site:refdep:{step}");
-                let (p2, committed_len_before, last_root_before) = {
-                    let mut dep = ReferenceDeployment::open(&dir, &site, &cx)?;
-                    let slot = SlotName::parse("slot-base")?;
-                    let p1 = dep.stage_payload(b"base-payload")?;
-                    let m1 = ObjectManifest::new("slot-base", [p1], None)?;
-                    dep.publish_and_commit(&slot, &m1, sample_interval(1, 2)?, &cx)?;
-                    let p2 = dep.stage_payload(b"phase-fault-payload")?;
-                    let ledger_path = dir.join("ledger/journal.fssj");
-                    let len = fs::metadata(&ledger_path)?.len();
-                    let root = inspect_journal(&ledger_path)?.last_root();
-                    (p2, len, root)
-                };
+fn verify_append_phase(phase: AppendPhase) -> Result<(), Box<dyn Error>> {
+    let started = Instant::now();
+    let step = append_phase_step(phase);
+    match phase {
+        AppendPhase::BodyWrite | AppendPhase::BodySync => {
+            let dir = temp_deployment_dir(step)?;
+            let cx = test_cx(step)?;
+            let site = format!("site:refdep:{step}");
+            let (p2, committed_len_before, last_root_before) = {
+                let mut dep = ReferenceDeployment::open(&dir, &site, &cx)?;
+                let slot = SlotName::parse("slot-base")?;
+                let p1 = dep.stage_payload(b"base-payload")?;
+                let m1 = ObjectManifest::new("slot-base", [p1], None)?;
+                dep.publish_and_commit(&slot, &m1, sample_interval(1, 2)?, &cx)?;
+                let p2 = dep.stage_payload(b"phase-fault-payload")?;
                 let ledger_path = dir.join("ledger/journal.fssj");
-                {
-                    let mut ledger = DurableReferenceLedger::open(
-                        &ledger_path,
-                        &site,
-                        IncompleteTailPolicy::Reject,
-                    )?;
-                    let batch = ledger.prepare_batch(
-                        BatchId::parse("batch:authority:phase-body")?,
-                        vec![EvidenceDelta {
-                            delta_id: "delta:phase:body".to_owned(),
-                            family: "sensor_capsule".to_owned(),
-                            object_id: ObjectId::parse("object:phase:body")?,
-                            prior_generation: None,
-                            new_generation: 1,
-                            validity: sample_interval(10, 20)?,
-                            plane: Plane::Authority,
-                            payload_digest: p2,
-                            witness_digest: None,
-                            operation_id: None,
-                        }],
-                        vec![p2],
-                    )?;
-                    ledger.fail_journal_after_phase(phase);
-                    let res = ledger.append(batch);
-                    assert!(matches!(
-                        res,
-                        Err(DurableLedgerError::Journal(
-                            JournalError::AppendIndeterminate { phase: got, .. }
-                        )) if got == phase
-                    ));
-                }
-                let reopen_err = match ReferenceDeployment::open(&dir, &site, &cx) {
-                    Err(e) => e,
-                    Ok(_) => return Err(format!("{step}: expected IncompleteJournalTail").into()),
-                };
-                assert!(matches!(
-                    reopen_err,
-                    ReferenceError::IncompleteJournalTail { ref path, .. } if path == &ledger_path
-                ));
-                let receipt = ReferenceDeployment::open_for_recovery(
-                    &dir,
-                    RecoveryAction::TruncateIncompleteLedgerTail,
-                    &cx,
+                let len = fs::metadata(&ledger_path)?.len();
+                let root = inspect_journal(&ledger_path)?.last_root();
+                (p2, len, root)
+            };
+            let ledger_path = dir.join("ledger/journal.fssj");
+            {
+                let mut ledger = DurableReferenceLedger::open(
+                    &ledger_path,
+                    &site,
+                    IncompleteTailPolicy::Reject,
                 )?;
-                let (rec_committed, truncated_bytes, root_preserved) = match receipt {
-                    RecoveryReceipt::TruncatedLedgerTail {
-                        committed_len,
-                        truncated_bytes,
-                        last_root_before: rb,
-                        last_root_after: ra,
-                        ..
-                    } => (
-                        committed_len,
-                        truncated_bytes,
-                        rb == ra && rb == last_root_before,
-                    ),
-                    other => return Err(format!("{step}: unexpected receipt {other:?}").into()),
-                };
-                assert_eq!(rec_committed, committed_len_before);
-                assert!(truncated_bytes > 0);
-                assert!(root_preserved);
-                let dep2 = ReferenceDeployment::open(&dir, &site, &cx)?;
-                assert_eq!(dep2.ledger().batches().len(), 1);
-                Record::new(step)
-                    .check("reject_incomplete_tail", true, true)
-                    .check("committed_len", committed_len_before, rec_committed)
-                    .check("last_root_preserved", true, root_preserved)
-                    .check("reopen_batches", 1_usize, dep2.ledger().batches().len())
-                    .emit_checked(started.elapsed().as_millis(), true);
-                drop(dep2);
-                let _ = fs::remove_dir_all(&dir);
+                let batch = ledger.prepare_batch(
+                    BatchId::parse("batch:authority:phase-body")?,
+                    vec![EvidenceDelta {
+                        delta_id: "delta:phase:body".to_owned(),
+                        family: "sensor_capsule".to_owned(),
+                        object_id: ObjectId::parse("object:phase:body")?,
+                        prior_generation: None,
+                        new_generation: 1,
+                        validity: sample_interval(10, 20)?,
+                        plane: Plane::Authority,
+                        payload_digest: p2,
+                        witness_digest: None,
+                        operation_id: None,
+                    }],
+                    vec![p2],
+                )?;
+                ledger.fail_journal_after_phase(phase);
+                let res = ledger.append(batch);
+                assert!(matches!(
+                    res,
+                    Err(DurableLedgerError::Journal(
+                        JournalError::AppendIndeterminate { phase: got, .. }
+                    )) if got == phase
+                ));
             }
-            AppendPhase::CommitWrite | AppendPhase::CommitSync => {
-                let dir = temp_deployment_dir(step)?;
-                let cx = test_cx(step)?;
-                let site = format!("site:refdep:{step}");
-                let p2 = {
-                    let mut dep = ReferenceDeployment::open(&dir, &site, &cx)?;
-                    let slot = SlotName::parse("slot-base")?;
-                    let p1 = dep.stage_payload(b"base-payload")?;
-                    let m1 = ObjectManifest::new("slot-base", [p1], None)?;
-                    dep.publish_and_commit(&slot, &m1, sample_interval(1, 2)?, &cx)?;
-                    dep.stage_payload(b"phase-commit-payload")?
-                };
-                let batch_id = BatchId::parse("batch:authority:phase-commit")?;
-                let delta = EvidenceDelta {
-                    delta_id: "delta:phase:commit".to_owned(),
-                    family: "sensor_capsule".to_owned(),
-                    object_id: ObjectId::parse("object:phase:commit")?,
-                    prior_generation: None,
-                    new_generation: 1,
-                    validity: sample_interval(10, 20)?,
-                    plane: Plane::Authority,
-                    payload_digest: p2,
-                    witness_digest: None,
-                    operation_id: None,
-                };
-                let ledger_path = dir.join("ledger/journal.fssj");
-                {
-                    let mut ledger = DurableReferenceLedger::open(
-                        &ledger_path,
-                        &site,
-                        IncompleteTailPolicy::Reject,
-                    )?;
-                    let batch =
-                        ledger.prepare_batch(batch_id.clone(), vec![delta.clone()], vec![p2])?;
-                    ledger.fail_journal_after_phase(phase);
-                    let res = ledger.append(batch);
-                    assert!(matches!(
-                        res,
-                        Err(DurableLedgerError::Journal(
-                            JournalError::AppendIndeterminate { phase: got, .. }
-                        )) if got == phase
-                    ));
-                }
-                // Reopen with Reject succeeds and the committed batch is visible.
-                let mut dep2 = ReferenceDeployment::open(&dir, &site, &cx)?;
-                assert_eq!(dep2.ledger().batches().len(), 2);
-                let committed_anchor = dep2.current_anchor().clone();
-                let journal_before_retry = fs::read(&ledger_path)?;
-                let retry_anchor = dep2.append_batch(batch_id, vec![delta], vec![p2], &cx)?;
-                let journal_after_retry = fs::read(&ledger_path)?;
-                assert_eq!(retry_anchor, committed_anchor);
-                assert_eq!(dep2.ledger().batches().len(), 2);
-                assert_eq!(journal_before_retry, journal_after_retry);
-                Record::new(step)
-                    .check(
-                        "batch_visible_on_reject_reopen",
-                        2_usize,
-                        dep2.ledger().batches().len(),
-                    )
-                    .check(
-                        "idempotent_retry_anchor_equal",
-                        true,
-                        retry_anchor == committed_anchor,
-                    )
-                    .check(
-                        "retry_appends_nothing",
-                        true,
-                        journal_before_retry == journal_after_retry,
-                    )
-                    .emit_checked(started.elapsed().as_millis(), true);
-                drop(dep2);
-                let _ = fs::remove_dir_all(&dir);
+            let reopen_err = match ReferenceDeployment::open(&dir, &site, &cx) {
+                Err(e) => e,
+                Ok(_) => return Err(format!("{step}: expected IncompleteJournalTail").into()),
+            };
+            let rejected_incomplete_tail = matches!(
+                reopen_err,
+                ReferenceError::IncompleteJournalTail { ref path, .. } if path == &ledger_path
+            );
+            assert!(rejected_incomplete_tail);
+            let receipt = ReferenceDeployment::open_for_recovery(
+                &dir,
+                RecoveryAction::TruncateIncompleteLedgerTail,
+                &cx,
+            )?;
+            let (rec_committed, truncated_bytes, root_preserved) = match receipt {
+                RecoveryReceipt::TruncatedLedgerTail {
+                    committed_len,
+                    truncated_bytes,
+                    last_root_before: rb,
+                    last_root_after: ra,
+                    ..
+                } => (
+                    committed_len,
+                    truncated_bytes,
+                    rb == ra && rb == last_root_before,
+                ),
+                other => return Err(format!("{step}: unexpected receipt {other:?}").into()),
+            };
+            assert_eq!(rec_committed, committed_len_before);
+            assert!(truncated_bytes > 0);
+            assert!(root_preserved);
+            let dep2 = ReferenceDeployment::open(&dir, &site, &cx)?;
+            assert_eq!(dep2.ledger().batches().len(), 1);
+            Record::new(step)
+                .check("reject_incomplete_tail", true, rejected_incomplete_tail)
+                .check("committed_len", committed_len_before, rec_committed)
+                .check("last_root_preserved", true, root_preserved)
+                .check("reopen_batches", 1_usize, dep2.ledger().batches().len())
+                .emit_checked(started.elapsed().as_millis(), true);
+            drop(dep2);
+            let _ = fs::remove_dir_all(&dir);
+        }
+        AppendPhase::CommitWrite | AppendPhase::CommitSync => {
+            let dir = temp_deployment_dir(step)?;
+            let cx = test_cx(step)?;
+            let site = format!("site:refdep:{step}");
+            let p2 = {
+                let mut dep = ReferenceDeployment::open(&dir, &site, &cx)?;
+                let slot = SlotName::parse("slot-base")?;
+                let p1 = dep.stage_payload(b"base-payload")?;
+                let m1 = ObjectManifest::new("slot-base", [p1], None)?;
+                dep.publish_and_commit(&slot, &m1, sample_interval(1, 2)?, &cx)?;
+                dep.stage_payload(b"phase-commit-payload")?
+            };
+            let batch_id = BatchId::parse("batch:authority:phase-commit")?;
+            let delta = EvidenceDelta {
+                delta_id: "delta:phase:commit".to_owned(),
+                family: "sensor_capsule".to_owned(),
+                object_id: ObjectId::parse("object:phase:commit")?,
+                prior_generation: None,
+                new_generation: 1,
+                validity: sample_interval(10, 20)?,
+                plane: Plane::Authority,
+                payload_digest: p2,
+                witness_digest: None,
+                operation_id: None,
+            };
+            let ledger_path = dir.join("ledger/journal.fssj");
+            {
+                let mut ledger = DurableReferenceLedger::open(
+                    &ledger_path,
+                    &site,
+                    IncompleteTailPolicy::Reject,
+                )?;
+                let batch =
+                    ledger.prepare_batch(batch_id.clone(), vec![delta.clone()], vec![p2])?;
+                ledger.fail_journal_after_phase(phase);
+                let res = ledger.append(batch);
+                assert!(matches!(
+                    res,
+                    Err(DurableLedgerError::Journal(
+                        JournalError::AppendIndeterminate { phase: got, .. }
+                    )) if got == phase
+                ));
             }
-            AppendPhase::ReconcileRead
-            | AppendPhase::ReconcileTruncate
-            | AppendPhase::ReconcileSync
-            | AppendPhase::ReconcileSeek => {
-                Record::new(step)
-                    .check("status", "not_applicable", "not_applicable")
-                    .check(
-                        "reason",
-                        "no injection hook in fss-ledger",
-                        "no injection hook in fss-ledger",
-                    )
-                    .emit_checked(started.elapsed().as_millis(), true);
-            }
+            // Reopen with Reject succeeds and the committed batch is visible.
+            let mut dep2 = ReferenceDeployment::open(&dir, &site, &cx)?;
+            assert_eq!(dep2.ledger().batches().len(), 2);
+            let committed_anchor = dep2.current_anchor().clone();
+            let journal_before_retry = fs::read(&ledger_path)?;
+            let retry_anchor = dep2.append_batch(batch_id, vec![delta], vec![p2], &cx)?;
+            let journal_after_retry = fs::read(&ledger_path)?;
+            assert_eq!(retry_anchor, committed_anchor);
+            assert_eq!(dep2.ledger().batches().len(), 2);
+            assert_eq!(journal_before_retry, journal_after_retry);
+            Record::new(step)
+                .check(
+                    "batch_visible_on_reject_reopen",
+                    2_usize,
+                    dep2.ledger().batches().len(),
+                )
+                .check(
+                    "idempotent_retry_anchor_equal",
+                    true,
+                    retry_anchor == committed_anchor,
+                )
+                .check(
+                    "retry_appends_nothing",
+                    true,
+                    journal_before_retry == journal_after_retry,
+                )
+                .emit_checked(started.elapsed().as_millis(), true);
+            drop(dep2);
+            let _ = fs::remove_dir_all(&dir);
+        }
+        AppendPhase::ReconcileRead
+        | AppendPhase::ReconcileTruncate
+        | AppendPhase::ReconcileSync
+        | AppendPhase::ReconcileSeek => {
+            Record::new(step)
+                .check("status", "not_applicable", "not_applicable")
+                .check(
+                    "reason",
+                    "no injection hook in fss-ledger",
+                    "no injection hook in fss-ledger",
+                )
+                .emit_checked(started.elapsed().as_millis(), true);
         }
     }
     Ok(())
 }
 
+#[test]
+fn append_phase_body_write() -> Result<(), Box<dyn Error>> {
+    verify_append_phase(AppendPhase::BodyWrite)
+}
+
+#[test]
+fn append_phase_body_sync() -> Result<(), Box<dyn Error>> {
+    verify_append_phase(AppendPhase::BodySync)
+}
+
+#[test]
+fn append_phase_commit_write() -> Result<(), Box<dyn Error>> {
+    verify_append_phase(AppendPhase::CommitWrite)
+}
+
+#[test]
+fn append_phase_commit_sync() -> Result<(), Box<dyn Error>> {
+    verify_append_phase(AppendPhase::CommitSync)
+}
+
+#[test]
+fn append_phase_reconcile_read() -> Result<(), Box<dyn Error>> {
+    verify_append_phase(AppendPhase::ReconcileRead)
+}
+
+#[test]
+fn append_phase_reconcile_truncate() -> Result<(), Box<dyn Error>> {
+    verify_append_phase(AppendPhase::ReconcileTruncate)
+}
+
+#[test]
+fn append_phase_reconcile_sync() -> Result<(), Box<dyn Error>> {
+    verify_append_phase(AppendPhase::ReconcileSync)
+}
+
+#[test]
+fn append_phase_reconcile_seek() -> Result<(), Box<dyn Error>> {
+    verify_append_phase(AppendPhase::ReconcileSeek)
+}
+
 /// A lost provider ACK leaves the operation and obligation indeterminate after a cold reopen.
 #[test]
-fn lost_ack_leaves_effect_indeterminate_after_reopen() -> Result<(), Box<dyn Error>> {
+fn lost_ack_indeterminate_after_reopen() -> Result<(), Box<dyn Error>> {
     let started = Instant::now();
     let dir = temp_deployment_dir("lost-ack-reopen")?;
     let cx = test_cx("lost-ack-reopen")?;
@@ -1633,12 +1695,9 @@ fn lost_ack_leaves_effect_indeterminate_after_reopen() -> Result<(), Box<dyn Err
         .operation(&op_id)
         .ok_or("lost-ack operation missing after reopen")?;
     assert_eq!(persisted.state, EffectState::Indeterminate);
+    let state_label = format!("{:?}", persisted.state);
     Record::new("lost_ack_indeterminate_after_reopen")
-        .check(
-            "state_after_reopen",
-            "Indeterminate",
-            format!("{:?}", persisted.state).as_str(),
-        )
+        .check("state_after_reopen", "Indeterminate", state_label.as_str())
         .emit_checked(started.elapsed().as_millis(), true);
 
     drop(dep2);
@@ -1646,232 +1705,285 @@ fn lost_ack_leaves_effect_indeterminate_after_reopen() -> Result<(), Box<dyn Err
     Ok(())
 }
 
-/// Covers round-3 recovery cases: effect incomplete tail from leading bytes of a valid effect
-/// record, effect sealed repair + mismatch refusal, resumed ledger apply after quarantine rename,
-/// locked apply refusal while a writer holds `objects/LOCK`, and atomic `LAYOUT` cleanup.
+/// Effect incomplete tail built from the leading 28 bytes of a real valid effect record appended
+/// after a committed prepared-alert record: Reject open fails typed, recovery truncates back to
+/// the exact non-zero committed prefix without changing `last_root`, and reopen preserves the
+/// committed effect.
 #[test]
-fn effect_tail_and_sealed_repair_resumed_apply_locked_apply_and_atomic_layout()
--> Result<(), Box<dyn Error>> {
-    // 1. Effect incomplete tail built from the leading bytes of a real valid effect record.
-    {
-        let started = Instant::now();
-        let dir = temp_deployment_dir("effect-tail")?;
-        let sample_dir = temp_deployment_dir("effect-tail-sample")?;
-        let cx = test_cx("effect-tail")?;
-        let valid_effect_bytes = {
-            let mut dep = ReferenceDeployment::open(&sample_dir, "site:effect:sample", &cx)?;
-            let decision = corroborated_decision(&mut dep, "effect-tail-sample", &cx)?;
-            let event_receipt = dep.publish_event(&decision, &cx)?;
-            let (effects, ledger) = dep.effects_and_ledger();
-            let _plan = effects.prepare_alert(PrepareAlertParams {
-                decision: &decision,
-                event_receipt: &event_receipt,
-                authority: ledger,
-                operation_id: OperationId::parse("op:effect:sample")?,
-                idempotency_key: IdempotencyKey::parse("idemp:effect:sample")?,
-                obligation_id: ObligationId::parse("ob:effect:sample")?,
-                channel: "simulated-channel".to_owned(),
-                now: TimestampNs(1_700_000_000),
-            })?;
-            drop(dep);
-            fs::read(sample_dir.join("effects/journal.fssj"))?
-        };
-        assert!(valid_effect_bytes.len() > 28);
-        let leading_prefix = &valid_effect_bytes[..28];
-
-        drop(ReferenceDeployment::open(&dir, "site:effect:tail", &cx)?);
-        let effect_path = dir.join("effects/journal.fssj");
-        let committed_before = fs::metadata(&effect_path)?.len();
-        {
-            let mut f = OpenOptions::new().append(true).open(&effect_path)?;
-            f.write_all(leading_prefix)?;
-            f.flush()?;
-        }
-        let open_err = ReferenceDeployment::open(&dir, "site:effect:tail", &cx);
-        assert!(matches!(
-            open_err,
-            Err(ReferenceError::IncompleteJournalTail { ref path, .. }) if path == &effect_path
-        ));
-        let receipt = ReferenceDeployment::open_for_recovery(
-            &dir,
-            RecoveryAction::TruncateIncompleteEffectTail,
-            &cx,
-        )?;
-        let observed_truncated = match receipt {
-            RecoveryReceipt::TruncatedEffectTail {
-                committed_len,
-                truncated_bytes,
-                last_root_before,
-                last_root_after,
-                ..
-            } => {
-                assert_eq!(committed_len, committed_before);
-                assert_eq!(truncated_bytes, 28);
-                assert_eq!(last_root_before, last_root_after);
-                truncated_bytes
-            }
-            other => return Err(format!("unexpected effect tail receipt: {other:?}").into()),
-        };
-        let dep2 = ReferenceDeployment::open(&dir, "site:effect:tail", &cx)?;
-        assert_eq!(dep2.site_lineage(), "site:effect:tail");
-        Record::new("effect_incomplete_tail_truncate")
-            .check("truncated_bytes", 28_u64, observed_truncated)
-            .check("reopen_lineage", "site:effect:tail", dep2.site_lineage())
-            .emit_checked(started.elapsed().as_millis(), true);
-        drop(dep2);
-        let _ = fs::remove_dir_all(&dir);
-        let _ = fs::remove_dir_all(&sample_dir);
-    }
-
-    // 2. Effect sealed repair + mismatched plan digest refusal + quarantine sidecar.
-    {
-        let started = Instant::now();
-        let dir = temp_deployment_dir("effect-repair")?;
-        let cx = test_cx("effect-repair")?;
-        drop(ReferenceDeployment::open(&dir, "site:effect:repair", &cx)?);
-        let effect_path = dir.join("effects/journal.fssj");
-        let foreign_bytes = b"foreign-effect-trailing-bytes-not-a-record";
-        {
-            let mut f = OpenOptions::new().append(true).open(&effect_path)?;
-            f.write_all(foreign_bytes)?;
-            f.flush()?;
-        }
-        let plan = doctor_path(&effect_path)?.plan(&effect_path)?;
-        let before = fs::read(&effect_path)?;
-        let wrong = ContentDigest::sha256(b"wrong-effect-plan");
-        let mismatch = ReferenceDeployment::open_for_recovery(
-            &dir,
-            RecoveryAction::ApplySealedEffectRepair { plan_digest: wrong },
-            &cx,
-        );
-        assert!(matches!(
-            mismatch,
-            Err(ReferenceError::PlanDigestMismatch { expected, actual })
-                if expected == wrong && actual == plan.plan_digest()
-        ));
-        assert_eq!(fs::read(&effect_path)?, before);
-
-        let applied = ReferenceDeployment::open_for_recovery(
-            &dir,
-            RecoveryAction::ApplySealedEffectRepair {
-                plan_digest: plan.plan_digest(),
-            },
-            &cx,
-        )?;
-        assert!(matches!(applied, RecoveryReceipt::AppliedEffectRepair(_)));
-        let sidecar = quarantine_path_for(&effect_path, ContentDigest::sha256(foreign_bytes));
-        assert!(sidecar.is_file());
-        assert_eq!(fs::read(&sidecar)?, foreign_bytes);
-        let dep2 = ReferenceDeployment::open(&dir, "site:effect:repair", &cx)?;
-        assert_eq!(dep2.site_lineage(), "site:effect:repair");
-        Record::new("effect_sealed_repair_and_mismatch")
-            .check("mismatch_refused", true, true)
-            .check("sidecar_exists", true, sidecar.is_file())
-            .emit_checked(started.elapsed().as_millis(), true);
-        drop(dep2);
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    // 3. Resumed apply after crash between quarantine rename and journal truncation.
-    {
-        let started = Instant::now();
-        let dir = temp_deployment_dir("resumed-apply")?;
-        let cx = test_cx("resumed-apply")?;
-        drop(ReferenceDeployment::open(&dir, "site:resumed:apply", &cx)?);
-        let ledger_path = dir.join("ledger/journal.fssj");
-        let foreign_bytes = b"foreign-bytes-quarantined-before-crash";
-        {
-            let mut f = OpenOptions::new().append(true).open(&ledger_path)?;
-            f.write_all(foreign_bytes)?;
-            f.flush()?;
-        }
-        let plan = doctor_path(&ledger_path)?.plan(&ledger_path)?;
-        let sidecar = quarantine_path_for(&ledger_path, ContentDigest::sha256(foreign_bytes));
-        // Simulate crash right after quarantine rename, before truncation: identical sidecar exists.
-        fs::write(&sidecar, foreign_bytes)?;
-        let applied = ReferenceDeployment::open_for_recovery(
-            &dir,
-            RecoveryAction::ApplySealedLedgerRepair {
-                plan_digest: plan.plan_digest(),
-            },
-            &cx,
-        )?;
-        assert!(matches!(applied, RecoveryReceipt::AppliedLedgerRepair(_)));
-        assert_eq!(fs::read(&sidecar)?, foreign_bytes);
-        let dep2 = ReferenceDeployment::open(&dir, "site:resumed:apply", &cx)?;
-        assert_eq!(dep2.site_lineage(), "site:resumed:apply");
-        Record::new("ledger_resumed_apply_after_quarantine_rename")
-            .check("reused_identical_sidecar", true, sidecar.is_file())
-            .check("reopen_ok", true, true)
-            .emit_checked(started.elapsed().as_millis(), true);
-        drop(dep2);
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    // 4. Plan computed read-only while writer holds objects/LOCK is refused at apply and leaves
-    //    the journal byte-identical.
-    {
-        let started = Instant::now();
-        let dir = temp_deployment_dir("locked-apply")?;
-        let cx = test_cx("locked-apply")?;
-        drop(ReferenceDeployment::open(&dir, "site:locked:apply", &cx)?);
-        let ledger_path = dir.join("ledger/journal.fssj");
-        {
-            let mut f = OpenOptions::new().append(true).open(&ledger_path)?;
-            f.write_all(b"foreign-bytes-while-writer-locked")?;
-            f.flush()?;
-        }
-        let before = fs::read(&ledger_path)?;
-        let held_publisher = LocalRootPublisher::open(
-            dir.join("objects"),
-            DeploymentLimits::standard().to_publication_limits(),
-        )?;
-        let plan = doctor_path(&ledger_path)?.plan(&ledger_path)?;
-        let locked_err = ReferenceDeployment::open_for_recovery(
-            &dir,
-            RecoveryAction::ApplySealedLedgerRepair {
-                plan_digest: plan.plan_digest(),
-            },
-            &cx,
-        );
-        assert!(matches!(
-            locked_err,
-            Err(ReferenceError::DeploymentLocked { .. })
-        ));
-        let after = fs::read(&ledger_path)?;
-        assert_eq!(before, after);
-        Record::new("locked_apply_refused_untouched")
-            .check("deployment_locked", true, true)
-            .check("journal_unchanged", true, before == after)
-            .emit_checked(started.elapsed().as_millis(), true);
-        drop(held_publisher);
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    // 5. Atomic LAYOUT ignores and cleans up a leftover LAYOUT.tmp.* on open.
-    {
-        let started = Instant::now();
-        let dir = temp_deployment_dir("atomic-layout-temp")?;
-        let cx = test_cx("atomic-layout-temp")?;
-        let stale_temp = dir.join("LAYOUT.tmp.99999");
-        fs::write(
-            &stale_temp,
-            b"schema=fss.reference_deployment.layout.v1\ntruncated",
-        )?;
-        let dep = ReferenceDeployment::open(&dir, "site:atomic:layout", &cx)?;
-        assert!(!stale_temp.exists());
-        assert!(dir.join(DEPLOYMENT_LAYOUT_FILENAME).is_file());
-        Record::new("layout_atomic_ignores_stale_temp")
-            .check("stale_temp_cleaned", true, !stale_temp.exists())
-            .check(
-                "layout_written",
-                true,
-                dir.join(DEPLOYMENT_LAYOUT_FILENAME).is_file(),
-            )
-            .emit_checked(started.elapsed().as_millis(), true);
+fn effect_incomplete_tail_truncate() -> Result<(), Box<dyn Error>> {
+    let started = Instant::now();
+    let dir = temp_deployment_dir("effect-tail")?;
+    let cx = test_cx("effect-tail")?;
+    let committed_op = OperationId::parse("op:effect:committed")?;
+    let valid_effect_bytes = {
+        let mut dep = ReferenceDeployment::open(&dir, "site:effect:tail", &cx)?;
+        let decision = corroborated_decision(&mut dep, "effect-tail", &cx)?;
+        let event_receipt = dep.publish_event(&decision, &cx)?;
+        let (effects, ledger) = dep.effects_and_ledger();
+        let _plan = effects.prepare_alert(PrepareAlertParams {
+            decision: &decision,
+            event_receipt: &event_receipt,
+            authority: ledger,
+            operation_id: committed_op.clone(),
+            idempotency_key: IdempotencyKey::parse("idemp:effect:committed")?,
+            obligation_id: ObligationId::parse("ob:effect:committed")?,
+            channel: "simulated-channel".to_owned(),
+            now: TimestampNs(1_700_000_000),
+        })?;
         drop(dep);
-        let _ = fs::remove_dir_all(&dir);
-    }
+        fs::read(dir.join("effects/journal.fssj"))?
+    };
+    assert!(valid_effect_bytes.len() > 28);
+    let leading_prefix = &valid_effect_bytes[..28];
 
+    let effect_path = dir.join("effects/journal.fssj");
+    let committed_before = fs::metadata(&effect_path)?.len();
+    assert!(committed_before > 0);
+    let root_before = inspect_journal(&effect_path)?.last_root();
+    {
+        let mut f = OpenOptions::new().append(true).open(&effect_path)?;
+        f.write_all(leading_prefix)?;
+        f.flush()?;
+    }
+    let open_err = ReferenceDeployment::open(&dir, "site:effect:tail", &cx);
+    let rejected_tail = matches!(
+        open_err,
+        Err(ReferenceError::IncompleteJournalTail { ref path, .. }) if path == &effect_path
+    );
+    assert!(rejected_tail);
+    let receipt = ReferenceDeployment::open_for_recovery(
+        &dir,
+        RecoveryAction::TruncateIncompleteEffectTail,
+        &cx,
+    )?;
+    let (observed_committed, observed_truncated, root_preserved) = match receipt {
+        RecoveryReceipt::TruncatedEffectTail {
+            committed_len,
+            truncated_bytes,
+            last_root_before,
+            last_root_after,
+            ..
+        } => (
+            committed_len,
+            truncated_bytes,
+            last_root_before == last_root_after && last_root_before == root_before,
+        ),
+        other => return Err(format!("unexpected effect tail receipt: {other:?}").into()),
+    };
+    assert_eq!(observed_committed, committed_before);
+    assert_eq!(observed_truncated, 28);
+    assert!(root_preserved);
+    let dep2 = ReferenceDeployment::open(&dir, "site:effect:tail", &cx)?;
+    let op_preserved = dep2.effects().operation(&committed_op).is_some();
+    assert!(op_preserved);
+    Record::new("effect_incomplete_tail_truncate")
+        .check("rejected_tail", true, rejected_tail)
+        .check("committed_len", committed_before, observed_committed)
+        .check("truncated_bytes", 28_u64, observed_truncated)
+        .check("last_root_preserved", true, root_preserved)
+        .check("committed_op_preserved", true, op_preserved)
+        .emit_checked(started.elapsed().as_millis(), true);
+    drop(dep2);
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// Effect sealed repair after a committed effect record: mismatched plan digest is refused without
+/// mutating the journal; matching plan digest quarantines foreign bytes to the exact sidecar path
+/// and reopen preserves the committed effect.
+#[test]
+fn effect_sealed_repair_and_mismatch() -> Result<(), Box<dyn Error>> {
+    let started = Instant::now();
+    let dir = temp_deployment_dir("effect-repair")?;
+    let cx = test_cx("effect-repair")?;
+    let committed_op = OperationId::parse("op:effect:repair-committed")?;
+    {
+        let mut dep = ReferenceDeployment::open(&dir, "site:effect:repair", &cx)?;
+        let decision = corroborated_decision(&mut dep, "effect-repair", &cx)?;
+        let event_receipt = dep.publish_event(&decision, &cx)?;
+        let (effects, ledger) = dep.effects_and_ledger();
+        let _plan = effects.prepare_alert(PrepareAlertParams {
+            decision: &decision,
+            event_receipt: &event_receipt,
+            authority: ledger,
+            operation_id: committed_op.clone(),
+            idempotency_key: IdempotencyKey::parse("idemp:effect:repair")?,
+            obligation_id: ObligationId::parse("ob:effect:repair")?,
+            channel: "simulated-channel".to_owned(),
+            now: TimestampNs(1_700_000_000),
+        })?;
+    }
+    let effect_path = dir.join("effects/journal.fssj");
+    let committed_before = fs::metadata(&effect_path)?.len();
+    assert!(committed_before > 0);
+    let foreign_bytes = b"foreign-effect-trailing-bytes-not-a-record";
+    {
+        let mut f = OpenOptions::new().append(true).open(&effect_path)?;
+        f.write_all(foreign_bytes)?;
+        f.flush()?;
+    }
+    let plan = doctor_path(&effect_path)?.plan(&effect_path)?;
+    let before = fs::read(&effect_path)?;
+    let wrong = ContentDigest::sha256(b"wrong-effect-plan");
+    let mismatch = ReferenceDeployment::open_for_recovery(
+        &dir,
+        RecoveryAction::ApplySealedEffectRepair { plan_digest: wrong },
+        &cx,
+    );
+    let mismatch_refused = matches!(
+        mismatch,
+        Err(ReferenceError::PlanDigestMismatch { expected, actual })
+            if expected == wrong && actual == plan.plan_digest()
+    );
+    assert!(mismatch_refused);
+    assert_eq!(fs::read(&effect_path)?, before);
+
+    let applied = ReferenceDeployment::open_for_recovery(
+        &dir,
+        RecoveryAction::ApplySealedEffectRepair {
+            plan_digest: plan.plan_digest(),
+        },
+        &cx,
+    )?;
+    let observed_committed = match applied {
+        RecoveryReceipt::AppliedEffectRepair(receipt) => {
+            assert_eq!(receipt.quarantined_length(), foreign_bytes.len() as u64);
+            receipt.committed_len()
+        }
+        other => return Err(format!("unexpected effect repair receipt: {other:?}").into()),
+    };
+    assert_eq!(observed_committed, committed_before);
+    let sidecar = quarantine_path_for(&effect_path, ContentDigest::sha256(foreign_bytes));
+    assert!(sidecar.is_file());
+    assert_eq!(fs::read(&sidecar)?, foreign_bytes);
+    let dep2 = ReferenceDeployment::open(&dir, "site:effect:repair", &cx)?;
+    let op_preserved = dep2.effects().operation(&committed_op).is_some();
+    assert!(op_preserved);
+    Record::new("effect_sealed_repair_and_mismatch")
+        .check("mismatch_refused", true, mismatch_refused)
+        .check("committed_len", committed_before, observed_committed)
+        .check("sidecar_exists", true, sidecar.is_file())
+        .check("committed_op_preserved", true, op_preserved)
+        .emit_checked(started.elapsed().as_millis(), true);
+    drop(dep2);
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// Resumed apply after a simulated crash between quarantine rename and journal truncation:
+/// pre-placed byte-identical sidecar is reused cleanly and the deployment reopens.
+#[test]
+fn ledger_resumed_apply_after_quarantine_rename() -> Result<(), Box<dyn Error>> {
+    let started = Instant::now();
+    let dir = temp_deployment_dir("resumed-apply")?;
+    let cx = test_cx("resumed-apply")?;
+    drop(ReferenceDeployment::open(&dir, "site:resumed:apply", &cx)?);
+    let ledger_path = dir.join("ledger/journal.fssj");
+    let foreign_bytes = b"foreign-bytes-quarantined-before-crash";
+    {
+        let mut f = OpenOptions::new().append(true).open(&ledger_path)?;
+        f.write_all(foreign_bytes)?;
+        f.flush()?;
+    }
+    let plan = doctor_path(&ledger_path)?.plan(&ledger_path)?;
+    let sidecar = quarantine_path_for(&ledger_path, ContentDigest::sha256(foreign_bytes));
+    // Simulate crash right after quarantine rename, before truncation: identical sidecar exists.
+    fs::write(&sidecar, foreign_bytes)?;
+    let applied = ReferenceDeployment::open_for_recovery(
+        &dir,
+        RecoveryAction::ApplySealedLedgerRepair {
+            plan_digest: plan.plan_digest(),
+        },
+        &cx,
+    )?;
+    let applied_ok = matches!(applied, RecoveryReceipt::AppliedLedgerRepair(_));
+    assert!(applied_ok);
+    assert_eq!(fs::read(&sidecar)?, foreign_bytes);
+    let dep2 = ReferenceDeployment::open(&dir, "site:resumed:apply", &cx)?;
+    assert_eq!(dep2.site_lineage(), "site:resumed:apply");
+    Record::new("ledger_resumed_apply_after_quarantine_rename")
+        .check("reused_identical_sidecar", true, sidecar.is_file())
+        .check("reopen_lineage", "site:resumed:apply", dep2.site_lineage())
+        .emit_checked(started.elapsed().as_millis(), true);
+    drop(dep2);
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// Plan computed read-only while a writer holds `objects/LOCK` is refused at apply with
+/// `DeploymentLocked` and leaves the journal byte-identical.
+#[test]
+fn locked_apply_refused_untouched() -> Result<(), Box<dyn Error>> {
+    let started = Instant::now();
+    let dir = temp_deployment_dir("locked-apply")?;
+    let cx = test_cx("locked-apply")?;
+    drop(ReferenceDeployment::open(&dir, "site:locked:apply", &cx)?);
+    let ledger_path = dir.join("ledger/journal.fssj");
+    {
+        let mut f = OpenOptions::new().append(true).open(&ledger_path)?;
+        f.write_all(b"foreign-bytes-while-writer-locked")?;
+        f.flush()?;
+    }
+    let before = fs::read(&ledger_path)?;
+    let held_publisher = LocalRootPublisher::open(
+        dir.join("objects"),
+        DeploymentLimits::standard().to_publication_limits(),
+    )?;
+    let plan = doctor_path(&ledger_path)?.plan(&ledger_path)?;
+    let locked_err = ReferenceDeployment::open_for_recovery(
+        &dir,
+        RecoveryAction::ApplySealedLedgerRepair {
+            plan_digest: plan.plan_digest(),
+        },
+        &cx,
+    );
+    let is_locked = matches!(locked_err, Err(ReferenceError::DeploymentLocked { .. }));
+    assert!(is_locked);
+    let after = fs::read(&ledger_path)?;
+    assert_eq!(before, after);
+    Record::new("locked_apply_refused_untouched")
+        .check("deployment_locked", true, is_locked)
+        .check("journal_unchanged", true, before == after)
+        .emit_checked(started.elapsed().as_millis(), true);
+    drop(held_publisher);
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// Atomic `LAYOUT` ignores and cleans up leftover `LAYOUT.tmp.*` files on both initial creation
+/// and subsequent reopen while keeping `LAYOUT` intact.
+#[test]
+fn layout_atomic_ignores_stale_temp() -> Result<(), Box<dyn Error>> {
+    let started = Instant::now();
+    let dir = temp_deployment_dir("atomic-layout-temp")?;
+    let cx = test_cx("atomic-layout-temp")?;
+    let stale_temp_1 = dir.join("LAYOUT.tmp.99999");
+    fs::write(
+        &stale_temp_1,
+        b"schema=fss.reference_deployment.layout.v1\ntruncated",
+    )?;
+    let dep = ReferenceDeployment::open(&dir, "site:atomic:layout", &cx)?;
+    let cleaned_on_init = !stale_temp_1.exists();
+    assert!(cleaned_on_init);
+    assert!(dir.join(DEPLOYMENT_LAYOUT_FILENAME).is_file());
+    drop(dep);
+
+    let stale_temp_2 = dir.join("LAYOUT.tmp.88888");
+    fs::write(&stale_temp_2, b"truncated-reopen-temp")?;
+    let dep2 = ReferenceDeployment::open(&dir, "site:atomic:layout", &cx)?;
+    let cleaned_on_reopen = !stale_temp_2.exists();
+    assert!(cleaned_on_reopen);
+    assert!(dir.join(DEPLOYMENT_LAYOUT_FILENAME).is_file());
+    Record::new("layout_atomic_ignores_stale_temp")
+        .check("stale_temp_cleaned_on_init", true, cleaned_on_init)
+        .check("stale_temp_cleaned_on_reopen", true, cleaned_on_reopen)
+        .check(
+            "layout_written",
+            true,
+            dir.join(DEPLOYMENT_LAYOUT_FILENAME).is_file(),
+        )
+        .emit_checked(started.elapsed().as_millis(), true);
+    drop(dep2);
+    let _ = fs::remove_dir_all(&dir);
     Ok(())
 }
