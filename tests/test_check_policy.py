@@ -307,6 +307,7 @@ unsafe_code = "forbid"
         workflows_dir = self.root / ".github" / "workflows"
         workflows_dir.mkdir(parents=True, exist_ok=True)
         bad_wf = """name: test
+# local authoritative, hosted workflow is supplementary only
 on: push
 jobs:
   test:
@@ -320,6 +321,74 @@ jobs:
         check_policy.errors = []
         check_policy.workflow_policy()
         self.assertTrue(any("unpinned or comment-lacking workflow action" in err for err in check_policy.errors))
+
+    def test_workflow_policy_named_step_and_missing_ref_fail(self) -> None:
+        workflows_dir = self.root / ".github" / "workflows"
+        workflows_dir.mkdir(parents=True, exist_ok=True)
+        cases = [
+            (
+                "named_step_mutable_tag",
+                "      - name: Upload\n        uses: actions/upload-artifact@v4\n",
+                "unpinned or comment-lacking workflow action",
+            ),
+            (
+                "named_step_unreviewed_sha",
+                "      - name: Upload\n        uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.4.3\n",
+                "unreviewed workflow action",
+            ),
+            (
+                "missing_at_ref",
+                "      - name: Checkout\n        uses: actions/checkout # v4.2.2\n",
+                "unpinned or comment-lacking workflow action",
+            ),
+            (
+                "multi_space_dash_unpinned",
+                "      -   uses: actions/checkout@v4\n",
+                "unpinned or comment-lacking workflow action",
+            ),
+        ]
+        for label, step_snippet, expected_substr in cases:
+            with self.subTest(case=label):
+                wf = (
+                    "name: test\n"
+                    "# local authoritative, hosted workflow is supplementary only\n"
+                    "on: push\n"
+                    "jobs:\n"
+                    "  test:\n"
+                    "    runs-on: ubuntu-latest\n"
+                    "    steps:\n"
+                    "      # uses: actions/checkout@v4\n"
+                    f"{step_snippet}"
+                    "      - run: bash scripts/qualify.sh\n"
+                )
+                (workflows_dir / "ci.yml").write_text(wf, encoding="utf-8")
+                check_policy.ROOT = self.root
+                check_policy.errors = []
+                check_policy.workflow_policy()
+                self.assertEqual(len(check_policy.errors), 1, check_policy.errors)
+                self.assertIn(expected_substr, check_policy.errors[0])
+
+    def test_workflow_policy_named_step_pinned_allowed_passes(self) -> None:
+        workflows_dir = self.root / ".github" / "workflows"
+        workflows_dir.mkdir(parents=True, exist_ok=True)
+        good_wf = """name: test
+# local authoritative, hosted workflow is supplementary only
+on: push
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      # uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - run: bash scripts/qualify.sh
+"""
+        (workflows_dir / "ci.yml").write_text(good_wf, encoding="utf-8")
+        check_policy.ROOT = self.root
+        check_policy.errors = []
+        check_policy.workflow_policy()
+        self.assertEqual(check_policy.errors, [])
 
     def test_slo_validate_failure_fails_policy_even_without_error_severity(self) -> None:
         import slo_validate

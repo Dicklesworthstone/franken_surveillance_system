@@ -691,8 +691,8 @@ def workflow_policy() -> None:
         "cargo test",
         "python3 scripts/check-policy.py",
     ]
-    action_pattern = re.compile(r"^\s*-\s*uses:\s*([^@\s]+)@([0-9a-f]{40})\s+#\s*(\S+)")
-    unpinned_action_pattern = re.compile(r"^\s*-\s*uses:\s*([^@\s]+)@(\S+)")
+    uses_line_pattern = re.compile(r"^\s*(?:-\s+)?uses\s*:\s*(.*)$")
+    action_pattern = re.compile(r"^([^@\s#\"']+)@([0-9a-f]{40})\s+#\s*(\S+)")
     allowed_actions = {
         "actions/checkout": {"11bd71901bbe5b1630ceea73d27597364c9af683"},
         # Reviewed 2026-10-16: actions/upload-artifact v4, pinned full-length
@@ -710,15 +710,17 @@ def workflow_policy() -> None:
             if fragment in text:
                 fail(f"workflow contains unique setup/qualification logic ({fragment}): {path.relative_to(ROOT)}")
         for line_number, line in enumerate(text.splitlines(), 1):
-            unpinned = unpinned_action_pattern.search(line)
-            if unpinned:
-                action_name = unpinned.group(1)
-                ref = unpinned.group(2)
-                pinned = action_pattern.search(line)
+            uses_match = uses_line_pattern.match(line)
+            if uses_match:
+                rest = uses_match.group(1).strip()
+                pinned = action_pattern.match(rest)
                 if not pinned:
                     fail(f"unpinned or comment-lacking workflow action at {path.relative_to(ROOT)}:{line_number}: {line.strip()}")
-                elif action_name not in allowed_actions or ref not in allowed_actions[action_name]:
-                    fail(f"unreviewed workflow action at {path.relative_to(ROOT)}:{line_number}: {action_name}@{ref}")
+                else:
+                    action_name = pinned.group(1)
+                    ref = pinned.group(2)
+                    if action_name not in allowed_actions or ref not in allowed_actions[action_name]:
+                        fail(f"unreviewed workflow action at {path.relative_to(ROOT)}:{line_number}: {action_name}@{ref}")
 
 
 def validate_manifest() -> int:
