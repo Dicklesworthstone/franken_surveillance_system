@@ -281,12 +281,12 @@ pub fn parse_sparse_neutral_interchange(
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
         .collect();
-    if image_lines.is_empty() || image_lines.len() % 2 != 0 {
+    if image_lines.is_empty() || !image_lines.len().is_multiple_of(2) {
         return Err(LabReconError::MalformedInterchange(
             "images.txt must contain non-empty paired pose + observation lines",
         ));
     }
-    for pair in image_lines.chunks_exact(2) {
+    for pair in image_lines.as_chunks::<2>().0 {
         if images.len() >= MAX_RECON_IMAGES {
             return Err(LabReconError::LimitExceeded("image count exceeds ceiling"));
         }
@@ -350,7 +350,7 @@ pub fn parse_sparse_neutral_interchange(
             ));
         }
         let parts: Vec<&str> = trimmed.split_whitespace().collect();
-        if parts.len() < 8 || (parts.len() - 8) % 2 != 0 {
+        if parts.len() < 8 || !(parts.len() - 8).is_multiple_of(2) {
             return Err(LabReconError::MalformedInterchange(
                 "malformed points3D line",
             ));
@@ -376,7 +376,7 @@ pub fn parse_sparse_neutral_interchange(
         }
         let track_pairs = &parts[8..];
         let mut distinct_imgs = BTreeSet::new();
-        for pair in track_pairs.chunks_exact(2) {
+        for pair in track_pairs.as_chunks::<2>().0 {
             let img_id = parse_pos_u64(pair[0])?;
             let _pt2d_idx: u64 = pair[1]
                 .parse()
