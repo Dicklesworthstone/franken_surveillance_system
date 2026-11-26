@@ -24,6 +24,7 @@ convention).
 """
 
 import json
+import math
 import os
 import signal
 import subprocess
@@ -31,12 +32,26 @@ import sys
 import time
 
 
+def _parse_deadline(raw: str) -> float:
+    text = raw.strip()
+    if not text:
+        return 0.0
+    value = float(text)
+    if not math.isfinite(value) or value < 0:
+        raise ValueError(f"must be a non-negative finite number, got {raw!r}")
+    return value
+
+
 def main() -> int:
     if len(sys.argv) < 2:
         print("usage: supervised_child.py <command...>", file=sys.stderr)
         return 2
     cmd = sys.argv[1:]
-    deadline_s = float(os.environ.get("FSS_E2E_DEADLINE_S", "0") or 0)
+    try:
+        deadline_s = _parse_deadline(os.environ.get("FSS_E2E_DEADLINE_S", ""))
+    except ValueError as exc:
+        print(f"supervised_child: invalid FSS_E2E_DEADLINE_S: {exc}", file=sys.stderr)
+        return 2
     run_dir = os.environ.get("FSS_E2E_LOG_DIR", "")
 
     start = time.monotonic()
@@ -52,6 +67,10 @@ def main() -> int:
     except subprocess.TimeoutExpired:
         deadline_exceeded = True
         _kill_group(pgid)
+        try:
+            proc.wait(timeout=2.0)
+        except subprocess.TimeoutExpired:
+            pass
         rc = 124
 
     # Orphan reaping: any group member still alive after the child exits.
@@ -124,10 +143,16 @@ def _reap_group(pgid: int) -> dict:
         )
         for line in out.stdout.splitlines():
             parts = line.split()
-            if len(parts) == 2 and int(parts[1]) == pgid:
-                members.append(int(parts[0]))
+            if len(parts) != 2:
+                continue
+            try:
+                pid, pgrp = int(parts[0]), int(parts[1])
+            except ValueError:
+                continue
+            if pgrp == pgid:
+                members.append(pid)
         enumeration = "ps"
-    except (OSError, subprocess.TimeoutExpired, ValueError):
+    except (OSError, subprocess.TimeoutExpired):
         pass
     _kill_group(pgid)
     return {"group_reaped": True, "pids": members, "enumeration": enumeration}
