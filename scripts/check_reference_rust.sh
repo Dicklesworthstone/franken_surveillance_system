@@ -278,6 +278,12 @@ run_calibration_clock_ops() {
   return "${status}"
 }
 
+run_jpeg_media() {
+  cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-reference \
+    --test media_fixture_jpeg_contract \
+    --test decode_jpeg_contract
+}
+
 run_fmt_follow() {
   rustup run "${TOOLCHAIN_CHANNEL}" rustfmt --check --edition 2024 --config skip_children=true \
     crates/fss-object/src/lib.rs \
@@ -399,6 +405,14 @@ run_fmt_dwell() {
     crates/fss-reference/src/ingest/long_dwell/tests/classify.rs
 }
 
+run_fmt_jpeg_media() {
+  rustup run "${TOOLCHAIN_CHANNEL}" rustfmt --check --edition 2024 --config skip_children=true \
+    crates/fss-reference/src/media_fixture/mod.rs \
+    crates/fss-reference/src/media_fixture/jpeg.rs \
+    crates/fss-reference/tests/media_fixture_jpeg_contract.rs \
+    crates/fss-reference/tests/decode_jpeg_contract.rs
+}
+
 case "${STAGE}" in
   digest-registry) run_digest_registry ;;
   event-read) run_event_read ;;
@@ -426,10 +440,12 @@ case "${STAGE}" in
   authority-invariants) run_authority_invariants ;;
   cli-contracts) run_cli_contracts ;;
   calibration-clock-ops) run_calibration_clock_ops ;;
+  jpeg-media) run_jpeg_media ;;
   fmt-follow) run_fmt_follow ;;
   fmt-localization) run_fmt_localization ;;
   fmt-liveness) run_fmt_liveness ;;
   fmt-dwell) run_fmt_dwell ;;
+  fmt-jpeg-media) run_fmt_jpeg_media ;;
   all)
     overall=0
     for fn in \
@@ -439,8 +455,8 @@ case "${STAGE}" in
       run_discovery_liveness run_localization run_dwell run_follow \
       run_adapter_protocols run_core_contracts run_runtime_contracts \
       run_agent_recordings run_authority_invariants run_cli_contracts \
-      run_calibration_clock_ops \
-      run_fmt_follow run_fmt_localization run_fmt_liveness run_fmt_dwell; do
+      run_calibration_clock_ops run_jpeg_media \
+      run_fmt_follow run_fmt_localization run_fmt_liveness run_fmt_dwell run_fmt_jpeg_media; do
       "$fn" || overall=1
     done
     exit "${overall}"
