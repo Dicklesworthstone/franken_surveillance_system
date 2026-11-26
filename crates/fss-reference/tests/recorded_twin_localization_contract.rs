@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 //! Retained source/privacy -> native pixels -> actual twin poses, including native raw differential.
 
+mod caplog_support;
 #[path = "recorded_twin_localization/features.rs"]
 mod feature_contract;
 #[path = "recorded_twin_localization/retained.rs"]
@@ -8,6 +9,7 @@ mod retained_contract;
 #[path = "../../fss-twin/tests/common/mod.rs"]
 mod twin_fixture;
 
+use caplog_support::Record;
 use fss_core::{
     BudgetVector, ContentDigest, ContextAuthority, OperationId, RootAuthoritySpec, SensorId,
     StreamId, TimestampNs,
@@ -35,9 +37,84 @@ use fss_twin::localization::native::*;
 use fss_twin::localization::*;
 use fss_twin::rectification::*;
 use std::error::Error;
+use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
+use std::time::Instant;
+
+const RAW_RECTIFIED_SHA256: &str =
+    "7e31c6e153dded00386436ef3b1bdc98dba5a8dd9049c3fb65bb6ce68bd20e98";
+
+fn hex32(bytes: &[u8; 32]) -> String {
+    let mut out = String::with_capacity(64);
+    for b in bytes {
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+fn outcome_tag(outcome: &LocalizationOutcome) -> &'static str {
+    match outcome {
+        LocalizationOutcome::Candidates(_) => "candidates",
+        LocalizationOutcome::InsufficientMatches => "insufficient_matches",
+        LocalizationOutcome::GeometricFailure(_) => "geometric_failure",
+    }
+}
+
+fn lcg_texture_96x96() -> Vec<u8> {
+    let mut state = 1973_u32;
+    (0..96 * 96)
+        .map(|_| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            20 + ((state >> 16) % 180) as u8
+        })
+        .collect()
+}
+
+fn rotate_96x96_cw(pixels: &[u8]) -> Vec<u8> {
+    let mut output = vec![0u8; pixels.len()];
+    for y in 0..96 {
+        for x in 0..96 {
+            output[x * 96 + 95 - y] = pixels[y * 96 + x];
+        }
+    }
+    output
+}
+
+fn pose_within_tolerance(
+    result: &ImageLocalization,
+    expected_rotation: [[f64; 3]; 3],
+    max_center_err: f64,
+    max_rot_err: f64,
+    max_rms_px: f64,
+) -> (bool, usize, f64, f64, f64) {
+    let LocalizationOutcome::Candidates(search) = &result.localization.outcome else {
+        return (false, 0, f64::NAN, f64::NAN, f64::NAN);
+    };
+    let count = search.candidates().len();
+    if count != 1 {
+        return (false, count, f64::NAN, f64::NAN, f64::NAN);
+    }
+    let c = &search.candidates()[0];
+    let rms = c.rms_px();
+    let center = c.pose().center();
+    let rotation = c.pose().rotation();
+    let all_finite = rms.is_finite()
+        && center.iter().all(|v| v.is_finite())
+        && rotation.iter().flatten().all(|v| v.is_finite());
+    if !all_finite {
+        return (false, count, f64::NAN, f64::NAN, rms);
+    }
+    let max_center = center.iter().fold(0.0_f64, |acc, v| acc.max(v.abs()));
+    let max_rot = rotation
+        .iter()
+        .flatten()
+        .zip(expected_rotation.iter().flatten())
+        .fold(0.0_f64, |acc, (a, b)| acc.max((a - b).abs()));
+    let ok = rms <= max_rms_px && max_center < max_center_err && max_rot < max_rot_err;
+    (ok, count, max_center, max_rot, rms)
+}
 
 type Test<T = ()> = Result<T, Box<dyn Error>>;
 const JPEG: &[u8] = include_bytes!("../../../tests/fixtures/media/jpeg/brown_luma_q100.jpg");
@@ -151,13 +228,7 @@ fn options() -> ImageLocalizationOptions {
 fn setup(exposure: [u8; 32]) -> Test<(PropertyTwin, LocalizationAtlas, RectificationSpec)> {
     let mut budget = WorkBudget::new(2_000_000_000);
     let twin = twin_fixture::twin(&[0.0], None)?;
-    let mut state = 1973_u32;
-    let pixels: Vec<u8> = (0..96 * 96)
-        .map(|_| {
-            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            20 + ((state >> 16) % 180) as u8
-        })
-        .collect();
+    let pixels = lcg_texture_96x96();
     let allowed = vec![1; pixels.len()];
     let gray = GrayImage::new(
         ImageIdentity {
@@ -273,6 +344,7 @@ fn accurate_candidates(result: &ImageLocalization, maximum_center_error: f64) ->
 
 #[test]
 fn retained_q100_jpeg_localizes_against_the_raw_oracle_and_replays_after_cold_open() -> Test {
+    let t0 = Instant::now();
     let mut imported = import("jpeg-cold", JPEG, None)?;
     let (twin, atlas, spec) = setup([1; 32])?;
     let source = jpeg(imported.identity);
@@ -283,32 +355,29 @@ fn retained_q100_jpeg_localizes_against_the_raw_oracle_and_replays_after_cold_op
         &atlas,
         RecordedImageMode::Raw(spec),
     )?;
-    accurate_candidates(result.result(), 0.05)?;
-    assert!(result.result().localization.matches.correspondences.len() >= 16);
-    assert_eq!(result.source().encoded_source, ContentDigest::sha256(JPEG));
+    let identity_rot = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let (pose_ok, cand_count, max_center, max_rot, rms) =
+        pose_within_tolerance(result.result(), identity_rot, 0.05, 0.02, 0.5);
     let RecordedLocalizationSource::Jpeg(request) = &source else {
         return Err("JPEG source".into());
     };
     let frame = RecordedFrame::open(&imported.deployment, request, &imported.cx)?;
-    assert_eq!(
-        result.source().luma.bytes(),
-        frame.receipt().codec().luma_sha256
-    );
-    assert_eq!(result.source().decode_receipt, frame.receipt().digest()?);
-    assert_eq!(result.source().decode_root, Some(frame.publication_root()));
-    assert_eq!(
-        result.source().exposure,
-        retained_exposure(frame.receipt().capsule())?
-    );
+    let len_match = frame.pixels().len() == RAW.len() && !RAW.is_empty();
     let errors: Vec<f64> = frame
         .pixels()
         .iter()
         .zip(RAW)
         .map(|(a, b)| f64::from(a.abs_diff(*b)))
         .collect();
-    assert!(errors.iter().all(|v| *v <= 2.0));
-    let mse = errors.iter().map(|v| v * v).sum::<f64>() / errors.len() as f64;
-    assert!(10.0 * (255.0_f64.powi(2) / mse).log10() >= 55.0);
+    let max_diff_ok = len_match && errors.iter().all(|v| *v <= 2.0);
+    let mse = if len_match {
+        errors.iter().map(|v| v * v).sum::<f64>() / errors.len() as f64
+    } else {
+        f64::NAN
+    };
+    let psnr = 10.0 * (255.0_f64.powi(2) / mse).log10();
+    let psnr_ok = len_match && !psnr.is_nan() && psnr >= 55.0;
+
     let mut budget = WorkBudget::new(2_000_000_000);
     let allowed = vec![1; RAW.len()];
     let raw = RawGrayFrame::new(
@@ -328,20 +397,12 @@ fn retained_q100_jpeg_localizes_against_the_raw_oracle_and_replays_after_cold_op
     )?;
     let plan = RectificationPlan::compile(spec, &mut budget)?;
     let oracle = localize_raw_frame(&atlas, &twin, &plan, &raw, options(), &mut budget)?;
-    accurate_candidates(&oracle.result, 0.0001)?;
-    assert_eq!(
-        result.rectification().ok_or("rectification")?.map_digest,
-        oracle.rectification.map_digest
-    );
-    assert_eq!(
-        result
-            .rectification()
-            .ok_or("rectification")?
-            .source
-            .exposure,
-        oracle.rectification.source.exposure
-    );
-    assert_eq!(result.source().mask_policy, None);
+    let raw_rectified_hex = hex32(&oracle.rectification.output.pixels);
+    let raw_rectified_ok = raw_rectified_hex == RAW_RECTIFIED_SHA256;
+    let (oracle_ok, _, _, _, _) =
+        pose_within_tolerance(&oracle.result, identity_rot, 0.0001, 0.02, 0.5);
+    let rect_map = result.rectification().ok_or("rectification")?;
+    let map_match = rect_map.map_digest == oracle.rectification.map_digest;
     let bytes = result.encoded().to_vec();
     let anchor = imported.deployment.current_anchor().clone();
     let root = imported.directory.0.join("deployment");
@@ -354,9 +415,111 @@ fn retained_q100_jpeg_localizes_against_the_raw_oracle_and_replays_after_cold_op
         &atlas,
         RecordedImageMode::Raw(spec),
     )?;
+    let cold_replay_ok =
+        again.encoded() == bytes && imported.deployment.current_anchor() == &anchor;
+    let truth_guard_ok = RECEIPT_DOMAIN == "fss.recorded_twin_localization_receipt.v1"
+        && !bytes
+            .windows(b"ExtrinsicsCertificate".len())
+            .any(|w| w == b"ExtrinsicsCertificate")
+        && !bytes
+            .windows(b"CoverageWitness".len())
+            .any(|w| w == b"CoverageWitness");
+
+    let observed_mode = if result.rectification().is_some() {
+        "raw"
+    } else {
+        "pinhole"
+    };
+    let expected_luma_hex = hex32(&frame.receipt().codec().luma_sha256);
+    let observed_luma_hex = hex32(&result.source().luma.bytes());
+    let oracle_map_hex = hex32(&oracle.rectification.map_digest);
+    let observed_map_hex = hex32(&rect_map.map_digest);
+    let expected_twin_hex = hex32(&twin.digest());
+    let observed_atlas_twin_hex = hex32(&atlas.twin_digest());
+    let luma_match = observed_luma_hex == expected_luma_hex;
+    let twin_match = observed_atlas_twin_hex == expected_twin_hex;
+    let correspondences_ok = result.result().localization.matches.correspondences.len() >= 16;
+    let frame_receipt_digest = frame.receipt().digest()?;
+    let frame_exposure = retained_exposure(frame.receipt().capsule())?;
+    let source_bindings_ok = result.source().encoded_source == ContentDigest::sha256(JPEG)
+        && result.source().decode_receipt == frame_receipt_digest
+        && result.source().decode_root == Some(frame.publication_root())
+        && result.source().exposure == frame_exposure
+        && rect_map.source.exposure == oracle.rectification.source.exposure
+        && result.source().mask_policy.is_none();
+    let receipt_bounded_ok = result.encoded().len() <= MAX_RECEIPT_BYTES;
+
+    let all_ok = observed_mode == "raw"
+        && luma_match
+        && twin_match
+        && pose_ok
+        && oracle_ok
+        && correspondences_ok
+        && source_bindings_ok
+        && receipt_bounded_ok
+        && raw_rectified_ok
+        && map_match
+        && max_diff_ok
+        && psnr_ok
+        && cold_replay_ok
+        && truth_guard_ok;
+    println!(
+        "q100 raw differential: mode={observed_mode} outcome={} matches={} max_center={max_center:.6} max_rot={max_rot:.6} rms_px={rms:.6} psnr={psnr:.2} luma={observed_luma_hex} rect_map={observed_map_hex} atlas={} twin={expected_twin_hex}",
+        outcome_tag(&result.result().localization.outcome),
+        result.result().localization.matches.correspondences.len(),
+        hex32(&atlas.digest()),
+    );
+    Record::new("twin_raw_brown_luma_q100")
+        .check("mode", "raw", observed_mode)
+        .check("luma_sha256", &expected_luma_hex, &observed_luma_hex)
+        .check(
+            "raw_rectified_sha256",
+            RAW_RECTIFIED_SHA256,
+            &raw_rectified_hex,
+        )
+        .check("rect_map_digest", &oracle_map_hex, &observed_map_hex)
+        .check("twin_digest", &expected_twin_hex, &observed_atlas_twin_hex)
+        .check(
+            "outcome",
+            "candidates",
+            outcome_tag(&result.result().localization.outcome),
+        )
+        .check("candidates", 1usize, cand_count)
+        .check("correspondences_ge_16", true, correspondences_ok)
+        .check("source_bindings_ok", true, source_bindings_ok)
+        .check("receipt_bounded", true, receipt_bounded_ok)
+        .check("pose_within_tol", true, pose_ok)
+        .check("oracle_pose_within_tol", true, oracle_ok)
+        .check("max_diff_le_2", true, max_diff_ok)
+        .check("psnr_ge_55", true, psnr_ok)
+        .check("cold_replay_deterministic", true, cold_replay_ok)
+        .check("truth_guard_no_cert", true, truth_guard_ok)
+        .emit_checked(t0.elapsed().as_millis(), all_ok);
+
+    accurate_candidates(result.result(), 0.05)?;
+    assert!(correspondences_ok);
+    assert_eq!(result.source().encoded_source, ContentDigest::sha256(JPEG));
+    assert_eq!(
+        result.source().luma.bytes(),
+        frame.receipt().codec().luma_sha256
+    );
+    assert_eq!(result.source().decode_receipt, frame_receipt_digest);
+    assert_eq!(result.source().decode_root, Some(frame.publication_root()));
+    assert_eq!(result.source().exposure, frame_exposure);
+    assert!(max_diff_ok, "q100 decoded luma max abs diff exceeded 2");
+    assert!(psnr_ok, "q100 decoded luma PSNR {psnr:.2} < 55.0 dB");
+    assert_eq!(raw_rectified_hex, RAW_RECTIFIED_SHA256);
+    accurate_candidates(&oracle.result, 0.0001)?;
+    assert_eq!(rect_map.map_digest, oracle.rectification.map_digest);
+    assert_eq!(
+        rect_map.source.exposure,
+        oracle.rectification.source.exposure
+    );
+    assert_eq!(result.source().mask_policy, None);
     assert_eq!(again.encoded(), bytes);
     assert_eq!(imported.deployment.current_anchor(), &anchor);
-    assert!(result.encoded().len() <= MAX_RECEIPT_BYTES);
+    assert!(truth_guard_ok);
+    assert!(receipt_bounded_ok);
     Ok(())
 }
 
@@ -432,6 +595,9 @@ fn current_privacy_excludes_entire_descriptor_support_and_starts_a_distinct_deri
 
 #[test]
 fn source_or_decoded_custody_tamper_is_refused_even_after_a_successful_pose() -> Test {
+    let t0 = Instant::now();
+    let mut source_tamper_refused = false;
+    let mut luma_tamper_refused = false;
     for source_tamper in [true, false] {
         let mut imported = import(
             if source_tamper {
@@ -467,23 +633,95 @@ fn source_or_decoded_custody_tamper_is_refused_even_after_a_successful_pose() ->
             b"corrupt retained object",
         )?;
         let anchor = imported.deployment.current_anchor().clone();
-        assert!(
-            localize(
-                &mut imported,
-                &source,
-                &twin,
-                &atlas,
-                RecordedImageMode::Raw(spec)
-            )
-            .is_err()
-        );
-        assert_eq!(imported.deployment.current_anchor(), &anchor);
+        let err = localize(
+            &mut imported,
+            &source,
+            &twin,
+            &atlas,
+            RecordedImageMode::Raw(spec),
+        )
+        .is_err();
+        let anchor_unchanged = imported.deployment.current_anchor() == &anchor;
+        if source_tamper {
+            source_tamper_refused = err && anchor_unchanged;
+        } else {
+            luma_tamper_refused = err && anchor_unchanged;
+        }
     }
+
+    // Direct BasisMismatch checks: 1-byte flipped luma in pinhole mode and wrong calibration in raw mode.
+    let (twin, atlas, spec) = setup([1; 32])?;
+    let mut budget = WorkBudget::new(2_000_000_000);
+    let pixels = lcg_texture_96x96();
+    let mut flipped = pixels.clone();
+    flipped[0] ^= 1;
+    let allowed = vec![1; pixels.len()];
+    let pinhole_basis_ok = matches!(
+        GrayImage::new(
+            ImageIdentity {
+                exposure: [2; 32],
+                pixels: ContentDigest::sha256(&pixels).bytes(),
+                image_domain: [9; 32],
+                dimensions: [96, 96],
+            },
+            &flipped,
+            &allowed,
+            &mut budget,
+        ),
+        Err(LocalizationError::BasisMismatch)
+    );
+    let plan = RectificationPlan::compile(spec, &mut budget)?;
+    let mut bad_cal_spec = spec;
+    bad_cal_spec.calibration = [5; 32];
+    let bad_raw = RawGrayFrame::new(
+        RawFrameIdentity {
+            exposure: [2; 32],
+            storage: ContentDigest::sha256(RAW).bytes(),
+            allowed_mask: ContentDigest::sha256(&allowed).bytes(),
+            image_domain: bad_cal_spec.source_domain,
+            calibration: bad_cal_spec.calibration,
+            dimensions: [96, 96],
+            row_stride: 96,
+            range: LumaRange::Full,
+        },
+        RAW,
+        &allowed,
+        &mut budget,
+    )?;
+    let raw_cal_basis_ok = matches!(
+        localize_raw_frame(&atlas, &twin, &plan, &bad_raw, options(), &mut budget),
+        Err(RawLocalizationError::Rectification(
+            RectificationError::BasisMismatch
+        ))
+    );
+
+    let all_ok =
+        source_tamper_refused && luma_tamper_refused && pinhole_basis_ok && raw_cal_basis_ok;
+    Record::new("twin_refusal_custody_and_basis_tamper")
+        .check("source_tamper_refused", true, source_tamper_refused)
+        .check("luma_tamper_refused", true, luma_tamper_refused)
+        .check(
+            "pinhole_flipped_byte_basis_mismatch",
+            true,
+            pinhole_basis_ok,
+        )
+        .check(
+            "raw_wrong_calibration_basis_mismatch",
+            true,
+            raw_cal_basis_ok,
+        )
+        .emit_checked(t0.elapsed().as_millis(), all_ok);
+
+    assert!(source_tamper_refused);
+    assert!(luma_tamper_refused);
+    assert!(pinhole_basis_ok);
+    assert!(raw_cal_basis_ok);
     Ok(())
 }
 
 #[test]
 fn reference_exposure_reuse_wrong_grid_and_invalid_lens_are_refused() -> Test {
+    let t0 = Instant::now();
     let mut imported = import("basis", JPEG, None)?;
     let source = jpeg(imported.identity);
     let retained = RetainedFileImport::open(
@@ -494,54 +732,106 @@ fn reference_exposure_reuse_wrong_grid_and_invalid_lens_are_refused() -> Test {
     )?;
     let capsule = retained_source_capsule(&imported.deployment, &retained, 0)?;
     let (twin, atlas, spec) = setup(retained_exposure(&capsule)?.bytes())?;
-    assert!(
-        localize(
-            &mut imported,
-            &source,
-            &twin,
-            &atlas,
-            RecordedImageMode::Raw(spec)
-        )
-        .err()
-        .and_then(|e| e.downcast::<RecordedLocalizationError>().ok())
-        .is_some_and(|e| matches!(
+    let ref_exp_ok = localize(
+        &mut imported,
+        &source,
+        &twin,
+        &atlas,
+        RecordedImageMode::Raw(spec),
+    )
+    .err()
+    .and_then(|e| e.downcast::<RecordedLocalizationError>().ok())
+    .is_some_and(|e| {
+        matches!(
             *e,
             RecordedLocalizationError::Localization(LocalizationError::ReferenceExposure)
-        ))
-    );
+        )
+    });
+
     let (twin, atlas, mut spec) = setup([1; 32])?;
     let bad_camera = PinholeIntrinsics::new(95, 96, 80.0, 80.0, 48.0, 48.0)?;
-    assert!(
-        localize(
-            &mut imported,
-            &source,
-            &twin,
-            &atlas,
-            RecordedImageMode::Pinhole(LocalizationCamera {
-                intrinsics: bad_camera,
-                image_domain: [9; 32]
-            })
-        )
-        .is_err()
-    );
+    let bad_grid_ok = localize(
+        &mut imported,
+        &source,
+        &twin,
+        &atlas,
+        RecordedImageMode::Pinhole(LocalizationCamera {
+            intrinsics: bad_camera,
+            image_domain: [9; 32],
+        }),
+    )
+    .is_err();
+
+    let bad_domain_ok = localize(
+        &mut imported,
+        &source,
+        &twin,
+        &atlas,
+        RecordedImageMode::Pinhole(LocalizationCamera {
+            intrinsics: spec.source,
+            image_domain: [0; 32],
+        }),
+    )
+    .is_err();
+
+    let mut bad_cal_spec = spec;
+    bad_cal_spec.calibration = [0; 32];
+    let bad_cal_ok = localize(
+        &mut imported,
+        &source,
+        &twin,
+        &atlas,
+        RecordedImageMode::Raw(bad_cal_spec),
+    )
+    .is_err();
+
+    let wrong_twin = twin_fixture::twin(&[1.0], None)?;
+    let wrong_twin_ok = localize(
+        &mut imported,
+        &source,
+        &wrong_twin,
+        &atlas,
+        RecordedImageMode::Raw(spec),
+    )
+    .err()
+    .and_then(|e| e.downcast::<RecordedLocalizationError>().ok())
+    .is_some_and(|e| matches!(*e, RecordedLocalizationError::InvalidRequest));
+
     spec.maximum_radius = f64::NAN;
     let anchor = imported.deployment.current_anchor().clone();
-    assert!(
-        localize(
-            &mut imported,
-            &source,
-            &twin,
-            &atlas,
-            RecordedImageMode::Raw(spec)
-        )
-        .is_err()
-    );
-    assert_eq!(imported.deployment.current_anchor(), &anchor);
+    let bad_lens_ok = localize(
+        &mut imported,
+        &source,
+        &twin,
+        &atlas,
+        RecordedImageMode::Raw(spec),
+    )
+    .is_err()
+        && imported.deployment.current_anchor() == &anchor;
+
+    let all_ok =
+        ref_exp_ok && bad_grid_ok && bad_domain_ok && bad_cal_ok && wrong_twin_ok && bad_lens_ok;
+    Record::new("twin_refusal_exposure_grid_domain_calibration")
+        .check("reference_exposure_laundering", true, ref_exp_ok)
+        .check("wrong_dimensions", true, bad_grid_ok)
+        .check("zero_image_domain", true, bad_domain_ok)
+        .check("zero_calibration", true, bad_cal_ok)
+        .check("mismatched_twin_basis", true, wrong_twin_ok)
+        .check("nan_maximum_radius", true, bad_lens_ok)
+        .emit_checked(t0.elapsed().as_millis(), all_ok);
+
+    assert!(ref_exp_ok);
+    assert!(bad_grid_ok);
+    assert!(bad_domain_ok);
+    assert!(bad_cal_ok);
+    assert!(wrong_twin_ok);
+    assert!(bad_lens_ok);
     Ok(())
 }
 
 #[test]
 fn work_exhaustion_and_both_cancellation_boundaries_return_no_proposal() -> Test {
+    let t0 = Instant::now();
     let mut imported = import("budgets", JPEG, None)?;
     let source = jpeg(imported.identity);
     let (twin, atlas, spec) = setup([1; 32])?;
@@ -553,11 +843,12 @@ fn work_exhaustion_and_both_cancellation_boundaries_return_no_proposal() -> Test
     };
     let before = imported.deployment.current_anchor().clone();
     let cancelled = AtomicBool::new(true);
+    let mut budget_cancel_ok = true;
     for mut budget in [
         WorkBudget::new(1),
         WorkBudget::cancellable(2_000_000_000, &cancelled),
     ] {
-        assert!(matches!(
+        let ok = matches!(
             localize_recorded_frame(
                 &mut imported.deployment,
                 &source,
@@ -570,13 +861,13 @@ fn work_exhaustion_and_both_cancellation_boundaries_return_no_proposal() -> Test
             Err(RecordedLocalizationError::Geometry(
                 GeometryError::BudgetExhausted | GeometryError::Cancelled
             ))
-        ));
-        assert_eq!(imported.deployment.current_anchor(), &before);
+        ) && imported.deployment.current_anchor() == &before;
+        budget_cancel_ok = budget_cancel_ok && ok;
     }
     imported
         .cx
         .set_cancel_at_checkpoint(STAGE_LOCALIZATION_COMPLETE);
-    assert!(matches!(
+    let complete_cancel_ok = matches!(
         localize_recorded_frame(
             &mut imported.deployment,
             &source,
@@ -587,10 +878,10 @@ fn work_exhaustion_and_both_cancellation_boundaries_return_no_proposal() -> Test
             &imported.cx
         ),
         Err(RecordedLocalizationError::Cancelled)
-    ));
+    );
     let cancelled = context(&imported.directory.0.join("deployment"))?;
     cancelled.request_cancellation();
-    assert!(matches!(
+    let pre_cancel_ok = matches!(
         localize_recorded_frame(
             &mut imported.deployment,
             &source,
@@ -601,7 +892,17 @@ fn work_exhaustion_and_both_cancellation_boundaries_return_no_proposal() -> Test
             &cancelled
         ),
         Err(RecordedLocalizationError::Cancelled)
-    ));
+    );
+    let all_ok = budget_cancel_ok && complete_cancel_ok && pre_cancel_ok;
+    Record::new("twin_refusal_budget_and_cancel")
+        .check("work_budget_and_flag_refused", true, budget_cancel_ok)
+        .check("complete_checkpoint_cancelled", true, complete_cancel_ok)
+        .check("pre_cancelled_cx_refused", true, pre_cancel_ok)
+        .emit_checked(t0.elapsed().as_millis(), all_ok);
+
+    assert!(budget_cancel_ok);
+    assert!(complete_cancel_ok);
+    assert!(pre_cancel_ok);
     Ok(())
 }
 
@@ -742,6 +1043,7 @@ fn later_unsupported_video_access_unit_refuses_the_entire_selected_picture_propo
 
 #[test]
 fn realistic_quantization_keeps_an_explicit_native_outcome() -> Test {
+    let t0 = Instant::now();
     let mut imported = import("qfix", QFIX, None)?;
     let (twin, atlas, spec) = setup([1; 32])?;
     let source = jpeg(imported.identity);
@@ -752,14 +1054,206 @@ fn realistic_quantization_keeps_an_explicit_native_outcome() -> Test {
         &atlas,
         RecordedImageMode::Raw(spec),
     )?;
+    let identity_rot = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let outcome_name = outcome_tag(&result.result().localization.outcome);
+    let matches_count = result.result().localization.matches.correspondences.len();
+    let rect_map = result.rectification().ok_or("rectification")?;
+    let (no_wrong_pose, max_center, max_rot, rms) = match &result.result().localization.outcome {
+        LocalizationOutcome::Candidates(_) => {
+            let (ok, _, mc, mr, r) =
+                pose_within_tolerance(result.result(), identity_rot, 0.10, 0.02, 0.5);
+            (ok, mc, mr, r)
+        }
+        LocalizationOutcome::InsufficientMatches | LocalizationOutcome::GeometricFailure(_) => {
+            (true, f64::NAN, f64::NAN, f64::NAN)
+        }
+    };
+    let observed_mode = if result.rectification().is_some() {
+        "raw"
+    } else {
+        "pinhole"
+    };
+    let expected_twin_hex = hex32(&twin.digest());
+    let observed_atlas_twin_hex = hex32(&atlas.twin_digest());
+    let twin_match = observed_atlas_twin_hex == expected_twin_hex;
+    let source_ok = result.source().encoded_source == ContentDigest::sha256(QFIX);
+    let bounded_ok = result.encoded().len() <= MAX_RECEIPT_BYTES;
+    println!(
+        "qfix observation: mode={observed_mode} outcome={outcome_name} matches={matches_count} max_center={max_center:.6} max_rot={max_rot:.6} rms_px={rms:.6} luma={} rect_map={} atlas={} twin={expected_twin_hex}",
+        result.source().luma.to_text(),
+        hex32(&rect_map.map_digest),
+        hex32(&atlas.digest()),
+    );
+    Record::new("twin_raw_brown_luma_qfix")
+        .check("mode", "raw", observed_mode)
+        .check("twin_digest", &expected_twin_hex, &observed_atlas_twin_hex)
+        .check(
+            "outcome_explicit",
+            true,
+            matches!(
+                outcome_name,
+                "candidates" | "insufficient_matches" | "geometric_failure"
+            ),
+        )
+        .check("no_confident_wrong_pose", true, no_wrong_pose)
+        .check("source_bound", true, source_ok)
+        .check("receipt_bounded", true, bounded_ok)
+        .emit_checked(
+            t0.elapsed().as_millis(),
+            observed_mode == "raw" && twin_match && no_wrong_pose && source_ok && bounded_ok,
+        );
+
     if matches!(
         result.result().localization.outcome,
         LocalizationOutcome::Candidates(_)
     ) {
         accurate_candidates(result.result(), 0.10)?;
     }
-    assert_eq!(result.source().encoded_source, ContentDigest::sha256(QFIX));
-    assert!(result.encoded().len() <= MAX_RECEIPT_BYTES);
+    assert!(source_ok);
+    assert!(bounded_ok);
+    Ok(())
+}
+
+#[test]
+fn pinhole_q100_rotated_jpeg_localizes_to_rotated_camera_pose() -> Test {
+    use fss_reference::media_fixture::jpeg::{JpegConfig, Subsampling, encode_jpeg};
+    let t0 = Instant::now();
+    let rotated_pixels = rotate_96x96_cw(&lcg_texture_96x96());
+    let rotated_jpeg = encode_jpeg(
+        96,
+        96,
+        &rotated_pixels,
+        &JpegConfig {
+            quality: 100,
+            subsampling: Subsampling::Grayscale,
+            restart_interval: 0,
+            custom_markers: Vec::new(),
+        },
+    )?;
+    let mut imported = import("pinhole-rot-q100", &rotated_jpeg, None)?;
+    let (twin, atlas, spec) = setup([1; 32])?;
+    let source = jpeg(imported.identity);
+    let camera = LocalizationCamera {
+        intrinsics: spec.source,
+        image_domain: [9; 32],
+    };
+    let result = localize(
+        &mut imported,
+        &source,
+        &twin,
+        &atlas,
+        RecordedImageMode::Pinhole(camera),
+    )?;
+    let expected_rot = [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
+    let (pose_ok, cand_count, max_center, max_rot, rms) =
+        pose_within_tolerance(result.result(), expected_rot, 0.05, 0.02, 0.5);
+    let replay = localize(
+        &mut imported,
+        &source,
+        &twin,
+        &atlas,
+        RecordedImageMode::Pinhole(camera),
+    )?;
+    let observed_mode = if result.rectification().is_some() {
+        "raw"
+    } else {
+        "pinhole"
+    };
+    let deterministic = result.digest() == replay.digest() && result.rectification().is_none();
+
+    println!(
+        "pinhole rotated q100: mode={observed_mode} outcome={} matches={} max_center={max_center:.6} max_rot={max_rot:.6} rms_px={rms:.6} luma={} atlas={} twin={}",
+        outcome_tag(&result.result().localization.outcome),
+        result.result().localization.matches.correspondences.len(),
+        result.source().luma.to_text(),
+        hex32(&atlas.digest()),
+        hex32(&twin.digest()),
+    );
+    Record::new("twin_pinhole_rotated_q100")
+        .check("mode", "pinhole", observed_mode)
+        .check(
+            "outcome",
+            "candidates",
+            outcome_tag(&result.result().localization.outcome),
+        )
+        .check("candidates", 1usize, cand_count)
+        .check("rotated_pose_within_tol", true, pose_ok)
+        .check("deterministic_receipt", true, deterministic)
+        .emit_checked(
+            t0.elapsed().as_millis(),
+            observed_mode == "pinhole" && pose_ok && deterministic,
+        );
+
+    assert!(
+        pose_ok,
+        "rotated pinhole Q100 JPEG failed tolerance: count={cand_count} max_center={max_center} max_rot={max_rot} rms={rms}"
+    );
+    assert!(deterministic);
+    Ok(())
+}
+
+#[test]
+fn atlas_archive_roundtrip_preserves_digest_and_localizes_deterministically() -> Test {
+    use fss_twin::atlas_archive::{
+        ArchiveExpectation, ReferenceProvenance, decode_atlas, encode_atlas,
+    };
+    let t0 = Instant::now();
+    let mut imported = import("archive-rt", JPEG, None)?;
+    let (twin, atlas, spec) = setup([1; 32])?;
+    let mut budget = WorkBudget::new(2_000_000_000);
+    let archive_bytes = encode_atlas(
+        &atlas,
+        [7; 32],
+        &[ReferenceProvenance {
+            reference: 1,
+            source_record: [6; 32],
+            allowed_mask: [5; 32],
+        }],
+        &mut budget,
+    )?;
+    let archived_atlas = decode_atlas(
+        &archive_bytes,
+        &twin,
+        ArchiveExpectation {
+            package: ContentDigest::sha256(&archive_bytes).bytes(),
+            provenance: [7; 32],
+            descriptor: descriptor_domain(),
+        },
+        &mut budget,
+    )?;
+    let decoded_atlas = archived_atlas.atlas();
+    let digest_preserved = decoded_atlas.digest() == atlas.digest();
+    let source = jpeg(imported.identity);
+    let r1 = localize(
+        &mut imported,
+        &source,
+        &twin,
+        decoded_atlas,
+        RecordedImageMode::Raw(spec),
+    )?;
+    let r2 = localize(
+        &mut imported,
+        &source,
+        &twin,
+        decoded_atlas,
+        RecordedImageMode::Raw(spec),
+    )?;
+    let identity_rot = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let (pose_ok, _, _, _, _) = pose_within_tolerance(r1.result(), identity_rot, 0.05, 0.02, 0.5);
+    let deterministic = r1.digest() == r2.digest() && r1.encoded() == r2.encoded();
+
+    Record::new("twin_archive_roundtrip_and_determinism")
+        .check("atlas_digest_preserved", true, digest_preserved)
+        .check("decoded_archive_pose_ok", true, pose_ok)
+        .check("repeated_receipt_digest_equal", true, deterministic)
+        .emit_checked(
+            t0.elapsed().as_millis(),
+            digest_preserved && pose_ok && deterministic,
+        );
+
+    assert!(digest_preserved);
+    assert!(pose_ok);
+    assert!(deterministic);
     Ok(())
 }
 
