@@ -26,7 +26,12 @@ ip, out = sys.argv[1], sys.argv[2]
 src = f"/Users/jemanuel/fss-exploit/cfg/{ip}.json"
 with open(src, encoding="utf-8") as fh:
     d = json.load(fh)
-d["bind_ip"] = subprocess.run(["ipconfig", "getifaddr", "en1"], capture_output=True, text=True).stdout.strip()
+res = subprocess.run(["ipconfig", "getifaddr", "en1"], capture_output=True, text=True)
+bind_ip = res.stdout.strip()
+if res.returncode != 0 or not bind_ip:
+    sys.stderr.write("error: ipconfig getifaddr en1 returned no bind_ip\n")
+    sys.exit(1)
+d["bind_ip"] = bind_ip
 with open(out, "w", encoding="utf-8") as fh:
     json.dump(d, fh)
 PY

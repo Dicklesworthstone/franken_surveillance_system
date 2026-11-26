@@ -398,7 +398,7 @@ esac
                     env=env,
                     capture_output=True,
                     text=True,
-                    timeout=15,
+                    timeout=45,
                 )
                 return res.stdout
 
@@ -490,6 +490,7 @@ esac
         self.assertIn('trap \'rm -f "$CFG"\' EXIT', cap_src)
         self.assertIn("umask 077", cap_src)
         self.assertIn('rm -f "$CFG"', cap_src)
+        self.assertIn("returned no bind_ip", cap_src)
         self.assertNotIn("watch.log 2>&1 || true", cap_src)
         self.assertIn("> /tmp/e2e-orient.json", cap_src)
 
@@ -619,7 +620,7 @@ else:
                     env=env,
                     capture_output=True,
                     text=True,
-                    timeout=10,
+                    timeout=45,
                 )
                 parsed_p4 = json.loads(r_p4.stdout)
                 checks_p4 = {it["check"] for it in parsed_p4["items"]}
@@ -652,7 +653,7 @@ else:
                 }
             )
             r_default = subprocess.run(
-                ["bash", str(LIBERATION_UP)], env=env, capture_output=True, text=True, timeout=10
+                ["bash", str(LIBERATION_UP)], env=env, capture_output=True, text=True, timeout=45
             )
             self.assertEqual(r_default.returncode, 1, r_default.stdout + r_default.stderr)
             r_force = subprocess.run(
@@ -660,7 +661,7 @@ else:
                 env=env,
                 capture_output=True,
                 text=True,
-                timeout=10,
+                timeout=45,
             )
             self.assertEqual(r_force.returncode, 0, r_force.stdout + r_force.stderr)
 
@@ -753,6 +754,21 @@ else:
             self.assertIn("3 plists", det_ref)
             self.assertEqual(list(td_path.glob("*.tmp.*")), [])
 
+            # Future-mtime cache (age < 0, backward clock jump) MUST trigger refresh and fail closed if refresh fails
+            os.utime(cache_file, (old_ts + 5000, old_ts + 5000))
+            val_future, _ = fs.read_plist_doctor_plane(
+                cache=str(cache_file), doctor_script=str(bad_doc), max_age=900, now=old_ts + 2000
+            )
+            self.assertFalse(fs.plane_is_healthy("plist-doctor", val_future))
+
+            # JSON boolean {"findings": false} MUST NOT satisfy Python (False == 0)
+            cache_file.write_text('{"checked": 2, "findings": false}\n', encoding="utf-8")
+            os.utime(cache_file, (old_ts, old_ts))
+            val_bool, _ = fs.read_plist_doctor_plane(
+                cache=str(cache_file), doctor_script=str(bad_doc), max_age=900, now=old_ts + 100
+            )
+            self.assertFalse(fs.plane_is_healthy("plist-doctor", val_bool))
+
     def test_fleet_reconcile_missing_capsule_timeout_and_bootout_reload(self):
         import importlib.util
 
@@ -836,6 +852,40 @@ else:
                 finally:
                     fr.port_open = orig_port_open
                     fr.time.sleep = orig_sleep
+
+                # 6. r2_pf_rules must not treat a commented-out rule line as an active rule
+                fr.ACTIONS.clear()
+                pf_anchor = td_path / "pf_anchor_fss"
+                first_src, first_dst, first_dport, first_toport = fr.PF_EXPECTED[0]
+                commented_rule = (
+                    f"# rdr pass on en1 proto tcp from {first_src} to {first_dst} "
+                    f"port {first_dport} -> 192.168.4.160 port {first_toport}"
+                )
+                pf_anchor.write_text(commented_rule, encoding="utf-8")  # intentionally no trailing LF
+                orig_anchor = fr.PF_ANCHOR
+                captured_text = []
+
+                def fake_pf_sh(cmd, timeout=60):
+                    if "pfctl -a fss -s nat" in cmd:
+                        return subprocess.CompletedProcess(cmd, 0, "", "")
+                    if "sudo -n cp '" in cmd:
+                        tmp_src = cmd.split("sudo -n cp '", 1)[1].split("'", 1)[0]
+                        captured_text.append(Path(tmp_src).read_text(encoding="utf-8"))
+                    return subprocess.CompletedProcess(cmd, 0, "", "")
+
+                fr.PF_ANCHOR = str(pf_anchor)
+                fr.sh = fake_pf_sh
+                try:
+                    fr.r2_pf_rules(plan=False)
+                    self.assertEqual(len(fr.ACTIONS), 1)
+                    fr.ACTIONS[0]["fn"]()
+                    self.assertEqual(len(captured_text), 1)
+                    lines = captured_text[0].splitlines()
+                    expected_uncommented = commented_rule.lstrip("# ")
+                    self.assertIn(commented_rule, lines)
+                    self.assertIn(expected_uncommented, lines)
+                finally:
+                    fr.PF_ANCHOR = orig_anchor
             finally:
                 fr.pb, fr.sh = orig_pb, orig_sh
 

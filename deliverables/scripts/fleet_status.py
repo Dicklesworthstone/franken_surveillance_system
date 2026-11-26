@@ -127,7 +127,7 @@ def read_plist_doctor_plane(cache="/tmp/plist_doctor_cache.json", doctor_script=
         age = cur_now - os.path.getmtime(cache)
     except OSError:
         age = 1e9
-    if age > max_age:
+    if age < 0 or age > max_age:
         refreshed = False
         tmp_cache = f"{cache}.tmp.{os.getpid()}"
         try:
@@ -159,7 +159,8 @@ def read_plist_doctor_plane(cache="/tmp/plist_doctor_cache.json", doctor_script=
         if not isinstance(doc, dict):
             return "corrupt cache (doctor output not an object)", ""
         f_ = doc.get("findings", 1)
-        return (f_ == 0), f"{f_} findings / {doc.get('checked', '?')} plists"
+        ok = isinstance(f_, int) and not isinstance(f_, bool) and f_ == 0
+        return ok, f"{f_} findings / {doc.get('checked', '?')} plists"
     except (json.JSONDecodeError, OSError):
         return "no cache (doctor not yet run)", ""
 
@@ -183,6 +184,7 @@ PLANE_DETAILS = {}
 
 
 def fleet_planes():
+    PLANE_DETAILS.clear()
     planes = {}
     planes["broker:8883"] = port_open(8883)
     planes["forge:443"] = forge_serving(443)

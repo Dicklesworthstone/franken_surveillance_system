@@ -165,9 +165,11 @@ def r2_pf_rules(plan):
             current = ""
         if current and not current.endswith("\n"):
             current += "\n"
+        existing_lines = {ln.strip() for ln in current.splitlines()}
         for rule in rules:
-            if rule not in current:
+            if rule.strip() not in existing_lines:
                 current += rule + "\n"
+                existing_lines.add(rule.strip())
         with tempfile.NamedTemporaryFile("w", delete=False) as tf:
             tf.write(current)
             tmp = tf.name
@@ -249,6 +251,7 @@ def main():
     if not (a.plan or a.execute):
         a.plan = True
 
+    ACTIONS.clear()
     r1_broker_md5(a.plan)
     r2_pf_rules(a.plan)
     r3_backups(a.plan)
