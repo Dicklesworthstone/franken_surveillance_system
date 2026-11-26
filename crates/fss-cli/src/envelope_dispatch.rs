@@ -482,7 +482,48 @@ impl UniversalEnvelopeDispatcher {
             );
         }
 
-        // Stage 3: Launcher principal isolation, capability grants, privacy projection, taint firewall.
+        // Stage 3: Launcher root & principal isolation, capability grants, privacy projection, taint firewall.
+        let ctx_root_digest =
+            ContentDigest::sha256(ctx.deployment_root.to_string_lossy().as_bytes());
+        if ctx_root_digest != self.deployment_root_digest {
+            return self.build_refusal_outcome(
+                request,
+                ctx,
+                pre_exec_meta,
+                DispatchRefusal {
+                    error_id: "ERR-AUTH-DENIED-001",
+                    outcome: ResponseOutcome::Refused,
+                    recovery_class: "operator_action_required",
+                    safe_retry: ResponseSafeRetry::No,
+                    resnapshot_required: false,
+                    detail: "dispatch context deployment root disagrees with launcher-pinned dispatcher root"
+                        .to_owned(),
+                    invalidated: Vec::new(),
+                },
+            );
+        }
+
+        let pinned_principal = self.region_manager.principal();
+        if let Some(ctx_principal) = ctx.principal_override.as_deref()
+            && ctx_principal != pinned_principal
+        {
+            return self.build_refusal_outcome(
+                request,
+                ctx,
+                pre_exec_meta,
+                DispatchRefusal {
+                    error_id: "ERR-AUTH-DENIED-001",
+                    outcome: ResponseOutcome::Refused,
+                    recovery_class: "operator_action_required",
+                    safe_retry: ResponseSafeRetry::No,
+                    resnapshot_required: false,
+                    detail: "dispatch context principal override disagrees with launcher-pinned dispatcher principal"
+                        .to_owned(),
+                    invalidated: Vec::new(),
+                },
+            );
+        }
+
         if let Some(fixed_principal) = ctx.principal_override.as_deref()
             && request.principal_id().as_str() != fixed_principal
         {
@@ -497,6 +538,24 @@ impl UniversalEnvelopeDispatcher {
                     safe_retry: ResponseSafeRetry::No,
                     resnapshot_required: false,
                     detail: "request principal disagrees with operator-fixed launcher principal"
+                        .to_owned(),
+                    invalidated: Vec::new(),
+                },
+            );
+        }
+
+        if ctx.principal_override.is_none() && request.principal_id().as_str() != pinned_principal {
+            return self.build_refusal_outcome(
+                request,
+                ctx,
+                pre_exec_meta,
+                DispatchRefusal {
+                    error_id: "ERR-AUTH-DENIED-001",
+                    outcome: ResponseOutcome::Refused,
+                    recovery_class: "operator_action_required",
+                    safe_retry: ResponseSafeRetry::No,
+                    resnapshot_required: false,
+                    detail: "request principal disagrees with launcher-pinned dispatcher principal"
                         .to_owned(),
                     invalidated: Vec::new(),
                 },
@@ -2148,6 +2207,117 @@ mod tests {
             )
             .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn dispatch_refuses_mismatched_context_root_or_principal_fail_closed()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let pinned_root = PathBuf::from("/nonexistent-fss-pinned-root");
+        let other_root = PathBuf::from("/nonexistent-fss-other-root");
+        let mut dispatcher = UniversalEnvelopeDispatcher::new(&pinned_root, "principal:pinned");
+        let budget = BudgetVector::new(BudgetVectorSpec {
+            tokens: 1_000,
+            ..BudgetVectorSpec::ZERO
+        })?;
+        let make_req =
+            |principal: &str| -> Result<AgentRequestEnvelope, Box<dyn std::error::Error>> {
+                Ok(AgentRequestEnvelope::new(AgentRequestEnvelopeParams {
+                    contract_basis: reference_contract_basis(),
+                    operation_name: AgentOperation::Doctor.name().to_owned(),
+                    request_id: "req:scope-pin-test".to_owned(),
+                    principal_id: PrincipalId::parse(principal)?,
+                    session_id: SessionId::parse("session:scope-pin-test")?,
+                    mission_id: MissionId::parse("mission:scope-pin-test")?,
+                    input_anchor: None,
+                    expected_workspace_revision: None,
+                    view_id: AgentOperation::Doctor.default_view().to_owned(),
+                    target_uris: vec!["fss://deployment/unit-test/doctor".to_owned()],
+                    privacy: PrivacyProjection {
+                        purpose: "diagnostics".to_owned(),
+                        policy_generation_id: "gen:policy:v1".to_owned(),
+                        allowed_domains: vec!["ops".to_owned()],
+                        redacted_domains: Vec::new(),
+                    },
+                    budget,
+                    deadline_ns: None,
+                    idempotency_key: None,
+                    continuation: None,
+                    expected_decision_fingerprint: None,
+                    max_hydration_level: HydrationLevel::H1,
+                    accept_compression: true,
+                    payload_schema: AgentOperation::Doctor.request_payload_schema().to_owned(),
+                    payload_json: r#"{"schema":"fss.agent_query_plan.v1"}"#.to_owned(),
+                    taint: RequestTaint {
+                        contains_untrusted_control_text: false,
+                        sources: Vec::new(),
+                    },
+                    created_at: TimestampNs(1_000),
+                })?)
+            };
+
+        // 1. Mismatched ctx.deployment_root must refuse before execution with ERR-AUTH-DENIED-001.
+        let req = make_req("principal:pinned")?;
+        let wrong_root_ctx = DispatchContext::with_full_agent_capabilities(
+            &other_root,
+            "principal:pinned",
+            TimestampNs(1_000),
+        );
+        let out = dispatcher.dispatch(
+            &req,
+            &wrong_root_ctx,
+            EquivalenceMode::CanonicalSemanticClonedRoots,
+        );
+        assert!(!out.succeeded);
+        assert_eq!(
+            out.projection.error_id.as_deref(),
+            Some("ERR-AUTH-DENIED-001")
+        );
+        assert_eq!(
+            out.typed_refusal_envelope
+                .as_ref()
+                .ok_or("missing typed refusal")?
+                .execution_boundary
+                .not_started,
+            vec!["AOP-014".to_owned()]
+        );
+
+        // 2. Mismatched ctx.principal_override vs dispatcher-pinned principal must fail closed.
+        let wrong_ctx_principal = DispatchContext::with_full_agent_capabilities(
+            &pinned_root,
+            "principal:other",
+            TimestampNs(1_000),
+        );
+        let other_req = make_req("principal:other")?;
+        let out2 = dispatcher.dispatch(
+            &other_req,
+            &wrong_ctx_principal,
+            EquivalenceMode::CanonicalSemanticClonedRoots,
+        );
+        assert!(!out2.succeeded);
+        assert_eq!(
+            out2.projection.error_id.as_deref(),
+            Some("ERR-AUTH-DENIED-001")
+        );
+
+        // 3. ctx.principal_override = None still enforces dispatcher-pinned principal.
+        let mut unpinned_ctx = DispatchContext::with_full_agent_capabilities(
+            &pinned_root,
+            "principal:pinned",
+            TimestampNs(1_000),
+        );
+        unpinned_ctx.principal_override = None;
+        let out3 = dispatcher.dispatch(
+            &other_req,
+            &unpinned_ctx,
+            EquivalenceMode::CanonicalSemanticClonedRoots,
+        );
+        assert!(!out3.succeeded);
+        assert_eq!(
+            out3.projection.error_id.as_deref(),
+            Some("ERR-AUTH-DENIED-001")
+        );
+        assert_eq!(dispatcher.active_regions(), 0);
         Ok(())
     }
 }

@@ -489,7 +489,11 @@ fn compute_receipt_digest(r: &McpRequestRegionReceipt) -> ContentDigest {
 }
 
 fn timestamp_to_u64(ts: TimestampNs) -> u64 {
-    u64::try_from(ts.0).unwrap_or(0)
+    if ts.0 <= 0 {
+        0
+    } else {
+        u64::try_from(ts.0).unwrap_or(u64::MAX)
+    }
 }
 
 fn bound_reason(reason: &str) -> String {
@@ -545,6 +549,12 @@ impl McpRequestRegionManager {
     #[must_use]
     pub fn active_request_count(&self) -> usize {
         self.active_tokens.len()
+    }
+
+    /// Fixed launcher principal audit label bound to this manager.
+    #[must_use]
+    pub fn principal(&self) -> &str {
+        &self.principal
     }
 
     /// Total `notifications/cancelled` records admitted by this server.
@@ -618,16 +628,16 @@ impl McpRequestRegionManager {
             lookup_by_mcp_tool_name(tool_name).ok_or_else(|| McpRegionError::UnregisteredTool {
                 tool_name: tool_name.to_owned(),
             })?;
+        if self.active_tokens.contains_key(request_id_key) {
+            return Err(McpRegionError::DuplicateActiveRequestId {
+                request_id: request_id_key.to_owned(),
+            });
+        }
         if let Some(reason) = self.cancelled_reasons.remove(request_id_key) {
             self.cancelled_order.retain(|id| id != request_id_key);
             return Err(McpRegionError::PreCancelled {
                 request_id: request_id_key.to_owned(),
                 reason,
-            });
-        }
-        if self.active_tokens.contains_key(request_id_key) {
-            return Err(McpRegionError::DuplicateActiveRequestId {
-                request_id: request_id_key.to_owned(),
             });
         }
         if self.active_tokens.len() >= MAX_MCP_CONCURRENT_REQUESTS {
@@ -1104,6 +1114,61 @@ mod tests {
         )?;
         assert_eq!(receipt.terminal_outcome, CancelOutcome::Completed);
         assert_eq!(mgr.active_request_count(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn duplicate_active_request_does_not_steal_cancel_notice()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut mgr = McpRequestRegionManager::new(
+            ContentDigest::sha256(b"/unit/deployment"),
+            "principal:test".to_owned(),
+            default_server_budget(),
+            DEFAULT_REQUEST_DRAIN_TIMEOUT_NS,
+        );
+        let region = mgr.open_request_region(
+            "active-cancel-1",
+            "query",
+            default_request_budget(),
+            TimestampNs(300),
+        )?;
+        mgr.record_cancel_notification("active-cancel-1", Some("client aborted in-flight"));
+        assert_eq!(
+            mgr.cancellation_reason("active-cancel-1"),
+            Some("client aborted in-flight")
+        );
+
+        // Duplicate open while active must fail with DuplicateActiveRequestId, never steal
+        // the active request's cancellation reason or misclassify it as PreCancelled.
+        let dup = mgr.open_request_region(
+            "active-cancel-1",
+            "query",
+            default_request_budget(),
+            TimestampNs(305),
+        );
+        assert!(matches!(
+            dup,
+            Err(McpRegionError::DuplicateActiveRequestId { ref request_id })
+                if request_id == "active-cancel-1"
+        ));
+        assert_eq!(
+            mgr.cancellation_reason("active-cancel-1"),
+            Some("client aborted in-flight")
+        );
+        assert_eq!(mgr.active_request_count(), 1);
+
+        let rec = mgr.close_request_region(
+            region,
+            McpExecutionOutcome::Cancelled {
+                reason: "client aborted in-flight".to_owned(),
+            },
+            0,
+            false,
+            TimestampNs(310),
+        )?;
+        assert_eq!(rec.terminal_outcome, CancelOutcome::Cancelled);
+        assert_eq!(mgr.active_request_count(), 0);
+        assert_eq!(mgr.cancellation_reason("active-cancel-1"), None);
         Ok(())
     }
 }
