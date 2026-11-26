@@ -575,10 +575,10 @@ impl<'scope, 'task, IO: AsyncRead + AsyncWrite + Unpin> RetainedSession<'scope, 
                 }
             };
         }
-        if owner.cx.checkpoint().is_err() {
-            if let Some(bootstrap) = &self.bootstrap {
-                bootstrap.abort();
-            }
+        if owner.cx.checkpoint().is_err()
+            && let Some(bootstrap) = &self.bootstrap
+        {
+            bootstrap.abort();
         }
         if self.bootstrap_started && self.bootstrap_completion.is_none() {
             poll_fn(|context| {
@@ -609,25 +609,23 @@ impl<'scope, 'task, IO: AsyncRead + AsyncWrite + Unpin> RetainedSession<'scope, 
                 && !completion.cancellation_requested
                 && completion.outcome == BootstrapOutcome::Ready
                 && !retirement.fenced;
-            if safe {
-                if let Some(plan) = retirement.take_ready() {
-                    let inputs = ReservationInputs {
-                        plan,
-                        request: ReservationRequest::Reserve,
-                        journal_resource: retirement.storage.journal_root.clone(),
-                        custody_resource: retirement.storage.custody_root.clone(),
-                        journal_replay: retirement.storage.journal_replay.clone(),
-                        custody_replay: retirement.storage.custody_replay.clone(),
-                    };
-                    match ReservationWorker::new(inputs) {
-                        Ok(reservation) => {
-                            self.reservation = Some(reservation);
-                            self.bootstrap_retirement = Some(retirement);
-                            return Step::BootstrapReady;
-                        }
-                        Err(inputs) => {
-                            retirement.ready = Some(inputs.plan);
-                        }
+            if safe && let Some(plan) = retirement.take_ready() {
+                let inputs = ReservationInputs {
+                    plan,
+                    request: ReservationRequest::Reserve,
+                    journal_resource: retirement.storage.journal_root.clone(),
+                    custody_resource: retirement.storage.custody_root.clone(),
+                    journal_replay: retirement.storage.journal_replay.clone(),
+                    custody_replay: retirement.storage.custody_replay.clone(),
+                };
+                match ReservationWorker::new(inputs) {
+                    Ok(reservation) => {
+                        self.reservation = Some(reservation);
+                        self.bootstrap_retirement = Some(retirement);
+                        return Step::BootstrapReady;
+                    }
+                    Err(inputs) => {
+                        retirement.ready = Some(inputs.plan);
                     }
                 }
             }
@@ -659,10 +657,10 @@ impl<'scope, 'task, IO: AsyncRead + AsyncWrite + Unpin> RetainedSession<'scope, 
                 }
             };
         }
-        if owner.cx.checkpoint().is_err() {
-            if let Some(reservation) = &self.reservation {
-                reservation.abort();
-            }
+        if owner.cx.checkpoint().is_err()
+            && let Some(reservation) = &self.reservation
+        {
+            reservation.abort();
         }
         if self.started && self.completion.is_none() {
             poll_fn(|context| {
@@ -700,78 +698,76 @@ impl<'scope, 'task, IO: AsyncRead + AsyncWrite + Unpin> RetainedSession<'scope, 
                 }
                 _ => false,
             };
-            if safe && matches_pending {
-                if let Some(ReservationOutcome::Reserved { identity, worker }) =
+            if safe
+                && matches_pending
+                && let Some(ReservationOutcome::Reserved { identity, worker }) =
                     retirement.outcome.take()
-                {
-                    match self.inner.offer_worker(worker) {
-                        Ok(()) => {
-                            self.retirement = Some(retirement);
-                            return Step::Reserved(identity);
-                        }
-                        Err(worker) => {
-                            retirement.outcome =
-                                Some(ReservationOutcome::Reserved { identity, worker });
-                        }
+            {
+                match self.inner.offer_worker(worker) {
+                    Ok(()) => {
+                        self.retirement = Some(retirement);
+                        return Step::Reserved(identity);
+                    }
+                    Err(worker) => {
+                        retirement.outcome =
+                            Some(ReservationOutcome::Reserved { identity, worker });
                     }
                 }
             }
-            if safe {
-                if let Some(ReservationOutcome::Reconciled(pin)) = &retirement.outcome {
-                    if matches!(
-                        &retirement.inputs.request,
-                        ReservationRequest::Reconcile { .. }
-                            | ReservationRequest::ObservedCreator(_)
-                    ) && retirement.inputs.plan.pending().is_none()
-                        && retirement.inputs.plan.head() == Some(*pin)
+            if safe
+                && let Some(ReservationOutcome::Reconciled(pin)) = &retirement.outcome
+                && matches!(
+                    &retirement.inputs.request,
+                    ReservationRequest::Reconcile { .. } | ReservationRequest::ObservedCreator(_)
+                )
+                && retirement.inputs.plan.pending().is_none()
+                && retirement.inputs.plan.head() == Some(*pin)
+            {
+                let pin = *pin;
+                let observed = matches!(
+                    &retirement.inputs.request,
+                    ReservationRequest::ObservedCreator(_)
+                );
+                if observed
+                    && self
+                        .automatic
+                        .as_ref()
+                        .is_some_and(|state| state.remaining > 0)
+                {
+                    if retirement.inputs.plan.remaining() == 0
+                        && retirement.inputs.plan.extend(1).is_err()
                     {
-                        let pin = *pin;
-                        let observed = matches!(
-                            &retirement.inputs.request,
-                            ReservationRequest::ObservedCreator(_)
-                        );
-                        if observed
-                            && self
-                                .automatic
-                                .as_ref()
-                                .is_some_and(|state| state.remaining > 0)
-                        {
-                            if retirement.inputs.plan.remaining() == 0
-                                && retirement.inputs.plan.extend(1).is_err()
-                            {
-                                if let Some(automatic) = self.automatic.as_mut() {
-                                    automatic.stopped = true;
-                                }
-                                self.retirement = Some(retirement);
-                                return Step::ReservationStopped(completion);
-                            }
-                            let old_request = std::mem::replace(
-                                &mut retirement.inputs.request,
-                                ReservationRequest::Reserve,
-                            );
-                            match ReservationWorker::new(retirement.inputs) {
-                                Ok(worker) => {
-                                    self.reservation = Some(worker);
-                                    if let Some(automatic) = self.automatic.as_mut() {
-                                        automatic.remaining -= 1;
-                                    }
-                                    return Step::Reconciled(pin);
-                                }
-                                Err(mut inputs) => {
-                                    inputs.request = old_request;
-                                    retirement.inputs = inputs;
-                                    if let Some(automatic) = self.automatic.as_mut() {
-                                        automatic.stopped = true;
-                                    }
-                                    self.retirement = Some(retirement);
-                                    return Step::ReservationStopped(completion);
-                                }
-                            }
+                        if let Some(automatic) = self.automatic.as_mut() {
+                            automatic.stopped = true;
                         }
                         self.retirement = Some(retirement);
-                        return Step::Reconciled(pin);
+                        return Step::ReservationStopped(completion);
+                    }
+                    let old_request = std::mem::replace(
+                        &mut retirement.inputs.request,
+                        ReservationRequest::Reserve,
+                    );
+                    match ReservationWorker::new(retirement.inputs) {
+                        Ok(worker) => {
+                            self.reservation = Some(worker);
+                            if let Some(automatic) = self.automatic.as_mut() {
+                                automatic.remaining -= 1;
+                            }
+                            return Step::Reconciled(pin);
+                        }
+                        Err(mut inputs) => {
+                            inputs.request = old_request;
+                            retirement.inputs = inputs;
+                            if let Some(automatic) = self.automatic.as_mut() {
+                                automatic.stopped = true;
+                            }
+                            self.retirement = Some(retirement);
+                            return Step::ReservationStopped(completion);
+                        }
                     }
                 }
+                self.retirement = Some(retirement);
+                return Step::Reconciled(pin);
             }
             self.retirement = Some(retirement);
             return Step::ReservationStopped(completion);
@@ -783,16 +779,16 @@ impl<'scope, 'task, IO: AsyncRead + AsyncWrite + Unpin> RetainedSession<'scope, 
             .inner
             .step(owner, operation, wait, task, cx, clock, av, source, cost)
             .await;
-        if self.automatic.is_some() {
-            if let provision::Step::SupplyInstalled(completion) = step {
-                if self.observe_installed_creator(&completion) {
-                    return Step::Session(provision::Step::SupplyInstalled(completion));
-                }
-                if let Some(automatic) = self.automatic.as_mut() {
-                    automatic.stopped = true;
-                }
-                return Step::AutomaticRefused(completion);
+        if self.automatic.is_some()
+            && let provision::Step::SupplyInstalled(completion) = step
+        {
+            if self.observe_installed_creator(&completion) {
+                return Step::Session(provision::Step::SupplyInstalled(completion));
             }
+            if let Some(automatic) = self.automatic.as_mut() {
+                automatic.stopped = true;
+            }
+            return Step::AutomaticRefused(completion);
         }
         let exhausted = self
             .automatic

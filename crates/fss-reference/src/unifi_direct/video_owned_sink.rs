@@ -295,7 +295,7 @@ impl Sink {
         {
             Some(OfferError::Binding)
         } else if self.next_sequence != Some(fragment.sequence())
-            || fragment.samples().first().is_none()
+            || fragment.samples().is_empty()
             || fragment
                 .samples()
                 .last()

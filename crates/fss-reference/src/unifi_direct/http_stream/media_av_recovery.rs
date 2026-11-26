@@ -170,17 +170,18 @@ pub enum ReuseRefusal {
         )>,
     ),
     /// Successor attachment refused.
-    Attach(
-        Box<(
-            Box<startup::AttachRefusal>,
-            reconnect::ReusedPrevious,
-            VecDeque<media_reconnect::Retired>,
-            usize,
-            usize,
-            Option<SourceKey>,
-        )>,
-    ),
+    Attach(Box<AttachRefusalPayload>),
 }
+
+/// Tuple carried inside [`ReuseRefusal::Attach`].
+pub type AttachRefusalPayload = (
+    Box<startup::AttachRefusal>,
+    reconnect::ReusedPrevious,
+    VecDeque<media_reconnect::Retired>,
+    usize,
+    usize,
+    Option<SourceKey>,
+);
 
 /// Original verification-finish refusal.
 #[must_use = "retain the verification or exact reuse refusal"]
@@ -633,30 +634,30 @@ impl Drain {
 
     /// Join the parked creator; its completion remains in parked custody.
     pub async fn join_parked_creator(&mut self) -> JoinResult {
-        if let Some(parked) = self.recovery.parked.as_mut() {
-            if parked.join_creator().await {
-                return JoinResult::Retained;
-            }
+        if let Some(parked) = self.recovery.parked.as_mut()
+            && parked.join_creator().await
+        {
+            return JoinResult::Retained;
         }
         JoinResult::NoCompletion
     }
 
     /// Join the recording manager's creator; it retains its own completion.
     pub async fn join_recording_creator(&mut self) -> JoinResult {
-        if let Some(Phase::Recording(owner)) = self.recovery.phase.as_mut() {
-            if owner.join_creator().await {
-                return JoinResult::Retained;
-            }
+        if let Some(Phase::Recording(owner)) = self.recovery.phase.as_mut()
+            && owner.join_creator().await
+        {
+            return JoinResult::Retained;
         }
         JoinResult::NoCompletion
     }
 
     /// Join a recording manager's rollover worker; its owner retains the result.
     pub async fn join_rollover(&mut self) -> JoinResult {
-        if let Some(Phase::Recording(owner)) = self.recovery.phase.as_mut() {
-            if owner.join_rollover().await {
-                return JoinResult::Retained;
-            }
+        if let Some(Phase::Recording(owner)) = self.recovery.phase.as_mut()
+            && owner.join_rollover().await
+        {
+            return JoinResult::Retained;
         }
         JoinResult::NoCompletion
     }

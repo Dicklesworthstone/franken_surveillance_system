@@ -651,10 +651,8 @@ impl BootstrapWorker {
                                 | BootstrapOutcome::Refused(_)
                         )
                     );
-                if fenced {
-                    if let Some(ready) = state.ready.as_mut() {
-                        ready.fence();
-                    }
+                if fenced && let Some(ready) = state.ready.as_mut() {
+                    ready.fence();
                 }
                 Ok(BootstrapRetirement {
                     plan: state.plan,

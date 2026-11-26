@@ -1447,11 +1447,11 @@ impl Controller {
                     }
                     MessageKind::TimeSyncReply => {
                         self.last_written_time_sync_reply = Some(id);
-                        if let Some(clock) = &mut self.continuing_clock {
-                            if clock.pending {
-                                clock.chain_replies += 1;
-                                clock.pending = false;
-                            }
+                        if let Some(clock) = &mut self.continuing_clock
+                            && clock.pending
+                        {
+                            clock.chain_replies += 1;
+                            clock.pending = false;
                         }
                         if self.time_sync_policy == TimeSyncPolicy::ExplicitCorrelatedRequests
                             || self.pending_pre_hello_sync

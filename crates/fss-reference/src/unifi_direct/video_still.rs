@@ -390,10 +390,10 @@ fn from_media(
         if cancelled() {
             return Err(Error::Cancelled);
         }
-        if let Some(frame) = decoder.decode_nal(nal).map_err(|_| Error::Decode)? {
-            if picture.replace(frame).is_some() {
-                return Err(Error::PictureCount);
-            }
+        if let Some(frame) = decoder.decode_nal(nal).map_err(|_| Error::Decode)?
+            && picture.replace(frame).is_some()
+        {
+            return Err(Error::PictureCount);
         }
         while let Some(frame) = decoder.next_output() {
             if picture.replace(frame).is_some() {

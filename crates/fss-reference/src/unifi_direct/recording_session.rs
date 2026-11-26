@@ -565,42 +565,31 @@ impl<'scope, 'task, IO: AsyncRead + AsyncWrite + Unpin> Session<'scope, 'task, I
             && owner.clock.matches(owner.task, owner.cx)
             && owner.clock.matches(task, cx)
             && clock.matches(task, cx);
-        if context_valid && self.coordinator.source_status() == source_worker::Status::Idle {
-            if let Some(Phase::Recording(guard)) = self.phase.as_mut() {
-                if guard.control_supervisor().matches_clock(&owner.clock)
-                    && guard.control_supervisor().matches_clock(&clock)
-                {
-                    match guard.remaining_audio_frames() {
-                        Ok(Some(before)) if before < policy.minimum => {
-                            if policy.remaining_budget < policy.minimum - before {
-                                let control =
-                                    Box::pin(guard.service_control(owner, operation, wait)).await;
-                                return AudioAllowanceStep::Exhausted {
-                                    remaining: before,
-                                    budget: policy.remaining_budget,
-                                    control,
-                                };
-                            }
-                            let additional = policy.chunk.min(policy.remaining_budget);
-                            match guard.extend_audio_limit(additional) {
-                                Ok(after) => {
-                                    policy.remaining_budget -= additional;
-                                    return AudioAllowanceStep::Renewed {
-                                        before,
-                                        after,
-                                        budget: policy.remaining_budget,
-                                    };
-                                }
-                                Err(error) => {
-                                    let control =
-                                        Box::pin(guard.service_control(owner, operation, wait))
-                                            .await;
-                                    return AudioAllowanceStep::Refused {
-                                        error: AudioAllowanceError::Worker(error),
-                                        control,
-                                    };
-                                }
-                            }
+        if context_valid
+            && self.coordinator.source_status() == source_worker::Status::Idle
+            && let Some(Phase::Recording(guard)) = self.phase.as_mut()
+            && guard.control_supervisor().matches_clock(&owner.clock)
+            && guard.control_supervisor().matches_clock(&clock)
+        {
+            match guard.remaining_audio_frames() {
+                Ok(Some(before)) if before < policy.minimum => {
+                    if policy.remaining_budget < policy.minimum - before {
+                        let control = Box::pin(guard.service_control(owner, operation, wait)).await;
+                        return AudioAllowanceStep::Exhausted {
+                            remaining: before,
+                            budget: policy.remaining_budget,
+                            control,
+                        };
+                    }
+                    let additional = policy.chunk.min(policy.remaining_budget);
+                    match guard.extend_audio_limit(additional) {
+                        Ok(after) => {
+                            policy.remaining_budget -= additional;
+                            return AudioAllowanceStep::Renewed {
+                                before,
+                                after,
+                                budget: policy.remaining_budget,
+                            };
                         }
                         Err(error) => {
                             let control =
@@ -610,9 +599,16 @@ impl<'scope, 'task, IO: AsyncRead + AsyncWrite + Unpin> Session<'scope, 'task, I
                                 control,
                             };
                         }
-                        Ok(Some(_)) | Ok(None) => (),
                     }
                 }
+                Err(error) => {
+                    let control = Box::pin(guard.service_control(owner, operation, wait)).await;
+                    return AudioAllowanceStep::Refused {
+                        error: AudioAllowanceError::Worker(error),
+                        control,
+                    };
+                }
+                Ok(Some(_)) | Ok(None) => (),
             }
         }
         AudioAllowanceStep::Session(

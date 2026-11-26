@@ -115,10 +115,9 @@ impl AutomaticAvcConnection {
         let step = self
             .connection
             .poll(readiness, now, authority)
-            .map_err(|failure| {
+            .inspect_err(|failure| {
                 self.control
                     .refused(&failure.reason, failure.retirement.is_some());
-                failure
             })?;
         // A native wait can still contain a partial exact frame. Do not busy-retry
         // preparation until that same input has drained, or a semantic event arrives.

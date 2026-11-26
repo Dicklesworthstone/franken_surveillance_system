@@ -600,24 +600,25 @@ impl Rollover {
             retired,
         } = *stage;
         let retired = *retired;
-        if completion.runtime.is_ok() && !retired.fenced && retired.inputs.is_none() {
-            if let av_rollover_worker::Outcome::Prepared {
+        if completion.runtime.is_ok()
+            && !retired.fenced
+            && retired.inputs.is_none()
+            && let av_rollover_worker::Outcome::Prepared {
                 attachment,
                 receipt,
             } = completion.outcome
-            {
-                return Box::new(match retired.resources.attach_prepared(attachment) {
-                    Ok(av) => RolloverResult::Resumed {
-                        driver: paused.resume(av, ArchiveState::Armed, None),
-                        receipt,
-                    },
-                    Err(refusal) => RolloverResult::AttachRefused {
-                        paused,
-                        refusal,
-                        receipt,
-                    },
-                });
-            }
+        {
+            return Box::new(match retired.resources.attach_prepared(attachment) {
+                Ok(av) => RolloverResult::Resumed {
+                    driver: paused.resume(av, ArchiveState::Armed, None),
+                    receipt,
+                },
+                Err(refusal) => RolloverResult::AttachRefused {
+                    paused,
+                    refusal,
+                    receipt,
+                },
+            });
         }
         Box::new(RolloverResult::Unresolved {
             paused,

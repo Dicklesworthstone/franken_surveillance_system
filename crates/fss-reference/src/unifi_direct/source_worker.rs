@@ -846,14 +846,13 @@ impl Retirement {
         {
             return Err(self);
         }
-        if let Some(custody) = &mut self.rollover_custody {
-            if custody
+        if let Some(custody) = &mut self.rollover_custody
+            && (custody
                 .check(&self.parts.journal, &self.parts.keeper, &self.parts.replay)
                 .is_err()
-                || !custody.reserve_next()
-            {
-                return Err(self);
-            }
+                || !custody.reserve_next())
+        {
+            return Err(self);
         }
         let Parts {
             deployment,
@@ -980,13 +979,13 @@ impl RolloverResources {
                 active,
             });
         }
-        if let Some(prior) = &mut self.prior_custody {
-            if active.check_prior(prior, &self.replay).is_err() {
-                return Err(RolloverAttachRefusal {
-                    resources: self,
-                    active,
-                });
-            }
+        if let Some(prior) = &mut self.prior_custody
+            && active.check_prior(prior, &self.replay).is_err()
+        {
+            return Err(RolloverAttachRefusal {
+                resources: self,
+                active,
+            });
         }
         let (journal, keeper, custody) = match active.into_worker_parts(&self.replay) {
             Ok(parts) => parts,
@@ -1240,14 +1239,14 @@ impl Worker {
                 });
                 return;
             }
-            if let Some(custody) = rollover_custody {
-                if let Err(error) = custody.check(&parts.journal, &parts.keeper, &parts.replay) {
-                    *report = Some(Publication::Refused {
-                        pin: None,
-                        reason: Refusal::BeforePublication(av_worker::journal_reason(error)),
-                    });
-                    return;
-                }
+            if let Some(custody) = rollover_custody
+                && let Err(error) = custody.check(&parts.journal, &parts.keeper, &parts.replay)
+            {
+                *report = Some(Publication::Refused {
+                    pin: None,
+                    reason: Refusal::BeforePublication(av_worker::journal_reason(error)),
+                });
+                return;
             }
             if child.is_cancel_requested() {
                 *report = Some(Publication::Refused {

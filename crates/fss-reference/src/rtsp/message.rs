@@ -1076,8 +1076,7 @@ impl RtspParser {
         }
         let mut previous_header_name: Option<&[u8]> = None;
         let mut offset = 0usize;
-        let mut line_index = 0usize;
-        for raw_line in header_bytes.split(|&b| b == b'\n') {
+        for (line_index, raw_line) in header_bytes.split(|&b| b == b'\n').enumerate() {
             let line_end = offset.saturating_add(raw_line.len());
             let in_line = pos >= offset && pos < line_end;
             let line = Self::trim_trailing_cr(raw_line);
@@ -1105,7 +1104,6 @@ impl RtspParser {
                     previous_header_name = Some(Self::trim_ws(name));
                 }
             }
-            line_index += 1;
             offset = line_end.saturating_add(1);
         }
         false

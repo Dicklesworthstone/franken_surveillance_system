@@ -316,22 +316,21 @@ impl<'scope, 'task, IO: AsyncRead + AsyncWrite + Unpin> ProvisioningSession<'sco
             && self.ready.is_none()
             && self.failed.is_none()
             && self.custody.is_none()
+            && let Some(plan) = self.plan.as_mut()
         {
-            if let Some(plan) = self.plan.as_mut() {
-                match plan.next_worker() {
-                    Ok(Some((identity, worker))) => {
-                        self.worker = Some(worker);
-                        self.start_refused = false;
-                        return Step::SupplyPlanned(identity);
-                    }
-                    Ok(None) => {
-                        self.plan_stopped = true;
-                        return Step::PlanExhausted;
-                    }
-                    Err(error) => {
-                        self.plan_stopped = true;
-                        return Step::PlanRefused(error);
-                    }
+            match plan.next_worker() {
+                Ok(Some((identity, worker))) => {
+                    self.worker = Some(worker);
+                    self.start_refused = false;
+                    return Step::SupplyPlanned(identity);
+                }
+                Ok(None) => {
+                    self.plan_stopped = true;
+                    return Step::PlanExhausted;
+                }
+                Err(error) => {
+                    self.plan_stopped = true;
+                    return Step::PlanRefused(error);
                 }
             }
         }
@@ -355,10 +354,10 @@ impl<'scope, 'task, IO: AsyncRead + AsyncWrite + Unpin> ProvisioningSession<'sco
                 }
             }
         }
-        if owner.cx.checkpoint().is_err() {
-            if let Some(worker) = &self.worker {
-                worker.abort();
-            }
+        if owner.cx.checkpoint().is_err()
+            && let Some(worker) = &self.worker
+        {
+            worker.abort();
         }
         if self.started && self.completion.is_none() {
             self.poll_supply_once().await;

@@ -810,10 +810,10 @@ impl<'scope, 'task, 'policy> MediaCandidates<'scope, 'task, 'policy> {
                             }
                         }
                     }
-                    if let Some(accept) = accept.as_mut() {
-                        if let Poll::Ready(result) = accept.as_mut().poll(context) {
-                            return Poll::Ready(Ready::Accept(result));
-                        }
+                    if let Some(accept) = accept.as_mut()
+                        && let Poll::Ready(result) = accept.as_mut().poll(context)
+                    {
+                        return Poll::Ready(Ready::Accept(result));
                     }
                     Poll::Pending
                 }),

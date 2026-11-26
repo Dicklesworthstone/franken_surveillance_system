@@ -153,9 +153,9 @@ pub fn binomial_p95_ucb_95(samples: &[f64]) -> f64 {
     let q = 0.05_f64;
     let mut pmf = q.powi(n as i32);
     let mut cdf = pmf;
-    for k in 0..n {
+    for (k, &sample) in sorted.iter().enumerate() {
         if 1.0 - cdf <= 0.05 {
-            return sorted[k];
+            return sample;
         }
         pmf *= ((n - k) as f64 / ((k + 1) as f64)) * (p / q);
         cdf += pmf;

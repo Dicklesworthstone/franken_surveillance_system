@@ -330,7 +330,7 @@ impl Plan {
             .map_err(|_| Error::Allocation)?;
         self.items.extend(copies);
         self.items
-            .sort_unstable_by(|a, b| b.record.offset().cmp(&a.record.offset()));
+            .sort_unstable_by_key(|item| std::cmp::Reverse(item.record.offset()));
         self.start = ranges.first().map(|range| range.0);
         self.end = ranges.last().map(|range| range.1);
         Ok(count)

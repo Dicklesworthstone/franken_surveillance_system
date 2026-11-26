@@ -1807,10 +1807,10 @@ impl<'scope, 'task, IO: AsyncRead + AsyncWrite + Unpin> Guard<'scope, 'task, IO>
                 None
             });
         }
-        if self.archive == ArchiveState::Pending {
-            if let Some(need) = self.rollover_need {
-                return Advance::RolloverRequired(need);
-            }
+        if self.archive == ArchiveState::Pending
+            && let Some(need) = self.rollover_need
+        {
+            return Advance::RolloverRequired(need);
         }
         match self.archive {
             ArchiveState::Idle => {

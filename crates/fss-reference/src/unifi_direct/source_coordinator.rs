@@ -313,22 +313,20 @@ impl<'scope, 'task, IO> BootstrapShutdown<'scope, 'task, IO> {
     /// Recover all owners after the source attempt is no longer running.
     /// Pending or indeterminate source custody remains with the coordinator;
     /// this does not establish successful publication or camera quiescence.
-    pub fn finish(
-        self,
-    ) -> Result<
-        (
-            Coordinator,
-            Box<av_bootstrap_driver::Driver<'scope, 'task, IO>>,
-            Box<av_unknown_worker_guard::BootstrapResources>,
-        ),
-        Self,
-    > {
+    pub fn finish(self) -> Result<BootstrapShutdownParts<'scope, 'task, IO>, Self> {
         if self.coordinator.worker.is_running() {
             return Err(self);
         }
         Ok((self.coordinator, self.driver, self.resources))
     }
 }
+
+/// Owned coordinator, bootstrap driver, and bootstrap resources returned by [`BootstrapShutdown::finish`].
+pub type BootstrapShutdownParts<'scope, 'task, IO> = (
+    Coordinator,
+    Box<av_bootstrap_driver::Driver<'scope, 'task, IO>>,
+    Box<av_unknown_worker_guard::BootstrapResources>,
+);
 
 impl<'scope, 'task, IO: AsyncRead + AsyncWrite + Unpin> Shutdown<'scope, 'task, IO> {
     /// Stop admitting session work and request cancellation of both attempts.

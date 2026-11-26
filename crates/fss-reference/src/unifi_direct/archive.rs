@@ -913,10 +913,10 @@ pub fn publish_next_av_segment_journaled(
         return Err(AvSegmentPublishError::JournalScope);
     }
     if let Some(expected) = journal.pending().or(journal.replay_pin()) {
-        if let Some(proposed) = muxer.pending_publication() {
-            if expected != proposed {
-                return Err(AvSegmentPublishError::PendingMismatch { expected, proposed });
-            }
+        if let Some(proposed) = muxer.pending_publication()
+            && expected != proposed
+        {
+            return Err(AvSegmentPublishError::PendingMismatch { expected, proposed });
         }
         muxer.restore_publication_fence(expected);
     }
@@ -951,10 +951,10 @@ pub fn publish_next_av_segment_anchored(
         return Err(AvSegmentPublishError::JournalScope);
     }
     if let Some(expected) = journal.pending().or(journal.replay_pin()) {
-        if let Some(proposed) = muxer.pending_publication() {
-            if expected != proposed {
-                return Err(AvSegmentPublishError::PendingMismatch { expected, proposed });
-            }
+        if let Some(proposed) = muxer.pending_publication()
+            && expected != proposed
+        {
+            return Err(AvSegmentPublishError::PendingMismatch { expected, proposed });
         }
         muxer.restore_publication_fence(expected);
     }
@@ -1036,13 +1036,13 @@ fn publish_next_av_segment_inner(
                     retention: input.retention,
                     capture: input.capture,
                 };
-                if let Some(expected) = *pending {
-                    if expected != pin {
-                        return Err(AvSegmentPublishError::PendingMismatch {
-                            expected,
-                            proposed: pin,
-                        });
-                    }
+                if let Some(expected) = *pending
+                    && expected != pin
+                {
+                    return Err(AvSegmentPublishError::PendingMismatch {
+                        expected,
+                        proposed: pin,
+                    });
                 }
                 // Establish the reconciliation fence before entering any archive
                 // effect. It survives both ordinary errors and unwinding in this
@@ -1072,7 +1072,7 @@ fn publish_next_av_segment_inner(
                         source: Error::Mismatch,
                     });
                 }
-                if let Some(journal) = journal.as_deref_mut() {
+                if let Some(journal) = journal {
                     if let Err(source) = journal.confirm(pin, cx) {
                         return Err(AvSegmentPublishError::JournalAfterCommit {
                             pin,
@@ -1080,14 +1080,14 @@ fn publish_next_av_segment_inner(
                             source,
                         });
                     }
-                    if let Some(keeper) = keeper.as_deref_mut() {
-                        if let Err(source) = keeper.retain(journal, cx) {
-                            return Err(AvSegmentPublishError::AnchorAfterCommit {
-                                pin,
-                                receipt: Box::new(receipt),
-                                source,
-                            });
-                        }
+                    if let Some(keeper) = keeper
+                        && let Err(source) = keeper.retain(journal, cx)
+                    {
+                        return Err(AvSegmentPublishError::AnchorAfterCommit {
+                            pin,
+                            receipt: Box::new(receipt),
+                            source,
+                        });
                     }
                 }
                 Ok(PublishedAvSegment { pin, receipt })

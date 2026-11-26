@@ -1174,5 +1174,5 @@ fn luhn_valid(digits: &[u8]) -> bool {
         sum += val;
         double = !double;
     }
-    sum % 10 == 0
+    sum.is_multiple_of(10)
 }

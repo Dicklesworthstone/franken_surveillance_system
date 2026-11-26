@@ -1461,21 +1461,16 @@ impl<'scope, 'task, IO: AsyncRead + AsyncWrite + Unpin> ManagedSession<'scope, '
                     completion: Some(completion),
                     ..
                 } = &step
+                    && completion.runtime.is_ok()
+                    && let video_worker::Outcome::Publication(video_worker::Publication::Refused {
+                        pending: Some(pin),
+                        reason:
+                            video_worker::Refusal::BeforePublication(
+                                av_worker::FailureReason::JournalCapacity,
+                            ),
+                    }) = &completion.outcome
                 {
-                    if completion.runtime.is_ok() {
-                        if let video_worker::Outcome::Publication(
-                            video_worker::Publication::Refused {
-                                pending: Some(pin),
-                                reason:
-                                    video_worker::Refusal::BeforePublication(
-                                        av_worker::FailureReason::JournalCapacity,
-                                    ),
-                            },
-                        ) = &completion.outcome
-                        {
-                            self.parts.capacity = Some(*pin);
-                        }
-                    }
+                    self.parts.capacity = Some(*pin);
                 }
                 ManagedStep::Session(step)
             }

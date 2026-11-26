@@ -908,15 +908,12 @@ impl UnknownTimeRolloverResources {
         {
             return Err(active);
         }
-        if let Some(prior) = &mut self.prior_custody {
-            if active.check_prior(prior, &self.replay).is_err() {
-                return Err(active);
-            }
+        if let Some(prior) = &mut self.prior_custody
+            && active.check_prior(prior, &self.replay).is_err()
+        {
+            return Err(active);
         }
-        let (journal, keeper, custody) = match active.into_worker_parts(&self.replay) {
-            Ok(parts) => parts,
-            Err(active) => return Err(active),
-        };
+        let (journal, keeper, custody) = active.into_worker_parts(&self.replay)?;
         let custody = match self.prior_custody.take() {
             Some(mut prior) => {
                 prior.append(custody);
@@ -1054,13 +1051,13 @@ impl UnknownTimeRolloverResources {
                 active,
             });
         }
-        if let Some(prior) = &mut self.prior_custody {
-            if active.check_prior(prior, &self.replay).is_err() {
-                return Err(UnknownTimeRolloverAttachRefusal {
-                    resources: self,
-                    active,
-                });
-            }
+        if let Some(prior) = &mut self.prior_custody
+            && active.check_prior(prior, &self.replay).is_err()
+        {
+            return Err(UnknownTimeRolloverAttachRefusal {
+                resources: self,
+                active,
+            });
         }
         let (journal, keeper, custody) = match active.into_worker_parts(&self.replay) {
             Ok(parts) => parts,
@@ -1423,17 +1420,17 @@ impl UnknownTimeWorker {
                 });
                 return;
             }
-            if let Some(custody) = rollover_custody {
-                if let Err(error) = custody.check(&parts.journal, &parts.keeper, &parts.replay) {
-                    *report = Some(UnknownTimePublication::Refused {
-                        stage: UnknownTimeFailureStage::BeforePublication,
-                        reason: journal_reason(error),
-                        pending: parts.sink.pending_publication(),
-                        receipt: None,
-                        rollover: None,
-                    });
-                    return;
-                }
+            if let Some(custody) = rollover_custody
+                && let Err(error) = custody.check(&parts.journal, &parts.keeper, &parts.replay)
+            {
+                *report = Some(UnknownTimePublication::Refused {
+                    stage: UnknownTimeFailureStage::BeforePublication,
+                    reason: journal_reason(error),
+                    pending: parts.sink.pending_publication(),
+                    receipt: None,
+                    rollover: None,
+                });
+                return;
             }
             if child.is_cancel_requested() {
                 *report = Some(UnknownTimePublication::Refused {
