@@ -73,9 +73,10 @@ fn canonical_row_id(id: &str, prefix: &str) -> bool {
 const EFFECTS_MD: &str = include_str!("../../../registries/EFFECTS.md");
 
 /// The registry's enumerated v1-disposition classes (from the table itself).
-const DISPOSITIONS: [&str; 7] = [
+const DISPOSITIONS: [&str; 8] = [
     "target",
     "target admin path",
+    "experimental",
     "future",
     "future after standards baseline",
     "disabled by default",
@@ -86,7 +87,7 @@ const DISPOSITIONS: [&str; 7] = [
 #[test]
 fn rows_are_unique_canonical_and_complete() -> Result<(), Box<dyn Error>> {
     let rows = extract_effect_rows(EFFECTS_MD)?;
-    assert_eq!(rows.len(), 20, "registry carries the full 20-row set");
+    assert_eq!(rows.len(), 21, "registry carries the full 21-row set");
     let mut ids = BTreeSet::new();
     for row in &rows {
         assert!(ids.insert(row.id.clone()), "duplicate effect id {}", row.id);
@@ -139,6 +140,20 @@ fn camera_effect_rows_match_exact_normative_text() -> Result<(), Box<dyn Error>>
         "readback + stream-generation rollover"
     );
     assert_eq!(setting.disposition, "future");
+    let mgmt = find("EFFECT-CAMERA-MANAGEMENT-001").ok_or("camera management row missing")?;
+    assert_eq!(
+        mgmt.effect,
+        "change controller association or device clock, or negotiate controller parameters"
+    );
+    assert_eq!(
+        mgmt.reversibility,
+        "varies; old association or clock may be unknown"
+    );
+    assert_eq!(
+        mgmt.required_verification,
+        "independently observed outcome for the exact operation; otherwise reconcile as indeterminate"
+    );
+    assert_eq!(mgmt.disposition, "experimental");
     Ok(())
 }
 

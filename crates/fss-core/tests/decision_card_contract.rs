@@ -34,18 +34,13 @@ fn hard_clamps_precede_everything_exhaustively() {
                     let c = card(status, shadow_first);
                     let cand = candidate(clamps, paired);
                     let outcome = DecisionCardEvaluator::evaluate(&c, &cand);
-                    match outcome {
+                    assert_eq!(
+                        outcome,
                         CardEvaluation::Blocked {
-                            clamps: got,
-                            safe_fallback,
-                        } => {
-                            assert_eq!(got, cand.tripped_clamps);
-                            assert_eq!(safe_fallback, "single authorized path");
+                            clamps: cand.tripped_clamps.clone(),
+                            safe_fallback: "single authorized path".to_string(),
                         }
-                        other => {
-                            panic!("clamped candidate must be Blocked, got {}", other.as_str())
-                        }
-                    }
+                    );
                 }
             }
         }
@@ -58,16 +53,13 @@ fn planned_cards_are_never_executable() {
         for paired in [false, true] {
             let c = card(CardStatus::Planned, shadow_first);
             let cand = candidate(&[], paired);
-            match DecisionCardEvaluator::evaluate(&c, &cand) {
+            assert_eq!(
+                DecisionCardEvaluator::evaluate(&c, &cand),
                 CardEvaluation::Unavailable {
-                    status,
-                    safe_fallback,
-                } => {
-                    assert_eq!(status, CardStatus::Planned);
-                    assert_eq!(safe_fallback, "single authorized path");
+                    status: CardStatus::Planned,
+                    safe_fallback: "single authorized path".to_string(),
                 }
-                other => panic!("planned card must be Unavailable, got {}", other.as_str()),
-            }
+            );
         }
     }
 }

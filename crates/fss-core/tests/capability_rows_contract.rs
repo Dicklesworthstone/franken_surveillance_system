@@ -44,10 +44,7 @@ struct CapabilityRow {
 fn extract_rows(json: &str) -> Result<Vec<CapabilityRow>, Box<dyn Error>> {
     let mut rows = Vec::new();
     let mut cursor = 0usize;
-    loop {
-        let Some(id_start) = json[cursor..].find("\"id\": \"") else {
-            break;
-        };
+    while let Some(id_start) = json[cursor..].find("\"id\": \"") {
         let abs = cursor + id_start;
         // Bound field extraction to THIS row's closing brace — a missing
         // field must never be read from the next row.
@@ -267,7 +264,7 @@ fn tampered_registry_content_is_detectable() -> Result<(), Box<dyn Error>> {
 }
 
 #[test]
-fn mutating_registry_text_is_caught_by_field_validation() {
+fn mutating_registry_text_is_caught_by_field_validation() -> Result<(), Box<dyn Error>> {
     // The strongest honest tamper test: corrupt the source text and prove
     // the extractor + field checks refuse it (not just PartialEq).
     let corrupted = REGISTRY_JSON.replacen(
@@ -275,11 +272,11 @@ fn mutating_registry_text_is_caught_by_field_validation() {
         "resolve ALL adapter secret handles",
         1,
     );
-    let rows = extract_rows(&corrupted).expect("corrupted text still parses");
+    let rows = extract_rows(&corrupted)?;
     let row = rows
         .iter()
         .find(|r| r.id == "CAP-ADAPTER-AUTH-001")
-        .expect("row present");
+        .ok_or("row present")?;
     assert_ne!(row.capability, "resolve one adapter secret handle");
     // And the field-level check flags the drift against the normative text.
     let (_id, capability, _scope, _plane, _role) = NORMATIVE_ADAPTER_ROWS[0];
@@ -287,4 +284,5 @@ fn mutating_registry_text_is_caught_by_field_validation() {
         row.capability, capability,
         "mutation must mismatch normative"
     );
+    Ok(())
 }

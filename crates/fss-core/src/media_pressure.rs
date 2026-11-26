@@ -2433,10 +2433,10 @@ mod tests {
     }
 
     #[test]
-    fn reference_policy_validates_and_rejects_unpinned_or_custody_dropping_policies() {
+    fn reference_policy_validates_and_rejects_unpinned_or_custody_dropping_policies()
+    -> Result<(), Box<dyn std::error::Error>> {
         let policy =
-            MediaPressureLadderPolicy::reference_for_contract("policy-gen-1", &H264_CONTRACT)
-                .expect("reference policy must validate");
+            MediaPressureLadderPolicy::reference_for_contract("policy-gen-1", &H264_CONTRACT)?;
         assert_eq!(policy.policy_digest(), policy.policy_digest());
 
         let mut latest = policy.clone();
@@ -2467,23 +2467,21 @@ mod tests {
                 class: ProtectedCustodyClass::ContinuityRecord
             })
         );
+        Ok(())
     }
 
     #[test]
-    fn ordered_escalation_hysteresis_recovery_and_protected_custody_hold() {
+    fn ordered_escalation_hysteresis_recovery_and_protected_custody_hold()
+    -> Result<(), Box<dyn std::error::Error>> {
         let policy =
-            MediaPressureLadderPolicy::reference_for_contract("policy-gen-1", &H264_CONTRACT)
-                .expect("policy");
+            MediaPressureLadderPolicy::reference_for_contract("policy-gen-1", &H264_CONTRACT)?;
         let auth = test_authority(7, false);
-        let mut engine =
-            MediaPressureLadderEngine::new(policy, &H264_CONTRACT, 42, &auth).expect("engine");
+        let mut engine = MediaPressureLadderEngine::new(policy, &H264_CONTRACT, 42, &auth)?;
 
         // Escalate straight from Rung 0 to Rung 6 under memory pressure: all rungs 1..=6 engage in order.
         let mut high = nominal_reading(1, 10_000_000_000);
         high.memory_buffer_bps = 9_600;
-        let r1 = engine
-            .evaluate_telemetry(&auth, &high, || false)
-            .expect("r1");
+        let r1 = engine.evaluate_telemetry(&auth, &high, || false)?;
         assert_eq!(
             r1.active_rung,
             MediaDegradationRung::Rung6MarkObservabilityDegraded
@@ -2493,20 +2491,21 @@ mod tests {
         assert_eq!(r1.resource_pressure, ResourcePressure::Critical);
         assert_eq!(r1.knowledge_state, KnowledgeState::NotObservable);
         assert_eq!(r1.completeness, Completeness::Partial);
-        let witness = r1.observability_witness.as_ref().expect("rung 6 witness");
+        let witness = r1
+            .observability_witness
+            .as_ref()
+            .ok_or("rung 6 witness missing")?;
         assert!(!witness.certifies_physical_absence());
         assert!(!r1.may_claim_source_evidence());
         assert!(!r1.grants_effect_authority());
 
         // INV-040: all five protected classes remain unconditionally admitted at Rung 6!
         for protected in ProtectedCustodyClass::ALL {
-            let decision = engine
-                .admit_work(
-                    &auth,
-                    MediaSchedulingLane::Background,
-                    MediaWorkClass::Protected(protected),
-                )
-                .expect("protected admit");
+            let decision = engine.admit_work(
+                &auth,
+                MediaSchedulingLane::Background,
+                MediaWorkClass::Protected(protected),
+            )?;
             assert_eq!(
                 decision,
                 WorkAdmissionDecision::MustAdmitProtected { class: protected }
@@ -2514,9 +2513,7 @@ mod tests {
         }
 
         // First nominal sample increments dwell=1, stays at Rung 6 (no flapping!).
-        let r2 = engine
-            .evaluate_telemetry(&auth, &nominal_reading(2, 11_000_000_000), || false)
-            .expect("r2");
+        let r2 = engine.evaluate_telemetry(&auth, &nominal_reading(2, 11_000_000_000), || false)?;
         assert_eq!(
             r2.active_rung,
             MediaDegradationRung::Rung6MarkObservabilityDegraded
@@ -2524,14 +2521,13 @@ mod tests {
         assert_eq!(r2.recovery_dwell_count, 1);
 
         // Second consecutive nominal sample reaches dwell=2 -> steps down strictly ONE rung (6 -> 5)!
-        let r3 = engine
-            .evaluate_telemetry(&auth, &nominal_reading(3, 12_000_000_000), || false)
-            .expect("r3");
+        let r3 = engine.evaluate_telemetry(&auth, &nominal_reading(3, 12_000_000_000), || false)?;
         assert_eq!(
             r3.active_rung,
             MediaDegradationRung::Rung5RejectNewOptionalWork
         );
         assert_eq!(r3.recovery_dwell_count, 0);
         assert!(r3.observability_witness.is_none());
+        Ok(())
     }
 }

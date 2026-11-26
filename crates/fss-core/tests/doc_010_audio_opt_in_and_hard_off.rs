@@ -117,6 +117,7 @@ fn authority_with(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn stage_request(
     seq: u64,
     idem: u64,
@@ -203,9 +204,10 @@ fn doc_010_default_hard_off_six_stage_isolation_and_zero_artifact_proof() -> Tes
             MediaDegradationRung::Rung0Nominal,
             false,
         );
-        let err = engine
-            .evaluate_stage(&super_caller, &req, || Generation(1), || false)
-            .unwrap_err();
+        let Err(err) = engine.evaluate_stage(&super_caller, &req, || Generation(1), || false)
+        else {
+            return Err(format!("expected HardOff refusal for stage {stage:?}").into());
+        };
         assert_eq!(err, AudioGovernanceError::HardOffProhibited { stage });
         assert_eq!(
             err.recovery_guidance(),
@@ -255,7 +257,8 @@ fn doc_010_default_hard_off_six_stage_isolation_and_zero_artifact_proof() -> Tes
     let mp4_audio_leak = b"\x00\x00\x00\x10hdlr\x00\x00\x00\x00soun";
     let adts_leak = [0xFFu8, 0xF1, 0x50, 0x80, 0x01, 0x3F, 0xFC];
 
-    let leak_cases: [(&str, &[u8], bool, u64, Option<DetectedAudioSignature>); 8] = [
+    type AudioLeakCase<'a> = (&'a str, &'a [u8], bool, u64, Option<DetectedAudioSignature>);
+    let leak_cases: [AudioLeakCase<'_>; 8] = [
         (
             "wav",
             wav_leak,

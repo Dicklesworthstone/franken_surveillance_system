@@ -53,7 +53,7 @@ const NORMATIVE_SCHEMA_ROWS: [(&str, &str, &str, &str, &str); 4] = [
 ];
 
 #[test]
-fn rows_exist_once_with_exact_normative_fields() {
+fn rows_exist_once_with_exact_normative_fields() -> Result<(), Box<dyn Error>> {
     for (row_id, schema, file, authority, compat_text) in NORMATIVE_SCHEMA_ROWS {
         let row = format!("| `{row_id}` | `{schema}` | `{file}` | {authority} |");
         let occurrences = SCHEMAS_MD.matches(&row).count();
@@ -61,7 +61,7 @@ fn rows_exist_once_with_exact_normative_fields() {
             occurrences, 1,
             "{row_id} must exist exactly once with exact id/schema/file/authority"
         );
-        let line_start = SCHEMAS_MD.find(&row).expect("row present");
+        let line_start = SCHEMAS_MD.find(&row).ok_or("row present")?;
         let line_end = SCHEMAS_MD[line_start..]
             .find('\n')
             .map(|i| line_start + i)
@@ -72,6 +72,7 @@ fn rows_exist_once_with_exact_normative_fields() {
             "{row_id}: compatibility rule must contain '{compat_text}'"
         );
     }
+    Ok(())
 }
 
 #[test]

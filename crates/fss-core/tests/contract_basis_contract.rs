@@ -936,8 +936,10 @@ fn test_superseded_capabilities_v2_client_is_refused_as_stale() -> Result<(), Bo
             refusal: ContractBasisRefusal::IncompatibleCapabilityRegistry { .. }
         })
     ));
-    let error = negotiate_basis_with_superseded(&server, &old, &superseded_registry_digests())
-        .expect_err("old capability generation must be stale");
+    let Err(error) = negotiate_basis_with_superseded(&server, &old, &superseded_registry_digests())
+    else {
+        return Err("old capability generation must be stale".into());
+    };
     assert!(matches!(
         error,
         ContractBasisError::StaleBasis {

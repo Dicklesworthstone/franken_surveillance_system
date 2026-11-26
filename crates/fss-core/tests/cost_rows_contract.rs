@@ -313,14 +313,15 @@ fn tampering_is_detectable() -> Result<(), Box<dyn Error>> {
 }
 
 #[test]
-fn mutating_registry_text_is_caught_by_field_validation() {
+fn mutating_registry_text_is_caught_by_field_validation() -> Result<(), Box<dyn Error>> {
     // Corrupt the RTSP row's unit in the source text; extraction + the
     // normative field check must see the drift.
     let corrupted = COST_TOML.replacen("stream_second", "stream_minute", 1);
-    let rows = extract_cost_rows(&corrupted).expect("corrupted text parses");
+    let rows = extract_cost_rows(&corrupted)?;
     let row = rows
         .iter()
         .find(|r| r.id == "COST-RTSP-001")
-        .expect("row present");
+        .ok_or("row present")?;
     assert_ne!(row.unit, "stream_second", "mutation is visible post-parse");
+    Ok(())
 }

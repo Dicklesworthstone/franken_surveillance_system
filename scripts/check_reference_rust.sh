@@ -183,8 +183,12 @@ run_follow() {
 run_adapter_protocols() {
   local status=0
   cargo "${TOOLCHAIN}" test --locked --offline -p fss-tutk --lib --test crypto_contract --test digest_contract --test field_contract --test wire_contract || status=1
-  cargo "${TOOLCHAIN}" test --locked --offline -p fss-tuya --test client_sim_contract --test crypto_contract --test sim_contract --test wire_contract || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-tuya --lib --test client_sim_contract --test crypto_contract --test sim_contract --test wire_contract || status=1
   return "${status}"
+}
+
+run_core_contracts() {
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-core --lib --tests
 }
 
 run_fmt_follow() {
@@ -329,6 +333,7 @@ case "${STAGE}" in
   dwell) run_dwell ;;
   follow) run_follow ;;
   adapter-protocols) run_adapter_protocols ;;
+  core-contracts) run_core_contracts ;;
   fmt-follow) run_fmt_follow ;;
   fmt-localization) run_fmt_localization ;;
   fmt-liveness) run_fmt_liveness ;;
@@ -340,7 +345,7 @@ case "${STAGE}" in
       run_hydration run_qsr_parity run_review run_onvif_metadata run_activity \
       run_export run_status run_doctor run_deployment_session run_writer_recovery \
       run_discovery_liveness run_localization run_dwell run_follow \
-      run_adapter_protocols \
+      run_adapter_protocols run_core_contracts \
       run_fmt_follow run_fmt_localization run_fmt_liveness run_fmt_dwell; do
       "$fn" || overall=1
     done

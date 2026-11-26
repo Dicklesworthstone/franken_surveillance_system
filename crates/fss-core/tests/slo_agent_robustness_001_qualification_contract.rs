@@ -318,8 +318,8 @@ fn slo_agent_robustness_001_never_drops_nominal_failures_and_validates_wilson_bo
     );
 
     // Injecting 3 nominal failures stays in the 60-trial denominator and drops Wilson LCB below 0.90!
-    for idx in 0..3 {
-        m.raw_trials[idx].disposition = RobustnessTrialDisposition::NominalFailedOrViolated;
+    for trial in m.raw_trials.iter_mut().take(3) {
+        trial.disposition = RobustnessTrialDisposition::NominalFailedOrViolated;
     }
     let failed = reseal(m);
     assert_eq!(failed.statistics.nominal_total_trials, 60);
