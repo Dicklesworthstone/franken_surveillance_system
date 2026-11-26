@@ -85,7 +85,7 @@ run_review() {
 run_onvif_metadata() {
   local status=0
   cargo "${TOOLCHAIN}" test --locked --offline -p fss-packet --test onvif_metadata_receiver_contract || status=1
-  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --test onvif_rtp_metadata_custody || status=1
+  cargo "${TOOLCHAIN}" test --locked --offline -p fss-reference --test onvif_rtp_metadata_custody --test agent_onvif_contract || status=1
   cargo "${TOOLCHAIN}" test --locked --offline -p fss-cli --bin fss-onvif-metadata --test onvif_rtp_metadata_cli || status=1
   return "${status}"
 }
@@ -229,6 +229,7 @@ run_authority_invariants() {
   cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-reference \
     --test activity_gate \
     --test adapter_aosu_contract \
+    --test adapter_replay_contract \
     --test adapter_rows_batch_contract \
     --test adapter_wyze_contract \
     --test annexb_contract \
@@ -255,7 +256,8 @@ run_cli_contracts() {
     --test qsr_cli_contract \
     --test recorded_health_cli_contract \
     --test recording_query_contract \
-    --test retention_deadline_cli_contract
+    --test retention_deadline_cli_contract \
+    --test trauma_guard_cli_contract
 }
 
 run_fmt_follow() {

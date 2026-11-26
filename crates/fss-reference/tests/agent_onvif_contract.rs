@@ -666,8 +666,9 @@ fn deployment_metadata_rereads_share_one_budget_and_do_not_refill_after_sources(
     let request = fixture.request(&[pin], OnvifAnalysis::Tracks)?;
     let baseline = fixture.query(&request)?;
     let exact = OnvifQueryLimits {
-        // An absent optional metadata file still needs one byte for its bounded probe.
-        deployment_bytes: usize::try_from(baseline.deployment_bytes_read)? + 1,
+        // MetadataReadBudget allows a zero-byte remaining allowance to verify absent optional
+        // files (still charging one object read), so baseline.deployment_bytes_read is exact.
+        deployment_bytes: usize::try_from(baseline.deployment_bytes_read)?,
         deployment_reads: usize::try_from(baseline.deployment_metadata_reads)?,
         ..OnvifQueryLimits::default()
     };

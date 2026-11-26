@@ -1447,13 +1447,13 @@ fn orient_bound(
         captured_learning: briefs.captured_learning.map(|inventory| inventory.briefs),
         trauma_warnings: match plans {
             Some((root, _)) if briefs.advisory_memory_allowed => {
+                // Keep derived advisory decay anchor-pinned to committed evidence time (matching
+                // stateless `orient` and `follow`) so live runtime clock ticks never drift
+                // situation fingerprints or spuriously publish workspace revisions on retries.
                 Some(trauma_guard::derive_trauma_guard_warnings(
                     root,
                     principal,
-                    briefs
-                        .admission_now
-                        .unwrap_or_else(|| evidence_now(snapshot))
-                        .0,
+                    evidence_now(snapshot).0,
                 )?)
             }
             _ => None,
@@ -1474,7 +1474,6 @@ fn orient_bound(
 /// The session's own agent-plane state its situation lists: open cases, non-terminal claims,
 /// and active findings.
 struct SessionBriefs {
-    admission_now: Option<TimestampNs>,
     mission_progress: Option<crate::agent_orient::OrientMissionProgress>,
     cases: Vec<OrientCaseBrief>,
     claims: Vec<OrientClaimBrief>,
@@ -1490,7 +1489,6 @@ impl Default for SessionBriefs {
     fn default() -> Self {
         // Used only for the opening orientation, before this new identity can own work.
         Self {
-            admission_now: None,
             mission_progress: None,
             cases: Vec::new(),
             claims: Vec::new(),
@@ -1573,7 +1571,6 @@ fn session_briefs(
         None
     };
     Ok(SessionBriefs {
-        admission_now: Some(now),
         mission_progress,
         captured_learning,
         cases: investigation::case_briefs(store, session, anchor),
@@ -1952,10 +1949,7 @@ pub fn open_session(
         &mission_id,
         &session_id,
         &limits,
-        SessionBriefs {
-            admission_now: Some(now),
-            ..SessionBriefs::default()
-        },
+        SessionBriefs::default(),
         &mission,
     )?;
     let mut journal = match existing_journal {

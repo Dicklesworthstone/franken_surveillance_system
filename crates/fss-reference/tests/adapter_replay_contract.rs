@@ -102,7 +102,7 @@ fn test_01_row_metadata_and_identity() -> Result<(), Box<dyn Error>> {
     assert_eq!(adapter.current_state(), ADP_REPLAY_CURRENT_STATE);
     assert_eq!(adapter.promotion_gate(), "GATE-010");
     assert_eq!(adapter.promotion_gate(), ADP_REPLAY_PROMOTION_GATE);
-    assert_eq!(adapter.generation(), "gen:fss1:adapters-v1");
+    assert_eq!(adapter.generation(), "gen:fss1:adapters-v4");
     assert_eq!(adapter.generation(), ADP_REPLAY_GENERATION);
     assert_eq!(adapter.config().max_packets, ADP_REPLAY_MAX_PACKETS);
     assert_eq!(adapter.config().max_total_bytes, ADP_REPLAY_MAX_TOTAL_BYTES);
@@ -180,12 +180,12 @@ fn test_03_incompatible_generation_rejected() -> Result<(), Box<dyn Error>> {
 
     // 1. Caller controls request.generation with wrong generation in execute
     let mut req = ReplayExecutionRequest::new(bundle.clone());
-    req.generation = "gen:fss1:adapters-v2-future".to_string();
+    req.generation = "gen:fss1:adapters-v5-future".to_string();
 
     match adapter.execute(&cx, &req, &mut obj, &mut led) {
         Err(ReplayAdapterError::IncompatibleGeneration { expected, actual }) => {
-            assert_eq!(expected, "gen:fss1:adapters-v1");
-            assert_eq!(actual, "gen:fss1:adapters-v2-future");
+            assert_eq!(expected, ADP_REPLAY_GENERATION);
+            assert_eq!(actual, "gen:fss1:adapters-v5-future");
         }
         other => {
             return Err(format!("expected IncompatibleGeneration, got {other:?}").into());
@@ -204,8 +204,8 @@ fn test_03_incompatible_generation_rejected() -> Result<(), Box<dyn Error>> {
         &golden_audit,
     ) {
         Err(ReplayAdapterError::IncompatibleGeneration { expected, actual }) => {
-            assert_eq!(expected, "gen:fss1:adapters-v1");
-            assert_eq!(actual, "gen:fss1:adapters-v2-future");
+            assert_eq!(expected, ADP_REPLAY_GENERATION);
+            assert_eq!(actual, "gen:fss1:adapters-v5-future");
         }
         other => {
             return Err(format!(
@@ -217,13 +217,13 @@ fn test_03_incompatible_generation_rejected() -> Result<(), Box<dyn Error>> {
 
     // 3. Caller tries to construct adapter with wrong generation in config
     let bad_config = ReplayAdapterConfig {
-        generation: "gen:fss1:adapters-v2-custom".to_string(),
+        generation: "gen:fss1:adapters-v5-custom".to_string(),
         ..ReplayAdapterConfig::default()
     };
     match ReplayAdapter::with_config(bad_config) {
         Err(ReplayAdapterError::IncompatibleGeneration { expected, actual }) => {
-            assert_eq!(expected, "gen:fss1:adapters-v1");
-            assert_eq!(actual, "gen:fss1:adapters-v2-custom");
+            assert_eq!(expected, ADP_REPLAY_GENERATION);
+            assert_eq!(actual, "gen:fss1:adapters-v5-custom");
         }
         other => {
             return Err(format!("expected IncompatibleGeneration on config, got {other:?}").into());
@@ -1219,11 +1219,21 @@ fn test_14_negative_registry_row_constants_r11() -> Result<(), Box<dyn Error>> {
         other => return Err(format!("expected RegistryDrift on surface, got {other:?}").into()),
     }
 
-    // 4. Tampered tier fails
-    let json_bad_tier = valid_json.replace(
-        "\"id\": \"ADP-REPLAY-001\",\n      \"surface\": \"deterministic replay\",\n      \"tier\": \"T0\"",
-        "\"id\": \"ADP-REPLAY-001\",\n      \"surface\": \"deterministic replay\",\n      \"tier\": \"T1\"",
+    // 4. Tampered tier fails (match the row regardless of indentation width)
+    let tier_pos = valid_json
+        .find("\"id\": \"ADP-REPLAY-001\"")
+        .and_then(|start| {
+            valid_json[start..]
+                .find("\"tier\": \"T0\"")
+                .map(|off| start + off)
+        })
+        .ok_or("missing ADP-REPLAY-001 tier in device_adapters.json")?;
+    let mut json_bad_tier = valid_json.to_owned();
+    json_bad_tier.replace_range(
+        tier_pos..tier_pos + "\"tier\": \"T0\"".len(),
+        "\"tier\": \"T1\"",
     );
+    assert_ne!(json_bad_tier, valid_json);
     match ReplayAdapter::verify_registry_row_json(&json_bad_tier) {
         Err(ReplayAdapterError::RegistryDrift { field, .. }) => assert_eq!(field, "tier"),
         other => return Err(format!("expected RegistryDrift on tier, got {other:?}").into()),
@@ -1234,6 +1244,7 @@ fn test_14_negative_registry_row_constants_r11() -> Result<(), Box<dyn Error>> {
         "\"currentState\": \"specified\"",
         "\"currentState\": \"research target\"",
     );
+    assert_ne!(json_bad_state, valid_json);
     match ReplayAdapter::verify_registry_row_json(&json_bad_state) {
         Err(ReplayAdapterError::RegistryDrift { field, .. }) => assert_eq!(field, "currentState"),
         other => {
@@ -1246,6 +1257,7 @@ fn test_14_negative_registry_row_constants_r11() -> Result<(), Box<dyn Error>> {
         "\"promotionGate\": \"GATE-010\"",
         "\"promotionGate\": \"GATE-090\"",
     );
+    assert_ne!(json_bad_gate, valid_json);
     match ReplayAdapter::verify_registry_row_json(&json_bad_gate) {
         Err(ReplayAdapterError::RegistryDrift { field, .. }) => assert_eq!(field, "promotionGate"),
         other => {
@@ -1255,9 +1267,10 @@ fn test_14_negative_registry_row_constants_r11() -> Result<(), Box<dyn Error>> {
 
     // 7. Tampered generation fails
     let json_bad_gen = valid_json.replace(
-        "\"generation\": \"gen:fss1:adapters-v1\"",
-        "\"generation\": \"gen:fss1:adapters-v2\"",
+        &format!("\"generation\": \"{ADP_REPLAY_GENERATION}\""),
+        "\"generation\": \"gen:fss1:adapters-v5\"",
     );
+    assert_ne!(json_bad_gen, valid_json);
     match ReplayAdapter::verify_registry_row_json(&json_bad_gen) {
         Err(ReplayAdapterError::RegistryDrift { field, .. }) => assert_eq!(field, "generation"),
         other => return Err(format!("expected RegistryDrift on generation, got {other:?}").into()),

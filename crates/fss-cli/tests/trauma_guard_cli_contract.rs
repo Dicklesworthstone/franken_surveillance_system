@@ -246,9 +246,60 @@ fn assert_protected_advisory(document: &Value, citations: &[&str]) -> TestResult
             document,
             &["payload", "contextPack", "situationFingerprint"]
         )?,
+        text(
+            document,
+            &[
+                "payload",
+                "situationFrame",
+                "selectionWitness",
+                "outputDigest"
+            ]
+        )?
+    );
+    assert_eq!(
+        text(document, &["decisionFingerprint"])?,
         text(document, &["payload", "decisionFingerprint"])?
     );
     Ok(())
+}
+
+fn retained_session_state(
+    root: &Path,
+) -> TestResult<fss_reference::agent_session::checkpoint::journal::SessionRecoveryState> {
+    use fss_reference::agent_session::checkpoint::journal::{
+        DurableSessionLimits, inspect_session_bytes,
+    };
+    use fss_reference::agent_session::work_claims::WorkClaimLimits;
+    Ok(inspect_session_bytes(
+        &fs::read(root.join("agent/sessions/journal.fssj"))?,
+        DurableSessionLimits::default(),
+        WorkClaimLimits::default(),
+    )?)
+}
+
+fn assert_only_clock_progress(
+    before: &fss_reference::agent_session::checkpoint::journal::SessionRecoveryState,
+    after: &fss_reference::agent_session::checkpoint::journal::SessionRecoveryState,
+) {
+    assert_eq!(before.sessions.len(), after.sessions.len());
+    for (before, after) in before.sessions.iter().zip(&after.sessions) {
+        assert_eq!(before.session, after.session);
+        assert_eq!(before.opening_digest, after.opening_digest);
+        assert_eq!(before.basis, after.basis);
+        assert_eq!(before.spent_tokens, after.spent_tokens);
+        assert_eq!(before.closed, after.closed);
+        assert!(after.last_observed_at >= before.last_observed_at);
+    }
+    assert_eq!(before.workspace_revisions, after.workspace_revisions);
+    assert_eq!(
+        before.workspace_checkpoint_digest,
+        after.workspace_checkpoint_digest
+    );
+    assert_eq!(before.claims, after.claims);
+    assert_eq!(before.cases, after.cases);
+    assert_eq!(before.follows, after.follows);
+    assert_eq!(before.supervisions, after.supervisions);
+    assert_eq!(before.missions, after.missions);
 }
 
 #[test]
@@ -396,9 +447,9 @@ fn repeated_hard_negative_feedback_derives_trauma_guard_warning_without_policy_m
     assert_protected_advisory(&orient_2, &citations)?;
 
     // An exact opening retry keeps its immutable opening revision and all spent session
-    // state while returning current memory. It must not republish revision zero or refill quota.
-    let journal_path = root.join("agent/sessions/journal.fssj");
-    let journal_before_retry = fs::read(&journal_path)?;
+    // state while returning current memory. Live clock admission advances only the session
+    // watermark; it must not republish revision zero or refill quota.
+    let before_retry = retained_session_state(&root)?;
     let (code, retry_stdout) = run_fss(&open_args)?;
     assert_eq!(code, Some(0), "{retry_stdout}");
     let retry = parse(retry_stdout.trim_end())?;
@@ -413,7 +464,8 @@ fn repeated_hard_negative_feedback_derives_trauma_guard_warning_without_policy_m
             .iter()
             .any(|warning| warning == trauma_line)
     );
-    assert_eq!(fs::read(&journal_path)?, journal_before_retry);
+    let after_retry = retained_session_state(&root)?;
+    assert_only_clock_progress(&before_retry, &after_retry);
     let (code, repeated_stdout) = run_fss(&open_args)?;
     assert_eq!(code, Some(0), "{repeated_stdout}");
     let repeated = parse(repeated_stdout.trim_end())?;
@@ -425,7 +477,7 @@ fn repeated_hard_negative_feedback_derives_trauma_guard_warning_without_policy_m
         text(&repeated, &["payload", "decisionFingerprint"])?,
         text(&retry, &["payload", "decisionFingerprint"])?
     );
-    assert_eq!(fs::read(&journal_path)?, journal_before_retry);
+    assert_only_clock_progress(&after_retry, &retained_session_state(&root)?);
 
     let handoff_args: Vec<OsString> = vec![
         "session".into(),
@@ -465,6 +517,7 @@ fn repeated_hard_negative_feedback_derives_trauma_guard_warning_without_policy_m
             .iter()
             .any(|warning| warning == trauma_line)
     );
+    let after_resume = retained_session_state(&root)?;
     let (code, repeated_resume_stdout) = run_fss(&resume_args)?;
     assert_eq!(code, Some(0), "{repeated_resume_stdout}");
     let repeated_resume = parse(repeated_resume_stdout.trim_end())?;
@@ -476,6 +529,7 @@ fn repeated_hard_negative_feedback_derives_trauma_guard_warning_without_policy_m
         text(&repeated_resume, &["payload", "decisionFingerprint"])?,
         text(&resumed, &["payload", "decisionFingerprint"])?
     );
+    assert_only_clock_progress(&after_resume, &retained_session_state(&root)?);
 
     // Another principal can orient to the shared deployment without receiving private memory.
     let foreign_args: Vec<OsString> = vec![

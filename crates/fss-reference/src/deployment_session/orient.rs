@@ -134,10 +134,12 @@ fn project_session_read_for(
         supervisions: briefs.supervisions,
         captured_learning: briefs.captured_learning.map(|inventory| inventory.briefs),
         trauma_warnings: if briefs.advisory_memory_allowed {
+            // Keep derived advisory decay anchor-pinned to committed evidence time so live
+            // runtime clock ticks match stateless `orient`, `follow`, and session handoff/resume.
             Some(trauma_guard::derive_trauma_guard_warnings(
                 root,
                 &request.principal,
-                now.0,
+                evidence_now(head).0,
             )?)
         } else {
             None

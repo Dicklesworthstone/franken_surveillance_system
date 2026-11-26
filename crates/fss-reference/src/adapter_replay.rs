@@ -40,8 +40,9 @@ pub const ADP_REPLAY_CURRENT_STATE: &str = "specified";
 /// Promotion gate requirement.
 pub const ADP_REPLAY_PROMOTION_GATE: &str = "GATE-010";
 
-/// Pinned adapter generation identifier.
-pub const ADP_REPLAY_GENERATION: &str = "gen:fss1:adapters-v1";
+/// Pinned adapter generation identifier (matches `architecture/device_adapters.json`).
+pub const ADP_REPLAY_GENERATION: &str =
+    crate::adapter_compatibility::REGISTERED_ADAPTER_REGISTRY_GENERATION;
 
 /// Protocol profile string for virtual in-process replay.
 pub const ADP_REPLAY_PROTOCOL_PROFILE: &str = "fss/1";
@@ -65,9 +66,9 @@ pub const ADP_REPLAY_MAX_TOTAL_BYTES: usize = ADP_REPLAY_MAX_PACKETS * ADP_REPLA
 pub const ADP_REPLAY_GOLDEN_STATE_ROOT: &str =
     "sha256:3fda1ae905c2331ffcf6a6f9b790b6b2e7c9e57c502c6e39f68c1afa76862b68";
 
-/// Pinned golden reference audit hash for the canonical sample replay bundle.
+/// Pinned golden reference audit hash for the canonical sample replay bundle (`gen:fss1:adapters-v4`).
 pub const ADP_REPLAY_GOLDEN_AUDIT_HASH: &str =
-    "sha256:fbf3b421bcbe2bf30c95cd723496087902ac25eb1a1087d63352f564a9a7e100";
+    "sha256:4088e4445cb1afcd8d0b258f90a59e71f83e57fef0def812c54b5e8525d5fd82";
 
 /// A native owner's denial at an explicitly scoped replay boundary.
 ///
