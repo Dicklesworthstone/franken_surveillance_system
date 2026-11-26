@@ -58,6 +58,8 @@ const SEALED_OPERATOR_FIXTURE: &str =
 const MODEL_RUNTIME_REGISTRY_JSON: &str =
     include_str!("../../../architecture/model_runtime_registry.json");
 
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
 fn emit_caplog(step: &str, duration_ms: u128, summary_json: &str) {
     println!(
         "CAPLOG {{\"step\":\"{step}\",\"verdict\":\"pass\",\"exit\":0,\"duration_ms\":{duration_ms},\"expected\":{summary_json},\"observed\":{summary_json}}}"
@@ -66,7 +68,7 @@ fn emit_caplog(step: &str, duration_ms: u128, summary_json: &str) {
 
 fn build_conv_silu_softmax_graph(
     model_gen: Generation,
-) -> (ModelIrGraph, BTreeMap<String, Vec<f32>>) {
+) -> TestResult<(ModelIrGraph, BTreeMap<String, Vec<f32>>)> {
     let mut conv_attrs = AttributeMap::new();
     conv_attrs.insert("strides".into(), AttrValue::IntList(vec![1, 1]));
     conv_attrs.insert("padding".into(), AttrValue::IntList(vec![1, 1, 1, 1]));
@@ -81,31 +83,16 @@ fn build_conv_silu_softmax_graph(
         ModelIrVersion::V2,
         model_gen,
         vec![
-            TensorPort::new(
-                "x",
-                DType::F32,
-                Shape::new(vec![1, 4, 4, 4]).unwrap(),
-                model_gen,
-            )
-            .unwrap(),
-            TensorPort::new(
-                "w",
-                DType::F32,
-                Shape::new(vec![6, 4, 3, 3]).unwrap(),
-                model_gen,
-            )
-            .unwrap(),
-            TensorPort::new("b", DType::F32, Shape::new(vec![6]).unwrap(), model_gen).unwrap(),
+            TensorPort::new("x", DType::F32, Shape::new(vec![1, 4, 4, 4])?, model_gen)?,
+            TensorPort::new("w", DType::F32, Shape::new(vec![6, 4, 3, 3])?, model_gen)?,
+            TensorPort::new("b", DType::F32, Shape::new(vec![6])?, model_gen)?,
         ],
-        vec![
-            TensorPort::new(
-                "y",
-                DType::F32,
-                Shape::new(vec![1, 6, 4, 4]).unwrap(),
-                model_gen,
-            )
-            .unwrap(),
-        ],
+        vec![TensorPort::new(
+            "y",
+            DType::F32,
+            Shape::new(vec![1, 6, 4, 4])?,
+            model_gen,
+        )?],
         vec![
             GraphNode::new(
                 "conv0",
@@ -114,8 +101,7 @@ fn build_conv_silu_softmax_graph(
                 vec!["x".into(), "w".into(), "b".into()],
                 vec!["c0".into()],
                 conv_attrs,
-            )
-            .unwrap(),
+            )?,
             GraphNode::new(
                 "silu0",
                 OpCode::Silu,
@@ -123,8 +109,7 @@ fn build_conv_silu_softmax_graph(
                 vec!["c0".into()],
                 vec!["s0".into()],
                 AttributeMap::new(),
-            )
-            .unwrap(),
+            )?,
             GraphNode::new(
                 "sm0",
                 OpCode::Softmax,
@@ -132,11 +117,9 @@ fn build_conv_silu_softmax_graph(
                 vec!["s0".into()],
                 vec!["y".into()],
                 sm_attrs,
-            )
-            .unwrap(),
+            )?,
         ],
-    )
-    .expect("valid conv-silu-softmax graph");
+    )?;
 
     let w_vals: Vec<f32> = (0..6 * 4 * 9)
         .map(|i| ((i % 7) as f32 - 3.0) * 0.04)
@@ -145,24 +128,24 @@ fn build_conv_silu_softmax_graph(
     let mut consts = BTreeMap::new();
     consts.insert("w".into(), w_vals);
     consts.insert("b".into(), b_vals);
-    (g, consts)
+    Ok((g, consts))
 }
 
 #[test]
-fn model_operator_001_closed_typed_semantics_and_resource_formulas() {
+fn model_operator_001_closed_typed_semantics_and_resource_formulas() -> TestResult {
     let start = Instant::now();
 
     // 1. Frozen v1 (22 ops) and v2 (24 ops) operator tables match registry pins exactly.
-    verify_operator_baseline().expect("baseline operator IDs valid");
-    verify_operator_table_frozen().expect("v1 freeze digest intact");
-    verify_operator_table_frozen_for_version(ModelIrVersion::V2).expect("v2 freeze digest intact");
-    verify_operator_semantics_completeness().expect("24/24 operator semantics complete");
+    verify_operator_baseline()?;
+    verify_operator_table_frozen()?;
+    verify_operator_table_frozen_for_version(ModelIrVersion::V2)?;
+    verify_operator_semantics_completeness()?;
     assert_eq!(OPERATOR_SPECS.len(), 22);
     assert_eq!(OPERATOR_SPECS_V2.len(), 24);
     assert_eq!(OPERATOR_SEMANTICS_V2.len(), 24);
 
-    let d1 = compute_operator_table_digest_for_version(ModelIrVersion::V1).unwrap();
-    let d2 = compute_operator_table_digest_for_version(ModelIrVersion::V2).unwrap();
+    let d1 = compute_operator_table_digest_for_version(ModelIrVersion::V1)?;
+    let d2 = compute_operator_table_digest_for_version(ModelIrVersion::V2)?;
     assert_eq!(d1.to_text(), OPERATOR_TABLE_FREEZE_DIGEST);
     assert_eq!(d2.to_text(), OPERATOR_TABLE_FREEZE_DIGEST_V2);
     assert!(MODEL_RUNTIME_REGISTRY_JSON.contains(OPERATOR_TABLE_FREEZE_DIGEST));
@@ -179,10 +162,7 @@ fn model_operator_001_closed_typed_semantics_and_resource_formulas() {
         );
         assert!(!sem.numeric.summary.is_empty());
         assert!(!sem.reference_owner.is_empty());
-        let est = sem
-            .resource_formula
-            .estimate(128, 16)
-            .expect("checked resource estimate");
+        let est = sem.resource_formula.estimate(128, 16)?;
         assert!(est.work_units > 0);
         assert!(est.output_bytes >= 128 * 4);
         assert_eq!(est.cancel_poll_stride, 64);
@@ -192,14 +172,14 @@ fn model_operator_001_closed_typed_semantics_and_resource_formulas() {
     let sqrt_sem = operator_semantics(OpCode::Sqrt);
     assert_eq!(sqrt_sem.dtype_rule, OperatorDTypeRule::F32Only);
     assert_eq!(sqrt_sem.minimum_ir_version, ModelIrVersion::V2);
-    let sqrt_est = sqrt_sem.resource_formula.estimate(100, 0).unwrap();
+    let sqrt_est = sqrt_sem.resource_formula.estimate(100, 0)?;
     assert_eq!(sqrt_est.work_units, 800);
     assert_eq!(sqrt_est.temp_bytes, 800);
     assert_eq!(sqrt_est.output_bytes, 400);
 
     let erf_sem = operator_semantics(OpCode::Erf);
     assert_eq!(erf_sem.numeric.max_ulp_envelope, Some(2));
-    let erf_est = erf_sem.resource_formula.estimate(100, 0).unwrap();
+    let erf_est = erf_sem.resource_formula.estimate(100, 0)?;
     assert_eq!(erf_est.work_units, 89_600);
     assert_eq!(erf_est.temp_bytes, 800);
     assert_eq!(erf_est.output_bytes, 400);
@@ -210,34 +190,37 @@ fn model_operator_001_closed_typed_semantics_and_resource_formulas() {
         "graph:op001_sqrt",
         ModelIrVersion::V2,
         model_gen,
-        vec![TensorPort::new("x", DType::F32, Shape::new(vec![5]).unwrap(), model_gen).unwrap()],
-        vec![TensorPort::new("y", DType::F32, Shape::new(vec![5]).unwrap(), model_gen).unwrap()],
-        vec![
-            GraphNode::new(
-                "s0",
-                OpCode::Sqrt,
-                "sqrt",
-                vec!["x".into()],
-                vec!["y".into()],
-                AttributeMap::new(),
-            )
-            .unwrap(),
-        ],
-    )
-    .unwrap();
+        vec![TensorPort::new(
+            "x",
+            DType::F32,
+            Shape::new(vec![5])?,
+            model_gen,
+        )?],
+        vec![TensorPort::new(
+            "y",
+            DType::F32,
+            Shape::new(vec![5])?,
+            model_gen,
+        )?],
+        vec![GraphNode::new(
+            "s0",
+            OpCode::Sqrt,
+            "sqrt",
+            vec!["x".into()],
+            vec!["y".into()],
+            AttributeMap::new(),
+        )?],
+    )?;
     let cx = ScalarExecCx::new();
     let sqrt_in = Tensor::from_values(
-        Shape::new(vec![5]).unwrap(),
+        Shape::new(vec![5])?,
         &[-0.0_f32, 0.0, 4.0, f32::INFINITY, -1.0],
         model_gen,
-    )
-    .unwrap();
-    let sqrt_out = ScalarExecutor::run(&v2_sqrt, &[("x", sqrt_in)], ExecBudget::unlimited(), &cx)
-        .unwrap()
+    )?;
+    let sqrt_out = ScalarExecutor::run(&v2_sqrt, &[("x", sqrt_in)], ExecBudget::unlimited(), &cx)?
         .get_output("y")
-        .unwrap()
-        .to_vec::<f32>()
-        .unwrap();
+        .ok_or("missing output y")?
+        .to_vec::<f32>()?;
     assert_eq!(sqrt_out[0].to_bits(), (-0.0_f32).to_bits());
     assert_eq!(sqrt_out[1].to_bits(), 0.0_f32.to_bits());
     assert_eq!(sqrt_out[2], 2.0);
@@ -253,19 +236,26 @@ fn model_operator_001_closed_typed_semantics_and_resource_formulas() {
         "graph:op001_v1_rejects_v2",
         ModelIrVersion::V1,
         model_gen,
-        vec![TensorPort::new("x", DType::F32, Shape::new(vec![4]).unwrap(), model_gen).unwrap()],
-        vec![TensorPort::new("y", DType::F32, Shape::new(vec![4]).unwrap(), model_gen).unwrap()],
-        vec![
-            GraphNode::new(
-                "s0",
-                OpCode::Sqrt,
-                "sqrt_in_v1",
-                vec!["x".into()],
-                vec!["y".into()],
-                AttributeMap::new(),
-            )
-            .unwrap(),
-        ],
+        vec![TensorPort::new(
+            "x",
+            DType::F32,
+            Shape::new(vec![4])?,
+            model_gen,
+        )?],
+        vec![TensorPort::new(
+            "y",
+            DType::F32,
+            Shape::new(vec![4])?,
+            model_gen,
+        )?],
+        vec![GraphNode::new(
+            "s0",
+            OpCode::Sqrt,
+            "sqrt_in_v1",
+            vec!["x".into()],
+            vec!["y".into()],
+            AttributeMap::new(),
+        )?],
     );
     assert!(v1_rejects_sqrt.is_err());
     assert!(matches!(
@@ -279,23 +269,26 @@ fn model_operator_001_closed_typed_semantics_and_resource_formulas() {
             "graph:op001_bad_attr",
             ModelIrVersion::V1,
             model_gen,
-            vec![
-                TensorPort::new("x", DType::F32, Shape::new(vec![4]).unwrap(), model_gen).unwrap()
-            ],
-            vec![
-                TensorPort::new("y", DType::F32, Shape::new(vec![4]).unwrap(), model_gen).unwrap()
-            ],
-            vec![
-                GraphNode::new(
-                    "r0",
-                    OpCode::Relu,
-                    "relu_bad_attr",
-                    vec!["x".into()],
-                    vec!["y".into()],
-                    bad_attrs,
-                )
-                .unwrap(),
-            ],
+            vec![TensorPort::new(
+                "x",
+                DType::F32,
+                Shape::new(vec![4])?,
+                model_gen
+            )?],
+            vec![TensorPort::new(
+                "y",
+                DType::F32,
+                Shape::new(vec![4])?,
+                model_gen
+            )?],
+            vec![GraphNode::new(
+                "r0",
+                OpCode::Relu,
+                "relu_bad_attr",
+                vec!["x".into()],
+                vec!["y".into()],
+                bad_attrs,
+            )?,],
         )
         .is_err()
     );
@@ -308,27 +301,27 @@ fn model_operator_001_closed_typed_semantics_and_resource_formulas() {
             d1, d2
         ),
     );
+    Ok(())
 }
 
 #[test]
-fn model_plan_001_shape_specialized_graph_memory_plan_and_bounds() {
+fn model_plan_001_shape_specialized_graph_memory_plan_and_bounds() -> TestResult {
     let start = Instant::now();
     let model_gen = Generation(102);
-    let (graph, consts) = build_conv_silu_softmax_graph(model_gen);
+    let (graph, consts) = build_conv_silu_softmax_graph(model_gen)?;
 
     // 1. Deterministic shape-specialized MemoryPlan + ArenaSlotPlan + StaticDispatchReceipt.
-    let plan_a = MemoryPlan::compile(&graph, MemoryPlanLimits::default()).expect("compile plan a");
-    let plan_b = MemoryPlan::compile(&graph, MemoryPlanLimits::default()).expect("compile plan b");
+    let plan_a = MemoryPlan::compile(&graph, MemoryPlanLimits::default())?;
+    let plan_b = MemoryPlan::compile(&graph, MemoryPlanLimits::default())?;
     assert_eq!(plan_a.digest(), plan_b.digest());
     assert_eq!(plan_a.steps().len(), 3);
     assert!(plan_a.peak_live_bytes() > 0);
 
-    let arena = ArenaSlotPlan::compile(&plan_a, &vec![256; 3], ArenaPlanConfig::default())
-        .expect("compile arena plan");
+    let arena = ArenaSlotPlan::compile(&plan_a, &[256; 3], ArenaPlanConfig::default())?;
     assert!(arena.verify_anti_aliasing(&plan_a).is_ok());
 
     let cx = ScalarExecCx::new();
-    let opt = OptimizedGraph::prepare(&graph, &consts, &cx).expect("prepare specialized graph");
+    let opt = OptimizedGraph::prepare(&graph, &consts, &cx)?;
     let receipt = opt.dispatch_receipt();
     assert_eq!(receipt.decisions().len(), 3);
     assert!(
@@ -350,8 +343,7 @@ fn model_plan_001_shape_specialized_graph_memory_plan_and_bounds() {
         ..ArenaPlanConfig::default()
     };
     let resolution =
-        ArenaSlotPlan::compile_with_fallback(&plan_a, &vec![256; 3], padded_cfg, || false)
-            .expect("fallback resolution");
+        ArenaSlotPlan::compile_with_fallback(&plan_a, &[256; 3], padded_cfg, || false)?;
     assert!(resolution.used_fallback());
     assert!(matches!(
         resolution.fallback_reason(),
@@ -362,7 +354,7 @@ fn model_plan_001_shape_specialized_graph_memory_plan_and_bounds() {
         ..ArenaPlanConfig::default()
     };
     assert!(matches!(
-        ArenaSlotPlan::compile(&plan_a, &vec![256; 3], impossible_cfg),
+        ArenaSlotPlan::compile(&plan_a, &[256; 3], impossible_cfg),
         Err(ArenaPlanError::ArenaBytesExceeded { .. })
     ));
 
@@ -382,20 +374,9 @@ fn model_plan_001_shape_specialized_graph_memory_plan_and_bounds() {
 
     // 4. Hard execution budget, cooperative cancellation drain, and shape/generation specialization refusals.
     let x_vals: Vec<f32> = (0..64).map(|i| ((i % 9) as f32 - 4.0) * 0.1).collect();
-    let x_good =
-        Tensor::from_values(Shape::new(vec![1, 4, 4, 4]).unwrap(), &x_vals, model_gen).unwrap();
-    let x_bad_shape = Tensor::from_values(
-        Shape::new(vec![1, 4, 2, 2]).unwrap(),
-        &x_vals[..16],
-        model_gen,
-    )
-    .unwrap();
-    let x_bad_gen = Tensor::from_values(
-        Shape::new(vec![1, 4, 4, 4]).unwrap(),
-        &x_vals,
-        Generation(999),
-    )
-    .unwrap();
+    let x_good = Tensor::from_values(Shape::new(vec![1, 4, 4, 4])?, &x_vals, model_gen)?;
+    let x_bad_shape = Tensor::from_values(Shape::new(vec![1, 4, 2, 2])?, &x_vals[..16], model_gen)?;
+    let x_bad_gen = Tensor::from_values(Shape::new(vec![1, 4, 4, 4])?, &x_vals, Generation(999))?;
 
     assert!(
         opt.run(&[("x", x_bad_shape)], ExecBudget::unlimited(), &cx)
@@ -433,8 +414,7 @@ fn model_plan_001_shape_specialized_graph_memory_plan_and_bounds() {
         max_telemetry_age_ns: 5_000_000_000,
         allow_scalar_fallback_under_pressure: true,
         thermal_thresholds: ThermalThresholds::default(),
-    })
-    .expect("scheduler");
+    })?;
     let snap = HostPressureSnapshot {
         observed_at: TimestampNs(10),
         cpu_temp_mc: Some(92_000),
@@ -445,7 +425,7 @@ fn model_plan_001_shape_specialized_graph_memory_plan_and_bounds() {
     };
     let safety_job = ModelJobSpec {
         job_id: "plan001-safety".into(),
-        model_root: compute_model_ir_digest(&graph).unwrap(),
+        model_root: compute_model_ir_digest(&graph)?,
         model_generation: model_gen,
         preprocess_generation: ContentDigest::sha256(b"preproc:plan001"),
         calibration_generation: None,
@@ -459,12 +439,11 @@ fn model_plan_001_shape_specialized_graph_memory_plan_and_bounds() {
         preferred_threads: 4,
         batch_compatible_key: None,
     };
-    let sub_receipt = sched.submit(safety_job, &snap, TimestampNs(10)).unwrap();
+    let sub_receipt = sched.submit(safety_job, &snap, TimestampNs(10))?;
     assert!(sub_receipt.verify().is_ok());
     let batch = sched
-        .dispatch_next(&snap, TimestampNs(10))
-        .unwrap()
-        .expect("safety critical job must dispatch under hard floor");
+        .dispatch_next(&snap, TimestampNs(10))?
+        .ok_or("safety critical job must dispatch under hard floor")?;
     assert_eq!(batch.receipt.job_ids, vec!["plan001-safety"]);
     assert!(batch.receipt.verify().is_ok());
 
@@ -478,24 +457,19 @@ fn model_plan_001_shape_specialized_graph_memory_plan_and_bounds() {
             receipt.decision_path_digest()
         ),
     );
+    Ok(())
 }
 
 #[test]
-fn model_cpu_001_kernel_interchangeability_within_numeric_envelope() {
+fn model_cpu_001_kernel_interchangeability_within_numeric_envelope() -> TestResult {
     let start = Instant::now();
     let model_gen = Generation(103);
-    let (conv_graph, consts) = build_conv_silu_softmax_graph(model_gen);
+    let (conv_graph, consts) = build_conv_silu_softmax_graph(model_gen)?;
 
     let x_vals: Vec<f32> = (0..64).map(|i| ((i % 9) as f32 - 4.0) * 0.12).collect();
-    let x_t =
-        Tensor::from_values(Shape::new(vec![1, 4, 4, 4]).unwrap(), &x_vals, model_gen).unwrap();
-    let w_t = Tensor::from_values(
-        Shape::new(vec![6, 4, 3, 3]).unwrap(),
-        &consts["w"],
-        model_gen,
-    )
-    .unwrap();
-    let b_t = Tensor::from_values(Shape::new(vec![6]).unwrap(), &consts["b"], model_gen).unwrap();
+    let x_t = Tensor::from_values(Shape::new(vec![1, 4, 4, 4])?, &x_vals, model_gen)?;
+    let w_t = Tensor::from_values(Shape::new(vec![6, 4, 3, 3])?, &consts["w"], model_gen)?;
+    let b_t = Tensor::from_values(Shape::new(vec![6])?, &consts["b"], model_gen)?;
 
     let cx = ScalarExecCx::new();
     let scalar_conv = ScalarExecutor::run(
@@ -503,13 +477,11 @@ fn model_cpu_001_kernel_interchangeability_within_numeric_envelope() {
         &[("x", x_t.clone()), ("w", w_t), ("b", b_t)],
         ExecBudget::unlimited(),
         &cx,
-    )
-    .unwrap();
+    )?;
     let scalar_conv_bits: Vec<u32> = scalar_conv
         .get_output("y")
-        .unwrap()
-        .to_vec::<f32>()
-        .unwrap()
+        .ok_or("missing output y")?
+        .to_vec::<f32>()?
         .into_iter()
         .map(f32::to_bits)
         .collect();
@@ -518,7 +490,7 @@ fn model_cpu_001_kernel_interchangeability_within_numeric_envelope() {
         values_f32_bits: scalar_conv_bits.clone(),
     };
 
-    let opt = OptimizedGraph::prepare(&conv_graph, &consts, &cx).unwrap();
+    let opt = OptimizedGraph::prepare(&conv_graph, &consts, &cx)?;
     assert_ne!(scalar_kernel_generation(), optimized_kernel_generation());
 
     let scalar_anchor = OracleTupleIdentity {
@@ -528,8 +500,8 @@ fn model_cpu_001_kernel_interchangeability_within_numeric_envelope() {
         threads: 1,
         platform: "portable-rust-2024".into(),
     };
-    let conv_digest = compute_model_ir_digest(&conv_graph).unwrap();
-    let input_digest = x_t.content_digest().unwrap();
+    let conv_digest = compute_model_ir_digest(&conv_graph)?;
+    let input_digest = x_t.content_digest()?;
 
     // 1. Packed/SIMD + Fused + Parallel (1, 2, 4 threads) all certify 0-ULP bit-identical interchangeability.
     let mut verified_cases = Vec::new();
@@ -547,19 +519,16 @@ fn model_cpu_001_kernel_interchangeability_within_numeric_envelope() {
             4_usize,
         ),
     ] {
-        let (out, _) = opt
-            .run_threaded(
-                &[("x", x_t.clone())],
-                ExecBudget::unlimited(),
-                ExecThreads::new(threads).unwrap(),
-                &cx,
-            )
-            .unwrap();
+        let (out, _) = opt.run_threaded(
+            &[("x", x_t.clone())],
+            ExecBudget::unlimited(),
+            ExecThreads::new(threads)?,
+            &cx,
+        )?;
         let bits: Vec<u32> = out
             .get_output("y")
-            .unwrap()
-            .to_vec::<f32>()
-            .unwrap()
+            .ok_or("missing output y")?
+            .to_vec::<f32>()?
             .into_iter()
             .map(f32::to_bits)
             .collect();
@@ -587,8 +556,7 @@ fn model_cpu_001_kernel_interchangeability_within_numeric_envelope() {
                 shape: vec![1, 6, 4, 4],
                 values_f32_bits: bits,
             },
-        )
-        .expect("0-ULP CPU kernel interchangeability must certify");
+        )?;
         assert_eq!(res.sub_reason, ClassificationSubReason::ExactBitIdentical);
         verified_cases.push(res);
     }
@@ -606,36 +574,35 @@ fn model_cpu_001_kernel_interchangeability_within_numeric_envelope() {
         ModelIrVersion::V1,
         model_gen,
         vec![
-            TensorPort::new("a", DType::F32, Shape::new(vec![m, k]).unwrap(), model_gen).unwrap(),
-            TensorPort::new("b", DType::F32, Shape::new(vec![k, n]).unwrap(), model_gen).unwrap(),
+            TensorPort::new("a", DType::F32, Shape::new(vec![m, k])?, model_gen)?,
+            TensorPort::new("b", DType::F32, Shape::new(vec![k, n])?, model_gen)?,
         ],
-        vec![TensorPort::new("y", DType::F32, Shape::new(vec![m, n]).unwrap(), model_gen).unwrap()],
-        vec![
-            GraphNode::new(
-                "mm0",
-                OpCode::MatMul,
-                "matmul",
-                vec!["a".into(), "b".into()],
-                vec!["y".into()],
-                AttributeMap::new(),
-            )
-            .unwrap(),
-        ],
-    )
-    .unwrap();
-    let a_t = Tensor::from_values(Shape::new(vec![m, k]).unwrap(), &lhs_vals, model_gen).unwrap();
-    let b_t = Tensor::from_values(Shape::new(vec![k, n]).unwrap(), &rhs_vals, model_gen).unwrap();
+        vec![TensorPort::new(
+            "y",
+            DType::F32,
+            Shape::new(vec![m, n])?,
+            model_gen,
+        )?],
+        vec![GraphNode::new(
+            "mm0",
+            OpCode::MatMul,
+            "matmul",
+            vec!["a".into(), "b".into()],
+            vec!["y".into()],
+            AttributeMap::new(),
+        )?],
+    )?;
+    let a_t = Tensor::from_values(Shape::new(vec![m, k])?, &lhs_vals, model_gen)?;
+    let b_t = Tensor::from_values(Shape::new(vec![k, n])?, &rhs_vals, model_gen)?;
     let mm_scalar_bits: Vec<u32> = ScalarExecutor::run(
         &mm_graph,
         &[("a", a_t.clone()), ("b", b_t)],
         ExecBudget::unlimited(),
         &cx,
-    )
-    .unwrap()
+    )?
     .get_output("y")
-    .unwrap()
-    .to_vec::<f32>()
-    .unwrap()
+    .ok_or("missing output y")?
+    .to_vec::<f32>()?
     .into_iter()
     .map(f32::to_bits)
     .collect();
@@ -646,19 +613,16 @@ fn model_cpu_001_kernel_interchangeability_within_numeric_envelope() {
 
     let mut mm_consts = BTreeMap::new();
     mm_consts.insert("b".into(), rhs_vals.clone());
-    let mm_opt = OptimizedGraph::prepare(&mm_graph, &mm_consts, &cx).unwrap();
-    let mm_tiled_out = mm_opt
-        .run(&[("a", a_t)], ExecBudget::unlimited(), &cx)
-        .unwrap();
+    let mm_opt = OptimizedGraph::prepare(&mm_graph, &mm_consts, &cx)?;
+    let mm_tiled_out = mm_opt.run(&[("a", a_t)], ExecBudget::unlimited(), &cx)?;
     let mm_tiled_bits: Vec<u32> = mm_tiled_out
         .get_output("y")
-        .unwrap()
-        .to_vec::<f32>()
-        .unwrap()
+        .ok_or("missing output y")?
+        .to_vec::<f32>()?
         .into_iter()
         .map(f32::to_bits)
         .collect();
-    let mm_digest = compute_model_ir_digest(&mm_graph).unwrap();
+    let mm_digest = compute_model_ir_digest(&mm_graph)?;
 
     let tiled_spec = DifferentialCaseSpec {
         case_id: "cpu001_tiled_matmul".into(),
@@ -684,17 +648,14 @@ fn model_cpu_001_kernel_interchangeability_within_numeric_envelope() {
             shape: vec![m, n],
             values_f32_bits: mm_tiled_bits,
         },
-    )
-    .expect("tiled matmul 0-ULP parity");
+    )?;
     verified_cases.push(tiled_res);
 
     // Quantized MatMul certified within declared quantized envelope (NOT bit-identical!).
     let q_i8 =
-        QuantizedWeightTensor::calibrate_symmetric_i8_per_channel("b", vec![k, n], 1, &rhs_vals)
-            .unwrap();
+        QuantizedWeightTensor::calibrate_symmetric_i8_per_channel("b", vec![k, n], 1, &rhs_vals)?;
     let q_out_bits: Vec<u32> =
-        quantized_matmul_f32_weight_only(&lhs_vals, m, k, &q_i8, n, AccumulatorDType::F32)
-            .unwrap()
+        quantized_matmul_f32_weight_only(&lhs_vals, m, k, &q_i8, n, AccumulatorDType::F32)?
             .into_iter()
             .map(f32::to_bits)
             .collect();
@@ -729,12 +690,10 @@ fn model_cpu_001_kernel_interchangeability_within_numeric_envelope() {
             shape: vec![m, n],
             values_f32_bits: q_out_bits.clone(),
         },
-    )
-    .expect("quantized matmul within declared numeric envelope");
+    )?;
     verified_cases.push(quant_res);
 
-    let campaign =
-        DifferentialCampaignReceipt::seal("model_cpu_001_campaign", verified_cases).unwrap();
+    let campaign = DifferentialCampaignReceipt::seal("model_cpu_001_campaign", verified_cases)?;
     assert_eq!(campaign.verdict, CampaignVerdict::QualifiedAgree);
     assert_eq!(campaign.agree_count, 6);
     assert!(campaign.verify().is_ok());
@@ -804,10 +763,11 @@ fn model_cpu_001_kernel_interchangeability_within_numeric_envelope() {
             campaign.harness_receipt_digest
         ),
     );
+    Ok(())
 }
 
 #[test]
-fn model_quant_001_package_generation_and_tensor_plus_event_evidence() {
+fn model_quant_001_package_generation_and_tensor_plus_event_evidence() -> TestResult {
     let start = Instant::now();
     let base_gen = Generation(200);
     let quant_gen = Generation(201);
@@ -819,8 +779,7 @@ fn model_quant_001_package_generation_and_tensor_plus_event_evidence() {
         .map(|i| (((i * 19 + 5) % 31) as f32 - 15.0) * 0.05)
         .collect();
     let q_w =
-        QuantizedWeightTensor::calibrate_groupwise_i4("head.weight", vec![16, 8], 32, &weights)
-            .expect("calibrate groupwise i4");
+        QuantizedWeightTensor::calibrate_groupwise_i4("head.weight", vec![16, 8], 32, &weights)?;
     let q_pkg = QuantizedModelGeneration::seal(
         base_root,
         base_gen,
@@ -828,8 +787,7 @@ fn model_quant_001_package_generation_and_tensor_plus_event_evidence() {
         vec![q_w.clone()],
         BTreeSet::from([OpCode::LayerNorm, OpCode::RMSNorm, OpCode::Softmax]),
         vec!["quant-i4-g32.v1".into()],
-    )
-    .expect("seal quantized package generation");
+    )?;
     assert!(q_pkg.verify().is_ok());
     assert_ne!(q_pkg.quantized_model_root, base_root);
     assert_ne!(q_pkg.quantized_generation, base_gen);
@@ -848,8 +806,7 @@ fn model_quant_001_package_generation_and_tensor_plus_event_evidence() {
             fp32_y[r * 8 + c] = acc;
         }
     }
-    let q_y = quantized_matmul_f32_weight_only(&lhs, 4, 16, &q_w, 8, AccumulatorDType::F32)
-        .expect("quantized matmul");
+    let q_y = quantized_matmul_f32_weight_only(&lhs, 4, 16, &q_w, 8, AccumulatorDType::F32)?;
     let diff_spec = DifferentialCaseSpec {
         case_id: "quant001_tensor_evidence".into(),
         op: Some(OpCode::MatMul),
@@ -888,9 +845,8 @@ fn model_quant_001_package_generation_and_tensor_plus_event_evidence() {
             shape: vec![4, 8],
             values_f32_bits: q_y.into_iter().map(f32::to_bits).collect(),
         },
-    )
-    .unwrap();
-    let diff_camp = DifferentialCampaignReceipt::seal("quant001_diff", vec![tensor_case]).unwrap();
+    )?;
+    let diff_camp = DifferentialCampaignReceipt::seal("quant001_diff", vec![tensor_case])?;
     assert_eq!(diff_camp.verdict, CampaignVerdict::QualifiedAgree);
 
     let cal_receipt = QuantizationCalibrationReceipt::evaluate_and_seal(
@@ -910,8 +866,7 @@ fn model_quant_001_package_generation_and_tensor_plus_event_evidence() {
             throughput_gain_bps: 7_500,
         },
         QuantQualityGate::default(),
-    )
-    .expect("seal calibration receipt");
+    )?;
     assert_eq!(
         cal_receipt.decision,
         QuantActivationDecision::AdmittedForShadow
@@ -919,32 +874,38 @@ fn model_quant_001_package_generation_and_tensor_plus_event_evidence() {
     assert!(cal_receipt.verify().is_ok());
 
     // 3. Lifecycle binds quantized package generation under explicit authority (never auto-active).
-    let mut mgr = ModelLifecycleManager::new(LifecyclePolicy::default()).unwrap();
+    let mut mgr = ModelLifecycleManager::new(LifecyclePolicy::default())?;
     let q_ir = ModelIrGraph::new_validated(
         "graph:quant001_shadow",
         ModelIrVersion::V1,
         quant_gen,
-        vec![TensorPort::new("x", DType::F32, Shape::new(vec![4]).unwrap(), quant_gen).unwrap()],
-        vec![TensorPort::new("y", DType::F32, Shape::new(vec![4]).unwrap(), quant_gen).unwrap()],
-        vec![
-            GraphNode::new(
-                "r0",
-                OpCode::Relu,
-                "relu",
-                vec!["x".into()],
-                vec!["y".into()],
-                AttributeMap::new(),
-            )
-            .unwrap(),
-        ],
-    )
-    .unwrap();
-    let mg = ModelGeneration::parse("detector-quant-i4-gen201").unwrap();
+        vec![TensorPort::new(
+            "x",
+            DType::F32,
+            Shape::new(vec![4])?,
+            quant_gen,
+        )?],
+        vec![TensorPort::new(
+            "y",
+            DType::F32,
+            Shape::new(vec![4])?,
+            quant_gen,
+        )?],
+        vec![GraphNode::new(
+            "r0",
+            OpCode::Relu,
+            "relu",
+            vec!["x".into()],
+            vec!["y".into()],
+            AttributeMap::new(),
+        )?],
+    )?;
+    let mg = ModelGeneration::parse("detector-quant-i4-gen201")?;
     let desc = ModelGenerationDescriptor {
         generation: mg.clone(),
         sequence_order: 1,
         model_root: q_pkg.quantized_model_root,
-        ir_digest: compute_model_ir_digest(&q_ir).unwrap(),
+        ir_digest: compute_model_ir_digest(&q_ir)?,
         ir_generation: q_ir.generation(),
         preprocess_generation: Generation(1),
         calibration_generation: Some(quant_gen),
@@ -954,7 +915,7 @@ fn model_quant_001_package_generation_and_tensor_plus_event_evidence() {
         kernel_generation: "quant-i4-g32.v1".into(),
         numeric_contract: "group-i4-weight-only".into(),
     };
-    mgr.stage_generation(desc, TimestampNs(10)).unwrap();
+    mgr.stage_generation(desc, TimestampNs(10))?;
     mgr.verify_generation(
         &mg,
         &q_ir,
@@ -965,23 +926,20 @@ fn model_quant_001_package_generation_and_tensor_plus_event_evidence() {
             offline_only_verified: true,
         },
         TimestampNs(20),
-    )
-    .unwrap();
-    let qual = mgr
-        .qualify_generation(
-            &mg,
-            QualificationReport {
-                suite_digest: cal_receipt.receipt_digest,
-                contract_basis_digest: ContentDigest::sha256(b"basis:quant001"),
-                passed_cases: 64,
-                failed_cases: 0,
-                abstained_cases: 0,
-                quarantined_cases: 0,
-                max_observed_pressure: ResourcePressure::Nominal,
-            },
-            TimestampNs(30),
-        )
-        .unwrap();
+    )?;
+    let qual = mgr.qualify_generation(
+        &mg,
+        QualificationReport {
+            suite_digest: cal_receipt.receipt_digest,
+            contract_basis_digest: ContentDigest::sha256(b"basis:quant001"),
+            passed_cases: 64,
+            failed_cases: 0,
+            abstained_cases: 0,
+            quarantined_cases: 0,
+            max_observed_pressure: ResourcePressure::Nominal,
+        },
+        TimestampNs(30),
+    )?;
     assert!(!qual.grants_activation_authority);
     assert_eq!(
         mgr.record(&mg).map(|r| r.stage),
@@ -989,18 +947,18 @@ fn model_quant_001_package_generation_and_tensor_plus_event_evidence() {
     );
     // Still NOT active until explicitly promoted by effect authority.
     assert!(mgr.reader_snapshot().is_none());
-    mgr.start_shadow(&mg, TimestampNs(40)).unwrap();
+    mgr.start_shadow(&mg, TimestampNs(40))?;
     assert_eq!(
         mgr.record(&mg).map(|r| r.stage),
         Some(ModelGenerationStage::Shadowing)
     );
     assert!(mgr.reader_snapshot().is_none());
     // Unauthorized cognitive capability refuses activation of the quantized generation.
-    let bad_auth = EffectAuthority::new("agent:quant", "CAP-AGENT-QUERY-001", Some(1)).unwrap();
+    let bad_auth = EffectAuthority::new("agent:quant", "CAP-AGENT-QUERY-001", Some(1))?;
     assert!(
         mgr.prepare_activation(
             TransitionRequest {
-                operation_id: OperationId::parse("op:activate-quant-201").unwrap(),
+                operation_id: OperationId::parse("op:activate-quant-201")?,
                 target_generation: mg.clone(),
                 contract_basis_digest: ContentDigest::sha256(b"basis:quant001"),
                 authority: bad_auth,
@@ -1055,8 +1013,7 @@ fn model_quant_001_package_generation_and_tensor_plus_event_evidence() {
         CampaignVerdict::IncompleteUnexercised,
         cal_receipt.metrics,
         QuantQualityGate::default(),
-    )
-    .unwrap();
+    )?;
     assert!(matches!(
         missing_tensor_evidence.decision,
         QuantActivationDecision::RejectedNumericDivergence
@@ -1073,8 +1030,7 @@ fn model_quant_001_package_generation_and_tensor_plus_event_evidence() {
             ..cal_receipt.metrics
         },
         QuantQualityGate::default(),
-    )
-    .unwrap();
+    )?;
     assert!(matches!(
         regressed_event_evidence.decision,
         QuantActivationDecision::RejectedQualityRegression { .. }
@@ -1088,15 +1044,15 @@ fn model_quant_001_package_generation_and_tensor_plus_event_evidence() {
             q_pkg.quantized_model_root, cal_receipt.receipt_digest
         ),
     );
+    Ok(())
 }
 
 #[test]
-fn model_oracle_001_tainted_laboratory_output_and_production_isolation() {
+fn model_oracle_001_tainted_laboratory_output_and_production_isolation() -> TestResult {
     let start = Instant::now();
 
     // 1. Parse committed sealed NumPy laboratory oracle fixture and verify foreign-vs-first-party boundary.
-    let fixture = parse_operator_oracle_fixture(SEALED_OPERATOR_FIXTURE)
-        .expect("parse committed 23-operator sealed lab fixture");
+    let fixture = parse_operator_oracle_fixture(SEALED_OPERATOR_FIXTURE)?;
     assert_eq!(fixture.cases.len(), 23);
 
     for foreign in [
@@ -1118,41 +1074,45 @@ fn model_oracle_001_tainted_laboratory_output_and_production_isolation() {
         .cases
         .values()
         .find(|c| c.op_name.eq_ignore_ascii_case("relu"))
-        .expect("relu fixture case");
+        .ok_or("relu fixture case")?;
     let model_gen = Generation(106);
     let relu_in_vals: Vec<f32> = vec![-3.5, -1.0, -0.25, -0.0, 0.0, 0.25, 1.0, 3.5];
     let relu_graph = ModelIrGraph::new_validated(
         "graph:oracle001_relu",
         ModelIrVersion::V1,
         model_gen,
-        vec![TensorPort::new("x", DType::F32, Shape::new(vec![8]).unwrap(), model_gen).unwrap()],
-        vec![TensorPort::new("y", DType::F32, Shape::new(vec![8]).unwrap(), model_gen).unwrap()],
-        vec![
-            GraphNode::new(
-                "r0",
-                OpCode::Relu,
-                "relu",
-                vec!["x".into()],
-                vec!["y".into()],
-                AttributeMap::new(),
-            )
-            .unwrap(),
-        ],
-    )
-    .unwrap();
+        vec![TensorPort::new(
+            "x",
+            DType::F32,
+            Shape::new(vec![8])?,
+            model_gen,
+        )?],
+        vec![TensorPort::new(
+            "y",
+            DType::F32,
+            Shape::new(vec![8])?,
+            model_gen,
+        )?],
+        vec![GraphNode::new(
+            "r0",
+            OpCode::Relu,
+            "relu",
+            vec!["x".into()],
+            vec!["y".into()],
+            AttributeMap::new(),
+        )?],
+    )?;
     let cx = ScalarExecCx::new();
-    let x_t = Tensor::from_values(Shape::new(vec![8]).unwrap(), &relu_in_vals, model_gen).unwrap();
+    let x_t = Tensor::from_values(Shape::new(vec![8])?, &relu_in_vals, model_gen)?;
     let cand_bits: Vec<u32> = ScalarExecutor::run(
         &relu_graph,
         &[("x", x_t.clone())],
         ExecBudget::unlimited(),
         &cx,
-    )
-    .unwrap()
+    )?
     .get_output("y")
-    .unwrap()
-    .to_vec::<f32>()
-    .unwrap()
+    .ok_or("missing output y")?
+    .to_vec::<f32>()?
     .into_iter()
     .map(f32::to_bits)
     .collect();
@@ -1170,7 +1130,7 @@ fn model_oracle_001_tainted_laboratory_output_and_production_isolation() {
         operator_label: "relu".into(),
         tensor_name: "y".into(),
         model_id: "operator_oracle_v1".into(),
-        graph_digest: ContentDigest::sha256(&encode_canonical_model_ir(&relu_graph).unwrap()),
+        graph_digest: ContentDigest::sha256(&encode_canonical_model_ir(&relu_graph)?),
         input_digest: relu_case.input_sha256,
         oracle_tuple: pinned_lab_tuple.clone(),
         candidate_backend: KernelBackend::ScalarReference.stable_id().into(),
@@ -1190,15 +1150,13 @@ fn model_oracle_001_tainted_laboratory_output_and_production_isolation() {
             shape: vec![8],
             values_f32_bits: cand_bits,
         },
-    )
-    .unwrap();
+    )?;
     assert_eq!(classified.classification, OracleClassification::Agree);
-    let camp = DifferentialCampaignReceipt::seal("oracle001_camp", vec![classified]).unwrap();
+    let camp = DifferentialCampaignReceipt::seal("oracle001_camp", vec![classified])?;
     assert_eq!(camp.verdict, CampaignVerdict::QualifiedAgree);
 
     // 3. Bind as TaintedLaboratoryOutput — production evidence & effect admission MUST fail closed.
-    let tainted = TaintedLaboratoryOutput::bind_foreign_oracle(pinned_lab_tuple, &camp)
-        .expect("bind pinned foreign oracle as tainted lab output");
+    let tainted = TaintedLaboratoryOutput::bind_foreign_oracle(pinned_lab_tuple, &camp)?;
     assert_eq!(tainted.taint_marker, TAINTED_LABORATORY_OUTPUT_MARKER);
     assert!(matches!(
         tainted.admit_to_production_evidence(),
@@ -1268,4 +1226,5 @@ fn model_oracle_001_tainted_laboratory_output_and_production_isolation() {
             camp.harness_receipt_digest
         ),
     );
+    Ok(())
 }

@@ -151,7 +151,8 @@ fn loader_refuses_reversed_maximum_depth_node_records() -> TestResult {
 
     // Each fixture node has five text fields and eight u32 length/count fields:
     // ID, operator ID, name, one input, one output, and zero attributes.
-    let record_len = 8 * size_of::<u32>()
+    const U32_FIELD_COUNT: usize = 8;
+    let record_len = U32_FIELD_COUNT * size_of::<u32>()
         + first.id().len()
         + first.op().stable_id().len()
         + first.name().len()

@@ -29,7 +29,7 @@ fn base_spec(job_id: &str) -> BoundedTensorJobSpec {
         input_digest: ContentDigest::sha256(b"frame:0001"),
         input_shape: vec![1, 3, 64, 64],
         input_dtype: DType::F32,
-        input_bytes: 1 * 3 * 64 * 64 * 4,
+        input_bytes: 3 * 64 * 64 * 4,
         max_input_bytes: 1024 * 1024,
         max_output_bytes: 4096,
         max_scratch_bytes: 4 * 1024 * 1024,
@@ -53,7 +53,8 @@ impl AcceleratorBackend for ScriptedAccel {
 }
 
 #[test]
-fn model_accel_001_zero_authority_and_bounded_job_validation() {
+fn model_accel_001_zero_authority_and_bounded_job_validation()
+-> Result<(), Box<dyn std::error::Error>> {
     let start = Instant::now();
     let mut backend = ScriptedAccel {
         calls: 0,
@@ -87,12 +88,13 @@ fn model_accel_001_zero_authority_and_bounded_job_validation() {
     for (i, env) in forbidden_envelopes.iter().enumerate() {
         let mut spec = base_spec(&format!("job:forbidden-{i}"));
         spec.isolation = *env;
-        let err = iso
-            .execute_bounded_job(&spec, &mut backend, false, true, |_| {
-                Ok((vec![1.0], vec![1]))
-            })
-            .unwrap_err();
-        assert!(matches!(err, AccelError::ForbiddenAuthorityBoundary(_)));
+        let res = iso.execute_bounded_job(&spec, &mut backend, false, true, |_| {
+            Ok((vec![1.0], vec![1]))
+        });
+        assert!(matches!(
+            res,
+            Err(AccelError::ForbiddenAuthorityBoundary(_))
+        ));
     }
     assert_eq!(
         backend.calls, 0,
@@ -112,15 +114,20 @@ fn model_accel_001_zero_authority_and_bounded_job_validation() {
     assert_eq!(backend.calls, 0);
 
     // Cooperative cancellation drains cleanly with zero partial outputs and zero backend calls.
-    let cancel_res = iso
-        .execute_bounded_job(&base_spec("job:cancel"), &mut backend, true, true, |_| {
-            panic!("CPU oracle must not execute on cancelled job")
-        })
-        .unwrap();
+    let mut cpu_oracle_called = false;
+    let cancel_res =
+        iso.execute_bounded_job(&base_spec("job:cancel"), &mut backend, true, true, |_| {
+            cpu_oracle_called = true;
+            Ok((vec![], vec![]))
+        })?;
+    assert!(
+        !cpu_oracle_called,
+        "CPU oracle must not execute on cancelled job"
+    );
     assert_eq!(cancel_res.receipt.route, AcceleratorRoute::Cancelled);
     assert!(cancel_res.values.is_empty());
     assert!(cancel_res.receipt.output_digest.is_none());
-    cancel_res.receipt.verify().unwrap();
+    cancel_res.receipt.verify()?;
     assert_eq!(backend.calls, 0);
 
     emit_caplog(
@@ -128,10 +135,12 @@ fn model_accel_001_zero_authority_and_bounded_job_validation() {
         start.elapsed().as_millis(),
         "{\"contract\":\"MODEL-ACCEL-001\",\"authority_refusals\":5,\"budget_refusal\":true,\"cancel_clean\":true,\"backend_calls\":0}",
     );
+    Ok(())
 }
 
 #[test]
-fn model_accel_001_cpu_correctness_independence_and_divergence_quarantine() {
+fn model_accel_001_cpu_correctness_independence_and_divergence_quarantine()
+-> Result<(), Box<dyn std::error::Error>> {
     let start = Instant::now();
     let cpu_vals = vec![0.25_f32, -0.5, 1.0, 0.125];
     let cpu_shape = vec![1, 4];
@@ -139,15 +148,13 @@ fn model_accel_001_cpu_correctness_independence_and_divergence_quarantine() {
     // 1. No accelerator present -> seamless deterministic CPU fallback with honest receipt.
     let mut iso = AcceleratorIsolator::new();
     let mut unavail = UnavailableAcceleratorBackend;
-    let res_unavail = iso
-        .execute_bounded_job(
-            &base_spec("job:cpu-only"),
-            &mut unavail,
-            false,
-            true,
-            |_| Ok((cpu_vals.clone(), cpu_shape.clone())),
-        )
-        .unwrap();
+    let res_unavail = iso.execute_bounded_job(
+        &base_spec("job:cpu-only"),
+        &mut unavail,
+        false,
+        true,
+        |_| Ok((cpu_vals.clone(), cpu_shape.clone())),
+    )?;
     assert_eq!(
         res_unavail.receipt.route,
         AcceleratorRoute::CpuReferenceFallback {
@@ -156,7 +163,7 @@ fn model_accel_001_cpu_correctness_independence_and_divergence_quarantine() {
     );
     assert_eq!(res_unavail.values, cpu_vals);
     assert!(!iso.is_quarantined());
-    res_unavail.receipt.verify().unwrap();
+    res_unavail.receipt.verify()?;
 
     // 2. Healthy accelerator matching CPU envelope within tolerance -> AcceleratorAdmitted.
     let mut good_accel = ScriptedAccel {
@@ -168,19 +175,17 @@ fn model_accel_001_cpu_correctness_independence_and_divergence_quarantine() {
             elapsed_ns: 2_000_000,
         },
     };
-    let res_ok = iso
-        .execute_bounded_job(
-            &base_spec("job:admitted"),
-            &mut good_accel,
-            false,
-            true,
-            |_| Ok((cpu_vals.clone(), cpu_shape.clone())),
-        )
-        .unwrap();
+    let res_ok = iso.execute_bounded_job(
+        &base_spec("job:admitted"),
+        &mut good_accel,
+        false,
+        true,
+        |_| Ok((cpu_vals.clone(), cpu_shape.clone())),
+    )?;
     assert_eq!(res_ok.receipt.route, AcceleratorRoute::AcceleratorAdmitted);
     assert!(!res_ok.receipt.grants_effect_authority);
     assert!(!res_ok.receipt.can_mutate_canonical_ledger);
-    res_ok.receipt.verify().unwrap();
+    res_ok.receipt.verify()?;
 
     // 3. Transient device reset & thermal throttle fall back cleanly to CPU reference.
     for kind in [
@@ -193,21 +198,19 @@ fn model_accel_001_cpu_correctness_independence_and_divergence_quarantine() {
             calls: 0,
             outcome: AcceleratorAttemptOutcome::Failed(kind),
         };
-        let res = iso
-            .execute_bounded_job(
-                &base_spec(&format!("job:fault-{}", kind.stable_id())),
-                &mut fault_accel,
-                false,
-                true,
-                |_| Ok((cpu_vals.clone(), cpu_shape.clone())),
-            )
-            .unwrap();
+        let res = iso.execute_bounded_job(
+            &base_spec(&format!("job:fault-{}", kind.stable_id())),
+            &mut fault_accel,
+            false,
+            true,
+            |_| Ok((cpu_vals.clone(), cpu_shape.clone())),
+        )?;
         assert_eq!(
             res.receipt.route,
             AcceleratorRoute::CpuReferenceFallback { reason: kind }
         );
         assert_eq!(res.values, cpu_vals);
-        res.receipt.verify().unwrap();
+        res.receipt.verify()?;
     }
 
     // 4. Numeric divergence quarantines the accelerator, refuses the bad output, and serves CPU!
@@ -220,15 +223,13 @@ fn model_accel_001_cpu_correctness_independence_and_divergence_quarantine() {
             elapsed_ns: 1_000_000,
         },
     };
-    let res_div = iso
-        .execute_bounded_job(
-            &base_spec("job:diverged"),
-            &mut bad_accel,
-            false,
-            true,
-            |_| Ok((cpu_vals.clone(), cpu_shape.clone())),
-        )
-        .unwrap();
+    let res_div = iso.execute_bounded_job(
+        &base_spec("job:diverged"),
+        &mut bad_accel,
+        false,
+        true,
+        |_| Ok((cpu_vals.clone(), cpu_shape.clone())),
+    )?;
     assert_eq!(
         res_div.receipt.route,
         AcceleratorRoute::CpuReferenceFallback {
@@ -242,19 +243,17 @@ fn model_accel_001_cpu_correctness_independence_and_divergence_quarantine() {
         Some(AcceleratorFailureKind::NumericDivergence)
     );
     assert!(res_div.receipt.accelerator_quarantined);
-    res_div.receipt.verify().unwrap();
+    res_div.receipt.verify()?;
 
     // 5. Once quarantined, subsequent jobs bypass the bad accelerator without calling it again!
     let calls_before = bad_accel.calls;
-    let res_post = iso
-        .execute_bounded_job(
-            &base_spec("job:post-quarantine"),
-            &mut bad_accel,
-            false,
-            true,
-            |_| Ok((cpu_vals.clone(), cpu_shape.clone())),
-        )
-        .unwrap();
+    let res_post = iso.execute_bounded_job(
+        &base_spec("job:post-quarantine"),
+        &mut bad_accel,
+        false,
+        true,
+        |_| Ok((cpu_vals.clone(), cpu_shape.clone())),
+    )?;
     assert_eq!(bad_accel.calls, calls_before);
     assert_eq!(res_post.values, cpu_vals);
     assert!(res_post.receipt.accelerator_quarantined);
@@ -275,4 +274,5 @@ fn model_accel_001_cpu_correctness_independence_and_divergence_quarantine() {
             res_post.receipt.receipt_digest
         ),
     );
+    Ok(())
 }

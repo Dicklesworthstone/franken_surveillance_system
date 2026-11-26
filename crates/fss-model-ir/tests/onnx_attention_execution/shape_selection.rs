@@ -81,7 +81,7 @@ fn attention(condition_dtype: i64) -> Vec<u8> {
 
 fn attention_oracle(input: &[f32]) -> Vec<f64> {
     let mut output = Vec::new();
-    for batch in input.chunks_exact(6) {
+    for batch in input.as_chunks::<6>().0 {
         for query in 0..2 {
             let logits = (0..3)
                 .map(|token| f64::from(batch[2 * token + query]))
@@ -254,28 +254,26 @@ fn integer_shape_slices_refuse_bad_axes_steps_and_control_lengths() {
     }
 }
 
-fn selection(
-    a_dims: &[usize],
-    a: &[i64],
-    b_dims: &[usize],
-    b: &[i64],
-    yes_dims: &[usize],
-    yes: &[i64],
-    no_dims: &[usize],
-    no: &[i64],
-    output: &[usize],
-) -> Vec<u8> {
+struct SelectionSpec<'a> {
+    a: (&'a [usize], &'a [i64]),
+    b: (&'a [usize], &'a [i64]),
+    yes: (&'a [usize], &'a [i64]),
+    no: (&'a [usize], &'a [i64]),
+    output: &'a [usize],
+}
+
+fn selection(spec: SelectionSpec<'_>) -> Vec<u8> {
     model(
         &[
             node("Equal", &["a", "b"], &["condition"], &[]),
             node("Where", &["condition", "yes", "no"], &["indices"], &[]),
             node("Gather", &["input", "indices"], &["output"], &[]),
-            int_weight("a", a_dims, a),
-            int_weight("b", b_dims, b),
-            int_weight("yes", yes_dims, yes),
-            int_weight("no", no_dims, no),
+            int_weight("a", spec.a.0, spec.a.1),
+            int_weight("b", spec.b.0, spec.b.1),
+            int_weight("yes", spec.yes.0, spec.yes.1),
+            int_weight("no", spec.no.0, spec.no.1),
             bytes(11, &info("input", &[3], 1)),
-            bytes(12, &info("output", output, 1)),
+            bytes(12, &info("output", spec.output, 1)),
         ]
         .concat(),
     )
@@ -286,35 +284,33 @@ fn exact_i64_equality_and_three_way_broadcasting_select_scalar_and_vector_contro
     let huge = 9_007_199_254_740_993_i64;
     for (source, expected) in [
         (
-            selection(
-                &[3],
-                &[huge, huge - 1, i64::MIN],
-                &[],
-                &[huge],
-                &[],
-                &[2],
-                &[3],
-                &[0, 1, 0],
-                &[3],
-            ),
+            selection(SelectionSpec {
+                a: (&[3], &[huge, huge - 1, i64::MIN]),
+                b: (&[], &[huge]),
+                yes: (&[], &[2]),
+                no: (&[3], &[0, 1, 0]),
+                output: &[3],
+            }),
             vec![8.0, 4.0, 2.0],
         ),
         (
-            selection(
-                &[],
-                &[i64::MAX],
-                &[],
-                &[i64::MAX],
-                &[3],
-                &[2, 0, 1],
-                &[],
-                &[1],
-                &[3],
-            ),
+            selection(SelectionSpec {
+                a: (&[], &[i64::MAX]),
+                b: (&[], &[i64::MAX]),
+                yes: (&[3], &[2, 0, 1]),
+                no: (&[], &[1]),
+                output: &[3],
+            }),
             vec![8.0, 2.0, 4.0],
         ),
         (
-            selection(&[], &[1], &[], &[2], &[], &[2], &[], &[1], &[]),
+            selection(SelectionSpec {
+                a: (&[], &[1]),
+                b: (&[], &[2]),
+                yes: (&[], &[2]),
+                no: (&[], &[1]),
+                output: &[],
+            }),
             vec![4.0],
         ),
     ] {
@@ -502,31 +498,23 @@ fn bool_is_a_compile_time_witness_not_a_runtime_input_output_or_float() {
 #[test]
 fn selection_refuses_incompatible_broadcast_and_invalid_unselected_branch() {
     assert_eq!(
-        refusal(&selection(
-            &[2],
-            &[0, 1],
-            &[3],
-            &[0, 1, 2],
-            &[],
-            &[0],
-            &[],
-            &[0],
-            &[3]
-        )),
+        refusal(&selection(SelectionSpec {
+            a: (&[2], &[0, 1]),
+            b: (&[3], &[0, 1, 2]),
+            yes: (&[], &[0]),
+            no: (&[], &[0]),
+            output: &[3],
+        })),
         Some(OnnxError::Graph)
     );
     assert_eq!(
-        refusal(&selection(
-            &[3],
-            &[0, 0, 0],
-            &[],
-            &[0],
-            &[2],
-            &[0, 1],
-            &[],
-            &[0],
-            &[3]
-        )),
+        refusal(&selection(SelectionSpec {
+            a: (&[3], &[0, 0, 0]),
+            b: (&[], &[0]),
+            yes: (&[2], &[0, 1]),
+            no: (&[], &[0]),
+            output: &[3],
+        })),
         Some(OnnxError::Graph)
     );
     let source = model(

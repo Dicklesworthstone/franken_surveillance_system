@@ -24,6 +24,8 @@ pub use scalar_executor::{
     ExecBudget, ExecError, ExecOutcome, ScalarExecCx, ScalarExecutor, deterministic_sigmoid_f32,
 };
 
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
 const BASE_GEN: Generation = Generation(10);
 const QUANT_GEN: Generation = Generation(11);
 
@@ -34,7 +36,8 @@ fn emit_caplog(step: &str, duration_ms: u128, summary_json: &str) {
 }
 
 #[test]
-fn all_four_quantization_schemes_dequantize_and_matmul_within_bounds_vs_scalar_executor() {
+fn all_four_quantization_schemes_dequantize_and_matmul_within_bounds_vs_scalar_executor()
+-> TestResult {
     let start = Instant::now();
     // [4, 64] x [64, 8] MatMul so group_size=32 exercises 2 groups cleanly per column slice.
     let m = 4_usize;
@@ -53,64 +56,64 @@ fn all_four_quantization_schemes_dequantize_and_matmul_within_bounds_vs_scalar_e
         ModelIrVersion::V1,
         BASE_GEN,
         vec![
-            TensorPort::new("a", DType::F32, Shape::new(&[m, k]).unwrap(), BASE_GEN).unwrap(),
-            TensorPort::new("b", DType::F32, Shape::new(&[k, n]).unwrap(), BASE_GEN).unwrap(),
+            TensorPort::new("a", DType::F32, Shape::new([m, k])?, BASE_GEN)?,
+            TensorPort::new("b", DType::F32, Shape::new([k, n])?, BASE_GEN)?,
         ],
-        vec![TensorPort::new("y", DType::F32, Shape::new(&[m, n]).unwrap(), BASE_GEN).unwrap()],
-        vec![
-            GraphNode::new(
-                "mm0",
-                OpCode::MatMul,
-                "f32 ref matmul",
-                vec!["a".into(), "b".into()],
-                vec!["y".into()],
-                AttributeMap::new(),
-            )
-            .unwrap(),
-        ],
-    )
-    .expect("valid graph");
+        vec![TensorPort::new(
+            "y",
+            DType::F32,
+            Shape::new([m, n])?,
+            BASE_GEN,
+        )?],
+        vec![GraphNode::new(
+            "mm0",
+            OpCode::MatMul,
+            "f32 ref matmul",
+            vec!["a".into(), "b".into()],
+            vec!["y".into()],
+            AttributeMap::new(),
+        )?],
+    )?;
     let cx = ScalarExecCx::new();
     let scalar_out = ScalarExecutor::run(
         &graph,
         &[
             (
                 "a",
-                Tensor::from_values(Shape::new(&[m, k]).unwrap(), &lhs_vals, BASE_GEN).unwrap(),
+                Tensor::from_values(Shape::new([m, k])?, &lhs_vals, BASE_GEN)?,
             ),
             (
                 "b",
-                Tensor::from_values(Shape::new(&[k, n]).unwrap(), &rhs_vals, BASE_GEN).unwrap(),
+                Tensor::from_values(Shape::new([k, n])?, &rhs_vals, BASE_GEN)?,
             ),
         ],
         ExecBudget::unlimited(),
         &cx,
-    )
-    .expect("scalar matmul");
-    let ref_y = scalar_out.get_output("y").unwrap().to_vec::<f32>().unwrap();
+    )?;
+    let ref_y = scalar_out
+        .get_output("y")
+        .ok_or("missing output y")?
+        .to_vec::<f32>()?;
     let ref_bits: Vec<u32> = ref_y.iter().map(|v| v.to_bits()).collect();
 
     let q_i8_tensor = QuantizedWeightTensor::calibrate_symmetric_i8_per_tensor(
         "w_i8_tensor",
         vec![k, n],
         &rhs_vals,
-    )
-    .expect("i8 per-tensor");
+    )?;
     let q_i8_chan = QuantizedWeightTensor::calibrate_symmetric_i8_per_channel(
         "w_i8_chan",
         vec![k, n],
         1,
         &rhs_vals,
-    )
-    .expect("i8 per-channel");
+    )?;
     let q_u8 =
-        QuantizedWeightTensor::calibrate_asymmetric_u8_per_tensor("w_u8", vec![k, n], &rhs_vals)
-            .expect("u8 per-tensor");
-    let q_i4 = QuantizedWeightTensor::calibrate_groupwise_i4("w_i4_g32", vec![k, n], 32, &rhs_vals)
-        .expect("i4 groupwise");
+        QuantizedWeightTensor::calibrate_asymmetric_u8_per_tensor("w_u8", vec![k, n], &rhs_vals)?;
+    let q_i4 =
+        QuantizedWeightTensor::calibrate_groupwise_i4("w_i4_g32", vec![k, n], 32, &rhs_vals)?;
     assert_eq!(q_i4.packed_bytes.len(), (k * n) / 2);
 
-    let graph_digest = ContentDigest::sha256(&encode_canonical_model_ir(&graph).unwrap());
+    let graph_digest = ContentDigest::sha256(&encode_canonical_model_ir(&graph)?);
     let oracle_tuple = OracleTupleIdentity {
         engine: OracleEngineKind::ScalarRustReference,
         engine_version: "scalar-reference.v1".into(),
@@ -126,9 +129,9 @@ fn all_four_quantization_schemes_dequantize_and_matmul_within_bounds_vs_scalar_e
         ("asym_u8_per_tensor", &q_u8, 0.05_f64),
         ("group_i4_g32", &q_i4, 0.45_f64),
     ] {
-        qt.verify_integrity().expect("integrity");
-        let q_out = quantized_matmul_f32_weight_only(&lhs_vals, m, k, qt, n, AccumulatorDType::F64)
-            .expect("quantized matmul");
+        qt.verify_integrity()?;
+        let q_out =
+            quantized_matmul_f32_weight_only(&lhs_vals, m, k, qt, n, AccumulatorDType::F64)?;
         let q_bits: Vec<u32> = q_out.iter().map(|v| v.to_bits()).collect();
         let spec = DifferentialCaseSpec {
             case_id: format!("fss146_{label}"),
@@ -165,8 +168,7 @@ fn all_four_quantization_schemes_dequantize_and_matmul_within_bounds_vs_scalar_e
                 shape: vec![m, n],
                 values_f32_bits: q_bits,
             },
-        )
-        .expect("classify quant matmul");
+        )?;
         assert_eq!(
             res.classification,
             OracleClassification::Agree,
@@ -176,9 +178,8 @@ fn all_four_quantization_schemes_dequantize_and_matmul_within_bounds_vs_scalar_e
         diff_cases.push(res);
     }
 
-    let campaign =
-        DifferentialCampaignReceipt::seal("fss146_quant_matmul_envelope", diff_cases).unwrap();
-    campaign.verify().unwrap();
+    let campaign = DifferentialCampaignReceipt::seal("fss146_quant_matmul_envelope", diff_cases)?;
+    campaign.verify()?;
     assert_eq!(campaign.verdict, CampaignVerdict::QualifiedAgree);
     assert_eq!(campaign.agree_count, 4);
 
@@ -191,9 +192,8 @@ fn all_four_quantization_schemes_dequantize_and_matmul_within_bounds_vs_scalar_e
         vec![q_i8_tensor, q_i8_chan, q_u8, q_i4],
         protected,
         vec!["quant-matmul-weight-only.v1".into()],
-    )
-    .expect("seal quantized generation");
-    q_model.verify().expect("verify quantized generation");
+    )?;
+    q_model.verify()?;
     assert_ne!(q_model.quantized_model_root, q_model.base_model_root);
     assert_eq!(
         MODEL_QUANT_GENERATION_DOMAIN,
@@ -215,8 +215,7 @@ fn all_four_quantization_schemes_dequantize_and_matmul_within_bounds_vs_scalar_e
         q_model.quantized_generation,
         q_model.quantized_model_root,
         q_model.quantized_generation,
-    )
-    .expect("same score space allowed");
+    )?;
 
     emit_caplog(
         "fss146_four_schemes_quant_matmul_and_generation_separation",
@@ -226,10 +225,11 @@ fn all_four_quantization_schemes_dequantize_and_matmul_within_bounds_vs_scalar_e
             campaign.agree_count, q_model.quantized_model_root
         ),
     );
+    Ok(())
 }
 
 #[test]
-fn calibration_receipts_refuse_throughput_only_leakage_divergence_and_tamper() {
+fn calibration_receipts_refuse_throughput_only_leakage_divergence_and_tamper() -> TestResult {
     let start = Instant::now();
     assert_eq!(
         MODEL_QUANT_CALIBRATION_DOMAIN,
@@ -239,8 +239,7 @@ fn calibration_receipts_refuse_throughput_only_leakage_divergence_and_tamper() {
     let base_root = ContentDigest::sha256(b"model:yolox-nano:f32:base");
     let w_vals: Vec<f32> = (0..64).map(|i| (i as f32 - 31.5) * 0.04).collect();
     let w_q =
-        QuantizedWeightTensor::calibrate_symmetric_i8_per_tensor("conv0.w", vec![8, 8], &w_vals)
-            .expect("quantize");
+        QuantizedWeightTensor::calibrate_symmetric_i8_per_tensor("conv0.w", vec![8, 8], &w_vals)?;
     let q_gen = QuantizedModelGeneration::seal(
         base_root,
         BASE_GEN,
@@ -248,8 +247,7 @@ fn calibration_receipts_refuse_throughput_only_leakage_divergence_and_tamper() {
         vec![w_q],
         BTreeSet::from([OpCode::Softmax, OpCode::LayerNorm]),
         vec!["quant-int8.v1".into()],
-    )
-    .expect("seal q_gen");
+    )?;
 
     let cal_corpus = ContentDigest::sha256(b"corpus:calibration:v1");
     let eval_corpus = ContentDigest::sha256(b"corpus:held-out-eval:v1");
@@ -275,9 +273,8 @@ fn calibration_receipts_refuse_throughput_only_leakage_divergence_and_tamper() {
         CampaignVerdict::QualifiedAgree,
         good_metrics,
         gate,
-    )
-    .expect("seal good receipt");
-    good_rec.verify().expect("verify good receipt");
+    )?;
+    good_rec.verify()?;
     assert_eq!(
         good_rec.decision,
         QuantActivationDecision::AdmittedForShadow
@@ -318,14 +315,13 @@ fn calibration_receipts_refuse_throughput_only_leakage_divergence_and_tamper() {
         CampaignVerdict::QualifiedAgree,
         fast_but_bad,
         gate,
-    )
-    .expect("seal regression receipt");
-    reg_rec.verify().expect("verify regression receipt");
+    )?;
+    reg_rec.verify()?;
     match &reg_rec.decision {
         QuantActivationDecision::RejectedQualityRegression { failed_gates } => {
             assert_eq!(failed_gates.len(), 2);
         }
-        other => panic!("expected RejectedQualityRegression, got {other:?}"),
+        other => return Err(format!("expected RejectedQualityRegression, got {other:?}").into()),
     }
 
     // 4. Diverged or Unexercised differential campaign refuses activation!
@@ -341,8 +337,7 @@ fn calibration_receipts_refuse_throughput_only_leakage_divergence_and_tamper() {
             bad_verdict,
             good_metrics,
             gate,
-        )
-        .expect("seal div rec");
+        )?;
         assert_eq!(
             div_rec.decision,
             QuantActivationDecision::RejectedNumericDivergence
@@ -362,8 +357,7 @@ fn calibration_receipts_refuse_throughput_only_leakage_divergence_and_tamper() {
         CampaignVerdict::QualifiedAgree,
         low_samples,
         gate,
-    )
-    .expect("seal ins rec");
+    )?;
     assert_eq!(
         ins_rec.decision,
         QuantActivationDecision::RejectedCalibrationInsufficient
@@ -391,10 +385,11 @@ fn calibration_receipts_refuse_throughput_only_leakage_divergence_and_tamper() {
             good_rec.receipt_digest
         ),
     );
+    Ok(())
 }
 
 #[test]
-fn non_finite_inputs_bad_params_same_generation_and_packed_tamper_fail_closed() {
+fn non_finite_inputs_bad_params_same_generation_and_packed_tamper_fail_closed() -> TestResult {
     let start = Instant::now();
     // Non-finite weights refused at calibration.
     assert!(matches!(
@@ -411,8 +406,7 @@ fn non_finite_inputs_bad_params_same_generation_and_packed_tamper_fail_closed() 
         "w",
         vec![4],
         &[0.5, -0.5, 1.0, -1.0],
-    )
-    .unwrap();
+    )?;
     assert_eq!(q.scheme, QuantScheme::SymmetricInt8PerTensor);
     let mut bad_bytes = q.clone();
     bad_bytes.packed_bytes[0] ^= 0x55;
@@ -431,8 +425,7 @@ fn non_finite_inputs_bad_params_same_generation_and_packed_tamper_fail_closed() 
         "w",
         vec![4],
         &[0.5, -0.5, 1.0, -1.0],
-    )
-    .unwrap();
+    )?;
     assert!(matches!(
         QuantizedModelGeneration::seal(
             ContentDigest::sha256(b"base"),
@@ -450,4 +443,5 @@ fn non_finite_inputs_bad_params_same_generation_and_packed_tamper_fail_closed() 
         start.elapsed().as_millis(),
         "{\"non_finite_refused\":true,\"bad_group_refused\":true,\"tamper_refused\":true,\"same_gen_refused\":true}",
     );
+    Ok(())
 }

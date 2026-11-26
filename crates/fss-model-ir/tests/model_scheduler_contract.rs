@@ -28,6 +28,8 @@ pub use scalar_executor::{
 pub mod optimized_executor;
 use optimized_executor::{ExecThreads, OptimizedGraph, StaticDispatchReceipt};
 
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
 fn emit_caplog(step: &str, duration_ms: u128, summary_json: &str) {
     println!(
         "CAPLOG {{\"step\":\"{step}\",\"verdict\":\"pass\",\"exit\":0,\"duration_ms\":{duration_ms},\"expected\":{summary_json},\"observed\":{summary_json}}}"
@@ -94,7 +96,7 @@ fn make_job(
 }
 
 #[test]
-fn invalid_policies_and_specs_fail_closed() {
+fn invalid_policies_and_specs_fail_closed() -> TestResult {
     let start = Instant::now();
     let mut bad_caps = default_policy();
     bad_caps.hot_thread_cap = 7;
@@ -128,7 +130,7 @@ fn invalid_policies_and_specs_fail_closed() {
         Err(SchedulerError::InvalidPolicy(_))
     ));
 
-    let mut sched = ModelScheduler::new(default_policy()).expect("valid policy");
+    let mut sched = ModelScheduler::new(default_policy())?;
     let snap = nominal_snapshot(1_000);
     let mut bad_job = make_job(
         "",
@@ -156,13 +158,14 @@ fn invalid_policies_and_specs_fail_closed() {
         start.elapsed().as_millis(),
         "{\"invalid_policies_refused\":4,\"invalid_specs_refused\":2}",
     );
+    Ok(())
 }
 
 #[test]
-fn hard_floors_protect_safety_critical_under_background_flood_and_critical_thermal() {
+fn hard_floors_protect_safety_critical_under_background_flood_and_critical_thermal() -> TestResult {
     let start = Instant::now();
     let policy = default_policy();
-    let mut sched = ModelScheduler::new(policy).expect("valid policy");
+    let mut sched = ModelScheduler::new(policy)?;
     let nom = nominal_snapshot(10_000);
 
     for i in 0..4 {
@@ -176,10 +179,8 @@ fn hard_floors_protect_safety_critical_under_background_flood_and_critical_therm
             2 * 1024 * 1024,
             Some(b"shape:416"),
         );
-        let rec = sched
-            .submit(job, &nom, TimestampNs(10_000 + i))
-            .expect("submit bg");
-        rec.verify().expect("receipt valid");
+        let rec = sched.submit(job, &nom, TimestampNs(10_000 + i))?;
+        rec.verify()?;
         assert_eq!(rec.resulting_state, JobState::Queued);
     }
 
@@ -193,10 +194,8 @@ fn hard_floors_protect_safety_critical_under_background_flood_and_critical_therm
         2 * 1024 * 1024,
         Some(b"shape:416"),
     );
-    let overflow_rec = sched
-        .submit(bg_overflow, &nom, TimestampNs(10_010))
-        .expect("submit overflow");
-    overflow_rec.verify().expect("receipt valid");
+    let overflow_rec = sched.submit(bg_overflow, &nom, TimestampNs(10_010))?;
+    overflow_rec.verify()?;
     assert_eq!(overflow_rec.resulting_state, JobState::Deferred);
     assert_eq!(
         overflow_rec.recovery_guidance,
@@ -212,12 +211,7 @@ fn hard_floors_protect_safety_critical_under_background_flood_and_critical_therm
         available_memory_bytes: 64 * 1024 * 1024,
     };
 
-    assert!(
-        sched
-            .dispatch_next(&crit, TimestampNs(20_500))
-            .expect("dispatch under crit")
-            .is_none()
-    );
+    assert!(sched.dispatch_next(&crit, TimestampNs(20_500))?.is_none());
 
     let urgent = make_job(
         "urgent-perimeter-1",
@@ -229,17 +223,14 @@ fn hard_floors_protect_safety_critical_under_background_flood_and_critical_therm
         4 * 1024 * 1024,
         None,
     );
-    let admit_rec = sched
-        .submit(urgent, &crit, TimestampNs(20_600))
-        .expect("admit urgent");
-    admit_rec.verify().expect("receipt valid");
+    let admit_rec = sched.submit(urgent, &crit, TimestampNs(20_600))?;
+    admit_rec.verify()?;
     assert_eq!(admit_rec.resulting_state, JobState::Queued);
 
     let batch = sched
-        .dispatch_next(&crit, TimestampNs(20_700))
-        .expect("dispatch urgent")
-        .expect("safety-critical must dispatch under critical thermal");
-    batch.receipt.verify().expect("dispatch receipt valid");
+        .dispatch_next(&crit, TimestampNs(20_700))?
+        .ok_or("safety-critical must dispatch under critical thermal")?;
+    batch.receipt.verify()?;
     assert_eq!(batch.jobs.len(), 1);
     assert_eq!(batch.jobs[0].job_id, "urgent-perimeter-1");
     assert_eq!(batch.assigned_threads, policy.min_safety_threads);
@@ -257,17 +248,15 @@ fn hard_floors_protect_safety_critical_under_background_flood_and_critical_therm
             .contains(&DegradationReason::CpuPressureCritical)
     );
 
-    let done = sched
-        .complete(
-            "urgent-perimeter-1",
-            TerminalOutcome::Completed {
-                output_digest: ContentDigest::sha256(b"det:urgent"),
-            },
-            &crit,
-            TimestampNs(21_000),
-        )
-        .expect("complete urgent");
-    done.verify().expect("done receipt valid");
+    let done = sched.complete(
+        "urgent-perimeter-1",
+        TerminalOutcome::Completed {
+            output_digest: ContentDigest::sha256(b"det:urgent"),
+        },
+        &crit,
+        TimestampNs(21_000),
+    )?;
+    done.verify()?;
     assert_eq!(done.resulting_state, JobState::Completed);
     assert_eq!(sched.active_count(), 0);
     assert_eq!(sched.queued_count(), 4);
@@ -281,13 +270,14 @@ fn hard_floors_protect_safety_critical_under_background_flood_and_critical_therm
             batch.assigned_threads, batch.receipt.receipt_digest
         ),
     );
+    Ok(())
 }
 
 #[test]
-fn stale_missing_and_clock_skewed_telemetry_clamp_to_safe_baseline() {
+fn stale_missing_and_clock_skewed_telemetry_clamp_to_safe_baseline() -> TestResult {
     let start = Instant::now();
     let policy = default_policy();
-    let mut sched = ModelScheduler::new(policy).expect("policy");
+    let mut sched = ModelScheduler::new(policy)?;
 
     let cases = [
         (
@@ -345,7 +335,7 @@ fn stale_missing_and_clock_skewed_telemetry_clamp_to_safe_baseline() {
             1024 * 1024,
             Some(b"shape:416"),
         );
-        let bg_rec = sched.submit(bg, &snap, now).expect("submit bg");
+        let bg_rec = sched.submit(bg, &snap, now)?;
         assert_eq!(bg_rec.resulting_state, JobState::Deferred);
         assert_eq!(bg_rec.telemetry_health, expected_health);
         assert!(bg_rec.degradations.contains(&expected_deg));
@@ -361,13 +351,12 @@ fn stale_missing_and_clock_skewed_telemetry_clamp_to_safe_baseline() {
                 1024 * 1024,
                 Some(b"shape:416"),
             );
-            let r = sched.submit(std_job, &snap, now).expect("submit std");
+            let r = sched.submit(std_job, &snap, now)?;
             assert_eq!(r.resulting_state, JobState::Queued);
         }
         let batch = sched
-            .dispatch_next(&snap, now)
-            .expect("dispatch")
-            .expect("must dispatch single clamped job");
+            .dispatch_next(&snap, now)?
+            .ok_or("must dispatch single clamped job")?;
         assert_eq!(batch.jobs.len(), 1, "{tag}: must clamp batch to 1");
         assert_eq!(batch.assigned_threads, policy.min_safety_threads);
         assert_eq!(batch.receipt.telemetry_health, expected_health);
@@ -379,16 +368,9 @@ fn stale_missing_and_clock_skewed_telemetry_clamp_to_safe_baseline() {
                 .degradations
                 .contains(&DegradationReason::BatchClampedToSingle)
         );
-        sched
-            .cancel(&batch.jobs[0].job_id, &snap, now)
-            .expect("cancel active");
-        let second = sched
-            .dispatch_next(&snap, now)
-            .expect("dispatch 2")
-            .expect("second job");
-        sched
-            .cancel(&second.jobs[0].job_id, &snap, now)
-            .expect("cancel second");
+        sched.cancel(&batch.jobs[0].job_id, &snap, now)?;
+        let second = sched.dispatch_next(&snap, now)?.ok_or("second job")?;
+        sched.cancel(&second.jobs[0].job_id, &snap, now)?;
     }
     assert_eq!(sched.reserved_memory_bytes(), 0);
     assert_eq!(sched.queued_count(), 0);
@@ -399,13 +381,14 @@ fn stale_missing_and_clock_skewed_telemetry_clamp_to_safe_baseline() {
         start.elapsed().as_millis(),
         "{\"anomalies_verified\":3,\"batch_clamped\":1,\"zero_leak\":true}",
     );
+    Ok(())
 }
 
 #[test]
-fn privacy_isolated_batching_scalar_fallback_idempotency_crash_and_tamper() {
+fn privacy_isolated_batching_scalar_fallback_idempotency_crash_and_tamper() -> TestResult {
     let start = Instant::now();
     let policy = default_policy();
-    let mut sched = ModelScheduler::new(policy).expect("policy");
+    let mut sched = ModelScheduler::new(policy)?;
     let model_root = ContentDigest::sha256(b"model:yolox-nano");
     sched.pin_active_generation(model_root, Generation(5));
 
@@ -422,9 +405,7 @@ fn privacy_isolated_batching_scalar_fallback_idempotency_crash_and_tamper() {
         Some(b"k1"),
     );
     stale_job.model_generation = Generation(4);
-    let stale_rec = sched
-        .submit(stale_job, &nom, TimestampNs(1_000))
-        .expect("stale submit");
+    let stale_rec = sched.submit(stale_job, &nom, TimestampNs(1_000))?;
     assert_eq!(stale_rec.resulting_state, JobState::Rejected);
     assert_eq!(
         stale_rec.recovery_guidance,
@@ -461,10 +442,8 @@ fn privacy_isolated_batching_scalar_fallback_idempotency_crash_and_tamper() {
         1024 * 1024,
         Some(b"k1"),
     );
-    let r1 = sched
-        .submit(pub1.clone(), &nom, TimestampNs(1_000))
-        .expect("pub1");
-    let r1_dup = sched.submit(pub1, &nom, TimestampNs(1_000)).expect("dup");
+    let r1 = sched.submit(pub1.clone(), &nom, TimestampNs(1_000))?;
+    let r1_dup = sched.submit(pub1, &nom, TimestampNs(1_000))?;
     assert_eq!(r1.receipt_digest, r1_dup.receipt_digest);
     let mut conflicting = pub2.clone();
     conflicting.job_id = "pub-1".into();
@@ -473,15 +452,12 @@ fn privacy_isolated_batching_scalar_fallback_idempotency_crash_and_tamper() {
         Err(SchedulerError::DuplicateJobConflict { .. })
     ));
 
-    sched.submit(pub2, &nom, TimestampNs(1_001)).expect("pub2");
-    sched
-        .submit(priv1, &nom, TimestampNs(1_002))
-        .expect("priv1");
+    sched.submit(pub2, &nom, TimestampNs(1_001))?;
+    sched.submit(priv1, &nom, TimestampNs(1_002))?;
 
     let batch_pub = sched
-        .dispatch_next(&nom, TimestampNs(1_100))
-        .expect("dispatch pub")
-        .expect("pub batch");
+        .dispatch_next(&nom, TimestampNs(1_100))?
+        .ok_or("pub batch")?;
     assert_eq!(batch_pub.jobs.len(), 2);
     assert!(
         batch_pub
@@ -499,27 +475,23 @@ fn privacy_isolated_batching_scalar_fallback_idempotency_crash_and_tamper() {
     assert_eq!(sched.indeterminate_count(), 2);
     assert_eq!(sched.reserved_memory_bytes(), 0);
 
-    let abs_rec = sched
-        .reconcile_indeterminate(
-            "pub-1",
-            TerminalOutcome::Abstained {
-                reason: "low contrast; abstained without claiming absence".into(),
-            },
-            &nom,
-            TimestampNs(1_600),
-        )
-        .expect("reconcile abstained");
+    let abs_rec = sched.reconcile_indeterminate(
+        "pub-1",
+        TerminalOutcome::Abstained {
+            reason: "low contrast; abstained without claiming absence".into(),
+        },
+        &nom,
+        TimestampNs(1_600),
+    )?;
     assert_eq!(abs_rec.resulting_state, JobState::Abstained);
-    let quar_rec = sched
-        .reconcile_indeterminate(
-            "pub-2",
-            TerminalOutcome::Quarantined {
-                reason: "non-finite box coordinate".into(),
-            },
-            &nom,
-            TimestampNs(1_601),
-        )
-        .expect("reconcile quarantined");
+    let quar_rec = sched.reconcile_indeterminate(
+        "pub-2",
+        TerminalOutcome::Quarantined {
+            reason: "non-finite box coordinate".into(),
+        },
+        &nom,
+        TimestampNs(1_601),
+    )?;
     assert_eq!(quar_rec.resulting_state, JobState::Quarantined);
     assert_eq!(
         quar_rec.recovery_guidance,
@@ -537,9 +509,7 @@ fn privacy_isolated_batching_scalar_fallback_idempotency_crash_and_tamper() {
         1024 * 1024,
         Some(b"k1"),
     );
-    let retry_rec = sched
-        .submit(priv1_retry, &nom, TimestampNs(1_700))
-        .expect("retry deferred");
+    let retry_rec = sched.submit(priv1_retry, &nom, TimestampNs(1_700))?;
     assert_eq!(retry_rec.resulting_state, JobState::Queued);
 
     let crit_mem = HostPressureSnapshot {
@@ -560,13 +530,10 @@ fn privacy_isolated_batching_scalar_fallback_idempotency_crash_and_tamper() {
         3 * 1024 * 1024,
         None,
     );
-    sched
-        .submit(urgent_fb, &crit_mem, TimestampNs(2_000))
-        .expect("submit urgent fb");
+    sched.submit(urgent_fb, &crit_mem, TimestampNs(2_000))?;
     let fb_batch = sched
-        .dispatch_next(&crit_mem, TimestampNs(2_100))
-        .expect("dispatch fb")
-        .expect("scalar fallback batch");
+        .dispatch_next(&crit_mem, TimestampNs(2_100))?
+        .ok_or("scalar fallback batch")?;
     assert_eq!(
         fb_batch.backend_route,
         BackendRoute::ScalarReferenceFallback
@@ -594,10 +561,12 @@ fn privacy_isolated_batching_scalar_fallback_idempotency_crash_and_tamper() {
             "{{\"domain\":\"{MODEL_SCHEDULER_RECEIPT_DOMAIN}\",\"privacy_batch\":2,\"indeterminate_reconciled\":2,\"tamper_detected\":true}}"
         ),
     );
+    Ok(())
 }
 
 #[test]
-fn scheduled_thermal_hard_floor_and_scalar_fallback_execute_real_kernels_bit_identically() {
+fn scheduled_thermal_hard_floor_and_scalar_fallback_execute_real_kernels_bit_identically()
+-> TestResult {
     let start = Instant::now();
     let model_gen = Generation(150);
     let mut attrs = AttributeMap::new();
@@ -611,31 +580,16 @@ fn scheduled_thermal_hard_floor_and_scalar_fallback_execute_real_kernels_bit_ide
         ModelIrVersion::V2,
         model_gen,
         vec![
-            TensorPort::new(
-                "x",
-                DType::F32,
-                Shape::new(&[1, 8, 8, 8]).unwrap(),
-                model_gen,
-            )
-            .unwrap(),
-            TensorPort::new(
-                "w",
-                DType::F32,
-                Shape::new(&[16, 8, 3, 3]).unwrap(),
-                model_gen,
-            )
-            .unwrap(),
-            TensorPort::new("b", DType::F32, Shape::new(&[16]).unwrap(), model_gen).unwrap(),
+            TensorPort::new("x", DType::F32, Shape::new([1, 8, 8, 8])?, model_gen)?,
+            TensorPort::new("w", DType::F32, Shape::new([16, 8, 3, 3])?, model_gen)?,
+            TensorPort::new("b", DType::F32, Shape::new([16])?, model_gen)?,
         ],
-        vec![
-            TensorPort::new(
-                "y",
-                DType::F32,
-                Shape::new(&[1, 16, 8, 8]).unwrap(),
-                model_gen,
-            )
-            .unwrap(),
-        ],
+        vec![TensorPort::new(
+            "y",
+            DType::F32,
+            Shape::new([1, 16, 8, 8])?,
+            model_gen,
+        )?],
         vec![
             GraphNode::new(
                 "conv0",
@@ -644,8 +598,7 @@ fn scheduled_thermal_hard_floor_and_scalar_fallback_execute_real_kernels_bit_ide
                 vec!["x".into(), "w".into(), "b".into()],
                 vec!["c0".into()],
                 attrs,
-            )
-            .unwrap(),
+            )?,
             GraphNode::new(
                 "silu0",
                 OpCode::Silu,
@@ -653,17 +606,14 @@ fn scheduled_thermal_hard_floor_and_scalar_fallback_execute_real_kernels_bit_ide
                 vec!["c0".into()],
                 vec!["y".into()],
                 AttributeMap::new(),
-            )
-            .unwrap(),
+            )?,
         ],
-    )
-    .expect("valid graph");
+    )?;
 
     // Derive real memory footprint from MemoryPlan + ArenaSlotPlan!
-    let mem_plan = MemoryPlan::compile(&graph, MemoryPlanLimits::default()).expect("mem plan");
+    let mem_plan = MemoryPlan::compile(&graph, MemoryPlanLimits::default())?;
     let scratch = vec![0_usize; mem_plan.steps().len()];
-    let arena =
-        ArenaSlotPlan::compile(&mem_plan, &scratch, ArenaPlanConfig::default()).expect("arena");
+    let arena = ArenaSlotPlan::compile(&mem_plan, &scratch, ArenaPlanConfig::default())?;
     let scalar_mem_bytes = (arena.breakdown().total_reserved_bytes as u64).max(4096);
     let optimized_mem_bytes = scalar_mem_bytes.saturating_mul(4);
 
@@ -677,30 +627,27 @@ fn scheduled_thermal_hard_floor_and_scalar_fallback_execute_real_kernels_bit_ide
     constants.insert("b".to_owned(), b_vals.clone());
 
     let cx = ScalarExecCx::new();
-    let prepared = OptimizedGraph::prepare(&graph, &constants, &cx).expect("prepare opt");
-    let scalar_dispatch =
-        StaticDispatchReceipt::for_scalar_reference(&graph).expect("scalar dispatch");
+    let prepared = OptimizedGraph::prepare(&graph, &constants, &cx)?;
+    let scalar_dispatch = StaticDispatchReceipt::for_scalar_reference(&graph)?;
     assert_ne!(
         prepared.decision_path_digest(),
         scalar_dispatch.decision_path_digest()
     );
 
-    let x_t = Tensor::from_values(Shape::new(&[1, 8, 8, 8]).unwrap(), &x_vals, model_gen).unwrap();
-    let w_t = Tensor::from_values(Shape::new(&[16, 8, 3, 3]).unwrap(), &w_vals, model_gen).unwrap();
-    let b_t = Tensor::from_values(Shape::new(&[16]).unwrap(), &b_vals, model_gen).unwrap();
+    let x_t = Tensor::from_values(Shape::new([1, 8, 8, 8])?, &x_vals, model_gen)?;
+    let w_t = Tensor::from_values(Shape::new([16, 8, 3, 3])?, &w_vals, model_gen)?;
+    let b_t = Tensor::from_values(Shape::new([16])?, &b_vals, model_gen)?;
 
     let scalar_truth = ScalarExecutor::run(
         &graph,
         &[("x", x_t.clone()), ("w", w_t.clone()), ("b", b_t.clone())],
         ExecBudget::unlimited(),
         &cx,
-    )
-    .expect("scalar truth");
+    )?;
     let truth_bits: Vec<u32> = scalar_truth
         .get_output("y")
-        .unwrap()
-        .to_vec::<f32>()
-        .unwrap()
+        .ok_or("missing output y")?
+        .to_vec::<f32>()?
         .into_iter()
         .map(f32::to_bits)
         .collect();
@@ -711,8 +658,7 @@ fn scheduled_thermal_hard_floor_and_scalar_fallback_execute_real_kernels_bit_ide
             .collect::<Vec<_>>(),
     );
 
-    let model_root =
-        ContentDigest::sha256(&encode_canonical_model_ir(&graph).expect("canonical ir"));
+    let model_root = ContentDigest::sha256(&encode_canonical_model_ir(&graph)?);
     let policy = HardFloorPolicy {
         max_total_threads: 4,
         min_safety_threads: 2,
@@ -729,7 +675,7 @@ fn scheduled_thermal_hard_floor_and_scalar_fallback_execute_real_kernels_bit_ide
         allow_scalar_fallback_under_pressure: true,
         thermal_thresholds: ThermalThresholds::default(),
     };
-    let mut sched = ModelScheduler::new(policy).expect("policy");
+    let mut sched = ModelScheduler::new(policy)?;
     sched.pin_active_generation(model_root, model_gen);
 
     // 1. Critical thermal -> SafetyCritical dispatches at hard floor (2 threads) on OptimizedCpuV1.
@@ -757,44 +703,36 @@ fn scheduled_thermal_hard_floor_and_scalar_fallback_execute_real_kernels_bit_ide
         preferred_threads: 4,
         batch_compatible_key: None,
     };
-    sched
-        .submit(safety_opt, &crit_thermal, TimestampNs(10_000))
-        .expect("submit opt");
+    sched.submit(safety_opt, &crit_thermal, TimestampNs(10_000))?;
     let d_opt = sched
-        .dispatch_next(&crit_thermal, TimestampNs(10_100))
-        .expect("dispatch opt")
-        .expect("must dispatch");
+        .dispatch_next(&crit_thermal, TimestampNs(10_100))?
+        .ok_or("must dispatch")?;
     assert_eq!(d_opt.backend_route, BackendRoute::OptimizedCpuV1);
     assert_eq!(d_opt.assigned_threads, policy.min_safety_threads);
 
-    let (opt_out, opt_report) = prepared
-        .run_threaded(
-            &[("x", x_t.clone())],
-            ExecBudget::unlimited(),
-            ExecThreads::new(d_opt.assigned_threads).expect("threads"),
-            &cx,
-        )
-        .expect("run threaded");
+    let (opt_out, opt_report) = prepared.run_threaded(
+        &[("x", x_t.clone())],
+        ExecBudget::unlimited(),
+        ExecThreads::new(d_opt.assigned_threads)?,
+        &cx,
+    )?;
     assert_eq!(opt_report.threads_requested, policy.min_safety_threads);
     let opt_bits: Vec<u32> = opt_out
         .get_output("y")
-        .unwrap()
-        .to_vec::<f32>()
-        .unwrap()
+        .ok_or("missing output y")?
+        .to_vec::<f32>()?
         .into_iter()
         .map(f32::to_bits)
         .collect();
     assert_eq!(opt_bits, truth_bits);
-    sched
-        .complete(
-            "real-safety-opt",
-            TerminalOutcome::Completed {
-                output_digest: truth_digest,
-            },
-            &crit_thermal,
-            TimestampNs(10_200),
-        )
-        .expect("complete opt");
+    sched.complete(
+        "real-safety-opt",
+        TerminalOutcome::Completed {
+            output_digest: truth_digest,
+        },
+        &crit_thermal,
+        TimestampNs(10_200),
+    )?;
 
     // 2. Critical memory pressure -> routes to ScalarReferenceFallback, runs real ScalarExecutor.
     let crit_mem = HostPressureSnapshot {
@@ -821,13 +759,10 @@ fn scheduled_thermal_hard_floor_and_scalar_fallback_execute_real_kernels_bit_ide
         preferred_threads: 4,
         batch_compatible_key: None,
     };
-    sched
-        .submit(safety_fb, &crit_mem, TimestampNs(20_000))
-        .expect("submit fb");
+    sched.submit(safety_fb, &crit_mem, TimestampNs(20_000))?;
     let d_fb = sched
-        .dispatch_next(&crit_mem, TimestampNs(20_100))
-        .expect("dispatch fb")
-        .expect("must dispatch fb");
+        .dispatch_next(&crit_mem, TimestampNs(20_100))?
+        .ok_or("must dispatch fb")?;
     assert_eq!(d_fb.backend_route, BackendRoute::ScalarReferenceFallback);
     assert_eq!(d_fb.reserved_memory_bytes, scalar_mem_bytes);
 
@@ -836,27 +771,23 @@ fn scheduled_thermal_hard_floor_and_scalar_fallback_execute_real_kernels_bit_ide
         &[("x", x_t), ("w", w_t), ("b", b_t)],
         ExecBudget::unlimited(),
         &cx,
-    )
-    .expect("scalar fb");
+    )?;
     let fb_bits: Vec<u32> = fb_out
         .get_output("y")
-        .unwrap()
-        .to_vec::<f32>()
-        .unwrap()
+        .ok_or("missing output y")?
+        .to_vec::<f32>()?
         .into_iter()
         .map(f32::to_bits)
         .collect();
     assert_eq!(fb_bits, truth_bits);
-    sched
-        .complete(
-            "real-safety-fb",
-            TerminalOutcome::Completed {
-                output_digest: truth_digest,
-            },
-            &crit_mem,
-            TimestampNs(20_200),
-        )
-        .expect("complete fb");
+    sched.complete(
+        "real-safety-fb",
+        TerminalOutcome::Completed {
+            output_digest: truth_digest,
+        },
+        &crit_mem,
+        TimestampNs(20_200),
+    )?;
     assert_eq!(sched.reserved_memory_bytes(), 0);
 
     emit_caplog(
@@ -867,13 +798,14 @@ fn scheduled_thermal_hard_floor_and_scalar_fallback_execute_real_kernels_bit_ide
             d_opt.assigned_threads, d_fb.reserved_memory_bytes
         ),
     );
+    Ok(())
 }
 
 #[test]
-fn property_random_workload_conserves_memory_slots_and_safety_floor() {
+fn property_random_workload_conserves_memory_slots_and_safety_floor() -> TestResult {
     let start = Instant::now();
     let policy = default_policy();
-    let mut sched = ModelScheduler::new(policy).expect("policy");
+    let mut sched = ModelScheduler::new(policy)?;
     let mut state: u64 = 0xF551_5001;
     let mut next = || -> u64 {
         state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -921,9 +853,10 @@ fn property_random_workload_conserves_memory_slots_and_safety_floor() {
             available_memory_bytes: 64 * 1024 * 1024,
         };
 
-        let mut verify_receipt = |r: &SchedulerDecisionReceipt| {
-            r.verify().expect("every receipt must verify");
+        let mut verify_receipt = |r: &SchedulerDecisionReceipt| -> TestResult {
+            r.verify()?;
             receipts_verified += 1;
+            Ok(())
         };
 
         match next() % 5 {
@@ -949,17 +882,12 @@ fn property_random_workload_conserves_memory_slots_and_safety_floor() {
                     2 * 1024 * 1024,
                     Some(b"k"),
                 );
-                let r = sched
-                    .submit(job, &snap, TimestampNs(now_ns))
-                    .expect("submit");
-                verify_receipt(&r);
+                let r = sched.submit(job, &snap, TimestampNs(now_ns))?;
+                verify_receipt(&r)?;
             }
             2 => {
-                if let Some(batch) = sched
-                    .dispatch_next(&snap, TimestampNs(now_ns))
-                    .expect("dispatch")
-                {
-                    verify_receipt(&batch.receipt);
+                if let Some(batch) = sched.dispatch_next(&snap, TimestampNs(now_ns))? {
+                    verify_receipt(&batch.receipt)?;
                     if batch.jobs[0].priority == JobPriorityClass::SafetyCritical {
                         assert!(batch.assigned_threads >= policy.min_safety_threads);
                     }
@@ -971,46 +899,40 @@ fn property_random_workload_conserves_memory_slots_and_safety_floor() {
             3 => {
                 if let Some(id) = active_ids.pop() {
                     let r = if next() % 3 == 0 {
-                        sched
-                            .cancel(&id, &snap, TimestampNs(now_ns))
-                            .expect("cancel")
+                        sched.cancel(&id, &snap, TimestampNs(now_ns))?
                     } else {
-                        sched
-                            .complete(
-                                &id,
-                                TerminalOutcome::Completed {
-                                    output_digest: ContentDigest::sha256(id.as_bytes()),
-                                },
-                                &snap,
-                                TimestampNs(now_ns),
-                            )
-                            .expect("complete")
+                        sched.complete(
+                            &id,
+                            TerminalOutcome::Completed {
+                                output_digest: ContentDigest::sha256(id.as_bytes()),
+                            },
+                            &snap,
+                            TimestampNs(now_ns),
+                        )?
                     };
-                    verify_receipt(&r);
+                    verify_receipt(&r)?;
                 }
             }
             _ => {
                 if !active_ids.is_empty() && next() % 4 == 0 {
                     let recs = sched.record_host_crash(&snap, TimestampNs(now_ns));
                     for r in &recs {
-                        verify_receipt(r);
+                        verify_receipt(r)?;
                         if r.resulting_state == JobState::Indeterminate {
                             indet_ids.extend(r.job_ids.iter().cloned());
                         }
                     }
                     active_ids.clear();
                 } else if let Some(id) = indet_ids.pop() {
-                    let r = sched
-                        .reconcile_indeterminate(
-                            &id,
-                            TerminalOutcome::Abstained {
-                                reason: "reconciled after crash".into(),
-                            },
-                            &snap,
-                            TimestampNs(now_ns),
-                        )
-                        .expect("reconcile");
-                    verify_receipt(&r);
+                    let r = sched.reconcile_indeterminate(
+                        &id,
+                        TerminalOutcome::Abstained {
+                            reason: "reconciled after crash".into(),
+                        },
+                        &snap,
+                        TimestampNs(now_ns),
+                    )?;
+                    verify_receipt(&r)?;
                 }
             }
         }
@@ -1024,9 +946,7 @@ fn property_random_workload_conserves_memory_slots_and_safety_floor() {
     let final_snap = nominal_snapshot(now_ns + 1_000);
     let final_now = TimestampNs(now_ns + 1_000);
     for id in active_ids.drain(..) {
-        sched
-            .cancel(&id, &final_snap, final_now)
-            .expect("drain active");
+        sched.cancel(&id, &final_snap, final_now)?;
     }
     for r in sched.record_host_crash(&final_snap, final_now) {
         if r.resulting_state == JobState::Indeterminate {
@@ -1034,16 +954,14 @@ fn property_random_workload_conserves_memory_slots_and_safety_floor() {
         }
     }
     for id in indet_ids.drain(..) {
-        sched
-            .reconcile_indeterminate(
-                &id,
-                TerminalOutcome::Failed {
-                    reason: "final drain".into(),
-                },
-                &final_snap,
-                final_now,
-            )
-            .expect("reconcile final");
+        sched.reconcile_indeterminate(
+            &id,
+            TerminalOutcome::Failed {
+                reason: "final drain".into(),
+            },
+            &final_snap,
+            final_now,
+        )?;
     }
     assert_eq!(sched.reserved_memory_bytes(), 0);
     assert_eq!(sched.queued_count(), 0);
@@ -1055,4 +973,5 @@ fn property_random_workload_conserves_memory_slots_and_safety_floor() {
         start.elapsed().as_millis(),
         &format!("{{\"steps\":200,\"receipts_verified\":{receipts_verified},\"zero_leak\":true}}"),
     );
+    Ok(())
 }

@@ -1967,17 +1967,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn exact_cosine_distance_ppm_symmetry_identity_and_orthogonality() {
+    fn exact_cosine_distance_ppm_symmetry_identity_and_orthogonality()
+    -> Result<(), Box<dyn std::error::Error>> {
         let a = [1000, 0, 0, 0];
         let b = [0, 1000, 0, 0];
         let neg_a = [-1000, 0, 0, 0];
-        assert_eq!(exact_cosine_distance_ppm(&a, &a).unwrap(), 0);
-        assert_eq!(exact_cosine_distance_ppm(&a, &b).unwrap(), 1_000_000);
+        assert_eq!(exact_cosine_distance_ppm(&a, &a)?, 0);
+        assert_eq!(exact_cosine_distance_ppm(&a, &b)?, 1_000_000);
         assert_eq!(
-            exact_cosine_distance_ppm(&a, &b).unwrap(),
-            exact_cosine_distance_ppm(&b, &a).unwrap()
+            exact_cosine_distance_ppm(&a, &b)?,
+            exact_cosine_distance_ppm(&b, &a)?
         );
-        assert_eq!(exact_cosine_distance_ppm(&a, &neg_a).unwrap(), 2_000_000);
+        assert_eq!(exact_cosine_distance_ppm(&a, &neg_a)?, 2_000_000);
         assert!(exact_cosine_distance_ppm(&[0, 0], &[1, 0]).is_err());
+        Ok(())
     }
 }

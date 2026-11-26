@@ -623,14 +623,14 @@ fn fss_076_faults_nonfinite_quarantine_authority_stale_idempotency_cancel_crash_
     let mut unauth = auth.clone();
     unauth.authorized = false;
     assert_eq!(
-        DetectorSegmenterRunner::new(&unauth, 301, Generation(5), policy.clone(), None)
-            .unwrap_err(),
-        DetectorError::Unauthorized
+        DetectorSegmenterRunner::new(&unauth, 301, Generation(5), policy.clone(), None).err(),
+        Some(DetectorError::Unauthorized)
     );
     let mut no_mask = auth.clone();
     no_mask.privacy_mask_applied_before_inference = false;
     let mask_err = DetectorSegmenterRunner::new(&no_mask, 301, Generation(5), policy.clone(), None)
-        .unwrap_err();
+        .err()
+        .ok_or("expected PrivacyMaskNotApplied")?;
     assert_eq!(mask_err, DetectorError::PrivacyMaskNotApplied);
     assert_eq!(
         mask_err.recovery_guidance(),
@@ -639,9 +639,8 @@ fn fss_076_faults_nonfinite_quarantine_authority_stale_idempotency_cancel_crash_
     let mut bad_basis = auth.clone();
     bad_basis.contract_basis_digest = ContentDigest::sha256(b"other");
     assert_eq!(
-        DetectorSegmenterRunner::new(&bad_basis, 301, Generation(5), policy.clone(), None)
-            .unwrap_err(),
-        DetectorError::ContractBasisMismatch
+        DetectorSegmenterRunner::new(&bad_basis, 301, Generation(5), policy.clone(), None).err(),
+        Some(DetectorError::ContractBasisMismatch)
     );
 
     let mut runner = DetectorSegmenterRunner::new(&auth, 301, Generation(5), policy.clone(), None)?;
@@ -832,7 +831,8 @@ fn fss_076_faults_nonfinite_quarantine_authority_stale_idempotency_cancel_crash_
     };
     let nan_err = nan_runner
         .execute_frame(&auth, &nan_req, || Generation(1), || false)
-        .unwrap_err();
+        .err()
+        .ok_or("expected NonFiniteModelOutputQuarantined")?;
     assert_eq!(nan_err, DetectorError::NonFiniteModelOutputQuarantined);
     assert_eq!(nan_runner.state(), DetectorRunnerState::Quarantined);
     assert_eq!(

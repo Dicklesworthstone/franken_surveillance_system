@@ -59,6 +59,8 @@ use preprocess::{ImageBytes, ResizeAspect, ResizeFilter, ResizeOptions};
 const ONNX_NORM_FIXTURE: &[u8] =
     include_bytes!("../../fss-reference/tests/fixtures/onnx_package/normalization_detector.onnx");
 
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
 fn emit_caplog(step: &str, duration_ms: u128, summary_json: &str) {
     println!(
         "CAPLOG {{\"step\":\"{step}\",\"verdict\":\"pass\",\"exit\":0,\"duration_ms\":{duration_ms},\"expected\":{summary_json},\"observed\":{summary_json}}}"
@@ -66,7 +68,7 @@ fn emit_caplog(step: &str, duration_ms: u128, summary_json: &str) {
 }
 
 #[test]
-fn model_inv_002_one_preprocessing_program() {
+fn model_inv_002_one_preprocessing_program() -> TestResult {
     let start = Instant::now();
     let cx = ScalarExecCx::new();
     let pixels: [u8; 12] = [10, 50, 90, 20, 100, 180, 30, 150, 210, 40, 200, 240];
@@ -94,17 +96,17 @@ fn model_inv_002_one_preprocessing_program() {
         budget: ExecBudget::unlimited(),
     };
 
-    let out_raw = p_rgb_raw.execute_resized_bytes(img, opts_lb, &cx).unwrap();
-    let out_raw_repeat = p_rgb_raw.execute_resized_bytes(img, opts_lb, &cx).unwrap();
-    let out_unit = p_rgb_unit.execute_resized_bytes(img, opts_lb, &cx).unwrap();
-    let out_luma = p_luma.execute_resized_bytes(img, opts_lb, &cx).unwrap();
-    let out_stretch = p_rgb_raw.execute_resized_bytes(img, opts_st, &cx).unwrap();
+    let out_raw = p_rgb_raw.execute_resized_bytes(img, opts_lb, &cx)?;
+    let out_raw_repeat = p_rgb_raw.execute_resized_bytes(img, opts_lb, &cx)?;
+    let out_unit = p_rgb_unit.execute_resized_bytes(img, opts_lb, &cx)?;
+    let out_luma = p_luma.execute_resized_bytes(img, opts_lb, &cx)?;
+    let out_stretch = p_rgb_raw.execute_resized_bytes(img, opts_st, &cx)?;
 
-    let d_raw = out_raw.tensor.content_digest().unwrap();
-    assert_eq!(d_raw, out_raw_repeat.tensor.content_digest().unwrap());
-    assert_ne!(d_raw, out_unit.tensor.content_digest().unwrap());
-    assert_ne!(d_raw, out_luma.tensor.content_digest().unwrap());
-    assert_ne!(d_raw, out_stretch.tensor.content_digest().unwrap());
+    let d_raw = out_raw.tensor.content_digest()?;
+    assert_eq!(d_raw, out_raw_repeat.tensor.content_digest()?);
+    assert_ne!(d_raw, out_unit.tensor.content_digest()?);
+    assert_ne!(d_raw, out_luma.tensor.content_digest()?);
+    assert_ne!(d_raw, out_stretch.tensor.content_digest()?);
 
     // 2. Graph-embedded normalization/channel-order via transform_onnx_image (no Python side channel).
     let imported_rgb = import_onnx(
@@ -113,16 +115,14 @@ fn model_inv_002_one_preprocessing_program() {
         Generation(2),
         OnnxLimits::default(),
         &|| false,
-    )
-    .expect("import onnx fixture");
+    )?;
     let imported_bgr = import_onnx(
         ONNX_NORM_FIXTURE,
         ContentDigest::sha256(ONNX_NORM_FIXTURE),
         Generation(2),
         OnnxLimits::default(),
         &|| false,
-    )
-    .expect("import onnx fixture");
+    )?;
     let t_rgb = OnnxImageTransform {
         channel_order: OnnxChannelOrder::Rgb,
         mean: [0.1, 0.2, 0.3],
@@ -133,18 +133,16 @@ fn model_inv_002_one_preprocessing_program() {
         mean: [0.1, 0.2, 0.3],
         standard_deviation: [0.25, 0.5, 0.75],
     };
-    t_rgb.validate_rgb_range(true).expect("valid rgb transform");
+    t_rgb.validate_rgb_range(true)?;
     let g_rgb = transform_onnx_image(imported_rgb, "image", t_rgb, OnnxLimits::default(), &|| {
         false
-    })
-    .expect("transform rgb");
+    })?;
     let g_bgr = transform_onnx_image(imported_bgr, "image", t_bgr, OnnxLimits::default(), &|| {
         false
-    })
-    .expect("transform bgr");
+    })?;
     assert_ne!(
-        compute_model_ir_digest(g_rgb.graph()).unwrap(),
-        compute_model_ir_digest(g_bgr.graph()).unwrap(),
+        compute_model_ir_digest(g_rgb.graph())?,
+        compute_model_ir_digest(g_bgr.graph())?,
         "RGB vs BGR preprocessing MUST produce distinct canonical model IR digests"
     );
 
@@ -178,10 +176,11 @@ fn model_inv_002_one_preprocessing_program() {
             d_raw
         ),
     );
+    Ok(())
 }
 
 #[test]
-fn model_inv_003_typed_tensor_semantics() {
+fn model_inv_003_typed_tensor_semantics() -> TestResult {
     let start = Instant::now();
     let g1 = Generation(1);
     let g2 = Generation(2);
@@ -191,42 +190,38 @@ fn model_inv_003_typed_tensor_semantics() {
     let f32_vals: Vec<f32> = (1..=12).map(|i| i as f32 * 0.25).collect();
     let i32_same_bits: Vec<i32> = f32_vals.iter().map(|v| v.to_bits() as i32).collect();
 
-    let t_2x6_f32_g1 = Tensor::from_values(Shape::new(vec![2, 6]).unwrap(), &f32_vals, g1).unwrap();
-    let t_3x4_f32_g1 = Tensor::from_values(Shape::new(vec![3, 4]).unwrap(), &f32_vals, g1).unwrap();
-    let t_2x6_i32_g1 =
-        Tensor::from_values(Shape::new(vec![2, 6]).unwrap(), &i32_same_bits, g1).unwrap();
-    let t_2x6_f32_g2 = Tensor::from_values(Shape::new(vec![2, 6]).unwrap(), &f32_vals, g2).unwrap();
+    let t_2x6_f32_g1 = Tensor::from_values(Shape::new(vec![2, 6])?, &f32_vals, g1)?;
+    let t_3x4_f32_g1 = Tensor::from_values(Shape::new(vec![3, 4])?, &f32_vals, g1)?;
+    let t_2x6_i32_g1 = Tensor::from_values(Shape::new(vec![2, 6])?, &i32_same_bits, g1)?;
+    let t_2x6_f32_g2 = Tensor::from_values(Shape::new(vec![2, 6])?, &f32_vals, g2)?;
 
     // Transposed logical view (distinct strides over identical underlying storage) refuses
     // non-contiguous reshape fail-closed and materializes to a distinct canonical digest.
-    let transposed_view = t_2x6_f32_g1.view().transpose(0, 1).expect("transpose view");
+    let transposed_view = t_2x6_f32_g1.view().transpose(0, 1)?;
     assert_eq!(transposed_view.shape().dims(), &[6, 2]);
     assert!(!transposed_view.is_c_contiguous());
     assert!(matches!(
-        transposed_view.reshape(Shape::new(vec![12]).unwrap()),
+        transposed_view.reshape(Shape::new(vec![12])?),
         Err(TensorError::NonContiguousReshape)
     ));
     assert_ne!(
         transposed_view.strides().as_slice(),
-        Strides::from_shape_row_major(transposed_view.shape())
-            .unwrap()
-            .as_slice()
+        Strides::from_shape_row_major(transposed_view.shape())?.as_slice()
     );
     let mut transposed_vals = Vec::with_capacity(12);
     for r in 0..6 {
         for c in 0..2 {
-            transposed_vals.push(transposed_view.read_element::<f32>(&[r, c]).unwrap());
+            transposed_vals.push(transposed_view.read_element::<f32>(&[r, c])?);
         }
     }
-    let t_transposed =
-        Tensor::from_values(Shape::new(vec![6, 2]).unwrap(), &transposed_vals, g1).unwrap();
+    let t_transposed = Tensor::from_values(Shape::new(vec![6, 2])?, &transposed_vals, g1)?;
 
     let digests = [
-        tensor_canonical_digest(&t_2x6_f32_g1).unwrap(),
-        tensor_canonical_digest(&t_3x4_f32_g1).unwrap(),
-        tensor_canonical_digest(&t_2x6_i32_g1).unwrap(),
-        tensor_canonical_digest(&t_2x6_f32_g2).unwrap(),
-        tensor_canonical_digest(&t_transposed).unwrap(),
+        tensor_canonical_digest(&t_2x6_f32_g1)?,
+        tensor_canonical_digest(&t_3x4_f32_g1)?,
+        tensor_canonical_digest(&t_2x6_i32_g1)?,
+        tensor_canonical_digest(&t_2x6_f32_g2)?,
+        tensor_canonical_digest(&t_transposed)?,
     ];
     let unique: BTreeSet<ContentDigest> = digests.iter().copied().collect();
     assert_eq!(
@@ -237,16 +232,14 @@ fn model_inv_003_typed_tensor_semantics() {
 
     // Quantization scheme/scale also distinguishes identical source bytes.
     let q_tensor =
-        QuantizedWeightTensor::calibrate_symmetric_i8_per_tensor("w", vec![2, 6], &f32_vals)
-            .unwrap();
+        QuantizedWeightTensor::calibrate_symmetric_i8_per_tensor("w", vec![2, 6], &f32_vals)?;
     let q_chan =
-        QuantizedWeightTensor::calibrate_symmetric_i8_per_channel("w", vec![2, 6], 0, &f32_vals)
-            .unwrap();
+        QuantizedWeightTensor::calibrate_symmetric_i8_per_channel("w", vec![2, 6], 0, &f32_vals)?;
     assert_ne!(q_tensor.packed_digest, q_chan.packed_digest);
 
     // Canonical binary framing round-trips and fails closed on every corruption class.
-    let bytes = tensor_canonical_bytes(&t_2x6_f32_g1).unwrap();
-    let decoded = decode_canonical_tensor(&bytes).expect("decode canonical");
+    let bytes = tensor_canonical_bytes(&t_2x6_f32_g1)?;
+    let decoded = decode_canonical_tensor(&bytes)?;
     assert_eq!(decoded.dtype, DType::F32);
     assert_eq!(decoded.shape.dims(), &[2, 6]);
     assert_eq!(decoded.generation, g1);
@@ -286,10 +279,11 @@ fn model_inv_003_typed_tensor_semantics() {
             unique.len()
         ),
     );
+    Ok(())
 }
 
 #[test]
-fn model_inv_004_deterministic_reference_execution() {
+fn model_inv_004_deterministic_reference_execution() -> TestResult {
     let start = Instant::now();
     let model_gen = Generation(4);
     let mut conv_attrs = AttributeMap::new();
@@ -298,7 +292,7 @@ fn model_inv_004_deterministic_reference_execution() {
     conv_attrs.insert("dilations".into(), AttrValue::IntList(vec![1, 1]));
     conv_attrs.insert("groups".into(), AttrValue::Int(1));
 
-    let make_graph = |reverse: bool| {
+    let make_graph = |reverse: bool| -> TestResult<ModelIrGraph> {
         let mut nodes = vec![
             GraphNode::new(
                 "conv0",
@@ -307,8 +301,7 @@ fn model_inv_004_deterministic_reference_execution() {
                 vec!["x".into(), "w".into(), "b".into()],
                 vec!["c0".into()],
                 conv_attrs.clone(),
-            )
-            .unwrap(),
+            )?,
             GraphNode::new(
                 "silu0",
                 OpCode::Silu,
@@ -316,52 +309,35 @@ fn model_inv_004_deterministic_reference_execution() {
                 vec!["c0".into()],
                 vec!["y".into()],
                 AttributeMap::new(),
-            )
-            .unwrap(),
+            )?,
         ];
         if reverse {
             nodes.reverse();
         }
-        ModelIrGraph::new_validated(
+        Ok(ModelIrGraph::new_validated(
             "graph:model_inv_004",
             ModelIrVersion::V2,
             model_gen,
             vec![
-                TensorPort::new(
-                    "x",
-                    DType::F32,
-                    Shape::new(vec![1, 4, 6, 6]).unwrap(),
-                    model_gen,
-                )
-                .unwrap(),
-                TensorPort::new(
-                    "w",
-                    DType::F32,
-                    Shape::new(vec![8, 4, 3, 3]).unwrap(),
-                    model_gen,
-                )
-                .unwrap(),
-                TensorPort::new("b", DType::F32, Shape::new(vec![8]).unwrap(), model_gen).unwrap(),
+                TensorPort::new("x", DType::F32, Shape::new(vec![1, 4, 6, 6])?, model_gen)?,
+                TensorPort::new("w", DType::F32, Shape::new(vec![8, 4, 3, 3])?, model_gen)?,
+                TensorPort::new("b", DType::F32, Shape::new(vec![8])?, model_gen)?,
             ],
-            vec![
-                TensorPort::new(
-                    "y",
-                    DType::F32,
-                    Shape::new(vec![1, 8, 6, 6]).unwrap(),
-                    model_gen,
-                )
-                .unwrap(),
-            ],
+            vec![TensorPort::new(
+                "y",
+                DType::F32,
+                Shape::new(vec![1, 8, 6, 6])?,
+                model_gen,
+            )?],
             nodes,
-        )
-        .unwrap()
+        )?)
     };
 
-    let g_fwd = make_graph(false);
-    let g_rev = make_graph(true);
+    let g_fwd = make_graph(false)?;
+    let g_rev = make_graph(true)?;
     assert_eq!(
-        encode_canonical_model_ir(&g_fwd).unwrap(),
-        encode_canonical_model_ir(&g_rev).unwrap()
+        encode_canonical_model_ir(&g_fwd)?,
+        encode_canonical_model_ir(&g_rev)?
     );
 
     let x_vals: Vec<f32> = (0..144).map(|i| ((i % 11) as f32 - 5.0) * 0.125).collect();
@@ -373,11 +349,9 @@ fn model_inv_004_deterministic_reference_execution() {
     consts.insert("w".into(), w_vals.clone());
     consts.insert("b".into(), b_vals.clone());
 
-    let x_t =
-        Tensor::from_values(Shape::new(vec![1, 4, 6, 6]).unwrap(), &x_vals, model_gen).unwrap();
-    let w_t =
-        Tensor::from_values(Shape::new(vec![8, 4, 3, 3]).unwrap(), &w_vals, model_gen).unwrap();
-    let b_t = Tensor::from_values(Shape::new(vec![8]).unwrap(), &b_vals, model_gen).unwrap();
+    let x_t = Tensor::from_values(Shape::new(vec![1, 4, 6, 6])?, &x_vals, model_gen)?;
+    let w_t = Tensor::from_values(Shape::new(vec![8, 4, 3, 3])?, &w_vals, model_gen)?;
+    let b_t = Tensor::from_values(Shape::new(vec![8])?, &b_vals, model_gen)?;
 
     let cx = ScalarExecCx::new();
     let s1 = ScalarExecutor::run(
@@ -385,64 +359,55 @@ fn model_inv_004_deterministic_reference_execution() {
         &[("x", x_t.clone()), ("w", w_t.clone()), ("b", b_t.clone())],
         ExecBudget::unlimited(),
         &cx,
-    )
-    .unwrap();
+    )?;
     let s2 = ScalarExecutor::run(
         &g_rev,
         &[("x", x_t.clone()), ("w", w_t), ("b", b_t)],
         ExecBudget::unlimited(),
         &cx,
-    )
-    .unwrap();
+    )?;
     let s1_bits: Vec<u32> = s1
         .get_output("y")
-        .unwrap()
-        .to_vec::<f32>()
-        .unwrap()
+        .ok_or("missing output y")?
+        .to_vec::<f32>()?
         .into_iter()
         .map(f32::to_bits)
         .collect();
     let s2_bits: Vec<u32> = s2
         .get_output("y")
-        .unwrap()
-        .to_vec::<f32>()
-        .unwrap()
+        .ok_or("missing output y")?
+        .to_vec::<f32>()?
         .into_iter()
         .map(f32::to_bits)
         .collect();
     assert_eq!(s1_bits, s2_bits);
 
     // ArenaSlotPlan + StaticDispatchReceipt + OptimizedGraph (1, 2, 4 threads) are deterministic.
-    let mp1 = MemoryPlan::compile(&g_fwd, MemoryPlanLimits::default()).unwrap();
-    let mp2 = MemoryPlan::compile(&g_rev, MemoryPlanLimits::default()).unwrap();
+    let mp1 = MemoryPlan::compile(&g_fwd, MemoryPlanLimits::default())?;
+    let mp2 = MemoryPlan::compile(&g_rev, MemoryPlanLimits::default())?;
     let scratch = vec![0_usize; mp1.steps().len()];
-    let a1 = ArenaSlotPlan::compile(&mp1, &scratch, ArenaPlanConfig::default()).unwrap();
-    let a2 = ArenaSlotPlan::compile(&mp2, &scratch, ArenaPlanConfig::default()).unwrap();
+    let a1 = ArenaSlotPlan::compile(&mp1, &scratch, ArenaPlanConfig::default())?;
+    let a2 = ArenaSlotPlan::compile(&mp2, &scratch, ArenaPlanConfig::default())?;
     assert_eq!(a1.digest(), a2.digest());
 
-    let p1 = OptimizedGraph::prepare(&g_fwd, &consts, &cx).unwrap();
-    let p2 = OptimizedGraph::prepare(&g_rev, &consts, &cx).unwrap();
+    let p1 = OptimizedGraph::prepare(&g_fwd, &consts, &cx)?;
+    let p2 = OptimizedGraph::prepare(&g_rev, &consts, &cx)?;
     assert_eq!(p1.decision_path_digest(), p2.decision_path_digest());
     assert_ne!(
         p1.decision_path_digest(),
-        StaticDispatchReceipt::for_scalar_reference(&g_fwd)
-            .unwrap()
-            .decision_path_digest()
+        StaticDispatchReceipt::for_scalar_reference(&g_fwd)?.decision_path_digest()
     );
     for t in [1_usize, 2, 4] {
-        let (out, _) = p1
-            .run_threaded(
-                &[("x", x_t.clone())],
-                ExecBudget::unlimited(),
-                ExecThreads::new(t).unwrap(),
-                &cx,
-            )
-            .unwrap();
+        let (out, _) = p1.run_threaded(
+            &[("x", x_t.clone())],
+            ExecBudget::unlimited(),
+            ExecThreads::new(t)?,
+            &cx,
+        )?;
         let bits: Vec<u32> = out
             .get_output("y")
-            .unwrap()
-            .to_vec::<f32>()
-            .unwrap()
+            .ok_or("missing output y")?
+            .to_vec::<f32>()?
             .into_iter()
             .map(f32::to_bits)
             .collect();
@@ -456,8 +421,8 @@ fn model_inv_004_deterministic_reference_execution() {
         operator_label: "conv0".into(),
         tensor_name: "y".into(),
         model_id: "model_inv_004".into(),
-        graph_digest: compute_model_ir_digest(&g_fwd).unwrap(),
-        input_digest: x_t.content_digest().unwrap(),
+        graph_digest: compute_model_ir_digest(&g_fwd)?,
+        input_digest: x_t.content_digest()?,
         oracle_tuple: OracleTupleIdentity {
             engine: OracleEngineKind::PyTorchCpu,
             engine_version: "unavailable".into(),
@@ -481,10 +446,9 @@ fn model_inv_004_deterministic_reference_execution() {
             shape: vec![1, 8, 6, 6],
             values_f32_bits: s1_bits,
         },
-    )
-    .unwrap();
+    )?;
     assert_eq!(unex.classification, OracleClassification::Unexercised);
-    let camp = DifferentialCampaignReceipt::seal("inv004_unavail", vec![unex]).unwrap();
+    let camp = DifferentialCampaignReceipt::seal("inv004_unavail", vec![unex])?;
     assert_eq!(camp.verdict, CampaignVerdict::IncompleteUnexercised);
 
     emit_caplog(
@@ -495,10 +459,11 @@ fn model_inv_004_deterministic_reference_execution() {
             p1.decision_path_digest()
         ),
     );
+    Ok(())
 }
 
 #[test]
-fn model_inv_005_outputs_are_derived_evidence() {
+fn model_inv_005_outputs_are_derived_evidence() -> TestResult {
     let start = Instant::now();
     // 1. Epistemic provenance classes distinguish Observed source evidence from Derived/Predicted cognition.
     assert_ne!(ProvenanceClass::Observed, ProvenanceClass::Derived);
@@ -507,32 +472,34 @@ fn model_inv_005_outputs_are_derived_evidence() {
     assert_ne!(KnowledgeState::Estimated, KnowledgeState::Unknown);
 
     // 2. Model qualification and shadow outputs NEVER grant activation/effect authority!
-    let mut mgr = ModelLifecycleManager::new(LifecyclePolicy::default()).unwrap();
+    let mut mgr = ModelLifecycleManager::new(LifecyclePolicy::default())?;
     let g = ModelIrGraph::builder("graph:inv005", Generation::from_u64(1))
-        .add_input(
-            TensorPort::new("x", DType::F32, Shape::new(vec![4]).unwrap(), Generation(1)).unwrap(),
-        )
-        .add_output(
-            TensorPort::new("y", DType::F32, Shape::new(vec![4]).unwrap(), Generation(1)).unwrap(),
-        )
-        .add_node(
-            GraphNode::new(
-                "r0",
-                OpCode::Relu,
-                "relu",
-                vec!["x".into()],
-                vec!["y".into()],
-                AttributeMap::new(),
-            )
-            .unwrap(),
-        )
-        .build_and_validate()
-        .unwrap();
+        .add_input(TensorPort::new(
+            "x",
+            DType::F32,
+            Shape::new(vec![4])?,
+            Generation(1),
+        )?)
+        .add_output(TensorPort::new(
+            "y",
+            DType::F32,
+            Shape::new(vec![4])?,
+            Generation(1),
+        )?)
+        .add_node(GraphNode::new(
+            "r0",
+            OpCode::Relu,
+            "relu",
+            vec!["x".into()],
+            vec!["y".into()],
+            AttributeMap::new(),
+        )?)
+        .build_and_validate()?;
     let desc = ModelGenerationDescriptor {
-        generation: ModelGeneration::parse("model:inv005:v1").unwrap(),
+        generation: ModelGeneration::parse("model:inv005:v1")?,
         sequence_order: 1,
         model_root: ContentDigest::sha256(b"pkg:inv005:v1"),
-        ir_digest: compute_model_ir_digest(&g).unwrap(),
+        ir_digest: compute_model_ir_digest(&g)?,
         ir_generation: g.generation(),
         preprocess_generation: Generation(1),
         calibration_generation: Some(Generation(1)),
@@ -543,7 +510,7 @@ fn model_inv_005_outputs_are_derived_evidence() {
         numeric_contract: "numeric:f32-bit-exact".into(),
     };
 
-    mgr.stage_generation(desc.clone(), TimestampNs(10)).unwrap();
+    mgr.stage_generation(desc.clone(), TimestampNs(10))?;
     mgr.verify_generation(
         &desc.generation,
         &g,
@@ -554,28 +521,25 @@ fn model_inv_005_outputs_are_derived_evidence() {
             offline_only_verified: true,
         },
         TimestampNs(11),
-    )
-    .unwrap();
-    let qual = mgr
-        .qualify_generation(
-            &desc.generation,
-            QualificationReport {
-                suite_digest: ContentDigest::sha256(b"suite:inv005"),
-                contract_basis_digest: ContentDigest::sha256(b"basis:v1"),
-                passed_cases: 10,
-                failed_cases: 0,
-                abstained_cases: 0,
-                quarantined_cases: 0,
-                max_observed_pressure: ResourcePressure::Nominal,
-            },
-            TimestampNs(12),
-        )
-        .unwrap();
+    )?;
+    let qual = mgr.qualify_generation(
+        &desc.generation,
+        QualificationReport {
+            suite_digest: ContentDigest::sha256(b"suite:inv005"),
+            contract_basis_digest: ContentDigest::sha256(b"basis:v1"),
+            passed_cases: 10,
+            failed_cases: 0,
+            abstained_cases: 0,
+            quarantined_cases: 0,
+            max_observed_pressure: ResourcePressure::Nominal,
+        },
+        TimestampNs(12),
+    )?;
     assert!(!qual.grants_activation_authority);
     assert!(mgr.reader_snapshot().is_none());
 
     // Highest-loss violation: trying to activate with wrong/missing effect capability fails closed!
-    mgr.start_shadow(&desc.generation, TimestampNs(13)).unwrap();
+    mgr.start_shadow(&desc.generation, TimestampNs(13))?;
     let inv_spec = ModelInvocationSpec {
         model_root: desc.model_root,
         preprocess_generation: desc.preprocess_generation,
@@ -588,13 +552,12 @@ fn model_inv_005_outputs_are_derived_evidence() {
         }],
         max_nodes: 8,
     };
-    let receipt = execute(&g, &prepare(&g, &inv_spec).unwrap()).unwrap();
+    let receipt = execute(&g, &prepare(&g, &inv_spec)?)?;
     assert!(matches!(
         receipt.outcome,
         InvocationOutcome::Completed { .. }
     ));
-    mgr.record_shadow_run(&desc.generation, &receipt, None, TimestampNs(14))
-        .unwrap();
+    mgr.record_shadow_run(&desc.generation, &receipt, None, TimestampNs(14))?;
     // Shadow run does NOT auto-activate!
     assert_eq!(
         mgr.record(&desc.generation).map(|r| r.stage),
@@ -603,11 +566,11 @@ fn model_inv_005_outputs_are_derived_evidence() {
     assert!(mgr.reader_snapshot().is_none());
 
     // Unauthorized capability (read-only / cognitive capability) MUST fail closed on prepare_activation.
-    let bad_auth = EffectAuthority::new("agent:vlm", "CAP-AGENT-QUERY-001", Some(1)).unwrap();
+    let bad_auth = EffectAuthority::new("agent:vlm", "CAP-AGENT-QUERY-001", Some(1))?;
     assert!(matches!(
         mgr.prepare_activation(
             TransitionRequest {
-                operation_id: OperationId::parse("op:bad-activate").unwrap(),
+                operation_id: OperationId::parse("op:bad-activate")?,
                 target_generation: desc.generation.clone(),
                 contract_basis_digest: ContentDigest::sha256(b"basis:v1"),
                 authority: bad_auth,
@@ -624,8 +587,7 @@ fn model_inv_005_outputs_are_derived_evidence() {
         "w",
         vec![4],
         &[1.0, -1.0, 0.5, -0.5],
-    )
-    .unwrap();
+    )?;
     let q_gen = QuantizedModelGeneration::seal(
         desc.model_root,
         Generation(1),
@@ -633,8 +595,7 @@ fn model_inv_005_outputs_are_derived_evidence() {
         vec![w_q],
         BTreeSet::from([OpCode::Softmax]),
         vec!["quant-i8.v1".into()],
-    )
-    .unwrap();
+    )?;
     let cal_rec = QuantizationCalibrationReceipt::evaluate_and_seal(
         &q_gen,
         ContentDigest::sha256(b"cal"),
@@ -652,8 +613,7 @@ fn model_inv_005_outputs_are_derived_evidence() {
             throughput_gain_bps: 2_000,
         },
         QuantQualityGate::default(),
-    )
-    .unwrap();
+    )?;
     assert_eq!(cal_rec.decision, QuantActivationDecision::AdmittedForShadow);
 
     emit_caplog(
@@ -661,40 +621,43 @@ fn model_inv_005_outputs_are_derived_evidence() {
         start.elapsed().as_millis(),
         "{\"invariant\":\"MODEL-INV-005\",\"qual_grants_authority\":false,\"shadow_auto_activate\":false,\"unauthorized_activate_refused\":true}",
     );
+    Ok(())
 }
 
 #[test]
-fn model_inv_007_no_runtime_download_or_code_execution() {
+fn model_inv_007_no_runtime_download_or_code_execution() -> TestResult {
     let start = Instant::now();
     // 1. ModelLifecycleManager refuses floating mutable "latest" aliases unconditionally,
     //    refuses verification unless offline_only_verified, license_approved, and profile_approved
     //    are ALL true, and refuses tampered IR digests!
-    let mut mgr = ModelLifecycleManager::new(LifecyclePolicy::default()).unwrap();
+    let mut mgr = ModelLifecycleManager::new(LifecyclePolicy::default())?;
     let g = ModelIrGraph::builder("graph:inv007", Generation::from_u64(7))
-        .add_input(
-            TensorPort::new("x", DType::F32, Shape::new(vec![4]).unwrap(), Generation(7)).unwrap(),
-        )
-        .add_output(
-            TensorPort::new("y", DType::F32, Shape::new(vec![4]).unwrap(), Generation(7)).unwrap(),
-        )
-        .add_node(
-            GraphNode::new(
-                "s0",
-                OpCode::Sigmoid,
-                "sig",
-                vec!["x".into()],
-                vec!["y".into()],
-                AttributeMap::new(),
-            )
-            .unwrap(),
-        )
-        .build_and_validate()
-        .unwrap();
+        .add_input(TensorPort::new(
+            "x",
+            DType::F32,
+            Shape::new(vec![4])?,
+            Generation(7),
+        )?)
+        .add_output(TensorPort::new(
+            "y",
+            DType::F32,
+            Shape::new(vec![4])?,
+            Generation(7),
+        )?)
+        .add_node(GraphNode::new(
+            "s0",
+            OpCode::Sigmoid,
+            "sig",
+            vec!["x".into()],
+            vec!["y".into()],
+            AttributeMap::new(),
+        )?)
+        .build_and_validate()?;
     let desc = ModelGenerationDescriptor {
-        generation: ModelGeneration::parse("model:inv007:v1").unwrap(),
+        generation: ModelGeneration::parse("model:inv007:v1")?,
         sequence_order: 1,
         model_root: ContentDigest::sha256(b"pkg:inv007:v1"),
-        ir_digest: compute_model_ir_digest(&g).unwrap(),
+        ir_digest: compute_model_ir_digest(&g)?,
         ir_generation: g.generation(),
         preprocess_generation: Generation(7),
         calibration_generation: None,
@@ -721,7 +684,7 @@ fn model_inv_007_no_runtime_download_or_code_execution() {
             }
         }
     }
-    mgr.stage_generation(desc.clone(), TimestampNs(10)).unwrap();
+    mgr.stage_generation(desc.clone(), TimestampNs(10))?;
 
     // Highest-loss violation: offline_only_verified == false MUST fail closed!
     assert!(matches!(
@@ -757,30 +720,31 @@ fn model_inv_007_no_runtime_download_or_code_execution() {
     // 3. Unsupported future IR version / arbitrary unverified code path refused fail-closed.
     let bad_ver_graph = ModelIrGraph::new(
         "graph:inv007_v99",
-        ModelIrVersion::Unsupported(UnsupportedVersion::new(99).unwrap()),
+        ModelIrVersion::Unsupported(UnsupportedVersion::new(99)?),
         Generation(7),
-        vec![
-            TensorPort::new("x", DType::F32, Shape::new(vec![4]).unwrap(), Generation(7)).unwrap(),
-        ],
-        vec![
-            TensorPort::new("y", DType::F32, Shape::new(vec![4]).unwrap(), Generation(7)).unwrap(),
-        ],
-        vec![
-            GraphNode::new(
-                "r0",
-                OpCode::Relu,
-                "relu",
-                vec!["x".into()],
-                vec!["y".into()],
-                AttributeMap::new(),
-            )
-            .unwrap(),
-        ],
-    )
-    .unwrap();
+        vec![TensorPort::new(
+            "x",
+            DType::F32,
+            Shape::new(vec![4])?,
+            Generation(7),
+        )?],
+        vec![TensorPort::new(
+            "y",
+            DType::F32,
+            Shape::new(vec![4])?,
+            Generation(7),
+        )?],
+        vec![GraphNode::new(
+            "r0",
+            OpCode::Relu,
+            "relu",
+            vec!["x".into()],
+            vec!["y".into()],
+            AttributeMap::new(),
+        )?],
+    )?;
     let cx = ScalarExecCx::new();
-    let x_t =
-        Tensor::from_values(Shape::new(vec![4]).unwrap(), &[1.0_f32; 4], Generation(7)).unwrap();
+    let x_t = Tensor::from_values(Shape::new(vec![4])?, &[1.0_f32; 4], Generation(7))?;
     assert!(matches!(
         ScalarExecutor::run(&bad_ver_graph, &[("x", x_t)], ExecBudget::unlimited(), &cx),
         Err(ExecError::UnsupportedVersion { actual: 99, .. })
@@ -795,10 +759,11 @@ fn model_inv_007_no_runtime_download_or_code_execution() {
         start.elapsed().as_millis(),
         "{\"invariant\":\"MODEL-INV-007\",\"latest_alias_refused\":true,\"non_offline_refused\":true,\"unapproved_license_refused\":true,\"unsupported_ir_refused\":true}",
     );
+    Ok(())
 }
 
 #[test]
-fn model_inv_009_optimization_is_semantics_preserving() {
+fn model_inv_009_optimization_is_semantics_preserving() -> TestResult {
     let start = Instant::now();
     let model_gen = Generation(9);
     // 1. Packed/tiled + threaded OptimizedGraph matches ScalarExecutor bit-for-bit (0 ULP).
@@ -815,31 +780,16 @@ fn model_inv_009_optimization_is_semantics_preserving() {
         ModelIrVersion::V2,
         model_gen,
         vec![
-            TensorPort::new(
-                "x",
-                DType::F32,
-                Shape::new(vec![1, 4, 5, 5]).unwrap(),
-                model_gen,
-            )
-            .unwrap(),
-            TensorPort::new(
-                "w",
-                DType::F32,
-                Shape::new(vec![6, 4, 3, 3]).unwrap(),
-                model_gen,
-            )
-            .unwrap(),
-            TensorPort::new("b", DType::F32, Shape::new(vec![6]).unwrap(), model_gen).unwrap(),
+            TensorPort::new("x", DType::F32, Shape::new(vec![1, 4, 5, 5])?, model_gen)?,
+            TensorPort::new("w", DType::F32, Shape::new(vec![6, 4, 3, 3])?, model_gen)?,
+            TensorPort::new("b", DType::F32, Shape::new(vec![6])?, model_gen)?,
         ],
-        vec![
-            TensorPort::new(
-                "y",
-                DType::F32,
-                Shape::new(vec![1, 6, 5, 5]).unwrap(),
-                model_gen,
-            )
-            .unwrap(),
-        ],
+        vec![TensorPort::new(
+            "y",
+            DType::F32,
+            Shape::new(vec![1, 6, 5, 5])?,
+            model_gen,
+        )?],
         vec![
             GraphNode::new(
                 "conv0",
@@ -848,8 +798,7 @@ fn model_inv_009_optimization_is_semantics_preserving() {
                 vec!["x".into(), "w".into(), "b".into()],
                 vec!["c0".into()],
                 conv_attrs,
-            )
-            .unwrap(),
+            )?,
             GraphNode::new(
                 "silu0",
                 OpCode::Silu,
@@ -857,8 +806,7 @@ fn model_inv_009_optimization_is_semantics_preserving() {
                 vec!["c0".into()],
                 vec!["s0".into()],
                 AttributeMap::new(),
-            )
-            .unwrap(),
+            )?,
             GraphNode::new(
                 "sm0",
                 OpCode::Softmax,
@@ -866,11 +814,9 @@ fn model_inv_009_optimization_is_semantics_preserving() {
                 vec!["s0".into()],
                 vec!["y".into()],
                 sm_attrs,
-            )
-            .unwrap(),
+            )?,
         ],
-    )
-    .unwrap();
+    )?;
 
     let x_vals: Vec<f32> = (0..100).map(|i| ((i % 9) as f32 - 4.0) * 0.15).collect();
     let w_vals: Vec<f32> = (0..6 * 4 * 9)
@@ -881,11 +827,9 @@ fn model_inv_009_optimization_is_semantics_preserving() {
     consts.insert("w".into(), w_vals.clone());
     consts.insert("b".into(), b_vals.clone());
 
-    let x_t =
-        Tensor::from_values(Shape::new(vec![1, 4, 5, 5]).unwrap(), &x_vals, model_gen).unwrap();
-    let w_t =
-        Tensor::from_values(Shape::new(vec![6, 4, 3, 3]).unwrap(), &w_vals, model_gen).unwrap();
-    let b_t = Tensor::from_values(Shape::new(vec![6]).unwrap(), &b_vals, model_gen).unwrap();
+    let x_t = Tensor::from_values(Shape::new(vec![1, 4, 5, 5])?, &x_vals, model_gen)?;
+    let w_t = Tensor::from_values(Shape::new(vec![6, 4, 3, 3])?, &w_vals, model_gen)?;
+    let b_t = Tensor::from_values(Shape::new(vec![6])?, &b_vals, model_gen)?;
 
     let cx = ScalarExecCx::new();
     let scalar_out = ScalarExecutor::run(
@@ -893,32 +837,27 @@ fn model_inv_009_optimization_is_semantics_preserving() {
         &[("x", x_t.clone()), ("w", w_t), ("b", b_t)],
         ExecBudget::unlimited(),
         &cx,
-    )
-    .unwrap();
+    )?;
     let scalar_bits: Vec<u32> = scalar_out
         .get_output("y")
-        .unwrap()
-        .to_vec::<f32>()
-        .unwrap()
+        .ok_or("missing output y")?
+        .to_vec::<f32>()?
         .into_iter()
         .map(f32::to_bits)
         .collect();
 
-    let opt = OptimizedGraph::prepare(&g, &consts, &cx).unwrap();
+    let opt = OptimizedGraph::prepare(&g, &consts, &cx)?;
     for threads in [1_usize, 2, 4] {
-        let (opt_out, _) = opt
-            .run_threaded(
-                &[("x", x_t.clone())],
-                ExecBudget::unlimited(),
-                ExecThreads::new(threads).unwrap(),
-                &cx,
-            )
-            .unwrap();
+        let (opt_out, _) = opt.run_threaded(
+            &[("x", x_t.clone())],
+            ExecBudget::unlimited(),
+            ExecThreads::new(threads)?,
+            &cx,
+        )?;
         let opt_bits: Vec<u32> = opt_out
             .get_output("y")
-            .unwrap()
-            .to_vec::<f32>()
-            .unwrap()
+            .ok_or("missing output y")?
+            .to_vec::<f32>()?
             .into_iter()
             .map(f32::to_bits)
             .collect();
@@ -928,7 +867,7 @@ fn model_inv_009_optimization_is_semantics_preserving() {
     // 2. Quantized weight-only matmul matches FP32 reference within declared numeric tolerance.
     let a: Vec<f32> = (0..16).map(|i| (i as f32 - 7.5) * 0.1).collect(); // [4, 4]
     let b: Vec<f32> = (0..16).map(|i| ((i % 5) as f32 - 2.0) * 0.25).collect(); // [4, 4]
-    let mut fp32_ref = vec![0.0_f32; 16];
+    let mut fp32_ref = [0.0_f32; 16];
     for r in 0..4 {
         for c in 0..4 {
             let mut acc = 0.0_f32;
@@ -938,10 +877,8 @@ fn model_inv_009_optimization_is_semantics_preserving() {
             fp32_ref[r * 4 + c] = acc;
         }
     }
-    let q_b = QuantizedWeightTensor::calibrate_symmetric_i8_per_tensor("b", vec![4, 4], &b)
-        .expect("quantize b");
-    let q_out = quantized_matmul_f32_weight_only(&a, 4, 4, &q_b, 4, AccumulatorDType::F32)
-        .expect("quantized matmul");
+    let q_b = QuantizedWeightTensor::calibrate_symmetric_i8_per_tensor("b", vec![4, 4], &b)?;
+    let q_out = quantized_matmul_f32_weight_only(&a, 4, 4, &q_b, 4, AccumulatorDType::F32)?;
     let max_abs_err = fp32_ref
         .iter()
         .zip(&q_out)
@@ -961,8 +898,7 @@ fn model_inv_009_optimization_is_semantics_preserving() {
         vec![q_b],
         BTreeSet::from([OpCode::Softmax]),
         vec!["quant-i8.v1".into()],
-    )
-    .unwrap();
+    )?;
     let refused = QuantizationCalibrationReceipt::evaluate_and_seal(
         &q_gen,
         ContentDigest::sha256(b"cal:inv009"),
@@ -980,8 +916,7 @@ fn model_inv_009_optimization_is_semantics_preserving() {
             throughput_gain_bps: 10_000, // +100% throughput CANNOT excuse regression!
         },
         QuantQualityGate::default(),
-    )
-    .unwrap();
+    )?;
     assert!(matches!(
         refused.decision,
         QuantActivationDecision::RejectedQualityRegression { ref failed_gates }
@@ -997,8 +932,8 @@ fn model_inv_009_optimization_is_semantics_preserving() {
         operator_label: "conv0+silu0+sm0".into(),
         tensor_name: "y".into(),
         model_id: "model_inv_009".into(),
-        graph_digest: compute_model_ir_digest(&g).unwrap(),
-        input_digest: x_t.content_digest().unwrap(),
+        graph_digest: compute_model_ir_digest(&g)?,
+        input_digest: x_t.content_digest()?,
         oracle_tuple: OracleTupleIdentity {
             engine: OracleEngineKind::ScalarRustReference,
             engine_version: "scalar-ref.v1".into(),
@@ -1023,10 +958,9 @@ fn model_inv_009_optimization_is_semantics_preserving() {
             shape: vec![1, 6, 5, 5],
             values_f32_bits: bad_bits,
         },
-    )
-    .unwrap();
+    )?;
     assert_eq!(div.classification, OracleClassification::Diverge);
-    let camp = DifferentialCampaignReceipt::seal("inv009_drift", vec![div]).unwrap();
+    let camp = DifferentialCampaignReceipt::seal("inv009_drift", vec![div])?;
     assert_eq!(camp.verdict, CampaignVerdict::Diverged);
 
     emit_caplog(
@@ -1036,4 +970,5 @@ fn model_inv_009_optimization_is_semantics_preserving() {
             "{{\"invariant\":\"MODEL-INV-009\",\"opt_threads_bit_identical\":true,\"quant_max_abs_err\":{max_abs_err:.6},\"throughput_regression_refused\":true,\"injected_drift_caught\":true}}"
         ),
     );
+    Ok(())
 }

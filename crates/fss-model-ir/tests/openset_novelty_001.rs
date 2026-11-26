@@ -353,8 +353,8 @@ fn openset_novelty_refuses_generation_mixing_invalidation_ttl_expiry_privacy_lea
             exemplars.clone(),
             &other_prop_auth
         )
-        .unwrap_err(),
-        NoveltyError::PrivacyDomainMismatch
+        .err(),
+        Some(NoveltyError::PrivacyDomainMismatch)
     );
 
     // 2. Floating 'latest' baseline generation rejected fail-closed!
@@ -389,10 +389,8 @@ fn openset_novelty_refuses_generation_mixing_invalidation_ttl_expiry_privacy_lea
         is_incident_critical: false,
     };
     assert_eq!(
-        engine
-            .evaluate_candidate(&wrong_gen_input, &auth)
-            .unwrap_err(),
-        NoveltyError::EmbeddingGenerationMismatch
+        engine.evaluate_candidate(&wrong_gen_input, &auth),
+        Err(NoveltyError::EmbeddingGenerationMismatch)
     );
 
     // 4. Valid candidate + exact idempotent replay + conflicting idempotency key refusal!
@@ -466,14 +464,16 @@ fn openset_novelty_refuses_generation_mixing_invalidation_ttl_expiry_privacy_lea
         ..valid_in.clone()
     };
     assert_eq!(
-        engine.evaluate_candidate(&expired_in, &auth).unwrap_err(),
-        NoveltyError::BaselineExpired
+        engine.evaluate_candidate(&expired_in, &auth),
+        Err(NoveltyError::BaselineExpired)
     );
     assert_eq!(engine.state(), NoveltyEngineState::BaselineInvalidated);
     // Attempting reuse after invalidation MUST stay refused!
     assert_eq!(
-        engine.evaluate_candidate(&valid_in, &auth).unwrap_err(),
-        NoveltyError::BaselineInvalidated(BaselineDriftStatus::TtlExpired)
+        engine.evaluate_candidate(&valid_in, &auth),
+        Err(NoveltyError::BaselineInvalidated(
+            BaselineDriftStatus::TtlExpired
+        ))
     );
 
     // 7. Rolling baseline drift invalidation on a fresh engine when all inputs are maximally shifted!
@@ -498,10 +498,10 @@ fn openset_novelty_refuses_generation_mixing_invalidation_ttl_expiry_privacy_lea
         ..valid_in.clone()
     };
     assert_eq!(
-        drift_engine
-            .evaluate_candidate(&drift_5, &auth)
-            .unwrap_err(),
-        NoveltyError::BaselineInvalidated(BaselineDriftStatus::DriftInvalidated)
+        drift_engine.evaluate_candidate(&drift_5, &auth),
+        Err(NoveltyError::BaselineInvalidated(
+            BaselineDriftStatus::DriftInvalidated
+        ))
     );
     assert_eq!(
         drift_engine.drift_status(),
@@ -518,10 +518,10 @@ fn openset_novelty_refuses_generation_mixing_invalidation_ttl_expiry_privacy_lea
         ..valid_in
     };
     assert_eq!(
-        mode_engine
-            .evaluate_candidate(&changed_mode, &auth)
-            .unwrap_err(),
-        NoveltyError::BaselineInvalidated(BaselineDriftStatus::DeploymentChanged)
+        mode_engine.evaluate_candidate(&changed_mode, &auth),
+        Err(NoveltyError::BaselineInvalidated(
+            BaselineDriftStatus::DeploymentChanged
+        ))
     );
 
     let audit = engine.drain(&auth)?;
@@ -587,8 +587,8 @@ fn openset_novelty_checkpoint_recovery_cancel_quarantine_and_distance_properties
     let last_idx = tampered.len() - 1;
     tampered[last_idx] ^= 0xAA;
     assert_eq!(
-        OpenSetNoveltyCheckpoint::decode_canonical(&tampered).unwrap_err(),
-        NoveltyError::CorruptCheckpoint
+        OpenSetNoveltyCheckpoint::decode_canonical(&tampered),
+        Err(NoveltyError::CorruptCheckpoint)
     );
 
     let mut restored = OpenSetNoveltyEngine::restore_from_checkpoint(
@@ -619,8 +619,10 @@ fn openset_novelty_checkpoint_recovery_cancel_quarantine_and_distance_properties
     let q_audit = restored.quarantine(&auth)?;
     assert_eq!(q_audit.terminal_state, NoveltyEngineState::Quarantined);
     assert_eq!(
-        restored.drain(&auth).unwrap_err(),
-        NoveltyError::InvalidLifecycleState(NoveltyEngineState::Quarantined)
+        restored.drain(&auth),
+        Err(NoveltyError::InvalidLifecycleState(
+            NoveltyEngineState::Quarantined
+        ))
     );
 
     emit_caplog(

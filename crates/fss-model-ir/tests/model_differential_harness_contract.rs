@@ -41,6 +41,8 @@ const YOLOX_CONFORMANCE_FIXTURE: &str =
 
 const MODEL_GEN: Generation = Generation(144);
 
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
 fn emit_caplog(step: &str, duration_ms: u128, summary_json: &str) {
     println!(
         "CAPLOG {{\"step\":\"{step}\",\"verdict\":\"pass\",\"exit\":0,\"duration_ms\":{duration_ms},\"expected\":{summary_json},\"observed\":{summary_json}}}"
@@ -57,8 +59,13 @@ fn sha256_f32_slices(slices: &[&[f32]]) -> ContentDigest {
     ContentDigest::sha256(&raw)
 }
 
-fn port(name: &str, dims: &[usize]) -> TensorPort {
-    TensorPort::new(name, DType::F32, Shape::new(dims).unwrap(), MODEL_GEN).unwrap()
+fn port(name: &str, dims: &[usize]) -> TestResult<TensorPort> {
+    Ok(TensorPort::new(
+        name,
+        DType::F32,
+        Shape::new(dims)?,
+        MODEL_GEN,
+    )?)
 }
 
 fn attrs(pairs: &[(&str, AttrValue)]) -> AttributeMap {
@@ -76,7 +83,7 @@ struct OpCase {
     const_inputs: Vec<&'static str>,
 }
 
-fn build_all_23_operator_cases() -> Vec<OpCase> {
+fn build_all_23_operator_cases() -> TestResult<Vec<OpCase>> {
     let x_c: Vec<f32> = (0..32).map(|i| ((i % 7) as f32 - 3.0) * 0.25).collect();
     let w_c: Vec<f32> = (0..54).map(|i| ((i % 5) as f32 - 2.0) * 0.125).collect();
     let b_c: Vec<f32> = vec![0.1, -0.2, 0.05];
@@ -108,29 +115,26 @@ fn build_all_23_operator_cases() -> Vec<OpCase> {
                   in_ports: Vec<TensorPort>,
                   out_port: TensorPort,
                   in_names: &[&str],
-                  a: AttributeMap| {
-        ModelIrGraph::new_validated(
+                  a: AttributeMap|
+     -> TestResult<ModelIrGraph> {
+        Ok(ModelIrGraph::new_validated(
             format!("graph:diff:{id}"),
             ver,
             MODEL_GEN,
             in_ports,
             vec![out_port],
-            vec![
-                GraphNode::new(
-                    "n0",
-                    op,
-                    id,
-                    in_names.iter().map(|s| (*s).to_owned()).collect(),
-                    vec!["y".to_owned()],
-                    a,
-                )
-                .unwrap(),
-            ],
-        )
-        .unwrap()
+            vec![GraphNode::new(
+                "n0",
+                op,
+                id,
+                in_names.iter().map(|s| (*s).to_owned()).collect(),
+                vec!["y".to_owned()],
+                a,
+            )?],
+        )?)
     };
 
-    vec![
+    Ok(vec![
         OpCase {
             case_id: "op_conv2d_3x3_pad1",
             op: OpCode::Conv2d,
@@ -139,11 +143,11 @@ fn build_all_23_operator_cases() -> Vec<OpCase> {
                 ModelIrVersion::V1,
                 OpCode::Conv2d,
                 vec![
-                    port("x", &[1, 2, 4, 4]),
-                    port("w", &[3, 2, 3, 3]),
-                    port("b", &[3]),
+                    port("x", &[1, 2, 4, 4])?,
+                    port("w", &[3, 2, 3, 3])?,
+                    port("b", &[3])?,
                 ],
-                port("y", &[1, 3, 4, 4]),
+                port("y", &[1, 3, 4, 4])?,
                 &["x", "w", "b"],
                 attrs(&[
                     ("strides", AttrValue::IntList(vec![1, 1])),
@@ -151,7 +155,7 @@ fn build_all_23_operator_cases() -> Vec<OpCase> {
                     ("dilations", AttrValue::IntList(vec![1, 1])),
                     ("groups", AttrValue::Int(1)),
                 ]),
-            ),
+            )?,
             inputs: vec![
                 ("x", vec![1, 2, 4, 4], x_c.clone()),
                 ("w", vec![3, 2, 3, 3], w_c),
@@ -166,11 +170,11 @@ fn build_all_23_operator_cases() -> Vec<OpCase> {
                 "op_matmul_broadcast_3d",
                 ModelIrVersion::V1,
                 OpCode::MatMul,
-                vec![port("a", &[2, 3, 4]), port("b", &[1, 4, 5])],
-                port("y", &[2, 3, 5]),
+                vec![port("a", &[2, 3, 4])?, port("b", &[1, 4, 5])?],
+                port("y", &[2, 3, 5])?,
                 &["a", "b"],
                 AttributeMap::new(),
-            ),
+            )?,
             inputs: vec![("a", vec![2, 3, 4], a_m), ("b", vec![1, 4, 5], b_m)],
             const_inputs: vec!["b"],
         },
@@ -181,15 +185,15 @@ fn build_all_23_operator_cases() -> Vec<OpCase> {
                 "op_maxpool2d_2x2",
                 ModelIrVersion::V1,
                 OpCode::MaxPool2d,
-                vec![port("x", &[1, 2, 4, 4])],
-                port("y", &[1, 2, 2, 2]),
+                vec![port("x", &[1, 2, 4, 4])?],
+                port("y", &[1, 2, 2, 2])?,
                 &["x"],
                 attrs(&[
                     ("kernel_size", AttrValue::IntList(vec![2, 2])),
                     ("strides", AttrValue::IntList(vec![2, 2])),
                     ("padding", AttrValue::IntList(vec![0, 0, 0, 0])),
                 ]),
-            ),
+            )?,
             inputs: vec![("x", vec![1, 2, 4, 4], x_c)],
             const_inputs: vec![],
         },
@@ -200,11 +204,11 @@ fn build_all_23_operator_cases() -> Vec<OpCase> {
                 "op_silu_8",
                 ModelIrVersion::V1,
                 OpCode::Silu,
-                vec![port("x", &[8])],
-                port("y", &[8]),
+                vec![port("x", &[8])?],
+                port("y", &[8])?,
                 &["x"],
                 AttributeMap::new(),
-            ),
+            )?,
             inputs: vec![("x", vec![8], u.clone())],
             const_inputs: vec![],
         },
@@ -215,11 +219,11 @@ fn build_all_23_operator_cases() -> Vec<OpCase> {
                 "op_sigmoid_8",
                 ModelIrVersion::V1,
                 OpCode::Sigmoid,
-                vec![port("x", &[8])],
-                port("y", &[8]),
+                vec![port("x", &[8])?],
+                port("y", &[8])?,
                 &["x"],
                 AttributeMap::new(),
-            ),
+            )?,
             inputs: vec![("x", vec![8], u.clone())],
             const_inputs: vec![],
         },
@@ -230,11 +234,11 @@ fn build_all_23_operator_cases() -> Vec<OpCase> {
                 "op_relu_8",
                 ModelIrVersion::V1,
                 OpCode::Relu,
-                vec![port("x", &[8])],
-                port("y", &[8]),
+                vec![port("x", &[8])?],
+                port("y", &[8])?,
                 &["x"],
                 AttributeMap::new(),
-            ),
+            )?,
             inputs: vec![("x", vec![8], u.clone())],
             const_inputs: vec![],
         },
@@ -245,11 +249,11 @@ fn build_all_23_operator_cases() -> Vec<OpCase> {
                 "op_gelu_8",
                 ModelIrVersion::V1,
                 OpCode::Gelu,
-                vec![port("x", &[8])],
-                port("y", &[8]),
+                vec![port("x", &[8])?],
+                port("y", &[8])?,
                 &["x"],
                 AttributeMap::new(),
-            ),
+            )?,
             inputs: vec![("x", vec![8], u.clone())],
             const_inputs: vec![],
         },
@@ -260,11 +264,11 @@ fn build_all_23_operator_cases() -> Vec<OpCase> {
                 "op_tanh_8",
                 ModelIrVersion::V1,
                 OpCode::Tanh,
-                vec![port("x", &[8])],
-                port("y", &[8]),
+                vec![port("x", &[8])?],
+                port("y", &[8])?,
                 &["x"],
                 AttributeMap::new(),
-            ),
+            )?,
             inputs: vec![("x", vec![8], u.clone())],
             const_inputs: vec![],
         },
@@ -275,11 +279,11 @@ fn build_all_23_operator_cases() -> Vec<OpCase> {
                 "op_sqrt_v2_8",
                 ModelIrVersion::V2,
                 OpCode::Sqrt,
-                vec![port("x", &[8])],
-                port("y", &[8]),
+                vec![port("x", &[8])?],
+                port("y", &[8])?,
                 &["x"],
                 AttributeMap::new(),
-            ),
+            )?,
             inputs: vec![("x", vec![8], u_pos)],
             const_inputs: vec![],
         },
@@ -290,11 +294,11 @@ fn build_all_23_operator_cases() -> Vec<OpCase> {
                 "op_erf_v2_8",
                 ModelIrVersion::V2,
                 OpCode::Erf,
-                vec![port("x", &[8])],
-                port("y", &[8]),
+                vec![port("x", &[8])?],
+                port("y", &[8])?,
                 &["x"],
                 AttributeMap::new(),
-            ),
+            )?,
             inputs: vec![("x", vec![8], u)],
             const_inputs: vec![],
         },
@@ -305,11 +309,11 @@ fn build_all_23_operator_cases() -> Vec<OpCase> {
                 "op_add_broadcast",
                 ModelIrVersion::V1,
                 OpCode::Add,
-                vec![port("a", &[2, 3]), port("b", &[1, 3])],
-                port("y", &[2, 3]),
+                vec![port("a", &[2, 3])?, port("b", &[1, 3])?],
+                port("y", &[2, 3])?,
                 &["a", "b"],
                 AttributeMap::new(),
-            ),
+            )?,
             inputs: vec![
                 ("a", vec![2, 3], lhs.clone()),
                 ("b", vec![1, 3], rhs.clone()),
@@ -323,11 +327,11 @@ fn build_all_23_operator_cases() -> Vec<OpCase> {
                 "op_sub_broadcast",
                 ModelIrVersion::V1,
                 OpCode::Sub,
-                vec![port("a", &[2, 3]), port("b", &[1, 3])],
-                port("y", &[2, 3]),
+                vec![port("a", &[2, 3])?, port("b", &[1, 3])?],
+                port("y", &[2, 3])?,
                 &["a", "b"],
                 AttributeMap::new(),
-            ),
+            )?,
             inputs: vec![
                 ("a", vec![2, 3], lhs.clone()),
                 ("b", vec![1, 3], rhs.clone()),
@@ -341,11 +345,11 @@ fn build_all_23_operator_cases() -> Vec<OpCase> {
                 "op_mul_broadcast",
                 ModelIrVersion::V1,
                 OpCode::Mul,
-                vec![port("a", &[2, 3]), port("b", &[1, 3])],
-                port("y", &[2, 3]),
+                vec![port("a", &[2, 3])?, port("b", &[1, 3])?],
+                port("y", &[2, 3])?,
                 &["a", "b"],
                 AttributeMap::new(),
-            ),
+            )?,
             inputs: vec![
                 ("a", vec![2, 3], lhs.clone()),
                 ("b", vec![1, 3], rhs.clone()),
@@ -359,11 +363,11 @@ fn build_all_23_operator_cases() -> Vec<OpCase> {
                 "op_div_broadcast",
                 ModelIrVersion::V1,
                 OpCode::Div,
-                vec![port("a", &[2, 3]), port("b", &[1, 3])],
-                port("y", &[2, 3]),
+                vec![port("a", &[2, 3])?, port("b", &[1, 3])?],
+                port("y", &[2, 3])?,
                 &["a", "b"],
                 AttributeMap::new(),
-            ),
+            )?,
             inputs: vec![("a", vec![2, 3], lhs), ("b", vec![1, 3], rhs)],
             const_inputs: vec![],
         },
@@ -374,11 +378,11 @@ fn build_all_23_operator_cases() -> Vec<OpCase> {
                 "op_softmax_axis_neg1",
                 ModelIrVersion::V1,
                 OpCode::Softmax,
-                vec![port("x", &[2, 4])],
-                port("y", &[2, 4]),
+                vec![port("x", &[2, 4])?],
+                port("y", &[2, 4])?,
                 &["x"],
                 attrs(&[("axis", AttrValue::Int(-1))]),
-            ),
+            )?,
             inputs: vec![("x", vec![2, 4], sm_in.clone())],
             const_inputs: vec![],
         },
@@ -389,11 +393,11 @@ fn build_all_23_operator_cases() -> Vec<OpCase> {
                 "op_layernorm_axis_neg1",
                 ModelIrVersion::V1,
                 OpCode::LayerNorm,
-                vec![port("x", &[2, 4]), port("g", &[4]), port("b", &[4])],
-                port("y", &[2, 4]),
+                vec![port("x", &[2, 4])?, port("g", &[4])?, port("b", &[4])?],
+                port("y", &[2, 4])?,
                 &["x", "g", "b"],
                 attrs(&[("epsilon", AttrValue::Float(1e-5))]),
-            ),
+            )?,
             inputs: vec![
                 ("x", vec![2, 4], sm_in.clone()),
                 ("g", vec![4], ln_g.clone()),
@@ -408,11 +412,11 @@ fn build_all_23_operator_cases() -> Vec<OpCase> {
                 "op_rmsnorm_axis_neg1",
                 ModelIrVersion::V1,
                 OpCode::RMSNorm,
-                vec![port("x", &[2, 4]), port("g", &[4])],
-                port("y", &[2, 4]),
+                vec![port("x", &[2, 4])?, port("g", &[4])?],
+                port("y", &[2, 4])?,
                 &["x", "g"],
                 attrs(&[("epsilon", AttrValue::Float(1e-5))]),
-            ),
+            )?,
             inputs: vec![("x", vec![2, 4], sm_in), ("g", vec![4], ln_g)],
             const_inputs: vec![],
         },
@@ -423,11 +427,11 @@ fn build_all_23_operator_cases() -> Vec<OpCase> {
                 "op_reshape_2x6",
                 ModelIrVersion::V1,
                 OpCode::Reshape,
-                vec![port("x", &[2, 2, 3])],
-                port("y", &[2, 6]),
+                vec![port("x", &[2, 2, 3])?],
+                port("y", &[2, 6])?,
                 &["x"],
                 attrs(&[("shape", AttrValue::IntList(vec![2, 6]))]),
-            ),
+            )?,
             inputs: vec![("x", vec![2, 2, 3], t_in.clone())],
             const_inputs: vec![],
         },
@@ -438,11 +442,11 @@ fn build_all_23_operator_cases() -> Vec<OpCase> {
                 "op_transpose_021",
                 ModelIrVersion::V1,
                 OpCode::Transpose,
-                vec![port("x", &[2, 2, 3])],
-                port("y", &[2, 3, 2]),
+                vec![port("x", &[2, 2, 3])?],
+                port("y", &[2, 3, 2])?,
                 &["x"],
                 attrs(&[("permutation", AttrValue::IntList(vec![0, 2, 1]))]),
-            ),
+            )?,
             inputs: vec![("x", vec![2, 2, 3], t_in.clone())],
             const_inputs: vec![],
         },
@@ -453,8 +457,8 @@ fn build_all_23_operator_cases() -> Vec<OpCase> {
                 "op_slice_step2",
                 ModelIrVersion::V1,
                 OpCode::Slice,
-                vec![port("x", &[2, 2, 3])],
-                port("y", &[2, 2, 2]),
+                vec![port("x", &[2, 2, 3])?],
+                port("y", &[2, 2, 2])?,
                 &["x"],
                 attrs(&[
                     ("axes", AttrValue::IntList(vec![2])),
@@ -462,7 +466,7 @@ fn build_all_23_operator_cases() -> Vec<OpCase> {
                     ("ends", AttrValue::IntList(vec![3])),
                     ("steps", AttrValue::IntList(vec![2])),
                 ]),
-            ),
+            )?,
             inputs: vec![("x", vec![2, 2, 3], t_in.clone())],
             const_inputs: vec![],
         },
@@ -473,11 +477,11 @@ fn build_all_23_operator_cases() -> Vec<OpCase> {
                 "op_concat_axis1",
                 ModelIrVersion::V1,
                 OpCode::Concat,
-                vec![port("a", &[2, 2, 3]), port("b", &[2, 2, 3])],
-                port("y", &[2, 4, 3]),
+                vec![port("a", &[2, 2, 3])?, port("b", &[2, 2, 3])?],
+                port("y", &[2, 4, 3])?,
                 &["a", "b"],
                 attrs(&[("axis", AttrValue::Int(1))]),
-            ),
+            )?,
             inputs: vec![("a", vec![2, 2, 3], t_in), ("b", vec![2, 2, 3], t_neg)],
             const_inputs: vec![],
         },
@@ -488,11 +492,11 @@ fn build_all_23_operator_cases() -> Vec<OpCase> {
                 "op_squeeze_axis1",
                 ModelIrVersion::V1,
                 OpCode::Squeeze,
-                vec![port("x", &[2, 1, 3])],
-                port("y", &[2, 3]),
+                vec![port("x", &[2, 1, 3])?],
+                port("y", &[2, 3])?,
                 &["x"],
                 attrs(&[("axes", AttrValue::IntList(vec![1]))]),
-            ),
+            )?,
             inputs: vec![("x", vec![2, 1, 3], sq_in.clone())],
             const_inputs: vec![],
         },
@@ -503,22 +507,21 @@ fn build_all_23_operator_cases() -> Vec<OpCase> {
                 "op_unsqueeze_axis1",
                 ModelIrVersion::V1,
                 OpCode::Unsqueeze,
-                vec![port("x", &[2, 3])],
-                port("y", &[2, 1, 3]),
+                vec![port("x", &[2, 3])?],
+                port("y", &[2, 1, 3])?,
                 &["x"],
                 attrs(&[("axes", AttrValue::IntList(vec![1]))]),
-            ),
+            )?,
             inputs: vec![("x", vec![2, 3], sq_in)],
             const_inputs: vec![],
         },
-    ]
+    ])
 }
 
 #[test]
-fn all_23_frozen_operators_agree_with_sealed_oracle_and_optimized_is_bit_identical() {
+fn all_23_frozen_operators_agree_with_sealed_oracle_and_optimized_is_bit_identical() -> TestResult {
     let start = Instant::now();
-    let fixture =
-        parse_operator_oracle_fixture(SEALED_OPERATOR_FIXTURE).expect("valid sealed fixture");
+    let fixture = parse_operator_oracle_fixture(SEALED_OPERATOR_FIXTURE)?;
     assert_eq!(fixture.cases.len(), 23);
 
     let cx = ScalarExecCx::new();
@@ -540,11 +543,11 @@ fn all_23_frozen_operators_agree_with_sealed_oracle_and_optimized_is_bit_identic
     let mut oracle_vs_scalar: Vec<DifferentialCaseResult> = Vec::new();
     let mut scalar_vs_opt: Vec<DifferentialCaseResult> = Vec::new();
 
-    for case in build_all_23_operator_cases() {
+    for case in build_all_23_operator_cases()? {
         let expected = fixture
             .cases
             .get(case.case_id)
-            .unwrap_or_else(|| panic!("missing fixture for {}", case.case_id));
+            .ok_or_else(|| format!("missing fixture for {}", case.case_id))?;
         let slices: Vec<&[f32]> = case.inputs.iter().map(|(_, _, v)| v.as_slice()).collect();
         let actual_input_sha = sha256_f32_slices(&slices);
         assert_eq!(
@@ -553,24 +556,21 @@ fn all_23_frozen_operators_agree_with_sealed_oracle_and_optimized_is_bit_identic
             case.case_id
         );
 
-        let all_tensors: Vec<(&str, Tensor)> = case
-            .inputs
-            .iter()
-            .map(|(n, dims, vals)| {
-                (
-                    *n,
-                    Tensor::from_values(Shape::new(dims.as_slice()).unwrap(), vals, MODEL_GEN)
-                        .unwrap(),
-                )
-            })
-            .collect();
+        let mut all_tensors: Vec<(&str, Tensor)> = Vec::with_capacity(case.inputs.len());
+        for (n, dims, vals) in &case.inputs {
+            all_tensors.push((
+                *n,
+                Tensor::from_values(Shape::new(dims.as_slice())?, vals, MODEL_GEN)?,
+            ));
+        }
         let scalar_out =
             ScalarExecutor::run(&case.graph, &all_tensors, ExecBudget::unlimited(), &cx)
-                .unwrap_or_else(|e| panic!("scalar exec failed for {}: {e}", case.case_id));
-        let scalar_y = scalar_out.get_output("y").unwrap();
+                .map_err(|e| format!("scalar exec failed for {}: {e}", case.case_id))?;
+        let scalar_y = scalar_out
+            .get_output("y")
+            .ok_or("missing scalar output y")?;
         let scalar_bits: Vec<u32> = scalar_y
-            .to_vec::<f32>()
-            .unwrap()
+            .to_vec::<f32>()?
             .into_iter()
             .map(f32::to_bits)
             .collect();
@@ -583,25 +583,23 @@ fn all_23_frozen_operators_agree_with_sealed_oracle_and_optimized_is_bit_identic
             } else {
                 runtime_tensors.push((
                     *n,
-                    Tensor::from_values(Shape::new(dims.as_slice()).unwrap(), vals, MODEL_GEN)
-                        .unwrap(),
+                    Tensor::from_values(Shape::new(dims.as_slice())?, vals, MODEL_GEN)?,
                 ));
             }
         }
         let prepared = OptimizedGraph::prepare(&case.graph, &consts, &cx)
-            .unwrap_or_else(|e| panic!("opt prepare failed for {}: {e}", case.case_id));
+            .map_err(|e| format!("opt prepare failed for {}: {e}", case.case_id))?;
         let opt_out = prepared
             .run(&runtime_tensors, ExecBudget::unlimited(), &cx)
-            .unwrap_or_else(|e| panic!("opt exec failed for {}: {e}", case.case_id));
-        let opt_y = opt_out.get_output("y").unwrap();
+            .map_err(|e| format!("opt exec failed for {}: {e}", case.case_id))?;
+        let opt_y = opt_out.get_output("y").ok_or("missing opt output y")?;
         let opt_bits: Vec<u32> = opt_y
-            .to_vec::<f32>()
-            .unwrap()
+            .to_vec::<f32>()?
             .into_iter()
             .map(f32::to_bits)
             .collect();
 
-        let graph_digest = ContentDigest::sha256(&encode_canonical_model_ir(&case.graph).unwrap());
+        let graph_digest = ContentDigest::sha256(&encode_canonical_model_ir(&case.graph)?);
 
         // 1. Sealed Lab Oracle vs ScalarExecutor
         let spec_os = DifferentialCaseSpec {
@@ -636,8 +634,7 @@ fn all_23_frozen_operators_agree_with_sealed_oracle_and_optimized_is_bit_identic
                 shape: scalar_y.shape().dims().to_vec(),
                 values_f32_bits: scalar_bits.clone(),
             },
-        )
-        .expect("classify oracle vs scalar");
+        )?;
         assert_eq!(
             res_os.classification,
             OracleClassification::Agree,
@@ -678,8 +675,7 @@ fn all_23_frozen_operators_agree_with_sealed_oracle_and_optimized_is_bit_identic
                 shape: opt_y.shape().dims().to_vec(),
                 values_f32_bits: opt_bits,
             },
-        )
-        .expect("classify scalar vs opt");
+        )?;
         assert_eq!(res_so.classification, OracleClassification::Agree);
         assert_eq!(
             res_so.sub_reason,
@@ -691,16 +687,14 @@ fn all_23_frozen_operators_agree_with_sealed_oracle_and_optimized_is_bit_identic
     }
 
     let receipt_os =
-        DifferentialCampaignReceipt::seal("fss144_operator_oracle_vs_scalar", oracle_vs_scalar)
-            .expect("seal oracle vs scalar");
-    receipt_os.verify().expect("verify oracle vs scalar");
+        DifferentialCampaignReceipt::seal("fss144_operator_oracle_vs_scalar", oracle_vs_scalar)?;
+    receipt_os.verify()?;
     assert_eq!(receipt_os.agree_count, 23);
     assert_eq!(receipt_os.verdict, CampaignVerdict::QualifiedAgree);
 
     let receipt_so =
-        DifferentialCampaignReceipt::seal("fss144_scalar_vs_optimized_0ulp", scalar_vs_opt)
-            .expect("seal scalar vs opt");
-    receipt_so.verify().expect("verify scalar vs opt");
+        DifferentialCampaignReceipt::seal("fss144_scalar_vs_optimized_0ulp", scalar_vs_opt)?;
+    receipt_so.verify()?;
     assert_eq!(receipt_so.agree_count, 23);
     assert_eq!(receipt_so.verdict, CampaignVerdict::QualifiedAgree);
     assert_ne!(
@@ -721,10 +715,11 @@ fn all_23_frozen_operators_agree_with_sealed_oracle_and_optimized_is_bit_identic
             receipt_os.agree_count, receipt_so.agree_count, receipt_os.harness_receipt_digest
         ),
     );
+    Ok(())
 }
 
 #[test]
-fn fss145_four_class_oracle_taxonomy_forensics_anti_laundering_and_tamper() {
+fn fss145_four_class_oracle_taxonomy_forensics_anti_laundering_and_tamper() -> TestResult {
     let start = Instant::now();
     assert_eq!(
         MODEL_DIFF_HARNESS_DOMAIN,
@@ -790,8 +785,7 @@ fn fss145_four_class_oracle_taxonomy_forensics_anti_laundering_and_tamper() {
             shape: vec![2],
             values_f32_bits: vec![1.0_f32.to_bits(), (-0.0_f32).to_bits()],
         },
-    )
-    .unwrap();
+    )?;
     assert_eq!(c_exact.classification, OracleClassification::Agree);
     assert_eq!(
         c_exact.sub_reason,
@@ -816,8 +810,7 @@ fn fss145_four_class_oracle_taxonomy_forensics_anti_laundering_and_tamper() {
             shape: vec![1],
             values_f32_bits: vec![1.0_f32.to_bits() + 2],
         },
-    )
-    .unwrap();
+    )?;
     assert_eq!(c_tol.classification, OracleClassification::Agree);
     assert_eq!(
         c_tol.sub_reason,
@@ -835,14 +828,20 @@ fn fss145_four_class_oracle_taxonomy_forensics_anti_laundering_and_tamper() {
             shape: vec![1],
             values_f32_bits: vec![1.0_f32.to_bits() + 5],
         },
-    )
-    .unwrap();
+    )?;
     assert_eq!(d_ulp.classification, OracleClassification::Diverge);
     assert_eq!(
         d_ulp.sub_reason,
         ClassificationSubReason::NumericToleranceExceeded
     );
-    assert_eq!(d_ulp.forensic.as_ref().unwrap().ulp_distance, Some(5));
+    assert_eq!(
+        d_ulp
+            .forensic
+            .as_ref()
+            .ok_or("missing forensic")?
+            .ulp_distance,
+        Some(5)
+    );
 
     // 2. Diverge: NumericToleranceExceeded, ShapeMismatch, NonFiniteMismatch, SignedZeroMismatch,
     //    RustOnlyRefusal, OracleOnlyRefusal — every one must carry ForensicDivergence!
@@ -856,15 +855,18 @@ fn fss145_four_class_oracle_taxonomy_forensics_anti_laundering_and_tamper() {
             shape: vec![3],
             values_f32_bits: vec![1.0_f32.to_bits(), 2.5_f32.to_bits(), 3.0_f32.to_bits()],
         },
-    )
-    .unwrap();
+    )?;
     assert_eq!(d_num.classification, OracleClassification::Diverge);
     assert_eq!(
         d_num.sub_reason,
         ClassificationSubReason::NumericToleranceExceeded
     );
     assert_eq!(
-        d_num.forensic.as_ref().unwrap().first_differing_flat_index,
+        d_num
+            .forensic
+            .as_ref()
+            .ok_or("missing forensic")?
+            .first_differing_flat_index,
         Some(1)
     );
 
@@ -878,8 +880,7 @@ fn fss145_four_class_oracle_taxonomy_forensics_anti_laundering_and_tamper() {
             shape: vec![4],
             values_f32_bits: vec![0; 4],
         },
-    )
-    .unwrap();
+    )?;
     assert_eq!(d_shape.classification, OracleClassification::Diverge);
     assert_eq!(d_shape.sub_reason, ClassificationSubReason::ShapeMismatch);
 
@@ -893,8 +894,7 @@ fn fss145_four_class_oracle_taxonomy_forensics_anti_laundering_and_tamper() {
             shape: vec![1],
             values_f32_bits: vec![0.0_f32.to_bits()],
         },
-    )
-    .unwrap();
+    )?;
     assert_eq!(d_nan.classification, OracleClassification::Diverge);
     assert_eq!(d_nan.sub_reason, ClassificationSubReason::NonFiniteMismatch);
 
@@ -908,8 +908,7 @@ fn fss145_four_class_oracle_taxonomy_forensics_anti_laundering_and_tamper() {
             shape: vec![1],
             values_f32_bits: vec![0.0_f32.to_bits()],
         },
-    )
-    .unwrap();
+    )?;
     assert_eq!(d_sz.classification, OracleClassification::Diverge);
     assert_eq!(d_sz.sub_reason, ClassificationSubReason::SignedZeroMismatch);
 
@@ -923,8 +922,7 @@ fn fss145_four_class_oracle_taxonomy_forensics_anti_laundering_and_tamper() {
             error_category: "unsupported_op".into(),
             message: "op unsupported".into(),
         },
-    )
-    .unwrap();
+    )?;
     assert_eq!(d_rust_ref.classification, OracleClassification::Diverge);
     assert_eq!(
         d_rust_ref.sub_reason,
@@ -941,8 +939,7 @@ fn fss145_four_class_oracle_taxonomy_forensics_anti_laundering_and_tamper() {
             shape: vec![1],
             values_f32_bits: vec![1.0_f32.to_bits()],
         },
-    )
-    .unwrap();
+    )?;
     assert_eq!(d_oracle_ref.classification, OracleClassification::Diverge);
     assert_eq!(
         d_oracle_ref.sub_reason,
@@ -960,8 +957,7 @@ fn fss145_four_class_oracle_taxonomy_forensics_anti_laundering_and_tamper() {
             error_category: "shape_mismatch".into(),
             message: "rank mismatch".into(),
         },
-    )
-    .unwrap();
+    )?;
     assert_eq!(e_compat.classification, OracleClassification::ErrorOnly);
     assert_eq!(
         e_compat.sub_reason,
@@ -978,8 +974,7 @@ fn fss145_four_class_oracle_taxonomy_forensics_anti_laundering_and_tamper() {
             error_category: "budget_exceeded".into(),
             message: "budget".into(),
         },
-    )
-    .unwrap();
+    )?;
     assert_eq!(e_distinct.classification, OracleClassification::ErrorOnly);
     assert_eq!(
         e_distinct.sub_reason,
@@ -996,8 +991,7 @@ fn fss145_four_class_oracle_taxonomy_forensics_anti_laundering_and_tamper() {
             shape: vec![1],
             values_f32_bits: vec![1.0_f32.to_bits()],
         },
-    )
-    .unwrap();
+    )?;
     assert_eq!(u_unavail.classification, OracleClassification::Unexercised);
     assert_eq!(
         u_unavail.sub_reason,
@@ -1013,8 +1007,7 @@ fn fss145_four_class_oracle_taxonomy_forensics_anti_laundering_and_tamper() {
         &CaseOutcome::Unexercised {
             reason: "cancelled under cooperative drain".into(),
         },
-    )
-    .unwrap();
+    )?;
     assert_eq!(u_cancel.classification, OracleClassification::Unexercised);
     assert_eq!(
         u_cancel.sub_reason,
@@ -1024,8 +1017,8 @@ fn fss145_four_class_oracle_taxonomy_forensics_anti_laundering_and_tamper() {
     // Anti-laundering rollup law proofs:
     // (a) ErrorOnly-only campaign -> IncompleteUnexercised (NEVER QualifiedAgree!)
     let err_only_campaign =
-        DifferentialCampaignReceipt::seal("error_only_corpus", vec![e_compat.clone()]).unwrap();
-    err_only_campaign.verify().unwrap();
+        DifferentialCampaignReceipt::seal("error_only_corpus", vec![e_compat.clone()])?;
+    err_only_campaign.verify()?;
     assert_eq!(
         err_only_campaign.verdict,
         CampaignVerdict::IncompleteUnexercised
@@ -1035,9 +1028,8 @@ fn fss145_four_class_oracle_taxonomy_forensics_anti_laundering_and_tamper() {
     let partial_campaign = DifferentialCampaignReceipt::seal(
         "partial_unexercised",
         vec![c_exact.clone(), u_unavail.clone()],
-    )
-    .unwrap();
-    partial_campaign.verify().unwrap();
+    )?;
+    partial_campaign.verify()?;
     assert_eq!(
         partial_campaign.verdict,
         CampaignVerdict::IncompleteUnexercised
@@ -1047,9 +1039,8 @@ fn fss145_four_class_oracle_taxonomy_forensics_anti_laundering_and_tamper() {
     let agree_plus_err = DifferentialCampaignReceipt::seal(
         "agree_plus_negative_controls",
         vec![c_exact.clone(), c_tol.clone(), e_compat.clone()],
-    )
-    .unwrap();
-    agree_plus_err.verify().unwrap();
+    )?;
+    agree_plus_err.verify()?;
     assert_eq!(agree_plus_err.verdict, CampaignVerdict::QualifiedAgree);
     assert_eq!(agree_plus_err.agree_count, 2);
     assert_eq!(agree_plus_err.error_only_count, 1);
@@ -1071,9 +1062,8 @@ fn fss145_four_class_oracle_taxonomy_forensics_anti_laundering_and_tamper() {
             u_unavail,
             u_cancel,
         ],
-    )
-    .unwrap();
-    mixed.verify().unwrap();
+    )?;
+    mixed.verify()?;
     assert_eq!(mixed.agree_count, 2);
     assert_eq!(mixed.diverge_count, 6);
     assert_eq!(mixed.error_only_count, 2);
@@ -1107,10 +1097,11 @@ fn fss145_four_class_oracle_taxonomy_forensics_anti_laundering_and_tamper() {
             mixed.classification_ledger_digest
         ),
     );
+    Ok(())
 }
 
 #[test]
-fn malformed_fixtures_invalid_tolerance_and_duplicate_cases_fail_closed() {
+fn malformed_fixtures_invalid_tolerance_and_duplicate_cases_fail_closed() -> TestResult {
     let start = Instant::now();
     // Invalid tolerances fail closed.
     assert_eq!(
@@ -1139,7 +1130,7 @@ fn malformed_fixtures_invalid_tolerance_and_duplicate_cases_fail_closed() {
     // Truncated fixture (missing 'end') refused.
     let truncated = SEALED_OPERATOR_FIXTURE
         .strip_suffix("end\n")
-        .expect("fixture ends with end");
+        .ok_or("fixture ends with end")?;
     assert!(matches!(
         parse_operator_oracle_fixture(truncated),
         Err(DifferentialError::MalformedFixture(_))
@@ -1177,4 +1168,5 @@ fn malformed_fixtures_invalid_tolerance_and_duplicate_cases_fail_closed() {
         start.elapsed().as_millis(),
         "{\"invalid_tolerances_refused\":2,\"malformed_fixtures_refused\":4}",
     );
+    Ok(())
 }

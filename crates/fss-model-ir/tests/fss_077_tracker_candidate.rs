@@ -123,10 +123,7 @@ fn fixture_authority() -> TrackerAuthority {
 
 fn make_det_box(
     class_id: u32,
-    x1: u32,
-    y1: u32,
-    x2: u32,
-    y2: u32,
+    [x1, y1, x2, y2]: [u32; 4],
     score_ppm: u32,
     proposal_index: u32,
     with_mask: bool,
@@ -213,8 +210,8 @@ fn fss_077_two_stage_tracking_lifecycle_reassociation_and_deterministic_replay()
         1_000_000_000,
         DetectorExecutionOutcome::Completed,
         vec![
-            make_det_box(0, 100, 100, 160, 220, 880_000, 0, true),
-            make_det_box(1, 300, 200, 420, 280, 910_000, 1, false),
+            make_det_box(0, [100, 100, 160, 220], 880_000, 0, true),
+            make_det_box(1, [300, 200, 420, 280], 910_000, 1, false),
         ],
         KnowledgeState::Known,
     );
@@ -225,8 +222,8 @@ fn fss_077_two_stage_tracking_lifecycle_reassociation_and_deterministic_replay()
         2_000_000_000,
         DetectorExecutionOutcome::Completed,
         vec![
-            make_det_box(0, 110, 100, 170, 220, 860_000, 0, true),
-            make_det_box(1, 310, 200, 430, 280, 900_000, 1, false),
+            make_det_box(0, [110, 100, 170, 220], 860_000, 0, true),
+            make_det_box(1, [310, 200, 430, 280], 900_000, 1, false),
         ],
         KnowledgeState::Known,
     );
@@ -237,7 +234,7 @@ fn fss_077_two_stage_tracking_lifecycle_reassociation_and_deterministic_replay()
         3,
         3_000_000_000,
         DetectorExecutionOutcome::Completed,
-        vec![make_det_box(0, 120, 100, 180, 220, 280_000, 0, false)],
+        vec![make_det_box(0, [120, 100, 180, 220], 280_000, 0, false)],
         KnowledgeState::Known,
     );
     // Frame 4: Upstream detector abstains (coverage gap / pressure shed) -> MUST preserve vehicle without retiring!
@@ -257,7 +254,7 @@ fn fss_077_two_stage_tracking_lifecycle_reassociation_and_deterministic_replay()
         5,
         5_000_000_000,
         DetectorExecutionOutcome::Completed,
-        vec![make_det_box(0, 130, 100, 190, 220, 890_000, 0, true)],
+        vec![make_det_box(0, [130, 100, 190, 220], 890_000, 0, true)],
         KnowledgeState::Known,
     );
     let f6 = make_det_receipt(
@@ -265,7 +262,7 @@ fn fss_077_two_stage_tracking_lifecycle_reassociation_and_deterministic_replay()
         6,
         6_000_000_000,
         DetectorExecutionOutcome::Completed,
-        vec![make_det_box(0, 140, 100, 200, 220, 905_000, 0, true)],
+        vec![make_det_box(0, [140, 100, 200, 220], 905_000, 0, true)],
         KnowledgeState::Known,
     );
 
@@ -390,8 +387,8 @@ fn fss_077_rejects_score_space_mixing_latest_alias_faults_and_preserves_incident
     let mut bad_auth = auth.clone();
     bad_auth.privacy_projection_verified = false;
     assert_eq!(
-        TrackerCandidateRunner::new(77, Generation(1), trk_pol.clone(), &bad_auth).unwrap_err(),
-        TrackerError::PrivacyProjectionMissing
+        TrackerCandidateRunner::new(77, Generation(1), trk_pol.clone(), &bad_auth).err(),
+        Some(TrackerError::PrivacyProjectionMissing)
     );
 
     let mut runner = TrackerCandidateRunner::new(77, Generation(1), trk_pol.clone(), &auth)?;
@@ -409,20 +406,18 @@ fn fss_077_rejects_score_space_mixing_latest_alias_faults_and_preserves_incident
     );
     wrong_space.score_space_digest = other_det.candidate.score_space_digest();
     assert_eq!(
-        runner
-            .step_frame(
-                &TrackerFrameInput {
-                    detector_receipt: &wrong_space,
-                    image_width: 640,
-                    image_height: 480,
-                    pressure_rung: MediaDegradationRung::Rung0Nominal,
-                    resource_pressure: ResourcePressure::Nominal,
-                    is_incident_critical: false,
-                },
-                &auth,
-            )
-            .unwrap_err(),
-        TrackerError::ScoreSpaceMismatch
+        runner.step_frame(
+            &TrackerFrameInput {
+                detector_receipt: &wrong_space,
+                image_width: 640,
+                image_height: 480,
+                pressure_rung: MediaDegradationRung::Rung0Nominal,
+                resource_pressure: ResourcePressure::Nominal,
+                is_incident_critical: false,
+            },
+            &auth,
+        ),
+        Err(TrackerError::ScoreSpaceMismatch)
     );
 
     // 4. Stale generation lease refused.
@@ -436,20 +431,18 @@ fn fss_077_rejects_score_space_mixing_latest_alias_faults_and_preserves_incident
     );
     stale_gen.leased_generation = Generation(99);
     assert_eq!(
-        runner
-            .step_frame(
-                &TrackerFrameInput {
-                    detector_receipt: &stale_gen,
-                    image_width: 640,
-                    image_height: 480,
-                    pressure_rung: MediaDegradationRung::Rung0Nominal,
-                    resource_pressure: ResourcePressure::Nominal,
-                    is_incident_critical: false,
-                },
-                &auth,
-            )
-            .unwrap_err(),
-        TrackerError::StaleGeneration
+        runner.step_frame(
+            &TrackerFrameInput {
+                detector_receipt: &stale_gen,
+                image_width: 640,
+                image_height: 480,
+                pressure_rung: MediaDegradationRung::Rung0Nominal,
+                resource_pressure: ResourcePressure::Nominal,
+                is_incident_critical: false,
+            },
+            &auth,
+        ),
+        Err(TrackerError::StaleGeneration)
     );
 
     // 5. Valid Frame 1 + exact idempotent replay + conflicting idempotency key refusal!
@@ -458,7 +451,7 @@ fn fss_077_rejects_score_space_mixing_latest_alias_faults_and_preserves_incident
         1,
         2_000_000_000,
         DetectorExecutionOutcome::Completed,
-        vec![make_det_box(0, 50, 50, 120, 180, 820_000, 0, false)],
+        vec![make_det_box(0, [50, 50, 120, 180], 820_000, 0, false)],
         KnowledgeState::Known,
     );
     let r1 = runner.step_frame(
@@ -534,7 +527,7 @@ fn fss_077_rejects_score_space_mixing_latest_alias_faults_and_preserves_incident
         2,
         3_000_000_000,
         DetectorExecutionOutcome::Completed,
-        vec![make_det_box(0, 55, 50, 125, 180, 810_000, 0, false)],
+        vec![make_det_box(0, [55, 50, 125, 180], 810_000, 0, false)],
         KnowledgeState::Known,
     );
     let r2 = runner.step_frame(
@@ -560,7 +553,7 @@ fn fss_077_rejects_score_space_mixing_latest_alias_faults_and_preserves_incident
         3,
         4_000_000_000,
         DetectorExecutionOutcome::Completed,
-        vec![make_det_box(0, 60, 50, 130, 180, 840_000, 0, false)],
+        vec![make_det_box(0, [60, 50, 130, 180], 840_000, 0, false)],
         KnowledgeState::Known,
     );
     let r3 = runner.step_frame(
@@ -587,7 +580,7 @@ fn fss_077_rejects_score_space_mixing_latest_alias_faults_and_preserves_incident
         4,
         5_000_000_000,
         DetectorExecutionOutcome::Completed,
-        vec![make_det_box(0, 65, 50, 135, 180, 850_000, 0, false)],
+        vec![make_det_box(0, [65, 50, 135, 180], 850_000, 0, false)],
         KnowledgeState::Known,
     );
     let r4 = runner.step_frame(
@@ -615,20 +608,20 @@ fn fss_077_rejects_score_space_mixing_latest_alias_faults_and_preserves_incident
         KnowledgeState::Known,
     );
     assert_eq!(
-        runner
-            .step_frame(
-                &TrackerFrameInput {
-                    detector_receipt: &f5,
-                    image_width: 640,
-                    image_height: 480,
-                    pressure_rung: MediaDegradationRung::Rung0Nominal,
-                    resource_pressure: ResourcePressure::Nominal,
-                    is_incident_critical: false,
-                },
-                &auth,
-            )
-            .unwrap_err(),
-        TrackerError::InvalidLifecycleState(TrackerRunnerState::Cancelled)
+        runner.step_frame(
+            &TrackerFrameInput {
+                detector_receipt: &f5,
+                image_width: 640,
+                image_height: 480,
+                pressure_rung: MediaDegradationRung::Rung0Nominal,
+                resource_pressure: ResourcePressure::Nominal,
+                is_incident_critical: false,
+            },
+            &auth,
+        ),
+        Err(TrackerError::InvalidLifecycleState(
+            TrackerRunnerState::Cancelled
+        ))
     );
     let audit = runner.drain(&auth)?;
     assert_eq!(audit.frames_replayed, 1);
@@ -656,7 +649,7 @@ fn fss_077_checkpoint_crash_restart_and_oracle_differential_parity() -> TestResu
         1,
         1_000_000_000,
         DetectorExecutionOutcome::Completed,
-        vec![make_det_box(0, 100, 100, 160, 200, 900_000, 0, true)],
+        vec![make_det_box(0, [100, 100, 160, 200], 900_000, 0, true)],
         KnowledgeState::Known,
     );
     let _ = runner.step_frame(
@@ -682,8 +675,8 @@ fn fss_077_checkpoint_crash_restart_and_oracle_differential_parity() -> TestResu
     let last_idx = tampered.len() - 1;
     tampered[last_idx] ^= 0xFF;
     assert_eq!(
-        TrackerCandidateCheckpoint::decode_canonical(&tampered).unwrap_err(),
-        TrackerError::CorruptCheckpoint
+        TrackerCandidateCheckpoint::decode_canonical(&tampered),
+        Err(TrackerError::CorruptCheckpoint)
     );
 
     let mut restored = TrackerCandidateRunner::restore_from_checkpoint(
@@ -699,7 +692,7 @@ fn fss_077_checkpoint_crash_restart_and_oracle_differential_parity() -> TestResu
         2,
         2_000_000_000,
         DetectorExecutionOutcome::Completed,
-        vec![make_det_box(0, 108, 102, 168, 202, 870_000, 0, true)],
+        vec![make_det_box(0, [108, 102, 168, 202], 870_000, 0, true)],
         KnowledgeState::Known,
     );
     let rc2_orig = runner.step_frame(
@@ -764,8 +757,10 @@ fn fss_077_checkpoint_crash_restart_and_oracle_differential_parity() -> TestResu
     let q_audit = restored.quarantine(&auth)?;
     assert_eq!(q_audit.terminal_state, TrackerRunnerState::Quarantined);
     assert_eq!(
-        restored.drain(&auth).unwrap_err(),
-        TrackerError::InvalidLifecycleState(TrackerRunnerState::Quarantined)
+        restored.drain(&auth),
+        Err(TrackerError::InvalidLifecycleState(
+            TrackerRunnerState::Quarantined
+        ))
     );
 
     emit_caplog(

@@ -116,7 +116,7 @@ fn slo_detect_001_statistical_math_and_large_n_stability() -> TestResult {
     // Large n = 512 must NOT underflow f64 (upper-tail downward recurrence).
     let k512 = exact_binomial_quantile_ucb_index(512, 0.95, 0.95)
         .ok_or("expected valid UCB index at n=512")?;
-    assert!(k512 >= 494 && k512 <= 500, "unexpected k512={k512}");
+    assert!((494..=500).contains(&k512), "unexpected k512={k512}");
 
     let vals: Vec<u64> = (1..=60).map(|i| i * 1_000_000).collect();
     assert_eq!(nearest_rank_quantile_u64(&vals, 0.50), 30_000_000);
@@ -254,8 +254,7 @@ fn gate_060_refuses_all_15_tamper_breach_overclaim_and_regression_classes() -> T
 
     // 11. Laboratory digest (INV-032) in workload corpus.
     let mut m11 = base.clone();
-    m11.workload_corpus_digest =
-        ContentDigest::new_laboratory(DigestAlgorithm::Sha256, [7u8; 32]);
+    m11.workload_corpus_digest = ContentDigest::new_laboratory(DigestAlgorithm::Sha256, [7u8; 32]);
     m11.manifest_root_digest = m11.compute_root_digest();
     assert!(matches!(
         verify_gate_060_slo_detect_001(&m11, cfg.contract_basis_digest, verify_ts),
