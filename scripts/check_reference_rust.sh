@@ -480,6 +480,118 @@ run_ingest_custody_contracts() {
   return "${status}"
 }
 
+run_recording_rtpdump_contracts() {
+  local status=0
+  cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-reference \
+    --test onvif_metadata_lifecycle_custody \
+    --test onvif_metadata_tracks_custody \
+    --test onvif_metadata_zones_custody \
+    --test onvif_native_metadata_custody \
+    --test onvif_pullpoint_wire_contract \
+    --test package_handoffs_contract \
+    --test perception_pipeline_contract \
+    --test planned_scalar_contract \
+    --test r66_effect_probe \
+    --test reconstruction_operation \
+    --test recorded_analysis_contract \
+    --test recorded_detection_contract \
+    --test recorded_feature_extraction_contract \
+    --test recorded_health_coverage_contract \
+    --test recorded_publication_revalidation \
+    --test recording_archive_contract \
+    --test recording_archive_writer_contract \
+    --test recording_capture_contract || status=1
+  cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-reference \
+    --test recording_catalog_contract \
+    --test recording_catalog_golden_contract \
+    --test recording_collector_contract \
+    --test recording_golden_contract \
+    --test recording_pipeline_contract \
+    --test recording_publication_contract \
+    --test recording_recipe \
+    --test retained_import_parts_contract \
+    --test retained_import_root_binding_contract \
+    --test retained_movie_selection_contract \
+    --test retained_package_evaluation_contract \
+    --test rgb_archive_contract \
+    --test rgb_detection_pipeline \
+    --test rgb_evidence_contract \
+    --test rgb_inference_contract \
+    --test rgb_jpeg_zone_pipeline || status=1
+  cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-reference \
+    --test rgb_tracking_contract \
+    --test rtp_continuity_contract \
+    --test rtpdump_access_unit_contract \
+    --test rtpdump_annexb_equivalence_contract \
+    --test rtpdump_avc_deadline_contract \
+    --test rtpdump_fixture_contract \
+    --test rtpdump_framing \
+    --test rtpdump_hevc_contract \
+    --test rtpdump_import_contract \
+    --test rtpdump_ingest_contract \
+    --test rtpdump_replay_contract \
+    --test sampled_recording_contract \
+    --test scalar_activation_execution \
+    --test scalar_executor_contract \
+    --test scalar_layout_execution \
+    --test scalar_normalization_execution || status=1
+  return "${status}"
+}
+
+run_rtsp_unifi_contracts() {
+  local status=0
+  cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-reference \
+    --test rtsp_authentication_contract \
+    --test rtsp_avc_client_contract \
+    --test rtsp_campaign_watch_contract \
+    --test rtsp_client_contract \
+    --test rtsp_contract \
+    --test rtsp_digest_avc_contract \
+    --test rtsp_digest_client_contract \
+    --test rtsp_digest_offers_contract \
+    --test rtsp_framed_contract \
+    --test rtsp_hevc_client_contract \
+    --test rtsp_hevc_picture_contract \
+    --test rtsp_hevc_session_contract \
+    --test rtsp_jpeg_import_contract \
+    --test rtsp_jpeg_retained_contract \
+    --test rtsp_metadata_client_contract \
+    --test rtsp_metadata_selection_contract \
+    --test rtsp_metadata_source_contract \
+    --test rtsp_selected_watch_contract \
+    --test rtsp_session_auth_family \
+    --test rtsp_ssrc_selection_contract \
+    --test rtsp_utc_query_import_contract || status=1
+  cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-reference \
+    --test site_clock_proof_contract \
+    --test site_clock_receipt_contract \
+    --test site_probe_route_contract \
+    --test unifi_bluez_bus_contract \
+    --test unifi_direct_camera_api_contract \
+    --test unifi_direct_controller_contract \
+    --test unifi_direct_event_archive_contract \
+    --test unifi_direct_event_contract \
+    --test unifi_direct_event_worker_contract \
+    --test unifi_direct_handoff_contract \
+    --test unifi_direct_inbox_contract \
+    --test unifi_direct_management_effect_contract \
+    --test unifi_direct_metered_contract \
+    --test unifi_direct_neighbor_contract \
+    --test unifi_direct_recording_contract \
+    --test unifi_direct_sender_clock_contract \
+    --test unifi_direct_sender_segment_contract \
+    --test unifi_direct_source_archive_contract \
+    --test unifi_direct_source_worker_contract \
+    --test unifi_direct_storage_capacity_contract \
+    --test unifi_direct_stream_effect_contract \
+    --test unifi_direct_video_still_contract \
+    --test video_motion_contract \
+    --test video_publication_contract \
+    --test watch_coverage_golden \
+    --test watch_report_golden || status=1
+  return "${status}"
+}
+
 run_cli_bin_unittests() {
   local status=0
   cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-cli \
@@ -684,6 +796,8 @@ case "${STAGE}" in
   cli-sentinel-contracts) run_cli_sentinel_contracts ;;
   adapter-kernel-contracts) run_adapter_kernel_contracts ;;
   ingest-custody-contracts) run_ingest_custody_contracts ;;
+  recording-rtpdump-contracts) run_recording_rtpdump_contracts ;;
+  rtsp-unifi-contracts) run_rtsp_unifi_contracts ;;
   fmt-follow) run_fmt_follow ;;
   fmt-localization) run_fmt_localization ;;
   fmt-liveness) run_fmt_liveness ;;
@@ -702,6 +816,7 @@ case "${STAGE}" in
       run_provision_contracts run_custody_coverage_contracts run_cli_analysis_contracts \
       run_cli_bin_unittests run_cli_media_watch_contracts run_cli_sentinel_contracts \
       run_adapter_kernel_contracts run_ingest_custody_contracts \
+      run_recording_rtpdump_contracts run_rtsp_unifi_contracts \
       run_fmt_follow run_fmt_localization run_fmt_liveness run_fmt_dwell run_fmt_jpeg_media; do
       "$fn" || overall=1
     done
