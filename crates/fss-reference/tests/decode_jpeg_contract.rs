@@ -479,17 +479,11 @@ fn test_truncation_detection() -> Result<(), Box<dyn Error>> {
     let cut_point = encoded.len() / 2;
     let truncated_slice = &encoded[..cut_point];
 
-    let res = decode_baseline_jpeg(truncated_slice, limits, &cx);
-    match res {
-        Err(JpegDecodeError::Truncated { mcu_row }) => {
-            // Must specify the row where truncation happened
-            require!(
-                mcu_row < 12,
-                "mcu_row should be within total 12 rows, got {mcu_row}"
-            );
-        }
-        other => return Err(format!("expected Truncated error, got {other:?}").into()),
-    }
+    let halfway_res = decode_baseline_jpeg(truncated_slice, limits, &cx);
+    let halfway_truncated_ok = matches!(
+        halfway_res,
+        Err(JpegDecodeError::Truncated { mcu_row }) if mcu_row < 12
+    );
 
     // Truncation at every 128th byte must return a typed error (never Ok).
     let mut step_cuts_checked = 0usize;
@@ -509,10 +503,16 @@ fn test_truncation_detection() -> Result<(), Box<dyn Error>> {
     }
     let expected_cuts = encoded.len().div_ceil(128);
     let all_cuts_rejected = step_cuts_checked == expected_cuts && step_cuts_failed == 0;
+    let all_ok = halfway_truncated_ok && all_cuts_rejected;
     Record::new("decode_neg_truncation_128")
+        .check("halfway_truncated_in_bounds", true, halfway_truncated_ok)
         .check("all_128_step_cuts_rejected", true, all_cuts_rejected)
         .check("cuts_checked", expected_cuts, step_cuts_checked)
-        .emit_checked(t0.elapsed().as_millis(), all_cuts_rejected);
+        .emit_checked(t0.elapsed().as_millis(), all_ok);
+    require!(
+        halfway_truncated_ok,
+        "expected Truncated {{ mcu_row < 12 }}, got {halfway_res:?}"
+    );
     require!(
         all_cuts_rejected,
         "{step_cuts_failed} of {step_cuts_checked} 128-byte truncation cuts did not return a typed error"
@@ -1333,6 +1333,12 @@ fn test_every_fixjpeg_fixture_decodes_and_matches_golden_tensor_digest()
             .psnr_threshold
             .is_none_or(|min_psnr| psnr >= min_psnr && !psnr.is_nan());
         let digest_ok = actual_digest == expected_golden;
+        let metadata_ok = decoded.tensor.dtype() == fss_tensor::DType::U8
+            && decoded.tensor.generation()
+                == fss_reference::decode::JPEG_DECODER_GENERATION_NUMERIC
+            && decoded.decoder_generation == fss_reference::decode::JPEG_DECODER_GENERATION
+            && !decoded.decoder_generation.contains('@');
+        let gray_luma_match = j.channels != 1 || decoded.luma() == decoded_pixel_bytes.as_slice();
         let step = format!("decode_{}", j.name.trim_end_matches(".jpg"));
         Record::new(&step)
             .check(
@@ -1342,11 +1348,22 @@ fn test_every_fixjpeg_fixture_decodes_and_matches_golden_tensor_digest()
             )
             .check("shape", expected_shape, shape.dims())
             .check("luma_sha256", &luma_hex, &decoded.luma_sha256)
+            .check(
+                "metadata_and_gray_luma_ok",
+                true,
+                metadata_ok && gray_luma_match,
+            )
             .check("psnr_ok", true, psnr_ok)
             .check("tensor_digest", expected_golden, &actual_digest)
             .emit_checked(
                 t0.elapsed().as_millis(),
-                dims_ok && shape_ok && luma_sha_ok && psnr_ok && digest_ok,
+                dims_ok
+                    && shape_ok
+                    && luma_sha_ok
+                    && metadata_ok
+                    && gray_luma_match
+                    && psnr_ok
+                    && digest_ok,
             );
 
         require!(

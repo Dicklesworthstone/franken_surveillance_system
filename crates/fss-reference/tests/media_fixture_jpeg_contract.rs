@@ -43,68 +43,8 @@ fn is_ident_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 
-fn find_production_media_fixture_violations(
-    source: &str,
-    allow_mod_decl: bool,
-) -> Vec<(usize, String)> {
-    // Strip `#[cfg(test)]` items line-by-line while preserving line numbers so
-    // unit tests inside production modules may still exercise fixture generators.
-    let mut non_test_lines: Vec<String> = Vec::new();
-    let mut in_cfg_test = false;
-    let mut waiting_cfg_test_item = false;
-    let mut cfg_test_depth = 0usize;
-    for line in source.lines() {
-        let trimmed = line.trim();
-        if in_cfg_test {
-            let (opens, closes) = count_code_braces(trimmed);
-            cfg_test_depth = cfg_test_depth.saturating_add(opens).saturating_sub(closes);
-            if cfg_test_depth == 0 {
-                in_cfg_test = false;
-            }
-            non_test_lines.push(String::new());
-            continue;
-        }
-        if waiting_cfg_test_item {
-            let (opens, closes) = count_code_braces(trimmed);
-            if opens > 0 {
-                cfg_test_depth = opens.saturating_sub(closes);
-                waiting_cfg_test_item = false;
-                if cfg_test_depth > 0 {
-                    in_cfg_test = true;
-                }
-                non_test_lines.push(String::new());
-                continue;
-            }
-            if trimmed.ends_with(';') {
-                waiting_cfg_test_item = false;
-            }
-            non_test_lines.push(String::new());
-            continue;
-        }
-        if let Some(rest_after_cfg) = trimmed.strip_prefix("#[cfg(test)]") {
-            let rest = rest_after_cfg.trim();
-            if rest.is_empty() {
-                waiting_cfg_test_item = true;
-            } else {
-                let (opens, closes) = count_code_braces(rest);
-                if opens > 0 {
-                    cfg_test_depth = opens.saturating_sub(closes);
-                    if cfg_test_depth > 0 {
-                        in_cfg_test = true;
-                    }
-                } else if !rest.ends_with(';') {
-                    waiting_cfg_test_item = true;
-                }
-            }
-            non_test_lines.push(String::new());
-            continue;
-        }
-        non_test_lines.push(line.to_string());
-    }
-
-    // Blank comments (`//...` and nested `/*...*/`) and string literals while keeping newlines.
-    let joined = non_test_lines.join("\n");
-    let bytes = joined.as_bytes();
+fn blank_rust_comments_and_literals(source: &str) -> String {
+    let bytes = source.as_bytes();
     let mut code = Vec::with_capacity(bytes.len());
     let mut i = 0usize;
     let mut block_comment_depth = 0usize;
@@ -162,9 +102,17 @@ fn find_production_media_fixture_violations(
             i += 2;
             continue;
         }
-        if b == b'r' {
+        // Raw string literals (`r"..."`, `r#"..."#`, `br#"..."#`, `cr#"..."#`).
+        let raw_r_pos = if b == b'r' {
+            Some(i)
+        } else if (b == b'b' || b == b'c') && i + 1 < bytes.len() && bytes[i + 1] == b'r' {
+            Some(i + 1)
+        } else {
+            None
+        };
+        if let Some(r_pos) = raw_r_pos {
             let mut hashes = 0usize;
-            let mut j = i + 1;
+            let mut j = r_pos + 1;
             while j < bytes.len() && bytes[j] == b'#' {
                 hashes += 1;
                 j += 1;
@@ -192,15 +140,44 @@ fn find_production_media_fixture_violations(
                 continue;
             }
         }
-        if b == b'\'' {
-            if i + 2 < bytes.len() && bytes[i + 1] != b'\\' && bytes[i + 2] == b'\'' {
-                code.extend_from_slice(b"   ");
-                i += 3;
-                continue;
+        // Byte/char literals (`'x'`, `'\''`, `'\"'`, `b'"'`, `'\x22'`, `'\u{22}'`, `'é'`)
+        // without misclassifying Rust lifetimes (`'a`, `'static`).
+        let quote_pos = if b == b'\'' {
+            Some(i)
+        } else if b == b'b' && i + 1 < bytes.len() && bytes[i + 1] == b'\'' {
+            Some(i + 1)
+        } else {
+            None
+        };
+        if let Some(q) = quote_pos {
+            let mut char_end = None;
+            if q + 1 < bytes.len() && bytes[q + 1] == b'\\' {
+                let mut k = q + 2;
+                if k < bytes.len() {
+                    k += 1;
+                    while k < bytes.len() && k <= q + 12 && bytes[k] != b'\n' && bytes[k] != b'\'' {
+                        k += 1;
+                    }
+                    if k < bytes.len() && bytes[k] == b'\'' {
+                        char_end = Some(k + 1);
+                    }
+                }
+            } else if q + 1 < bytes.len()
+                && bytes[q + 1] != b'\''
+                && bytes[q + 1] != b'\n'
+                && bytes[q + 1] != b'\r'
+                && let Some(ch) = source[q + 1..].chars().next()
+            {
+                let after_ch = q + 1 + ch.len_utf8();
+                if after_ch < bytes.len() && bytes[after_ch] == b'\'' {
+                    char_end = Some(after_ch + 1);
+                }
             }
-            if i + 3 < bytes.len() && bytes[i + 1] == b'\\' && bytes[i + 3] == b'\'' {
-                code.extend_from_slice(b"    ");
-                i += 4;
+            if let Some(end) = char_end {
+                for _ in i..end {
+                    code.push(b' ');
+                }
+                i = end;
                 continue;
             }
         }
@@ -213,8 +190,178 @@ fn find_production_media_fixture_violations(
         code.push(b);
         i += 1;
     }
+    String::from_utf8(code).unwrap_or_default()
+}
 
-    let cleaned = String::from_utf8(code).unwrap_or_default();
+fn strip_cfg_test_prefix(trimmed: &str) -> Option<&str> {
+    let rest = trimmed.strip_prefix("#[")?.trim_start();
+    let rest = rest.strip_prefix("cfg")?.trim_start();
+    let rest = rest.strip_prefix('(')?.trim_start();
+    let rest = rest.strip_prefix("test")?.trim_start();
+    let rest = rest.strip_prefix(')')?.trim_start();
+    rest.strip_prefix(']')
+}
+
+fn strip_cfg_test_items(cleaned: &str) -> String {
+    // Runs on comment- and literal-blanked code, so every `{` / `}` is a real code brace
+    // and comments/raw strings can never smuggle a fake `#[cfg(test)]` attribute.
+    let mut non_test_lines: Vec<String> = Vec::new();
+    let mut in_cfg_test = false;
+    let mut waiting_cfg_test_item = false;
+    let mut cfg_test_depth = 0usize;
+    for line in cleaned.lines() {
+        let trimmed = line.trim();
+        if in_cfg_test {
+            let opens = trimmed.bytes().filter(|&b| b == b'{').count();
+            let closes = trimmed.bytes().filter(|&b| b == b'}').count();
+            cfg_test_depth = cfg_test_depth.saturating_add(opens).saturating_sub(closes);
+            if cfg_test_depth == 0 {
+                in_cfg_test = false;
+            }
+            non_test_lines.push(String::new());
+            continue;
+        }
+        if waiting_cfg_test_item {
+            let opens = trimmed.bytes().filter(|&b| b == b'{').count();
+            let closes = trimmed.bytes().filter(|&b| b == b'}').count();
+            if opens > 0 {
+                cfg_test_depth = opens.saturating_sub(closes);
+                waiting_cfg_test_item = false;
+                if cfg_test_depth > 0 {
+                    in_cfg_test = true;
+                }
+                non_test_lines.push(String::new());
+                continue;
+            }
+            if trimmed.ends_with(';') {
+                waiting_cfg_test_item = false;
+            }
+            non_test_lines.push(String::new());
+            continue;
+        }
+        if let Some(rest_after_cfg) = strip_cfg_test_prefix(trimmed) {
+            let rest = rest_after_cfg.trim();
+            if rest.is_empty() {
+                waiting_cfg_test_item = true;
+            } else {
+                let opens = rest.bytes().filter(|&b| b == b'{').count();
+                let closes = rest.bytes().filter(|&b| b == b'}').count();
+                if opens > 0 {
+                    cfg_test_depth = opens.saturating_sub(closes);
+                    if cfg_test_depth > 0 {
+                        in_cfg_test = true;
+                    }
+                } else if !rest.ends_with(';') {
+                    waiting_cfg_test_item = true;
+                }
+            }
+            non_test_lines.push(String::new());
+            continue;
+        }
+        non_test_lines.push(line.to_string());
+    }
+    non_test_lines.join("\n")
+}
+
+fn find_matching_brace(s: &str) -> Option<usize> {
+    let mut depth = 1usize;
+    for (idx, b) in s.bytes().enumerate() {
+        match b {
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(idx);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn split_top_level_commas(s: &str) -> Vec<&str> {
+    let mut items = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (idx, b) in s.bytes().enumerate() {
+        match b {
+            b'{' => depth += 1,
+            b'}' => depth = depth.saturating_sub(1),
+            b',' if depth == 0 => {
+                let piece = s[start..idx].trim();
+                if !piece.is_empty() {
+                    items.push(piece);
+                }
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    let tail = s[start..].trim();
+    if !tail.is_empty() {
+        items.push(tail);
+    }
+    items
+}
+
+fn validate_jpeg_use_group(inner: &str, line_no: usize, violations: &mut Vec<(usize, String)>) {
+    let items = split_top_level_commas(inner);
+    if items.is_empty() {
+        violations.push((
+            line_no,
+            "empty media_fixture::jpeg::{} import group".to_string(),
+        ));
+        return;
+    }
+    for item in items {
+        if let Some(nested_rest) = item.strip_prefix('{') {
+            match find_matching_brace(nested_rest) {
+                Some(close_idx) if nested_rest[close_idx + 1..].trim().is_empty() => {
+                    validate_jpeg_use_group(&nested_rest[..close_idx], line_no, violations);
+                }
+                _ => violations.push((
+                    line_no,
+                    format!("malformed nested media_fixture::jpeg import group `{item}`"),
+                )),
+            }
+            continue;
+        }
+        let sym_end = item
+            .bytes()
+            .position(|b| !is_ident_byte(b))
+            .unwrap_or(item.len());
+        let sym = &item[..sym_end];
+        let rest = item[sym_end..].trim_start();
+        let rest_ok = rest.is_empty()
+            || rest.starts_with("::")
+            || rest
+                .strip_prefix("as")
+                .is_some_and(|after_as| after_as.starts_with(char::is_whitespace));
+        if sym.is_empty() || !ALLOWED_JPEG_ENCODER_SYMBOLS.contains(&sym) || !rest_ok {
+            violations.push((
+                line_no,
+                format!("disallowed media_fixture::jpeg symbol `{item}` in production code"),
+            ));
+        }
+    }
+}
+
+fn strip_jpeg_module_prefix(after: &str) -> Option<&str> {
+    let rest = after.trim_start().strip_prefix("::")?.trim_start();
+    let rest = rest.strip_prefix("jpeg")?;
+    if rest.as_bytes().first().is_some_and(|&b| is_ident_byte(b)) {
+        return None;
+    }
+    rest.trim_start().strip_prefix("::")
+}
+
+fn find_production_media_fixture_violations(
+    source: &str,
+    allow_mod_decl: bool,
+) -> Vec<(usize, String)> {
+    let blanked = blank_rust_comments_and_literals(source);
+    let cleaned = strip_cfg_test_items(&blanked);
     let needle = "media_fixture";
     let mut violations = Vec::new();
     let mut search_from = 0usize;
@@ -231,11 +378,14 @@ fn find_production_media_fixture_violations(
         let before_line_start = cleaned[..pos].rfind('\n').map_or(0, |n| n + 1);
         let prefix = cleaned[before_line_start..pos].trim();
         let after = cleaned[end..].trim_start();
-        if allow_mod_decl && (prefix == "pub mod" || prefix == "mod") && after.starts_with(';') {
+        if allow_mod_decl
+            && (prefix == "pub mod" || prefix == "pub(crate) mod" || prefix == "mod")
+            && after.starts_with(';')
+        {
             continue;
         }
         // Only the production JPEG encoder surface under `media_fixture::jpeg::` is permitted.
-        let Some(after_jpeg) = after.strip_prefix("::jpeg::") else {
+        let Some(after_jpeg) = strip_jpeg_module_prefix(after) else {
             violations.push((
                 line_no,
                 "disallowed reference to media_fixture outside production JPEG encoder API"
@@ -245,35 +395,14 @@ fn find_production_media_fixture_violations(
         };
         let after_jpeg = after_jpeg.trim_start();
         if let Some(group_rest) = after_jpeg.strip_prefix('{') {
-            let Some(close_idx) = group_rest.find('}') else {
+            let Some(close_idx) = find_matching_brace(group_rest) else {
                 violations.push((
                     line_no,
                     "unterminated media_fixture::jpeg::{...} import group".to_string(),
                 ));
                 continue;
             };
-            let inner = &group_rest[..close_idx];
-            let items: Vec<&str> = inner
-                .split(',')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .collect();
-            if items.is_empty() {
-                violations.push((
-                    line_no,
-                    "empty media_fixture::jpeg::{} import group".to_string(),
-                ));
-                continue;
-            }
-            for item in items {
-                let sym = item.split_whitespace().next().unwrap_or("");
-                if !ALLOWED_JPEG_ENCODER_SYMBOLS.contains(&sym) {
-                    violations.push((
-                        line_no,
-                        format!("disallowed media_fixture::jpeg symbol `{sym}` in production code"),
-                    ));
-                }
-            }
+            validate_jpeg_use_group(&group_rest[..close_idx], line_no, &mut violations);
         } else {
             let sym_end = after_jpeg
                 .bytes()
@@ -293,10 +422,11 @@ fn find_production_media_fixture_violations(
 
 #[test]
 fn test_no_production_consumer_guard() -> Result<(), Box<dyn Error>> {
-    // Self-check: ensure mixed-import and glob bypasses cannot slip past the guard.
+    // Self-check: ensure mixed-import, nested-brace, comment-smuggled cfg(test),
+    // whitespace-path, and glob bypasses cannot slip past the guard.
     assert!(
         find_production_media_fixture_violations(
-            "use crate::media_fixture::jpeg::{JpegConfig, Subsampling, encode_jpeg};",
+            "use crate::media_fixture::jpeg::{JpegConfig, Subsampling::{self, Grayscale}, encode_jpeg as enc};",
             false,
         )
         .is_empty(),
@@ -319,6 +449,46 @@ fn test_no_production_consumer_guard() -> Result<(), Box<dyn Error>> {
         "multi-line mixed encoder+generator import must be rejected"
     );
     assert!(
+        !find_production_media_fixture_violations(
+            "use crate::media_fixture::jpeg::{{encode_jpeg}, generate_all_jpeg_fixtures};",
+            false,
+        )
+        .is_empty(),
+        "nested brace group hiding generator import after inner close must be rejected"
+    );
+    assert!(
+        !find_production_media_fixture_violations(
+            "use crate::media_fixture::jpeg::{Subsampling::{Grayscale}, generate_all_jpeg_fixtures};",
+            false,
+        )
+        .is_empty(),
+        "nested enum import followed by generator import must be rejected"
+    );
+    assert!(
+        !find_production_media_fixture_violations(
+            "use crate::media_fixture :: jpeg :: generate_all_jpeg_fixtures;",
+            false,
+        )
+        .is_empty(),
+        "whitespace around :: must not bypass generator check"
+    );
+    assert!(
+        !find_production_media_fixture_violations(
+            "/*\n#[cfg(test)]\n*/\nuse crate::media_fixture::jpeg::generate_all_jpeg_fixtures;",
+            false,
+        )
+        .is_empty(),
+        "block-comment-smuggled #[cfg(test)] must not bypass production guard"
+    );
+    assert!(
+        !find_production_media_fixture_violations(
+            "const S: &str = r#\"\n#[cfg(test)]\n\"#;\nuse crate::media_fixture::jpeg::generate_all_jpeg_fixtures;",
+            false,
+        )
+        .is_empty(),
+        "raw-string-smuggled #[cfg(test)] must not bypass production guard"
+    );
+    assert!(
         !find_production_media_fixture_violations("use crate::media_fixture::jpeg::*;", false)
             .is_empty(),
         "glob import from media_fixture::jpeg must be rejected"
@@ -332,12 +502,20 @@ fn test_no_production_consumer_guard() -> Result<(), Box<dyn Error>> {
         "char literal quote must not disable violation detection"
     );
     assert!(
-        find_production_media_fixture_violations(
-            "#[cfg(test)]\nmod tests {\n    use crate::media_fixture::jpeg::generate_all_jpeg_fixtures;\n}",
+        !find_production_media_fixture_violations(
+            "#[cfg(test)]\nmod tests {\n    const S: &str = r#\"\n}\n\"#;\n    use crate::media_fixture::jpeg::generate_all_jpeg_fixtures;\n}\nuse crate::media_fixture::jpeg::brown_luma_96x96;",
             false,
         )
         .is_empty(),
-        "cfg(test) generator imports must remain permitted"
+        "production import after cfg(test) containing raw-string brace must still be rejected"
+    );
+    assert!(
+        find_production_media_fixture_violations(
+            "#[cfg(test)]\nmod tests {\n    const S: &str = r#\"\n}\n\"#;\n    use crate::media_fixture::jpeg::generate_all_jpeg_fixtures;\n}",
+            false,
+        )
+        .is_empty(),
+        "cfg(test) generator imports must remain permitted even with raw-string braces"
     );
 
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -379,80 +557,6 @@ fn test_no_production_consumer_guard() -> Result<(), Box<dyn Error>> {
         violations
     );
     Ok(())
-}
-
-fn count_code_braces(line: &str) -> (usize, usize) {
-    let mut opens = 0usize;
-    let mut closes = 0usize;
-    let mut in_string = false;
-    let mut escaped = false;
-    let bytes = line.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if b == b'\\' {
-                escaped = true;
-            } else if b == b'"' {
-                in_string = false;
-            }
-            i += 1;
-            continue;
-        }
-        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
-            break;
-        }
-        // Skip single-line raw strings (`r"..."`, `r#"..."#`, `br#"..."#`) so braces or quotes
-        // inside raw string literals do not skew `#[cfg(test)]` brace tracking.
-        if b == b'r' {
-            let mut hashes = 0usize;
-            let mut j = i + 1;
-            while j < bytes.len() && bytes[j] == b'#' {
-                hashes += 1;
-                j += 1;
-            }
-            if j < bytes.len() && bytes[j] == b'"' {
-                j += 1;
-                let mut closed = false;
-                while j < bytes.len() {
-                    if bytes[j] == b'"'
-                        && j + hashes < bytes.len()
-                        && bytes[j + 1..=j + hashes].iter().all(|c| *c == b'#')
-                    {
-                        i = j + 1 + hashes;
-                        closed = true;
-                        break;
-                    }
-                    j += 1;
-                }
-                if closed {
-                    continue;
-                }
-                break;
-            }
-        }
-        // Skip single-byte char literals like `'{'`, `'}'`, `'"'`, `'\\'`, `'\''`.
-        if b == b'\'' {
-            if i + 2 < bytes.len() && bytes[i + 1] != b'\\' && bytes[i + 2] == b'\'' {
-                i += 3;
-                continue;
-            }
-            if i + 3 < bytes.len() && bytes[i + 1] == b'\\' && bytes[i + 3] == b'\'' {
-                i += 4;
-                continue;
-            }
-        }
-        match b {
-            b'"' => in_string = true,
-            b'{' => opens += 1,
-            b'}' => closes += 1,
-            _ => {}
-        }
-        i += 1;
-    }
-    (opens, closes)
 }
 
 #[test]

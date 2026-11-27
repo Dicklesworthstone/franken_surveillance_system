@@ -72,6 +72,11 @@ def parse_pnm(raw: bytes, exp_w: int, exp_h: int, exp_ch: int) -> bytes:
         raise ValueError(f"invalid PNM header tokens={tokens!r}")
     return raw[i + 1 :]
 
+BROWN_LUMA_SHA256 = "5843ec0250942b9ca4ec0fe68ce80289aa60eaa5d796c6c388a71a59f0438538"
+
+if not os.path.isfile(man_path):
+    sys.stderr.write(f"missing JPEG fixture manifest: {man_path}\n")
+    sys.exit(1)
 with open(man_path, "r", encoding="utf-8") as fh:
     man = json.load(fh, object_pairs_hook=unique_keys)
 if not os.path.isfile(brown_path):
@@ -79,6 +84,11 @@ if not os.path.isfile(brown_path):
     sys.exit(1)
 with open(brown_path, "rb") as fh:
     brown_src = fh.read()
+if len(brown_src) != 96 * 96 or hashlib.sha256(brown_src).hexdigest() != BROWN_LUMA_SHA256:
+    sys.stderr.write(
+        f"brown_luma_96x96.gray reference corrupted (len={len(brown_src)}, sha256={hashlib.sha256(brown_src).hexdigest()})\n"
+    )
+    sys.exit(1)
 
 if man.get("schema") != "fss.jpeg_fixture_manifest.v1":
     sys.stderr.write(f"unexpected schema: {man.get('schema')!r}\n")

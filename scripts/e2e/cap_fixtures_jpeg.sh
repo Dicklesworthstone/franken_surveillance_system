@@ -40,6 +40,9 @@ def unique_keys(pairs):
         obj[k] = v
     return obj
 
+if not os.path.isfile(man_path):
+    sys.stderr.write(f"missing JPEG fixture manifest: {man_path}\n")
+    sys.exit(1)
 with open(man_path, "r", encoding="utf-8") as fh:
     man = json.load(fh, object_pairs_hook=unique_keys)
 
@@ -109,6 +112,9 @@ def unique_keys(pairs):
         obj[k] = v
     return obj
 
+if not os.path.isfile(man_path):
+    sys.stderr.write(f"missing MJPEG fixture manifest: {man_path}\n")
+    sys.exit(1)
 with open(man_path, "r", encoding="utf-8") as fh:
     man = json.load(fh, object_pairs_hook=unique_keys)
 
@@ -207,10 +213,23 @@ def unique_keys(pairs):
         obj[k] = v
     return obj
 
+BROWN_LUMA_SHA256 = "5843ec0250942b9ca4ec0fe68ce80289aa60eaa5d796c6c388a71a59f0438538"
+
+if not os.path.isfile(man_path):
+    sys.stderr.write(f"missing JPEG fixture manifest: {man_path}\n")
+    sys.exit(1)
 with open(man_path, "r", encoding="utf-8") as fh:
     man = json.load(fh, object_pairs_hook=unique_keys)
+if not os.path.isfile(brown_path):
+    sys.stderr.write(f"missing brown_luma_96x96.gray reference: {brown_path}\n")
+    sys.exit(1)
 with open(brown_path, "rb") as fh:
     brown_src = fh.read()
+if len(brown_src) != 96 * 96 or hashlib.sha256(brown_src).hexdigest() != BROWN_LUMA_SHA256:
+    sys.stderr.write(
+        f"brown_luma_96x96.gray reference corrupted (len={len(brown_src)}, sha256={hashlib.sha256(brown_src).hexdigest()})\n"
+    )
+    sys.exit(1)
 
 def psnr_db(src: bytes, dec: bytes) -> float:
     if len(src) != len(dec) or not src:
@@ -295,7 +314,7 @@ for entry in fixtures:
             sys.stderr.write(f"djpeg failed on {name}: {proc.stderr.decode(errors='replace')}\n")
             sys.exit(proc.returncode)
         pixels = parse_pnm(proc.stdout, w, h, ch)
-    else:
+    elif tool == "ffmpeg":
         pix_fmt = "gray" if ch == 1 else "rgb24"
         cmd = ["ffmpeg", "-v", "error", "-i", fix_path, "-f", "rawvideo", "-pix_fmt", pix_fmt, "pipe:1"]
         proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -303,6 +322,9 @@ for entry in fixtures:
             sys.stderr.write(f"ffmpeg failed on {name}: {proc.stderr.decode(errors='replace')}\n")
             sys.exit(proc.returncode)
         pixels = proc.stdout
+    else:
+        sys.stderr.write(f"unsupported lab oracle tool: {tool!r}\n")
+        sys.exit(1)
 
     if len(pixels) != expected_len:
         sys.stderr.write(f"{tool} decoded {len(pixels)} bytes for {name}, expected {expected_len}\n")

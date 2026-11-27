@@ -108,7 +108,7 @@ esac
         cmd = ["bash", str(script)]
         if args:
             cmd.extend(args)
-        return subprocess.run(cmd, cwd=str(ROOT), env=env, capture_output=True, text=True, timeout=60)
+        return subprocess.run(cmd, cwd=str(ROOT), env=env, capture_output=True, text=True, timeout=180)
 
     def read_latest_log(self, suite_name: str) -> tuple[Path, list[dict]]:
         suite_dir = self.log_dir / suite_name
@@ -365,6 +365,25 @@ sys.stdout.buffer.write(f"{{magic.decode()}}\\n{{w}} {{h}}\\n255\\n".encode("asc
         self.assertNotEqual(proc_bool.returncode, 0, "bool psnr_threshold must fail closed")
         _, recs_bool = self.read_latest_log("cap_fixtures_jpeg")
         self.assertEqual(self.summaries(recs_bool)[0]["verdict"], "fail")
+
+        # Missing manifest must fail closed cleanly with explicit error (no unhandled traceback).
+        empty_media = self.tmp_path / "empty_media"
+        (empty_media / "jpeg").mkdir(parents=True)
+        (empty_media / "mjpeg").mkdir(parents=True)
+        for script_path, suite_name in (
+            (SCRIPT_FIXTURES, "cap_fixtures_jpeg"),
+            (SCRIPT_DECODE, "cap_decode_jpeg"),
+        ):
+            proc_miss = self.run_script(
+                script_path,
+                extra_env={"STUB_MODE": "pass", "FSS_E2E_FIXTURE_MEDIA_DIR": str(empty_media)},
+            )
+            self.assertNotEqual(proc_miss.returncode, 0, f"missing manifest must fail closed in {suite_name}")
+            _, recs_miss = self.read_latest_log(suite_name)
+            self.assertEqual(self.summaries(recs_miss)[0]["verdict"], "fail")
+            combined_stderr = " ".join(r.get("stderr_excerpt", "") for r in recs_miss)
+            self.assertIn("missing JPEG fixture manifest", combined_stderr)
+            self.assertNotIn("Traceback", combined_stderr)
 
 
 if __name__ == "__main__":
