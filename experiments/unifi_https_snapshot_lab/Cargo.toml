@@ -15,3 +15,6 @@ fss-runtime = { path = "../../crates/fss-runtime" }
 fss-codec-mjpeg = { path = "../../crates/fss-codec-mjpeg" }
 fss-reference = { path = "../../crates/fss-reference" }
 fss-object = { path = "../../crates/fss-object" }
+
+[lints.rust]
+unsafe_code = "forbid"
