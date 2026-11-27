@@ -62,15 +62,14 @@ fn tool(
         .stderr(Stdio::piped())
         .spawn()?;
     let mut input = child.stdin.take().ok_or("MCP stdin")?;
-    writeln!(
-        input,
-        "{}",
-        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"retained-probe-contract","version":"1"}}}"#
-    )?;
-    writeln!(
-        input,
-        "{}",
-        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#
+    input.write_all(
+        concat!(
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"retained-probe-contract","version":"1"}}}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+            "\n",
+        )
+        .as_bytes(),
     )?;
     if notification {
         writeln!(
@@ -82,7 +81,7 @@ fn tool(
                 ("params", call)
             ])
         )?;
-        writeln!(input, "{}", r#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#)?;
+        input.write_all(concat!(r#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#, "\n").as_bytes())?;
     } else {
         writeln!(
             input,
@@ -389,10 +388,10 @@ fn investigate_probe_cold_cli_mcp_replay_ack_and_adjacent_advance_preserve_nativ
     let request = f.discovery(&[0])?;
     let mut active_request = request.clone();
     rows(
-        fields(discovery_plan(&mut active_request))
+        fields(discovery_plan(&mut active_request)?)?
             .get_mut("windows")
             .ok_or("native windows")?,
-    )
+    )?
     .truncate(1);
     let native_output = f.run_discovered(&active_request)?;
     success(&native_output);
@@ -531,16 +530,16 @@ fn complete_probe_overflow_preserves_pending_receipt_and_explicit_discard_withou
     let f = Fixture::new("agent-probe-overflow", 1)?;
     let mut request = f.discovery(&[0])?;
     let windows = rows(
-        fields(discovery_plan(&mut request))
+        fields(discovery_plan(&mut request)?)?
             .get_mut("windows")
             .ok_or("windows")?,
-    );
+    )?;
     let template = windows[0].clone();
     windows.clear();
     for index in 0..32_u64 {
         let mut window = template.clone();
-        fields(&mut window).insert("window_index".to_owned(), numeric(index));
-        fields(&mut window).insert(
+        fields(&mut window)?.insert("window_index".to_owned(), numeric(index));
+        fields(&mut window)?.insert(
             "end_ns".to_owned(),
             numeric(2_000_000_000 + index * 1_000_000_000),
         );

@@ -69,7 +69,7 @@ fn every_custody_state_has_an_explicit_non_promoting_mapping() {
 
 #[test]
 fn checked_support_reuses_the_same_graph_and_only_its_remaining_budget() -> TestResult {
-    let f = Fixture::new("available-support-join")?;
+    let f = Fixture::with_extra("available-support-join", 0)?;
     let before = inventory(&f.root)?;
     let mut support = support(&f)?;
     let review = custody(&f, CustodyAuditLimits::default())?;
@@ -116,7 +116,7 @@ fn checked_support_reuses_the_same_graph_and_only_its_remaining_budget() -> Test
 
 #[test]
 fn object_size_refusal_is_an_unchecked_path_not_a_lost_source() -> TestResult {
-    let f = Fixture::new("availability-object-bound")?;
+    let f = Fixture::with_extra("availability-object-bound", 0)?;
     let support = support(&f)?;
     let review = custody(
         &f,
@@ -136,7 +136,7 @@ fn object_size_refusal_is_an_unchecked_path_not_a_lost_source() -> TestResult {
 
 #[test]
 fn full_anchor_and_publication_root_must_match_before_graph_work() -> TestResult {
-    let f = Fixture::new("availability-bindings")?;
+    let f = Fixture::with_extra("availability-bindings", 0)?;
     let review = custody(&f, CustodyAuditLimits::default())?;
     for change in 0..3 {
         let mut support = support(&f)?;
@@ -162,7 +162,7 @@ fn full_anchor_and_publication_root_must_match_before_graph_work() -> TestResult
 
 #[test]
 fn exact_shared_remainder_passes_and_one_short_refuses_without_mutation() -> TestResult {
-    let f = Fixture::new("availability-shared-budget")?;
+    let f = Fixture::with_extra("availability-shared-budget", 0)?;
     let review = custody(&f, CustodyAuditLimits::default())?;
     let mut support = support(&f)?;
     let baseline = conditioned_support(&support, &review)?;
@@ -191,7 +191,7 @@ fn exact_shared_remainder_passes_and_one_short_refuses_without_mutation() -> Tes
 
 #[test]
 fn semantic_admission_is_exact_and_does_not_drop_a_fault_on_refusal() -> TestResult {
-    let f = Fixture::new("availability-semantic-budget")?;
+    let f = Fixture::with_extra("availability-semantic-budget", 0)?;
     std::fs::remove_file(f.object_path(f.source))?;
     let review = custody(&f, CustodyAuditLimits::default())?;
     let mut measure = support(&f)?;

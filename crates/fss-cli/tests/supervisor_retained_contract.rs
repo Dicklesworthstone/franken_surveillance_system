@@ -394,35 +394,36 @@ impl Fixture {
                 Some(i128::from(c.row))
             );
             for key in ["site_lineage", "label", "expected_authority_root"] {
-                fields(&mut plan).insert(key.to_owned(), field(&inventory, key)?.clone());
+                fields(&mut plan)?.insert(key.to_owned(), field(&inventory, key)?.clone());
             }
             {
                 let camera =
-                    &mut rows(fields(&mut plan).get_mut("cameras").ok_or("cameras")?)[position];
+                    &mut rows(fields(&mut plan)?.get_mut("cameras").ok_or("cameras")?)?[position];
                 for key in [
                     "package_digest",
                     "model_digest",
                     "contract_digest",
                     "class_index",
                 ] {
-                    fields(camera).insert(key.to_owned(), field(&inventory, key)?.clone());
+                    fields(camera)?.insert(key.to_owned(), field(&inventory, key)?.clone());
                 }
-                fields(camera).insert("sensor_id".into(), field(observation, "sensor_id")?.clone());
+                fields(camera)?
+                    .insert("sensor_id".into(), field(observation, "sensor_id")?.clone());
             }
             {
                 let event =
-                    &mut rows(fields(&mut plan).get_mut("events").ok_or("events")?)[position];
+                    &mut rows(fields(&mut plan)?.get_mut("events").ok_or("events")?)?[position];
                 for key in ["event_id", "expected_event_root"] {
-                    fields(event).insert(key.to_owned(), field(&inventory, key)?.clone());
+                    fields(event)?.insert(key.to_owned(), field(&inventory, key)?.clone());
                 }
             }
             selectors.push(selector.clone());
         }
-        for (index, window) in rows(fields(&mut plan).get_mut("windows").ok_or("windows")?)
+        for (index, window) in rows(fields(&mut plan)?.get_mut("windows").ok_or("windows")?)?
             .iter_mut()
             .enumerate()
         {
-            fields(window).insert(
+            fields(window)?.insert(
                 "observations".into(),
                 Value::Array(if index < 2 {
                     selectors.clone()
@@ -436,9 +437,9 @@ impl Fixture {
 
     fn discovery(&self, selected: &[usize]) -> TestResult<Value> {
         let mut plan = self.plan(selected, true)?;
-        fields(&mut plan).insert("events".into(), Value::Array(Vec::new()));
-        for window in rows(fields(&mut plan).get_mut("windows").ok_or("windows")?) {
-            fields(window).insert("observations".into(), Value::Array(Vec::new()));
+        fields(&mut plan)?.insert("events".into(), Value::Array(Vec::new()));
+        for window in rows(fields(&mut plan)?.get_mut("windows").ok_or("windows")?)? {
+            fields(window)?.insert("observations".into(), Value::Array(Vec::new()));
         }
         Ok(Value::Object(BTreeMap::from([
             (
@@ -498,16 +499,16 @@ fn encode(value: &Value) -> String {
         ),
     }
 }
-fn fields(value: &mut Value) -> &mut BTreeMap<String, Value> {
+fn fields(value: &mut Value) -> TestResult<&mut BTreeMap<String, Value>> {
     match value {
-        Value::Object(fields) => fields,
-        _ => panic!("fixture object"),
+        Value::Object(fields) => Ok(fields),
+        _ => Err("fixture object".into()),
     }
 }
-fn rows(value: &mut Value) -> &mut Vec<Value> {
+fn rows(value: &mut Value) -> TestResult<&mut Vec<Value>> {
     match value {
-        Value::Array(rows) => rows,
-        _ => panic!("fixture array"),
+        Value::Array(rows) => Ok(rows),
+        _ => Err("fixture array".into()),
     }
 }
 fn field<'a>(value: &'a Value, key: &str) -> TestResult<&'a Value> {
@@ -583,10 +584,10 @@ fn discovered_refusal_without_mutation(f: &Fixture, request: &Value) -> TestResu
     Ok(output)
 }
 
-fn discovery_plan(request: &mut Value) -> &mut Value {
-    fields(request)
+fn discovery_plan(request: &mut Value) -> TestResult<&mut Value> {
+    fields(request)?
         .get_mut("plan")
-        .expect("discovery fixture plan")
+        .ok_or_else(|| "discovery fixture plan".into())
 }
 
 fn historical_sources(
@@ -749,7 +750,7 @@ fn cold_real_package_events_preserve_exact_scores_and_do_not_multiply_repeated_e
     // missing observation cannot become a negative detection or a complete-coverage claim.
     let mut missing = f.plan(&[0], true)?;
     let cameras = field(&plan, "cameras")?.array().ok_or("cameras")?;
-    rows(fields(&mut missing).get_mut("cameras").ok_or("cameras")?).push(cameras[1].clone());
+    rows(fields(&mut missing)?.get_mut("cameras").ok_or("cameras")?)?.push(cameras[1].clone());
     let absent = f.run(&missing)?;
     success(&absent);
     let absent = report(&absent)?;
@@ -789,23 +790,23 @@ fn retained_scope_and_resource_refusals_cannot_be_replaced_with_caller_values() 
         ("site_lineage", Value::Text("site:foreign".into())),
     ] {
         let mut changed = base.clone();
-        fields(&mut changed).insert(key.into(), value);
+        fields(&mut changed)?.insert(key.into(), value);
         refused_without_mutation(&f, &changed)?;
     }
     let mut foreign_event = base.clone();
     fields(
         &mut rows(
-            fields(&mut foreign_event)
+            fields(&mut foreign_event)?
                 .get_mut("events")
                 .ok_or("events")?,
-        )[0],
-    )
+        )?[0],
+    )?
     .insert("expected_event_root".into(), Value::Text(wrong.clone()));
     refused_without_mutation(&f, &foreign_event)?;
     for key in ["package_digest", "model_digest", "contract_digest"] {
         let mut changed = base.clone();
-        let camera = &mut rows(fields(&mut changed).get_mut("cameras").ok_or("cameras")?)[0];
-        fields(camera).insert(key.to_owned(), Value::Text(wrong.clone()));
+        let camera = &mut rows(fields(&mut changed)?.get_mut("cameras").ok_or("cameras")?)?[0];
+        fields(camera)?.insert(key.to_owned(), Value::Text(wrong.clone()));
         refused_without_mutation(&f, &changed)?;
     }
     for (key, value) in [
@@ -813,13 +814,13 @@ fn retained_scope_and_resource_refusals_cannot_be_replaced_with_caller_values() 
         ("class_index", numeric(f.cameras[0].class_index + 1)),
     ] {
         let mut changed = base.clone();
-        fields(&mut rows(fields(&mut changed).get_mut("cameras").ok_or("cameras")?)[0])
+        fields(&mut rows(fields(&mut changed)?.get_mut("cameras").ok_or("cameras")?)?[0])?
             .insert(key.into(), value);
         refused_without_mutation(&f, &changed)?;
     }
     for (key, value) in [("end_ns", numeric(1)), ("window_index", numeric(1))] {
         let mut changed = base.clone();
-        fields(&mut rows(fields(&mut changed).get_mut("windows").ok_or("windows")?)[0])
+        fields(&mut rows(fields(&mut changed)?.get_mut("windows").ok_or("windows")?)?[0])?
             .insert(key.into(), value);
         refused_without_mutation(&f, &changed)?;
     }
@@ -830,14 +831,14 @@ fn retained_scope_and_resource_refusals_cannot_be_replaced_with_caller_values() 
         ("score_ppm", numeric(999999)),
     ] {
         let mut changed = base.clone();
-        let window = &mut rows(fields(&mut changed).get_mut("windows").ok_or("windows")?)[0];
+        let window = &mut rows(fields(&mut changed)?.get_mut("windows").ok_or("windows")?)?[0];
         fields(
             &mut rows(
-                fields(window)
+                fields(window)?
                     .get_mut("observations")
                     .ok_or("observations")?,
-            )[0],
-        )
+            )?[0],
+        )?
         .insert(key.into(), value);
         refused_without_mutation(&f, &changed)?;
     }
@@ -848,17 +849,21 @@ fn retained_scope_and_resource_refusals_cannot_be_replaced_with_caller_values() 
         "max_report_bytes",
     ] {
         let mut changed = base.clone();
-        fields(fields(&mut changed).get_mut("limits").ok_or("limits")?)
+        fields(fields(&mut changed)?.get_mut("limits").ok_or("limits")?)?
             .insert(key.into(), numeric(1));
         refused_without_mutation(&f, &changed)?;
     }
     let mut duplicate = base.clone();
-    let window = &mut rows(fields(&mut duplicate).get_mut("windows").ok_or("windows")?)[0];
+    let window = &mut rows(
+        fields(&mut duplicate)?
+            .get_mut("windows")
+            .ok_or("windows")?,
+    )?[0];
     let selections = rows(
-        fields(window)
+        fields(window)?
             .get_mut("observations")
             .ok_or("observations")?,
-    );
+    )?;
     selections.push(selections[0].clone());
     refused_without_mutation(&f, &duplicate)?;
     let uncalibrated = f.run(&f.plan(&[0], false)?)?;
@@ -898,11 +903,11 @@ fn current_privacy_and_real_import_deletion_withdraw_cold_supervisor_access() ->
     // A generation-excluded source still requires native verification on historical delivery.
     let mut excluded = f.discovery(&[0])?;
     let camera = &mut rows(
-        fields(discovery_plan(&mut excluded))
+        fields(discovery_plan(&mut excluded)?)?
             .get_mut("cameras")
             .ok_or("cameras")?,
-    )[0];
-    fields(camera).insert(
+    )?[0];
+    fields(camera)?.insert(
         "package_digest".into(),
         Value::Text(ContentDigest::sha256(b"historical other package").to_text()),
     );
@@ -947,8 +952,9 @@ fn current_privacy_and_real_import_deletion_withdraw_cold_supervisor_access() ->
         .output()?;
     success(&declared);
     f.refresh_authority()?;
-    let revoked = revalidate_sources(&f, &excluded_request, &excluded_sources)
-        .expect_err("private generation-excluded source cannot redeliver");
+    let Err(revoked) = revalidate_sources(&f, &excluded_request, &excluded_sources) else {
+        return Err("private generation-excluded source cannot redeliver".into());
+    };
     assert!(
         revoked
             .to_string()
@@ -967,11 +973,11 @@ fn current_privacy_and_real_import_deletion_withdraw_cold_supervisor_access() ->
     // Discovery may not hide the refusal by applying a generation filter before source checks.
     let mut private_mismatch = f.discovery(&[0])?;
     let camera = &mut rows(
-        fields(discovery_plan(&mut private_mismatch))
+        fields(discovery_plan(&mut private_mismatch)?)?
             .get_mut("cameras")
             .ok_or("cameras")?,
-    )[0];
-    fields(camera).insert(
+    )?[0];
+    fields(camera)?.insert(
         "package_digest".into(),
         Value::Text(ContentDigest::sha256(b"other package").to_text()),
     );
@@ -1243,11 +1249,11 @@ fn discovery_finds_real_native_rows_and_emits_an_executable_deterministic_plan()
     // placed at the first later window that contains the entire original interval.
     let mut delayed = request.clone();
     let windows = rows(
-        fields(discovery_plan(&mut delayed))
+        fields(discovery_plan(&mut delayed)?)?
             .get_mut("windows")
             .ok_or("windows")?,
-    );
-    fields(&mut windows[0]).insert("end_ns".into(), numeric(500_000_000));
+    )?;
+    fields(&mut windows[0])?.insert("end_ns".into(), numeric(500_000_000));
     let delayed = f.run_discovered(&delayed)?;
     success(&delayed);
     let delayed = report(&delayed)?;
@@ -1281,13 +1287,13 @@ fn discovery_finds_real_native_rows_and_emits_an_executable_deterministic_plan()
 
     let mut missing = request.clone();
     let cameras = rows(
-        fields(discovery_plan(&mut missing))
+        fields(discovery_plan(&mut missing)?)?
             .get_mut("cameras")
             .ok_or("cameras")?,
-    );
+    )?;
     let mut camera = cameras[0].clone();
-    fields(&mut camera).insert("camera_id".into(), Value::Text("missing-camera".into()));
-    fields(&mut camera).insert(
+    fields(&mut camera)?.insert("camera_id".into(), Value::Text("missing-camera".into()));
+    fields(&mut camera)?.insert(
         "sensor_id".into(),
         Value::Text("sensor:missing-camera".into()),
     );
@@ -1302,11 +1308,11 @@ fn discovery_finds_real_native_rows_and_emits_an_executable_deterministic_plan()
     for key in ["package_digest", "model_digest", "contract_digest"] {
         let mut mismatch = request.clone();
         let camera = &mut rows(
-            fields(discovery_plan(&mut mismatch))
+            fields(discovery_plan(&mut mismatch)?)?
                 .get_mut("cameras")
                 .ok_or("cameras")?,
-        )[0];
-        fields(camera).insert(
+        )?[0];
+        fields(camera)?.insert(
             key.into(),
             Value::Text(ContentDigest::sha256(b"foreign native generation").to_text()),
         );
@@ -1330,14 +1336,14 @@ fn discovery_finds_real_native_rows_and_emits_an_executable_deterministic_plan()
     }
 
     let mut catalog_bound = request.clone();
-    fields(&mut catalog_bound).insert("maximum_catalog_events".into(), numeric(1));
+    fields(&mut catalog_bound)?.insert("maximum_catalog_events".into(), numeric(1));
     discovered_refusal_without_mutation(&f, &catalog_bound)?;
     for key in ["max_read_bytes", "max_read_attempts", "max_report_bytes"] {
         let mut bounded = request.clone();
-        let limits = fields(discovery_plan(&mut bounded))
+        let limits = fields(discovery_plan(&mut bounded)?)?
             .get_mut("limits")
             .ok_or("limits")?;
-        fields(limits).insert(key.into(), numeric(1));
+        fields(limits)?.insert(key.into(), numeric(1));
         discovered_refusal_without_mutation(&f, &bounded)?;
     }
     assert_eq!(

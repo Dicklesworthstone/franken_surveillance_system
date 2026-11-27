@@ -74,7 +74,7 @@ fn originals(value: &Value) -> TestResult<Vec<Value>> {
 #[test]
 fn omitted_and_explicitly_disabled_custody_keep_the_selected_view_request_and_response()
 -> TestResult {
-    let f = Fixture::new("default-process")?;
+    let f = Fixture::with_extra("default-process", 0)?;
     let plain = run(&f, &[])?;
     success(&plain);
     assert_eq!(plain.stdout, run(&f, &["--custody", "no"])?.stdout);
@@ -97,7 +97,7 @@ fn omitted_and_explicitly_disabled_custody_keep_the_selected_view_request_and_re
 
 #[test]
 fn checked_response_keeps_the_universal_contract_worlds_and_physical_judgment() -> TestResult {
-    let f = Fixture::new("intact-process")?;
+    let f = Fixture::with_extra("intact-process", 0)?;
     let before = inventory(&f.root)?;
     let plain_output = run(&f, &[])?;
     success(&plain_output);
@@ -181,7 +181,7 @@ fn checked_response_keeps_the_universal_contract_worlds_and_physical_judgment() 
 
 #[test]
 fn a_missing_source_is_reported_without_changing_the_stored_event() -> TestResult {
-    let f = Fixture::new("missing-process")?;
+    let f = Fixture::with_extra("missing-process", 0)?;
     let healthy = run(&f, &["--custody", "yes"])?;
     success(&healthy);
     fs::remove_file(f.object_path(f.source))?;
@@ -211,7 +211,7 @@ fn a_missing_source_is_reported_without_changing_the_stored_event() -> TestResul
 
 #[test]
 fn counterevidence_corruption_remains_an_individual_custody_fault() -> TestResult {
-    let f = Fixture::new("counter-process")?;
+    let f = Fixture::with_extra("counter-process", 0)?;
     fs::write(f.object_path(f.counter), b"damaged private counterevidence")?;
     let output = run(&f, &["--custody", "yes"])?;
     success(&output);
@@ -229,7 +229,7 @@ fn counterevidence_corruption_remains_an_individual_custody_fault() -> TestResul
 
 #[test]
 fn a_missing_provenance_manifest_does_not_certify_undiscovered_references() -> TestResult {
-    let f = Fixture::new("provenance-process")?;
+    let f = Fixture::with_extra("provenance-process", 0)?;
     fs::remove_file(f.object_path(f.provenance))?;
     let output = run(&f, &["--custody", "yes"])?;
     // Complete context must be returned or explicitly refused; it may not become unchecked success.

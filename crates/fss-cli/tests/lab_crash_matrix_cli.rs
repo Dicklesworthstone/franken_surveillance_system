@@ -232,9 +232,7 @@ fn expected_all_rows() -> Vec<(&'static str, &'static str)> {
     ] {
         rows.push(expected_publish_row(point));
     }
-    for point in [LedgerCutPoint::AfterRootDurable] {
-        rows.push(expected_ledger_row(point));
-    }
+    rows.push(expected_ledger_row(LedgerCutPoint::AfterRootDurable));
     for phase in [
         AppendPhase::BodyWrite,
         AppendPhase::BodySync,

@@ -95,7 +95,9 @@ fn command(mode: &str, root: &Path, imported: &str) -> Command {
     ]);
     command
 }
-fn read_pgm(bytes: &[u8]) -> Result<Vec<([u32; 2], Vec<u8>)>, Error> {
+type PgmFrame = ([u32; 2], Vec<u8>);
+
+fn read_pgm(bytes: &[u8]) -> Result<Vec<PgmFrame>, Error> {
     let mut out = Vec::new();
     let mut at = 0;
     while at < bytes.len() {

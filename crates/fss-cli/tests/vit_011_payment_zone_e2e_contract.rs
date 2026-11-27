@@ -179,17 +179,11 @@ fn vit011_cli_check_payment_admits_complete_attestation_and_selected_subset() ->
     )?;
 
     let out = Command::new(fss_bin())
-        .args([
-            "site",
-            "check-payment",
-            "--json",
-            "--manifest",
-            m_path.to_str().expect("utf8"),
-            "--attestations",
-            a_path.to_str().expect("utf8"),
-            "--now-unix-ns",
-            &BASE_NOW_NS.to_string(),
-        ])
+        .args(["site", "check-payment", "--json", "--manifest"])
+        .arg(&m_path)
+        .arg("--attestations")
+        .arg(&a_path)
+        .args(["--now-unix-ns", &BASE_NOW_NS.to_string()])
         .output()?;
     assert!(
         out.status.success(),
@@ -199,7 +193,7 @@ fn vit011_cli_check_payment_admits_complete_attestation_and_selected_subset() ->
     );
     let stdout = String::from_utf8(out.stdout)?;
     let doc = parse_json(&stdout)?;
-    let obj = doc.object().expect("json object");
+    let obj = doc.object().ok_or("json object")?;
     assert_eq!(
         obj.get("schema").and_then(|v| v.text()),
         Some("fss.site_payment_admission.v1")
@@ -224,14 +218,11 @@ fn vit011_cli_check_payment_admits_complete_attestation_and_selected_subset() ->
 
     // Explicit --source selection checks only the named source cleanly.
     let sub_out = Command::new(fss_bin())
+        .args(["site", "check-payment", "--json", "--manifest"])
+        .arg(&m_path)
+        .arg("--attestations")
+        .arg(&a_path)
         .args([
-            "site",
-            "check-payment",
-            "--json",
-            "--manifest",
-            m_path.to_str().expect("utf8"),
-            "--attestations",
-            a_path.to_str().expect("utf8"),
             "--now-unix-ns",
             &BASE_NOW_NS.to_string(),
             "--source",
@@ -279,17 +270,11 @@ fn vit011_cli_check_payment_refuses_missing_surface_ui_overlay_stale_and_empty_e
         ),
     )?;
     let out_miss = Command::new(fss_bin())
-        .args([
-            "site",
-            "check-payment",
-            "--json",
-            "--manifest",
-            m_path.to_str().expect("utf8"),
-            "--attestations",
-            miss_path.to_str().expect("utf8"),
-            "--now-unix-ns",
-            &BASE_NOW_NS.to_string(),
-        ])
+        .args(["site", "check-payment", "--json", "--manifest"])
+        .arg(&m_path)
+        .arg("--attestations")
+        .arg(&miss_path)
+        .args(["--now-unix-ns", &BASE_NOW_NS.to_string()])
         .output()?;
     assert!(!out_miss.status.success());
     let miss_txt = format!(
@@ -317,17 +302,11 @@ fn vit011_cli_check_payment_refuses_missing_surface_ui_overlay_stale_and_empty_e
         ),
     )?;
     let out_ui = Command::new(fss_bin())
-        .args([
-            "site",
-            "check-payment",
-            "--json",
-            "--manifest",
-            m_path.to_str().expect("utf8"),
-            "--attestations",
-            ui_path.to_str().expect("utf8"),
-            "--now-unix-ns",
-            &BASE_NOW_NS.to_string(),
-        ])
+        .args(["site", "check-payment", "--json", "--manifest"])
+        .arg(&m_path)
+        .arg("--attestations")
+        .arg(&ui_path)
+        .args(["--now-unix-ns", &BASE_NOW_NS.to_string()])
         .output()?;
     assert!(!out_ui.status.success());
     let ui_txt = format!(
@@ -345,17 +324,11 @@ fn vit011_cli_check_payment_refuses_missing_surface_ui_overlay_stale_and_empty_e
     let empty_path = dir.path().join("empty.json");
     fs::write(&empty_path, "[]")?;
     let out_empty = Command::new(fss_bin())
-        .args([
-            "site",
-            "check-payment",
-            "--json",
-            "--manifest",
-            m_path.to_str().expect("utf8"),
-            "--attestations",
-            empty_path.to_str().expect("utf8"),
-            "--now-unix-ns",
-            &BASE_NOW_NS.to_string(),
-        ])
+        .args(["site", "check-payment", "--json", "--manifest"])
+        .arg(&m_path)
+        .arg("--attestations")
+        .arg(&empty_path)
+        .args(["--now-unix-ns", &BASE_NOW_NS.to_string()])
         .output()?;
     assert!(!out_empty.status.success());
     let empty_txt = format!(
@@ -382,17 +355,11 @@ fn vit011_cli_check_payment_refuses_missing_surface_ui_overlay_stale_and_empty_e
         ),
     )?;
     let out_stale = Command::new(fss_bin())
-        .args([
-            "site",
-            "check-payment",
-            "--json",
-            "--manifest",
-            m_path.to_str().expect("utf8"),
-            "--attestations",
-            stale_path.to_str().expect("utf8"),
-            "--now-unix-ns",
-            &BASE_NOW_NS.to_string(),
-        ])
+        .args(["site", "check-payment", "--json", "--manifest"])
+        .arg(&m_path)
+        .arg("--attestations")
+        .arg(&stale_path)
+        .args(["--now-unix-ns", &BASE_NOW_NS.to_string()])
         .output()?;
     assert!(!out_stale.status.success());
     let stale_txt = format!(
@@ -435,17 +402,11 @@ fn vit011_cli_check_payment_never_echoes_pan_or_credentials_in_diagnostics() -> 
         ),
     )?;
     let out_pan = Command::new(fss_bin())
-        .args([
-            "site",
-            "check-payment",
-            "--json",
-            "--manifest",
-            m_path.to_str().expect("utf8"),
-            "--attestations",
-            pan_path.to_str().expect("utf8"),
-            "--now-unix-ns",
-            &BASE_NOW_NS.to_string(),
-        ])
+        .args(["site", "check-payment", "--json", "--manifest"])
+        .arg(&m_path)
+        .arg("--attestations")
+        .arg(&pan_path)
+        .args(["--now-unix-ns", &BASE_NOW_NS.to_string()])
         .output()?;
     assert!(!out_pan.status.success());
     let combined_pan = format!(
@@ -475,17 +436,11 @@ fn vit011_cli_check_payment_never_echoes_pan_or_credentials_in_diagnostics() -> 
         ),
     )?;
     let out_cred = Command::new(fss_bin())
-        .args([
-            "site",
-            "check-payment",
-            "--json",
-            "--manifest",
-            m_path.to_str().expect("utf8"),
-            "--attestations",
-            cred_path.to_str().expect("utf8"),
-            "--now-unix-ns",
-            &BASE_NOW_NS.to_string(),
-        ])
+        .args(["site", "check-payment", "--json", "--manifest"])
+        .arg(&m_path)
+        .arg("--attestations")
+        .arg(&cred_path)
+        .args(["--now-unix-ns", &BASE_NOW_NS.to_string()])
         .output()?;
     assert!(!out_cred.status.success());
     let combined_cred = format!(

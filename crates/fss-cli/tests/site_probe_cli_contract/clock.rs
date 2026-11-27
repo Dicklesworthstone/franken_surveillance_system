@@ -168,7 +168,7 @@ fn observation_anchor_is_the_first_picture_timestamp_not_parameters_or_completio
             .map(|value| decode_base64(value))
             .collect::<Result<Vec<_>, _>>()?;
         let parameter_slices = parameters.iter().map(Vec::as_slice).collect::<Vec<_>>();
-        let description = codec.description();
+        let description = codec.description()?;
         let mut observer = RtspProbeObserver::new(
             &manifest,
             0,

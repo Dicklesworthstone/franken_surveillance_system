@@ -29,12 +29,12 @@ fn native_window(codec: Codec, ordinal: usize, gap: u64) -> TestResult<Native> {
     match codec {
         Codec::Avc => {
             let input = source::avc_window(ordinal)?;
-            Ok(Native::Avc(prepare_recording(
+            Ok(Native::Avc(Box::new(prepare_recording(
                 scope()?,
                 source::SCALE,
                 &source::avc_timing_at(&input.pictures, start),
                 &borrowed(&input.packets),
-            )?))
+            )?)))
         }
         Codec::Hevc => {
             let input = source::hevc_window(ordinal)?;
@@ -46,13 +46,13 @@ fn native_window(codec: Codec, ordinal: usize, gap: u64) -> TestResult<Native> {
                     composition_offset: sample.composition_offset,
                 })
                 .collect();
-            Ok(Native::Hevc(prepare_hevc_recording(
+            Ok(Native::Hevc(Box::new(prepare_hevc_recording(
                 scope()?,
                 &input.configuration,
                 source::SCALE,
                 &timing,
                 &borrowed(&input.packets),
-            )?))
+            )?)))
         }
     }
 }

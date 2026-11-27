@@ -369,17 +369,17 @@ impl Codec {
             Self::Jpeg => 0x99aa_bbcc,
         }
     }
-    fn description(self) -> String {
+    fn description(self) -> Test<String> {
         let response = match self {
             Self::Avc => AVC_DESCRIPTION,
             Self::Hevc => HEVC_DESCRIPTION,
             Self::Jpeg => JPEG_DESCRIPTION,
         };
-        response
+        Ok(response
             .split_once("\r\n\r\n")
-            .expect("checked-in DESCRIBE contains an SDP body")
+            .ok_or("checked-in DESCRIBE contains an SDP body")?
             .1
-            .to_owned()
+            .to_owned())
     }
     fn parameter_digests(self) -> Test<Vec<ContentDigest>> {
         let parameters: &[&str] = match self {
@@ -617,11 +617,17 @@ fn media(codec: Codec, behavior: &Behavior) -> Test<Vec<u8>> {
         );
     }
     if matches!(behavior, Behavior::EofBeforeTarget) {
-        packets.retain(|packet| {
-            let timestamp =
-                u32::from_be_bytes(packet[4..8].try_into().expect("validated RTP header"));
-            timestamp == FIRST_TIMESTAMP || timestamp == FIRST_TIMESTAMP.wrapping_add(FRAME_TICKS)
-        });
+        let mut retained = Vec::with_capacity(packets.len());
+        for packet in packets {
+            let raw: [u8; 4] = packet.get(4..8).ok_or("validated RTP header")?.try_into()?;
+            let timestamp = u32::from_be_bytes(raw);
+            if timestamp == FIRST_TIMESTAMP
+                || timestamp == FIRST_TIMESTAMP.wrapping_add(FRAME_TICKS)
+            {
+                retained.push(packet);
+            }
+        }
+        packets = retained;
     }
     let mut parameter_changed = false;
     for (index, bytes) in packets.iter_mut().enumerate() {
@@ -675,9 +681,9 @@ fn media(codec: Codec, behavior: &Behavior) -> Test<Vec<u8>> {
     Ok(wire)
 }
 
-fn description(codec: Codec, behavior: &Behavior) -> String {
-    let body = codec.description();
-    match behavior {
+fn description(codec: Codec, behavior: &Behavior) -> Test<String> {
+    let body = codec.description()?;
+    Ok(match behavior {
         Behavior::MalformedSdp => format!(
             "v=0\r\n{PRIVATE_SDP}\r\na=control:rtsp://user:{PASSWORD}@foreign.invalid/escape\r\n"
         ),
@@ -689,7 +695,7 @@ fn description(codec: Codec, behavior: &Behavior) -> String {
             .replace(AVC_PPS, "aM44gA=="),
         Behavior::HevcField => body.replace(HEVC_SPS, HEVC_FIELD_SPS),
         _ => body,
-    }
+    })
 }
 
 fn serve(listener: TcpListener, codec: Codec, behavior: Behavior) -> Test<Transcript> {
@@ -755,7 +761,7 @@ fn serve(listener: TcpListener, codec: Codec, behavior: Behavior) -> Test<Transc
                 "",
             )?,
             "DESCRIBE" => {
-                let sdp = description(codec, &behavior);
+                let sdp = description(codec, &behavior)?;
                 let headers = if matches!(behavior, Behavior::PrivateRoute { .. }) {
                     // This export ends at a capability, not a directory.
                     // The camera's explicit Content-Base defines relative track resolution;
@@ -1163,7 +1169,7 @@ fn all_native_codec_receipts_feed_the_site_planner_after_teardown() -> Test {
         );
         assert_eq!(
             receipt.sdp_digest,
-            ContentDigest::sha256(codec.description().as_bytes())
+            ContentDigest::sha256(codec.description()?.as_bytes())
         );
         assert_eq!(receipt.parameter_set_digests, codec.parameter_digests()?);
         assert_eq!(

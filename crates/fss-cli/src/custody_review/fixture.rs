@@ -32,9 +32,6 @@ pub struct Fixture {
     pub extras: Vec<ContentDigest>,
 }
 impl Fixture {
-    pub fn new(label: &str) -> TestResult<Self> {
-        Self::with_extra(label, 0)
-    }
     pub fn with_extra(label: &str, extra: usize) -> TestResult<Self> {
         for attempt in 0..32 {
             let directory = std::env::temp_dir().join(format!(
@@ -111,7 +108,7 @@ impl Fixture {
             &cx,
         )?;
         drop(deployment);
-        Ok(Self {
+        let fixture = Self {
             directory,
             root,
             event,
@@ -123,7 +120,18 @@ impl Fixture {
                 .iter()
                 .map(|b| ContentDigest::sha256(b))
                 .collect(),
-        })
+        };
+        assert_ne!(fixture.event_root, fixture.provenance);
+        assert!(fixture.object_path(fixture.provenance).is_file());
+        assert!(fixture.object_path(fixture.source).is_file());
+        assert!(fixture.object_path(fixture.counter).is_file());
+        assert!(
+            fixture
+                .extras
+                .iter()
+                .all(|digest| fixture.object_path(*digest).is_file())
+        );
+        Ok(fixture)
     }
     pub fn object_path(&self, digest: ContentDigest) -> PathBuf {
         self.root

@@ -498,13 +498,13 @@ fn cold_detector_bursts_contribute_without_events_and_preserve_native_uncertaint
     );
     let mut missing = request;
     let cameras = rows(
-        fields(discovery_plan(&mut missing))
+        fields(discovery_plan(&mut missing)?)?
             .get_mut("cameras")
             .ok_or("cameras")?,
-    );
+    )?;
     let mut camera = cameras[0].clone();
-    fields(&mut camera).insert("camera_id".into(), Value::Text("missing-camera".into()));
-    fields(&mut camera).insert(
+    fields(&mut camera)?.insert("camera_id".into(), Value::Text("missing-camera".into()));
+    fields(&mut camera)?.insert(
         "sensor_id".into(),
         Value::Text("sensor:missing-camera".into()),
     );
@@ -532,11 +532,11 @@ fn overlapping_native_reports_count_each_source_row_once_and_wait_for_its_whole_
     let before = inventory(&fixture.root)?;
     let mut request = fixture.request()?;
     let windows = rows(
-        fields(discovery_plan(&mut request))
+        fields(discovery_plan(&mut request)?)?
             .get_mut("windows")
             .ok_or("windows")?,
-    );
-    fields(&mut windows[0]).insert("end_ns".into(), numeric(500_000_000));
+    )?;
+    fields(&mut windows[0])?.insert("end_ns".into(), numeric(500_000_000));
     let output = fixture.run(&request)?;
     success(&output);
     let document = report(&output)?;
@@ -585,11 +585,11 @@ fn generation_filtered_detections_still_require_native_custody_and_all_bounds() 
     for key in ["package_digest", "model_digest", "contract_digest"] {
         let mut changed = request.clone();
         let camera = &mut rows(
-            fields(discovery_plan(&mut changed))
+            fields(discovery_plan(&mut changed)?)?
                 .get_mut("cameras")
                 .ok_or("cameras")?,
-        )[0];
-        fields(camera).insert(
+        )?[0];
+        fields(camera)?.insert(
             key.into(),
             Value::Text(ContentDigest::sha256(b"other native generation").to_text()),
         );
@@ -620,7 +620,7 @@ fn generation_filtered_detections_still_require_native_custody_and_all_bounds() 
         excluded_request = Some(changed);
     }
     let mut catalog = request.clone();
-    fields(&mut catalog).insert("maximum_catalog_reports".into(), numeric(1));
+    fields(&mut catalog)?.insert("maximum_catalog_reports".into(), numeric(1));
     fixture.refuses_without_mutation(&catalog)?;
     for key in [
         "max_read_bytes",
@@ -629,14 +629,14 @@ fn generation_filtered_detections_still_require_native_custody_and_all_bounds() 
         "max_report_bytes",
     ] {
         let mut bounded = request.clone();
-        let limits = fields(discovery_plan(&mut bounded))
+        let limits = fields(discovery_plan(&mut bounded)?)?
             .get_mut("limits")
             .ok_or("limits")?;
-        fields(limits).insert(key.into(), numeric(1));
+        fields(limits)?.insert(key.into(), numeric(1));
         fixture.refuses_without_mutation(&bounded)?;
     }
     let mut stale = request.clone();
-    fields(discovery_plan(&mut stale)).insert(
+    fields(discovery_plan(&mut stale)?)?.insert(
         "expected_authority_root".into(),
         Value::Text(ContentDigest::sha256(b"stale root").to_text()),
     );
@@ -674,7 +674,7 @@ fn generation_filtered_detections_still_require_native_custody_and_all_bounds() 
     );
     assert_eq!(inventory(&fixture.root)?, advanced);
     let request = fixture.request()?;
-    fields(discovery_plan(&mut excluded_request)).insert(
+    fields(discovery_plan(&mut excluded_request)?)?.insert(
         "expected_authority_root".into(),
         Value::Text(fixture.authority.to_text()),
     );
@@ -824,8 +824,12 @@ fn retained_frozen_health_withholds_early_detection_and_invalidates_prior_advice
     cx.drain_and_finalize();
     let retained_inventory = inventory(&fixture.root)?;
 
-    let error = validate_detection_sources(&fixture, &historical_request, &historical_sources)
-        .expect_err("new matching diagnostic must invalidate the original health interpretation");
+    let Err(error) = validate_detection_sources(&fixture, &historical_request, &historical_sources)
+    else {
+        return Err(
+            "new matching diagnostic must invalidate the original health interpretation".into(),
+        );
+    };
     assert!(
         error.to_string().contains("health context changed"),
         "{error}"
@@ -997,11 +1001,11 @@ fn current_privacy_and_import_deletion_withdraw_direct_detector_advice() -> Test
         std::str::from_utf8(&refused.stderr)?.contains("ERR-PRIVACY-UNMASKED-ACCESS-REFUSED-001")
     );
     let camera = &mut rows(
-        fields(discovery_plan(&mut request))
+        fields(discovery_plan(&mut request)?)?
             .get_mut("cameras")
             .ok_or("cameras")?,
-    )[0];
-    fields(camera).insert(
+    )?[0];
+    fields(camera)?.insert(
         "package_digest".into(),
         Value::Text(ContentDigest::sha256(b"foreign generation").to_text()),
     );
@@ -1014,10 +1018,10 @@ fn current_privacy_and_import_deletion_withdraw_direct_detector_advice() -> Test
     // metadata discovery cannot resurrect the retained report's now-withdrawn source.
     let mut second_only = fixture.request()?;
     rows(
-        fields(discovery_plan(&mut second_only))
+        fields(discovery_plan(&mut second_only)?)?
             .get_mut("cameras")
             .ok_or("cameras")?,
-    )
+    )?
     .remove(0);
     success(&fixture.run(&second_only)?);
     let (historical_request, historical_sources) =
@@ -1049,7 +1053,7 @@ fn current_privacy_and_import_deletion_withdraw_direct_detector_advice() -> Test
         .output()?;
     success(&committed);
     fixture.refresh_authority()?;
-    fields(discovery_plan(&mut second_only)).insert(
+    fields(discovery_plan(&mut second_only)?)?.insert(
         "expected_authority_root".into(),
         Value::Text(fixture.authority.to_text()),
     );
@@ -1081,8 +1085,10 @@ fn current_privacy_and_import_deletion_withdraw_direct_detector_advice() -> Test
         );
         assert_eq!(field(outcome, "effect_authority")?.boolean(), Some(false));
     }
-    let error = validate_detection_sources(&fixture, &historical_request, &historical_sources)
-        .expect_err("deleted detector custody must invalidate historical delivery");
+    let Err(error) = validate_detection_sources(&fixture, &historical_request, &historical_sources)
+    else {
+        return Err("deleted detector custody must invalidate historical delivery".into());
+    };
     assert!(
         error
             .to_string()

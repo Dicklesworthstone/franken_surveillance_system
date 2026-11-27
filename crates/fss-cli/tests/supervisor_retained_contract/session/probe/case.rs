@@ -216,10 +216,10 @@ fn exact_case_link_recovers_across_cli_mcp_after_ack_and_later_case_revision() -
     // Independently run the same scheduled prefix to compare the entire native inventory.
     let mut native_request = request.clone();
     rows(
-        fields(discovery_plan(&mut native_request))
+        fields(discovery_plan(&mut native_request)?)?
             .get_mut("windows")
             .ok_or("native windows")?,
-    )
+    )?
     .truncate(1);
     let native_output = f.run_discovered(&native_request)?;
     success(&native_output);

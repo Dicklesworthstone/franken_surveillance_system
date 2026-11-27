@@ -44,10 +44,10 @@ fn invoke(query: &str, options: &[&str]) -> Test<Output> {
         .spawn()?;
     if let Some(mut input) = child.stdin.take() {
         // Argument refusal can exit before consuming stdin. Preserve that real-process refusal.
-        if let Err(error) = input.write_all(query.as_bytes()) {
-            if error.kind() != std::io::ErrorKind::BrokenPipe {
-                return Err(error.into());
-            }
+        if let Err(error) = input.write_all(query.as_bytes())
+            && error.kind() != std::io::ErrorKind::BrokenPipe
+        {
+            return Err(error.into());
         }
     }
     Ok(child.wait_with_output()?)
@@ -134,7 +134,13 @@ fn source_loss_reclusters_and_both_complete_queries_replay_through_the_ordinary_
     );
     let ordinary = accepted(invoke(&original, &[])?)?;
     assert_eq!(text(&ordinary, "schema")?, "fss.fusion_outcome.v1");
-    assert!(ordinary.object().unwrap().get("ablation").is_none());
+    assert!(
+        ordinary
+            .object()
+            .ok_or("ordinary object")?
+            .get("ablation")
+            .is_none()
+    );
     let report = accepted(invoke(&original, &["--without-sensor", "camera-bridge"])?)?;
     assert_eq!(text(&report, "schema")?, "fss.fusion_ablation_report.v1");
     assert_eq!(
@@ -159,7 +165,7 @@ fn source_loss_reclusters_and_both_complete_queries_replay_through_the_ordinary_
     assert_eq!(
         field(field(projected, "query")?, "evidence")?
             .array()
-            .unwrap()
+            .ok_or("projected evidence array")?
             .len(),
         3
     );
@@ -301,7 +307,7 @@ fn calibration_inputs_survive_projection_and_a_different_raw_score_changes_the_o
     assert_eq!(
         field(provenance, "score_calibration_bindings")?
             .array()
-            .unwrap()
+            .ok_or("score_calibration_bindings array")?
             .len(),
         2
     );

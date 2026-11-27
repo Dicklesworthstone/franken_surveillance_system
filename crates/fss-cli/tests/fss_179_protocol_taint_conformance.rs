@@ -47,20 +47,22 @@ fn clean_privacy() -> PrivacyProjection {
     }
 }
 
+type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
 fn make_envelope(
     op: AgentOperation,
     req_id: &str,
     payload_json: &str,
     privacy: PrivacyProjection,
     taint: RequestTaint,
-) -> AgentRequestEnvelope {
-    AgentRequestEnvelope::new(AgentRequestEnvelopeParams {
+) -> Test<AgentRequestEnvelope> {
+    Ok(AgentRequestEnvelope::new(AgentRequestEnvelopeParams {
         contract_basis: reference_contract_basis(),
         operation_name: op.name().to_owned(),
         request_id: req_id.to_owned(),
-        principal_id: PrincipalId::parse("principal:local-operator").unwrap(),
-        session_id: SessionId::parse("session:fss-179").unwrap(),
-        mission_id: MissionId::parse("mission:fss-179").unwrap(),
+        principal_id: PrincipalId::parse("principal:local-operator")?,
+        session_id: SessionId::parse("session:fss-179")?,
+        mission_id: MissionId::parse("mission:fss-179")?,
         input_anchor: None,
         expected_workspace_revision: None,
         view_id: AgentView::Pulse.id().to_owned(),
@@ -77,29 +79,28 @@ fn make_envelope(
         accept_compression: true,
         taint,
         created_at: TimestampNs(1_000),
-    })
-    .expect("construct valid AgentRequestEnvelope")
+    })?)
 }
 
 struct TempDir(PathBuf);
 
 impl TempDir {
-    fn new(label: &str) -> Self {
+    fn new(label: &str) -> Test<Self> {
         for attempt in 0..100 {
             let path = std::env::temp_dir()
                 .join(format!("fss-179-{label}-{}-{attempt}", std::process::id()));
             if fs::create_dir(&path).is_ok() {
-                return Self(path);
+                return Ok(Self(path));
             }
         }
-        panic!("could not create unique temp dir");
+        Err("could not create unique temp dir".into())
     }
 
-    fn open_deployment(&self) -> PathBuf {
+    fn open_deployment(&self) -> Test<PathBuf> {
         let root = self.0.join("deployment");
         let authority = ContextAuthority::new_root(RootAuthoritySpec {
             trace_id: "trace:fss-179-live".to_owned(),
-            operation_id: OperationId::parse("operation:fss-179-live").unwrap(),
+            operation_id: OperationId::parse("operation:fss-179-live")?,
             principal: "operator:fss-179".to_owned(),
             capabilities: vec![ADP_REPLAY_ROW_ID.to_owned()],
             deadline: None,
@@ -109,13 +110,13 @@ impl TempDir {
             retention_scope: "retention:ephemeral".to_owned(),
             anchor_universe: ContentDigest::sha256(b"fss-179-deployment"),
             generation: 1,
-        })
-        .unwrap();
-        let cx = ReplayCx::new(
-            ReplayIoAuthority::from_context_authority(&authority, self.0.join("cx")).unwrap(),
-        );
-        drop(ReferenceDeployment::open(&root, "site:fss-179", &cx).unwrap());
-        root.canonicalize().unwrap()
+        })?;
+        let cx = ReplayCx::new(ReplayIoAuthority::from_context_authority(
+            &authority,
+            self.0.join("cx"),
+        )?);
+        drop(ReferenceDeployment::open(&root, "site:fss-179", &cx)?);
+        Ok(root.canonicalize()?)
     }
 }
 
@@ -126,7 +127,7 @@ impl Drop for TempDir {
 }
 
 #[test]
-fn fss_179_tainted_control_text_refuses_effects_and_confused_deputy_directives() {
+fn fss_179_tainted_control_text_refuses_effects_and_confused_deputy_directives() -> Test {
     let start = Instant::now();
     let privacy = clean_privacy();
 
@@ -141,7 +142,7 @@ fn fss_179_tainted_control_text_refuses_effects_and_confused_deputy_directives()
         r#"{"view":"pulse"}"#,
         privacy.clone(),
         clean_taint.clone(),
-    );
+    )?;
     let (clean_rec, clean_res) =
         evaluate_agent_request_taint(&clean_env, &clean_taint, &privacy, TimestampNs(2_000));
     assert!(clean_res.is_ok());
@@ -166,7 +167,7 @@ fn fss_179_tainted_control_text_refuses_effects_and_confused_deputy_directives()
         r#"{"plan_id":"plan:alert-1"}"#,
         privacy.clone(),
         ocr_taint.clone(),
-    );
+    )?;
     let (tainted_rec, tainted_res) =
         evaluate_agent_request_taint(&tainted_commit, &ocr_taint, &privacy, TimestampNs(2_100));
     assert_eq!(
@@ -197,7 +198,7 @@ fn fss_179_tainted_control_text_refuses_effects_and_confused_deputy_directives()
             injection,
             privacy.clone(),
             clean_taint.clone(),
-        );
+        )?;
         let (rec, res) =
             evaluate_agent_request_taint(&inj_env, &clean_taint, &privacy, TimestampNs(2_200));
         assert!(matches!(
@@ -240,10 +241,11 @@ fn fss_179_tainted_control_text_refuses_effects_and_confused_deputy_directives()
             PROTOCOL_TAINT_AUDIT_DOMAIN, tainted_rec.receipt_digest
         ),
     );
+    Ok(())
 }
 
 #[test]
-fn fss_179_credential_and_private_media_containment_zero_echo_audit() {
+fn fss_179_credential_and_private_media_containment_zero_echo_audit() -> Test {
     let start = Instant::now();
     let privacy = clean_privacy();
     let clean_taint = RequestTaint {
@@ -307,7 +309,9 @@ fn fss_179_credential_and_private_media_containment_zero_echo_audit() {
             findings.contains(expected_kind),
             "case {idx} must detect {expected_kind:?}, got {findings:?}"
         );
-        let err = verify_protocol_egress_clean(payload).unwrap_err();
+        let Err(err) = verify_protocol_egress_clean(payload) else {
+            return Err(format!("case {idx} must fail egress containment").into());
+        };
         let err_display = err.to_string();
         assert!(
             !err_display.contains(raw_fragment),
@@ -323,7 +327,7 @@ fn fss_179_credential_and_private_media_containment_zero_echo_audit() {
             payload,
             privacy.clone(),
             clean_taint.clone(),
-        );
+        )?;
         let (rec, res) =
             evaluate_agent_request_taint(&env, &clean_taint, &privacy, TimestampNs(3_000));
         assert!(matches!(
@@ -363,10 +367,11 @@ fn fss_179_credential_and_private_media_containment_zero_echo_audit() {
         start.elapsed().as_millis(),
         "{\"containment_classes_verified\":9,\"zero_echo_proven\":true,\"benign_placeholders_admitted\":2,\"cli_redactors_verified\":true}",
     );
+    Ok(())
 }
 
 #[test]
-fn fss_179_capability_before_projection_noninterference_and_orthogonal_axes() {
+fn fss_179_capability_before_projection_noninterference_and_orthogonal_axes() -> Test {
     let start = Instant::now();
     let privacy = clean_privacy();
 
@@ -412,8 +417,8 @@ fn fss_179_capability_before_projection_noninterference_and_orthogonal_axes() {
         provenance: ProvenanceClass::Observed,
     });
 
-    let proj_a = project_records_capability_first(&world_a, &privacy).unwrap();
-    let proj_b = project_records_capability_first(&world_b, &privacy).unwrap();
+    let proj_a = project_records_capability_first(&world_a, &privacy)?;
+    let proj_b = project_records_capability_first(&world_b, &privacy)?;
 
     // STRICT CAPABILITY NONINTERFERENCE: caller-observable records, counts, and explicit
     // redactions are BIT-IDENTICAL across World A and World B!
@@ -449,13 +454,14 @@ fn fss_179_capability_before_projection_noninterference_and_orthogonal_axes() {
         start.elapsed().as_millis(),
         "{\"noninterference_bit_identical\":true,\"orthogonal_redaction_axes_preserved\":true,\"authorized_domain_leak_blocked\":true}",
     );
+    Ok(())
 }
 
 #[test]
-fn fss_179_live_mcp_subprocess_confused_deputy_and_redaction_conformance() {
+fn fss_179_live_mcp_subprocess_confused_deputy_and_redaction_conformance() -> Test {
     let start = Instant::now();
-    let tmp = TempDir::new("live");
-    let deployment = tmp.open_deployment();
+    let tmp = TempDir::new("live")?;
+    let deployment = tmp.open_deployment()?;
 
     // Drive live `fss-mcp` with confused-deputy scope overrides (`root`, `principal` inside
     // tool arguments), unknown tool escape hatch, and a clean doctor check; verify every
@@ -475,21 +481,19 @@ fn fss_179_live_mcp_subprocess_confused_deputy_and_redaction_conformance() {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn live fss-mcp");
+        .spawn()?;
     child
         .stdin
         .take()
-        .expect("stdin")
-        .write_all(script.as_bytes())
-        .expect("write frames");
-    let output = child.wait_with_output().expect("wait fss-mcp");
+        .ok_or("stdin")?
+        .write_all(script.as_bytes())?;
+    let output = child.wait_with_output()?;
     assert!(
         output.status.success(),
         "fss-mcp stderr={}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8(output.stdout).expect("utf-8 stdout");
+    let stdout = String::from_utf8(output.stdout)?;
     let lines: Vec<&str> = stdout.lines().collect();
     assert_eq!(lines.len(), 5, "expected 5 JSON-RPC replies, got {stdout}");
 
@@ -510,4 +514,5 @@ fn fss_179_live_mcp_subprocess_confused_deputy_and_redaction_conformance() {
         start.elapsed().as_millis(),
         "{\"live_mcp_scope_smuggling_refused\":2,\"escape_hatch_refused\":true,\"all_wire_frames_containment_clean\":true}",
     );
+    Ok(())
 }

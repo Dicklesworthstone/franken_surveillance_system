@@ -301,15 +301,14 @@ impl UtcFixture {
             .stderr(Stdio::piped())
             .spawn()?;
         let mut input = process.stdin.take().ok_or("MCP stdin")?;
-        writeln!(
-            input,
-            "{}",
-            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"UTC-contract","version":"1"}}}"#
-        )?;
-        writeln!(
-            input,
-            "{}",
-            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#
+        input.write_all(
+            concat!(
+                r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"UTC-contract","version":"1"}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+                "\n",
+            )
+            .as_bytes(),
         )?;
         writeln!(input, "{request}")?;
         drop(input);
@@ -523,7 +522,8 @@ fn utc_context_revalidates_anchor_and_never_opens_source_or_writer_handles() -> 
 }
 
 #[test]
-fn utc_context_shared_budgets_and_cancellation_refuse_without_mutation() -> TestResult {
+fn utc_context_shared_budgets_and_cancellation_refuse_without_mutation() -> clock_support::TestResult
+{
     let fixture = UtcFixture::new("utc-budgets", RecordingQueryCodec::Avc)?;
     let limits = RecordingUtcContextLimits::default();
     let baseline = query_recordings_utc_in_deployment(

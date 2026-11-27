@@ -84,19 +84,32 @@ impl ClockIo for Owner {
     }
 }
 
-struct NoIo;
+struct NoIo {
+    calls: Cell<u64>,
+}
+impl NoIo {
+    fn new() -> Self {
+        Self {
+            calls: Cell::new(0),
+        }
+    }
+    fn unexpected(&self, reason: &'static str) -> &'static str {
+        self.calls.set(self.calls.get() + 1);
+        reason
+    }
+}
 impl ClockIo for NoIo {
     fn now(&self) -> Result<u64, &'static str> {
-        panic!("closed or poisoned clock read its owner")
+        Err(self.unexpected("closed or poisoned clock read its owner"))
     }
     fn network_admit(&self) -> Result<(), &'static str> {
-        panic!("unexpected network authority request")
+        Err(self.unexpected("unexpected network authority request"))
     }
     fn network_bytes(&self, _: u64) -> Result<(), &'static str> {
-        panic!("unexpected UDP payload accounting")
+        Err(self.unexpected("unexpected UDP payload accounting"))
     }
     fn wait(&self, _: u64) -> Result<(), &'static str> {
-        panic!("unexpected wait")
+        Err(self.unexpected("unexpected wait"))
     }
 }
 
@@ -205,8 +218,10 @@ fn one_real_exchange_uses_the_owner_epoch_and_preserves_exact_evidence() -> Test
     replay.observe_later_sample(intermediate)?;
     replay.observe_later_sample(terminal)?;
     assert!(replay.project(intermediate.monotonic_after_ns).is_ok());
-    assert_eq!(clock.sample(&NoIo), Err(ERR_NATIVE_CLOCK_CLOSED));
-    assert_eq!(clock.finish(&NoIo), Err(ERR_NATIVE_CLOCK_CLOSED));
+    let no_io = NoIo::new();
+    assert_eq!(clock.sample(&no_io), Err(ERR_NATIVE_CLOCK_CLOSED));
+    assert_eq!(clock.finish(&no_io), Err(ERR_NATIVE_CLOCK_CLOSED));
+    assert_eq!(no_io.calls.get(), 0);
     assert_eq!(clock.exchange(), retained);
     Ok(())
 }
@@ -233,9 +248,11 @@ fn authority_epoch_and_deadline_failures_poison_without_any_later_io() -> Test {
                 ERR_NATIVE_CLOCK_DEADLINE
             }
         };
+        let no_io = NoIo::new();
         assert_eq!(clock.sample(&owner), Err(expected));
-        assert_eq!(clock.sample(&NoIo), Err(expected));
-        assert_eq!(clock.finish(&NoIo), Err(expected));
+        assert_eq!(clock.sample(&no_io), Err(expected));
+        assert_eq!(clock.finish(&no_io), Err(expected));
+        assert_eq!(no_io.calls.get(), 0);
         assert_eq!(owner.bytes.get(), 96);
     }
     Ok(())
@@ -261,10 +278,12 @@ fn malformed_datagrams_end_the_single_exchange_without_retry() -> Test {
 fn invalid_peer_and_revoked_authority_never_send_a_request() -> Test {
     for peer in ["192.0.2.1:123", "127.0.0.1:0", "[::ffff:127.0.0.1]:123"] {
         let peer: SocketAddr = peer.parse()?;
+        let no_io = NoIo::new();
         assert_eq!(
-            SynchronizedClock::begin(peer, OWNER_DEADLINE_NS, &NoIo).err(),
+            SynchronizedClock::begin(peer, OWNER_DEADLINE_NS, &no_io).err(),
             Some(ERR_NATIVE_CLOCK_PROOF)
         );
+        assert_eq!(no_io.calls.get(), 0);
     }
     let socket = UdpSocket::bind("127.0.0.1:0")?;
     let owner = Owner::new(false);
@@ -306,6 +325,7 @@ fn post_send_revocation_preserves_the_accepted_payload_charge_without_retry() ->
     struct RevokeAfterSend {
         owner: Owner,
         network_checks: Cell<u64>,
+        waits: Cell<u64>,
     }
     impl ClockIo for RevokeAfterSend {
         fn now(&self) -> Result<u64, &'static str> {
@@ -325,18 +345,21 @@ fn post_send_revocation_preserves_the_accepted_payload_charge_without_retry() ->
             self.owner.network_bytes(bytes)
         }
         fn wait(&self, _: u64) -> Result<(), &'static str> {
-            panic!("post-send denial must not poll or retry")
+            self.waits.set(self.waits.get() + 1);
+            Err("post-send denial must not poll or retry")
         }
     }
     let socket = UdpSocket::bind("127.0.0.1:0")?;
     let owner = RevokeAfterSend {
         owner: Owner::new(false),
         network_checks: Cell::new(0),
+        waits: Cell::new(0),
     };
     assert_eq!(
         SynchronizedClock::begin(socket.local_addr()?, OWNER_DEADLINE_NS, &owner).err(),
         Some(DENIED)
     );
+    assert_eq!(owner.waits.get(), 0);
     assert_eq!(owner.network_checks.get(), 8);
     assert_eq!(owner.owner.bytes.get(), 48);
     socket.set_nonblocking(true)?;

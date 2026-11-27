@@ -31,7 +31,7 @@ fn text(review: &CustodyReview) -> String {
 
 #[test]
 fn real_slotless_current_event_has_stable_read_only_custody_observations() -> TestResult {
-    let f = Fixture::new("intact")?;
+    let f = Fixture::with_extra("intact", 0)?;
     let before = inventory(&f.root)?;
     let result = checked(&f)?;
     assert!(result.audit().all_verified());
@@ -56,7 +56,7 @@ fn real_slotless_current_event_has_stable_read_only_custody_observations() -> Te
 
 #[test]
 fn source_and_counterevidence_faults_stay_distinct_and_change_the_receipt() -> TestResult {
-    let f = Fixture::new("faults")?;
+    let f = Fixture::with_extra("faults", 0)?;
     let healthy = checked(&f)?.receipt().receipt_digest();
     fs::remove_file(f.object_path(f.source))?;
     fs::write(f.object_path(f.counter), b"damaged envelope")?;
@@ -77,7 +77,7 @@ fn source_and_counterevidence_faults_stay_distinct_and_change_the_receipt() -> T
 #[test]
 fn missing_manifest_preserves_unexamined_descendants_instead_of_claiming_complete_custody()
 -> TestResult {
-    let f = Fixture::new("unknown-descendants")?;
+    let f = Fixture::with_extra("unknown-descendants", 0)?;
     fs::remove_file(f.object_path(f.provenance))?;
     let result = checked(&f)?;
     assert!(!result.audit().manifest_expansion_complete());
@@ -101,7 +101,7 @@ fn missing_manifest_preserves_unexamined_descendants_instead_of_claiming_complet
 
 #[test]
 fn local_tombstones_deny_existing_damaged_payloads_and_keep_the_denial_identity() -> TestResult {
-    let f = Fixture::new("tombstone")?;
+    let f = Fixture::with_extra("tombstone", 0)?;
     let record = TombstoneRecord::new(
         ObjectId::parse("object:custody-source")?,
         Generation(2),
@@ -138,7 +138,7 @@ fn local_tombstones_deny_existing_damaged_payloads_and_keep_the_denial_identity(
 
 #[test]
 fn binding_and_complete_chain_are_checked_before_any_payload_walk() -> TestResult {
-    let f = Fixture::new("binding")?;
+    let f = Fixture::with_extra("binding", 0)?;
     let mut before = read(&f)?;
     before.events[0].revisions.clear();
     let mut called = false;
@@ -161,7 +161,7 @@ fn binding_and_complete_chain_are_checked_before_any_payload_walk() -> TestResul
 
 #[test]
 fn every_observed_authority_change_refuses_the_whole_result() -> TestResult {
-    let f = Fixture::new("authority-change")?;
+    let f = Fixture::with_extra("authority-change", 0)?;
     let before = read(&f)?;
     for change in 0..6 {
         let mut after = before.clone();
@@ -191,7 +191,7 @@ fn every_observed_authority_change_refuses_the_whole_result() -> TestResult {
 
 #[test]
 fn cancellation_and_zero_io_allowance_cannot_return_an_intact_answer() -> TestResult {
-    let f = Fixture::new("cancel")?;
+    let f = Fixture::with_extra("cancel", 0)?;
     let before = read(&f)?;
     let mut called = false;
     let result = check_with(
@@ -226,7 +226,7 @@ fn cancellation_and_zero_io_allowance_cannot_return_an_intact_answer() -> TestRe
 
 #[test]
 fn a_failed_recheck_never_falls_back_to_the_earlier_snapshot() -> TestResult {
-    let f = Fixture::new("failed-recheck")?;
+    let f = Fixture::with_extra("failed-recheck", 0)?;
     let before = read(&f)?;
     let result = check_with(
         &f.root,
@@ -266,7 +266,7 @@ fn detail_ceiling_never_drops_faults_to_make_a_summary_fit() -> TestResult {
 
 #[test]
 fn recheck_accounting_admission_is_explicit_and_not_a_refill() -> TestResult {
-    let f = Fixture::new("recheck-admission")?;
+    let f = Fixture::with_extra("recheck-admission", 0)?;
     let before = read(&f)?;
     let mut after = before.clone();
     after.bytes_read = MAX_RECHECK_ACCOUNTED_BYTES + 1;
@@ -290,7 +290,7 @@ fn historical_custody_rechecks_the_current_head_as_well_as_the_selected_prefix()
     use fss_reference::agent_follow::{AnchorToken, snapshot_anchor_token};
     use fss_reference::{ReferenceDeployment, ReferencePolicyAction, ReferencePolicyDecision};
 
-    let f = Fixture::new("historical-recheck")?;
+    let f = Fixture::with_extra("historical-recheck", 0)?;
     let token = AnchorToken::parse(&snapshot_anchor_token(&read(&f)?)).ok_or("anchor")?;
     let (before, scope) = crate::orient_cmd::history::read(
         "explain",
@@ -342,7 +342,7 @@ fn historical_custody_rechecks_the_current_head_as_well_as_the_selected_prefix()
 #[test]
 fn known_deleted_outside_references_are_distinct_from_intact_metadata_and_unknown_sources()
 -> TestResult {
-    let f = Fixture::new("outside-deletion")?;
+    let f = Fixture::with_extra("outside-deletion", 0)?;
     let snapshot = read(&f)?;
     let mut basis = binding(&snapshot, &f.event.event_id)?;
     let review = checked(&f)?;
@@ -393,7 +393,7 @@ fn known_deleted_outside_references_are_distinct_from_intact_metadata_and_unknow
 
 #[test]
 fn every_known_denied_reference_consumes_the_same_complete_detail_allowance() -> TestResult {
-    let f = Fixture::new("outside-denial-cap")?;
+    let f = Fixture::with_extra("outside-denial-cap", 0)?;
     let mut basis = binding(&read(&f)?, &f.event.event_id)?;
     let review = checked(&f)?;
     let plan = ContentDigest::sha256(b"verified deletion");

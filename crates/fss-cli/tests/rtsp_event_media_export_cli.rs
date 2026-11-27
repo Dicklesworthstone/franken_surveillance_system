@@ -143,6 +143,13 @@ fn scene() -> Test<Vec<u8>> {
     Ok(bytes)
 }
 
+struct ImportedStream {
+    identity: ContentDigest,
+    count: usize,
+    size: [u32; 2],
+    interpretation: ComponentInterpretation,
+}
+
 struct Fixture {
     directory: Directory,
     root: PathBuf,
@@ -201,10 +208,12 @@ impl Fixture {
             source,
             deployment,
             cx,
-            identity,
-            receipt.capsule_count,
-            [48, 32],
-            ComponentInterpretation::Grayscale,
+            ImportedStream {
+                identity,
+                count: receipt.capsule_count,
+                size: [48, 32],
+                interpretation: ComponentInterpretation::Grayscale,
+            },
         )
     }
 
@@ -283,10 +292,12 @@ impl Fixture {
             source,
             deployment,
             cx,
-            imported.import_identity,
-            imported.frames,
-            size,
-            ComponentInterpretation::YCbCr,
+            ImportedStream {
+                identity: imported.import_identity,
+                count: imported.frames,
+                size,
+                interpretation: ComponentInterpretation::YCbCr,
+            },
         )
     }
 
@@ -295,11 +306,14 @@ impl Fixture {
         source: Vec<u8>,
         mut deployment: ReferenceDeployment,
         cx: ReplayCx,
-        identity: ContentDigest,
-        count: usize,
-        size: [u32; 2],
-        interpretation: ComponentInterpretation,
+        stream: ImportedStream,
     ) -> Test<Self> {
+        let ImportedStream {
+            identity,
+            count,
+            size,
+            interpretation,
+        } = stream;
         let root = deployment.root().to_path_buf();
         let output = directory.0.join("owner's original footage");
         let retained =
@@ -1385,8 +1399,8 @@ fn offline_verification_refuses_wrong_trust_recipient_expiry_or_changed_package_
 }
 
 enum NativePlan {
-    Avc(PreparedRecording),
-    Hevc(PreparedHevcRecording),
+    Avc(Box<PreparedRecording>),
+    Hevc(Box<PreparedHevcRecording>),
 }
 impl NativePlan {
     fn plan(&self) -> &PreparedRecording {
@@ -1529,12 +1543,12 @@ fn native_plan(codec: RtspImportCodec) -> Test<NativePlan> {
                     })
                 })
                 .collect::<Test<Vec<_>>>()?;
-            Ok(NativePlan::Avc(prepare_recording(
+            Ok(NativePlan::Avc(Box::new(prepare_recording(
                 native_scope()?,
                 parsed.timescale(),
                 &timed,
                 &borrowed_native(&packets),
-            )?))
+            )?)))
         }
         RtspImportCodec::Hevc => {
             assert_eq!(parsed.codec(), VideoCodec::Hevc);
@@ -1595,13 +1609,13 @@ fn native_plan(codec: RtspImportCodec) -> Test<NativePlan> {
                 })
                 .collect::<Test<Vec<_>>>()?;
             assert_eq!(timings.len(), 14);
-            Ok(NativePlan::Hevc(prepare_hevc_recording(
+            Ok(NativePlan::Hevc(Box::new(prepare_hevc_recording(
                 native_scope()?,
                 &configuration,
                 parsed.timescale(),
                 &timings,
                 &borrowed_native(&packets),
-            )?))
+            )?)))
         }
     }
 }

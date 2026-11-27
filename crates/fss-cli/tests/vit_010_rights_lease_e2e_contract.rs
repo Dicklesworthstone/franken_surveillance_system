@@ -181,8 +181,11 @@ fn render_leases_json(leases: &[FootageRightsVerdictLease]) -> String {
                 .iter()
                 .map(|c| format!("\"{c}\""))
                 .collect();
-            let excluded: Vec<String> =
-                p.excluded_zones.iter().map(|z| format!("\"{z}\"")).collect();
+            let excluded: Vec<String> = p
+                .excluded_zones
+                .iter()
+                .map(|z| format!("\"{z}\""))
+                .collect();
             let retention = match p.max_retention_secs {
                 Some(s) => s.to_string(),
                 None => "null".to_owned(),
@@ -380,39 +383,43 @@ fn vit010_cli_check_rights_refuses_missing_forbidden_unresolved_d4_cross_tenant_
     fs::write(&k_path, keyring_json())?;
     let now_str = BASE_NOW_NS.to_string();
 
-    let run_check = |leases_file: &Path, ctx: &str, now: &str| -> Result<String, Box<dyn std::error::Error>> {
-        let out = Command::new(fss_bin())
-            .args([
-                "site",
-                "check-rights",
-                "--json",
-                "--manifest",
-                path_str(&m_path)?,
-                "--leases",
-                path_str(leases_file)?,
-                "--keyring",
-                path_str(&k_path)?,
-                "--now-unix-ns",
-                now,
-                "--context",
-                ctx,
-                "--source",
-                "cam:register-01",
-            ])
-            .output()?;
-        assert!(!out.status.success(), "expected refusal for {ctx}");
-        Ok(format!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        ))
-    };
+    let run_check =
+        |leases_file: &Path, ctx: &str, now: &str| -> Result<String, Box<dyn std::error::Error>> {
+            let out = Command::new(fss_bin())
+                .args([
+                    "site",
+                    "check-rights",
+                    "--json",
+                    "--manifest",
+                    path_str(&m_path)?,
+                    "--leases",
+                    path_str(leases_file)?,
+                    "--keyring",
+                    path_str(&k_path)?,
+                    "--now-unix-ns",
+                    now,
+                    "--context",
+                    ctx,
+                    "--source",
+                    "cam:register-01",
+                ])
+                .output()?;
+            assert!(!out.status.success(), "expected refusal for {ctx}");
+            Ok(format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            ))
+        };
 
     // 1. Default-deny on empty leases array.
     let empty_path = dir.path().join("empty.json");
     fs::write(&empty_path, "[]")?;
     let txt_miss = run_check(&empty_path, "audio", &now_str)?;
-    assert!(txt_miss.contains("ERR-SITE-RIGHTS-MISSING-LEASE-001"), "{txt_miss}");
+    assert!(
+        txt_miss.contains("ERR-SITE-RIGHTS-MISSING-LEASE-001"),
+        "{txt_miss}"
+    );
 
     // 2. Forbidden verdict cites exact policy constraint in both reason & cited_constraints array.
     let forbid = sign_lease(
@@ -430,7 +437,10 @@ fn vit010_cli_check_rights_refuses_missing_forbidden_unresolved_d4_cross_tenant_
         txt_forbid.contains("ERR-SITE-RIGHTS-VERDICT-FORBIDDEN-001"),
         "{txt_forbid}"
     );
-    assert!(txt_forbid.contains("statute:two-party-consent"), "{txt_forbid}");
+    assert!(
+        txt_forbid.contains("statute:two-party-consent"),
+        "{txt_forbid}"
+    );
 
     // 3. Unresolved verdict fails closed naming unresolved constraint.
     let unres = sign_lease(
@@ -448,7 +458,10 @@ fn vit010_cli_check_rights_refuses_missing_forbidden_unresolved_d4_cross_tenant_
         txt_unres.contains("ERR-SITE-RIGHTS-VERDICT-UNRESOLVED-001"),
         "{txt_unres}"
     );
-    assert!(txt_unres.contains("fact:counsel-review-open"), "{txt_unres}");
+    assert!(
+        txt_unres.contains("fact:counsel-review-open"),
+        "{txt_unres}"
+    );
 
     // 4. Plan Decision D4: cross_property_same_tenant stays fail-closed pending F9.
     let d4 = sign_lease(
@@ -484,7 +497,10 @@ fn vit010_cli_check_rights_refuses_missing_forbidden_unresolved_d4_cross_tenant_
         txt_ct.contains("ERR-SITE-RIGHTS-CROSS-TENANT-FORBIDDEN-001"),
         "{txt_ct}"
     );
-    assert!(txt_ct.contains(CONSTRAINT_CROSS_TENANT_FORBIDDEN), "{txt_ct}");
+    assert!(
+        txt_ct.contains(CONSTRAINT_CROSS_TENANT_FORBIDDEN),
+        "{txt_ct}"
+    );
 
     // 6. Expired lease refused.
     let good = sign_lease(
@@ -496,7 +512,7 @@ fn vit010_cli_check_rights_refuses_missing_forbidden_unresolved_d4_cross_tenant_
         vec![],
     )?;
     let good_path = dir.path().join("good.json");
-    fs::write(&good_path, render_leases_json(&[good.clone()]))?;
+    fs::write(&good_path, render_leases_json(std::slice::from_ref(&good)))?;
     let txt_exp = run_check(&good_path, "collect", &EXPIRES_NS.to_string())?;
     assert!(txt_exp.contains("ERR-SITE-RIGHTS-EXPIRED-001"), "{txt_exp}");
 
@@ -581,8 +597,14 @@ fn vit010_cli_check_rights_never_echoes_secrets_credentials_pans_or_raw_media_in
         String::from_utf8_lossy(&out_cred.stdout),
         String::from_utf8_lossy(&out_cred.stderr)
     );
-    assert!(comb_cred.contains("ERR-SITE-RIGHTS-SENSITIVE-001"), "{comb_cred}");
-    assert!(!comb_cred.contains(cred_canary), "credential leaked: {comb_cred}");
+    assert!(
+        comb_cred.contains("ERR-SITE-RIGHTS-SENSITIVE-001"),
+        "{comb_cred}"
+    );
+    assert!(
+        !comb_cred.contains(cred_canary),
+        "credential leaked: {comb_cred}"
+    );
 
     // 2. PAN inside decision_key -> refused with zero echo.
     let pan_path = dir.path().join("pan.json");
@@ -613,7 +635,10 @@ fn vit010_cli_check_rights_never_echoes_secrets_credentials_pans_or_raw_media_in
         String::from_utf8_lossy(&out_pan.stdout),
         String::from_utf8_lossy(&out_pan.stderr)
     );
-    assert!(comb_pan.contains("ERR-SITE-RIGHTS-SENSITIVE-001"), "{comb_pan}");
+    assert!(
+        comb_pan.contains("ERR-SITE-RIGHTS-SENSITIVE-001"),
+        "{comb_pan}"
+    );
     assert!(!comb_pan.contains("4111"), "PAN leaked: {comb_pan}");
 
     // 3. Raw media bytes injected via unknown field -> refused with zero echo.
@@ -648,8 +673,14 @@ fn vit010_cli_check_rights_never_echoes_secrets_credentials_pans_or_raw_media_in
         String::from_utf8_lossy(&out_media.stdout),
         String::from_utf8_lossy(&out_media.stderr)
     );
-    assert!(comb_media.contains("ERR-SITE-RIGHTS-SCHEMA-001"), "{comb_media}");
-    assert!(!comb_media.contains(media_canary), "raw media leaked: {comb_media}");
+    assert!(
+        comb_media.contains("ERR-SITE-RIGHTS-SCHEMA-001"),
+        "{comb_media}"
+    );
+    assert!(
+        !comb_media.contains(media_canary),
+        "raw media leaked: {comb_media}"
+    );
 
     // 4. Secret passed as invalid CLI flag value -> never echoed in CLI error.
     let out_cli = Command::new(fss_bin())
@@ -675,7 +706,10 @@ fn vit010_cli_check_rights_never_echoes_secrets_credentials_pans_or_raw_media_in
         String::from_utf8_lossy(&out_cli.stdout),
         String::from_utf8_lossy(&out_cli.stderr)
     );
-    assert!(!comb_cli.contains(cred_canary), "CLI option leaked secret: {comb_cli}");
+    assert!(
+        !comb_cli.contains(cred_canary),
+        "CLI option leaked secret: {comb_cli}"
+    );
 
     emit_caplog(
         "cli_hygiene_no_leaks",

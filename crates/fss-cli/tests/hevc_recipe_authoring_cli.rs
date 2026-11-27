@@ -404,7 +404,7 @@ fn corrupt_required_original_refuses_recipe_authoring() -> Test {
     let f = Fixture::new("corrupt", &data(false, false)?, &[row(0)])?;
     let record = {
         let (_, a) = reopen(&f.root, f.pin)?;
-        a.records()[1].clone()
+        a.records()[1]
     };
     let digest = record.payload_digest.to_text();
     let path = f

@@ -762,10 +762,10 @@ fn complete_video(codec: &str) -> Test<Vec<Vec<u8>>> {
         start = Some(at + prefix);
         at += prefix;
     }
-    if let Some(begin) = start {
-        if begin < bytes.len() {
-            nals.push(&bytes[begin..]);
-        }
+    if let Some(begin) = start
+        && begin < bytes.len()
+    {
+        nals.push(&bytes[begin..]);
     }
     let end = nals
         .iter()

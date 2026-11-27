@@ -59,8 +59,8 @@ impl Drop for Directory {
 }
 
 enum Original {
-    Avc(PreparedRecording),
-    Hevc(PreparedHevcRecording),
+    Avc(Box<PreparedRecording>),
+    Hevc(Box<PreparedHevcRecording>),
 }
 impl Original {
     fn plan(&self) -> &PreparedRecording {
@@ -88,10 +88,10 @@ impl Fixture {
         let mut originals = Vec::new();
         for ordinal in 0..count {
             originals.push(match codec {
-                RtspImportCodec::Avc => Original::Avc(
+                RtspImportCodec::Avc => Original::Avc(Box::new(
                     recording_support::fixture(900 + ordinal as u128, true)?
                         .prepare_at(ordinal as u64 * (3600 + gap))?,
-                ),
+                )),
                 RtspImportCodec::Hevc => {
                     let mut packets = hevc_recording_support::packets()?;
                     let offset = ordinal as u64 * (72_000 + gap);
@@ -106,7 +106,9 @@ impl Fixture {
                     for sample in &mut timing {
                         sample.decode_time += offset;
                     }
-                    Original::Hevc(hevc_recording_support::prepare(&packets, &timing)?)
+                    Original::Hevc(Box::new(hevc_recording_support::prepare(
+                        &packets, &timing,
+                    )?))
                 }
             });
         }

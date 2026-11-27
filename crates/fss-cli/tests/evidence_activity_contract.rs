@@ -856,6 +856,7 @@ fn metadata_preflight_and_source_capture_share_one_io_allowance() -> TestResult 
             &ScalarExecCx::new(),
             &|| false,
         )
+        .map_err(Box::new)
     };
     let baseline = verify(ActivityVerificationLimits::default())?;
     let preflight = baseline.result_custody().io_calls();
@@ -866,7 +867,10 @@ fn metadata_preflight_and_source_capture_share_one_io_allowance() -> TestResult 
     let before = tree(&f.root)?;
     let result = verify(limits);
     assert!(
-        matches!(result, Err(ActivityVerificationError::Custody(_))),
+        matches!(
+            result.as_ref().map_err(Box::as_ref),
+            Err(ActivityVerificationError::Custody(_))
+        ),
         "{result:?}"
     );
     assert_eq!(before, tree(&f.root)?);
@@ -960,6 +964,7 @@ fn unrelated_real_deletion_is_verified_and_corrupt_deletion_proof_refuses() -> T
 fn authority_advance_after_initial_read_refuses_even_with_intact_sources() -> TestResult {
     let f = fixture(false, false)?;
     let calls = AtomicU64::new(0);
+    let advance_error = std::sync::OnceLock::new();
     let slots = [SlotName::parse("activity-originals")?];
     // The second cancellation checkpoint follows the first completed history read. Commit a real
     // independent batch then, preserving all original payloads and publication records.
@@ -978,7 +983,7 @@ fn authority_advance_after_initial_read_refuses_even_with_intact_sources() -> Te
                 Ok(())
             };
             if let Err(error) = advance() {
-                panic!("could not append test authority: {error}");
+                let _ = advance_error.set(error.to_string());
             }
         }
         false
@@ -998,6 +1003,9 @@ fn authority_advance_after_initial_read_refuses_even_with_intact_sources() -> Te
         &ScalarExecCx::new(),
         &checkpoint,
     );
+    if let Some(error) = advance_error.into_inner() {
+        return Err(format!("could not append test authority: {error}").into());
+    }
     assert!(
         matches!(result, Err(ActivityVerificationError::AuthorityChanged)),
         "{result:?}"

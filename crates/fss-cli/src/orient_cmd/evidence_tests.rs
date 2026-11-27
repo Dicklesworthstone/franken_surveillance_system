@@ -98,7 +98,7 @@ fn review(propositions: Vec<EnvelopeProposition>) -> TestResult<SupportReview> {
 
 #[test]
 fn support_preserves_why_and_what_changed_receipts_without_reclassifying_context() -> TestResult {
-    let f = fixture::Fixture::new("support-question")?;
+    let f = fixture::Fixture::with_extra("support-question", 0)?;
     let before = fixture::inventory(&f.root)?;
     let limits = OrientLimits::default();
     let snapshot = read_deployment(&f.root, &limits)?;

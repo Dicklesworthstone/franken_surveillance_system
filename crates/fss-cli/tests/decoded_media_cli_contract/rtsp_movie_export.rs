@@ -63,9 +63,11 @@ impl Codec {
     }
 }
 
+type RetainedObjects = (Vec<(PathBuf, Vec<u8>)>, Vec<(PathBuf, Vec<u8>)>);
+
 enum Native {
-    Avc(PreparedRecording),
-    Hevc(PreparedHevcRecording),
+    Avc(Box<PreparedRecording>),
+    Hevc(Box<PreparedHevcRecording>),
 }
 impl Native {
     fn plan(&self) -> &PreparedRecording {
@@ -101,12 +103,12 @@ fn native(codec: Codec) -> TestResult<Native> {
     match codec {
         Codec::Avc => {
             let input = source::avc()?;
-            Ok(Native::Avc(prepare_recording(
+            Ok(Native::Avc(Box::new(prepare_recording(
                 scope()?,
                 source::SCALE,
                 &source::avc_timing(&input.pictures),
                 &borrowed(&input.packets),
-            )?))
+            )?)))
         }
         Codec::Hevc => {
             let input = source::hevc()?;
@@ -118,13 +120,13 @@ fn native(codec: Codec) -> TestResult<Native> {
                     composition_offset: sample.composition_offset,
                 })
                 .collect();
-            Ok(Native::Hevc(prepare_hevc_recording(
+            Ok(Native::Hevc(Box::new(prepare_hevc_recording(
                 scope()?,
                 &input.configuration,
                 source::SCALE,
                 &timing,
                 &borrowed(&input.packets),
-            )?))
+            )?)))
         }
     }
 }
@@ -312,7 +314,7 @@ impl Imported {
         ))
     }
 
-    fn retained_objects(&self) -> TestResult<(Vec<(PathBuf, Vec<u8>)>, Vec<(PathBuf, Vec<u8>)>)> {
+    fn retained_objects(&self) -> TestResult<RetainedObjects> {
         let cx = context(&self.root)?;
         let deployment = ReferenceDeployment::open(&self.root, SITE, &cx)?;
         let retained = RetainedFileImport::open(

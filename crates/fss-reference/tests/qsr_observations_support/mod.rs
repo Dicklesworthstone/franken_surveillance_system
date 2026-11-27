@@ -22,7 +22,14 @@ use fss_reference::{DeploymentLimits, ReferenceDeployment};
 #[path = "../package_evaluation_support/mod.rs"]
 mod package;
 
-pub use package::{Directory, PRINCIPAL, SITE, Test, context};
+pub type Directory = package::Directory;
+pub type Test<T = ()> = package::Test<T>;
+pub const PRINCIPAL: &str = package::PRINCIPAL;
+pub const SITE: &str = package::SITE;
+
+pub fn context(root: &std::path::Path) -> Test<fss_reference::ReplayCx> {
+    package::context(root)
+}
 
 pub fn config() -> QsrConfig {
     QsrConfig {

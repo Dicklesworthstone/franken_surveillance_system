@@ -101,8 +101,9 @@ fn event_source_health_withholds_frozen_support_without_losing_rows_or_deduplica
     revalidate_sources(&fixture, &historical_request, &historical_sources)?;
     let retained = retain_health(&mut fixture, 0, 12, false)?;
     let canonical = inventory(&fixture.root)?;
-    let error = revalidate_sources(&fixture, &historical_request, &historical_sources)
-        .expect_err("new matching diagnostic must invalidate prior event advice");
+    let Err(error) = revalidate_sources(&fixture, &historical_request, &historical_sources) else {
+        return Err("new matching diagnostic must invalidate prior event advice".into());
+    };
     assert!(
         error.to_string().contains("health context changed"),
         "{error}"

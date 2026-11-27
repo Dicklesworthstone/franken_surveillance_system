@@ -471,9 +471,7 @@ fn damaged_selected_pixels_are_not_repaired_by_read_replay_or_publication_retry(
 // recomputation by the actual native decoder. This does not alter any production verifier.
 fn internally_consistent_wrong_pixels(directory: &Directory, root: &str) -> Test<ContentDigest> {
     use fss_core::region::{ContextAuthority, RootAuthoritySpec};
-    use fss_core::{
-        BatchId, BudgetVector, CanonicalDecode, EvidenceDelta, ObjectId, OperationId, Plane,
-    };
+    use fss_core::{BatchId, BudgetVector, EvidenceDelta, ObjectId, OperationId, Plane};
     use fss_object::ObjectManifest;
     use fss_publication::SlotName;
     use fss_reference::ingest::video_publication::{PublishedVideoFrame, VideoPublicationLimits};

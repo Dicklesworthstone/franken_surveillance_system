@@ -165,7 +165,7 @@ fn with_limits(mut args: Vec<OsString>, limits: DeploymentLimits) -> Vec<OsStrin
 
 #[test]
 fn populated_roundtrip_preserves_custom_limits_evidence_and_the_committed_prefix() -> TestResult {
-    let fixture = Fixture::new("backup-cli-roundtrip")?;
+    let fixture = Fixture::with_extra("backup-cli-roundtrip", 0)?;
     let source = fixture.directory.join("bounded-deployment");
     let bundle = fixture.directory.join("approved-bundle");
     let destination = fixture.directory.join("restored-deployment");
@@ -366,7 +366,7 @@ fn populated_roundtrip_preserves_custom_limits_evidence_and_the_committed_prefix
 
 #[test]
 fn malformed_authority_pins_and_restore_overrides_refuse_before_io() -> TestResult {
-    let fixture = Fixture::new("backup-cli-preflight")?;
+    let fixture = Fixture::with_extra("backup-cli-preflight", 0)?;
     let source = fixture.directory.join("must-not-open-source");
     let bundle = fixture.directory.join("must-not-open-bundle");
     let destination = fixture.directory.join("must-not-create-destination");
@@ -438,7 +438,7 @@ fn malformed_authority_pins_and_restore_overrides_refuse_before_io() -> TestResu
 
 #[test]
 fn independent_pins_bounds_and_existing_destinations_never_merge_or_overwrite() -> TestResult {
-    let fixture = Fixture::new("backup-cli-pins")?;
+    let fixture = Fixture::with_extra("backup-cli-pins", 0)?;
     let bundle = fixture.directory.join("bundle");
     let destination = fixture.directory.join("uncreated-restore");
     let source_before = inventory(&fixture.root)?;
@@ -539,7 +539,7 @@ fn independent_pins_bounds_and_existing_destinations_never_merge_or_overwrite() 
 
 #[test]
 fn tampered_originals_refuse_inspection_and_restore_before_destination_reservation() -> TestResult {
-    let fixture = Fixture::new("backup-cli-corruption")?;
+    let fixture = Fixture::with_extra("backup-cli-corruption", 0)?;
     let bundle = fixture.directory.join("bundle");
     let destination = fixture.directory.join("must-not-activate");
     let source_before = inventory(&fixture.root)?;
@@ -613,7 +613,7 @@ fn populated_agent_process_roundtrip_inspects_history_without_restoring_authorit
     use fss_reference::deployment_backup::AGENT_BACKUP_PROFILE;
     use fss_reference::deployment_session::{OpenSessionRequest, open_session};
 
-    let fixture = Fixture::new("backup-cli-agent")?;
+    let fixture = Fixture::with_extra("backup-cli-agent", 0)?;
     let mission = "Keep the unresolved case available after disk replacement";
     let opened = open_session(
         &fixture.root,

@@ -110,7 +110,7 @@ fn fixture() -> Test<Fixture> {
 
 #[test]
 fn trained_package_candidate_exports_after_restart_and_verifies_offline() -> Test {
-    let _serial = SERIAL.lock().unwrap();
+    let _serial = SERIAL.lock().map_err(|_| "package test mutex poisoned")?;
     let fixture = fixture()?;
     let journals = fixture.journals()?;
     let preview = fixture.preview()?;

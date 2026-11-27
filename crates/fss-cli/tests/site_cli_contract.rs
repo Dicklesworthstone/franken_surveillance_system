@@ -296,7 +296,9 @@ fn argv(value: &Value) -> Test<Vec<OsString>> {
 }
 
 fn native_value<'a>(args: &'a [OsString], name: &str) -> Test<&'a str> {
-    args.chunks_exact(2)
+    args.as_chunks::<2>()
+        .0
+        .iter()
         .find(|pair| pair[0] == name)
         .and_then(|pair| pair[1].to_str())
         .ok_or_else(|| format!("missing native option {name}").into())
@@ -407,7 +409,13 @@ fn multi_source_avc_and_hevc_plans_match_native_cli_without_contact_or_secret_re
         );
         assert_eq!(text(source, "command")?, "fss-capture-rtsp");
         let args = argv(source)?;
-        assert!(!args.chunks_exact(2).any(|pair| pair[0] == "--approve"));
+        assert!(
+            !args
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .any(|pair| pair[0] == "--approve")
+        );
         assert_eq!(native_value(&args, "--codec")?, ["avc", "hevc"][index]);
         assert_eq!(native_value(&args, "--ssrc")?, (index + 7).to_string());
         assert_eq!(native_value(&args, "--frame-duration-ticks")?, "3600");

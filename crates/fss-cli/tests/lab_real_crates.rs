@@ -80,9 +80,20 @@ fn reopen(root: &Path) -> TestResult<ReferenceDeployment> {
     Ok(ReferenceDeployment::reopen(root, "site:lab", &cx)?)
 }
 
+type ExpectedScenario = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    bool,
+);
+
 /// (scenario, envelope, event disposition, absence certified, transient indeterminate,
 ///  knowledge absence JSON snippet, knowledge corroboration label, expects non-empty coverage gaps)
-const EXPECTED: [(&str, &str, &str, &str, &str, &str, &str, bool); 6] = [
+const EXPECTED: [ExpectedScenario; 6] = [
     // Quiet's complete witness is retained in a committed source coverage record and certified
     // by both readers (fss-tch7u; see `durable_reader_agrees_with_every_report`).
     (

@@ -34,25 +34,27 @@ fn emit_caplog(step: &str, duration_ms: u128, summary_json: &str) {
     );
 }
 
+type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
 struct TempDir(PathBuf);
 
 impl TempDir {
-    fn new(label: &str) -> Self {
+    fn new(label: &str) -> Test<Self> {
         for attempt in 0..100 {
             let path = std::env::temp_dir()
                 .join(format!("fss-177-{label}-{}-{attempt}", std::process::id()));
             if fs::create_dir(&path).is_ok() {
-                return Self(path);
+                return Ok(Self(path));
             }
         }
-        panic!("could not create unique temp dir");
+        Err("could not create unique temp dir".into())
     }
 
-    fn open_deployment(&self) -> PathBuf {
+    fn open_deployment(&self) -> Test<PathBuf> {
         let root = self.0.join("deployment");
         let authority = ContextAuthority::new_root(RootAuthoritySpec {
             trace_id: "trace:fss-177-live".to_owned(),
-            operation_id: OperationId::parse("operation:fss-177-live").unwrap(),
+            operation_id: OperationId::parse("operation:fss-177-live")?,
             principal: "operator:fss-177".to_owned(),
             capabilities: vec![ADP_REPLAY_ROW_ID.to_owned()],
             deadline: None,
@@ -62,13 +64,13 @@ impl TempDir {
             retention_scope: "retention:ephemeral".to_owned(),
             anchor_universe: ContentDigest::sha256(b"fss-177-deployment"),
             generation: 1,
-        })
-        .unwrap();
-        let cx = ReplayCx::new(
-            ReplayIoAuthority::from_context_authority(&authority, self.0.join("cx")).unwrap(),
-        );
-        drop(ReferenceDeployment::open(&root, "site:fss-177", &cx).unwrap());
-        root.canonicalize().unwrap()
+        })?;
+        let cx = ReplayCx::new(ReplayIoAuthority::from_context_authority(
+            &authority,
+            self.0.join("cx"),
+        )?);
+        drop(ReferenceDeployment::open(&root, "site:fss-177", &cx)?);
+        Ok(root.canonicalize()?)
     }
 }
 
@@ -79,7 +81,7 @@ impl Drop for TempDir {
 }
 
 #[test]
-fn fss_177_request_region_lifecycle_and_quiescence_proof() {
+fn fss_177_request_region_lifecycle_and_quiescence_proof() -> Test {
     let start = Instant::now();
     let root_digest = ContentDigest::sha256(b"/owner/deployment");
     let mut mgr = McpRequestRegionManager::new(
@@ -106,8 +108,7 @@ fn fss_177_request_region_lifecycle_and_quiescence_proof() {
         tokens: 99_999_999,
         bytes: 1_024,
         ..BudgetVectorSpec::ZERO
-    })
-    .unwrap();
+    })?;
     assert!(matches!(
         mgr.open_request_region("2", "session_orient", widened_budget, TimestampNs(101)),
         Err(McpRegionError::AuthorityRefused(_))
@@ -115,14 +116,12 @@ fn fss_177_request_region_lifecycle_and_quiescence_proof() {
 
     // 3. Valid registered request opens canonical Process -> Property -> Operations region
     //    with 1 live obligation and closes cleanly with 0 leaked obligations + verified receipt.
-    let region = mgr
-        .open_request_region(
-            "10",
-            "session_orient",
-            default_request_budget(),
-            TimestampNs(200),
-        )
-        .expect("open request region");
+    let region = mgr.open_request_region(
+        "10",
+        "session_orient",
+        default_request_budget(),
+        TimestampNs(200),
+    )?;
     assert_eq!(region.operation_id(), "AOP-003");
     assert_eq!(region.pending_obligations(), 1);
     assert_eq!(mgr.active_request_count(), 1);
@@ -133,15 +132,13 @@ fn fss_177_request_region_lifecycle_and_quiescence_proof() {
         Err(McpRegionError::DuplicateActiveRequestId { .. })
     ));
 
-    let receipt = mgr
-        .close_request_region(
-            region,
-            McpExecutionOutcome::Completed,
-            256,
-            false,
-            TimestampNs(300),
-        )
-        .expect("close request region");
+    let receipt = mgr.close_request_region(
+        region,
+        McpExecutionOutcome::Completed,
+        256,
+        false,
+        TimestampNs(300),
+    )?;
     assert_eq!(mgr.active_request_count(), 0);
     assert_eq!(receipt.terminal_outcome, CancelOutcome::Completed);
     assert_eq!(receipt.leaked_obligations_count, 0);
@@ -156,14 +153,12 @@ fn fss_177_request_region_lifecycle_and_quiescence_proof() {
     // 4. Hard concurrent request capacity bound (MAX_MCP_CONCURRENT_REQUESTS = 64).
     let mut open_regions = Vec::new();
     for idx in 0..MAX_MCP_CONCURRENT_REQUESTS {
-        let r = mgr
-            .open_request_region(
-                &format!("cap-{idx}"),
-                "doctor",
-                default_request_budget(),
-                TimestampNs(1000 + idx as i128),
-            )
-            .expect("open within capacity");
+        let r = mgr.open_request_region(
+            &format!("cap-{idx}"),
+            "doctor",
+            default_request_budget(),
+            TimestampNs(1000 + idx as i128),
+        )?;
         open_regions.push(r);
     }
     assert!(matches!(
@@ -177,15 +172,13 @@ fn fss_177_request_region_lifecycle_and_quiescence_proof() {
             if active == MAX_MCP_CONCURRENT_REQUESTS && limit == MAX_MCP_CONCURRENT_REQUESTS
     ));
     for (idx, r) in open_regions.into_iter().enumerate() {
-        let rec = mgr
-            .close_request_region(
-                r,
-                McpExecutionOutcome::Completed,
-                32,
-                false,
-                TimestampNs(3000 + idx as i128),
-            )
-            .expect("close capacity region");
+        let rec = mgr.close_request_region(
+            r,
+            McpExecutionOutcome::Completed,
+            32,
+            false,
+            TimestampNs(3000 + idx as i128),
+        )?;
         assert!(rec.verify().is_ok());
     }
     assert_eq!(mgr.active_request_count(), 0);
@@ -199,10 +192,11 @@ fn fss_177_request_region_lifecycle_and_quiescence_proof() {
             MCP_REQUEST_REGION_RECEIPT_DOMAIN, receipt.receipt_digest, MAX_MCP_CONCURRENT_REQUESTS
         ),
     );
+    Ok(())
 }
 
 #[test]
-fn fss_177_cooperative_cancellation_and_indeterminate_drain() {
+fn fss_177_cooperative_cancellation_and_indeterminate_drain() -> Test {
     let start = Instant::now();
     let mut mgr = McpRequestRegionManager::new(
         ContentDigest::sha256(b"/owner/deployment"),
@@ -220,50 +214,43 @@ fn fss_177_cooperative_cancellation_and_indeterminate_drain() {
     ));
 
     // 2. Active request receives cooperative cancellation signal -> drains cleanly as Cancelled.
-    let mut active = mgr
-        .open_request_region(
-            "43",
-            "session_follow",
-            default_request_budget(),
-            TimestampNs(20),
-        )
-        .expect("open active region");
+    let mut active = mgr.open_request_region(
+        "43",
+        "session_follow",
+        default_request_budget(),
+        TimestampNs(20),
+    )?;
     let token = active.cancel_token();
     assert!(!token.is_cancelled());
     mgr.record_cancel_notification("43", Some("user aborted follow"));
     assert!(token.is_cancelled());
     active.request_cancel(TimestampNs(25));
     assert!(active.is_cancelled());
-    let cancel_rec = mgr
-        .close_request_region(
-            active,
-            McpExecutionOutcome::Cancelled {
-                reason: "user aborted follow".to_owned(),
-            },
-            0,
-            false,
-            TimestampNs(30),
-        )
-        .expect("close cancelled region");
+    let cancel_rec = mgr.close_request_region(
+        active,
+        McpExecutionOutcome::Cancelled {
+            reason: "user aborted follow".to_owned(),
+        },
+        0,
+        false,
+        TimestampNs(30),
+    )?;
     assert_eq!(cancel_rec.terminal_outcome, CancelOutcome::Cancelled);
     assert_eq!(cancel_rec.leaked_obligations_count, 0);
     assert!(cancel_rec.verify().is_ok());
 
     // 3. Non-cooperative drain timeout honestly finalizes as Indeterminate (never fake Cancel/Success!).
-    let stranded = mgr
-        .open_request_region("44", "commit", default_request_budget(), TimestampNs(40))
-        .expect("open commit region");
-    let indet_rec = mgr
-        .close_request_region(
-            stranded,
-            McpExecutionOutcome::Indeterminate {
-                reason: "backend did not drain before deadline".to_owned(),
-            },
-            0,
-            false,
-            TimestampNs(50),
-        )
-        .expect("close indeterminate region with reconciliation note");
+    let stranded =
+        mgr.open_request_region("44", "commit", default_request_budget(), TimestampNs(40))?;
+    let indet_rec = mgr.close_request_region(
+        stranded,
+        McpExecutionOutcome::Indeterminate {
+            reason: "backend did not drain before deadline".to_owned(),
+        },
+        0,
+        false,
+        TimestampNs(50),
+    )?;
     assert!(matches!(
         indet_rec.terminal_outcome,
         CancelOutcome::Indeterminate { ref reason } if reason.contains("backend did not drain")
@@ -292,10 +279,11 @@ fn fss_177_cooperative_cancellation_and_indeterminate_drain() {
             cancel_rec.receipt_digest, indet_rec.receipt_digest
         ),
     );
+    Ok(())
 }
 
 #[test]
-fn fss_177_non_truncating_output_bounds_and_live_mcp_subprocess() {
+fn fss_177_non_truncating_output_bounds_and_live_mcp_subprocess() -> Test {
     let start = Instant::now();
 
     // 1. Non-truncating semantic byte ceiling (exact boundary vs +1 overflow) and wire ceiling.
@@ -319,8 +307,8 @@ fn fss_177_non_truncating_output_bounds_and_live_mcp_subprocess() {
     // 2. Live `fss-mcp` subprocess E2E against a real opened deployment:
     //    initialize -> notifications/initialized -> notifications/cancelled(id=99)
     //    -> cancelled doctor call (must return -32800) -> valid doctor call (must succeed) -> EOF.
-    let tmp = TempDir::new("live");
-    let deployment = tmp.open_deployment();
+    let tmp = TempDir::new("live")?;
+    let deployment = tmp.open_deployment()?;
 
     let script = format!(
         "{INIT}\n\
@@ -337,21 +325,19 @@ fn fss_177_non_truncating_output_bounds_and_live_mcp_subprocess() {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn live fss-mcp binary");
+        .spawn()?;
     child
         .stdin
         .take()
-        .expect("stdin")
-        .write_all(script.as_bytes())
-        .expect("write json-rpc frames");
-    let output = child.wait_with_output().expect("wait fss-mcp");
+        .ok_or("stdin")?
+        .write_all(script.as_bytes())?;
+    let output = child.wait_with_output()?;
     assert!(
         output.status.success(),
         "fss-mcp failed: stderr={}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8(output.stdout).expect("utf-8 stdout");
+    let stdout = String::from_utf8(output.stdout)?;
     let lines: Vec<&str> = stdout.lines().collect();
     assert_eq!(
         lines.len(),
@@ -385,4 +371,5 @@ fn fss_177_non_truncating_output_bounds_and_live_mcp_subprocess() {
         start.elapsed().as_millis(),
         "{\"output_ceiling_enforced\":true,\"no_mid_object_truncation\":true,\"wire_ceiling_enforced\":true,\"live_mcp_pre_cancel_32800\":true,\"live_mcp_doctor_orient_ok\":true}",
     );
+    Ok(())
 }

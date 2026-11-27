@@ -30,8 +30,8 @@ fn emit_caplog(step: &str, duration_ms: u128, summary_json: &str) {
     );
 }
 
-fn sample_ladder(interrupted_approval: Option<ContentDigest>) -> TransportLadderSpec {
-    TransportLadderSpec::seal(
+fn sample_ladder(interrupted_approval: Option<ContentDigest>) -> Test<TransportLadderSpec> {
+    Ok(TransportLadderSpec::seal(
         "cam:driveway-01",
         "svc:rtsp-acquisition",
         vec![
@@ -60,14 +60,13 @@ fn sample_ladder(interrupted_approval: Option<ContentDigest>) -> TransportLadder
         None,
         interrupted_approval,
         10,
-    )
-    .expect("seal valid transport ladder")
+    )?)
 }
 
 #[test]
-fn fss_049_deterministic_ladder_fallback_backoff_generations_and_coverage_gaps() {
+fn fss_049_deterministic_ladder_fallback_backoff_generations_and_coverage_gaps() -> Test {
     let start = Instant::now();
-    let spec = sample_ladder(None);
+    let spec = sample_ladder(None)?;
     assert_eq!(spec.backoff_delay_ms(1), 250);
     assert_eq!(spec.backoff_delay_ms(2), 500);
     assert_eq!(spec.backoff_delay_ms(3), 1_000);
@@ -77,23 +76,20 @@ fn fss_049_deterministic_ladder_fallback_backoff_generations_and_coverage_gaps()
     assert_eq!(ctrl.state(), FallbackControllerState::Idle);
 
     // Attempt 1 (gen 10, RtspInterleavedTcp): transient connect failure -> 250 ms backoff.
-    let g1 = ctrl
-        .begin_next_attempt(TimestampNs(1_000_000_000), ResourcePressure::Nominal, false)
-        .expect("attempt 1");
+    let g1 =
+        ctrl.begin_next_attempt(TimestampNs(1_000_000_000), ResourcePressure::Nominal, false)?;
     assert_eq!(g1.attempt_ordinal, 1);
     assert_eq!(g1.stream_generation, 10);
     assert_eq!(g1.candidate.mode, TransportMode::RtspInterleavedTcp);
 
-    let st1 = ctrl
-        .record_attempt_failure(
-            TransportFailureClass::ConnectTransient,
-            TimestampNs(1_100_000_000),
-            None,
-            0,
-            ResourcePressure::Nominal,
-            false,
-        )
-        .expect("record transient");
+    let st1 = ctrl.record_attempt_failure(
+        TransportFailureClass::ConnectTransient,
+        TimestampNs(1_100_000_000),
+        None,
+        0,
+        ResourcePressure::Nominal,
+        false,
+    )?;
     assert_eq!(st1, FallbackControllerState::BackoffWaiting);
 
     // Calling before backoff elapsed MUST fail closed!
@@ -108,27 +104,23 @@ fn fss_049_deterministic_ladder_fallback_backoff_generations_and_coverage_gaps()
     ));
 
     // Attempt 2 (gen 11, RtspInterleavedTcp): peer returns 461 Unsupported Transport -> advance ladder!
-    let g2 = ctrl
-        .begin_next_attempt(TimestampNs(1_350_000_000), ResourcePressure::Nominal, false)
-        .expect("attempt 2");
+    let g2 =
+        ctrl.begin_next_attempt(TimestampNs(1_350_000_000), ResourcePressure::Nominal, false)?;
     assert_eq!(g2.stream_generation, 11);
     assert_eq!(g2.candidate.mode, TransportMode::RtspInterleavedTcp);
-    let st2 = ctrl
-        .record_attempt_failure(
-            TransportFailureClass::TransportModeRejectedByPeer,
-            TimestampNs(1_400_000_000),
-            None,
-            0,
-            ResourcePressure::Nominal,
-            false,
-        )
-        .expect("advance on 461");
+    let st2 = ctrl.record_attempt_failure(
+        TransportFailureClass::TransportModeRejectedByPeer,
+        TimestampNs(1_400_000_000),
+        None,
+        0,
+        ResourcePressure::Nominal,
+        false,
+    )?;
     assert_eq!(st2, FallbackControllerState::BackoffWaiting);
 
     // Attempt 3 (gen 12, RtspSubstreamTcp): seals 5 partial durable pictures then stalls!
-    let g3 = ctrl
-        .begin_next_attempt(TimestampNs(2_000_000_000), ResourcePressure::Nominal, false)
-        .expect("attempt 3 substream");
+    let g3 =
+        ctrl.begin_next_attempt(TimestampNs(2_000_000_000), ResourcePressure::Nominal, false)?;
     assert_eq!(g3.stream_generation, 12);
     assert_eq!(g3.candidate.mode, TransportMode::RtspSubstreamTcp);
     ctrl.record_attempt_failure(
@@ -138,13 +130,11 @@ fn fss_049_deterministic_ladder_fallback_backoff_generations_and_coverage_gaps()
         5,
         ResourcePressure::Nominal,
         false,
-    )
-    .expect("stall 1");
+    )?;
 
     // Attempt 4 (gen 13, RtspSubstreamTcp): stalls again -> mode attempts exhausted -> advance to HttpMjpegPoll!
-    let g4 = ctrl
-        .begin_next_attempt(TimestampNs(2_800_000_000), ResourcePressure::Nominal, false)
-        .expect("attempt 4 substream");
+    let g4 =
+        ctrl.begin_next_attempt(TimestampNs(2_800_000_000), ResourcePressure::Nominal, false)?;
     assert_eq!(g4.stream_generation, 13);
     assert_eq!(g4.candidate.mode, TransportMode::RtspSubstreamTcp);
     ctrl.record_attempt_failure(
@@ -154,17 +144,14 @@ fn fss_049_deterministic_ladder_fallback_backoff_generations_and_coverage_gaps()
         0,
         ResourcePressure::Nominal,
         false,
-    )
-    .expect("stall 2 advances ladder");
+    )?;
 
     // Attempt 5 (gen 14, HttpMjpegPoll): settles cleanly with 12 durable pictures!
-    let g5 = ctrl
-        .begin_next_attempt(TimestampNs(4_200_000_000), ResourcePressure::Nominal, false)
-        .expect("attempt 5 mjpeg fallback");
+    let g5 =
+        ctrl.begin_next_attempt(TimestampNs(4_200_000_000), ResourcePressure::Nominal, false)?;
     assert_eq!(g5.stream_generation, 14);
     assert_eq!(g5.candidate.mode, TransportMode::HttpMjpegPoll);
-    ctrl.record_settled_success(TimestampNs(4_250_000_000), TimestampNs(4_500_000_000), 12)
-        .expect("settle mjpeg");
+    ctrl.record_settled_success(TimestampNs(4_250_000_000), TimestampNs(4_500_000_000), 12)?;
 
     let receipt = ctrl.finalize_receipt();
     assert_eq!(
@@ -214,10 +201,11 @@ fn fss_049_deterministic_ladder_fallback_backoff_generations_and_coverage_gaps()
             receipt.receipt_digest
         ),
     );
+    Ok(())
 }
 
 #[test]
-fn fss_049_fail_closed_quarantine_tls_downgrade_and_cancellation() {
+fn fss_049_fail_closed_quarantine_tls_downgrade_and_cancellation() -> Test {
     let start = Instant::now();
 
     // 1. Unapproved TLS -> plaintext downgrade refused at seal!
@@ -280,20 +268,16 @@ fn fss_049_fail_closed_quarantine_tls_downgrade_and_cancellation() {
         TransportFailureClass::StorageOrCustodyIncomplete,
         TransportFailureClass::BudgetExhausted,
     ] {
-        let mut ctrl = TransportFallbackController::new(sample_ladder(None));
-        let _ = ctrl
-            .begin_next_attempt(TimestampNs(100), ResourcePressure::Nominal, false)
-            .unwrap();
-        let st = ctrl
-            .record_attempt_failure(
-                fatal,
-                TimestampNs(200),
-                None,
-                3,
-                ResourcePressure::Nominal,
-                false,
-            )
-            .unwrap();
+        let mut ctrl = TransportFallbackController::new(sample_ladder(None)?);
+        let _ = ctrl.begin_next_attempt(TimestampNs(100), ResourcePressure::Nominal, false)?;
+        let st = ctrl.record_attempt_failure(
+            fatal,
+            TimestampNs(200),
+            None,
+            3,
+            ResourcePressure::Nominal,
+            false,
+        )?;
         assert_eq!(
             st,
             FallbackControllerState::TerminalQuarantined,
@@ -315,46 +299,38 @@ fn fss_049_fail_closed_quarantine_tls_downgrade_and_cancellation() {
     }
 
     // 3. Interrupted-prefix retry refused WITHOUT explicit approval, permitted WITH approval.
-    let mut ctrl_no_app = TransportFallbackController::new(sample_ladder(None));
-    let _ = ctrl_no_app
-        .begin_next_attempt(TimestampNs(100), ResourcePressure::Nominal, false)
-        .unwrap();
+    let mut ctrl_no_app = TransportFallbackController::new(sample_ladder(None)?);
+    let _ = ctrl_no_app.begin_next_attempt(TimestampNs(100), ResourcePressure::Nominal, false)?;
     assert_eq!(
-        ctrl_no_app
-            .record_attempt_failure(
-                TransportFailureClass::ReadInterruptedAfterSealedPrefix,
-                TimestampNs(200),
-                Some(TimestampNs(150)),
-                4,
-                ResourcePressure::Nominal,
-                false,
-            )
-            .unwrap(),
+        ctrl_no_app.record_attempt_failure(
+            TransportFailureClass::ReadInterruptedAfterSealedPrefix,
+            TimestampNs(200),
+            Some(TimestampNs(150)),
+            4,
+            ResourcePressure::Nominal,
+            false,
+        )?,
         FallbackControllerState::TerminalQuarantined
     );
 
     let mut ctrl_with_app = TransportFallbackController::new(sample_ladder(Some(
         ContentDigest::sha256(b"owner approves interrupted prefix retry"),
-    )));
-    let _ = ctrl_with_app
-        .begin_next_attempt(TimestampNs(100), ResourcePressure::Nominal, false)
-        .unwrap();
+    ))?);
+    let _ = ctrl_with_app.begin_next_attempt(TimestampNs(100), ResourcePressure::Nominal, false)?;
     assert_eq!(
-        ctrl_with_app
-            .record_attempt_failure(
-                TransportFailureClass::ReadInterruptedAfterSealedPrefix,
-                TimestampNs(200),
-                Some(TimestampNs(150)),
-                4,
-                ResourcePressure::Nominal,
-                false,
-            )
-            .unwrap(),
+        ctrl_with_app.record_attempt_failure(
+            TransportFailureClass::ReadInterruptedAfterSealedPrefix,
+            TimestampNs(200),
+            Some(TimestampNs(150)),
+            4,
+            ResourcePressure::Nominal,
+            false,
+        )?,
         FallbackControllerState::BackoffWaiting
     );
 
     // 4. Cooperative cancellation cleanly drains and halts retries.
-    ctrl_with_app.cancel_and_drain(TimestampNs(300)).unwrap();
+    ctrl_with_app.cancel_and_drain(TimestampNs(300))?;
     assert_eq!(
         ctrl_with_app.state(),
         FallbackControllerState::TerminalCancelled
@@ -367,21 +343,17 @@ fn fss_049_fail_closed_quarantine_tls_downgrade_and_cancellation() {
     assert!(cancel_receipt.verify().is_ok());
 
     // 5. Critical resource pressure halts retries fail-closed without erasing sealed prefix!
-    let mut ctrl_press = TransportFallbackController::new(sample_ladder(None));
-    let _ = ctrl_press
-        .begin_next_attempt(TimestampNs(100), ResourcePressure::Nominal, false)
-        .unwrap();
+    let mut ctrl_press = TransportFallbackController::new(sample_ladder(None)?);
+    let _ = ctrl_press.begin_next_attempt(TimestampNs(100), ResourcePressure::Nominal, false)?;
     assert_eq!(
-        ctrl_press
-            .record_attempt_failure(
-                TransportFailureClass::ConnectTransient,
-                TimestampNs(200),
-                None,
-                2,
-                ResourcePressure::Critical,
-                false,
-            )
-            .unwrap(),
+        ctrl_press.record_attempt_failure(
+            TransportFailureClass::ConnectTransient,
+            TimestampNs(200),
+            None,
+            2,
+            ResourcePressure::Critical,
+            false,
+        )?,
         FallbackControllerState::TerminalQuarantined
     );
 
@@ -390,6 +362,7 @@ fn fss_049_fail_closed_quarantine_tls_downgrade_and_cancellation() {
         start.elapsed().as_millis(),
         "{\"tls_downgrade_blocked\":true,\"fatal_faults_quarantined\":5,\"interrupted_retry_gated\":true,\"cancellation_and_pressure_fail_closed\":true}",
     );
+    Ok(())
 }
 
 struct OwnedDir(PathBuf);

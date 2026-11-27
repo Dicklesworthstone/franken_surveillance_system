@@ -138,7 +138,7 @@ fn context_refusal(output: &Output, view: &str, tokens: i128) -> TestResult<Valu
 
 #[test]
 fn compact_default_and_explicit_small_caps_refuse_without_widening() -> TestResult {
-    let f = Fixture::new("availability-process-caps")?;
+    let f = Fixture::with_extra("availability-process-caps", 0)?;
     let before = inventory(&f.root)?;
     let default = run_view(&f, &[], &[])?;
     let compact = context_refusal(&default, "AVIEW-007", 1800)?;
@@ -166,7 +166,7 @@ fn compact_default_and_explicit_small_caps_refuse_without_widening() -> TestResu
 
 #[test]
 fn forensic_total_charge_is_admitted_exactly_and_one_token_less_refuses() -> TestResult {
-    let f = Fixture::new("availability-process-exact-cap")?;
+    let f = Fixture::with_extra("availability-process-exact-cap", 0)?;
     let before = inventory(&f.root)?;
     let ample = successful(&run(&f, &["--custody", "yes", "--budget-tokens", "8000"])?)?;
     let consumed = path(&ample, &["budgets", "consumed", "tokens"])?
@@ -265,7 +265,7 @@ fn invalid_views_or_excess_allowances_fail_before_reading_the_root() -> TestResu
 
 #[test]
 fn verified_reference_paths_use_standard_envelopes_and_default_stays_unchecked() -> TestResult {
-    let f = Fixture::new("availability-process-intact")?;
+    let f = Fixture::with_extra("availability-process-intact", 0)?;
     let before = inventory(&f.root)?;
     let plain_output = run(&f, &[])?;
     let plain = successful(&plain_output)?;
@@ -319,7 +319,7 @@ fn verified_reference_paths_use_standard_envelopes_and_default_stays_unchecked()
 
 #[test]
 fn loss_of_the_only_support_changes_the_path_result_not_event_truth() -> TestResult {
-    let f = Fixture::new("availability-process-loss")?;
+    let f = Fixture::with_extra("availability-process-loss", 0)?;
     let plain = successful(&run(&f, &[])?)?;
     let healthy = successful(&run(&f, &["--custody", "yes"])?)?;
     let before_anchor = read_deployment(&f.root, &OrientLimits::default())?.anchor;
@@ -351,7 +351,7 @@ fn loss_of_the_only_support_changes_the_path_result_not_event_truth() -> TestRes
 
 #[test]
 fn surviving_support_does_not_erase_corrupt_counterevidence() -> TestResult {
-    let f = Fixture::new("availability-process-counter")?;
+    let f = Fixture::with_extra("availability-process-counter", 0)?;
     let plain = successful(&run(&f, &[])?)?;
     let healthy = successful(&run(&f, &["--custody", "yes"])?)?;
     fs::write(f.object_path(f.counter), b"corrupt private counterevidence")?;
@@ -381,7 +381,7 @@ fn surviving_support_does_not_erase_corrupt_counterevidence() -> TestResult {
 
 #[test]
 fn undiscovered_descendants_are_unchecked_or_completely_refused_never_verified() -> TestResult {
-    let f = Fixture::new("availability-process-descendants")?;
+    let f = Fixture::with_extra("availability-process-descendants", 0)?;
     fs::remove_file(f.object_path(f.provenance))?;
     let output = run(&f, &["--custody", "yes"])?;
     let value = json(&output)?;

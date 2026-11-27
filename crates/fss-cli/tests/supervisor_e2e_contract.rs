@@ -38,7 +38,7 @@ fn explicit_source_once_profile_prevents_replay_alerts_and_refuses_reinterpretat
 {
     let dir = OwnedDirectory::new("unique-source-profile")?;
     let deployment = initialize_deployment(&dir)?;
-    let calibration = sample_calibration();
+    let calibration = sample_calibration()?;
     let bin = calibration.bin(900_000).ok_or("score bin")?;
     assert_eq!(
         bin.llr,
@@ -409,13 +409,12 @@ fn initialize_deployment(dir: &OwnedDirectory) -> TestResult<ReferenceDeployment
     Ok(ReferenceDeployment::open(&dir.root(), SITE, &cx)?)
 }
 
-fn sample_calibration() -> ScoreCalibration {
-    ScoreCalibration::from_counts(
+fn sample_calibration() -> TestResult<ScoreCalibration> {
+    Ok(ScoreCalibration::from_counts(
         "cal:yolox-nano:site-v1",
         &[0, 500_000, 850_000],
         &[(5, 500), (20, 80), (180, 2)],
-    )
-    .expect("valid sample calibration")
+    )?)
 }
 
 fn three_cameras() -> Vec<SupervisorCameraSpec> {
@@ -442,7 +441,7 @@ fn three_cameras() -> Vec<SupervisorCameraSpec> {
 fn ns1_multi_camera_supervisor_corroborates_under_1500ms_and_cli_matches() -> TestResult {
     let dir = OwnedDirectory::new("ns1-corroborate")?;
     let deployment = initialize_deployment(&dir)?;
-    let cal = sample_calibration();
+    let cal = sample_calibration()?;
     let ev_east = ContentDigest::sha256(b"east-window-0-detection");
     let ev_west = ContentDigest::sha256(b"west-window-1-detection");
 
@@ -664,7 +663,7 @@ fn ns1_multi_camera_supervisor_corroborates_under_1500ms_and_cli_matches() -> Te
 fn shared_failure_domain_and_optional_stopping_preserve_ville_and_neg_004() -> TestResult {
     let dir = OwnedDirectory::new("neg004-ville")?;
     let deployment = initialize_deployment(&dir)?;
-    let cal = sample_calibration();
+    let cal = sample_calibration()?;
     let ev = ContentDigest::sha256(b"shared-switch-detection");
 
     // Both east and west share `network:poe-switch-a`: must form 1 cluster and never corroborate!
@@ -743,7 +742,7 @@ fn shared_failure_domain_and_optional_stopping_preserve_ville_and_neg_004() -> T
 fn cooperative_cancellation_drains_cleanly_and_failure_cases_refuse() -> TestResult {
     let dir = OwnedDirectory::new("cancel-and-failures")?;
     let deployment = initialize_deployment(&dir)?;
-    let cal = sample_calibration();
+    let cal = sample_calibration()?;
     let ev = ContentDigest::sha256(b"window-detection");
 
     let mut obs = BTreeMap::new();
@@ -790,7 +789,7 @@ fn cooperative_cancellation_drains_cleanly_and_failure_cases_refuse() -> TestRes
     assert_eq!(cancelled_report.windows_evaluated, 1);
     let receipt = cancelled_report
         .cancellation
-        .expect("cancellation receipt present");
+        .ok_or("cancellation receipt present")?;
     assert_eq!(receipt.requested_at_window, 1);
     assert_eq!(receipt.drained_in_flight_windows, 1);
     assert!(receipt.finalized_cleanly);
@@ -806,8 +805,9 @@ fn cooperative_cancellation_drains_cleanly_and_failure_cases_refuse() -> TestRes
     let mut budget_plan = base_plan.clone();
     budget_plan.cancel_after_window = None;
     budget_plan.max_work_units = 20; // 3 cameras * 10 = 30 > 20
-    let budget_err = run_supervisor(&deployment, Some(&dir.root()), &cx, &budget_plan)
-        .expect_err("must refuse when WorkBudget is exceeded");
+    let Err(budget_err) = run_supervisor(&deployment, Some(&dir.root()), &cx, &budget_plan) else {
+        return Err("must refuse when WorkBudget is exceeded".into());
+    };
     assert_eq!(budget_err.stable_id(), ERR_SUPERVISOR_BUDGET_EXCEEDED);
     emit_log("failure_budget", "work_budget_exceeded", "budget_exhausted");
 
@@ -820,8 +820,10 @@ fn cooperative_cancellation_drains_cleanly_and_failure_cases_refuse() -> TestRes
             reason: "truncated_nal_unit".to_owned(),
         },
     );
-    let corrupt_err = run_supervisor(&deployment, Some(&dir.root()), &cx, &corrupt_plan)
-        .expect_err("must refuse corrupt segment in strict mode");
+    let Err(corrupt_err) = run_supervisor(&deployment, Some(&dir.root()), &cx, &corrupt_plan)
+    else {
+        return Err("must refuse corrupt segment in strict mode".into());
+    };
     assert_eq!(corrupt_err.stable_id(), ERR_SUPERVISOR_CORRUPT_INPUT);
     emit_log("failure_corrupt", "truncated_segment_refused", "error");
 
@@ -829,8 +831,9 @@ fn cooperative_cancellation_drains_cleanly_and_failure_cases_refuse() -> TestRes
     let mut stale_plan = base_plan.clone();
     stale_plan.cancel_after_window = None;
     stale_plan.expected_authority_root = Some(ContentDigest::sha256(b"stale-anchor"));
-    let stale_err = run_supervisor(&deployment, Some(&dir.root()), &cx, &stale_plan)
-        .expect_err("must refuse stale authority anchor");
+    let Err(stale_err) = run_supervisor(&deployment, Some(&dir.root()), &cx, &stale_plan) else {
+        return Err("must refuse stale authority anchor".into());
+    };
     assert_eq!(stale_err.stable_id(), ERR_SUPERVISOR_STALE_ANCHOR);
     emit_log(
         "failure_stale_anchor",
@@ -841,14 +844,17 @@ fn cooperative_cancellation_drains_cleanly_and_failure_cases_refuse() -> TestRes
     // 5. Failure-first: InsufficientCameras & DuplicateSensor (NEG-004)
     let mut single_cam_plan = base_plan.clone();
     single_cam_plan.cameras.truncate(1);
-    let single_err = run_supervisor(&deployment, Some(&dir.root()), &cx, &single_cam_plan)
-        .expect_err("must refuse single camera");
+    let Err(single_err) = run_supervisor(&deployment, Some(&dir.root()), &cx, &single_cam_plan)
+    else {
+        return Err("must refuse single camera".into());
+    };
     assert_eq!(single_err.stable_id(), ERR_SUPERVISOR_INSUFFICIENT_CAMERAS);
 
     let mut dup_sensor_plan = base_plan;
     dup_sensor_plan.cameras[1].sensor_id = "sensor:east".to_owned();
-    let dup_err = run_supervisor(&deployment, Some(&dir.root()), &cx, &dup_sensor_plan)
-        .expect_err("must refuse duplicate sensor binding");
+    let Err(dup_err) = run_supervisor(&deployment, Some(&dir.root()), &cx, &dup_sensor_plan) else {
+        return Err("must refuse duplicate sensor binding".into());
+    };
     assert_eq!(dup_err.stable_id(), ERR_SUPERVISOR_DUPLICATE_SENSOR);
     emit_log(
         "failure_neg004",

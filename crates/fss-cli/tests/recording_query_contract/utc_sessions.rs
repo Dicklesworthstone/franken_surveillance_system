@@ -340,15 +340,16 @@ impl UtcSessionsFixture {
         )
     }
 
-    fn select_unknown_only(&mut self) {
+    fn select_unknown_only(&mut self) -> TestResult {
         let after = self
             .sessions
             .iter()
             .map(|session| session.known.latest_ns)
             .max()
-            .expect("session fixture")
+            .ok_or("session fixture")?
             + 1;
         self.request.recording.interval = after..after + 10;
+        Ok(())
     }
 }
 
@@ -561,7 +562,7 @@ fn utc_sessions_keep_each_scope_gap_and_every_unknown_window_under_narrow_select
     assert_eq!(text_at(gap, &["state"])?, "not_observable");
     assert!(proposition(&envelope, "claim:recordings-utc-sessions:indexed-gap:0").is_err());
 
-    fixture.select_unknown_only();
+    fixture.select_unknown_only()?;
     fixture.request.recording.max_windows = 2;
     fixture.request.recording.max_hydration_bytes = fixture
         .sessions
@@ -696,7 +697,7 @@ fn utc_sessions_never_skip_an_unavailable_clock_or_damaged_unselected_session() 
         "unselected-source-tombstone",
     ] {
         let mut fixture = UtcSessionsFixture::new(defect, [RecordingQueryCodec::Avc; 2])?;
-        fixture.select_unknown_only();
+        fixture.select_unknown_only()?;
         let second = &fixture.sessions[1];
         match defect {
             "clock-object" => fs::write(
@@ -751,7 +752,7 @@ fn utc_sessions_current_deletion_denies_an_unselected_source_in_another_capture_
         "utc-sessions-current-deletion",
         [RecordingQueryCodec::Avc; 2],
     )?;
-    fixture.select_unknown_only();
+    fixture.select_unknown_only()?;
     let second = &fixture.sessions[1];
     let recording = session_avc_window(&second.pin.scope, 0, second.known_admission)?;
     let source_digest = second.known_source;

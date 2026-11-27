@@ -540,11 +540,11 @@ fn corrupt_generation_excluded_native_source_still_blocks_cold_replay_and_ack() 
     let fixture = DetectionFixture::new("detection-session-corrupt", 2, 1, false, None)?;
     let mut request = fixture.request()?;
     let camera = &mut rows(
-        fields(discovery_plan(&mut request))
+        fields(discovery_plan(&mut request)?)?
             .get_mut("cameras")
             .ok_or("cameras")?,
-    )[0];
-    fields(camera).insert(
+    )?[0];
+    fields(camera)?.insert(
         "package_digest".into(),
         Value::Text(ContentDigest::sha256(b"different selected native generation").to_text()),
     );

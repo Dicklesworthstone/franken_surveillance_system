@@ -15,7 +15,7 @@ use super::footage::snapshot;
 use super::retained_time::{import, query_args};
 use super::support::{Fixture, SITE, Test, field, good, serial, set};
 
-fn args(fixture: &Fixture, identity: &str) -> Vec<OsString> {
+fn args(fixture: &Fixture, identity: &str) -> Test<Vec<OsString>> {
     let native = query_args(fixture, Some(identity));
     let mut result = vec![
         "query".into(),
@@ -27,8 +27,8 @@ fn args(fixture: &Fixture, identity: &str) -> Vec<OsString> {
         "--verify-replay-source".into(),
         "yes".into(),
     ];
-    for pair in native[1..].chunks_exact(2) {
-        let key = pair[0].to_str().expect("fixture option");
+    for pair in native[1..].as_chunks::<2>().0 {
+        let key = pair[0].to_str().ok_or("fixture option")?;
         let key = match key {
             "--site" | "--import-id" | "--max-segment-bytes" | "--timeout-ms" => continue,
             "--anchor" => "--source-anchor",
@@ -38,7 +38,7 @@ fn args(fixture: &Fixture, identity: &str) -> Vec<OsString> {
         };
         result.extend([key.into(), pair[1].clone()]);
     }
-    result
+    Ok(result)
 }
 
 fn cli(args: &[OsString]) -> Test<Output> {
@@ -57,7 +57,7 @@ fn item<'a>(value: &'a Value, key: &str) -> Test<&'a Value> {
 fn mcp(fixture: &Fixture, args: &[OsString], granted: bool) -> Test<Value> {
     let mut fields = Vec::new();
     // query and --json have no value. All remaining canonical fixture options are pairs.
-    for pair in args[2..].chunks_exact(2) {
+    for pair in args[2..].as_chunks::<2>().0 {
         let option = pair[0].to_str().ok_or("fixture option")?;
         if matches!(option, "--root" | "--verify-replay-source") {
             continue;
@@ -190,7 +190,7 @@ fn retained_cli_and_mcp_preserve_native_report_after_archive_removal_for_both_co
             fixture.directory.0.join("archive offline"),
         )?;
         let before = snapshot(&fixture.target())?;
-        let args = args(&fixture, &identity);
+        let args = args(&fixture, &identity)?;
         let output = good(cli(&args)?)?;
         parse(&output)?;
         for expected in [
@@ -227,7 +227,7 @@ fn missing_grants_wrong_native_pins_and_exhausted_read_balances_refuse_without_w
         fixture.archive(),
         fixture.directory.0.join("archive offline"),
     )?;
-    let args = args(&fixture, &identity);
+    let args = args(&fixture, &identity)?;
     let before = snapshot(&fixture.target())?;
     let foreign = ContentDigest::sha256(b"foreign exact retained recorder pin").to_text();
     for (key, value) in [
@@ -273,7 +273,7 @@ fn committed_deletion_removes_canonical_retained_query_availability() -> Test {
         fixture.archive(),
         fixture.directory.0.join("archive offline"),
     )?;
-    let args = args(&fixture, &identity);
+    let args = args(&fixture, &identity)?;
     good(cli(&args)?)?;
     let plan = parse(&good(
         Command::new(env!("CARGO_BIN_EXE_fss-event"))
