@@ -369,6 +369,38 @@ policy_lane() {
   run robot-docs python3 scripts/robot_docs_checker.py
   run robot-docs-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_robot_docs.py
   run json-instance-validate-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_json_instance_validate.py
+  # Machine-registry semantic checkers & contract suites (zero-cargo, zero-network):
+  run agent-abstraction-checker python3 scripts/agent_abstraction_checker.py
+  run agent-abstraction-checker-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_agent_abstraction_checker.py
+  run agent-hydration-profile-checker python3 scripts/agent_hydration_profile_checker.py
+  run agent-hydration-profile-checker-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_agent_hydration_profile_checker.py
+  run agent-operation-registry-checker python3 scripts/agent_operation_registry_checker.py
+  run agent-operation-registry-checker-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_agent_operation_registry_checker.py
+  run capability-registry-checker python3 scripts/capability_registry_checker.py
+  run capability-registry-checker-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_capability_registry_checker.py
+  run dependency-registry-checker python3 scripts/dependency_registry_checker.py
+  run dependency-registry-checker-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_dependency_registry_checker.py
+  run device-adapter-checker python3 scripts/device_adapter_checker.py
+  run device-adapter-checker-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_device_adapter_checker.py
+  run frozen-registry-checker python3 scripts/frozen_registry_checker.py
+  run frozen-registry-checker-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_frozen_registry_checker.py
+  run knowledge-state-checker python3 scripts/knowledge_state_checker.py
+  run knowledge-state-checker-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_knowledge_state_checker.py
+  run operation-crosswalk-checker python3 scripts/operation_crosswalk_checker.py
+  run operation-crosswalk-checker-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_operation_crosswalk_checker.py
+  run provenance-registry-checker python3 scripts/provenance_registry_checker.py
+  run provenance-registry-checker-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_provenance_registry_checker.py
+  run claims-table-consistency-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_claims_table_consistency.py
+  run contributing-contract-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_contributing_contract.py
+  run evidence-label-validator-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_evidence_label_validator.py
+  run negative-evidence-doc-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_negative_evidence_doc_contract.py
+  run negative-evidence-report-schema-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_negative_evidence_report_schema.py
+  run pr-template-contract-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_pr_template_contract.py
+  run qualification-receipt-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_qualification_receipt.py
+  run references-doc-contract-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_references_doc_contract.py
+  run roadmap-contract-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_roadmap_contract.py
+  run target-matrix-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_target_matrix.py
+  run tracker-ignore-policy-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_tracker_ignore_policy.py
   # CAP- e2e harness (fss-2h5zq.1/.2): planted negatives for lib.sh and the parent runner (stub
   # rch only, no cargo or network), the cap-script trap-bypass lint, the validator tests, and the
   # harness self-test judged by scripts/e2e/run.sh from its log rather than its exit status.
@@ -413,6 +445,12 @@ policy_lane() {
     scripts/generate-manifest.py scripts/release_artifacts.py scripts/json_instance_validate.py \
     scripts/lab_oracle_absence.py scripts/foreign_model_runtime_absence.py \
     scripts/capacity_check.py scripts/netseal_selftest.py \
+    scripts/agent_abstraction_checker.py scripts/agent_hydration_profile_checker.py \
+    scripts/agent_operation_registry_checker.py scripts/capability_registry_checker.py \
+    scripts/dependency_registry_checker.py scripts/device_adapter_checker.py \
+    scripts/evidence_label_validator.py scripts/frozen_registry_checker.py \
+    scripts/knowledge_state_checker.py scripts/operation_crosswalk_checker.py \
+    scripts/provenance_registry_checker.py scripts/target_matrix.py \
     scripts/e2e/validate_log.py scripts/e2e/runner_verdict.py scripts/e2e/supervised_child.py \
     tests/test_e2e_lib.py tests/test_e2e_lib_fail_closed.py tests/test_e2e_validate_log.py \
     tests/test_supervised_child.py tests/test_qualify_lane_wiring.py \
@@ -420,6 +458,17 @@ policy_lane() {
     tests/test_e2e_cap_fixtures_jpeg.py tests/test_e2e_cap_ingest_annexb.py \
     tests/test_e2e_cap_ingest_mjpeg.py tests/test_e2e_cap_inspect.py \
     tests/test_e2e_cap_twin_localization.py \
+    tests/test_agent_abstraction_checker.py tests/test_agent_hydration_profile_checker.py \
+    tests/test_agent_operation_registry_checker.py tests/test_capability_registry_checker.py \
+    tests/test_claims_table_consistency.py tests/test_contributing_contract.py \
+    tests/test_dependency_registry_checker.py tests/test_device_adapter_checker.py \
+    tests/test_evidence_label_validator.py tests/test_frozen_registry_checker.py \
+    tests/test_knowledge_state_checker.py tests/test_negative_evidence_doc_contract.py \
+    tests/test_negative_evidence_report_schema.py tests/test_operation_crosswalk_checker.py \
+    tests/test_pr_template_contract.py tests/test_provenance_registry_checker.py \
+    tests/test_qualification_receipt.py tests/test_references_doc_contract.py \
+    tests/test_roadmap_contract.py tests/test_target_matrix.py \
+    tests/test_tracker_ignore_policy.py \
     tests/test_production_absence_gates.py tests/test_workflow_action_pins.py \
     tests/test_workflow_yaml_portable.py tests/test_capacity_check.py tests/test_netseal_selftest.py \
     tests/test_manifest_audit.py tests/test_stable_id_audit.py tests/test_release_artifacts.py \
