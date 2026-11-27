@@ -76,9 +76,15 @@ HOSTED_ENV_VARS = (
     "ACTIONS_ID_TOKEN_REQUEST_URL",
 )
 
+RUN_LINE_RE = re.compile(r"^\s*(?:-\s+)?run\s*:\s*(.*)$")
+MULTILINE_RUN_RE = re.compile(r"^\s*(?:-\s+)?run\s*:\s*[|>]")
 ALLOWED_WORKFLOW_STEP_RE = re.compile(
-    r"^(?:\w+\s+|bash\s+|env\s+|cargo\s+|rustup\s+|python3\s+scripts/|scripts/|\./scripts/)"
+    r"^(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*"
+    r"(?:bash\s+scripts/|python3\s+scripts/|scripts/|\./scripts/|cargo\s+\+nightly-|rustup\s+run\s+nightly-)"
 )
+FORBIDDEN_SHELL_CHAIN_RE = re.compile(r"&&|\|\||[;|`\r\n]|\$\(")
+FORBIDDEN_PATH_TRAVERSAL_RE = re.compile(r"(?:^|[\s/])\.\.(?:/|$|\s)")
+SAFE_RELEASE_TOKEN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$")
 
 REQUIRED_LOCAL_QUAL_FLAGS = {
     "authority": "local_dsr_receipt",
@@ -198,24 +204,31 @@ def check_local_qualification_policy(repo_root: Path) -> dict[str, Any]:
             if is_core and stripped.startswith("runs-on:"):
                 if HOSTED_RUNNER_LABELS_RE.search(stripped):
                     findings.append(f"{wf.name}:{lineno}: GitHub-hosted runner forbidden in core workflow: {stripped}")
-            if re.match(r"^run:\s*[|>]", stripped):
+            if MULTILINE_RUN_RE.match(line):
                 msg = f"{wf.name}:{lineno}: multiline inline run block"
                 if is_core:
                     findings.append(f"{msg} forbidden in core workflow")
                 else:
                     supplementary_drift.append(msg)
-            elif stripped.startswith("run:"):
+                if "secrets." in line:
+                    findings.append(f"{wf.name}:{lineno}: run step references GitHub secrets")
+            elif run_match := RUN_LINE_RE.match(line):
                 checked_steps += 1
-                cmd = stripped.split("run:", 1)[1].strip()
-                if cmd.startswith(("'", '"')) and cmd.endswith(("'", '"')) and len(cmd) >= 2:
+                cmd = run_match.group(1).strip()
+                if len(cmd) >= 2 and cmd[0] == cmd[-1] and cmd[0] in ("'", '"'):
                     cmd = cmd[1:-1].strip()
-                if not ALLOWED_WORKFLOW_STEP_RE.match(cmd):
+                is_portable = (
+                    bool(ALLOWED_WORKFLOW_STEP_RE.match(cmd))
+                    and not bool(FORBIDDEN_SHELL_CHAIN_RE.search(cmd))
+                    and not bool(FORBIDDEN_PATH_TRAVERSAL_RE.search(cmd))
+                )
+                if not is_portable:
                     msg = f"{wf.name}:{lineno}: non-repo inline run step: {cmd}"
                     if is_core:
                         findings.append(msg)
                     else:
                         supplementary_drift.append(msg)
-                if "secrets." in line:
+                if "secrets." in cmd:
                     findings.append(f"{wf.name}:{lineno}: run step references GitHub secrets")
 
     return {
@@ -359,13 +372,20 @@ class OfflineReleaseRehearsalRunner:
         self.req.work_dir.mkdir(parents=True, exist_ok=True)
         self._transition("init", "staged", "staged offline release rehearsal")
 
-        # Validate bounds & anti-latest upfront.
-        if not self.req.targets or len(self.req.targets) > MAX_TARGETS:
+        # Validate bounds, safe filename/CLI tokens, & anti-latest upfront.
+        if (
+            not self.req.targets
+            or len(self.req.targets) > MAX_TARGETS
+            or any(
+                not isinstance(t, str) or not SAFE_RELEASE_TOKEN_RE.match(t) or ".." in t
+                for t in self.req.targets
+            )
+        ):
             return self._finish(
                 state="failed",
                 ok=False,
                 error_code="invalid_targets",
-                recovery_guidance=f"declare 1..={MAX_TARGETS} distinct target triples",
+                recovery_guidance=f"declare 1..={MAX_TARGETS} safe target triples without path traversal",
                 details=details,
             )
         if self.req.work_budget <= 0 or self.req.work_budget > MAX_WORK_UNITS:
@@ -384,7 +404,24 @@ class OfflineReleaseRehearsalRunner:
                 recovery_guidance="pin an explicit immutable release version and release_id",
                 details=details,
             )
-        if self.req.builder == self.req.signer:
+        if not SAFE_RELEASE_TOKEN_RE.match(self.req.version) or ".." in self.req.version:
+            return self._finish(
+                state="failed",
+                ok=False,
+                error_code="invalid_version",
+                recovery_guidance="use a safe immutable release version token without path traversal",
+                details=details,
+            )
+        if not self.req.builder.strip() or not self.req.signer.strip():
+            self._transition("authority_preflight", "blocked_authority", "empty builder or signer identity")
+            return self._finish(
+                state="blocked_authority",
+                ok=False,
+                error_code="invalid_authority",
+                recovery_guidance="provide non-empty distinct builder and signer identities (FSS-191)",
+                details=details,
+            )
+        if self.req.builder.strip() == self.req.signer.strip():
             self._transition("authority_preflight", "blocked_authority", "builder equals signer")
             return self._finish(
                 state="blocked_authority",

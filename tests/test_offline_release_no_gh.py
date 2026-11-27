@@ -183,7 +183,74 @@ class TestOfflineReleaseWithoutGitHubRunners(unittest.TestCase):
             bad_check = orh.check_local_qualification_policy(bad_repo)
             self.assertFalse(bad_check["ok"])
             self.assertEqual(bad_check["state"], "blocked_workflow_nonportable")
-            self.assertGreaterEqual(len(bad_check["findings"]), 4)
+            self.assertGreaterEqual(len(bad_check["findings"]), 5)
+            self.assertTrue(
+                any("multiline inline run block" in f for f in bad_check["findings"]),
+                bad_check["findings"],
+            )
+
+            # Planted non-portable list-item `- run:` steps, shell chaining,
+            # path traversal, unpinned cargo, and inline secrets MUST all fail closed.
+            planted_repo = base / "planted-repo"
+            (planted_repo / "architecture").mkdir(parents=True)
+            (planted_repo / ".github" / "workflows").mkdir(parents=True)
+            (planted_repo / "architecture" / "local_qualification.toml").write_text(
+                (REPO_ROOT / "architecture" / "local_qualification.toml").read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+            (planted_repo / ".github" / "workflows" / "ci.yml").write_text(
+                "jobs:\n"
+                "  qualify:\n"
+                "    runs-on: self-hosted\n"
+                "    steps:\n"
+                "      - run: echo inline bypass\n"
+                "      - run: bash scripts/qualify.sh && curl https://example.invalid\n"
+                "      - run: bash scripts/../evil.sh\n"
+                "      - run: cargo test --workspace\n"
+                "      - run: bash scripts/qualify.sh ${{ secrets.TOKEN }}\n"
+                "      - run: |\n"
+                "          echo multiline\n",
+                encoding="utf-8",
+            )
+            (planted_repo / ".github" / "workflows" / "release.yml").write_text(
+                "jobs:\n"
+                "  release:\n"
+                "    runs-on: self-hosted\n"
+                "    steps:\n"
+                "      - run: bash scripts/qualify.sh --lane policy\n",
+                encoding="utf-8",
+            )
+            planted_check = orh.check_local_qualification_policy(planted_repo)
+            self.assertFalse(planted_check["ok"], planted_check)
+            self.assertEqual(planted_check["state"], "blocked_workflow_nonportable")
+            joined = "\n".join(planted_check["findings"])
+            for needle in (
+                "echo inline bypass",
+                "&& curl",
+                "scripts/../evil.sh",
+                "cargo test --workspace",
+                "references GitHub secrets",
+                "multiline inline run block",
+            ):
+                self.assertIn(needle, joined, f"missing expected finding {needle!r} in {planted_check['findings']}")
+
+            # Traversal version/target and empty/whitespace builder/signer MUST fail closed.
+            bad_ver = orh.OfflineReleaseRehearsalRunner(_req(base / "bad_ver", version="../escape")).run()
+            self.assertFalse(bad_ver.ok)
+            self.assertEqual(bad_ver.receipt["errorCode"], "invalid_version")
+
+            bad_tgt = orh.OfflineReleaseRehearsalRunner(
+                _req(base / "bad_tgt", targets=["../evil-target"])
+            ).run()
+            self.assertFalse(bad_tgt.ok)
+            self.assertEqual(bad_tgt.receipt["errorCode"], "invalid_targets")
+
+            empty_signer = orh.OfflineReleaseRehearsalRunner(
+                _req(base / "empty_signer", signer="   ")
+            ).run()
+            self.assertFalse(empty_signer.ok)
+            self.assertEqual(empty_signer.state, "blocked_authority")
+            self.assertEqual(empty_signer.receipt["errorCode"], "invalid_authority")
 
             # Live repo check-workflows + full offline CLI run under stripped hosted env!
             env = orh.build_offline_env()
@@ -197,6 +264,8 @@ class TestOfflineReleaseWithoutGitHubRunners(unittest.TestCase):
             )
             wf_json = json.loads(wf_proc.stdout)
             self.assertTrue(wf_json["ok"], wf_json)
+            self.assertEqual(wf_json["supplementaryWorkflowDrift"], [], wf_json)
+            self.assertGreater(wf_json["checkedRunSteps"], 0, wf_json)
 
             cli_work = base / "cli-work"
             run_proc = subprocess.run(
