@@ -411,6 +411,7 @@ policy_lane() {
   run e2e-cap-exec-scalar-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_e2e_cap_exec_scalar.py
   run e2e-cap-fixtures-h264-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_e2e_cap_fixtures_h264.py
   run e2e-cap-fixtures-jpeg-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_e2e_cap_fixtures_jpeg.py
+  run e2e-cap-fixtures-rtsp-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_e2e_cap_fixtures_rtsp.py
   run e2e-cap-ingest-annexb-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_e2e_cap_ingest_annexb.py
   run e2e-cap-ingest-mjpeg-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_e2e_cap_ingest_mjpeg.py
   run e2e-cap-inspect-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_e2e_cap_inspect.py
@@ -455,7 +456,8 @@ policy_lane() {
     tests/test_e2e_lib.py tests/test_e2e_lib_fail_closed.py tests/test_e2e_validate_log.py \
     tests/test_supervised_child.py tests/test_qualify_lane_wiring.py \
     tests/test_e2e_cap_exec_scalar.py tests/test_e2e_cap_fixtures_h264.py \
-    tests/test_e2e_cap_fixtures_jpeg.py tests/test_e2e_cap_ingest_annexb.py \
+    tests/test_e2e_cap_fixtures_jpeg.py tests/test_e2e_cap_fixtures_rtsp.py \
+    tests/test_e2e_cap_ingest_annexb.py \
     tests/test_e2e_cap_ingest_mjpeg.py tests/test_e2e_cap_inspect.py \
     tests/test_e2e_cap_twin_localization.py \
     tests/test_agent_abstraction_checker.py tests/test_agent_hydration_profile_checker.py \

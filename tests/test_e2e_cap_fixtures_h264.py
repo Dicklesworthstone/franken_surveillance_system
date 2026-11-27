@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -19,6 +21,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/e2e/cap_fixtures_h264.sh"
 SCRATCH_BASE = ROOT / "target" / "test-e2e-cap-fixtures-h264"
+
+sys.path.insert(0, str(ROOT / "scripts" / "e2e"))
+from validate_log import validate_file  # noqa: E402
 
 FIXTURE_STEPS = [
     "clean_264",
@@ -31,9 +36,42 @@ FIXTURE_STEPS = [
     "large_gap_rtp",
 ]
 
+H264_ROSTER = (
+    "media_fixture_h264_regeneration_identity",
+    "media_fixture_h264_manifest_integrity",
+    "fixture_wire_clean_rtp",
+    "fixture_wire_loss_rtp",
+    "fixture_wire_reorder_rtp",
+    "fixture_wire_duplicate_rtp",
+    "fixture_wire_ssrc_reset_rtp",
+    "fixture_wire_truncated_last_record_rtp",
+    "fixture_wire_large_gap_rtp",
+    "media_fixture_h264_fua_contiguity_and_markers",
+    "media_fixture_h264_non_default_params_nal_equivalence",
+    "media_fixture_h264_tamper_detection",
+    "media_fixture_h264_named_manifest_row",
+)
+
 
 def cap(payload: dict) -> str:
     return "'" + json.dumps(payload, separators=(",", ":")) + "'"
+
+
+def cap_lines(steps: tuple[str, ...]) -> str:
+    return "\n".join(
+        "    echo CAPLOG "
+        + cap(
+            {
+                "step": step,
+                "verdict": "pass",
+                "exit": 0,
+                "duration_ms": 1,
+                "expected": {},
+                "observed": {},
+            }
+        )
+        for step in steps
+    )
 
 
 class TestE2eCapFixturesH264(unittest.TestCase):
@@ -46,19 +84,11 @@ class TestE2eCapFixturesH264(unittest.TestCase):
         self.log_dir = self.tmp_path / "logs"
         self.log_dir.mkdir()
 
-        cap_pass = cap(
-            {
-                "step": "media_fixture_h264_contract",
-                "verdict": "pass",
-                "exit": 0,
-                "duration_ms": 1,
-                "expected": {},
-                "observed": {},
-            }
-        )
+        full_pass = cap_lines(H264_ROSTER)
+        partial_pass = cap_lines(H264_ROSTER[:-1])
         cap_fail = cap(
             {
-                "step": "media_fixture_h264_contract",
+                "step": "media_fixture_h264_regeneration_identity",
                 "verdict": "fail",
                 "exit": 1,
                 "duration_ms": 1,
@@ -73,7 +103,12 @@ class TestE2eCapFixturesH264(unittest.TestCase):
 echo "$@" >> "{self.calls_file}"
 case "${{STUB_MODE:-pass}}" in
   pass)
-    echo CAPLOG {cap_pass}
+{full_pass}
+    printf "test result: ok. 7 passed\\n"
+    exit 0
+    ;;
+  partialroster)
+{partial_pass}
     printf "test result: ok. 6 passed\\n"
     exit 0
     ;;
@@ -82,7 +117,7 @@ case "${{STUB_MODE:-pass}}" in
     exit 0
     ;;
   nocaplog)
-    printf "test result: ok. 6 passed\\n"
+    printf "test result: ok. 7 passed\\n"
     exit 0
     ;;
 esac
@@ -93,6 +128,12 @@ esac
 
     def tearDown(self) -> None:
         self.tmp_dir.cleanup()
+
+    def _copy_media_fixtures(self, name: str = "media_copy") -> Path:
+        dst = self.tmp_path / name
+        shutil.copytree(ROOT / "tests/fixtures/media/h264", dst / "h264")
+        shutil.copytree(ROOT / "tests/fixtures/media/rtp", dst / "rtp")
+        return dst
 
     def run_harness(
         self, args: list[str] | None = None, extra_env: dict[str, str] | None = None
@@ -106,13 +147,14 @@ esac
         cmd = ["bash", str(SCRIPT)]
         if args:
             cmd.extend(args)
-        return subprocess.run(cmd, cwd=str(ROOT), env=env, capture_output=True, text=True)
+        return subprocess.run(cmd, cwd=str(ROOT), env=env, capture_output=True, text=True, timeout=180)
 
     def read_latest_log_records(self) -> list[dict]:
         suite_dir = self.log_dir / "cap_fixtures_h264"
         self.assertTrue(suite_dir.is_dir(), f"Suite log directory {suite_dir} missing")
         log_files = sorted(suite_dir.glob("run_*.log"))
         self.assertTrue(log_files, "No log files found")
+        validate_file(log_files[-1])
         records = []
         with open(log_files[-1], "r", encoding="utf-8") as handle:
             for line in handle:
@@ -146,21 +188,40 @@ esac
         self.assertIn("--offline", calls)
 
     def test_tampered_fixture_fails_closed(self) -> None:
-        fixture = ROOT / "tests/fixtures/media/h264/clean.264"
-        original = fixture.read_bytes()
-        tampered = bytearray(original)
+        media_copy = self._copy_media_fixtures("tamper_h264")
+        fixture = media_copy / "h264/clean.264"
+        tampered = bytearray(fixture.read_bytes())
         tampered[10] ^= 0xFF
-        try:
-            fixture.write_bytes(bytes(tampered))
-            proc = self.run_harness(extra_env={"STUB_MODE": "pass"})
-            self.assertNotEqual(proc.returncode, 0, "tampered fixture must fail the run")
+        fixture.write_bytes(bytes(tampered))
+        proc = self.run_harness(
+            extra_env={"STUB_MODE": "pass", "FSS_E2E_FIXTURE_MEDIA_DIR": str(media_copy)}
+        )
+        self.assertNotEqual(proc.returncode, 0, "tampered fixture must fail the run")
+        records = self.read_latest_log_records()
+        summaries = self.summaries(records)
+        self.assertEqual(len(summaries), 1)
+        self.assertEqual(summaries[0]["verdict"], "fail")
+        self.assertIn("clean_264_exit", summaries[0]["failures"])
+
+    def test_non_object_and_corrupt_manifest_fail_closed_cleanly(self) -> None:
+        for label, payload, expected_msg in (
+            ("non_object", "[]\n", "expected object"),
+            ("corrupt_json", "{not-json\n", "failed to parse manifest"),
+        ):
+            media_copy = self._copy_media_fixtures(f"bad_manifest_{label}")
+            (media_copy / "h264/fixture_manifest.json").write_text(payload, encoding="utf-8")
+            proc = self.run_harness(
+                args=["--only", "clean_264"],
+                extra_env={"STUB_MODE": "pass", "FSS_E2E_FIXTURE_MEDIA_DIR": str(media_copy)},
+            )
+            self.assertNotEqual(proc.returncode, 0, f"{label} manifest must fail closed")
             records = self.read_latest_log_records()
             summaries = self.summaries(records)
             self.assertEqual(len(summaries), 1)
             self.assertEqual(summaries[0]["verdict"], "fail")
-            self.assertIn("clean_264_exit", summaries[0]["failures"])
-        finally:
-            fixture.write_bytes(original)
+            combined_stderr = " ".join(r.get("stderr_excerpt", "") for r in records)
+            self.assertIn(expected_msg, combined_stderr)
+            self.assertNotIn("Traceback", combined_stderr)
 
     def test_red_cargo_step_fails_closed(self) -> None:
         proc = self.run_harness(extra_env={"STUB_MODE": "failverdict"})
@@ -169,7 +230,16 @@ esac
         summaries = self.summaries(records)
         self.assertEqual(len(summaries), 1)
         self.assertEqual(summaries[0]["verdict"], "fail")
-        self.assertTrue(any("media_fixture_h264_contract" in f for f in summaries[0]["failures"]))
+        self.assertTrue(any("media_fixture_h264_" in f for f in summaries[0]["failures"]))
+
+    def test_partial_roster_fails_closed(self) -> None:
+        proc = self.run_harness(extra_env={"STUB_MODE": "partialroster"})
+        self.assertNotEqual(proc.returncode, 0, "partial CAPLOG roster must fail closed")
+        records = self.read_latest_log_records()
+        summaries = self.summaries(records)
+        self.assertEqual(len(summaries), 1)
+        self.assertEqual(summaries[0]["verdict"], "fail")
+        self.assertIn(f"{H264_ROSTER[-1]}:missing_from_roster", summaries[0]["failures"])
 
     def test_missing_caplog_fails_closed(self) -> None:
         proc = self.run_harness(extra_env={"STUB_MODE": "nocaplog"})

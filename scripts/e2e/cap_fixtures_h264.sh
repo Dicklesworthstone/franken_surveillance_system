@@ -23,16 +23,18 @@ FIXTURE_STEPS=(
     "large_gap_rtp"
 )
 
-# Relative file paths for fixtures
+# Relative file paths for fixtures (under FSS_E2E_FIXTURE_MEDIA_DIR or tests/fixtures/media)
+FIXTURE_MEDIA_DIR="${FSS_E2E_FIXTURE_MEDIA_DIR:-${REPO_ROOT}/tests/fixtures/media}"
+
 declare -A FIXTURE_PATHS=(
-    ["clean_264"]="tests/fixtures/media/h264/clean.264"
-    ["clean_rtp"]="tests/fixtures/media/rtp/clean.rtp"
-    ["loss_rtp"]="tests/fixtures/media/rtp/loss.rtp"
-    ["reorder_rtp"]="tests/fixtures/media/rtp/reorder.rtp"
-    ["duplicate_rtp"]="tests/fixtures/media/rtp/duplicate.rtp"
-    ["ssrc_reset_rtp"]="tests/fixtures/media/rtp/ssrc_reset.rtp"
-    ["truncated_last_record_rtp"]="tests/fixtures/media/rtp/truncated_last_record.rtp"
-    ["large_gap_rtp"]="tests/fixtures/media/rtp/large_gap.rtp"
+    ["clean_264"]="h264/clean.264"
+    ["clean_rtp"]="rtp/clean.rtp"
+    ["loss_rtp"]="rtp/loss.rtp"
+    ["reorder_rtp"]="rtp/reorder.rtp"
+    ["duplicate_rtp"]="rtp/duplicate.rtp"
+    ["ssrc_reset_rtp"]="rtp/ssrc_reset.rtp"
+    ["truncated_last_record_rtp"]="rtp/truncated_last_record.rtp"
+    ["large_gap_rtp"]="rtp/large_gap.rtp"
 )
 
 # All known valid steps (fixtures, ffprobe observations, and cargo test target)
@@ -61,18 +63,18 @@ verify_fixture() {
     python3 -B -c '
 import sys, os, json, hashlib
 
-repo_root = sys.argv[1]
+media_dir = sys.argv[1]
 step = sys.argv[2]
 
 step_map = {
-    "clean_264": ("tests/fixtures/media/h264/fixture_manifest.json", "tests/fixtures/media/h264/clean.264", "clean.264"),
-    "clean_rtp": ("tests/fixtures/media/rtp/fixture_manifest.json", "tests/fixtures/media/rtp/clean.rtp", "clean.rtp"),
-    "loss_rtp": ("tests/fixtures/media/rtp/fixture_manifest.json", "tests/fixtures/media/rtp/loss.rtp", "loss.rtp"),
-    "reorder_rtp": ("tests/fixtures/media/rtp/fixture_manifest.json", "tests/fixtures/media/rtp/reorder.rtp", "reorder.rtp"),
-    "duplicate_rtp": ("tests/fixtures/media/rtp/fixture_manifest.json", "tests/fixtures/media/rtp/duplicate.rtp", "duplicate.rtp"),
-    "ssrc_reset_rtp": ("tests/fixtures/media/rtp/fixture_manifest.json", "tests/fixtures/media/rtp/ssrc_reset.rtp", "ssrc_reset.rtp"),
-    "truncated_last_record_rtp": ("tests/fixtures/media/rtp/fixture_manifest.json", "tests/fixtures/media/rtp/truncated_last_record.rtp", "truncated_last_record.rtp"),
-    "large_gap_rtp": ("tests/fixtures/media/rtp/fixture_manifest.json", "tests/fixtures/media/rtp/large_gap.rtp", "large_gap.rtp"),
+    "clean_264": ("h264/fixture_manifest.json", "h264/clean.264", "clean.264"),
+    "clean_rtp": ("rtp/fixture_manifest.json", "rtp/clean.rtp", "clean.rtp"),
+    "loss_rtp": ("rtp/fixture_manifest.json", "rtp/loss.rtp", "loss.rtp"),
+    "reorder_rtp": ("rtp/fixture_manifest.json", "rtp/reorder.rtp", "reorder.rtp"),
+    "duplicate_rtp": ("rtp/fixture_manifest.json", "rtp/duplicate.rtp", "duplicate.rtp"),
+    "ssrc_reset_rtp": ("rtp/fixture_manifest.json", "rtp/ssrc_reset.rtp", "ssrc_reset.rtp"),
+    "truncated_last_record_rtp": ("rtp/fixture_manifest.json", "rtp/truncated_last_record.rtp", "truncated_last_record.rtp"),
+    "large_gap_rtp": ("rtp/fixture_manifest.json", "rtp/large_gap.rtp", "large_gap.rtp"),
 }
 
 if step not in step_map:
@@ -80,8 +82,8 @@ if step not in step_map:
     sys.exit(1)
 
 rel_man, rel_path, fname = step_map[step]
-man_path = os.path.join(repo_root, rel_man)
-fix_path = os.path.join(repo_root, rel_path)
+man_path = os.path.join(media_dir, rel_man)
+fix_path = os.path.join(media_dir, rel_path)
 
 if not os.path.isfile(man_path):
     sys.stderr.write(f"Error: manifest file not found: {rel_man}\n")
@@ -98,18 +100,34 @@ def unique_keys(pairs):
 try:
     with open(man_path, "r", encoding="utf-8") as f:
         man = json.load(f, object_pairs_hook=unique_keys)
-except Exception as e:
+except (json.JSONDecodeError, ValueError, OSError) as e:
     sys.stderr.write(f"Error: failed to parse manifest {rel_man}: {e}\n")
     sys.exit(1)
 
-fixtures = man.get("fixtures", [])
+if not isinstance(man, dict):
+    sys.stderr.write(f"Error: invalid manifest root in {rel_man} (expected object, got {type(man).__name__})\n")
+    sys.exit(1)
+
+schema = man.get("schema")
+if schema != "fss.media_fixture.manifest.v1":
+    sys.stderr.write(f"Error: unexpected manifest schema in {rel_man}: {schema!r}\n")
+    sys.exit(1)
+
+fixtures = man.get("fixtures")
+if not isinstance(fixtures, list):
+    sys.stderr.write(f"Error: manifest {rel_man} fixtures field must be a list\n")
+    sys.exit(1)
+
 man_dir = os.path.dirname(man_path)
 
 # Verify every fixture listed in manifest exists on disk
 for fix_entry in fixtures:
+    if not isinstance(fix_entry, dict):
+        sys.stderr.write(f"Error: non-object fixture entry in {rel_man}\n")
+        sys.exit(1)
     name = fix_entry.get("name")
-    if not name:
-        sys.stderr.write(f"Error: fixture entry without name in {rel_man}\n")
+    if not isinstance(name, str) or not name:
+        sys.stderr.write(f"Error: fixture entry without valid name in {rel_man}\n")
         sys.exit(1)
     target = os.path.join(man_dir, name)
     if not os.path.isfile(target):
@@ -123,7 +141,7 @@ if len(entries) != 1:
     sys.exit(1)
 
 expected_sha = entries[0].get("sha256")
-if not expected_sha:
+if not isinstance(expected_sha, str) or not expected_sha:
     sys.stderr.write(f"Error: missing sha256 for {fname} in manifest\n")
     sys.exit(1)
 
@@ -145,7 +163,7 @@ if actual_sha != expected_sha:
 
 print(f"OK: {step} ({rel_path}) sha256={actual_sha}")
 sys.exit(0)
-' "$REPO_ROOT" "$step"
+' "$FIXTURE_MEDIA_DIR" "$step"
 }
 
 run_ffprobe() {
@@ -155,7 +173,7 @@ run_ffprobe() {
         echo "Error: unknown fixture step: $step" >&2
         return 1
     fi
-    local full_path="${REPO_ROOT}/${rel_path}"
+    local full_path="${FIXTURE_MEDIA_DIR}/${rel_path}"
     if [[ ! -f "$full_path" ]]; then
         echo "Error: fixture file not found: $rel_path" >&2
         return 1
@@ -283,6 +301,23 @@ if [[ -f "${SCRIPT_DIR}/lib.sh" ]]; then
     done
 
     if [[ -z "$ONLY" || "$ONLY" == "media_fixture_h264_contract" ]]; then
+        _CAP_FIXTURES_H264_ROSTER=(
+            media_fixture_h264_regeneration_identity
+            media_fixture_h264_manifest_integrity
+            fixture_wire_clean_rtp
+            fixture_wire_loss_rtp
+            fixture_wire_reorder_rtp
+            fixture_wire_duplicate_rtp
+            fixture_wire_ssrc_reset_rtp
+            fixture_wire_truncated_last_record_rtp
+            fixture_wire_large_gap_rtp
+            media_fixture_h264_fua_contiguity_and_markers
+            media_fixture_h264_non_default_params_nal_equivalence
+            media_fixture_h264_tamper_detection
+            media_fixture_h264_named_manifest_row
+        )
+        FSS_EXPECTED_ROSTER="$(IFS=,; printf '%s' "${_CAP_FIXTURES_H264_ROSTER[*]}")"
+        export FSS_EXPECTED_ROSTER
         e2e_cargo_test "fss-reference" "media_fixture_h264_contract"
     fi
 

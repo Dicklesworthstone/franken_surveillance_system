@@ -20,43 +20,94 @@ FIXTURES=(
     "get_parameter_keepalive.transcript"
 )
 
+FIXTURE_MEDIA_DIR="${FSS_E2E_FIXTURE_MEDIA_DIR:-${_E2E_REPO_ROOT}/tests/fixtures/media}"
+
 check_rtsp_fixture() {
     local fname="$1"
-    python3 -B - "$_E2E_REPO_ROOT" "$fname" <<'PY'
+    python3 -B - "$FIXTURE_MEDIA_DIR" "$fname" <<'PY'
 import hashlib
+import ipaddress
 import json
 import os
 import re
 import sys
 
-repo_root, fname = sys.argv[1], sys.argv[2]
-rtsp_dir = os.path.join(repo_root, "tests", "fixtures", "media", "rtsp")
+media_dir, fname = sys.argv[1], sys.argv[2]
+rtsp_dir = os.path.join(media_dir, "rtsp")
 man_path = os.path.join(rtsp_dir, "fixture_manifest.json")
 fix_path = os.path.join(rtsp_dir, fname)
 
-with open(man_path, "r", encoding="utf-8") as f:
-    manifest = json.load(f)
+def unique_keys(pairs):
+    fields = {}
+    for key, value in pairs:
+        if key in fields:
+            raise ValueError(f"duplicate manifest key {key}")
+        fields[key] = value
+    return fields
 
-entries = [e for e in manifest.get("fixtures", []) if e.get("name") == fname]
+if not os.path.isfile(man_path):
+    sys.stderr.write(f"missing RTSP fixture manifest: {man_path}\n")
+    sys.exit(1)
+
+try:
+    with open(man_path, "r", encoding="utf-8") as f:
+        manifest = json.load(f, object_pairs_hook=unique_keys)
+except (json.JSONDecodeError, ValueError, OSError) as exc:
+    sys.stderr.write(f"invalid RTSP fixture manifest {man_path}: {exc}\n")
+    sys.exit(1)
+
+if not isinstance(manifest, dict):
+    sys.stderr.write(f"invalid RTSP fixture manifest root (expected object): {type(manifest).__name__}\n")
+    sys.exit(1)
+
+if manifest.get("schema") != "fss.media_fixture.manifest.v1":
+    sys.stderr.write(f"unexpected RTSP fixture manifest schema: {manifest.get('schema')!r}\n")
+    sys.exit(1)
+
+fixtures = manifest.get("fixtures")
+if not isinstance(fixtures, list):
+    sys.stderr.write("invalid RTSP fixture manifest: fixtures must be a list\n")
+    sys.exit(1)
+
+for item in fixtures:
+    if not isinstance(item, dict):
+        sys.stderr.write("invalid RTSP fixture manifest: non-object fixture entry\n")
+        sys.exit(1)
+    item_name = item.get("name")
+    if not isinstance(item_name, str) or not item_name:
+        sys.stderr.write("invalid RTSP fixture manifest: fixture entry without valid name\n")
+        sys.exit(1)
+    if not os.path.isfile(os.path.join(rtsp_dir, item_name)):
+        sys.stderr.write(f"RTSP fixture manifest lists absent file: {item_name}\n")
+        sys.exit(1)
+
+entries = [e for e in fixtures if e.get("name") == fname]
 if len(entries) != 1:
     sys.stderr.write(f"expected 1 manifest entry for {fname}, found {len(entries)}\n")
     sys.exit(1)
 
 entry = entries[0]
+if not os.path.isfile(fix_path):
+    sys.stderr.write(f"missing RTSP fixture file: {fix_path}\n")
+    sys.exit(1)
+
 with open(fix_path, "rb") as f:
     data = f.read()
 
+expected_sha = entry.get("sha256")
 actual_sha = hashlib.sha256(data).hexdigest()
-if actual_sha != entry.get("sha256"):
-    sys.stderr.write(f"sha256 mismatch for {fname}: expected {entry.get('sha256')}, got {actual_sha}\n")
+if not isinstance(expected_sha, str) or actual_sha != expected_sha:
+    sys.stderr.write(f"sha256 mismatch for {fname}: expected {expected_sha!r}, got {actual_sha}\n")
     sys.exit(1)
-if len(data) != entry.get("byte_len"):
-    sys.stderr.write(f"byte_len mismatch for {fname}: expected {entry.get('byte_len')}, got {len(data)}\n")
+
+expected_len = entry.get("byte_len")
+if not isinstance(expected_len, int) or isinstance(expected_len, bool) or len(data) != expected_len:
+    sys.stderr.write(f"byte_len mismatch for {fname}: expected {expected_len!r}, got {len(data)}\n")
     sys.exit(1)
 
 # No-credential guard: Authorization header must never appear in any fixture.
 if re.search(rb"(?i)authorization\s*:", data):
-    sys.stderr.write(f"Authorization header found in {fname}\n")
+    sys.stderr.write(f"forbidden credential header found in {fname}\n")
     sys.exit(1)
 
 # No IPv4 or IPv6 literals in ASCII text records.
@@ -64,6 +115,36 @@ magic = b"#!fss-rtsp-transcript v1\n"
 if not data.startswith(magic):
     sys.stderr.write(f"missing magic header in {fname}\n")
     sys.exit(1)
+
+def is_ipv6_token(candidate: str) -> bool:
+    cand = candidate.split("%", 1)[0]
+    if cand.count(":") < 2:
+        return False
+    try:
+        ipaddress.IPv6Address(cand)
+        return True
+    except ValueError:
+        return False
+
+bracket_re = re.compile(r"\[([^\[\]\s]+)\]")
+token_re = re.compile(r"[A-Za-z0-9_:.%]+")
+
+def contains_ipv6_literal(text: str) -> bool:
+    for m in bracket_re.finditer(text):
+        if is_ipv6_token(m.group(1)):
+            return True
+    for m in token_re.finditer(text):
+        tok = m.group(0)
+        if tok.count(":") < 2:
+            continue
+        if is_ipv6_token(tok):
+            return True
+        # Handle single-colon key:ipv6 prefixes (e.g. a=x:2001:db8::1) without splitting `::` paths.
+        colon_idx = tok.find(":")
+        if colon_idx > 0 and colon_idx + 1 < len(tok) and tok[colon_idx + 1] != ":":
+            if is_ipv6_token(tok[colon_idx + 1 :]):
+                return True
+    return False
 
 pos = len(magic)
 rec_count = 0
@@ -87,9 +168,13 @@ while pos < len(data):
     if ipv4_re.search(text):
         sys.stderr.write(f"IPv4 literal found in {fname}\n")
         sys.exit(1)
+    if contains_ipv6_literal(text):
+        sys.stderr.write(f"IPv6 literal found in {fname}\n")
+        sys.exit(1)
 
-if rec_count != entry.get("record_count"):
-    sys.stderr.write(f"record_count mismatch for {fname}: expected {entry.get('record_count')}, got {rec_count}\n")
+expected_records = entry.get("record_count")
+if not isinstance(expected_records, int) or isinstance(expected_records, bool) or rec_count != expected_records:
+    sys.stderr.write(f"record_count mismatch for {fname}: expected {expected_records!r}, got {rec_count}\n")
     sys.exit(1)
 
 print(json.dumps({
@@ -99,6 +184,7 @@ print(json.dumps({
     "record_count": rec_count,
     "auth_header_hits": 0,
     "ipv4_literals": 0,
+    "ipv6_literals": 0,
 }, sort_keys=True))
 PY
 }
@@ -108,6 +194,51 @@ for fname in "${FIXTURES[@]}"; do
     e2e_step "$step" -- check_rtsp_fixture "$fname"
     e2e_expect_exit "$step" 0
 done
+
+_CAP_FIXTURES_RTSP_ROSTER=(
+    rtsp_regen_clean
+    rtsp_regen_auth_required
+    rtsp_regen_interleave_split
+    rtsp_regen_bad_content_length
+    rtsp_regen_session_timeout_header
+    rtsp_regen_rtcp_rsize
+    rtsp_regen_sr_absent
+    rtsp_regen_get_parameter_keepalive
+    rtsp_framing_clean
+    rtsp_framing_auth_required
+    rtsp_framing_interleave_split
+    rtsp_framing_bad_content_length
+    rtsp_framing_session_timeout_header
+    rtsp_framing_rtcp_rsize
+    rtsp_framing_sr_absent
+    rtsp_framing_get_parameter_keepalive
+    rtsp_security_clean
+    rtsp_security_auth_required
+    rtsp_security_interleave_split
+    rtsp_security_bad_content_length
+    rtsp_security_session_timeout_header
+    rtsp_security_rtcp_rsize
+    rtsp_security_sr_absent
+    rtsp_security_get_parameter_keepalive
+    rtsp_security_manifest
+    rtsp_sdp_clean
+    rtsp_sdp_interleave_split
+    rtsp_sdp_bad_content_length
+    rtsp_sdp_session_timeout_header
+    rtsp_sdp_rtcp_rsize
+    rtsp_sdp_sr_absent
+    rtsp_sdp_get_parameter_keepalive
+    rtsp_media_rtcp_clean
+    rtsp_media_rtcp_auth_required
+    rtsp_media_rtcp_interleave_split
+    rtsp_media_rtcp_bad_content_length
+    rtsp_media_rtcp_session_timeout_header
+    rtsp_media_rtcp_rtcp_rsize
+    rtsp_media_rtcp_sr_absent
+    rtsp_media_rtcp_get_parameter_keepalive
+)
+FSS_EXPECTED_ROSTER="$(IFS=,; printf '%s' "${_CAP_FIXTURES_RTSP_ROSTER[*]}")"
+export FSS_EXPECTED_ROSTER
 
 e2e_cargo_test "fss-reference" "media_fixture_rtsp_contract"
 e2e_summary
