@@ -329,7 +329,9 @@ fn attempt_json(attempt: &RtspCampaignSentinelAttempt) -> String {
         attempt.sentinel_report().is_some(),
         attempt.import().is_some(),
         import,
-        attempt.sentinel_report().map_or("null", |r| r.json()),
+        attempt
+            .sentinel_report()
+            .map_or("null", |r| r.json().trim_end()),
         retained,
     )
 }

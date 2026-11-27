@@ -573,7 +573,7 @@ impl MissionRevision {
     pub const fn assessment(&self) -> Option<&MissionAssessmentFacts> {
         self.assessment.as_ref()
     }
-    /// Runtime-owned evidence clock captured in this revision.
+    /// Runtime-owned admission clock captured in this revision.
     pub const fn recorded_at(&self) -> TimestampNs {
         self.recorded_at
     }
@@ -793,7 +793,6 @@ impl ReferenceMissionStore {
         let head = history.last().ok_or(MissionError::InvalidRequest)?;
         if head.criterion.contract_basis != basis
             || head.criterion.mission_id != live.mission_id
-            || facts.evidence_time != now
             || facts.anchor.site_lineage != live.current_anchor.site_lineage
             || facts.anchor.ledger_epoch != live.current_anchor.ledger_epoch
             || facts.anchor.commit_sequence < live.current_anchor.commit_sequence

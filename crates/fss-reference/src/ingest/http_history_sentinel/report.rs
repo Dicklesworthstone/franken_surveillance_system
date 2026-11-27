@@ -259,7 +259,9 @@ fn generation_json(generation: &HttpHistorySentinelGeneration) -> String {
         unsampled,
         generation.import().is_some(),
         imported,
-        generation.sentinel_report().map_or("null", |r| r.json()),
+        generation
+            .sentinel_report()
+            .map_or("null", |r| r.json().trim_end()),
         retained,
     )
 }

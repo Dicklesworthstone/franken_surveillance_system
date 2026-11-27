@@ -213,6 +213,16 @@ fn assert_same_selected_content(
     let next = field(&after, &["payload", "epistemic", "propositions"])?
         .array()
         .ok_or("next selected propositions")?;
+    let mut previous_proofs = texts(&before, &["proofPointers"])?;
+    let mut next_proofs = texts(&after, &["proofPointers"])?;
+    let previous_journal_root = previous_proofs
+        .pop()
+        .ok_or("previous live admission journal root")?;
+    let next_journal_root = next_proofs
+        .pop()
+        .ok_or("current live admission journal root")?;
+    ContentDigest::parse(&previous_journal_root)?;
+    ContentDigest::parse(&next_journal_root)?;
     assert_eq!(previous.len(), next.len());
     for expected in previous {
         let id = text(expected, &["id"])?;
@@ -239,6 +249,15 @@ fn assert_same_selected_content(
                                 .and_then(Value::integer)
                                 .ok_or("previous admission time")?
                     );
+                } else {
+                    assert_eq!(
+                        expected.get(key).and_then(Value::text),
+                        Some(previous_journal_root.as_str())
+                    );
+                    assert_eq!(
+                        actual.get(key).and_then(Value::text),
+                        Some(next_journal_root.as_str())
+                    );
                 }
                 expected.remove(key);
                 actual.remove(key);
@@ -249,6 +268,38 @@ fn assert_same_selected_content(
                 actual_fields, expected_fields,
                 "retained {id} metadata changed"
             );
+            if id == "current:authority" {
+                assert_eq!(
+                    texts(expected, &["evidence"])?,
+                    vec![previous_journal_root.clone()]
+                );
+                assert_eq!(
+                    texts(actual, &["evidence"])?,
+                    vec![next_journal_root.clone()]
+                );
+            }
+        } else if id == "unknown:read-cost" {
+            assert_eq!(
+                texts(expected, &["evidence"])?,
+                vec![previous_journal_root.clone()],
+                "previous {id} evidence must pin its session journal root"
+            );
+            assert_eq!(
+                texts(actual, &["evidence"])?,
+                vec![next_journal_root.clone()],
+                "current {id} evidence must pin its session journal root"
+            );
+            let mut expected_obj = expected.clone();
+            let mut actual_obj = actual.clone();
+            if let (Value::Object(expected_map), Value::Object(actual_map)) =
+                (&mut expected_obj, &mut actual_obj)
+            {
+                expected_map.remove("evidence");
+                actual_map.remove("evidence");
+            } else {
+                return Err("unknown:read-cost proposition must remain an object".into());
+            }
+            assert_eq!(actual_obj, expected_obj, "retained {id} changed");
         } else {
             assert_eq!(actual, expected, "retained {id} changed");
         }
@@ -260,10 +311,6 @@ fn assert_same_selected_content(
     ] {
         assert_eq!(field(&after, path)?, field(&before, path)?);
     }
-    let mut previous_proofs = texts(&before, &["proofPointers"])?;
-    let mut next_proofs = texts(&after, &["proofPointers"])?;
-    previous_proofs.pop();
-    next_proofs.pop();
     assert_eq!(
         next_proofs, previous_proofs,
         "only the live admission proof may change"

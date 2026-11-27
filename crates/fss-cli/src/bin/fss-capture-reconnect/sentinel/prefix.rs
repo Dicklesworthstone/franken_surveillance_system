@@ -294,7 +294,10 @@ pub(super) fn execute<'cx>(
                 out,
                 "completed",
                 object(&[
-                    ("report", report.sentinel_report().json().to_owned()),
+                    (
+                        "report",
+                        report.sentinel_report().json().trim_end().to_owned(),
+                    ),
                     (
                         "import_identity",
                         string(&report.import().import_identity.to_text()),

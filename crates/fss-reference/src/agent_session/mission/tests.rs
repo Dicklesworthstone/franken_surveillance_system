@@ -646,3 +646,59 @@ fn recorded_evidence_and_effect_prefixes_cannot_roll_back_or_be_replaced() -> Te
     );
     Ok(())
 }
+
+#[test]
+fn assess_separates_runtime_admission_clock_from_historical_evidence_time() -> TestResult {
+    let (mut sessions, session, c) = opened()?;
+    let mut store = ReferenceMissionStore::default();
+    let initial = store.register(
+        &mut sessions,
+        &session.principal_id,
+        c.clone(),
+        TimestampNs(10),
+    )?;
+    let historical = facts(&c);
+    assert_eq!(historical.evidence_time, TimestampNs(10));
+    let mut negative = historical.clone();
+    negative.evidence_time = TimestampNs(-1);
+    assert!(matches!(
+        store.assess(
+            &mut sessions,
+            &session.principal_id,
+            &session.session_id,
+            c.mission_record_digest,
+            initial.digest(),
+            negative,
+            TimestampNs(250),
+        ),
+        Err(MissionError::InvalidRequest)
+    ));
+    let assessed = store.assess(
+        &mut sessions,
+        &session.principal_id,
+        &session.session_id,
+        c.mission_record_digest,
+        initial.digest(),
+        historical.clone(),
+        TimestampNs(250),
+    )?;
+    assert_eq!(assessed.recorded_at(), TimestampNs(250));
+    assert_eq!(
+        assessed.assessment().ok_or("assessment")?.evidence_time,
+        TimestampNs(10)
+    );
+    assert!(assessed.deadline_reached());
+    assert_eq!(assessed.state(), MissionLifecycleState::Resolved);
+    let replayed = store.assess(
+        &mut sessions,
+        &session.principal_id,
+        &session.session_id,
+        c.mission_record_digest,
+        initial.digest(),
+        historical,
+        TimestampNs(300),
+    )?;
+    assert_eq!(replayed, assessed);
+    assert_eq!(replayed.recorded_at(), TimestampNs(250));
+    Ok(())
+}
