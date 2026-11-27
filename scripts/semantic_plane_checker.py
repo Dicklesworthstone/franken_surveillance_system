@@ -1016,13 +1016,37 @@ def parse_all_generic_bounds(
 _TYPE_ALIAS_TOKEN_RE = re.compile(r"\b(?:impl|trait|type)\b|[;{}]")
 
 
+def _item_prefix(masked: str, pos: int) -> str:
+    """Returns the declaration prefix preceding `pos` back to the prior `;`, `{`, or `}` boundary."""
+    bracket_depth = 0
+    paren_depth = 0
+    start = 0
+    j = pos - 1
+    while j >= 0:
+        ch = masked[j]
+        if ch == "]":
+            bracket_depth += 1
+        elif ch == "[":
+            bracket_depth = max(0, bracket_depth - 1)
+        elif ch == ")":
+            paren_depth += 1
+        elif ch == "(":
+            paren_depth = max(0, paren_depth - 1)
+        elif bracket_depth == 0 and paren_depth == 0 and ch in (";", "{", "}"):
+            start = j + 1
+            break
+        j -= 1
+    return masked[start:pos].strip()
+
+
 def _strip_leading_attributes(prefix: str) -> str:
-    """Strips zero or more leading Rust #[...] attributes from a declaration prefix."""
+    """Strips zero or more leading Rust #[...] or #![...] attributes from a declaration prefix."""
     s = prefix.lstrip()
-    while s.startswith("#["):
+    while s.startswith("#[") or s.startswith("#!["):
+        bracket_start = 1 if s.startswith("#[") else 2
         depth = 0
         end = -1
-        for idx in range(1, len(s)):
+        for idx in range(bracket_start, len(s)):
             if s[idx] == "[":
                 depth += 1
             elif s[idx] == "]":
@@ -1033,7 +1057,7 @@ def _strip_leading_attributes(prefix: str) -> str:
         if end == -1:
             break
         s = s[end:].lstrip()
-    return s
+    return " ".join(s.split())
 
 
 def _find_block_open_brace(masked: str, start: int) -> int:
@@ -1105,21 +1129,19 @@ def extract_type_aliases(content: str, pub_only: bool = False) -> dict[str, str]
             continue
         if tok == ";":
             continue
+        if i >= 2 and masked[i - 2 : i] == "r#":
+            continue
         if tok == "impl":
-            line_start = masked.rfind("\n", 0, i)
-            line_start = 0 if line_start == -1 else line_start + 1
-            prefix = _strip_leading_attributes(masked[line_start:i].strip())
-            if not prefix or re.fullmatch(r"unsafe", prefix):
+            prefix = _strip_leading_attributes(_item_prefix(masked, i))
+            if not prefix or re.fullmatch(r"(?:default\s+)?unsafe|default", prefix):
                 brace_pos = _find_block_open_brace(masked, i + 4)
                 if brace_pos != -1:
                     pending_assoc_braces.add(brace_pos)
             continue
         if tok == "trait":
-            line_start = masked.rfind("\n", 0, i)
-            line_start = 0 if line_start == -1 else line_start + 1
-            prefix = _strip_leading_attributes(masked[line_start:i].strip())
+            prefix = _strip_leading_attributes(_item_prefix(masked, i))
             if not prefix or re.fullmatch(
-                r"(?:pub(?:\([^\)]*\))?\s+)?(?:unsafe\s+)?", prefix + " "
+                r"(?:pub(?:\s*\([^\)]*\))?\s+)?(?:unsafe\s+)?(?:auto\s+)?", prefix + " "
             ):
                 brace_pos = _find_block_open_brace(masked, i + 5)
                 if brace_pos != -1:
@@ -1130,21 +1152,22 @@ def extract_type_aliases(content: str, pub_only: bool = False) -> dict[str, str]
         if skip_depths:
             continue
 
-        line_start = masked.rfind("\n", 0, i)
-        line_start = 0 if line_start == -1 else line_start + 1
-        prefix = _strip_leading_attributes(masked[line_start:i].strip())
+        prefix = _strip_leading_attributes(_item_prefix(masked, i))
         if pub_only:
-            if not re.fullmatch(r"pub(?:\([^\)]*\))?", prefix):
+            if not re.fullmatch(r"pub(?:\s*\([^\)]*\))?", prefix):
                 continue
-        elif prefix and not re.fullmatch(r"pub(?:\([^\)]*\))?", prefix):
+        elif prefix and not re.fullmatch(r"pub(?:\s*\([^\)]*\))?", prefix):
             continue
 
-        m_name = re.match(r"\s+([A-Za-z0-9_]+)", masked[i + 4 :])
+        m_name = re.match(r"\s+(?:r#)?([A-Za-z0-9_]+)", masked[i + 4 :])
         if not m_name:
             continue
 
         alias_name = m_name.group(1)
         after_name = i + 4 + m_name.end()
+
+        while after_name < n and masked[after_name].isspace():
+            after_name += 1
 
         if after_name < n and masked[after_name] == "<":
             depth = 1
@@ -1153,19 +1176,58 @@ def extract_type_aliases(content: str, pub_only: bool = False) -> dict[str, str]
                 if masked[j] == "<":
                     depth += 1
                 elif masked[j] == ">":
-                    depth -= 1
+                    if j > 0 and masked[j - 1] in ("-", "="):
+                        pass
+                    else:
+                        depth -= 1
                 j += 1
             after_name = j
 
         while after_name < n and masked[after_name].isspace():
             after_name += 1
 
+        # Handle optional pre-`=` where clause: `type Alias<T> where T: Copy = Target;`
+        if (
+            after_name + 5 <= n
+            and masked[after_name : after_name + 5] == "where"
+            and (
+                after_name + 5 == n
+                or not (masked[after_name + 5].isalnum() or masked[after_name + 5] == "_")
+            )
+        ):
+            j = after_name + 5
+            angle = paren = bracket = 0
+            while j < n:
+                ch = masked[j]
+                if ch == "<":
+                    angle += 1
+                elif ch == ">":
+                    if j > 0 and masked[j - 1] in ("-", "="):
+                        pass
+                    elif angle > 0:
+                        angle -= 1
+                elif ch == "(":
+                    paren += 1
+                elif ch == ")":
+                    paren = max(0, paren - 1)
+                elif ch == "[":
+                    bracket += 1
+                elif ch == "]":
+                    bracket = max(0, bracket - 1)
+                elif angle == 0 and paren == 0 and bracket == 0:
+                    if ch == "=":
+                        after_name = j
+                        break
+                    if ch in (";", "{", "}"):
+                        break
+                j += 1
+
         if after_name < n and masked[after_name] == "=":
             target_start = after_name + 1
             target_end = masked.find(";", target_start)
             if target_end != -1:
-                raw_target = content[target_start:target_end].strip()
-                clean_target = re.split(r"\bwhere\b", raw_target)[0].strip()
+                raw_target = masked[target_start:target_end].strip()
+                clean_target = " ".join(re.split(r"\bwhere\b", raw_target)[0].split())
                 aliases[alias_name] = clean_target
                 pos_floor = target_end + 1
 
@@ -1410,11 +1472,11 @@ def check_module_imports(
 
     use_pattern = re.compile(r"\buse\s+([^;]+);", re.MULTILINE)
     from_pattern = re.compile(
-        r"impl(?:<[^>]*>)?\s+(?:Try)?From<([^>]+)>\s+for\s+([A-Za-z0-9_:]+)",
+        r"\bimpl(?:\s*<[^>]*>)?\s+(?:::)?(?:[A-Za-z0-9_]+\s*::\s*)*(?:Try)?From\s*<([^>]+)>\s+for\s+([A-Za-z0-9_:#]+)",
         re.MULTILINE,
     )
     into_pattern = re.compile(
-        r"impl(?:<[^>]*>)?\s+(?:Try)?Into<([^>]+)>\s+for\s+([A-Za-z0-9_:]+)",
+        r"\bimpl(?:\s*<[^>]*>)?\s+(?:::)?(?:[A-Za-z0-9_]+\s*::\s*)*(?:Try)?Into\s*<([^>]+)>\s+for\s+([A-Za-z0-9_:#]+)",
         re.MULTILINE,
     )
 
@@ -1649,8 +1711,9 @@ def check_module_imports(
                     )
                 )
 
-        # Check From/Into cross-plane implementations
-        for m in from_pattern.finditer(content):
+        # Check From/Into cross-plane implementations (on comment/string-masked source)
+        masked_content = mask_comments_and_strings(content)
+        for m in from_pattern.finditer(masked_content):
             from_ty = normalise_type_name(m.group(1), file_alias_map)
             to_ty = normalise_type_name(m.group(2), file_alias_map)
             from_plane = registered_types.get(from_ty, {}).get("plane")
@@ -1713,7 +1776,7 @@ def check_module_imports(
                         )
                     )
 
-        for m in into_pattern.finditer(content):
+        for m in into_pattern.finditer(masked_content):
             to_ty = normalise_type_name(m.group(1), file_alias_map)
             from_ty = normalise_type_name(m.group(2), file_alias_map)
             from_plane = registered_types.get(from_ty, {}).get("plane")
@@ -1781,8 +1844,8 @@ def check_module_imports(
         if mod_plane in ("support", "ambiguous"):
             continue
 
-        # Check use statements for unauthorized cross-plane imports
-        for match in use_pattern.finditer(content):
+        # Check use statements for unauthorized cross-plane imports (on masked source)
+        for match in use_pattern.finditer(masked_content):
             stmt = match.group(0)
             stmt_tokens = set(re.findall(r"\b[A-Za-z0-9_]+\b", stmt))
             line_no = content[: match.start()].count("\n") + 1
@@ -1818,8 +1881,8 @@ def check_module_imports(
                         )
                     )
 
-            # Wildcard import check (e.g. use fss_core::effect::* or use crate::effect::*)
-            if "::*" in stmt:
+            # Wildcard import check (e.g. use fss_core::effect::* or use crate::effect :: *)
+            if re.search(r"::\s*\*", stmt):
                 for other_mod_rel, other_plane in module_declarations.items():
                     if other_plane in (mod_plane, "support", "ambiguous"):
                         continue
@@ -1835,7 +1898,9 @@ def check_module_imports(
                     elif mod_plane == "authority" and other_plane in ("cognition", "effect"):
                         is_cross = True
 
-                    if is_cross and re.search(r"\b" + re.escape(mod_stem) + r"::\*", stmt):
+                    if is_cross and re.search(
+                        r"\b" + re.escape(mod_stem) + r"\s*::\s*\*", stmt
+                    ):
                         findings.append(
                             SemanticPlaneFinding(
                                 code=ERR_UNAUTHORIZED_CROSS_PLANE_IMPORT,

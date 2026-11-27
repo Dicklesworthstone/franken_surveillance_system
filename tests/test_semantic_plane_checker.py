@@ -1400,6 +1400,86 @@ impl<const N: usize> Bar<{ N + 1 }> {
         self.assertEqual(all_aliases.get("SneakyModel"), "ModelOutput")
         self.assertEqual(all_aliases.get("CrateModel"), "VlmOutput")
 
+    def test_multiline_singleline_comment_and_qualified_bypass_hardening(self) -> None:
+        """Close comment, multi-line pub, single-line block, RPIT, arrow-generic, and qualified From/use bypasses."""
+        from semantic_plane_checker import extract_type_aliases
+
+        src = """
+#![allow(dead_code)]
+pub
+type MultiLinePub = ModelOutput;
+pub mod inner { #![allow(unused)] pub type InlineModAlias = VlmOutput; impl Foo { type Error = ModelManifestError; } }
+const X: usize = 1; pub type AfterSemi = ModelOutput;
+pub type CommentMasked = /* where */ ModelOutput;
+pub type CommentInnocent = /* ModelOutput */ u32;
+pub type ArrowGeneric <F = fn() -> u8> = ModelOutput;
+pub type PreWhere<T> where T: Copy = ModelOutput;
+pub type r#RawAlias = VlmOutput;
+fn rpit_return() ->
+impl Copy {
+    type LocalInsideRpit = ModelOutput;
+    0u8
+}
+"""
+        pub_aliases = extract_type_aliases(src, pub_only=True)
+        self.assertNotIn("Error", pub_aliases)
+        self.assertNotIn("LocalInsideRpit", pub_aliases)
+        self.assertEqual(pub_aliases.get("MultiLinePub"), "ModelOutput")
+        self.assertEqual(pub_aliases.get("InlineModAlias"), "VlmOutput")
+        self.assertEqual(pub_aliases.get("AfterSemi"), "ModelOutput")
+        self.assertEqual(pub_aliases.get("CommentMasked"), "ModelOutput")
+        self.assertEqual(pub_aliases.get("CommentInnocent"), "u32")
+        self.assertEqual(pub_aliases.get("ArrowGeneric"), "ModelOutput")
+        self.assertEqual(pub_aliases.get("PreWhere"), "ModelOutput")
+        self.assertEqual(pub_aliases.get("RawAlias"), "VlmOutput")
+
+        all_aliases = extract_type_aliases(src, pub_only=False)
+        self.assertNotIn("Error", all_aliases)
+        self.assertEqual(all_aliases.get("LocalInsideRpit"), "ModelOutput")
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp_root = Path(td)
+            src_dir = tmp_root / "crates/fss-cognition/src"
+            src_dir.mkdir(parents=True, exist_ok=True)
+            (src_dir / "bypass.rs").write_text(
+                """use fss_core::effect::/* ; */ EffectIntent;
+impl /* sneaky */ core::convert::From<ModelOutput> for EffectIntent {}
+""",
+                encoding="utf-8",
+            )
+            (src_dir / "clean_comments.rs").write_text(
+                """// Never write: use fss_core::effect::EffectIntent;
+// Never write: impl From<ModelOutput> for EffectIntent {}
+pub fn benign() {}
+""",
+                encoding="utf-8",
+            )
+            reg = tmp_root / "architecture"
+            reg.mkdir(parents=True, exist_ok=True)
+            (reg / "semantic_plane_registry.json").write_text(
+                json.dumps({
+                    "schema": "fss.semantic_plane_registry.v1",
+                    "planes": {"authority": {}, "cognition": {}, "effect": {}, "ambiguous": {}, "support": {}},
+                    "registered_boundary_modules": [],
+                    "module_declarations": {
+                        "crates/fss-cognition/src/bypass.rs": "cognition",
+                        "crates/fss-cognition/src/clean_comments.rs": "cognition",
+                    },
+                    "types": {
+                        "ModelOutput": {"file": "crates/fss-cognition/src/bypass.rs", "plane": "cognition"},
+                        "EffectIntent": {"file": "crates/fss-cognition/src/bypass.rs", "plane": "effect"},
+                    },
+                }),
+                encoding="utf-8",
+            )
+            is_valid, findings, _ = audit_semantic_planes(tmp_root, check_doctests=False)
+            self.assertFalse(is_valid)
+            bypass_codes = [f.code for f in findings if f.file.endswith("bypass.rs")]
+            clean_findings = [f for f in findings if f.file.endswith("clean_comments.rs")]
+            self.assertIn(ERR_UNAUTHORIZED_CROSS_PLANE_IMPORT, bypass_codes)
+            self.assertIn(ERR_MODEL_OUTPUT_REACHES_EFFECT, bypass_codes)
+            self.assertEqual(clean_findings, [])
+
 
 if __name__ == "__main__":
     unittest.main()
