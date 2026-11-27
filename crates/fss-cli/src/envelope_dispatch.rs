@@ -1279,12 +1279,18 @@ impl UniversalEnvelopeDispatcher {
                 exact_authority_root: None,
             },
         };
+        let receipt_principal =
+            if verify_protocol_egress_clean(request.principal_id().as_str()).is_ok() {
+                request.principal_id().as_str()
+            } else {
+                "principal:redacted"
+            };
         let receipt = seal_dispatch_receipt(DispatchReceiptParams {
             contract_basis_digest: basis.basis_digest(),
             operation: request.operation(),
             request_payload_schema: request.payload_schema(),
             request_envelope_digest: request.request_digest(),
-            principal_id: request.principal_id().as_str(),
+            principal_id: receipt_principal,
             deployment_root_digest: self.deployment_root_digest,
             evaluated_at: ctx.now_ns,
             response_payload_schema: payload_schema,
@@ -2934,6 +2940,67 @@ mod tests {
             assert!(!out.response_json.contains("hunter2"));
             out.dispatch_receipt.verify()?;
         }
+        Ok(())
+    }
+
+    #[test]
+    fn refusal_dispatch_receipt_redacts_secret_bearing_principal_id()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let pinned_root = PathBuf::from("/nonexistent-fss-pinned-root");
+        let mut dispatcher = UniversalEnvelopeDispatcher::new(&pinned_root, "principal:owner");
+        let ctx = DispatchContext::with_full_agent_capabilities(
+            &pinned_root,
+            "principal:owner",
+            TimestampNs(1_000),
+        );
+        let budget = BudgetVector::new(BudgetVectorSpec {
+            tokens: 1_000,
+            ..BudgetVectorSpec::ZERO
+        })?;
+        let leaked_token = "ghp_1234567890abcdef1234567890abcdef1234";
+        let req = AgentRequestEnvelope::new(AgentRequestEnvelopeParams {
+            contract_basis: reference_contract_basis(),
+            operation_name: AgentOperation::Doctor.name().to_owned(),
+            request_id: "req:secret-principal".to_owned(),
+            principal_id: PrincipalId::parse(format!("principal:{leaked_token}"))?,
+            session_id: SessionId::parse("session:secret-principal")?,
+            mission_id: MissionId::parse("mission:secret-principal")?,
+            input_anchor: None,
+            expected_workspace_revision: None,
+            view_id: AgentOperation::Doctor.default_view().to_owned(),
+            target_uris: vec!["fss://deployment/unit-test/doctor".to_owned()],
+            privacy: PrivacyProjection {
+                purpose: "diagnostics".to_owned(),
+                policy_generation_id: "gen:policy:v1".to_owned(),
+                allowed_domains: vec!["ops".to_owned()],
+                redacted_domains: Vec::new(),
+            },
+            budget,
+            deadline_ns: None,
+            idempotency_key: None,
+            continuation: None,
+            expected_decision_fingerprint: None,
+            max_hydration_level: HydrationLevel::H1,
+            accept_compression: true,
+            payload_schema: AgentOperation::Doctor.request_payload_schema().to_owned(),
+            payload_json: r#"{"schema":"fss.agent_query_plan.v1"}"#.to_owned(),
+            taint: RequestTaint {
+                contains_untrusted_control_text: false,
+                sources: Vec::new(),
+            },
+            created_at: TimestampNs(1_000),
+        })?;
+        let out = dispatcher.dispatch(&req, &ctx, EquivalenceMode::CanonicalSemanticClonedRoots);
+        assert!(!out.succeeded);
+        assert_eq!(
+            out.projection.error_id.as_deref(),
+            Some("ERR-AUTH-DENIED-001")
+        );
+        assert!(!out.response_json.contains(leaked_token));
+        assert_eq!(out.dispatch_receipt.principal_id, "principal:redacted");
+        assert!(!out.dispatch_receipt.principal_id.contains(leaked_token));
+        assert!(out.typed_refusal_envelope.is_none());
+        out.dispatch_receipt.verify()?;
         Ok(())
     }
 }
