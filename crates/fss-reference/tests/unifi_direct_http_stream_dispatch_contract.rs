@@ -2787,6 +2787,44 @@ fn exercise_rollover(
     rollover_deny: bool,
     automatic_rollover: u8,
 ) -> Test {
+    // The shared unoptimized debug future in exercise_rollover_inner exceeds the
+    // default 2 MiB Rust test-thread stack on rollover paths; run with an explicit
+    // 16 MiB stack matching unifi_direct_task_effect_contract.
+    let task = std::thread::Builder::new()
+        .name("http-serializer-rollover".into())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(move || {
+            exercise_rollover_inner(
+                partial,
+                bad_response,
+                owned,
+                match_request,
+                native_media,
+                archive_media,
+                combined_start,
+                audio_mode,
+                rollover_deny,
+                automatic_rollover,
+            )
+            .map_err(|error| error.to_string())
+        })?;
+    task.join()
+        .map_err(|_| "http serializer rollover fixture thread panicked")?
+        .map_err(Into::into)
+}
+
+fn exercise_rollover_inner(
+    partial: bool,
+    bad_response: bool,
+    owned: bool,
+    match_request: bool,
+    native_media: bool,
+    archive_media: bool,
+    combined_start: bool,
+    audio_mode: u8,
+    rollover_deny: bool,
+    automatic_rollover: u8,
+) -> Test {
     let private_media = if audio_mode == 9 || audio_mode == 11 {
         let mut bytes = Vec::new();
         let limit = if audio_mode == 11 { 8 * 1024 * 1024 } else { 1024 * 1024 };

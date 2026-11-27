@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 #![cfg(unix)]
+//! Bounded Unix-domain loopback contract for UniFi diagnostic IPC.
 
 use asupersync::runtime::RuntimeBuilder;
 use fss_core::{
@@ -53,11 +54,32 @@ fn request() -> Result<ipc_diagnostic::Request, ipc_diagnostic::Error> {
     ipc_diagnostic::Request::new("fss_fixture", 123, "2026-11-16T03:14:22Z")
 }
 
+struct TempSocketDir(PathBuf);
+impl TempSocketDir {
+    fn new() -> io::Result<Self> {
+        // Unix domain socket paths must stay below SUN_LEN (108 bytes on Linux),
+        // which long TMPDIR overrides (such as remote build sandboxes) can exceed.
+        let base = std::env::temp_dir();
+        let candidate = base.join(format!("fss-u-{}", std::process::id()));
+        let parent = if candidate.join("d.sock").as_os_str().len() < 100 {
+            candidate
+        } else {
+            Path::new("/tmp").join(format!("fss-u-{}", std::process::id()))
+        };
+        std::fs::create_dir(&parent)?;
+        Ok(Self(parent))
+    }
+}
+impl Drop for TempSocketDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 #[test]
 fn unix_connection_is_admitted_and_revocation_prevents_dispatch() -> Test {
-    let parent = std::env::temp_dir().join(format!("fss-ipc-unix-{}", std::process::id()));
-    std::fs::create_dir(&parent)?;
-    let path = parent.join("diagnostic.sock");
+    let dir = TempSocketDir::new()?;
+    let path = dir.0.join("d.sock");
     let listener = UnixListener::bind(&path)?;
     listener.set_nonblocking(true)?;
     let policy = PathAccess {

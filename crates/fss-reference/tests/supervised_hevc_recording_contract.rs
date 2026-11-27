@@ -1323,9 +1323,9 @@ fn reconnect_never_reuses_a_previous_picture_ticket_or_ordinal() -> Test {
 
 #[test]
 fn changed_sdp_payload_after_reconnect_preserves_originals_and_never_retries() -> Test {
-    use fss_reference::rtsp::hevc_recording_capture::CaptureError;
-    use fss_reference::rtsp::hevc_recording_capture::live::LiveHevcRecordingError;
-    use fss_reference::rtsp::recording_collector::CollectorError;
+    use fss_reference::rtsp::client::ClientError;
+    use fss_reference::rtsp::hevc_client::HevcClientError;
+    use fss_reference::rtsp::recording_collector::CollectionStop;
 
     let mut f = Fixture::playing(7, false, 3)?;
     f.record_and_eof()?;
@@ -1349,16 +1349,13 @@ fn changed_sdp_payload_after_reconnect_preserves_originals_and_never_retries() -
         &sdp().replace("98", "99"),
     );
     f.peer.write_all(&original)?;
-    let mut refusal = None;
+    let mut terminal_transport = None;
+    let mut stopped_capture = None;
     for _ in 0..LOOP_BOUND {
         match f
             .driver
             .poll(ready(), &credentials()?, [0; 16], 111, &f.authority)
         {
-            Err(failure) => {
-                refusal = Some(failure);
-                break;
-            }
             Ok(Supervised::Recording {
                 output: Step::Network(LiveHevcStep::Wire(chunk)),
                 ..
@@ -1371,37 +1368,63 @@ fn changed_sdp_payload_after_reconnect_preserves_originals_and_never_retries() -
             }) => {
                 std::thread::yield_now();
             }
+            Ok(Supervised::Recording {
+                output:
+                    Step::ProtocolQueued {
+                        transport: Some(transport),
+                    },
+                ..
+            }) => {
+                assert!(
+                    terminal_transport.replace(transport).is_none(),
+                    "duplicate terminal transport"
+                );
+            }
+            Ok(Supervised::Recording {
+                output:
+                    Step::Capture {
+                        event,
+                        connection: None,
+                    },
+                ..
+            }) => {
+                stopped_capture = Some(event);
+                break;
+            }
             _ => return Err("wrong selection was delivered or scheduled SETUP".into()),
         }
     }
-    let failure = refusal.ok_or("changed payload was not refused")?;
-    assert!(matches!(
-        failure.reason,
-        SupervisedHevcRecordingError::Recording(LiveHevcRecordingError::Capture(
-            CaptureError::Collection(CollectorError::StreamMismatch)
-        ))
-    ));
-    let retired = failure
-        .retirement
-        .ok_or("source-bearing failure lost retirement")?;
-    let Event::Client { event, work: None } =
-        *retired.unoffered_event.ok_or("missing original SDP")?
+    let transport = terminal_transport.ok_or("changed payload did not retire transport")?;
+    let event = stopped_capture.ok_or("changed payload did not stop capture")?;
+    let HevcCapturePoll::Stopped {
+        reason: CollectionStop::InputDiscontinuity,
+        error: None,
+        retained,
+    } = *event
+    else {
+        return Err("wrong capture stop for changed SDP payload".into());
+    };
+    let Event::Client {
+        event,
+        work: Some(work),
+    } = *retained.event.ok_or("missing original SDP")?
     else {
         return Err("wrong source type".into());
     };
-    let HevcClientPoll::Control { source, .. } = *event else {
-        return Err("SDP response not retained".into());
+    let HevcClientPoll::Fault {
+        reason: HevcClientError::Session(ClientError::Description),
+        retirement,
+        source: Some(source),
+    } = *event
+    else {
+        return Err("SDP response was not refused as a typed session description fault".into());
     };
     assert_eq!(source.expose_wire(), original);
-    assert_eq!(
-        retired
-            .connection
-            .ok_or("missing native retirement")?
-            .transport
-            .totals
-            .sent_bytes,
-        sent
-    );
+    assert_eq!(retirement.session.pending_cseq, Some(describe.cseq));
+    assert!(!retirement.session.remote_session_may_exist);
+    assert!(retirement.video.is_none());
+    assert_eq!((work.queued.nals, work.queued.bytes), (0, 0));
+    assert_eq!(transport.totals.sent_bytes, sent);
     assert_eq!(
         f.driver.status(),
         ReconnectStatus::Stopped(ReconnectStop::PermanentFailure)

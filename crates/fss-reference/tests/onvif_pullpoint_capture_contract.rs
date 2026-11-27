@@ -1009,7 +1009,9 @@ fn rejected_complete_create_replies_reach_custody_without_followup_dispatch() {
         assert_eq!(failure.report.pulls, 0);
         assert_eq!(failure.report.exchanges, 1);
         assert_eq!(server.requests().len(), 1);
-        assert_eq!(cx.connects.load(Ordering::SeqCst), 1);
+        // HttpExchange::connect_request invokes HttpOperation::Connect twice per TCP
+        // connection (pre-connect io_admit and post-connect admit).
+        assert_eq!(cx.connects.load(Ordering::SeqCst), 2);
     }
 }
 
@@ -1929,7 +1931,8 @@ fn capture_cleanup_intent_failure_keeps_batches_without_dispatching_unsubscribe(
     assert!(failure.report.unsubscribe_intent.is_none());
     assert!(failure.report.unsubscribe_outcome.is_none());
     assert_eq!(server.requests().len(), 2);
-    assert_eq!(cx.connects.load(Ordering::SeqCst), 2);
+    // Two TCP connects (Create + Pull) fire pre-connect + post-connect checkpoints each.
+    assert_eq!(cx.connects.load(Ordering::SeqCst), 4);
 }
 
 #[test]
@@ -2298,6 +2301,7 @@ fn create_without_explicit_correlation_keeps_intent_without_following_an_unbound
         vec![created(peer).replace("<a:RelatesTo>REQUEST_ID</a:RelatesTo>", "")]
     });
     let intent_receipt = receipt(b"fixture:create-intent");
+    let mut outcome_receipt = None;
     let failure = capture_with_control(
         &config(server.peer),
         &Context::new(server.peer),
@@ -2306,8 +2310,16 @@ fn create_without_explicit_correlation_keeps_intent_without_following_an_unbound
                 panic!("renewal disabled in this fixture")
             }
             PullPointControl::CreateIntent { .. } => Ok(intent_receipt),
-            PullPointControl::CreateOutcome { .. }
-            | PullPointControl::Created { .. }
+            PullPointControl::CreateOutcome { source, .. } => {
+                assert!(
+                    outcome_receipt.is_none(),
+                    "one raw Create outcome before correlation refusal"
+                );
+                let retained = receipt(source);
+                outcome_receipt = Some(retained);
+                Ok(retained)
+            }
+            PullPointControl::Created { .. }
             | PullPointControl::Unsubscribed { .. }
             | PullPointControl::UnsubscribeIntent { .. }
             | PullPointControl::UnsubscribeOutcome { .. } => {
@@ -2322,6 +2334,8 @@ fn create_without_explicit_correlation_keeps_intent_without_following_an_unbound
         SubscriptionState::Indeterminate
     );
     assert_eq!(failure.report.create_intent, Some(intent_receipt));
+    assert!(outcome_receipt.is_some());
+    assert_eq!(failure.report.create_outcome, outcome_receipt);
     assert!(failure.report.created_subscription.is_none());
     assert!(failure.report.unsubscribe_receipt.is_none());
     assert!(failure.report.subscription_response().is_some());

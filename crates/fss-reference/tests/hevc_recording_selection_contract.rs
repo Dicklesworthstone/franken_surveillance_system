@@ -11,21 +11,23 @@ use std::time::Duration;
 
 use fss_packet::StreamKey;
 use fss_reference::rtsp::authentication::{DigestCredentials, DigestPolicy};
-use fss_reference::rtsp::client::{ClientCommand, ClientConfig, ClientProgress, ClientState};
-use fss_reference::rtsp::hevc_client::HevcClientPoll;
+use fss_reference::rtsp::client::{
+    ClientCommand, ClientConfig, ClientError, ClientProgress, ClientState,
+};
 use fss_reference::rtsp::hevc_client::pictures::HevcPictureClientPoll as Event;
+use fss_reference::rtsp::hevc_client::{HevcClientError, HevcClientPoll};
 use fss_reference::rtsp::hevc_recording_capture::live::{
     AutomaticHevcRecordingStep as Step, AutomaticLiveHevcRecording, LiveHevcRecordingConfig,
     LiveHevcRecordingError, LiveHevcRecordingFailure,
 };
-use fss_reference::rtsp::hevc_recording_capture::{CaptureError, HevcCapturePoll};
+use fss_reference::rtsp::hevc_recording_capture::{HevcCapturePoll, HevcCaptureRetirement};
 use fss_reference::rtsp::live_hevc::{
     LiveHevcConfig, LiveHevcError, LiveHevcStep, QueuedHevcRequest, SocketReadiness,
 };
-use fss_reference::rtsp::recording_collector::CollectorError;
+use fss_reference::rtsp::recording_collector::CollectionStop;
 use fss_reference::rtsp::tcp::{
-    TcpAuthority, TcpBinding, TcpDenial, TcpError, TcpLimits, TcpOperation, TcpSecurityPolicy,
-    TcpWriteStep,
+    TcpAuthority, TcpBinding, TcpDenial, TcpError, TcpLimits, TcpOperation, TcpRetirement,
+    TcpSecurityPolicy, TcpWriteStep,
 };
 use hevc_recording_support::{Error, SSRC, configuration, nals, packet, scope};
 
@@ -245,20 +247,61 @@ impl Fixture {
         Ok(answer.cseq)
     }
 
-    fn refuse(&mut self, bytes: &[u8], now: u64) -> Test<LiveHevcRecordingFailure> {
+    fn refuse(
+        &mut self,
+        bytes: &[u8],
+        now: u64,
+    ) -> Test<(Box<TcpRetirement>, Box<HevcCaptureRetirement>)> {
         self.peer.write_all(bytes)?;
+        let mut terminal_transport = None;
         for _ in 0..LOOP_BOUND {
             match self.poll(true, true, now) {
-                Err(failure) => return Ok(failure),
                 Ok(Step::Network(LiveHevcStep::Wire(chunk))) => {
                     self.raw.extend_from_slice(chunk.expose());
                 }
                 Ok(Step::Network(LiveHevcStep::Pending(_))) => std::thread::yield_now(),
-                // Prior to the fix this path reaches the capture receiver, then arms SETUP.
+                Ok(Step::ProtocolQueued {
+                    transport: Some(transport),
+                }) => {
+                    assert!(
+                        !format!("{transport:?}").contains(PRIVATE_SDP),
+                        "transport retirement leaked private SDP"
+                    );
+                    assert!(
+                        terminal_transport.replace(transport).is_none(),
+                        "duplicate terminal transport"
+                    );
+                }
+                Ok(Step::Capture {
+                    event,
+                    connection: None,
+                }) => {
+                    assert!(
+                        !format!("{event:?}").contains(PRIVATE_SDP),
+                        "capture stop leaked private SDP"
+                    );
+                    let HevcCapturePoll::Stopped {
+                        reason: CollectionStop::InputDiscontinuity,
+                        error: None,
+                        retained,
+                    } = *event
+                    else {
+                        return Err(
+                            "mismatched selected payload did not stop capture on session fault"
+                                .into(),
+                        );
+                    };
+                    let transport = terminal_transport
+                        .ok_or("session refusal did not retire transport before capture stop")?;
+                    return Ok((transport, retained));
+                }
                 Ok(_) => {
                     return Err(
                         "mismatched selected payload was not fenced before capture/SETUP".into(),
                     );
+                }
+                Err(failure) => {
+                    return Err(format!("unexpected fatal refusal: {failure:?}").into());
                 }
             }
         }
@@ -319,41 +362,38 @@ fn refuse_selected(
     let mut wire = original.clone();
     wire.extend_from_slice(suffix);
     let raw_start = f.raw.len();
-    let failure = f.refuse(&wire, 3)?;
-    assert_eq!(
-        failure.reason,
-        LiveHevcRecordingError::Capture(CaptureError::Collection(CollectorError::StreamMismatch,))
-    );
-    assert!(!format!("{failure:?}").contains(PRIVATE_SDP));
-    let retired = failure
-        .retirement
-        .ok_or("refusal lost original ownership")?;
-    let Event::Client { event, work: None } =
-        *retired.unoffered_event.ok_or("lost selected response")?
+    let (transport, retired_capture) = f.refuse(&wire, 3)?;
+    let Event::Client {
+        event,
+        work: Some(work),
+    } = *retired_capture.event.ok_or("lost selected response")?
     else {
         return Err("wrong original event in refusal".into());
     };
-    let HevcClientPoll::Control { source, progress } = *event else {
-        return Err("selected response was replaced".into());
+    let HevcClientPoll::Fault {
+        reason: HevcClientError::Session(ClientError::Description),
+        retirement,
+        source: Some(source),
+    } = *event
+    else {
+        return Err(
+            "selected response was not refused as a typed session description fault".into(),
+        );
     };
-    assert_eq!(progress, ClientProgress::Accepted(ClientState::Described));
     assert_eq!(source.expose_wire(), original);
-    let connection = retired.connection.ok_or("missing native retirement")?;
-    assert_eq!(connection.transport.totals.sent_bytes, before.sent_bytes);
-    assert_eq!(connection.transport.totals.write_calls, before.write_calls);
-    assert!(connection.transport.request.is_none());
-    assert!(!connection.protocol.client.session.remote_session_may_exist);
-    assert!(retired.capture.collection.sources.is_empty());
-    assert!(retired.capture.collection.pictures.is_empty());
-    assert!(retired.capture.collection.ready.is_none());
-    assert!(retired.capture.event.is_none());
-    assert!(retired.terminal_transport.is_none());
+    assert_eq!(retirement.session.pending_cseq, Some(cseq));
+    assert!(!retirement.session.remote_session_may_exist);
+    assert!(retirement.video.is_none());
+    assert_eq!((work.queued.nals, work.queued.bytes), (0, 0));
+    assert_eq!(transport.totals.sent_bytes, before.sent_bytes);
+    assert_eq!(transport.totals.write_calls, before.write_calls);
+    assert!(transport.request.is_none());
+    assert!(retired_capture.collection.sources.is_empty());
+    assert!(retired_capture.collection.pictures.is_empty());
+    assert!(retired_capture.collection.ready.is_none());
     let acquired = &f.raw[raw_start..];
     assert!(acquired.starts_with(&original));
-    assert_eq!(
-        connection.protocol.client.wire.expose(),
-        &acquired[original.len()..]
-    );
+    assert_eq!(retirement.wire.expose(), &acquired[original.len()..]);
     assert!(wire.starts_with(acquired));
     assert_eq!(f.driver.state(), ClientState::Closed);
     assert!(!f.driver.needs_credentials());
@@ -370,6 +410,35 @@ fn refuse_selected(
             ) => {}
         _ => return Err("a command followed the refused description".into()),
     }
+    Ok(())
+}
+
+#[test]
+fn explicit_payload_selects_matching_offer_among_multiple_hevc_payloads() -> Test {
+    let mut f = Fixture::new(7, 98, 0)?;
+    let cseq = f.describe(false)?;
+    let sdp = format!(
+        "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns={PRIVATE_SDP}\r\nt=0 0\r\na=control:*\r\n\
+         m=video 0 RTP/AVP 99 98\r\n\
+         a=rtpmap:99 H265/90000\r\n\
+         a=rtpmap:98 H265/90000\r\n\
+         a=control:track-0\r\n"
+    );
+    let source = f.receiver(
+        &response(cseq, "Content-Type: application/sdp\r\n", &sdp),
+        3,
+    )?;
+    assert!(
+        matches!(source.as_ref(), Event::Client { event, work: None }
+        if matches!(event.as_ref(), HevcClientPoll::Control {
+            progress: ClientProgress::Accepted(ClientState::Described), ..
+        }))
+    );
+    let (setup, wire) = f.command(4)?;
+    assert_eq!(setup.command, ClientCommand::Setup);
+    assert!(wire.starts_with(b"SETUP rtsp://fixture.local/live/track-0 RTSP/1.0\r\n"));
+    let retired = f.driver.cancel().ok_or("missing native ownership")?;
+    assert!(retired.capture.collection.pictures.is_empty());
     Ok(())
 }
 
