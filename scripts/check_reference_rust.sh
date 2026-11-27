@@ -351,6 +351,45 @@ run_cli_analysis_contracts() {
   return "${status}"
 }
 
+run_cli_bin_unittests() {
+  local status=0
+  cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-cli \
+    --bin fss-archive \
+    --bin fss-capture \
+    --bin fss-capture-onvif \
+    --bin fss-capture-reconnect \
+    --bin fss-capture-rtsp \
+    --bin fss-capture-tutk \
+    --bin fss-capture-tuya \
+    --bin fss-clock-align \
+    --bin fss-cover \
+    --bin fss-custody \
+    --bin fss-dashboard \
+    --bin fss-decode-rtp \
+    --bin fss-evaluate \
+    --bin fss-event \
+    --bin fss-evidence \
+    --bin fss-export-package || status=1
+  cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-cli \
+    --bin fss-fuse \
+    --bin fss-hold \
+    --bin fss-import-http \
+    --bin fss-import-rtsp \
+    --bin fss-import-s3 \
+    --bin fss-provision \
+    --bin fss-recover-http \
+    --bin fss-replay \
+    --bin fss-scene-fuse \
+    --bin fss-sentinel-http-history \
+    --bin fss-sentinel-rtsp-campaign \
+    --bin fss-unifi-discover \
+    --bin fss-video \
+    --bin fss-watch-http-history \
+    --bin fss-watch-rtsp-campaign \
+    --bin fss-watch-rtsp-selected || status=1
+  return "${status}"
+}
+
 run_fmt_follow() {
   rustup run "${TOOLCHAIN_CHANNEL}" rustfmt --check --edition 2024 --config skip_children=true \
     crates/fss-object/src/lib.rs \
@@ -511,6 +550,7 @@ case "${STAGE}" in
   provision-contracts) run_provision_contracts ;;
   custody-coverage-contracts) run_custody_coverage_contracts ;;
   cli-analysis-contracts) run_cli_analysis_contracts ;;
+  cli-bin-unittests) run_cli_bin_unittests ;;
   fmt-follow) run_fmt_follow ;;
   fmt-localization) run_fmt_localization ;;
   fmt-liveness) run_fmt_liveness ;;
@@ -527,6 +567,7 @@ case "${STAGE}" in
       run_agent_recordings run_authority_invariants run_cli_contracts \
       run_calibration_clock_ops run_jpeg_media \
       run_provision_contracts run_custody_coverage_contracts run_cli_analysis_contracts \
+      run_cli_bin_unittests \
       run_fmt_follow run_fmt_localization run_fmt_liveness run_fmt_dwell run_fmt_jpeg_media; do
       "$fn" || overall=1
     done

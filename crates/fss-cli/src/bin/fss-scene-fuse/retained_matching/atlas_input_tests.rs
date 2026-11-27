@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::matching::fixtures::{HEIGHT, WIDTH, package, rig_document};
+use fss_cli::json_input::Value;
 use fss_core::{
     CanonicalEncode, CapsuleId, CaptureInterval, ClockBasis, SensorCapsule, SensorId,
     SensorSourceBytesSpec, StreamId, TimestampNs,

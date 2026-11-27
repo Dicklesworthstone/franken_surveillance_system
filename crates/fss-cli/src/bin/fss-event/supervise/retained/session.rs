@@ -621,6 +621,7 @@ pub(super) fn run(
 #[cfg(test)]
 mod receipt_tests {
     use super::*;
+    use fss_cli::json_input;
 
     #[test]
     fn pending_report_release_keeps_event_and_detection_authority_dialects_distinct()

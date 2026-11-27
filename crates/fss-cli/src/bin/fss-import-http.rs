@@ -255,6 +255,7 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsString;
     fn args() -> Vec<OsString> {
         let sha = ContentDigest::sha256(b"fixture").to_text();
         [

@@ -72,7 +72,7 @@ f22b1e59698ea62a83abf027c3806be9af2c344b276fc67b99d239ad080d8b7d  crates/fss-cli
 89bdc658bb5f7025d3f4c1cdb626799d1fb90c9839050e259d220e316e0e220e  crates/fss-cli/src/bin/fss-event/replay/tests.rs
 523a63881a81656501b2feda55dbc208afa70367125219a48810bfa447434176  crates/fss-cli/src/bin/fss-event/retained.rs
 a7c1550eb97e1d6b07f0bb0280147e64c5afda8739dff47bbdf80a5b3cd3e558  crates/fss-cli/src/bin/fss-event/supervise/retained/inventory.rs
-38d1e4bfc48941d66f7bf169d95837e713fd0c384a71abe4a7e0556e64c2a732  crates/fss-cli/src/bin/fss-event/supervise/retained/session.rs
+71f4d2bfd3f5aac82a0fd54d4a3ed420136a62a6cdb9ea0aa64150c3937edc25  crates/fss-cli/src/bin/fss-event/supervise/retained/session.rs
 79a0dc4e8bfddc264a732454cdf0513982017e98fad2c26b9cef9d8135e9e064  crates/fss-cli/src/bin/fss-event/watch.rs
 89fb65a7aeba12623faaca9fd7185e41378f8338a7f357b76c23f92748892d6c  crates/fss-cli/src/bin/fss-event/watch/immutable.rs
 2fb179f6daac0dbef45aee2f0a4171ccaa8f49f2afd6ec1375cde2bdfa01303a  crates/fss-cli/src/bin/fss-event/watch/immutable_temporal_tests.rs
@@ -106,6 +106,7 @@ c5263826765fa332159b69e00e5a5a3c999a95e74a19d2d872e027a39cbd4719  crates/fss-cli
 67d33d8b2e55be831d5f67295fb66f003a906ca94ea80926f56ab5211e2d3daa  crates/fss-cli/src/bin/fss-file/mpeg_ts/tests.rs
 7046a0ecb9658c256174fa9235e7cae03ad863222f35a1604acc7852bb44c44a  crates/fss-cli/src/bin/fss-file/output_window.rs
 462f54cb389f4676edc70d9a7d0348347d8f29c7bc4431bb60ea1bc50a77b072  crates/fss-cli/src/bin/fss-file/source_read.rs
+4f272944488f56547d97f211c01ab60d64f81c40feb7740de52590bdef5b2988  crates/fss-cli/src/bin/fss-import-http.rs
 d871e1ce7a7545c181cdaf7057c358abe47d31214db87519941ee53664c58124  crates/fss-cli/src/bin/fss-import-rtsp.rs
 9e742e7341016aafe177f7187a4bc54c5a7af8297e0a20065ea1fea59ab87b0e  crates/fss-cli/src/bin/fss-import-rtsp/driver.rs
 94b0624ca1d0c4bdbbd6e5a75894fe6a24aed7083d8a66dcc3a74f57dbb946c2  crates/fss-cli/src/bin/fss-import-rtsp/plan.rs
@@ -142,6 +143,7 @@ a3b99dd3ce6644532633cbe37e6af5a517f55fda659c51edaf17b06d456a3145  crates/fss-cli
 596c2e944c1c56e6170756f903caf575e569f75f00bdb40a2e6d8e9f9f545027  crates/fss-cli/src/bin/fss-onvif/recorder.rs
 2b95ee5f7d332333b21a1763fe3a4e8f5e493ffb679b9845564bd2d8f96e3170  crates/fss-cli/src/bin/fss-onvif/recorder_tests.rs
 6e935efd7c9999a5398ea8471d579f79865c8dcb0f282f839fecd892696404c0  crates/fss-cli/src/bin/fss-probe.rs
+35bcded8ab7f274f629c18ddf11fd22c548435ca2741421d0dde775d0d70f78d  crates/fss-cli/src/bin/fss-scene-fuse/retained_matching/atlas_input_tests.rs
 6e18db65b316e110ba5353347c2cb7e80de2df9ffbd0fab4e01807db24f882c9  crates/fss-cli/src/bin/fss_mcp/control.rs
 f2ff0910e993cc4e9ca0fc625483dbaeab98bb7e2452780400b6c5168f1662d8  crates/fss-cli/src/bin/fss_mcp/localizations.rs
 400048d8de59a41041719ad74217fe115690928b8ad4f8f139f8a546e4f8e9b5  crates/fss-cli/src/bin/fss_mcp/onvif.rs
@@ -1031,7 +1033,7 @@ e1358c545819e19d573222a54a3b6643def7390b3c44e82d4d61f76bc374ceb5  scripts/check_
 c9e39462e9a7e2d3d8130b1df15046b1d30dfe2a5d0333ccb427ba4228bab806  scripts/check_onnx_package.sh
 ebda9e38cdf745966b36395b62cfe18d546ee7cfe48ba334df16fd2daa7c30bd  scripts/check_provider_custody.sh
 e9bd77010a6169a54a4fc5f937c800a6871d8ab236fb8732a7a6eee9f5ee08a8  scripts/check_recording_lifecycle.sh
-74d43112a36efbdadd75428ffd4fb9eb5320f616260815f0b16d4f519ce2d309  scripts/check_reference_rust.sh
+2f518c1bd05b1f0d4f8996bec9ab41bf66478518631c95d842f2db5a57a638c6  scripts/check_reference_rust.sh
 c0ae6f03260abfac5a5c1b89bc1eb833f4768d390f47f9e35c187fa7648768ea  scripts/check_residential_class_fusion.py
 a90675c41c3a59d9f88e1deb9fab5bd20c46e4013216566a2912f574efab6584  scripts/check_residential_relay.py
 dd097136e5ff9b499a81ca7d5e3975c4316a50672735e5588ddfefaee1adec99  scripts/check_rtsp_capture_regressions.sh
