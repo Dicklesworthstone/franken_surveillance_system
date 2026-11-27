@@ -258,7 +258,7 @@ fn timed_avc_setup() -> Test<(Directory, String)> {
             .args(["--site", SITE, "--input"]).arg(&path)
             .args([
                 "--sensor", "sensor:camera", "--stream", "stream:camera",
-                "--receive-time-ns", "1000000000", "--media-format", "annexb",
+                "--receive-time-ns", "2000000000", "--media-format", "annexb",
                 "--capture-start-ns", "100000000", "--capture-uncertainty-ns", "1000",
                 "--assumed-fps", "10",
             ]),

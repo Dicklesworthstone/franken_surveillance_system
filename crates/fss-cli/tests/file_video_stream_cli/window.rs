@@ -20,7 +20,7 @@ fn timed_setup(codec: &str) -> Test<(Directory, String, usize)> {
             .args(["--site", SITE, "--input"]).arg(&input)
             .args([
                 "--sensor", "sensor:window-camera", "--stream", "stream:window-camera",
-                "--receive-time-ns", "1000000000", "--media-format", format,
+                "--receive-time-ns", "2000000000", "--media-format", format,
                 "--capture-start-ns", "100000000", "--capture-uncertainty-ns", "1000",
                 "--assumed-fps", "10",
             ]),

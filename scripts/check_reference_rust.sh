@@ -631,6 +631,47 @@ run_cli_bin_unittests() {
   return "${status}"
 }
 
+run_cli_lib_unittests() {
+  cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-cli --lib
+}
+
+run_cli_custody_rtp_contracts() {
+  local status=0
+  cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-cli \
+    --test dashboard_cli \
+    --test event_changes_cli_contract \
+    --test event_fusion_cli \
+    --test explain_custody_cli \
+    --test explain_support_cli_contract \
+    --test file_cli_contract \
+    --test file_video_stream_cli \
+    --test file_video_stream_core \
+    --test fusion_profile_cli \
+    --test hevc_archive_recovery_process \
+    --test historical_health_corroboration_cli \
+    --test localizations_query_cli_contract \
+    --test operation_crosswalk_contract \
+    --test package_zones_cli_contract \
+    --test recording_replay_query_contract || status=1
+  cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-cli \
+    --test retained_localization_immutable_cli \
+    --test retained_rtp_decode_cli \
+    --test retention_cli_contract \
+    --test review_expiry_cli_contract \
+    --test rtp_current_custody_cli \
+    --test rtp_detection_cli \
+    --test rtp_lifecycle_cli \
+    --test rtp_motion_cli \
+    --test rtp_receipts_cli \
+    --test rtp_report_verification_cli \
+    --test rtp_tracking_cli \
+    --test rtsp_catalog_import_cli \
+    --test rtsp_import_cli \
+    --test rtsp_replay_import_cli \
+    --test session_cancel_cli_contract || status=1
+  return "${status}"
+}
+
 run_fmt_follow() {
   rustup run "${TOOLCHAIN_CHANNEL}" rustfmt --check --edition 2024 --config skip_children=true \
     crates/fss-object/src/lib.rs \
@@ -792,6 +833,8 @@ case "${STAGE}" in
   custody-coverage-contracts) run_custody_coverage_contracts ;;
   cli-analysis-contracts) run_cli_analysis_contracts ;;
   cli-bin-unittests) run_cli_bin_unittests ;;
+  cli-lib-unittests) run_cli_lib_unittests ;;
+  cli-custody-rtp-contracts) run_cli_custody_rtp_contracts ;;
   cli-media-watch-contracts) run_cli_media_watch_contracts ;;
   cli-sentinel-contracts) run_cli_sentinel_contracts ;;
   adapter-kernel-contracts) run_adapter_kernel_contracts ;;
@@ -814,7 +857,8 @@ case "${STAGE}" in
       run_agent_recordings run_authority_invariants run_cli_contracts \
       run_calibration_clock_ops run_jpeg_media \
       run_provision_contracts run_custody_coverage_contracts run_cli_analysis_contracts \
-      run_cli_bin_unittests run_cli_media_watch_contracts run_cli_sentinel_contracts \
+      run_cli_bin_unittests run_cli_lib_unittests run_cli_custody_rtp_contracts \
+      run_cli_media_watch_contracts run_cli_sentinel_contracts \
       run_adapter_kernel_contracts run_ingest_custody_contracts \
       run_recording_rtpdump_contracts run_rtsp_unifi_contracts \
       run_fmt_follow run_fmt_localization run_fmt_liveness run_fmt_dwell run_fmt_jpeg_media; do

@@ -129,9 +129,12 @@ def main():
     assert occupancy['semantics']['continuous_occupancy_established'] is False
     assert occupancy['semantics']['current_source_revalidated'] is True
     assert len(occupancy['samples']) == len(retained['frames']) == 14
+    zones = occupancy['configuration']['zones']
+    assert zones == retained['configuration']['zones']
     for row in occupancy['samples']:
+        zone_id = zones[row['zone']]['id']
         positive = [c['track'] for c in retained['cells']
-                    if c['frame'] == row['frame'] and c['zone'] == row['zone']
+                    if c['frame'] == row['frame'] and c['zone'] == zone_id
                     and c['sample_confirmed'] and c['relation'] == 'inside']
         assert row['observed_count'] == len(positive)
         assert row['supporting_tracks'] == sorted(positive)

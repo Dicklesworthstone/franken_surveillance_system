@@ -161,8 +161,13 @@ fn full_custody_read_and_create_only_export_work_with_live_ingest_and_absent_med
         fields.get("localization_receipt"),
         Some(&record.receipt.to_text())
     );
-    let receipt = fs::read(fixture.object_path(record.receipt))?;
-    assert_eq!(fs::read(&receipt_path)?, receipt);
+    let exported = fs::read(&receipt_path)?;
+    assert_eq!(ContentDigest::sha256(&exported), record.receipt);
+    let stored_envelope = fs::read(fixture.object_path(record.receipt))?;
+    assert_eq!(
+        fss_object::encode_spool_object(record.receipt, &exported)?,
+        stored_envelope
+    );
     assert_eq!(
         tree(fixture.root())?,
         before,
@@ -185,7 +190,7 @@ fn full_custody_read_and_create_only_export_work_with_live_ingest_and_absent_med
     assert!(existing.stdout.is_empty());
     assert_eq!(
         fs::read(&receipt_path)?,
-        receipt,
+        exported,
         "existing export is never overwritten"
     );
     let inside = fixture.root().join("forbidden.receipt");
