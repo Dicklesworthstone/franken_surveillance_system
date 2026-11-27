@@ -464,7 +464,10 @@ mod tests {
                 "\"native_capture\"",
                 "\"effects\"",
             ];
-            let positions = fields.map(|field| preview.find(field).expect("historical field"));
+            let mut positions = Vec::with_capacity(fields.len());
+            for field in fields {
+                positions.push(preview.find(field).ok_or("historical field")?);
+            }
             assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
         }
         Ok(())

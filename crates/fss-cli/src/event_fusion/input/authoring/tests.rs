@@ -6,8 +6,8 @@ type Test<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 fn d(label: &str) -> ContentDigest {
     ContentDigest::sha256(label.as_bytes())
 }
-fn request() -> Value {
-    parse(
+fn request() -> Test<Value> {
+    Ok(parse(
         r#"{
       "schema":"fss.event_class_fusion_counts.v1",
       "class_index":0,"prior":[-500,-500],"looks":1,"now_ns":9007199254740993,
@@ -23,8 +23,7 @@ fn request() -> Value {
             {"lo_ppm":0,"true_positives":100,"false_positives":9900},
             {"lo_ppm":500000,"true_positives":9900,"false_positives":100}]}}]
     }"#,
-    )
-    .unwrap()
+    )?)
 }
 fn build(request: &Value) -> Result<EventFusionProfile> {
     let json = encode(request)?;
@@ -36,23 +35,29 @@ fn build(request: &Value) -> Result<EventFusionProfile> {
         &BTreeSet::from([d("coverage")]),
     )
 }
-fn root(value: &mut Value) -> &mut Object {
+fn root(value: &mut Value) -> Test<&mut Object> {
     match value {
-        Value::Object(value) => value,
-        _ => panic!("object fixture"),
+        Value::Object(value) => Ok(value),
+        _ => Err("object fixture".into()),
     }
 }
-fn table(value: &mut Value) -> &mut Object {
-    let bindings = root(value).get_mut("calibrations").unwrap();
+fn table(value: &mut Value) -> Test<&mut Object> {
+    let bindings = root(value)?
+        .get_mut("calibrations")
+        .ok_or("calibrations fixture")?;
     let Value::Array(bindings) = bindings else {
-        panic!("array fixture")
+        return Err("array fixture".into());
     };
-    root(root(&mut bindings[0]).get_mut("calibration").unwrap())
+    root(
+        root(&mut bindings[0])?
+            .get_mut("calibration")
+            .ok_or("calibration fixture")?,
+    )
 }
 
 #[test]
 fn authoring_reconstructs_native_counts_and_roundtrips_complete_profile() -> Test {
-    let profile = build(&request())?;
+    let profile = build(&request()?)?;
     let expected = ScoreCalibration::from_counts(
         "camera-mode-v1",
         &[0, 500_000],
@@ -81,15 +86,15 @@ fn authoring_reconstructs_native_counts_and_roundtrips_complete_profile() -> Tes
 }
 
 #[test]
-fn request_cannot_override_scope_or_inject_derived_values() {
+fn request_cannot_override_scope_or_inject_derived_values() -> Test {
     for key in [
         "plan_digest",
         "cascade_digest",
         "coverage_digests",
         "effect_authority",
     ] {
-        let mut value = request();
-        root(&mut value).insert(key.to_owned(), text_value(d("foreign")));
+        let mut value = request()?;
+        root(&mut value)?.insert(key.to_owned(), text_value(d("foreign")));
         assert!(build(&value).is_err(), "{key}");
     }
     for key in [
@@ -98,14 +103,15 @@ fn request_cannot_override_scope_or_inject_derived_values() {
         "probability",
         "interval",
     ] {
-        let mut value = request();
-        table(&mut value).insert(key.to_owned(), text_value("untrusted"));
+        let mut value = request()?;
+        table(&mut value)?.insert(key.to_owned(), text_value("untrusted"));
         assert!(build(&value).is_err(), "{key}");
     }
+    Ok(())
 }
 
 #[test]
-fn no_policy_prior_clock_or_consequence_default_is_invented() {
+fn no_policy_prior_clock_or_consequence_default_is_invented() -> Test {
     for key in [
         "prior",
         "policy",
@@ -114,23 +120,24 @@ fn no_policy_prior_clock_or_consequence_default_is_invented() {
         "now_ns",
         "class_index",
     ] {
-        let mut value = request();
-        root(&mut value).remove(key);
+        let mut value = request()?;
+        root(&mut value)?.remove(key);
         assert!(build(&value).is_err(), "{key}");
     }
-    let mut value = request();
-    root(&mut value).insert("looks".to_owned(), numeric(0));
+    let mut value = request()?;
+    root(&mut value)?.insert("looks".to_owned(), numeric(0));
     assert!(build(&value).is_err());
+    Ok(())
 }
 
 #[test]
 fn changed_counts_change_both_native_calibration_and_profile_identity() -> Test {
-    let first = build(&request())?;
-    let mut value = request();
-    let Value::Array(bins) = table(&mut value).get_mut("bins").unwrap() else {
-        panic!("bins fixture")
+    let first = build(&request()?)?;
+    let mut value = request()?;
+    let Value::Array(bins) = table(&mut value)?.get_mut("bins").ok_or("bins fixture")? else {
+        return Err("bins fixture".into());
     };
-    root(&mut bins[0]).insert("true_positives".to_owned(), numeric(101));
+    root(&mut bins[0])?.insert("true_positives".to_owned(), numeric(101));
     let second = build(&value)?;
     assert_ne!(first.digest(), second.digest());
     assert_ne!(
@@ -141,30 +148,37 @@ fn changed_counts_change_both_native_calibration_and_profile_identity() -> Test 
 }
 
 #[test]
-fn native_validation_refuses_duplicate_sensors_domains_and_invalid_bins() {
-    let mut value = request();
-    let Value::Array(bindings) = root(&mut value).get_mut("calibrations").unwrap() else {
-        panic!("bindings fixture")
+fn native_validation_refuses_duplicate_sensors_domains_and_invalid_bins() -> Test {
+    let mut value = request()?;
+    let Value::Array(bindings) = root(&mut value)?
+        .get_mut("calibrations")
+        .ok_or("bindings fixture")?
+    else {
+        return Err("bindings fixture".into());
     };
     bindings.push(bindings[0].clone());
     assert!(build(&value).is_err());
-    let mut value = request();
-    let Value::Array(bindings) = root(&mut value).get_mut("calibrations").unwrap() else {
-        panic!("bindings fixture")
+    let mut value = request()?;
+    let Value::Array(bindings) = root(&mut value)?
+        .get_mut("calibrations")
+        .ok_or("bindings fixture")?
+    else {
+        return Err("bindings fixture".into());
     };
-    root(&mut bindings[0]).insert(
+    root(&mut bindings[0])?.insert(
         "failure_domains".to_owned(),
         Value::Array(vec![text_value("same"), text_value("same")]),
     );
     assert!(build(&value).is_err());
-    let mut value = request();
-    table(&mut value).insert("bins".to_owned(), Value::Array(Vec::new()));
+    let mut value = request()?;
+    table(&mut value)?.insert("bins".to_owned(), Value::Array(Vec::new()));
     assert!(build(&value).is_err());
+    Ok(())
 }
 
 #[test]
-fn raw_digest_duplicate_json_keys_and_input_bound_are_enforced() {
-    let bytes = encode(&request()).unwrap();
+fn raw_digest_duplicate_json_keys_and_input_bound_are_enforced() -> Test {
+    let bytes = encode(&request()?)?;
     assert!(
         EventFusionProfile::from_counts_json(
             bytes.as_bytes(),
@@ -192,6 +206,7 @@ fn raw_digest_duplicate_json_keys_and_input_bound_are_enforced() {
             .is_err()
         );
     }
+    Ok(())
 }
 
 #[test]

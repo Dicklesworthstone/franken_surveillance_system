@@ -719,20 +719,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn complete_pointer_projection_keeps_escaped_keys_empty_shapes_and_large_subtrees() {
+    fn complete_pointer_projection_keeps_escaped_keys_empty_shapes_and_large_subtrees() -> Result<()>
+    {
         let source = format!(
             "{{\"a/b~c\":[],\"empty\":{{}},\"large\":{{\"text\":{}}}}}",
             crate::json_output::string(&"x".repeat(2_100)),
         );
-        let value = json_input::parse(&source).unwrap();
+        let value = json_input::parse(&source)?;
         let mut rows = Vec::new();
-        artifact_rows(&mut rows, "", &value, &[]).unwrap();
+        artifact_rows(&mut rows, "", &value, &[])?;
         assert_eq!(rows.len(), 3);
         assert!(rows[0].statement.contains("at /a~1b~0c: []"));
         assert!(rows[1].statement.contains("at /empty: {}"));
         assert!(rows[2].statement.contains("at /large/text: "));
         assert!(rows[2].statement.contains(&"x".repeat(2_100)));
         assert!(rows.iter().all(|row| row.state == KnowledgeState::Unknown));
+        Ok(())
     }
 
     #[test]

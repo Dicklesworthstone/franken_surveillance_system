@@ -16,13 +16,7 @@ use fss_reference::site::{SiteManifest, SourceKind};
 use crate::onvif_plan::{MAX_ONVIF_HANDOFF_BYTES, OnvifSourceSpec, ProtectedOnvifInput};
 use crate::site_plan::{SiteOnvifInput, SitePlanError, SitePlanOptions};
 
-#[allow(
-    dead_code,
-    unused_imports,
-    reason = "The existing private-file owner also writes outputs"
-)]
-#[path = "bin/fss-onvif/private_file.rs"]
-mod private_file;
+use crate::site_unifi::private_file;
 
 /// Strict explicit operator bindings for existing private ONVIF handoff artifacts.
 pub const SITE_ONVIF_BINDINGS_SCHEMA: &str = "fss.site_onvif_bindings.v1";

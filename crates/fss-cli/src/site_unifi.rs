@@ -32,7 +32,7 @@ pub(crate) mod private_file;
     reason = "The shared owner also supports network and durable output"
 )]
 #[path = "bin/fss-onvif/runtime.rs"]
-mod runtime;
+pub(crate) mod runtime;
 
 /// Strict operator binding document; no endpoint or credential can be supplied here.
 pub const SITE_UNIFI_BINDINGS_SCHEMA: &str = "fss.site_unifi_bindings.v1";

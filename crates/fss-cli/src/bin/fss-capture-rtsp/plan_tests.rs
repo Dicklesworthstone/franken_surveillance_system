@@ -232,40 +232,36 @@ fn every_preview_resource_limit_is_approval_bound_and_hard_bounded() -> Result<(
 }
 
 #[test]
-fn exact_approval_excludes_only_approval_itself_and_argument_order() {
+fn exact_approval_excludes_only_approval_itself_and_argument_order() -> Result<(), &'static str> {
     let mut input = args();
-    let options = Options::parse(&input).expect("valid plan");
-    let approval = options.digest().expect("approval");
+    let options = Options::parse(&input)?;
+    let approval = options.digest()?;
     set(&mut input, "--approve", &approval.to_text());
-    let approved = Options::parse(&input).expect("approved plan");
+    let approved = Options::parse(&input)?;
     assert_eq!(approved.approve, Some(approval));
-    assert_eq!(approved.digest().expect("same plan"), approval);
+    assert_eq!(approved.digest()?, approval);
     let reversed: Vec<_> = input
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .rev()
         .flat_map(|pair| pair.iter().cloned())
         .collect();
-    assert_eq!(
-        Options::parse(&reversed)
-            .expect("reordered")
-            .digest()
-            .expect("digest"),
-        approval
-    );
+    assert_eq!(Options::parse(&reversed)?.digest()?, approval);
     assert!(
         options
-            .preview()
-            .expect("preview")
+            .preview()?
             .contains("\"effects\":\"none-until-exact-approval\"")
     );
+    Ok(())
 }
 
 #[test]
-fn all_operator_effect_inputs_change_approval() {
+fn all_operator_effect_inputs_change_approval() -> Result<(), String> {
     let baseline = Options::parse(&args())
-        .expect("plan")
+        .map_err(str::to_owned)?
         .digest()
-        .expect("digest");
+        .map_err(str::to_owned)?;
     for (key, value) in [
         ("--root", "/owner/private/another-archive"),
         ("--pins", "/owner/private/another-journal"),
@@ -316,32 +312,31 @@ fn all_operator_effect_inputs_change_approval() {
     ] {
         let mut input = args();
         set(&mut input, key, value);
-        let changed = Options::parse(&input).unwrap_or_else(|reason| panic!("{key}: {reason}"));
-        assert_ne!(changed.digest().expect("digest"), baseline, "{key}");
+        let changed = Options::parse(&input).map_err(|reason| format!("{key}: {reason}"))?;
+        assert_ne!(changed.digest().map_err(str::to_owned)?, baseline, "{key}");
     }
+    Ok(())
 }
 
 #[test]
-fn native_default_changes_cannot_reuse_an_approval() {
-    let original = Options::parse(&args())
-        .expect("plan")
-        .digest()
-        .expect("digest");
-    let mut changed = Options::parse(&args()).expect("plan");
+fn native_default_changes_cannot_reuse_an_approval() -> Result<(), &'static str> {
+    let original = Options::parse(&args())?.digest()?;
+    let mut changed = Options::parse(&args())?;
     changed.media.syntax.max_reference_frames -= 1;
-    assert_ne!(changed.digest().expect("digest"), original);
-    let mut changed = Options::parse(&args()).expect("plan");
+    assert_ne!(changed.digest()?, original);
+    let mut changed = Options::parse(&args())?;
     changed.recording.limits.max_age_ns -= 1;
-    assert_ne!(changed.digest().expect("digest"), original);
-    let mut changed = Options::parse(&args()).expect("plan");
+    assert_ne!(changed.digest()?, original);
+    let mut changed = Options::parse(&args())?;
     changed.pin_limits.max_records -= 1;
-    assert_ne!(changed.digest().expect("digest"), original);
-    let mut changed = Options::parse(&args()).expect("plan");
+    assert_ne!(changed.digest()?, original);
+    let mut changed = Options::parse(&args())?;
     changed.work.max_graph_objects -= 1;
-    assert_ne!(changed.digest().expect("digest"), original);
-    let mut changed = Options::parse(&args()).expect("plan");
+    assert_ne!(changed.digest()?, original);
+    let mut changed = Options::parse(&args())?;
     changed.publication.spool.max_objects -= 1;
-    assert_ne!(changed.digest().expect("digest"), original);
+    assert_ne!(changed.digest()?, original);
+    Ok(())
 }
 
 #[test]
@@ -497,8 +492,8 @@ fn runtime_and_storage_reservations_have_finite_hard_bounds() {
 }
 
 #[test]
-fn timing_identity_binds_source_epoch_and_declared_cadence() {
-    let first = Options::parse(&args()).expect("plan");
+fn timing_identity_binds_source_epoch_and_declared_cadence() -> Result<(), &'static str> {
+    let first = Options::parse(&args())?;
     for (key, value) in [
         ("--generation", "2"),
         ("--ingress", "2"),
@@ -515,7 +510,7 @@ fn timing_identity_binds_source_epoch_and_declared_cadence() {
     ] {
         let mut input = args();
         set(&mut input, key, value);
-        let next = Options::parse(&input).expect("other timing");
+        let next = Options::parse(&input)?;
         assert_ne!(
             first.archive.namespace.digest(),
             next.archive.namespace.digest(),
@@ -527,39 +522,40 @@ fn timing_identity_binds_source_epoch_and_declared_cadence() {
             "{key}",
         );
     }
+    Ok(())
 }
 
 #[test]
-fn explicit_ipv6_authority_and_peer_are_supported_without_dns() {
+fn explicit_ipv6_authority_and_peer_are_supported_without_dns()
+-> Result<(), Box<dyn std::error::Error>> {
     let mut input = args();
     set(&mut input, "--peer", "[::1]:8554");
     set(&mut input, "--authority", "[::1]:8554");
-    let plan = Options::parse(&input).expect("IPv6 loopback");
-    assert_eq!(
-        plan.binding.peer(),
-        "[::1]:8554".parse::<SocketAddr>().expect("address")
-    );
+    let plan = Options::parse(&input)?;
+    assert_eq!(plan.binding.peer(), "[::1]:8554".parse::<SocketAddr>()?);
     assert_eq!(plan.binding.authority(), "[::1]:8554");
+    Ok(())
 }
 
 #[test]
-fn full_width_ingress_is_preserved_in_binding_and_json_string() {
+fn full_width_ingress_is_preserved_in_binding_and_json_string() -> Result<(), &'static str> {
     for ingress in [u128::from(u64::MAX) + 1, (1_u128 << 127) | 7, u128::MAX] {
         let decimal = ingress.to_string();
         let mut input = args();
         set(&mut input, "--ingress", &decimal);
-        let plan = Options::parse(&input).expect("full native ingress width");
+        let plan = Options::parse(&input)?;
         assert_eq!(plan.binding.key().ingress, ingress);
-        let preview = plan.preview().expect("exact preview");
+        let preview = plan.preview()?;
         assert!(preview.contains(&format!("\"ingress\":\"{decimal}\"")));
         assert_eq!(preview.matches("\"ingress\":").count(), 1);
     }
+    Ok(())
 }
 
 #[test]
-fn ingress_high_half_changes_approval_and_decode_clock() {
-    let baseline = Options::parse(&args()).expect("baseline");
-    let approval = baseline.digest().expect("baseline approval");
+fn ingress_high_half_changes_approval_and_decode_clock() -> Result<(), &'static str> {
+    let baseline = Options::parse(&args())?;
+    let approval = baseline.digest()?;
     let clock = baseline.archive.namespace.scope().decode_clock;
     let mut previous_approval = approval;
     let mut previous_clock = clock;
@@ -567,8 +563,8 @@ fn ingress_high_half_changes_approval_and_decode_clock() {
         let mut input = args();
         set(&mut input, "--ingress", &ingress.to_string());
         set(&mut input, "--approve", &approval.to_text());
-        let plan = Options::parse(&input).expect("distinct high half");
-        let changed_approval = plan.digest().expect("full width approval");
+        let plan = Options::parse(&input)?;
+        let changed_approval = plan.digest()?;
         let changed_clock = plan.archive.namespace.scope().decode_clock;
         assert_ne!(Some(changed_approval), plan.approve);
         assert_ne!(changed_approval, previous_approval);
@@ -581,6 +577,7 @@ fn ingress_high_half_changes_approval_and_decode_clock() {
         previous_approval = changed_approval;
         previous_clock = changed_clock;
     }
+    Ok(())
 }
 
 #[test]
@@ -707,7 +704,7 @@ fn hevc_effective_native_limits_and_source_witness_policy_bind_approval() -> Res
     ];
     for mutate in mutations {
         let mut selected = Options::parse(&input)?;
-        mutate(selected.hevc.as_mut().expect("explicit HEVC"));
+        mutate(selected.hevc.as_mut().ok_or("explicit HEVC")?);
         assert_ne!(selected.digest()?, baseline);
     }
     let selected = Options::parse(&input)?;

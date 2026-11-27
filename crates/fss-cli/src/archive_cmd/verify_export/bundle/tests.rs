@@ -447,10 +447,12 @@ fn json(value: &Value) -> String {
         ),
     }
 }
-fn fields(value: &mut Value) -> &mut BTreeMap<String, Value> {
+fn fields(
+    value: &mut Value,
+) -> std::result::Result<&mut BTreeMap<String, Value>, Box<dyn std::error::Error>> {
     match value {
-        Value::Object(fields) => fields,
-        _ => panic!("test fixture object"),
+        Value::Object(fields) => Ok(fields),
+        _ => Err("test fixture object".into()),
     }
 }
 fn numeric(value: u64) -> Value {
@@ -464,7 +466,7 @@ fn interval_value(start: u64, end: u64) -> Value {
 fn empty_selected_export_is_complete_without_claiming_footage_or_coverage() -> TestResult {
     let mut fixture = Fixture::new("zero-windows")?;
     let mut report = json_input::parse(&fixture.completion)?;
-    let object = fields(&mut report);
+    let object = fields(&mut report)?;
     object.insert("verified".to_owned(), Value::Array(Vec::new()));
     object.insert(
         "unindexed".to_owned(),
@@ -501,17 +503,17 @@ fn empty_selected_export_is_complete_without_claiming_footage_or_coverage() -> T
 fn ordered_multiple_windows_preserve_exact_gap_metadata() -> TestResult {
     let mut fixture = Fixture::new("ordered-gaps")?;
     let mut report = json_input::parse(&fixture.completion)?;
-    let object = fields(&mut report);
+    let object = fields(&mut report)?;
     let original = object
         .get("verified")
         .and_then(Value::array)
         .ok_or("rows")?[0]
         .clone();
     let mut first = original.clone();
-    fields(&mut first).insert("returned_decode_interval".to_owned(), interval_value(0, 30));
-    fields(&mut first).insert("requested_interval".to_owned(), interval_value(0, 30));
+    fields(&mut first)?.insert("returned_decode_interval".to_owned(), interval_value(0, 30));
+    fields(&mut first)?.insert("requested_interval".to_owned(), interval_value(0, 30));
     let mut second = original;
-    let second_fields = fields(&mut second);
+    let second_fields = fields(&mut second)?;
     let old_root = second_fields
         .get("root")
         .and_then(Value::text)
@@ -532,7 +534,7 @@ fn ordered_multiple_windows_preserve_exact_gap_metadata() -> TestResult {
         return Err("files array".into());
     };
     for file in files {
-        let descriptor = fields(file);
+        let descriptor = fields(file)?;
         let old_name = descriptor
             .get("file")
             .and_then(Value::text)

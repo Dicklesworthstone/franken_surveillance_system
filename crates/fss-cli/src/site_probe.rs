@@ -8,7 +8,7 @@
 //! are saved privately for `fss site plan`, with safe result metadata on stdout.
 
 mod clock_json;
-mod native;
+pub(crate) mod native;
 mod onvif;
 mod plan;
 mod private;

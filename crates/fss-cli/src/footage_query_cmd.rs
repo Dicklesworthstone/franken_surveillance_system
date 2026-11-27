@@ -186,7 +186,7 @@ pub(crate) fn parse_query_command(tokens: &[ArgToken]) -> Result<FssCommand, Cli
         }
         Some((_, target, _)) if target == "evidence-hydration" => {
             crate::event_hydration_query_cmd::parse_event_hydration_query_args(tokens)
-                .map(FssCommand::EventHydrationQuery)
+                .map(|args| FssCommand::EventHydrationQuery(Box::new(args)))
         }
         Some((_, target, _)) if target == "recordings" => {
             if ["--retained-import", "--max-query-read-objects"]

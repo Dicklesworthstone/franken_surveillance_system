@@ -9,11 +9,11 @@ use std::path::{Path, PathBuf};
 use fss_reference::rtsp::authentication::DigestCredentials;
 
 #[path = "authentication_plan.rs"]
-mod plan;
+pub(crate) mod plan;
 pub(super) use plan::{AuthPlan, MAX_CREDENTIAL_BYTES, MAX_SECRET_IO_CALLS};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum SecretError {
+pub(crate) enum SecretError {
     Credentials,
     Revoked,
     Entropy,

@@ -116,7 +116,10 @@ fn loss_recomputes_both_queries_without_upgrading_coverage_or_independence() -> 
     assert!(baseline.opportunities.is_empty() && alternative.probes.is_empty());
 
     let lost = format!("edge:0:{}", event.evidence[0].digest);
-    assert_eq!(result.ablation().unavailable_evidence(), [lost.clone()]);
+    assert_eq!(
+        result.ablation().unavailable_evidence(),
+        std::slice::from_ref(&lost)
+    );
     for (before, after) in baseline.evidence.iter().zip(&alternative.evidence) {
         assert_eq!(before.id, after.id);
         assert_eq!(before.calibration, after.calibration);

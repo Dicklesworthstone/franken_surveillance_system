@@ -11,9 +11,7 @@ use fss_core::ContentDigest;
 
 // Share only the credential-reference planner, never the credential or entropy
 // owners. The public surface returns values, not an executor or I/O capability.
-#[allow(dead_code)]
-#[path = "bin/fss-capture-rtsp/authentication_plan.rs"]
-mod authentication;
+use crate::site_probe::native::authentication::plan as authentication;
 #[allow(dead_code)]
 #[path = "bin/fss-capture-rtsp/jpeg/plan.rs"]
 mod jpeg;

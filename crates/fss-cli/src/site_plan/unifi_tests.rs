@@ -10,9 +10,7 @@ use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-#[allow(dead_code, unused_imports)]
-#[path = "../bin/fss-onvif/private_file.rs"]
-mod private_file;
+use crate::site_unifi::private_file;
 
 type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
 static NEXT: AtomicU64 = AtomicU64::new(0);

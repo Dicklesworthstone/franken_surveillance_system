@@ -693,13 +693,15 @@ mod tests {
                 acknowledge: Some(ack),
             }),
         };
-        let mut progress = FollowWaitProgress::default();
-        progress.admitted_reads = 4;
-        progress.completed_comparisons = 2;
-        progress.completed_parks = 1;
-        progress.elapsed_ms = 500;
+        let mut progress = FollowWaitProgress {
+            admitted_reads: 4,
+            completed_comparisons: 2,
+            completed_parks: 1,
+            elapsed_ms: 500,
+            source_reserved_bytes: 71,
+            ..FollowWaitProgress::default()
+        };
         progress.consumed.bytes = 42;
-        progress.source_reserved_bytes = 71;
         for (denial, outcome, error) in [
             (
                 ReplayDenial::Deadline,

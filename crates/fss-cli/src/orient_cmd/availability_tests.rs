@@ -1,8 +1,7 @@
 #![forbid(unsafe_code)]
 //! Real custody and graph composition; accounting failures must not partially augment output.
 
-#[path = "../custody_review/fixture.rs"]
-mod fixture;
+use crate::custody_review::fixture;
 
 use super::*;
 use fixture::{Fixture, TestResult, inventory};

@@ -29,7 +29,13 @@ fn parse(transition: &str, extra: &[&str]) -> Result<ProbeArgs, CliError> {
         .collect();
     let command = crate::parse_fss_tokens(&tokens)?;
     let crate::FssCommand::Probe(args) = command else {
-        panic!("probe routed to another grammar");
+        return Err(CliError::MalformedValue {
+            option: "--transition".to_owned(),
+            value: transition.to_owned(),
+            reason: "probe routed to another grammar".to_owned(),
+            command: Some("investigate".to_owned()),
+            index: 0,
+        });
     };
     Ok(*args)
 }

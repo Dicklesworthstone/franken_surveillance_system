@@ -3,17 +3,19 @@
 use super::*;
 use crate::json_input::{Value, parse};
 
+type Test<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+
 fn pin(name: &str) -> ContentDigest {
     ContentDigest::sha256(name.as_bytes())
 }
 
-fn spec() -> ClassFusionSpec {
-    ClassFusionSpec {
+fn spec() -> Test<ClassFusionSpec> {
+    Ok(ClassFusionSpec {
         plan_digest: pin("whole analysis"),
         cascade_digest: pin("whole detector recipe"),
         coverage_digests: BTreeSet::new(),
         class_index: 0,
-        prior: LlrInterval::point(-500).expect("bounded fixture prior"),
+        prior: LlrInterval::point(-500)?,
         policy: FusionPolicy {
             generation: "policy:long-watch-fixture".into(),
             alert_threshold: 1000,
@@ -39,115 +41,116 @@ fn spec() -> ClassFusionSpec {
                 "fixture-counts-v1",
                 &[0, 500_000],
                 &[(100, 9_900), (9_900, 100)],
-            )
-            .expect("valid labelled fixture counts"),
+            )?,
             failure_domains: BTreeSet::new(),
         }],
-    }
+    })
 }
 fn read_profile(json: &str) -> Result<EventFusionProfile> {
     EventFusionProfile::from_json(json.as_bytes(), ContentDigest::sha256(json.as_bytes()))
 }
 
 #[test]
-fn complete_analysis_profile_roundtrips_without_a_coverage_claim() {
-    let p = EventFusionProfile::for_long_watch(spec(), pin("analysis graph")).unwrap();
+fn complete_analysis_profile_roundtrips_without_a_coverage_claim() -> Test {
+    let p = EventFusionProfile::for_long_watch(spec()?, pin("analysis graph"))?;
     assert!(p.spec().coverage_digests.is_empty());
-    let json = p.to_json().unwrap();
-    let parsed = read_profile(&json).unwrap();
+    let json = p.to_json()?;
+    let parsed = read_profile(&json)?;
     assert_eq!(parsed.digest(), p.digest());
     assert_eq!(
         parsed.long_watch_analysis_root(),
         Some(pin("analysis graph"))
     );
-    assert_eq!(parsed.to_json().unwrap(), json);
-    let Value::Object(fields) = parse(&json).unwrap() else {
-        panic!("object required")
+    assert_eq!(parsed.to_json()?, json);
+    let Value::Object(fields) = parse(&json)? else {
+        return Err("object required".into());
     };
     assert_eq!(
         fields["schema"].text(),
         Some("fss.event_class_fusion_profile.v2")
     );
-    assert!(fields["coverage_digests"].array().unwrap().is_empty());
+    assert!(
+        fields["coverage_digests"]
+            .array()
+            .ok_or("coverage_digests array")?
+            .is_empty()
+    );
+    Ok(())
 }
 
 #[test]
-fn an_analysis_root_cannot_be_substituted_for_coverage_or_vice_versa() {
-    assert_eq!(
-        EventFusionProfile::new(spec()).unwrap_err(),
-        EventFusionError::Profile
-    );
-    let mut covered = spec();
+fn an_analysis_root_cannot_be_substituted_for_coverage_or_vice_versa() -> Test {
+    assert!(matches!(
+        EventFusionProfile::new(spec()?),
+        Err(EventFusionError::Profile)
+    ));
+    let mut covered = spec()?;
     covered.coverage_digests.insert(pin("coverage"));
-    assert_eq!(
-        EventFusionProfile::for_long_watch(covered.clone(), pin("graph")).unwrap_err(),
-        EventFusionError::Profile
-    );
-    let short = EventFusionProfile::new(covered).unwrap();
+    assert!(matches!(
+        EventFusionProfile::for_long_watch(covered.clone(), pin("graph")),
+        Err(EventFusionError::Profile)
+    ));
+    let short = EventFusionProfile::new(covered)?;
     assert!(short.long_watch_analysis_root().is_none());
-    let json = short.to_json().unwrap();
+    let json = short.to_json()?;
     assert!(json.contains("fss.event_class_fusion_profile.v1"));
     assert!(!json.contains("long_watch_analysis_root"));
-    assert_eq!(read_profile(&json).unwrap().digest(), short.digest());
-    let long = EventFusionProfile::for_long_watch(spec(), pin("graph"))
-        .unwrap()
-        .to_json()
-        .unwrap();
+    assert_eq!(read_profile(&json)?.digest(), short.digest());
+    let long = EventFusionProfile::for_long_watch(spec()?, pin("graph"))?.to_json()?;
     assert!(read_profile(&long.replace("profile.v2", "profile.v1")).is_err());
     assert!(read_profile(&json.replace("profile.v1", "profile.v2")).is_err());
+    Ok(())
 }
 
 #[test]
-fn each_complete_source_binding_changes_the_semantic_identity() {
-    let original = EventFusionProfile::for_long_watch(spec(), pin("graph")).unwrap();
-    let different_root = EventFusionProfile::for_long_watch(spec(), pin("other graph")).unwrap();
+fn each_complete_source_binding_changes_the_semantic_identity() -> Test {
+    let original = EventFusionProfile::for_long_watch(spec()?, pin("graph"))?;
+    let different_root = EventFusionProfile::for_long_watch(spec()?, pin("other graph"))?;
     assert_ne!(original.digest(), different_root.digest());
-    let mut other_analysis = spec();
+    let mut other_analysis = spec()?;
     other_analysis.plan_digest = pin("other analysis");
     assert_ne!(
         original.digest(),
-        EventFusionProfile::for_long_watch(other_analysis, pin("graph"))
-            .unwrap()
-            .digest()
+        EventFusionProfile::for_long_watch(other_analysis, pin("graph"))?.digest()
     );
-    let mut other_recipe = spec();
+    let mut other_recipe = spec()?;
     other_recipe.cascade_digest = pin("other recipe");
     assert_ne!(
         original.digest(),
-        EventFusionProfile::for_long_watch(other_recipe, pin("graph"))
-            .unwrap()
-            .digest()
+        EventFusionProfile::for_long_watch(other_recipe, pin("graph"))?.digest()
     );
-    let json = original.to_json().unwrap();
-    assert_eq!(
-        EventFusionProfile::from_json(json.as_bytes(), pin("not exact bytes")).unwrap_err(),
-        EventFusionError::Profile
-    );
+    let json = original.to_json()?;
+    assert!(matches!(
+        EventFusionProfile::from_json(json.as_bytes(), pin("not exact bytes")),
+        Err(EventFusionError::Profile)
+    ));
+    Ok(())
 }
 
 #[test]
-fn every_long_scope_identity_must_be_nonzero_sha256() {
-    let zero = ContentDigest::parse(&format!("sha256:{}", "00".repeat(32))).unwrap();
+fn every_long_scope_identity_must_be_nonzero_sha256() -> Test {
+    let zero = ContentDigest::parse(format!("sha256:{}", "00".repeat(32)))?;
     for position in 0..3 {
-        let mut request = spec();
+        let mut request = spec()?;
         let mut root = pin("graph");
         match position {
             0 => request.plan_digest = zero,
             1 => request.cascade_digest = zero,
             _ => root = zero,
         }
-        assert_eq!(
-            EventFusionProfile::for_long_watch(request, root).unwrap_err(),
-            EventFusionError::Profile
-        );
+        assert!(matches!(
+            EventFusionProfile::for_long_watch(request, root),
+            Err(EventFusionError::Profile)
+        ));
     }
+    Ok(())
 }
 
 #[test]
-fn legacy_profile_digest_uses_the_original_canonical_field_sequence() {
-    let mut request = spec();
+fn legacy_profile_digest_uses_the_original_canonical_field_sequence() -> Test {
+    let mut request = spec()?;
     request.coverage_digests.insert(pin("coverage"));
-    let profile = EventFusionProfile::new(request).unwrap();
+    let profile = EventFusionProfile::new(request)?;
     let s = profile.spec();
     let mut e = CanonicalEncoder::new();
     e.text(RECIPE);
@@ -168,7 +171,8 @@ fn legacy_profile_digest_uses_the_original_canonical_field_sequence() {
             e.text(domain);
         }
     }
-    assert_eq!(profile.digest(), digest(e).unwrap());
+    assert_eq!(profile.digest(), digest(e)?);
+    Ok(())
 }
 
 #[test]
@@ -219,18 +223,18 @@ const COUNTS: &str = r#"{
 }"#;
 
 #[test]
-fn count_authoring_uses_the_native_calibration_owner_and_exact_external_scope() {
+fn count_authoring_uses_the_native_calibration_owner_and_exact_external_scope() -> Test {
+    let s = spec()?;
     let from_counts = EventFusionProfile::from_long_watch_counts_json(
         COUNTS.as_bytes(),
         pin(COUNTS),
-        spec().plan_digest,
-        spec().cascade_digest,
+        s.plan_digest,
+        s.cascade_digest,
         pin("graph"),
-    )
-    .unwrap();
-    let direct = EventFusionProfile::for_long_watch(spec(), pin("graph")).unwrap();
+    )?;
+    let direct = EventFusionProfile::for_long_watch(s.clone(), pin("graph"))?;
     assert_eq!(from_counts.digest(), direct.digest());
-    assert_eq!(from_counts.to_json().unwrap(), direct.to_json().unwrap());
+    assert_eq!(from_counts.to_json()?, direct.to_json()?);
     let spoof = COUNTS.replacen(
         "\"class_index\":0",
         "\"class_index\":0,\"long_watch_analysis_root\":\"spoof\"",
@@ -240,17 +244,18 @@ fn count_authoring_uses_the_native_calibration_owner_and_exact_external_scope() 
         EventFusionProfile::from_long_watch_counts_json(
             spoof.as_bytes(),
             pin(&spoof),
-            spec().plan_digest,
-            spec().cascade_digest,
+            s.plan_digest,
+            s.cascade_digest,
             pin("graph"),
         )
         .is_err()
     );
+    Ok(())
 }
 
 #[test]
-fn no_score_or_unobserved_class_can_become_negative_evidence() {
-    let p = EventFusionProfile::for_long_watch(spec(), pin("graph")).unwrap();
+fn no_score_or_unobserved_class_can_become_negative_evidence() -> Test {
+    let p = EventFusionProfile::for_long_watch(spec()?, pin("graph"))?;
     let shared = [
         "model:fixture".into(),
         "package:fixture".into(),
@@ -271,8 +276,7 @@ fn no_score_or_unobserved_class_can_become_negative_evidence() {
         &p,
         pin("context"),
         &shared,
-    )
-    .unwrap();
+    )?;
     assert!(matches!(&result.query.coverage, Coverage::Gap { .. }));
     assert_eq!(result.scores.len(), 1);
     assert!(result.scores[0].score_bits.is_none());
@@ -283,6 +287,7 @@ fn no_score_or_unobserved_class_can_become_negative_evidence() {
         Calibration::Uncalibrated { .. }
     ));
     assert_ne!(result.outcome.decision, fss_fusion::Decision::Reject);
+    Ok(())
 }
 
 fn class_record(name: &str, score: f32) -> ClassEvidence {
@@ -306,8 +311,8 @@ fn class_record(name: &str, score: f32) -> ClassEvidence {
 }
 
 #[test]
-fn repeated_native_class_support_keeps_one_common_cause_and_exact_counterfactual() {
-    let p = EventFusionProfile::for_long_watch(spec(), pin("graph")).unwrap();
+fn repeated_native_class_support_keeps_one_common_cause_and_exact_counterfactual() -> Test {
+    let p = EventFusionProfile::for_long_watch(spec()?, pin("graph"))?;
     let observations = [class_record("first", 0.9), class_record("second", 0.9)];
     let result = fuse_input(
         Input {
@@ -328,8 +333,7 @@ fn repeated_native_class_support_keeps_one_common_cause_and_exact_counterfactual
             "package:fixture".into(),
             "cascade:fixture".into(),
         ],
-    )
-    .unwrap();
+    )?;
     assert_eq!(result.outcome.clusters.len(), 1);
     assert_eq!(result.outcome.supporting_clusters, 1);
     assert_eq!(result.outcome.counterfactuals.len(), 1);
@@ -344,11 +348,12 @@ fn repeated_native_class_support_keeps_one_common_cause_and_exact_counterfactual
         result.outcome.decision,
         fss_fusion::Decision::Alert | fss_fusion::Decision::AlertDegradedCoverage
     ));
+    Ok(())
 }
 
 #[test]
-fn budget_refusals_are_retained_but_do_not_contribute_zero_scores() {
-    let p = EventFusionProfile::for_long_watch(spec(), pin("graph")).unwrap();
+fn budget_refusals_are_retained_but_do_not_contribute_zero_scores() -> Test {
+    let p = EventFusionProfile::for_long_watch(spec()?, pin("graph"))?;
     let mut skipped = class_record("skipped original record", 0.0);
     skipped.outcome = EvidenceOutcome::BudgetExhausted;
     let result = fuse_input(
@@ -366,12 +371,12 @@ fn budget_refusals_are_retained_but_do_not_contribute_zero_scores() {
         &p,
         pin("context"),
         &["model:fixture".into()],
-    )
-    .unwrap();
+    )?;
     assert_eq!(result.outcome.posterior, p.spec().prior);
     assert_eq!(result.outcome.excluded.len(), 1);
     assert_eq!(result.scores[0].source_record, Some(skipped.digest));
     assert!(result.scores[0].score_bits.is_none());
     assert!(result.scores[0].score_ppm.is_none());
     assert!(result.scores[0].calibration.is_none());
+    Ok(())
 }

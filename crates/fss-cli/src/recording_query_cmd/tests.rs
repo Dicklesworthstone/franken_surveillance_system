@@ -832,12 +832,12 @@ fn utc_session_json(fields: &std::collections::BTreeMap<&str, String>) -> String
     )
 }
 
-fn utc_sessions_pins(
-    codec: &str,
-) -> TestResult<(
+type UtcSessionFixture = (
     Vec<(String, String)>,
     Vec<fss_reference::agent_recordings::utc_sessions::RecordingUtcSessionPin>,
-)> {
+);
+
+fn utc_sessions_pins(codec: &str) -> TestResult<UtcSessionFixture> {
     use fss_reference::agent_recordings::set::RecordingCatalogPin;
     use fss_reference::agent_recordings::utc_sessions::RecordingUtcSessionPin;
     use fss_reference::rtsp::recording_clock::{RecordingClockCodec, clock_slot};
@@ -960,14 +960,14 @@ fn utc_sessions_grammar_refuses_implicit_mixed_scope_and_noncanonical_session_js
     let (valid, pins) = utc_sessions_pins("avc")?;
     let first = utc_session_json_fields(&pins[0]);
     let second = utc_session_json(&utc_session_json_fields(&pins[1]));
-    let with_sessions = |body: String| {
+    let with_sessions = |body: String| -> TestResult<Vec<(String, String)>> {
         let mut values = valid.clone();
         values
             .iter_mut()
             .find(|(key, _)| key == "--sessions")
-            .expect("fixture sessions")
+            .ok_or("fixture sessions")?
             .1 = body;
-        values
+        Ok(values)
     };
     for missing in valid.iter().map(|(key, _)| key) {
         let values = valid
@@ -994,7 +994,7 @@ fn utc_sessions_grammar_refuses_implicit_mixed_scope_and_noncanonical_session_js
         fields.remove(missing);
         assert!(
             parse(
-                &with_sessions(format!("[{},{}]", utc_session_json(&fields), second)),
+                &with_sessions(format!("[{},{}]", utc_session_json(&fields), second))?,
                 false
             )
             .is_err(),
@@ -1028,7 +1028,7 @@ fn utc_sessions_grammar_refuses_implicit_mixed_scope_and_noncanonical_session_js
         fields.insert(field, value.to_owned());
         assert!(
             parse(
-                &with_sessions(format!("[{},{}]", utc_session_json(&fields), second)),
+                &with_sessions(format!("[{},{}]", utc_session_json(&fields), second))?,
                 false
             )
             .is_err(),
@@ -1047,7 +1047,7 @@ fn utc_sessions_grammar_refuses_implicit_mixed_scope_and_noncanonical_session_js
         format!("[{item}] trailing"),
         format!("[{}]", " ".repeat(65_536)),
     ] {
-        assert!(parse(&with_sessions(body), false).is_err());
+        assert!(parse(&with_sessions(body)?, false).is_err());
     }
     for (key, value) in [
         ("--codec", "avc"),

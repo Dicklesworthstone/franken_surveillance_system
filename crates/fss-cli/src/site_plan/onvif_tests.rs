@@ -9,9 +9,7 @@ use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-#[allow(dead_code, unused_imports)]
-#[path = "../bin/fss-onvif/private_file.rs"]
-mod private_file;
+use crate::site_unifi::private_file;
 
 pub(crate) type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -144,7 +142,7 @@ impl Fixture {
             spec: &self.spec,
             onboarding_plan: ContentDigest::sha256(b"historical-onboarding-plan"),
             profile_digest: self.profile_digest,
-            peer: "192.0.2.10:554".parse().expect("fixture peer"),
+            peer: std::net::SocketAddr::from(([192, 0, 2, 10], 554)),
             authority: "camera-10.example:554",
             control_root: ROOT,
             input: ProtectedOnvifInput {
@@ -547,7 +545,7 @@ fn explicit_onvif_selection_keeps_original_ordinal_and_exact_native_plan() -> Te
             &fixture.manifest,
             &fixture.receipts[1..],
             &fixture.options,
-            &[selected_id.clone()],
+            std::slice::from_ref(&selected_id),
             &[],
             &[input],
         )?;

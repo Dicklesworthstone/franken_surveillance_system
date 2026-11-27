@@ -110,7 +110,7 @@ pub enum FssCommand {
     /// Retained localization recipe and receipt discovery without source or geometry replay.
     LocalizationsQuery(LocalizationsQueryArgs),
     /// Session-owned H0/H1 event hydration with durable charges and replay-protected cursors.
-    EventHydrationQuery(EventHydrationQueryArgs),
+    EventHydrationQuery(Box<EventHydrationQueryArgs>),
     /// Read-only AOP-005 exact native AVC/HEVC recording catalog metadata.
     RecordingQuery(RecordingQueryArgs),
     /// Exact recorder UTC assertions with an explicit, bounded source-verification grant.

@@ -106,7 +106,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn clock_endpoint_is_explicit_loopback_and_bounded_to_its_lifetime() {
+    fn clock_endpoint_is_explicit_loopback_and_bounded_to_its_lifetime() -> Result<(), &'static str>
+    {
         for peer in [
             "localhost:123",
             "192.0.2.1:123",
@@ -124,17 +125,10 @@ mod tests {
             );
         }
         let values = BTreeMap::from([("--clock-ntp-peer", "127.0.0.1:123")]);
-        assert!(
-            ClockPlan::parse(&values, 60_000_000_000, 64)
-                .unwrap()
-                .is_some()
-        );
+        assert!(ClockPlan::parse(&values, 60_000_000_000, 64)?.is_some());
         assert!(ClockPlan::parse(&values, 60_000_000_001, 64).is_err());
         assert!(ClockPlan::parse(&values, 30_000_000_000, 65).is_err());
-        assert!(
-            ClockPlan::parse(&BTreeMap::new(), 600_000_000_000, 128)
-                .unwrap()
-                .is_none()
-        );
+        assert!(ClockPlan::parse(&BTreeMap::new(), 600_000_000_000, 128)?.is_none());
+        Ok(())
     }
 }

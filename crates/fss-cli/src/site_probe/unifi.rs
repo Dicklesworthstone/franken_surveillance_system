@@ -23,9 +23,7 @@ use crate::unifi_plan::UnifiSourceSpec;
 // Reuse the site's actual protected-file owner, including its lease type, rather
 // than compiling another independent inclusion of the same file boundary.
 pub(super) use crate::site_unifi::private_file;
-#[allow(dead_code, reason = "Shared bounded request and durable output owner")]
-#[path = "../bin/fss-onvif/runtime.rs"]
-pub(super) mod runtime;
+pub(super) use crate::site_unifi::runtime;
 
 const INPUT: &str = "ERR-SITE-UNIFI-PROBE-INPUT-001";
 pub(super) const OUTPUT: &str = "ERR-SITE-UNIFI-PROBE-OUTPUT-001";

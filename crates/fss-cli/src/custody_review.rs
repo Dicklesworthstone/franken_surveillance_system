@@ -446,5 +446,8 @@ fn project(
 }
 
 #[cfg(test)]
+#[path = "custody_review/fixture.rs"]
+pub(crate) mod fixture;
+#[cfg(test)]
 #[path = "custody_review/tests.rs"]
 mod tests;

@@ -320,10 +320,13 @@ mod tests {
         RetainedSupervisorPlan::from_json(json.as_bytes(), ContentDigest::sha256(json.as_bytes()))
     }
 
+    type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+
     #[test]
-    fn exact_byte_pin_precedes_json_and_no_supplied_score_or_unknown_field_is_accepted() {
+    fn exact_byte_pin_precedes_json_and_no_supplied_score_or_unknown_field_is_accepted()
+    -> TestResult {
         let json = document();
-        let plan = read(&json).expect("valid retained selection");
+        let plan = read(&json)?;
         assert_eq!(plan.spec().cameras.len(), 1);
         assert!(plan.spec().cameras[0].calibration.is_none());
         assert!(
@@ -360,27 +363,28 @@ mod tests {
                 "accepted an ambiguous or unsupported request"
             );
         }
+        Ok(())
     }
 
     #[test]
-    fn optional_calibration_uses_existing_count_reconstruction_and_derived_value_checks() {
+    fn optional_calibration_uses_existing_count_reconstruction_and_derived_value_checks()
+    -> TestResult {
         let calibration = fss_fusion::ScoreCalibration::from_counts(
             "cal:retained-input:v1",
             &[0, 500_000],
             &[(2, 98), (98, 2)],
-        )
-        .expect("fixture counts");
+        )?;
         let table = format!(
             r#"{{"schema":"fss.score_calibration.v1","generation":"{}","digest":"{}","bins":[{{"lo_ppm":0,"true_positives":2,"false_positives":98}},{{"lo_ppm":500000,"true_positives":98,"false_positives":2}}]}}"#,
             calibration.generation, calibration.digest,
         );
         let json = document().replace("\"calibration\":null", &format!("\"calibration\":{table}"));
-        let plan = read(&json).expect("valid explicit calibration");
+        let plan = read(&json)?;
         assert_eq!(
             plan.spec().cameras[0]
                 .calibration
                 .as_ref()
-                .expect("calibration")
+                .ok_or("calibration")?
                 .digest,
             calibration.digest
         );
@@ -398,6 +402,7 @@ mod tests {
             assert_ne!(invalid, json, "fixture must modify the calibration");
             assert!(read(&invalid).is_err());
         }
+        Ok(())
     }
 
     #[test]
@@ -406,18 +411,18 @@ mod tests {
         assert!(RetainedSupervisorPlan::from_json(&bytes, ContentDigest::sha256(&bytes)).is_err());
     }
 
-    fn discovery_document() -> String {
+    fn discovery_document() -> TestResult<String> {
         let selected = document();
-        let events = selected.find("\"events\":").expect("fixture events");
-        let prior = selected.find("\"prior\":").expect("fixture prior");
+        let events = selected.find("\"events\":").ok_or("fixture events")?;
+        let prior = selected.find("\"prior\":").ok_or("fixture prior")?;
         let template = format!(
             "{}\"events\":[],\"windows\":[{{\"window_index\":0,\"end_ns\":1000,\"observations\":[]}}],{}",
             &selected[..events],
             &selected[prior..],
         );
-        format!(
+        Ok(format!(
             r#"{{"schema":"fss.retained_supervisor_discovery.v1","maximum_catalog_events":64,"plan":{template}}}"#
-        )
+        ))
     }
 
     fn discover(json: &str) -> Result<RetainedDiscoveryRequest> {
@@ -425,9 +430,9 @@ mod tests {
     }
 
     #[test]
-    fn discovery_byte_pin_and_complete_existing_plan_are_admitted_before_io() {
-        let json = discovery_document();
-        let request = discover(&json).expect("valid discovery request");
+    fn discovery_byte_pin_and_complete_existing_plan_are_admitted_before_io() -> TestResult {
+        let json = discovery_document()?;
+        let request = discover(&json)?;
         assert_eq!(request.maximum_catalog_events(), 64);
         assert_eq!(request.template().spec().cameras.len(), 1);
         assert!(request.template().spec().events.is_empty());
@@ -487,5 +492,6 @@ mod tests {
         assert!(
             RetainedDiscoveryRequest::from_json(&bytes, ContentDigest::sha256(&bytes)).is_err()
         );
+        Ok(())
     }
 }

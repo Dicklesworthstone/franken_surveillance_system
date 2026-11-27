@@ -2,8 +2,7 @@
 use super::*;
 use std::fs;
 
-#[path = "fixture.rs"]
-mod fixture;
+use super::fixture;
 use fixture::{Fixture, TestResult, inventory};
 use fss_core::{Generation, ObjectId, TombstoneReason, TombstoneRecord};
 use fss_publication::tombstone_record_bytes;

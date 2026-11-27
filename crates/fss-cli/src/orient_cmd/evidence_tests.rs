@@ -1,8 +1,7 @@
 #![forbid(unsafe_code)]
 //! Deterministic H1 projection tests; these do not substitute for the binary integration test.
 
-#[path = "../custody_review/fixture.rs"]
-mod fixture;
+use crate::custody_review::fixture;
 
 use super::*;
 use fss_core::{

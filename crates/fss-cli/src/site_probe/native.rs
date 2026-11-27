@@ -26,13 +26,8 @@ use crate::json_output::{array, object, string};
     reason = "The shared credential owner also exposes standalone capture planning"
 )]
 #[path = "../bin/fss-capture-rtsp/authentication.rs"]
-mod authentication;
-#[allow(
-    dead_code,
-    reason = "The shared runtime also serves retained reads and durable publications"
-)]
-#[path = "../bin/fss-onvif/runtime.rs"]
-mod runtime;
+pub(crate) mod authentication;
+use crate::site_unifi::runtime;
 
 use authentication::{CredentialLease, Entropy, SecretError};
 

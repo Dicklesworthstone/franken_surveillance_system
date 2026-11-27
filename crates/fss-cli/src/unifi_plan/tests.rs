@@ -409,9 +409,7 @@ fn existing_v1_report_bytes_and_safe_debug_preserve_capability_redaction() -> Te
 }
 
 #[cfg(target_os = "linux")]
-#[allow(dead_code)]
-#[path = "../bin/fss-onvif/private_file.rs"]
-mod private_file;
+use crate::site_unifi::private_file;
 
 #[cfg(target_os = "linux")]
 #[test]

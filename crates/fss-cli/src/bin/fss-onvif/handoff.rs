@@ -239,29 +239,25 @@ impl Handoff {
 mod tests {
     use super::*;
 
-    fn source(validity: UriValidity, codec: &str) -> Handoff {
-        Handoff {
+    type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+    fn source(validity: UriValidity, codec: &str) -> TestResult<Handoff> {
+        Ok(Handoff {
             onboarding_plan: ContentDigest::sha256(b"onboarding-plan"),
             profile_digest: ContentDigest::sha256(b"selected-profile"),
-            peer: "127.0.0.1:8554".parse().unwrap(),
+            peer: "127.0.0.1:8554".parse()?,
             authority: "127.0.0.1:8554".into(),
             uri: "rtsp://127.0.0.1:8554/camera?cap=opaque%2Btoken".into(),
             codec: codec.into(),
             validity,
-        }
+        })
     }
 
     #[test]
-    fn media1_handoff_remains_compatible_and_cannot_gain_hevc_or_expiry() {
-        let rendered = source(UriValidity::Media1Stable, "avc").render().unwrap();
+    fn media1_handoff_remains_compatible_and_cannot_gain_hevc_or_expiry() -> TestResult {
+        let rendered = source(UriValidity::Media1Stable, "avc")?.render()?;
         assert!(rendered.contains(MEDIA1_SCHEMA));
-        assert_eq!(
-            Handoff::parse(rendered.as_bytes())
-                .unwrap()
-                .render()
-                .unwrap(),
-            rendered
-        );
+        assert_eq!(Handoff::parse(rendered.as_bytes())?.render()?, rendered);
         for (before, after) in [
             ("\"codec\":\"avc\"", "\"codec\":\"hevc\""),
             (
@@ -277,33 +273,33 @@ mod tests {
             assert!(rendered.contains(before));
             assert!(Handoff::parse(rendered.replace(before, after).as_bytes()).is_err());
         }
+        Ok(())
     }
 
     #[test]
-    fn media2_handoff_preserves_uri_bytes_and_contractual_validity_for_both_codecs() {
+    fn media2_handoff_preserves_uri_bytes_and_contractual_validity_for_both_codecs() -> TestResult {
         for codec in ["avc", "hevc"] {
-            let original = source(UriValidity::Media2Indefinite, codec);
-            let rendered = original.render().unwrap();
+            let original = source(UriValidity::Media2Indefinite, codec)?;
+            let rendered = original.render()?;
             assert!(rendered.contains(MEDIA2_SCHEMA));
             assert!(
                 rendered.contains("\"uri_validity\":{\"basis\":\"media2_indefinite_contract\"}")
             );
             assert!(!rendered.contains("invalid_after"));
             assert!(!rendered.contains("timeout"));
-            let parsed = Handoff::parse(rendered.as_bytes()).unwrap();
+            let parsed = Handoff::parse(rendered.as_bytes())?;
             assert_eq!(parsed.uri, original.uri);
             assert_eq!(parsed.codec, codec);
-            assert_eq!(parsed.presentation().unwrap(), "/camera?cap=opaque%2Btoken");
-            assert_eq!(parsed.render().unwrap(), rendered);
+            assert_eq!(parsed.presentation()?, "/camera?cap=opaque%2Btoken");
+            assert_eq!(parsed.render()?, rendered);
             assert!(Handoff::parse(rendered.replace("%2B", "%2F").as_bytes()).is_err());
         }
+        Ok(())
     }
 
     #[test]
-    fn media2_handoff_refuses_ambiguous_validity_and_claimed_capture_authority() {
-        let rendered = source(UriValidity::Media2Indefinite, "hevc")
-            .render()
-            .unwrap();
+    fn media2_handoff_refuses_ambiguous_validity_and_claimed_capture_authority() -> TestResult {
+        let rendered = source(UriValidity::Media2Indefinite, "hevc")?.render()?;
         for (before, after) in [
             (
                 "\"media_version\":\"media2\"",
@@ -328,5 +324,6 @@ mod tests {
             assert!(rendered.contains(before));
             assert!(Handoff::parse(rendered.replace(before, after).as_bytes()).is_err());
         }
+        Ok(())
     }
 }
