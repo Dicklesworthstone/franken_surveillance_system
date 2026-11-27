@@ -234,15 +234,13 @@ def parse_pnm(raw: bytes, exp_w: int, exp_h: int, exp_ch: int) -> bytes:
         if i > start:
             tokens.append(raw[start:i])
     expected_magic = b"P5" if exp_ch == 1 else b"P6"
-    if (
-        len(tokens) != 4
-        or tokens[0] != expected_magic
-        or int(tokens[1]) != exp_w
-        or int(tokens[2]) != exp_h
-        or int(tokens[3]) != 255
-        or i >= len(raw)
-        or raw[i] not in b" \t\r\n"
-    ):
+    if len(tokens) != 4 or i >= len(raw) or raw[i] not in b" \t\r\n":
+        raise ValueError(f"invalid PNM header tokens={tokens!r} expected=({expected_magic!r}, {exp_w}, {exp_h}, 255)")
+    try:
+        pw, ph, pmax = int(tokens[1]), int(tokens[2]), int(tokens[3])
+    except ValueError as exc:
+        raise ValueError(f"non-integer PNM header tokens={tokens!r}") from exc
+    if tokens[0] != expected_magic or pw != exp_w or ph != exp_h or pmax != 255:
         raise ValueError(f"invalid PNM header tokens={tokens!r} expected=({expected_magic!r}, {exp_w}, {exp_h}, 255)")
     return raw[i + 1 :]
 
@@ -276,8 +274,15 @@ for entry in fixtures:
         sys.exit(1)
     expected_len = w * h * ch
     fix_path = os.path.join(jpeg_dir, name)
+    if not os.path.isfile(fix_path):
+        sys.stderr.write(f"missing JPEG fixture before oracle decode: {name}\n")
+        sys.exit(1)
     with open(fix_path, "rb") as fh:
         fix_bytes = fh.read()
+    expected_size = entry.get("file_size")
+    if isinstance(expected_size, bool) or not isinstance(expected_size, int) or len(fix_bytes) != expected_size:
+        sys.stderr.write(f"manifest file_size mismatch before oracle decode on {name}\n")
+        sys.exit(1)
     expected_sha = entry.get("file_sha256")
     actual_sha = hashlib.sha256(fix_bytes).hexdigest()
     if not isinstance(expected_sha, str) or actual_sha != expected_sha:

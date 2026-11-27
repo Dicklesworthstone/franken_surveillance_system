@@ -311,8 +311,9 @@ sys.stdout.buffer.write(header + pixels)
         calls = self.calls_file.read_text(encoding="utf-8")
         self.assertIn("decode_jpeg_contract", calls)
 
-        # With stub djpeg in PATH: lab_oracle_djpeg passes on clean fixtures and fails closed on tampered fixture.
+        # With stub djpeg in PATH: lab_oracle_djpeg passes on clean fixtures and fails closed on low PSNR.
         stub_djpeg = self.bin_dir / "djpeg"
+        brown_path = ROOT / "crates/fss-twin/tests/fixtures/brown_luma_96x96.gray"
         manifest_path = ROOT / "tests/fixtures/media/jpeg/fixture_manifest.json"
         stub_djpeg.write_text(
             f"""#!/usr/bin/env python3
@@ -322,7 +323,14 @@ man = json.load(open({str(manifest_path)!r}, "r", encoding="utf-8"))
 entry = next(e for e in man["fixtures"] if e["name"] == name)
 w, h, ch = int(entry["width"]), int(entry["height"]), int(entry["channels"])
 magic = b"P5" if ch == 1 else b"P6"
-sys.stdout.buffer.write(f"{{magic.decode()}}\\n{{w}} {{h}}\\n255\\n".encode("ascii") + bytes([64] * (w * h * ch)))
+if name in ("brown_luma_q100.jpg", "brown_luma_qfix.jpg"):
+    if os.environ.get("DJPEG_BAD_PSNR") == "1":
+        pixels = bytes(w * h)
+    else:
+        pixels = open({str(brown_path)!r}, "rb").read()
+else:
+    pixels = bytes([64] * (w * h * ch))
+sys.stdout.buffer.write(f"{{magic.decode()}}\\n{{w}} {{h}}\\n255\\n".encode("ascii") + pixels)
 """,
             encoding="utf-8",
         )
@@ -332,6 +340,14 @@ sys.stdout.buffer.write(f"{{magic.decode()}}\\n{{w}} {{h}}\\n255\\n".encode("asc
         _, recs_ok = self.read_latest_log("cap_decode_jpeg")
         oracle_ok = next(r for r in recs_ok if r.get("step") == "lab_oracle_djpeg_exit")
         self.assertEqual(oracle_ok["verdict"], "pass")
+
+        proc_bad_psnr = self.run_script(
+            SCRIPT_DECODE,
+            extra_env={"STUB_MODE": "pass", "DJPEG_BAD_PSNR": "1"},
+        )
+        self.assertNotEqual(proc_bad_psnr.returncode, 0, "low PSNR in cap_decode_jpeg djpeg must fail closed")
+        _, recs_bad_psnr = self.read_latest_log("cap_decode_jpeg")
+        self.assertEqual(self.summaries(recs_bad_psnr)[0]["verdict"], "fail")
 
         # Tampered manifest psnr_threshold=false must fail closed in cap_fixtures_jpeg --only lab_oracle_decode.
         media_copy = self._copy_media_fixtures()

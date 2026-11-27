@@ -31,8 +31,315 @@ use fss_reference::media_fixture::jpeg::{
     generate_all_mjpeg_fixtures, source_pixels,
 };
 
+const ALLOWED_JPEG_ENCODER_SYMBOLS: &[&str] = &[
+    "encode_jpeg",
+    "JpegConfig",
+    "CustomMarker",
+    "Subsampling",
+    "JpegError",
+];
+
+fn is_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+fn find_production_media_fixture_violations(
+    source: &str,
+    allow_mod_decl: bool,
+) -> Vec<(usize, String)> {
+    // Strip `#[cfg(test)]` items line-by-line while preserving line numbers so
+    // unit tests inside production modules may still exercise fixture generators.
+    let mut non_test_lines: Vec<String> = Vec::new();
+    let mut in_cfg_test = false;
+    let mut waiting_cfg_test_item = false;
+    let mut cfg_test_depth = 0usize;
+    for line in source.lines() {
+        let trimmed = line.trim();
+        if in_cfg_test {
+            let (opens, closes) = count_code_braces(trimmed);
+            cfg_test_depth = cfg_test_depth.saturating_add(opens).saturating_sub(closes);
+            if cfg_test_depth == 0 {
+                in_cfg_test = false;
+            }
+            non_test_lines.push(String::new());
+            continue;
+        }
+        if waiting_cfg_test_item {
+            let (opens, closes) = count_code_braces(trimmed);
+            if opens > 0 {
+                cfg_test_depth = opens.saturating_sub(closes);
+                waiting_cfg_test_item = false;
+                if cfg_test_depth > 0 {
+                    in_cfg_test = true;
+                }
+                non_test_lines.push(String::new());
+                continue;
+            }
+            if trimmed.ends_with(';') {
+                waiting_cfg_test_item = false;
+            }
+            non_test_lines.push(String::new());
+            continue;
+        }
+        if let Some(rest_after_cfg) = trimmed.strip_prefix("#[cfg(test)]") {
+            let rest = rest_after_cfg.trim();
+            if rest.is_empty() {
+                waiting_cfg_test_item = true;
+            } else {
+                let (opens, closes) = count_code_braces(rest);
+                if opens > 0 {
+                    cfg_test_depth = opens.saturating_sub(closes);
+                    if cfg_test_depth > 0 {
+                        in_cfg_test = true;
+                    }
+                } else if !rest.ends_with(';') {
+                    waiting_cfg_test_item = true;
+                }
+            }
+            non_test_lines.push(String::new());
+            continue;
+        }
+        non_test_lines.push(line.to_string());
+    }
+
+    // Blank comments (`//...` and nested `/*...*/`) and string literals while keeping newlines.
+    let joined = non_test_lines.join("\n");
+    let bytes = joined.as_bytes();
+    let mut code = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    let mut block_comment_depth = 0usize;
+    let mut in_line_comment = false;
+    let mut in_string = false;
+    let mut escaped = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_line_comment {
+            if b == b'\n' {
+                in_line_comment = false;
+                code.push(b'\n');
+            } else {
+                code.push(b' ');
+            }
+            i += 1;
+            continue;
+        }
+        if block_comment_depth > 0 {
+            if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+                block_comment_depth += 1;
+                code.extend_from_slice(b"  ");
+                i += 2;
+            } else if b == b'*' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+                block_comment_depth -= 1;
+                code.extend_from_slice(b"  ");
+                i += 2;
+            } else {
+                code.push(if b == b'\n' { b'\n' } else { b' ' });
+                i += 1;
+            }
+            continue;
+        }
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_string = false;
+            }
+            code.push(if b == b'\n' { b'\n' } else { b' ' });
+            i += 1;
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            in_line_comment = true;
+            code.extend_from_slice(b"  ");
+            i += 2;
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            block_comment_depth = 1;
+            code.extend_from_slice(b"  ");
+            i += 2;
+            continue;
+        }
+        if b == b'r' {
+            let mut hashes = 0usize;
+            let mut j = i + 1;
+            while j < bytes.len() && bytes[j] == b'#' {
+                hashes += 1;
+                j += 1;
+            }
+            if j < bytes.len() && bytes[j] == b'"' {
+                for &ch in &bytes[i..=j] {
+                    code.push(if ch == b'\n' { b'\n' } else { b' ' });
+                }
+                j += 1;
+                while j < bytes.len() {
+                    if bytes[j] == b'"'
+                        && j + hashes < bytes.len()
+                        && bytes[j + 1..=j + hashes].iter().all(|c| *c == b'#')
+                    {
+                        for &ch in &bytes[j..=j + hashes] {
+                            code.push(if ch == b'\n' { b'\n' } else { b' ' });
+                        }
+                        j += 1 + hashes;
+                        break;
+                    }
+                    code.push(if bytes[j] == b'\n' { b'\n' } else { b' ' });
+                    j += 1;
+                }
+                i = j;
+                continue;
+            }
+        }
+        if b == b'\'' {
+            if i + 2 < bytes.len() && bytes[i + 1] != b'\\' && bytes[i + 2] == b'\'' {
+                code.extend_from_slice(b"   ");
+                i += 3;
+                continue;
+            }
+            if i + 3 < bytes.len() && bytes[i + 1] == b'\\' && bytes[i + 3] == b'\'' {
+                code.extend_from_slice(b"    ");
+                i += 4;
+                continue;
+            }
+        }
+        if b == b'"' {
+            in_string = true;
+            code.push(b' ');
+            i += 1;
+            continue;
+        }
+        code.push(b);
+        i += 1;
+    }
+
+    let cleaned = String::from_utf8(code).unwrap_or_default();
+    let needle = "media_fixture";
+    let mut violations = Vec::new();
+    let mut search_from = 0usize;
+    while let Some(rel) = cleaned[search_from..].find(needle) {
+        let pos = search_from + rel;
+        let end = pos + needle.len();
+        search_from = end;
+        let prev_ident = pos > 0 && is_ident_byte(cleaned.as_bytes()[pos - 1]);
+        let next_ident = end < cleaned.len() && is_ident_byte(cleaned.as_bytes()[end]);
+        if prev_ident || next_ident {
+            continue;
+        }
+        let line_no = cleaned[..pos].bytes().filter(|&b| b == b'\n').count() + 1;
+        let before_line_start = cleaned[..pos].rfind('\n').map_or(0, |n| n + 1);
+        let prefix = cleaned[before_line_start..pos].trim();
+        let after = cleaned[end..].trim_start();
+        if allow_mod_decl && (prefix == "pub mod" || prefix == "mod") && after.starts_with(';') {
+            continue;
+        }
+        // Only the production JPEG encoder surface under `media_fixture::jpeg::` is permitted.
+        let Some(after_jpeg) = after.strip_prefix("::jpeg::") else {
+            violations.push((
+                line_no,
+                "disallowed reference to media_fixture outside production JPEG encoder API"
+                    .to_string(),
+            ));
+            continue;
+        };
+        let after_jpeg = after_jpeg.trim_start();
+        if let Some(group_rest) = after_jpeg.strip_prefix('{') {
+            let Some(close_idx) = group_rest.find('}') else {
+                violations.push((
+                    line_no,
+                    "unterminated media_fixture::jpeg::{...} import group".to_string(),
+                ));
+                continue;
+            };
+            let inner = &group_rest[..close_idx];
+            let items: Vec<&str> = inner
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect();
+            if items.is_empty() {
+                violations.push((
+                    line_no,
+                    "empty media_fixture::jpeg::{} import group".to_string(),
+                ));
+                continue;
+            }
+            for item in items {
+                let sym = item.split_whitespace().next().unwrap_or("");
+                if !ALLOWED_JPEG_ENCODER_SYMBOLS.contains(&sym) {
+                    violations.push((
+                        line_no,
+                        format!("disallowed media_fixture::jpeg symbol `{sym}` in production code"),
+                    ));
+                }
+            }
+        } else {
+            let sym_end = after_jpeg
+                .bytes()
+                .position(|b| !is_ident_byte(b))
+                .unwrap_or(after_jpeg.len());
+            let sym = &after_jpeg[..sym_end];
+            if sym.is_empty() || !ALLOWED_JPEG_ENCODER_SYMBOLS.contains(&sym) {
+                violations.push((
+                    line_no,
+                    format!("disallowed media_fixture::jpeg symbol `{sym}` in production code"),
+                ));
+            }
+        }
+    }
+    violations
+}
+
 #[test]
 fn test_no_production_consumer_guard() -> Result<(), Box<dyn Error>> {
+    // Self-check: ensure mixed-import and glob bypasses cannot slip past the guard.
+    assert!(
+        find_production_media_fixture_violations(
+            "use crate::media_fixture::jpeg::{JpegConfig, Subsampling, encode_jpeg};",
+            false,
+        )
+        .is_empty(),
+        "production JPEG encoder imports must be admitted"
+    );
+    assert!(
+        !find_production_media_fixture_violations(
+            "use crate::media_fixture::jpeg::{encode_jpeg, generate_all_jpeg_fixtures};",
+            false,
+        )
+        .is_empty(),
+        "mixed encoder+generator import on one line must be rejected"
+    );
+    assert!(
+        !find_production_media_fixture_violations(
+            "use crate::media_fixture::jpeg::{\n    encode_jpeg,\n    brown_luma_96x96,\n};",
+            false,
+        )
+        .is_empty(),
+        "multi-line mixed encoder+generator import must be rejected"
+    );
+    assert!(
+        !find_production_media_fixture_violations("use crate::media_fixture::jpeg::*;", false)
+            .is_empty(),
+        "glob import from media_fixture::jpeg must be rejected"
+    );
+    assert!(
+        !find_production_media_fixture_violations(
+            "const Q: char = '\"';\nuse crate::media_fixture::jpeg::generate_all_jpeg_fixtures;",
+            false,
+        )
+        .is_empty(),
+        "char literal quote must not disable violation detection"
+    );
+    assert!(
+        find_production_media_fixture_violations(
+            "#[cfg(test)]\nmod tests {\n    use crate::media_fixture::jpeg::generate_all_jpeg_fixtures;\n}",
+            false,
+        )
+        .is_empty(),
+        "cfg(test) generator imports must remain permitted"
+    );
+
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let src_dir = manifest_dir.join("src");
 
@@ -54,76 +361,11 @@ fn test_no_production_consumer_guard() -> Result<(), Box<dyn Error>> {
                     let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
                     if file_name != "media_fixture.rs" {
                         let content = fs::read_to_string(&path)?;
-                        let mut in_cfg_test = false;
-                        let mut waiting_cfg_test_item = false;
-                        let mut cfg_test_depth = 0usize;
-                        for (idx, line) in content.lines().enumerate() {
-                            let trimmed = line.trim();
-                            if in_cfg_test {
-                                let (opens, closes) = count_code_braces(trimmed);
-                                cfg_test_depth =
-                                    cfg_test_depth.saturating_add(opens).saturating_sub(closes);
-                                if cfg_test_depth == 0 {
-                                    in_cfg_test = false;
-                                }
-                                continue;
-                            }
-                            if waiting_cfg_test_item {
-                                let (opens, closes) = count_code_braces(trimmed);
-                                if opens > 0 {
-                                    cfg_test_depth = opens.saturating_sub(closes);
-                                    waiting_cfg_test_item = false;
-                                    if cfg_test_depth > 0 {
-                                        in_cfg_test = true;
-                                    }
-                                    continue;
-                                }
-                                if trimmed.ends_with(';') {
-                                    waiting_cfg_test_item = false;
-                                }
-                                continue;
-                            }
-                            if let Some(rest_after_cfg) = trimmed.strip_prefix("#[cfg(test)]") {
-                                let rest = rest_after_cfg.trim();
-                                if rest.is_empty() {
-                                    waiting_cfg_test_item = true;
-                                } else {
-                                    let (opens, closes) = count_code_braces(rest);
-                                    if opens > 0 {
-                                        cfg_test_depth = opens.saturating_sub(closes);
-                                        if cfg_test_depth > 0 {
-                                            in_cfg_test = true;
-                                        }
-                                    } else if !rest.ends_with(';') {
-                                        waiting_cfg_test_item = true;
-                                    }
-                                }
-                                continue;
-                            }
-                            // The first-party JPEG *encoder* is production media code (used by
-                            // the opt-in synthetic capture facility); the fixture *generator*
-                            // surface (scene data, seed manifests, golden fixtures) is not.
-                            let encoder_api = line.contains("media_fixture::jpeg::")
-                                && [
-                                    "encode_jpeg",
-                                    "JpegConfig",
-                                    "CustomMarker",
-                                    "Subsampling",
-                                    "JpegError",
-                                ]
-                                .iter()
-                                .any(|symbol| line.contains(symbol));
-                            if !encoder_api
-                                && (line.contains("media_fixture::jpeg")
-                                    || (line.contains("media_fixture")
-                                        && !line.contains("pub mod media_fixture;")))
-                            {
-                                violations.push(format!(
-                                    "{}:{}: disallowed reference to fixture generator in production code",
-                                    path.display(),
-                                    idx + 1
-                                ));
-                            }
+                        let allow_mod_decl = path == manifest_dir.join("src/lib.rs");
+                        for (line_no, reason) in
+                            find_production_media_fixture_violations(&content, allow_mod_decl)
+                        {
+                            violations.push(format!("{}:{}: {reason}", path.display(), line_no));
                         }
                     }
                 }
