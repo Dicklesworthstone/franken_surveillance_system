@@ -351,6 +351,133 @@ run_cli_analysis_contracts() {
   return "${status}"
 }
 
+run_cli_media_watch_contracts() {
+  local status=0
+  cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-cli \
+    --test detection_tracking_cli_contract \
+    --test fusion_ablation_cli \
+    --test fusion_cli \
+    --test fusion_sequence_cli \
+    --test h264_decode_cli_contract \
+    --test h265_decode_cli_contract \
+    --test hevc_recipe_authoring_cli \
+    --test hevc_reconstruction_recipe_process \
+    --test historical_recipe_process \
+    --test http_capture_cli_contract \
+    --test http_check_process \
+    --test http_rgb_replay_cli_contract \
+    --test native_capture_plan_api || status=1
+  cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-cli \
+    --test reconstruction_recipe_process \
+    --test replay_dwell_cli \
+    --test retained_package_evaluation_cli \
+    --test rtpplay_file_cli_contract \
+    --test rtsp_jpeg_import_cli \
+    --test scene_fusion_cli \
+    --test video_motion_cli_contract \
+    --test video_publication_cli \
+    --test video_selection_cli \
+    --test watch_cli_contract \
+    --test watch_dwell_cli \
+    --test watch_stream_entry_cli \
+    --test watch_stream_health_cli || status=1
+  return "${status}"
+}
+
+run_cli_sentinel_contracts() {
+  cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-cli \
+    --test long_sentinel_cli_contract \
+    --test package_continuity_cli_contract \
+    --test package_detect_cli_contract \
+    --test sentinel_detection_cli_contract
+}
+
+run_adapter_kernel_contracts() {
+  local status=0
+  cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-reference \
+    --test fss_038_uvc_enumeration \
+    --test fss_039_uvc_mode_negotiation \
+    --test fss_040_uvc_capture_session_lifecycle \
+    --test fss_041_uvc_audio_disabled_zero_artifacts \
+    --test fss_042_uvc_unplug_replug_soak \
+    --test fss_045_profile_t_media_config \
+    --test fss_046_profile_m_analytics \
+    --test fss_050_ptz_prepare_commit_leases \
+    --test fss_051_protocol_fixture_corpus || status=1
+  cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-reference \
+    --test fss_139_scalar_detector_contract \
+    --test fss_140_scratch_planner_contract \
+    --test fss_141_static_dispatch_contract \
+    --test fss_142_packed_tiled_kernels_contract \
+    --test fss_143_fusion_laws_contract \
+    --test fss_150_model_scheduler_contract \
+    --test detector_cascade_contract \
+    --test detector_cascade_recovery_contract \
+    --test discovery_census_contract \
+    --test discovery_pipeline_contract \
+    --test discovery_protocol_liveness_contract \
+    --test encoded_camera_fixture_contract \
+    --test annexb_split_contract || status=1
+  cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-reference \
+    --test media_fixture_contract \
+    --test media_fixture_h264_contract \
+    --test media_fixture_rtsp_contract \
+    --test media_fixture_xcheck_contract \
+    --test media_kernel_contract_family \
+    --test image_kernels_family \
+    --test image_kernels_simd_contract \
+    --test image_resize || status=1
+  return "${status}"
+}
+
+run_ingest_custody_contracts() {
+  local status=0
+  cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-reference \
+    --test datagram_avc_reconstruction \
+    --test datagram_hevc_reconstruction \
+    --test datagram_hevc_recording_reconstruction \
+    --test datagram_recording_reconstruction \
+    --test file_import_retry_integrity_contract \
+    --test file_ingest_adapter_contract \
+    --test file_ingest_fault_contract \
+    --test file_ingest_parts_contract \
+    --test file_publication_parts_contract \
+    --test file_session_contract \
+    --test hevc_archive_read_contract \
+    --test hevc_archive_write_contract \
+    --test hevc_catalog_contract \
+    --test hevc_collection_contract \
+    --test hevc_recipe_authoring_contract \
+    --test hevc_reconstruction_operation \
+    --test hevc_recording_contract \
+    --test hevc_recording_recipe_contract \
+    --test historical_reconstruction || status=1
+  cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-reference \
+    --test http_check \
+    --test http_rgb_custody \
+    --test http_rgb_evidence_recording \
+    --test http_rgb_history_replay_contract \
+    --test http_rgb_recording \
+    --test http_rgb_replay \
+    --test ingest_gauntlet \
+    --test ingest_tuya_contract \
+    --test mjpeg_split_contract \
+    --test mjpeg_splitter_contract \
+    --test mock_model_contract \
+    --test native_preview_contract || status=1
+  cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-reference \
+    --test onvif_analytics_metadata_contract \
+    --test onvif_cleanup_attempt_custody \
+    --test onvif_control_custody \
+    --test onvif_control_deletion \
+    --test onvif_control_termination \
+    --test onvif_create_outcome_custody \
+    --test onvif_deletion_contract \
+    --test onvif_event_metadata_contract \
+    --test onvif_metadata_custody || status=1
+  return "${status}"
+}
+
 run_cli_bin_unittests() {
   local status=0
   cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-cli \
@@ -551,6 +678,10 @@ case "${STAGE}" in
   custody-coverage-contracts) run_custody_coverage_contracts ;;
   cli-analysis-contracts) run_cli_analysis_contracts ;;
   cli-bin-unittests) run_cli_bin_unittests ;;
+  cli-media-watch-contracts) run_cli_media_watch_contracts ;;
+  cli-sentinel-contracts) run_cli_sentinel_contracts ;;
+  adapter-kernel-contracts) run_adapter_kernel_contracts ;;
+  ingest-custody-contracts) run_ingest_custody_contracts ;;
   fmt-follow) run_fmt_follow ;;
   fmt-localization) run_fmt_localization ;;
   fmt-liveness) run_fmt_liveness ;;
@@ -567,7 +698,8 @@ case "${STAGE}" in
       run_agent_recordings run_authority_invariants run_cli_contracts \
       run_calibration_clock_ops run_jpeg_media \
       run_provision_contracts run_custody_coverage_contracts run_cli_analysis_contracts \
-      run_cli_bin_unittests \
+      run_cli_bin_unittests run_cli_media_watch_contracts run_cli_sentinel_contracts \
+      run_adapter_kernel_contracts run_ingest_custody_contracts \
       run_fmt_follow run_fmt_localization run_fmt_liveness run_fmt_dwell run_fmt_jpeg_media; do
       "$fn" || overall=1
     done
