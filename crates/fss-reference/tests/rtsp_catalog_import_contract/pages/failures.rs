@@ -135,8 +135,8 @@ fn all_page_and_window_work_is_admitted_before_the_first_corresponding_read() ->
     assert_eq!(insufficient_windows.used(), page_work);
     assert_eq!(
         io.call_count(SpoolIoCall::OpenRead),
-        4,
-        "only two catalog roots and indexes may be read"
+        10,
+        "only two catalog roots/indexes (4 objects) plus pre/member/post durable-record checks (6 records) may be read before window work"
     );
     assert!(io.is_read_only());
     assert_eq!(target_bytes(&fixture)?, before);
@@ -152,8 +152,8 @@ fn all_page_and_window_work_is_admitted_before_the_first_corresponding_read() ->
     assert_eq!(native_only.used(), page_work + window_work);
     assert_eq!(
         io.call_count(SpoolIoCall::OpenRead),
-        14,
-        "four catalog objects and ten native window objects"
+        24,
+        "two catalog pages (4 objects + 6 durable-record checks) and two native windows (10 objects + 4 durable-record checks)"
     );
     assert!(io.is_read_only());
     assert_eq!(target_bytes(&fixture)?, before);

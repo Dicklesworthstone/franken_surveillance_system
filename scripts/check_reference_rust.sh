@@ -659,6 +659,37 @@ run_rtpdump_campaign_contracts() {
   return "${status}"
 }
 
+run_recording_supervision_contracts() {
+  local status=0
+  cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-reference \
+    --test archive_pin_pipeline \
+    --test deployment_mission_lifecycle_contract \
+    --test deployment_supervision_orientation_contract \
+    --test fss_057_live_preview_fanout \
+    --test hevc_capture_contract \
+    --test hevc_recording_publication_contract \
+    --test http_history_watch_contract \
+    --test long_sentinel_contract \
+    --test onvif_authentication_contract || status=1
+  cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-reference \
+    --test onvif_recording_contract \
+    --test recording_clock_contract \
+    --test recording_replay_contract \
+    --test rtsp_catalog_import_contract \
+    --test rtsp_import_contract \
+    --test rtsp_keepalive_contract \
+    --test rtsp_payload_selection_streaming \
+    --test rtsp_replay_contract || status=1
+  return "${status}"
+}
+
+run_model_inference_contracts() {
+  cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-reference \
+    --test onnx_import_execution \
+    --test yolox_nano_conformance \
+    --test yolox_package_detect
+}
+
 run_cli_bin_unittests() {
   local status=0
   cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-cli \
@@ -910,6 +941,8 @@ case "${STAGE}" in
   rtsp-unifi-contracts) run_rtsp_unifi_contracts ;;
   deployment-archive-contracts) run_deployment_archive_contracts ;;
   rtpdump-campaign-contracts) run_rtpdump_campaign_contracts ;;
+  recording-supervision-contracts) run_recording_supervision_contracts ;;
+  model-inference-contracts) run_model_inference_contracts ;;
   fmt-follow) run_fmt_follow ;;
   fmt-localization) run_fmt_localization ;;
   fmt-liveness) run_fmt_liveness ;;
@@ -931,6 +964,7 @@ case "${STAGE}" in
       run_adapter_kernel_contracts run_ingest_custody_contracts \
       run_recording_rtpdump_contracts run_rtsp_unifi_contracts \
       run_deployment_archive_contracts run_rtpdump_campaign_contracts \
+      run_recording_supervision_contracts run_model_inference_contracts \
       run_fmt_follow run_fmt_localization run_fmt_liveness run_fmt_dwell run_fmt_jpeg_media; do
       "$fn" || overall=1
     done

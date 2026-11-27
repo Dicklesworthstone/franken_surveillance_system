@@ -208,27 +208,17 @@ fn fss_057_multi_client_bounded_fanout_and_slow_consumer_isolation() {
 
             let mut received = Vec::new();
             let mut offset = 0usize;
+            let mut chunk_t = t_cap + 55_000_000;
             while offset < payload.len() {
                 let slice = hub
-                    .offer_slice(
-                        &fast_v1,
-                        seq,
-                        offset,
-                        8,
-                        TimestampNs(t_cap + 55_000_000),
-                        &view_auth,
-                    )
+                    .offer_slice(&fast_v1, seq, offset, 8, TimestampNs(chunk_t), &view_auth)
                     .expect("offer");
+                chunk_t += 100_000;
                 let take = slice.len().min(6); // partial write tests unused-tail refund!
                 received.extend_from_slice(&slice[..take]);
-                hub.ack_write(
-                    &fast_v1,
-                    seq,
-                    take,
-                    TimestampNs(t_cap + 60_000_000),
-                    &view_auth,
-                )
-                .expect("ack");
+                hub.ack_write(&fast_v1, seq, take, TimestampNs(chunk_t), &view_auth)
+                    .expect("ack");
+                chunk_t += 100_000;
                 offset += take;
             }
             assert_eq!(received, payload);
