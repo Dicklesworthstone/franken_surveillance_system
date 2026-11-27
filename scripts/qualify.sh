@@ -376,11 +376,32 @@ policy_lane() {
   run e2e-harness-self-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_e2e_lib.py
   run e2e-validate-log-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_e2e_validate_log.py
   run e2e-supervised-child-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_supervised_child.py
+  run e2e-cap-exec-scalar-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_e2e_cap_exec_scalar.py
+  run e2e-cap-fixtures-h264-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_e2e_cap_fixtures_h264.py
+  run e2e-cap-fixtures-jpeg-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_e2e_cap_fixtures_jpeg.py
+  run e2e-cap-ingest-annexb-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_e2e_cap_ingest_annexb.py
+  run e2e-cap-ingest-mjpeg-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_e2e_cap_ingest_mjpeg.py
+  run e2e-cap-inspect-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_e2e_cap_inspect.py
+  run e2e-cap-twin-localization-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_e2e_cap_twin_localization.py
+  run qualify-lane-wiring-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_qualify_lane_wiring.py
   run e2e-selftest-via-runner env FSS_E2E_LOG_DIR="$RECEIPT_DIR/e2e-logs" bash scripts/e2e/run.sh scripts/e2e/selftest.sh
   run diff-check git diff --check
   run shell-syntax bash -n scripts/qualify.sh scripts/release_qualify.sh scripts/publish_to_github.sh \
     scripts/e2e/run.sh scripts/e2e/lib.sh scripts/e2e/selftest.sh \
-    scripts/lanes/custody.sh scripts/lanes/security.sh scripts/lanes/perf.sh \
+    scripts/e2e/cap_decode_jpeg.sh scripts/e2e/cap_decode_receipt.sh scripts/e2e/cap_doctor.sh \
+    scripts/e2e/cap_exec_activity_package.sh scripts/e2e/cap_exec_lab_scenario.sh scripts/e2e/cap_exec_receipt.sh \
+    scripts/e2e/cap_exec_scalar.sh scripts/e2e/cap_fixtures_h264.sh scripts/e2e/cap_fixtures_jpeg.sh \
+    scripts/e2e/cap_fixtures_rtsp.sh scripts/e2e/cap_geometry_visibility.sh scripts/e2e/cap_ingest_annexb.sh \
+    scripts/e2e/cap_ingest_file_session.sh scripts/e2e/cap_ingest_mjpeg.sh scripts/e2e/cap_ingest_rtp_continuity.sh \
+    scripts/e2e/cap_ingest_rtpdump.sh scripts/e2e/cap_inspect.sh scripts/e2e/cap_lab_crash_matrix.sh \
+    scripts/e2e/cap_lab_decode.sh scripts/e2e/cap_lab_geometry.sh scripts/e2e/cap_lab_ingest.sh \
+    scripts/e2e/cap_lab_no_private_stack.sh scripts/e2e/cap_lab_real_crates.sh scripts/e2e/cap_lab_rtsp_ingest.sh \
+    scripts/e2e/cap_pipeline.sh scripts/e2e/cap_reference_deployment.sh scripts/e2e/cap_rtsp_parser.sh \
+    scripts/e2e/cap_status.sh scripts/e2e/cap_twin_localization.sh \
+    scripts/lanes/adapter.sh scripts/lanes/agent.sh scripts/lanes/archive.sh \
+    scripts/lanes/custody.sh scripts/lanes/geometry.sh scripts/lanes/lab.sh \
+    scripts/lanes/media.sh scripts/lanes/model.sh scripts/lanes/privacy.sh \
+    scripts/lanes/security.sh scripts/lanes/threat.sh scripts/lanes/perf.sh \
     scripts/lanes/reference.sh scripts/lanes/native.sh \
     scripts/lanes/linux_native.sh scripts/lanes/macos_native.sh scripts/lanes/windows_native.sh
   run python-syntax env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 -m py_compile \
@@ -393,7 +414,12 @@ policy_lane() {
     scripts/lab_oracle_absence.py scripts/foreign_model_runtime_absence.py \
     scripts/capacity_check.py scripts/netseal_selftest.py \
     scripts/e2e/validate_log.py scripts/e2e/runner_verdict.py scripts/e2e/supervised_child.py \
-    tests/test_e2e_lib_fail_closed.py tests/test_supervised_child.py \
+    tests/test_e2e_lib.py tests/test_e2e_lib_fail_closed.py tests/test_e2e_validate_log.py \
+    tests/test_supervised_child.py tests/test_qualify_lane_wiring.py \
+    tests/test_e2e_cap_exec_scalar.py tests/test_e2e_cap_fixtures_h264.py \
+    tests/test_e2e_cap_fixtures_jpeg.py tests/test_e2e_cap_ingest_annexb.py \
+    tests/test_e2e_cap_ingest_mjpeg.py tests/test_e2e_cap_inspect.py \
+    tests/test_e2e_cap_twin_localization.py \
     tests/test_production_absence_gates.py tests/test_workflow_action_pins.py \
     tests/test_workflow_yaml_portable.py tests/test_capacity_check.py tests/test_netseal_selftest.py \
     tests/test_manifest_audit.py tests/test_stable_id_audit.py tests/test_release_artifacts.py \
