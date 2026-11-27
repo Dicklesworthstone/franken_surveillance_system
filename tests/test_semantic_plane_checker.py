@@ -1378,6 +1378,28 @@ pub fn sneaky_bridge(score: ExportedModelScore) -> EffectIntent {
             self.assertFalse(is_valid, "Cross-module pub type alias to ModelOutput must fail closed")
             self.assertIn(ERR_MODEL_OUTPUT_REACHES_EFFECT, [f.code for f in findings])
 
+    def test_inline_attribute_and_const_generic_impl_alias_edge_cases(self) -> None:
+        """Inline attributes on pub type aliases still fail closed; const-generic/attributed impl associated types are skipped."""
+        from semantic_plane_checker import extract_type_aliases
+
+        src_assoc = """
+#[cfg(test)] impl Foo { type Error = ModelManifestError; }
+impl<const N: usize> Bar<{ N + 1 }> {
+    type Error = ModelManifestError;
+}
+#[doc(hidden)] pub type SneakyModel = ModelOutput;
+#[allow(dead_code)] #[cfg(feature = "x")] pub(crate) type CrateModel = VlmOutput;
+"""
+        pub_aliases = extract_type_aliases(src_assoc, pub_only=True)
+        self.assertNotIn("Error", pub_aliases)
+        self.assertEqual(pub_aliases.get("SneakyModel"), "ModelOutput")
+        self.assertEqual(pub_aliases.get("CrateModel"), "VlmOutput")
+
+        all_aliases = extract_type_aliases(src_assoc, pub_only=False)
+        self.assertNotIn("Error", all_aliases)
+        self.assertEqual(all_aliases.get("SneakyModel"), "ModelOutput")
+        self.assertEqual(all_aliases.get("CrateModel"), "VlmOutput")
+
 
 if __name__ == "__main__":
     unittest.main()

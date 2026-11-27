@@ -1016,6 +1016,59 @@ def parse_all_generic_bounds(
 _TYPE_ALIAS_TOKEN_RE = re.compile(r"\b(?:impl|trait|type)\b|[;{}]")
 
 
+def _strip_leading_attributes(prefix: str) -> str:
+    """Strips zero or more leading Rust #[...] attributes from a declaration prefix."""
+    s = prefix.lstrip()
+    while s.startswith("#["):
+        depth = 0
+        end = -1
+        for idx in range(1, len(s)):
+            if s[idx] == "[":
+                depth += 1
+            elif s[idx] == "]":
+                depth -= 1
+                if depth == 0:
+                    end = idx + 1
+                    break
+        if end == -1:
+            break
+        s = s[end:].lstrip()
+    return s
+
+
+def _find_block_open_brace(masked: str, start: int) -> int:
+    """Finds the opening '{' of an impl/trait body, skipping nested <...>, (...), and [...]."""
+    n = len(masked)
+    angle = 0
+    paren = 0
+    bracket = 0
+    j = start
+    while j < n:
+        ch = masked[j]
+        if ch == "<":
+            angle += 1
+        elif ch == ">":
+            if j > 0 and masked[j - 1] in ("-", "="):
+                pass
+            elif angle > 0:
+                angle -= 1
+        elif ch == "(":
+            paren += 1
+        elif ch == ")":
+            paren = max(0, paren - 1)
+        elif ch == "[":
+            bracket += 1
+        elif ch == "]":
+            bracket = max(0, bracket - 1)
+        elif angle == 0 and paren == 0 and bracket == 0:
+            if ch == "{":
+                return j
+            if ch in (";", "}"):
+                return -1
+        j += 1
+    return -1
+
+
 def extract_type_aliases(content: str, pub_only: bool = False) -> dict[str, str]:
     """Extracts type aliases from Rust source code, skipping impl/trait associated types.
 
@@ -1032,7 +1085,7 @@ def extract_type_aliases(content: str, pub_only: bool = False) -> dict[str, str]
     aliases: dict[str, str] = {}
     brace_depth = 0
     skip_depths: list[int] = []
-    pending_assoc_block = False
+    pending_assoc_braces: set[int] = set()
     pos_floor = 0
     for m in _TYPE_ALIAS_TOKEN_RE.finditer(masked):
         i = m.start()
@@ -1041,9 +1094,9 @@ def extract_type_aliases(content: str, pub_only: bool = False) -> dict[str, str]
         tok = m.group(0)
         if tok == "{":
             brace_depth += 1
-            if pending_assoc_block:
+            if i in pending_assoc_braces:
+                pending_assoc_braces.discard(i)
                 skip_depths.append(brace_depth)
-                pending_assoc_block = False
             continue
         if tok == "}":
             if skip_depths and brace_depth <= skip_depths[-1]:
@@ -1051,24 +1104,26 @@ def extract_type_aliases(content: str, pub_only: bool = False) -> dict[str, str]
             brace_depth = max(0, brace_depth - 1)
             continue
         if tok == ";":
-            if pending_assoc_block:
-                pending_assoc_block = False
             continue
         if tok == "impl":
             line_start = masked.rfind("\n", 0, i)
             line_start = 0 if line_start == -1 else line_start + 1
-            prefix = masked[line_start:i].strip()
+            prefix = _strip_leading_attributes(masked[line_start:i].strip())
             if not prefix or re.fullmatch(r"unsafe", prefix):
-                pending_assoc_block = True
+                brace_pos = _find_block_open_brace(masked, i + 4)
+                if brace_pos != -1:
+                    pending_assoc_braces.add(brace_pos)
             continue
         if tok == "trait":
             line_start = masked.rfind("\n", 0, i)
             line_start = 0 if line_start == -1 else line_start + 1
-            prefix = masked[line_start:i].strip()
+            prefix = _strip_leading_attributes(masked[line_start:i].strip())
             if not prefix or re.fullmatch(
                 r"(?:pub(?:\([^\)]*\))?\s+)?(?:unsafe\s+)?", prefix + " "
             ):
-                pending_assoc_block = True
+                brace_pos = _find_block_open_brace(masked, i + 5)
+                if brace_pos != -1:
+                    pending_assoc_braces.add(brace_pos)
             continue
 
         # tok == "type"
@@ -1077,7 +1132,7 @@ def extract_type_aliases(content: str, pub_only: bool = False) -> dict[str, str]
 
         line_start = masked.rfind("\n", 0, i)
         line_start = 0 if line_start == -1 else line_start + 1
-        prefix = masked[line_start:i].strip()
+        prefix = _strip_leading_attributes(masked[line_start:i].strip())
         if pub_only:
             if not re.fullmatch(r"pub(?:\([^\)]*\))?", prefix):
                 continue
