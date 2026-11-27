@@ -20,6 +20,7 @@ use std::{
     net::Ipv4Addr,
     os::unix::net::UnixListener,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
 
@@ -57,17 +58,30 @@ fn request() -> Result<ipc_diagnostic::Request, ipc_diagnostic::Error> {
 struct TempSocketDir(PathBuf);
 impl TempSocketDir {
     fn new() -> io::Result<Self> {
+        static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
         // Unix domain socket paths must stay below SUN_LEN (108 bytes on Linux),
         // which long TMPDIR overrides (such as remote build sandboxes) can exceed.
-        let base = std::env::temp_dir();
-        let candidate = base.join(format!("fss-u-{}", std::process::id()));
-        let parent = if candidate.join("d.sock").as_os_str().len() < 100 {
-            candidate
-        } else {
-            Path::new("/tmp").join(format!("fss-u-{}", std::process::id()))
-        };
-        std::fs::create_dir(&parent)?;
-        Ok(Self(parent))
+        let pid = std::process::id();
+        let temp_root = std::env::temp_dir();
+        for _ in 0..64 {
+            let seq = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+            let name = format!("fss-u-{pid}-{seq}");
+            let candidate = temp_root.join(&name);
+            let parent = if candidate.join("d.sock").as_os_str().len() < 100 {
+                candidate
+            } else {
+                Path::new("/tmp").join(&name)
+            };
+            match std::fs::create_dir(&parent) {
+                Ok(()) => return Ok(Self(parent)),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "exhausted unique Unix socket test directory names",
+        ))
     }
 }
 impl Drop for TempSocketDir {

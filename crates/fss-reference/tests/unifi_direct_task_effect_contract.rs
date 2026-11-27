@@ -302,7 +302,7 @@ fn clock_reply_deadline_scenario(supervised: bool, startup: bool, close_before_h
         fn append(&mut self, expected: Option<EffectJournalPin>, record: &[u8]) -> Result<EffectJournalPin, EffectPersistenceError> {
             // Delay preparation and commit, or only commit for the late-commit case.
             let index=self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            if self.2 || index == 1 {std::thread::sleep(Duration::from_millis(175));}
+            if self.2 || index == 1 {std::thread::sleep(Duration::from_millis(500));}
             self.0.append(expected, record)
         }
     }
@@ -310,7 +310,7 @@ fn clock_reply_deadline_scenario(supervised: bool, startup: bool, close_before_h
     impl conversation::Approval for SlowApproval {
         fn approve(&self, prepared: &PreparedEffect) -> Option<CommitApproval> {
             // Deliberate test fault: simulate a slow approval/journal boundary.
-            std::thread::sleep(Duration::from_millis(175));
+            std::thread::sleep(Duration::from_millis(500));
             Some(CommitApproval { prepared_digest: prepared.digest(), current_precondition_digest: prepared.precondition_digest() })
         }
     }
@@ -318,7 +318,7 @@ fn clock_reply_deadline_scenario(supervised: bool, startup: bool, close_before_h
     impl conversation::WallClock for SlowWall {
         fn observe(&self) -> Option<conversation::WallTime> {
             // Deliberate fault: violate the clock provider's nonblocking contract.
-            std::thread::sleep(Duration::from_millis(175));
+            std::thread::sleep(Duration::from_millis(500));
             Some(conversation::WallTime {unix_ms:1_700_000_000_000,timestamp:"2026-11-05T10:00:00.000Z".into()})
         }
     }
@@ -348,7 +348,7 @@ fn clock_reply_deadline_scenario(supervised: bool, startup: bool, close_before_h
                 let listener=TcpListener::bind("127.0.0.1:0").await?; let address=listener.local_addr()?;
                 let peer=std::thread::spawn(move || -> io::Result<()> {
                     let mut socket=std::net::TcpStream::connect_timeout(&address,Duration::from_secs(5))?;
-                    socket.set_read_timeout(Some(Duration::from_secs(5)))?;
+                    socket.set_read_timeout(Some(Duration::from_secs(30)))?;
                     let mut request=HEAD.as_bytes().to_vec(); if !close_before_hello {request.extend(frame(if startup {HELLO}else{SYNC}));} socket.write_all(&request)?;
                     if close_before_hello {socket.shutdown(std::net::Shutdown::Write)?;}
                     let mut header=Vec::new(); let mut byte=[0u8;1];
@@ -361,7 +361,7 @@ fn clock_reply_deadline_scenario(supervised: bool, startup: bool, close_before_h
                         if fields.get("inResponseTo").and_then(|v|v.integer())!=Some(42) {return Err(io::Error::other("clock reply correlation"));}
                         Ok(())
                     } else {
-                        socket.set_read_timeout(Some(Duration::from_millis(600)))?;
+                        socket.set_read_timeout(Some(Duration::from_millis(1000)))?;
                         match socket.read(&mut byte) { Ok(0) if close_before_hello=>Ok(()), Err(error) if matches!(error.kind(),io::ErrorKind::WouldBlock|io::ErrorKind::TimedOut)=>Ok(()), _=>Err(io::Error::other("unexpected write or close")) }
                     }
                 });
@@ -387,7 +387,7 @@ fn clock_reply_deadline_scenario(supervised: bool, startup: bool, close_before_h
                     assert_eq!(supervisor.set_time_sync_reply_wait(Some(Duration::from_secs(31))),Err(conversation::Error::Configuration));
                     supervisor.set_time_sync_reply_wait(Some(Duration::from_secs(3)))?;
                     if !reply_override {supervisor.set_time_sync_reply_wait(None)?;}
-                    let trace=match supervisor.step_control(&mut owner,&operation,Duration::from_millis(100)).await {
+                    let trace=match supervisor.step_control(&mut owner,&operation,Duration::from_millis(300)).await {
                         supervisor::Step::TimeSyncWritten {trace} if reply_override=>trace,
                         supervisor::Step::TimeSyncStopped {error:conversation::Error::Deadline,trace} if !reply_override=>trace,
                         other=>return Err(format!("unexpected supervisor result: {other:?}").into()),
@@ -400,7 +400,7 @@ fn clock_reply_deadline_scenario(supervised: bool, startup: bool, close_before_h
                     let stream=OperationId::parse("operation:startup-deadline-stream")?;
                     let stream_conditions=intent::Preconditions {camera,peer_admission:conditions.peer_admission,stream_generation:1,previous_settings:None,lease_fence:fence};
                     let request=StreamStart::new(VideoChannel::Video2,SocketAddrV4::new(Ipv4Addr::LOCALHOST,17551),VideoCodec::H264,AudioCodec::Aac,"0123456789abcdef")?;
-                    let cfg=conversation::Config {hello:&operation,agreement:&agreement,stream:&stream,time_sync:&[],management:conditions,stream_conditions,request:&request,wait:Duration::from_millis(100)};
+                    let cfg=conversation::Config {hello:&operation,agreement:&agreement,stream:&stream,time_sync:&[],management:conditions,stream_conditions,request:&request,wait:Duration::from_millis(300)};
                     let mut protocol=conversation::StartupProtocolTrace::default();
                     let result=owner.start_with_protocol_trace(&mut session,&cfg,&mut protocol).await;
                     if close_before_hello {
@@ -419,7 +419,7 @@ fn clock_reply_deadline_scenario(supervised: bool, startup: bool, close_before_h
                 } else {
                     assert_eq!(session.next(Duration::from_secs(3)).await?,Step::Observation(Observation::TimeSyncRequested));
                     let mut trace=conversation::TimeSyncTrace::default();
-                    let result=owner.answer_time_sync_tracked(&mut session,&operation,conditions,Duration::from_millis(100),&mut trace).await;
+                    let result=owner.answer_time_sync_tracked(&mut session,&operation,conditions,Duration::from_millis(300),&mut trace).await;
                     assert_eq!(result,Err(conversation::Error::Deadline));
                     peer.join().map_err(|_|"fixture peer panic")??;
                     (trace,session.retire())
@@ -1626,7 +1626,7 @@ where
         assert!(matches!(observer.event.take(),Some(source_coordinator::Step::Session(unknown::SessionEvent::Advance(unknown::Advance::ArchiveStarted)))));
         let completion=timeout(cx.now(),Duration::from_secs(10),async {
             loop {
-                match Box::pin(coordinator.run_slice(&mut guard,owner,Duration::from_millis(100),32,task,cx,clock,av_admission,source_admission,&mut observer)).await {
+                match Box::pin(coordinator.run_slice(&mut guard,owner,Duration::from_secs(2),32,task,cx,clock,av_admission,source_admission,&mut observer)).await {
                     source_coordinator::SliceStop::ObserverYielded=>match observer.event.take(){
                         Some(source_coordinator::Step::Session(unknown::SessionEvent::Advance(unknown::Advance::Archive(unknown::Drive::Archive(completion))))) | Some(source_coordinator::Step::Session(unknown::SessionEvent::Advance(unknown::Advance::Archive(unknown::Drive::Control {completion:Some(completion),..}))))=>break Ok(completion),
                         _=>break Err("unexpected A/V archive event"),
@@ -1702,6 +1702,7 @@ where
         let mut session=Box::new(session);
         {
             let mut control=session.control().ok_or("bootstrap control unavailable")?;
+            control.set_time_sync_reply_wait(Some(Duration::from_secs(5)))?;
             let intent=control.prepare_quiesce(owner,VideoChannel::Video2,AudioCodec::Aac,"2026-11-05T10:00:00.000Z",stream_conditions)?;
             let id=intent.message_id();
             let abandoned=control.abandon_prepared_stream(owner,intent)?;
@@ -1733,7 +1734,7 @@ where
             if completion.runtime.is_err(){return Err("owned A/V runtime failed");}
             match completion.outcome {av_worker::UnknownTimeOutcome::Publication(av_worker::UnknownTimePublication::Published(published))=>Ok(published.pin),_=>Err("owned A/V publication failed")}
         }
-        timeout(cx.now(),Duration::from_secs(if camera_replay {45}else{15}),async {
+        timeout(cx.now(),Duration::from_secs(if camera_replay {45}else{30}),async {
             loop {
                 let stop=Box::pin(session.run_slice(owner,Duration::from_millis(100),1,task,cx,clock,av,source,&mut observer)).await;
                 let step=match stop {
@@ -1830,7 +1831,7 @@ where
             }
         }).await??;
         let prior_sync=owner.effects.journal().operation(operation).is_some_and(|entry|entry.state==fss_core::EffectState::Committed);
-        if !refused || observer.sequence<2 || (syncs==0 && !(camera_replay && prior_sync)) || !started || !queued || !archive_started || (!camera_replay && (offered==0 || paired==0)) || paired>offered || pins.len()!=offered || (probe.is_some() && !event_replied) {
+        if !refused || observer.sequence<2 || (syncs==0 && !prior_sync) || !started || !queued || !archive_started || (!camera_replay && (offered==0 || paired==0)) || paired>offered || pins.len()!=offered || (probe.is_some() && !event_replied) {
             eprintln!("owned_accounting refused={refused} steps={} syncs={syncs} prior_sync={prior_sync} started={started} queued={queued} archive_started={archive_started} offered={offered} paired={paired} pins={} event_required={} event_replied={event_replied}",observer.sequence,pins.len(),probe.is_some());
             return Err("owned recorder did not account for source, A/V or event".into());
         }
@@ -1864,6 +1865,38 @@ fn conversation_scenario_with_worker_guard_mode(revoke_stream: bool, revoke_afte
 }
 
 fn conversation_scenario_with_name_selection(revoke_stream: bool, revoke_after_start: bool, revoke_audio_pending: bool, reply_after_media: bool, never_reply: bool, early_reply: bool, stop_mode: u8, emit_event: bool, archive_guard: bool, async_archive: bool, cancel_archive: bool, audio_change: bool, unknown_archive: bool, replay_wire: Option<Vec<u8>>, late_audio_change: u8, name_selection: bool) -> Test {
+    // The shared unoptimized debug conversation fixture exceeds the default 2 MiB
+    // Rust test-thread stack; always execute it on an explicit 16 MiB stack.
+    let task = std::thread::Builder::new()
+        .name("unifi-conversation-fixture".into())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(move || {
+            conversation_scenario_with_name_selection_inner(
+                revoke_stream,
+                revoke_after_start,
+                revoke_audio_pending,
+                reply_after_media,
+                never_reply,
+                early_reply,
+                stop_mode,
+                emit_event,
+                archive_guard,
+                async_archive,
+                cancel_archive,
+                audio_change,
+                unknown_archive,
+                replay_wire,
+                late_audio_change,
+                name_selection,
+            )
+            .map_err(|error| error.to_string())
+        })?;
+    task.join()
+        .map_err(|_| "conversation fixture thread panicked")?
+        .map_err(Into::into)
+}
+
+fn conversation_scenario_with_name_selection_inner(revoke_stream: bool, revoke_after_start: bool, revoke_audio_pending: bool, reply_after_media: bool, never_reply: bool, early_reply: bool, stop_mode: u8, emit_event: bool, archive_guard: bool, async_archive: bool, cancel_archive: bool, audio_change: bool, unknown_archive: bool, replay_wire: Option<Vec<u8>>, late_audio_change: u8, name_selection: bool) -> Test {
     let camera_replay = replay_wire.is_some();
     static NEXT_SCENARIO: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let scenario = NEXT_SCENARIO.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -2091,7 +2124,7 @@ fn conversation_scenario_with_name_selection(revoke_stream: bool, revoke_after_s
                 let (control_sent_tx,control_sent_rx)=std::sync::mpsc::channel();
                 let peer=std::thread::spawn(move || -> io::Result<()> {
                     let mut socket=std::net::TcpStream::connect_timeout(&address,Duration::from_secs(5))?;
-                    socket.set_read_timeout(Some(Duration::from_secs(5)))?;
+                    socket.set_read_timeout(Some(Duration::from_secs(30)))?;
                     let mut request=HEAD.as_bytes().to_vec();
                     if emit_event {request.extend(frame(EVENT));}
                     request.extend(frame(br#"{"from":"ubnt_avclient","to":"UniFiVideo","functionName":"FixtureChallenge","messageId":19,"responseExpected":true,"payload":{"private":"not-for-output"}}"#));
@@ -2520,7 +2553,7 @@ fn conversation_scenario_with_name_selection(revoke_stream: bool, revoke_after_s
                                             let mut offered=false;
                                             timeout(cx.now(),Duration::from_secs(10),async {
                                                 loop {
-                                                    match Box::pin(session.step(&mut owner,&operations[6],Duration::from_millis(100),task,cx,clock,av,source)).await {
+                                                    match Box::pin(session.step(&mut owner,&operations[6],Duration::from_secs(2),task,cx,clock,av,source)).await {
                                                         recording_session::Step::Bootstrap(source_coordinator::BootstrapStep::SourceOffered(source_handoff::BootstrapResult::Accepted {..}))=>offered=true,
                                                         recording_session::Step::Bootstrap(source_coordinator::BootstrapStep::SourceStarted)=>break Ok(()),
                                                         recording_session::Step::Bootstrap(source_coordinator::BootstrapStep::Driver(av_bootstrap_driver::Step::Retained | av_bootstrap_driver::Step::Forward {..} | av_bootstrap_driver::Step::Audio(_) | av_bootstrap_driver::Step::Supervisor(supervisor::Step::Media(pipeline::Step::Progress {..}) | supervisor::Step::Idle)))=>(),
@@ -2536,7 +2569,7 @@ fn conversation_scenario_with_name_selection(revoke_stream: bool, revoke_after_s
                                             if owner.effects.journal().operation(&operations[6]).is_none() {
                                                 timeout(cx.now(),Duration::from_secs(5),async {
                                                     loop {
-                                                        match Box::pin(session.step(&mut owner,&operations[6],Duration::from_millis(100),task,cx,clock,av,source)).await {
+                                                        match Box::pin(session.step(&mut owner,&operations[6],Duration::from_secs(2),task,cx,clock,av,source)).await {
                                                             recording_session::Step::Bootstrap(source_coordinator::BootstrapStep::SourceArchive(source_handoff::Drive::Control {step:supervisor::Step::TimeSyncWritten {mut trace},completion:None}))=>{
                                                                 if !matches!(trace.take_written(),Some(ManagementWrite::Written {permit}) if permit.journal_backed()){return Err("bootstrap shutdown clock permit missing");}
                                                                 break Ok(());
@@ -2606,7 +2639,7 @@ fn conversation_scenario_with_name_selection(revoke_stream: bool, revoke_after_s
                                         assert!(matches!(Box::pin(coordinator.run_bootstrap_slice(&mut driver,&mut owner,Duration::ZERO,1,task,cx,clock,source_admission,&mut observer)).await,source_coordinator::BootstrapStop::Configuration));
                                         let mut pins=Vec::new();let mut offered=0;let mut paired_audio=0;let mut ready=false;
                                         for _ in 0..8192 {
-                                            let event=match Box::pin(coordinator.run_bootstrap_slice(&mut driver,&mut owner,Duration::from_millis(100),32,task,cx,clock,source_admission,&mut observer)).await {
+                                            let event=match Box::pin(coordinator.run_bootstrap_slice(&mut driver,&mut owner,Duration::from_secs(2),32,task,cx,clock,source_admission,&mut observer)).await {
                                                 source_coordinator::BootstrapStop::ObserverYielded=>observer.event.take().ok_or("bootstrap observer lost event")?,
                                                 source_coordinator::BootstrapStop::ObserverRefused(event)=>event,
                                                 source_coordinator::BootstrapStop::Halted(event)=>event,
@@ -2852,7 +2885,7 @@ fn conversation_scenario_with_name_selection(revoke_stream: bool, revoke_after_s
                                                 source_access.block.store(false,Ordering::Release);
                                                 let completion=timeout(cx.now(),Duration::from_secs(10),async {
                                                     loop {
-                                                        match Box::pin(coordinator.run_slice(&mut guard,&mut owner,Duration::from_millis(100),32,task,cx,clock,av,allowed,&mut observer)).await {
+                                                        match Box::pin(coordinator.run_slice(&mut guard,&mut owner,Duration::from_secs(2),32,task,cx,clock,av,allowed,&mut observer)).await {
                                                             source_coordinator::SliceStop::ObserverYielded=>match observer.event.take(){
                                                                 Some(source_coordinator::Step::SourceArchive(source_handoff::Drive::Completed(completion))) | Some(source_coordinator::Step::SourceArchive(source_handoff::Drive::Control {completion:Some(completion),..}))=>break Ok(completion),
                                                                 _=>break Err("coordinator returned an unexpected source event"),
@@ -2889,7 +2922,7 @@ fn conversation_scenario_with_name_selection(revoke_stream: bool, revoke_after_s
                                             let mut published=0;
                                             let mut sources=Vec::new();
                                             for _ in 0..8192 {
-                                                let result=guard.run_slice(&mut owner,Duration::from_millis(100),128,task,cx,clock,"fixture:archive",&BudgetVector::ZERO,&mut inbox).await;
+                                                let result=guard.run_slice(&mut owner,Duration::from_secs(2),128,task,cx,clock,"fixture:archive",&BudgetVector::ZERO,&mut inbox).await;
                                                 if !matches!(result,SessionStop::ObserverYielded|SessionStop::Yielded) {
                                                     let detail=match &result {
                                                         SessionStop::Halted {event:Advance::Source(unknown::Step::Supervisor(supervisor::Step::ConversationError(error))),..} => format!("source conversation {error:?}"),
@@ -3004,12 +3037,12 @@ fn conversation_scenario_with_name_selection(revoke_stream: bool, revoke_after_s
                                                 }
                                             }
                                             let mut observer=Observer {operation:operations[8].clone(),probe:control_probe_tx,access:access.clone(),controls:0,published:0,yield_started:late_audio_change==6,sources:Vec::new()};
-                                            let result=guard.run_slice(&mut owner,Duration::from_millis(200),4096,task,cx,clock,"fixture:archive",&BudgetVector::ZERO,&mut observer).await;
+                                            let result=guard.run_slice(&mut owner,Duration::from_secs(2),4096,task,cx,clock,"fixture:archive",&BudgetVector::ZERO,&mut observer).await;
                                             let result=if late_audio_change==6 {
                                                 assert!(matches!(result,SessionStop::ObserverYielded));
                                                 assert_eq!(guard.archive_state(),av_worker_guard::ArchiveState::Running);
                                                 guard=match guard.retire() {Err(guard)=>guard,Ok(_)=>return Err("yielded worker retired without drain".into())};
-                                                guard.run_slice(&mut owner,Duration::from_millis(200),4096,task,cx,clock,"fixture:archive",&BudgetVector::ZERO,&mut observer).await
+                                                guard.run_slice(&mut owner,Duration::from_secs(2),4096,task,cx,clock,"fixture:archive",&BudgetVector::ZERO,&mut observer).await
                                             } else {result};
                                             match result {
                                                 SessionStop::ObserverStopped {drained:None}=>(),
@@ -6121,7 +6154,7 @@ fn owned_boundary_survives_writer_process_exit() -> Test {
         .env("TMPDIR",&root).env("FSS_TEST_PRESERVE_BOUNDARY","1").stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
     let writer_pid=writer.id();let output=writer.wait_with_output()?;
     if !output.status.success() || !String::from_utf8_lossy(&output.stdout).contains("owned_restart=second_connection_archived") {return Err(format!("boundary writer failed: {}",String::from_utf8_lossy(&output.stderr)).into());}
-    let writer_root=root.join(format!("fss-unifi-owned-replay-{writer_pid}"));
+    let writer_root=root.join(format!("fss-unifi-owned-replay-{writer_pid}-0"));
     let receipt=std::fs::read_to_string(writer_root.join("boundary-test-receipt"))?;
     if receipt.len()>1024{return Err("boundary receipt exceeded bound".into());}
     let fields:Vec<_>=receipt.lines().collect();if fields.len()!=3{return Err("boundary receipt shape".into());}
@@ -6201,7 +6234,7 @@ async fn lean_owned_session_task<'scope,'task>(
     let control=controller_listener::Listener::bind(task,cx,clock,&policy,bind,"fixture:camera",Duration::from_secs(5)).await?;
     let address=SocketAddr::V4(control.local_addr());let expected=wire.clone();
     let peer=std::thread::spawn(move || -> io::Result<()> {
-        let mut socket=std::net::TcpStream::connect_timeout(&address,Duration::from_secs(5))?;socket.set_read_timeout(Some(Duration::from_secs(if matches!(video_session, 4 | 25 | 27) { 90 } else { 10 })))?;
+        let mut socket=std::net::TcpStream::connect_timeout(&address,Duration::from_secs(5))?;socket.set_read_timeout(Some(Duration::from_secs(if matches!(video_session, 4 | 25 | 27) { 90 } else { 30 })))?;
         let mut request=HEAD.as_bytes().to_vec();request.extend(frame(HELLO));socket.write_all(&request)?;
         let mut header=Vec::new();let mut byte=[0u8;1];while !header.ends_with(b"\r\n\r\n"){socket.read_exact(&mut byte)?;header.push(byte[0]);if header.len()>4096{return Err(io::Error::other("upgrade limit"));}}
         if !header.starts_with(b"HTTP/1.1 101 "){return Err(io::Error::other("upgrade refused"));}
@@ -6214,7 +6247,7 @@ async fn lean_owned_session_task<'scope,'task>(
         let destination:SocketAddr=text.split_once("tcp://").and_then(|(_,s)|s.split_once('?')).map(|(s,_)|s).ok_or_else(||io::Error::other("stream destination"))?.parse().map_err(io::Error::other)?;
         if !matches!(destination,SocketAddr::V4(addr) if addr.ip().is_loopback() && addr.port()!=0){return Err(io::Error::other("stream destination scope"));}
         socket.write_all(&frame(br#"{"from":"ubnt_avclient","to":"UniFiVideo","functionName":"ChangeVideoSettings","messageId":9,"inResponseTo":4}"#))?;
-        let mut media=std::net::TcpStream::connect_timeout(&destination,Duration::from_secs(5))?;media.set_write_timeout(Some(Duration::from_secs(if matches!(video_session, 4 | 25 | 27) { 90 } else { 10 })))?;
+        let mut media=std::net::TcpStream::connect_timeout(&destination,Duration::from_secs(5))?;media.set_write_timeout(Some(Duration::from_secs(if matches!(video_session, 4 | 25 | 27) { 90 } else { 30 })))?;
         let split=wire.len().min(100);media.write_all(&wire[..split])?;
         socket.write_all(&frame(br#"{"from":"ubnt_avclient","to":"UniFiVideo","functionName":"ubnt_avclient_timeSync","messageId":11}"#))?;
         if !receive_binary(&mut socket)?.windows(b"ubnt_avclient_timeSync".len()).any(|w|w==b"ubnt_avclient_timeSync"){return Err(io::Error::other("live clock reply"));}

@@ -732,6 +732,7 @@ run_loopback_rtsp_unifi_contracts() {
     --test unifi_direct_pipeline_audio_contract \
     --test unifi_direct_receive_contract \
     --test unifi_direct_recording_live \
+    --test unifi_direct_task_effect_contract \
     --test unifi_direct_upgrade_contract || status=1
   return "${status}"
 }
