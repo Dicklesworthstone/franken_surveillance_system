@@ -27,8 +27,36 @@ sys.path.insert(0, str(ROOT / "scripts" / "e2e"))
 from validate_log import validate_file  # noqa: E402
 
 
+TWIN_ROSTER = (
+    "twin_raw_brown_luma_q100",
+    "twin_raw_brown_luma_qfix",
+    "twin_pinhole_rotated_q100",
+    "twin_refusal_custody_and_basis_tamper",
+    "twin_refusal_exposure_grid_domain_calibration",
+    "twin_refusal_budget_and_cancel",
+    "twin_archive_roundtrip_and_determinism",
+)
+
+
 def cap(payload: dict) -> str:
     return "'" + json.dumps(payload, separators=(",", ":")) + "'"
+
+
+def cap_lines(steps: tuple[str, ...]) -> str:
+    return "\n".join(
+        "    echo CAPLOG "
+        + cap(
+            {
+                "step": step,
+                "verdict": "pass",
+                "exit": 0,
+                "duration_ms": 1,
+                "expected": {"ok": True},
+                "observed": {"ok": True},
+            }
+        )
+        for step in steps
+    )
 
 
 class TestE2eCapTwinLocalization(unittest.TestCase):
@@ -42,16 +70,8 @@ class TestE2eCapTwinLocalization(unittest.TestCase):
         self.log_dir.mkdir()
         self.calls_file = self.tmp_path / "stub_calls.txt"
 
-        cap_pass = cap(
-            {
-                "step": "twin_raw_brown_luma_q100",
-                "verdict": "pass",
-                "exit": 0,
-                "duration_ms": 1,
-                "expected": {"pose_within_tol": True},
-                "observed": {"pose_within_tol": True},
-            }
-        )
+        cap_pass = cap_lines(TWIN_ROSTER)
+        cap_partial = cap_lines(TWIN_ROSTER[:-1])
         cap_fail = cap(
             {
                 "step": "twin_raw_brown_luma_q100",
@@ -68,8 +88,13 @@ class TestE2eCapTwinLocalization(unittest.TestCase):
 echo "$@" >> "{self.calls_file}"
 case "${{STUB_MODE:-pass}}" in
   pass)
-    echo CAPLOG {cap_pass}
+{cap_pass}
     printf "test result: ok. 35 passed\\n"
+    exit 0
+    ;;
+  partialroster)
+{cap_partial}
+    printf "test result: ok. 34 passed\\n"
     exit 0
     ;;
   failverdict)
@@ -102,7 +127,7 @@ esac
             env=env,
             capture_output=True,
             text=True,
-            timeout=60,
+            timeout=180,
         )
 
     def read_latest_log(self) -> list[dict]:
@@ -171,6 +196,13 @@ esac
         s_no = next(r for r in recs_no if r.get("step") == "summary")
         self.assertEqual(s_no["verdict"], "fail")
         self.assertIn("no_caplog_emitted", s_no["run_failures"])
+
+        proc_partial = self.run_script({"STUB_MODE": "partialroster"})
+        self.assertNotEqual(proc_partial.returncode, 0, "partial roster must fail closed")
+        recs_partial = self.read_latest_log()
+        s_partial = next(r for r in recs_partial if r.get("step") == "summary")
+        self.assertEqual(s_partial["verdict"], "fail")
+        self.assertIn(f"{TWIN_ROSTER[-1]}:missing_from_roster", s_partial["failures"])
 
 
 if __name__ == "__main__":

@@ -70,5 +70,17 @@ PY
 e2e_step "twin_fixture_verify" -- verify_twin_fixtures
 e2e_expect_exit "twin_fixture_verify" 0
 
+_CAP_TWIN_ROSTER=(
+    twin_raw_brown_luma_q100
+    twin_raw_brown_luma_qfix
+    twin_pinhole_rotated_q100
+    twin_refusal_custody_and_basis_tamper
+    twin_refusal_exposure_grid_domain_calibration
+    twin_refusal_budget_and_cancel
+    twin_archive_roundtrip_and_determinism
+)
+FSS_EXPECTED_ROSTER="$(IFS=,; printf '%s' "${_CAP_TWIN_ROSTER[*]}")"
+export FSS_EXPECTED_ROSTER
+
 e2e_cargo_test "fss-reference" "recorded_twin_localization_contract"
 e2e_summary

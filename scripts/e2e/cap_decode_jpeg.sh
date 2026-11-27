@@ -77,8 +77,15 @@ BROWN_LUMA_SHA256 = "5843ec0250942b9ca4ec0fe68ce80289aa60eaa5d796c6c388a71a59f04
 if not os.path.isfile(man_path):
     sys.stderr.write(f"missing JPEG fixture manifest: {man_path}\n")
     sys.exit(1)
-with open(man_path, "r", encoding="utf-8") as fh:
-    man = json.load(fh, object_pairs_hook=unique_keys)
+try:
+    with open(man_path, "r", encoding="utf-8") as fh:
+        man = json.load(fh, object_pairs_hook=unique_keys)
+except (json.JSONDecodeError, ValueError, OSError) as exc:
+    sys.stderr.write(f"invalid JPEG fixture manifest {man_path}: {exc}\n")
+    sys.exit(1)
+if not isinstance(man, dict):
+    sys.stderr.write(f"invalid JPEG fixture manifest root (expected object): {type(man).__name__}\n")
+    sys.exit(1)
 if not os.path.isfile(brown_path):
     sys.stderr.write(f"missing brown_luma_96x96.gray reference: {brown_path}\n")
     sys.exit(1)
@@ -176,6 +183,31 @@ if command -v djpeg >/dev/null 2>&1; then
 else
     e2e_skip "lab_oracle_djpeg" "djpeg not found in PATH"
 fi
+
+_CAP_DECODE_JPEG_ROSTER=(
+    decode_gray_16x16_flat
+    decode_gray_16x16_gradient
+    decode_gray_33x17_checkerboard
+    decode_brown_luma_q100
+    decode_brown_luma_qfix
+    decode_rgb_16x16_flat_444
+    decode_rgb_16x16_gradient_420
+    decode_rgb_33x17_checkerboard_420
+    decode_rgb_64x48_colorbars_420
+    decode_rgb_64x48_colorbars_444
+    decode_rgb_64x48_colorbars_422
+    decode_rgb_64x48_restart_ri5
+    decode_rgb_64x48_app_com_ffd9
+    decode_idct_basis_reference
+    decode_rgb_33x17_luma
+    decode_neg_invalid_header
+    decode_neg_limits
+    decode_neg_unsupported_processes
+    decode_neg_truncation_128
+    decode_neg_fuzz_10k
+)
+FSS_EXPECTED_ROSTER="$(IFS=,; printf '%s' "${_CAP_DECODE_JPEG_ROSTER[*]}")"
+export FSS_EXPECTED_ROSTER
 
 e2e_cargo_test "fss-reference" "decode_jpeg_contract"
 e2e_summary

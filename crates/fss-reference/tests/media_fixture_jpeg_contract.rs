@@ -103,7 +103,10 @@ fn blank_rust_comments_and_literals(source: &str) -> String {
             continue;
         }
         // Raw string literals (`r"..."`, `r#"..."#`, `br#"..."#`, `cr#"..."#`).
-        let raw_r_pos = if b == b'r' {
+        let prev_ident = i > 0 && is_ident_byte(bytes[i - 1]);
+        let raw_r_pos = if prev_ident {
+            None
+        } else if b == b'r' {
             Some(i)
         } else if (b == b'b' || b == b'c') && i + 1 < bytes.len() && bytes[i + 1] == b'r' {
             Some(i + 1)
@@ -144,7 +147,7 @@ fn blank_rust_comments_and_literals(source: &str) -> String {
         // without misclassifying Rust lifetimes (`'a`, `'static`).
         let quote_pos = if b == b'\'' {
             Some(i)
-        } else if b == b'b' && i + 1 < bytes.len() && bytes[i + 1] == b'\'' {
+        } else if !prev_ident && b == b'b' && i + 1 < bytes.len() && bytes[i + 1] == b'\'' {
             Some(i + 1)
         } else {
             None
@@ -193,74 +196,122 @@ fn blank_rust_comments_and_literals(source: &str) -> String {
     String::from_utf8(code).unwrap_or_default()
 }
 
-fn strip_cfg_test_prefix(trimmed: &str) -> Option<&str> {
-    let rest = trimmed.strip_prefix("#[")?.trim_start();
-    let rest = rest.strip_prefix("cfg")?.trim_start();
-    let rest = rest.strip_prefix('(')?.trim_start();
-    let rest = rest.strip_prefix("test")?.trim_start();
-    let rest = rest.strip_prefix(')')?.trim_start();
-    rest.strip_prefix(']')
+fn skip_ws(bytes: &[u8], mut i: usize) -> usize {
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    i
+}
+
+fn match_cfg_test_attr(bytes: &[u8], start: usize) -> Option<usize> {
+    if bytes.get(start) != Some(&b'#') || bytes.get(start + 1) != Some(&b'[') {
+        return None;
+    }
+    let mut i = skip_ws(bytes, start + 2);
+    if !bytes.get(i..)?.starts_with(b"cfg") {
+        return None;
+    }
+    i += 3;
+    if bytes.get(i).is_some_and(|&b| is_ident_byte(b)) {
+        return None;
+    }
+    i = skip_ws(bytes, i);
+    if bytes.get(i) != Some(&b'(') {
+        return None;
+    }
+    i = skip_ws(bytes, i + 1);
+    if !bytes.get(i..)?.starts_with(b"test") {
+        return None;
+    }
+    i += 4;
+    if bytes.get(i).is_some_and(|&b| is_ident_byte(b)) {
+        return None;
+    }
+    i = skip_ws(bytes, i);
+    if bytes.get(i) != Some(&b')') {
+        return None;
+    }
+    i = skip_ws(bytes, i + 1);
+    if bytes.get(i) != Some(&b']') {
+        return None;
+    }
+    Some(i + 1)
+}
+
+fn blank_range_keep_newlines(out: &mut [u8], start: usize, end: usize) {
+    for b in &mut out[start..end] {
+        if *b != b'\n' {
+            *b = b' ';
+        }
+    }
 }
 
 fn strip_cfg_test_items(cleaned: &str) -> String {
-    // Runs on comment- and literal-blanked code, so every `{` / `}` is a real code brace
+    // Runs on comment- and literal-blanked code, so every delimiter is real Rust syntax
     // and comments/raw strings can never smuggle a fake `#[cfg(test)]` attribute.
-    let mut non_test_lines: Vec<String> = Vec::new();
-    let mut in_cfg_test = false;
-    let mut waiting_cfg_test_item = false;
-    let mut cfg_test_depth = 0usize;
-    for line in cleaned.lines() {
-        let trimmed = line.trim();
-        if in_cfg_test {
-            let opens = trimmed.bytes().filter(|&b| b == b'{').count();
-            let closes = trimmed.bytes().filter(|&b| b == b'}').count();
-            cfg_test_depth = cfg_test_depth.saturating_add(opens).saturating_sub(closes);
-            if cfg_test_depth == 0 {
-                in_cfg_test = false;
-            }
-            non_test_lines.push(String::new());
+    // Scans byte-by-byte and stops at the exact item terminator (`}` or `;`), so trailing
+    // production code on the same line after a `#[cfg(test)]` item is never swallowed.
+    let bytes = cleaned.as_bytes();
+    let mut out = bytes.to_vec();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let Some(attr_end) = match_cfg_test_attr(bytes, i) else {
+            i += 1;
             continue;
-        }
-        if waiting_cfg_test_item {
-            let opens = trimmed.bytes().filter(|&b| b == b'{').count();
-            let closes = trimmed.bytes().filter(|&b| b == b'}').count();
-            if opens > 0 {
-                cfg_test_depth = opens.saturating_sub(closes);
-                waiting_cfg_test_item = false;
-                if cfg_test_depth > 0 {
-                    in_cfg_test = true;
+        };
+        let mut j = attr_end;
+        // Skip any stacked outer attributes attached to the same `#[cfg(test)]` item.
+        loop {
+            j = skip_ws(bytes, j);
+            if bytes.get(j) == Some(&b'#') && bytes.get(j + 1) == Some(&b'[') {
+                j += 2;
+                let mut depth = 1usize;
+                while j < bytes.len() && depth > 0 {
+                    match bytes[j] {
+                        b'[' => depth += 1,
+                        b']' => depth -= 1,
+                        _ => {}
+                    }
+                    j += 1;
                 }
-                non_test_lines.push(String::new());
                 continue;
             }
-            if trimmed.ends_with(';') {
-                waiting_cfg_test_item = false;
-            }
-            non_test_lines.push(String::new());
-            continue;
+            break;
         }
-        if let Some(rest_after_cfg) = strip_cfg_test_prefix(trimmed) {
-            let rest = rest_after_cfg.trim();
-            if rest.is_empty() {
-                waiting_cfg_test_item = true;
-            } else {
-                let opens = rest.bytes().filter(|&b| b == b'{').count();
-                let closes = rest.bytes().filter(|&b| b == b'}').count();
-                if opens > 0 {
-                    cfg_test_depth = opens.saturating_sub(closes);
-                    if cfg_test_depth > 0 {
-                        in_cfg_test = true;
+        // Scan the single item governed by `#[cfg(test)]` up to its exact terminator.
+        let mut paren_depth = 0usize;
+        let mut bracket_depth = 0usize;
+        let mut brace_depth = 0usize;
+        while j < bytes.len() {
+            match bytes[j] {
+                b'(' => paren_depth += 1,
+                b')' => paren_depth = paren_depth.saturating_sub(1),
+                b'[' => bracket_depth += 1,
+                b']' => bracket_depth = bracket_depth.saturating_sub(1),
+                b'{' => brace_depth += 1,
+                b'}' => {
+                    brace_depth = brace_depth.saturating_sub(1);
+                    if paren_depth == 0 && bracket_depth == 0 && brace_depth == 0 {
+                        j += 1;
+                        let after_ws = skip_ws(bytes, j);
+                        if bytes.get(after_ws) == Some(&b';') {
+                            j = after_ws + 1;
+                        }
+                        break;
                     }
-                } else if !rest.ends_with(';') {
-                    waiting_cfg_test_item = true;
                 }
+                b';' if paren_depth == 0 && bracket_depth == 0 && brace_depth == 0 => {
+                    j += 1;
+                    break;
+                }
+                _ => {}
             }
-            non_test_lines.push(String::new());
-            continue;
+            j += 1;
         }
-        non_test_lines.push(line.to_string());
+        blank_range_keep_newlines(&mut out, i, j);
+        i = j;
     }
-    non_test_lines.join("\n")
+    String::from_utf8(out).unwrap_or_default()
 }
 
 fn find_matching_brace(s: &str) -> Option<usize> {
@@ -516,6 +567,54 @@ fn test_no_production_consumer_guard() -> Result<(), Box<dyn Error>> {
         )
         .is_empty(),
         "cfg(test) generator imports must remain permitted even with raw-string braces"
+    );
+    assert!(
+        !find_production_media_fixture_violations(
+            "#[cfg(test)] mod t { } use crate::media_fixture::jpeg::generate_all_jpeg_fixtures;",
+            false,
+        )
+        .is_empty(),
+        "same-line production import after inline cfg(test) module must be rejected"
+    );
+    assert!(
+        !find_production_media_fixture_violations(
+            "#[cfg(test)] use std::fmt; use crate::media_fixture::jpeg::generate_all_jpeg_fixtures;",
+            false,
+        )
+        .is_empty(),
+        "same-line production import after inline cfg(test) use must be rejected"
+    );
+    assert!(
+        !find_production_media_fixture_violations(
+            "#[cfg(test)]\nmod tests {\n    use crate::media_fixture::jpeg::generate_all_jpeg_fixtures;\n} use crate::media_fixture::jpeg::brown_luma_96x96;",
+            false,
+        )
+        .is_empty(),
+        "production import trailing on cfg(test) closing-brace line must be rejected"
+    );
+    assert!(
+        find_production_media_fixture_violations(
+            "#[cfg(test)]\n#[allow(dead_code)]\nmod tests {\n    use crate::media_fixture::jpeg::generate_all_jpeg_fixtures;\n}",
+            false,
+        )
+        .is_empty(),
+        "cfg(test) module with stacked outer attributes must remain permitted"
+    );
+    assert!(
+        find_production_media_fixture_violations(
+            "#[cfg(test)] use crate::media_fixture::jpeg::{encode_jpeg, generate_all_jpeg_fixtures};",
+            false,
+        )
+        .is_empty(),
+        "cfg(test) grouped use import must remain permitted"
+    );
+    assert!(
+        !find_production_media_fixture_violations(
+            "#[cfg(test)]\n#[allow(dead_code)]\nmod tests { fn ok() {} }\nuse crate::media_fixture::jpeg::generate_all_jpeg_fixtures;",
+            false,
+        )
+        .is_empty(),
+        "production import after stacked-attribute cfg(test) module must be rejected"
     );
 
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));

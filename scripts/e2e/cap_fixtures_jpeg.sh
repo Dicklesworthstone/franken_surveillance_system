@@ -43,8 +43,15 @@ def unique_keys(pairs):
 if not os.path.isfile(man_path):
     sys.stderr.write(f"missing JPEG fixture manifest: {man_path}\n")
     sys.exit(1)
-with open(man_path, "r", encoding="utf-8") as fh:
-    man = json.load(fh, object_pairs_hook=unique_keys)
+try:
+    with open(man_path, "r", encoding="utf-8") as fh:
+        man = json.load(fh, object_pairs_hook=unique_keys)
+except (json.JSONDecodeError, ValueError, OSError) as exc:
+    sys.stderr.write(f"invalid JPEG fixture manifest {man_path}: {exc}\n")
+    sys.exit(1)
+if not isinstance(man, dict):
+    sys.stderr.write(f"invalid JPEG fixture manifest root (expected object): {type(man).__name__}\n")
+    sys.exit(1)
 
 if man.get("schema") != "fss.jpeg_fixture_manifest.v1":
     sys.stderr.write(f"unexpected schema: {man.get('schema')}\n")
@@ -115,8 +122,15 @@ def unique_keys(pairs):
 if not os.path.isfile(man_path):
     sys.stderr.write(f"missing MJPEG fixture manifest: {man_path}\n")
     sys.exit(1)
-with open(man_path, "r", encoding="utf-8") as fh:
-    man = json.load(fh, object_pairs_hook=unique_keys)
+try:
+    with open(man_path, "r", encoding="utf-8") as fh:
+        man = json.load(fh, object_pairs_hook=unique_keys)
+except (json.JSONDecodeError, ValueError, OSError) as exc:
+    sys.stderr.write(f"invalid MJPEG fixture manifest {man_path}: {exc}\n")
+    sys.exit(1)
+if not isinstance(man, dict):
+    sys.stderr.write(f"invalid MJPEG fixture manifest root (expected object): {type(man).__name__}\n")
+    sys.exit(1)
 
 if man.get("schema") != "fss.mjpeg_fixture_manifest.v1":
     sys.stderr.write(f"unexpected schema: {man.get('schema')}\n")
@@ -218,8 +232,15 @@ BROWN_LUMA_SHA256 = "5843ec0250942b9ca4ec0fe68ce80289aa60eaa5d796c6c388a71a59f04
 if not os.path.isfile(man_path):
     sys.stderr.write(f"missing JPEG fixture manifest: {man_path}\n")
     sys.exit(1)
-with open(man_path, "r", encoding="utf-8") as fh:
-    man = json.load(fh, object_pairs_hook=unique_keys)
+try:
+    with open(man_path, "r", encoding="utf-8") as fh:
+        man = json.load(fh, object_pairs_hook=unique_keys)
+except (json.JSONDecodeError, ValueError, OSError) as exc:
+    sys.stderr.write(f"invalid JPEG fixture manifest {man_path}: {exc}\n")
+    sys.exit(1)
+if not isinstance(man, dict):
+    sys.stderr.write(f"invalid JPEG fixture manifest root (expected object): {type(man).__name__}\n")
+    sys.exit(1)
 if not os.path.isfile(brown_path):
     sys.stderr.write(f"missing brown_luma_96x96.gray reference: {brown_path}\n")
     sys.exit(1)
@@ -378,6 +399,31 @@ elif command -v ffmpeg >/dev/null 2>&1; then
 else
     e2e_skip "lab_oracle_decode" "neither djpeg nor ffmpeg found in PATH"
 fi
+
+_CAP_FIXTURES_JPEG_ROSTER=(
+    caplog_jpeg_gray_16x16_flat
+    caplog_jpeg_gray_16x16_gradient
+    caplog_jpeg_gray_33x17_checkerboard
+    caplog_jpeg_brown_luma_q100
+    caplog_jpeg_brown_luma_qfix
+    caplog_jpeg_rgb_16x16_flat_444
+    caplog_jpeg_rgb_16x16_gradient_420
+    caplog_jpeg_rgb_33x17_checkerboard_420
+    caplog_jpeg_rgb_64x48_colorbars_420
+    caplog_jpeg_rgb_64x48_colorbars_444
+    caplog_jpeg_rgb_64x48_colorbars_422
+    caplog_jpeg_rgb_64x48_restart_ri5
+    caplog_jpeg_rgb_64x48_app_com_ffd9
+    caplog_jpeg_manifest
+    caplog_mjpeg_mjpeg_clean_3frames
+    caplog_mjpeg_mjpeg_truncated_last
+    caplog_mjpeg_mjpeg_garbage_between_frames
+    caplog_mjpeg_mjpeg_zero_length
+    caplog_mjpeg_mjpeg_dimension_change
+    caplog_mjpeg_manifest
+)
+FSS_EXPECTED_ROSTER="$(IFS=,; printf '%s' "${_CAP_FIXTURES_JPEG_ROSTER[*]}")"
+export FSS_EXPECTED_ROSTER
 
 e2e_cargo_test "fss-reference" "media_fixture_jpeg_contract"
 e2e_summary

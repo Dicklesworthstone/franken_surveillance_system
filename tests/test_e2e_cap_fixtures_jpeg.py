@@ -30,8 +30,72 @@ sys.path.insert(0, str(ROOT / "scripts" / "e2e"))
 from validate_log import validate_file  # noqa: E402
 
 
+FIXTURES_ROSTER = (
+    "caplog_jpeg_gray_16x16_flat",
+    "caplog_jpeg_gray_16x16_gradient",
+    "caplog_jpeg_gray_33x17_checkerboard",
+    "caplog_jpeg_brown_luma_q100",
+    "caplog_jpeg_brown_luma_qfix",
+    "caplog_jpeg_rgb_16x16_flat_444",
+    "caplog_jpeg_rgb_16x16_gradient_420",
+    "caplog_jpeg_rgb_33x17_checkerboard_420",
+    "caplog_jpeg_rgb_64x48_colorbars_420",
+    "caplog_jpeg_rgb_64x48_colorbars_444",
+    "caplog_jpeg_rgb_64x48_colorbars_422",
+    "caplog_jpeg_rgb_64x48_restart_ri5",
+    "caplog_jpeg_rgb_64x48_app_com_ffd9",
+    "caplog_jpeg_manifest",
+    "caplog_mjpeg_mjpeg_clean_3frames",
+    "caplog_mjpeg_mjpeg_truncated_last",
+    "caplog_mjpeg_mjpeg_garbage_between_frames",
+    "caplog_mjpeg_mjpeg_zero_length",
+    "caplog_mjpeg_mjpeg_dimension_change",
+    "caplog_mjpeg_manifest",
+)
+
+DECODE_ROSTER = (
+    "decode_gray_16x16_flat",
+    "decode_gray_16x16_gradient",
+    "decode_gray_33x17_checkerboard",
+    "decode_brown_luma_q100",
+    "decode_brown_luma_qfix",
+    "decode_rgb_16x16_flat_444",
+    "decode_rgb_16x16_gradient_420",
+    "decode_rgb_33x17_checkerboard_420",
+    "decode_rgb_64x48_colorbars_420",
+    "decode_rgb_64x48_colorbars_444",
+    "decode_rgb_64x48_colorbars_422",
+    "decode_rgb_64x48_restart_ri5",
+    "decode_rgb_64x48_app_com_ffd9",
+    "decode_idct_basis_reference",
+    "decode_rgb_33x17_luma",
+    "decode_neg_invalid_header",
+    "decode_neg_limits",
+    "decode_neg_unsupported_processes",
+    "decode_neg_truncation_128",
+    "decode_neg_fuzz_10k",
+)
+
+
 def cap(payload: dict) -> str:
     return "'" + json.dumps(payload, separators=(",", ":")) + "'"
+
+
+def cap_lines(steps: tuple[str, ...]) -> str:
+    return "\n".join(
+        "    echo CAPLOG "
+        + cap(
+            {
+                "step": step,
+                "verdict": "pass",
+                "exit": 0,
+                "duration_ms": 1,
+                "expected": {"ok": True},
+                "observed": {"ok": True},
+            }
+        )
+        for step in steps
+    )
 
 
 class TestE2eCapFixturesAndDecodeJpeg(unittest.TestCase):
@@ -45,16 +109,10 @@ class TestE2eCapFixturesAndDecodeJpeg(unittest.TestCase):
         self.log_dir.mkdir()
         self.calls_file = self.tmp_path / "stub_calls.txt"
 
-        cap_pass = cap(
-            {
-                "step": "caplog_jpeg_brown_luma_q100",
-                "verdict": "pass",
-                "exit": 0,
-                "duration_ms": 1,
-                "expected": {"bytes_match": True},
-                "observed": {"bytes_match": True},
-            }
-        )
+        fixtures_pass = cap_lines(FIXTURES_ROSTER)
+        fixtures_partial = cap_lines(FIXTURES_ROSTER[:-1])
+        decode_pass = cap_lines(DECODE_ROSTER)
+        decode_partial = cap_lines(DECODE_ROSTER[:-1])
         cap_fail = cap(
             {
                 "step": "caplog_jpeg_brown_luma_q100",
@@ -71,8 +129,21 @@ class TestE2eCapFixturesAndDecodeJpeg(unittest.TestCase):
 echo "$@" >> "{self.calls_file}"
 case "${{STUB_MODE:-pass}}" in
   pass)
-    echo CAPLOG {cap_pass}
-    printf "test result: ok. 15 passed\\n"
+    if [[ "$*" == *"decode_jpeg_contract"* ]]; then
+{decode_pass}
+    else
+{fixtures_pass}
+    fi
+    printf "test result: ok. 20 passed\\n"
+    exit 0
+    ;;
+  partialroster)
+    if [[ "$*" == *"decode_jpeg_contract"* ]]; then
+{decode_partial}
+    else
+{fixtures_partial}
+    fi
+    printf "test result: ok. 19 passed\\n"
     exit 0
     ;;
   failverdict)
@@ -178,8 +249,8 @@ esac
         self.assertEqual(len(oracle_recs), 1)
         self.assertEqual(oracle_recs[0]["verdict"], "skip")
 
-    def _copy_media_fixtures(self) -> Path:
-        dst = self.tmp_path / "media_copy"
+    def _copy_media_fixtures(self, name: str = "media_copy") -> Path:
+        dst = self.tmp_path / name
         shutil.copytree(ROOT / "tests/fixtures/media/jpeg", dst / "jpeg")
         shutil.copytree(ROOT / "tests/fixtures/media/mjpeg", dst / "mjpeg")
         return dst
@@ -234,6 +305,19 @@ esac
             self.assertEqual(len(s_no), 1)
             self.assertEqual(s_no[0]["verdict"], "fail")
             self.assertIn("no_caplog_emitted", s_no[0]["run_failures"])
+
+            proc_partial = self.run_script(script, extra_env={"STUB_MODE": "partialroster"})
+            self.assertNotEqual(proc_partial.returncode, 0, f"{suite} partial roster must fail closed")
+            _, recs_partial = self.read_latest_log(suite)
+            s_partial = self.summaries(recs_partial)
+            self.assertEqual(len(s_partial), 1)
+            self.assertEqual(s_partial[0]["verdict"], "fail")
+            expected_missing = (
+                f"{FIXTURES_ROSTER[-1]}:missing_from_roster"
+                if suite == "cap_fixtures_jpeg"
+                else f"{DECODE_ROSTER[-1]}:missing_from_roster"
+            )
+            self.assertIn(expected_missing, s_partial[0]["failures"])
 
     def test_djpeg_oracle_pass_and_low_psnr_fail_closed(self) -> None:
         stub_djpeg = self.bin_dir / "djpeg"
@@ -384,6 +468,30 @@ sys.stdout.buffer.write(f"{{magic.decode()}}\\n{{w}} {{h}}\\n255\\n".encode("asc
             combined_stderr = " ".join(r.get("stderr_excerpt", "") for r in recs_miss)
             self.assertIn("missing JPEG fixture manifest", combined_stderr)
             self.assertNotIn("Traceback", combined_stderr)
+
+        # Non-object and syntactically corrupt manifests must fail closed cleanly (no traceback).
+        for label, payload, expected_msg in (
+            ("non_object", "[]\n", "expected object"),
+            ("corrupt_json", "{not-json\n", "invalid JPEG fixture manifest"),
+        ):
+            bad_media = self._copy_media_fixtures(f"bad_media_{label}")
+            (bad_media / "jpeg/fixture_manifest.json").write_text(payload, encoding="utf-8")
+            for script_path, suite_name in (
+                (SCRIPT_FIXTURES, "cap_fixtures_jpeg"),
+                (SCRIPT_DECODE, "cap_decode_jpeg"),
+            ):
+                proc_bad = self.run_script(
+                    script_path,
+                    extra_env={"STUB_MODE": "pass", "FSS_E2E_FIXTURE_MEDIA_DIR": str(bad_media)},
+                )
+                self.assertNotEqual(
+                    proc_bad.returncode, 0, f"{label} manifest must fail closed in {suite_name}"
+                )
+                _, recs_bad = self.read_latest_log(suite_name)
+                self.assertEqual(self.summaries(recs_bad)[0]["verdict"], "fail")
+                combined_stderr = " ".join(r.get("stderr_excerpt", "") for r in recs_bad)
+                self.assertIn(expected_msg, combined_stderr)
+                self.assertNotIn("Traceback", combined_stderr)
 
 
 if __name__ == "__main__":
