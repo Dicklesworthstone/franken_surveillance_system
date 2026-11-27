@@ -336,12 +336,27 @@ fn probe_tutk_listeners(report: &mut DiscoverReport, cancel: &AtomicBool) {
     }
 }
 
+fn unifi_scope_report(scope: &unifi_discovery::Options) -> String {
+    let Ok(runtime) = asupersync::runtime::RuntimeBuilder::current_thread()
+        .blocking_threads(1, 1)
+        .build()
+    else {
+        return unifi_discovery::format_scope_error("runtime unavailable");
+    };
+    runtime.block_on(async {
+        let Some(cx) = asupersync::Cx::current() else {
+            return unifi_discovery::format_scope_error("runtime context unavailable");
+        };
+        unifi_discovery::scope_report(scope, &cx).await
+    })
+}
+
 fn run(o: &Options) -> Result<String, &'static str> {
     if o.unifi_only {
         return Ok(o
             .unifi
             .iter()
-            .map(unifi_discovery::scope_report)
+            .map(unifi_scope_report)
             .collect::<Vec<_>>()
             .join("\n"));
     }
@@ -350,7 +365,7 @@ fn run(o: &Options) -> Result<String, &'static str> {
     let (report, cfg) = run_typed(o)?;
     let sweep_completed_ns = clock.next_ns();
     let mut lines = vec![format_report(&report, &cfg)];
-    lines.extend(o.unifi.iter().map(unifi_discovery::scope_report));
+    lines.extend(o.unifi.iter().map(unifi_scope_report));
     if let Some(retention) = &o.retention {
         lines.extend(retention.retain(&report, sweep_started_ns, sweep_completed_ns)?);
     }
@@ -481,7 +496,7 @@ fn watch_loop(o: &Options, period_secs: u64) -> ExitCode {
                 };
                 println!("{}", format_report(&report, &cfg));
                 for scope in &o.unifi {
-                    println!("{}", unifi_discovery::scope_report(scope));
+                    println!("{}", unifi_scope_report(scope));
                 }
                 for record in retained {
                     println!("{record}");

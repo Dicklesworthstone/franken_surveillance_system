@@ -2,7 +2,6 @@
 //! Owner-scoped UniFi discovery laboratory command. Results are untrusted
 //! observations, not authentication, setup authority, or evidence of absence.
 
-use asupersync::runtime::RuntimeBuilder;
 use fss_core::{
     BudgetVector, ContentDigest, DigestAlgorithm, OperationId, RegionId, RegionKind,
     RootAuthoritySpec, RuntimeGrant, TaskId, TaskOutcome, TimestampNs,
@@ -568,7 +567,7 @@ struct Window {
     report: Result<Report, &'static str>,
 }
 
-fn execute(options: &Options) -> Result<Vec<Window>, &'static str> {
+async fn execute(options: &Options, cx: &asupersync::Cx) -> Result<Vec<Window>, &'static str> {
     let start = Instant::now();
     let resource = if options.auto {
         format!(
@@ -617,128 +616,121 @@ fn execute(options: &Options) -> Result<Vec<Window>, &'static str> {
     authority
         .narrow_grants(grants)
         .map_err(|_| "authority scope refused")?;
-    let runtime = RuntimeBuilder::current_thread()
-        .blocking_threads(1, 1)
-        .build()
-        .map_err(|_| "runtime unavailable")?;
-    let run = runtime.block_on(async {
-        let cx = asupersync::Cx::current().ok_or("runtime context unavailable")?;
-        let spec = TaskSpec {
-            task_id: TaskId::new("task:unifi-discovery-operator").map_err(|_| "invalid task")?,
-            started_at: elapsed(start),
-        };
-        run_owned_async(
-            &mut authority,
-            &mut tree,
-            spec,
-            &cx,
-            async |owner, runtime_cx| {
-                let output = async {
-                    let interfaces = if options.auto {
-                        runtime_cx
-                            .checkpoint()
-                            .map_err(|_| "interface inventory cancelled")?;
-                        owner
-                            .checkpoint_for(
-                                RuntimeGrant::AdapterNet,
-                                &resource,
-                                elapsed(start),
-                                &BudgetVector::ZERO,
-                            )
-                            .map_err(|_| "interface inventory authority refused")?;
-                        auto_interfaces(
-                            options.iface,
-                            options.prefix,
-                            options.only_interface.as_deref(),
-                        )?
-                    } else {
-                        vec![AutoInterface {
-                            address: options.iface,
-                            prefix: options.prefix,
-                        }]
-                    };
-                    let plans: Vec<_> = if let Some(page) = options.sweep_page {
-                        auto_sweep_page(&interfaces, page, options.limited_broadcast)?.1
-                    } else if options.auto && options.neighbor_cache {
-                        let neighbors = read_neighbor_cache(
-                            owner,
-                            runtime_cx,
-                            start,
+    let spec = TaskSpec {
+        task_id: TaskId::new("task:unifi-discovery-operator").map_err(|_| "invalid task")?,
+        started_at: elapsed(start),
+    };
+    let run = run_owned_async(
+        &mut authority,
+        &mut tree,
+        spec,
+        cx,
+        async |owner, runtime_cx| {
+            let output = async {
+                let interfaces = if options.auto {
+                    runtime_cx
+                        .checkpoint()
+                        .map_err(|_| "interface inventory cancelled")?;
+                    owner
+                        .checkpoint_for(
+                            RuntimeGrant::AdapterNet,
                             &resource,
-                            options
-                                .only_interface
-                                .as_deref()
-                                .ok_or("neighbor interface missing")?,
-                            &interfaces,
+                            elapsed(start),
+                            &BudgetVector::ZERO,
                         )
-                        .await?;
-                        auto_neighbor_plans(
-                            &interfaces,
-                            &options.targets,
-                            &neighbors,
-                            options.limited_broadcast,
-                        )?
-                    } else if options.auto {
-                        let targets =
-                            auto_targets(&interfaces, &options.targets, options.limited_broadcast)?;
-                        interfaces.into_iter().zip(targets).collect()
-                    } else {
-                        vec![(
-                            interfaces[0],
-                            options
-                                .targets
-                                .iter()
-                                .map(|ip| SocketAddrV4::new(*ip, 10001))
-                                .collect(),
-                        )]
-                    };
-                    let mut windows = Vec::with_capacity(plans.len());
-                    for (interface, targets) in plans {
-                        let report = match Config::new_many(
-                            interface.address,
-                            interface.prefix,
-                            &targets,
-                            &resource,
-                            Duration::from_secs(3),
-                            64,
-                        ) {
-                            Ok(config) => {
-                                discovery::discover(owner, runtime_cx, elapsed(start), &config)
-                                    .await
-                                    .map_err(|_| "discovery window failed")
-                            }
-                            Err(_) => Err("invalid network scope"),
-                        };
-                        windows.push(Window { interface, report });
-                    }
-                    Ok::<_, &'static str>(windows)
-                }
-                .await;
-                let outcome = if output.as_ref().is_ok_and(|windows| {
-                    if options.auto {
-                        combine_windows(windows).is_ok()
-                    } else {
-                        windows.iter().all(|window| {
-                            window.report.as_ref().is_ok_and(|report| {
-                                matches!(report.stop, Stop::WindowElapsed | Stop::PacketLimit)
-                            })
-                        })
-                    }
-                }) {
-                    TaskOutcome::Success
+                        .map_err(|_| "interface inventory authority refused")?;
+                    auto_interfaces(
+                        options.iface,
+                        options.prefix,
+                        options.only_interface.as_deref(),
+                    )?
                 } else {
-                    TaskOutcome::Failed("discovery stopped or failed".into())
+                    vec![AutoInterface {
+                        address: options.iface,
+                        prefix: options.prefix,
+                    }]
                 };
-                TaskCompletion {
-                    output,
-                    outcome,
-                    completed_at: elapsed(start),
+                let plans: Vec<_> = if let Some(page) = options.sweep_page {
+                    auto_sweep_page(&interfaces, page, options.limited_broadcast)?.1
+                } else if options.auto && options.neighbor_cache {
+                    let neighbors = read_neighbor_cache(
+                        owner,
+                        runtime_cx,
+                        start,
+                        &resource,
+                        options
+                            .only_interface
+                            .as_deref()
+                            .ok_or("neighbor interface missing")?,
+                        &interfaces,
+                    )
+                    .await?;
+                    auto_neighbor_plans(
+                        &interfaces,
+                        &options.targets,
+                        &neighbors,
+                        options.limited_broadcast,
+                    )?
+                } else if options.auto {
+                    let targets =
+                        auto_targets(&interfaces, &options.targets, options.limited_broadcast)?;
+                    interfaces.into_iter().zip(targets).collect()
+                } else {
+                    vec![(
+                        interfaces[0],
+                        options
+                            .targets
+                            .iter()
+                            .map(|ip| SocketAddrV4::new(*ip, 10001))
+                            .collect(),
+                    )]
+                };
+                let mut windows = Vec::with_capacity(plans.len());
+                for (interface, targets) in plans {
+                    let report = match Config::new_many(
+                        interface.address,
+                        interface.prefix,
+                        &targets,
+                        &resource,
+                        Duration::from_secs(3),
+                        64,
+                    ) {
+                        Ok(config) => {
+                            discovery::discover(owner, runtime_cx, elapsed(start), &config)
+                                .await
+                                .map_err(|_| "discovery window failed")
+                        }
+                        Err(_) => Err("invalid network scope"),
+                    };
+                    windows.push(Window { interface, report });
                 }
-            },
-        )
-        .await
-        .map_err(|_| "task admission failed")
-    })?;
+                Ok::<_, &'static str>(windows)
+            }
+            .await;
+            let outcome = if output.as_ref().is_ok_and(|windows| {
+                if options.auto {
+                    combine_windows(windows).is_ok()
+                } else {
+                    windows.iter().all(|window| {
+                        window.report.as_ref().is_ok_and(|report| {
+                            matches!(report.stop, Stop::WindowElapsed | Stop::PacketLimit)
+                        })
+                    })
+                }
+            }) {
+                TaskOutcome::Success
+            } else {
+                TaskOutcome::Failed("discovery stopped or failed".into())
+            };
+            TaskCompletion {
+                output,
+                outcome,
+                completed_at: elapsed(start),
+            }
+        },
+    )
+    .await
+    .map_err(|_| "task admission failed")?;
     run.receipt.map_err(|_| "task receipt refused")?;
     run.output
 }
@@ -820,14 +812,18 @@ pub fn prepare_scopes(
 
 /// Return the existing laboratory report shapes, preserving partial windows
 /// and refusing to turn a failed or truncated probe into an absence claim.
-pub fn scope_report(options: &Options) -> String {
-    match execute(options) {
+pub async fn scope_report(options: &Options, cx: &asupersync::Cx) -> String {
+    match execute(options, cx).await {
         Ok(windows) => format_scope_windows(&windows),
-        Err(error) => format!(
-            "{{\"schema\":\"fss.unifi_discovery_auto_lab.v1\",\"absence_proven\":false,\"windows_ok\":false,\"combination\":{},\"combined\":null,\"windows\":[]}}",
-            json(error)
-        ),
+        Err(error) => format_scope_error(error),
     }
+}
+
+pub fn format_scope_error(error: &str) -> String {
+    format!(
+        "{{\"schema\":\"fss.unifi_discovery_auto_lab.v1\",\"absence_proven\":false,\"windows_ok\":false,\"combination\":{},\"combined\":null,\"windows\":[]}}",
+        json(error)
+    )
 }
 
 fn format_scope_windows(windows: &[Window]) -> String {
@@ -858,38 +854,57 @@ fn format_scope_windows(windows: &[Window]) -> String {
     )
 }
 
-pub fn run_cli() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+#[derive(Debug)]
+pub enum CliAction {
+    Help,
+    InvalidArgs(&'static str),
+    Run(Options),
+}
+
+pub fn parse_cli_args(args: &[String]) -> CliAction {
     if args == ["--help"] {
-        println!(
-            "{USAGE}\nAutomatic selection scans only active broadcast interfaces inside the supplied authorized subnet. On Linux, --neighbor-cache adds cached neighbors; --sweep-page probes one bounded page and --sweep-all drives every page of a /20 or narrower explicitly selected interface. No scan proves host absence. Setup and authentication are not implemented. The approval digest must identify the operator's existing authorization."
-        );
-        return ExitCode::SUCCESS;
+        return CliAction::Help;
     }
-    let parsed = match options(&args) {
-        Ok(options) => options,
-        Err(error) => {
-            eprintln!("UniFi discovery: {error}; {USAGE}");
-            return ExitCode::FAILURE;
-        }
-    };
-    if parsed.sweep_all {
-        return sweep_all::run(&parsed);
+    match options(args) {
+        Ok(parsed) => CliAction::Run(parsed),
+        Err(error) => CliAction::InvalidArgs(error),
     }
-    let result = {
-        let options = parsed;
-        execute(&options).map(|windows| {
-            (
-                options.auto,
-                options.combined_v2,
-                options.include_mac_claims,
-                options.neighbor_cache,
-                options.sweep_page,
-                options.limited_broadcast,
-                windows,
-            )
-        })
-    };
+}
+
+pub fn print_help() {
+    println!(
+        "{USAGE}\nAutomatic selection scans only active broadcast interfaces inside the supplied authorized subnet. On Linux, --neighbor-cache adds cached neighbors; --sweep-page probes one bounded page and --sweep-all drives every page of a /20 or narrower explicitly selected interface. No scan proves host absence. Setup and authentication are not implemented. The approval digest must identify the operator's existing authorization."
+    );
+}
+
+pub fn print_usage_error(error: &str) {
+    eprintln!("UniFi discovery: {error}; {USAGE}");
+}
+
+pub fn report_runtime_error(options: &Options, error: &str) -> ExitCode {
+    if options.sweep_all {
+        eprintln!("UniFi discovery: {error}");
+    } else {
+        eprintln!("UniFi discovery: {error}; {USAGE}");
+    }
+    ExitCode::FAILURE
+}
+
+pub async fn run_parsed(options: Options, cx: &asupersync::Cx) -> ExitCode {
+    if options.sweep_all {
+        return sweep_all::run(&options, cx).await;
+    }
+    let result = execute(&options, cx).await.map(|windows| {
+        (
+            options.auto,
+            options.combined_v2,
+            options.include_mac_claims,
+            options.neighbor_cache,
+            options.sweep_page,
+            options.limited_broadcast,
+            windows,
+        )
+    });
     match result {
         Ok((false, _, include_mac_claims, _, _, _, mut windows)) => {
             match windows.pop().map(|window| window.report) {

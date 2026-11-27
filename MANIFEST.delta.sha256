@@ -80,7 +80,7 @@ a4b276a5b9994493622c7a6910251ea03f649290498a69113c1dec01fd981009  crates/fss-cli
 c51a4bf80b87f7f055e0b2fbb44f74342b511f788ab576b990a9f5a9350ac9d3  crates/fss-cli/src/bin/fss-decode-rtp/report_verification.rs
 0f447b44560b591d02d82c6ad7f8dece425cb5da95a64206bb6136782ce259c7  crates/fss-cli/src/bin/fss-decode-rtp/track_cmd.rs
 85acd31093e9938bd154fed301b3d1b06476c6b9050f43817b8449119794710e  crates/fss-cli/src/bin/fss-decode-rtp/trajectory_cmd.rs
-0010a41e9b6cacbac8dcabac8cda0ddc16683b8abbd334e3069e3777e9844965  crates/fss-cli/src/bin/fss-discover.rs
+bedbb6808e995d1052dfc7cf5eb4bbc5764d9038661dcdc1bd7ba6b551bbd00c  crates/fss-cli/src/bin/fss-discover.rs
 40084b80ee74cce94f61e1c9383b0523baac241b84a3234d2ce7cb385345f776  crates/fss-cli/src/bin/fss-event.rs
 568f59dc53f7b05147de45cc7ae5b50db2a438f5c0ab65e0b3f147f867bf278b  crates/fss-cli/src/bin/fss-event/alert.rs
 f744ea60af27f6476434405cb705151fd30c591b262db01626c925904de1f254  crates/fss-cli/src/bin/fss-event/alert/tests.rs
@@ -198,7 +198,7 @@ f2e2ceaf4e4ea0aee7c264a0839b6d12f0db05f980b986d8fcfb1445ecc344ba  crates/fss-cli
 65878362d6daf9ad6494ce8cbdf8450ac205133f910599bab283ab786bf9e1d3  crates/fss-cli/src/bin/fss-scene-fuse/retained_matching/temporal_report.rs
 89d5ddcda72075422c84f114506c0e5ebcc6031bf1f7b8d1198a8cdf957530af  crates/fss-cli/src/bin/fss-scene-fuse/world_forecast.rs
 5ff183009d314d9361a9ebedf1a7833ee0795ed538c49bec8e9c47c31170021e  crates/fss-cli/src/bin/fss-sentinel-rtsp-campaign/driver.rs
-e6852d417a8e52102ac81d522dd6f8073c1173f3851cd9caa624c21970486765  crates/fss-cli/src/bin/fss-unifi-discover.rs
+ebb425998a0f4f4a5409200a3e15f708677b074aab70e85e14e2706bbb065b3d  crates/fss-cli/src/bin/fss-unifi-discover.rs
 74e88083e3f6019f287e57d40be7527d399776a209acbc91dedaf0832fce9243  crates/fss-cli/src/bin/fss-watch-rtsp-campaign/admission.rs
 c91d1829d5fb6924d7f3c75389cf577cf1b025273199685d3a10269656062385  crates/fss-cli/src/bin/fss-watch-rtsp-campaign/driver.rs
 0b9057fd338317dbba8bd013d19b53b8d049b8d7b6512a5e320fe3e3e392fdf2  crates/fss-cli/src/bin/fss-watch-rtsp-campaign/preflight.rs
@@ -279,7 +279,7 @@ b7ccc53e2ac2b88a0cd7a2cb30ca2ec94bcaf00cc3bb0ec9cadf9fc0d5b8199a  crates/fss-cli
 4a08036b0925e7c8f41cc4fe0557568aa3f86af1cad5064e0ef89e572b838820  crates/fss-cli/src/sources_query_cmd.rs
 7d2713d81b2bd724c87c40e8176d695249d1ed0460be39f3298968d246d84e28  crates/fss-cli/src/supervisor/retained/input.rs
 012d3de039c35ce68e422ac78aa6e2b2f7b314461b69212c8e6e5d7354234dae  crates/fss-cli/src/supervisor/retained/session.rs
-0ff4eb1f414e049288f4995ae5c0405e8636b1cc6b5bdb33938e1bffb4d37085  crates/fss-cli/src/unifi_discover.rs
+49c9a2a2eac26ff44dd69b9a4c6b83ec50dc5e84324a1ee5a81eb47ca027f77e  crates/fss-cli/src/unifi_discover.rs
 7650f16b01cddeedea96387afb01a6d7612b462018b865a3450767ab06b2c689  crates/fss-cli/src/unifi_plan/tests.rs
 ac623824da050c1e326c3eed536dd02944d27f13a6518e516b946e6e8409fc11  crates/fss-cli/tests/agent_effect_cli_contract.rs
 1f33b70f76e6a4f80cebc587ceb5ccf0c8b066cef18b97c54a2c254871631bc5  crates/fss-cli/tests/agent_effect_cli_contract/learning_explain.rs
@@ -2961,3 +2961,4 @@ a3cefb61edef668a90336272e0b4839e75376ccb87f5c555f9965120725f9505  website/script
 b21b124294247496092ac27508406e1c0daeb40037d33d7c4943342604cf9d79  website/scripts/wildlife-unclassified.py
 d45a85426cfa5f0095a6f23b9252cf4b38f11fc59852329e8361a267ce6d27d6  website/scripts/wildlife-unclassified.test.mjs
 2c4b99a4ca9bb8954269f148e95e0b19bdc351c9e95e57f1ac29a5347025c525  website/wrangler.jsonc
+514523396d55ba1b0c7d32eb0e375a71b6db7fefb7e2e902cdda3ffdf14dd42a  crates/fss-cli/src/bin/fss_unifi_sweep_all/mod.rs
