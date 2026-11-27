@@ -60,8 +60,8 @@ _RUST_LEX_TOKEN_RE = re.compile(
     r"//[^\n]*"
     r"|/\*"
     r"|(?<![A-Za-z0-9_])(?:[bc]?r)(#*)(?=\")"
-    r"|(?<![A-Za-z0-9_])[bc]\"(?:[^\"\\]|\\.)*\""
-    r"|\"(?:[^\"\\]|\\.)*\""
+    r"|(?<![A-Za-z0-9_])[bc]\"(?:[^\"\\]|\\[\s\S])*\""
+    r"|\"(?:[^\"\\]|\\[\s\S])*\""
     r"|'(?:\\(?:u\{[^}\n]*\}|x[0-9A-Fa-f]{2}|[^\n])|[^'\\\n])'"
 )
 
@@ -161,13 +161,13 @@ def find_foreign_bindings(text: str, *, pre_cleaned: bool = False) -> list[str]:
     return hits
 
 FOREIGN_PROCESS = re.compile(
-    r"Command::new\s*\(\s*(?:[&(]\s*)*(?:r#*)?\""
+    r"\bCommand\s*::\s*new\s*\(\s*(?:[&(]\s*)*(?:r#*)?\""
     r"(?:[^\"\n]*/)?(?:ffmpeg|ffprobe|python(?:3(?:\.\d+)?)?|node|onnxruntime|java)(?:\.exe)?\""
 )
 DYNAMIC_LOADING = re.compile(r"\b(?:libloading|dlopen|LoadLibrary)\b")
 
 BUILD_SCRIPT_NATIVE = re.compile(
-    r"(?:println!\s*\(\s*\"cargo:(?:rustc-link-lib|rustc-link-search)"
+    r"(?:println!\s*\(\s*(?:r#*)?\"cargo::?(?:rustc-link-lib|rustc-link-search)"
     r"|bindgen|pkg_config|cmake|autotools|download"
     r"|reqwest|ureq|curl"
     r")"
@@ -205,11 +205,15 @@ def mask_string_literals(text: str) -> str:
 def rule_sources() -> None:
     for d in RUST_SCAN_DIRS:
         for rs in sorted((REPO / d).rglob("*.rs")):
-            if any(p in {"target", ".claude"} for p in rs.parts):
+            if not rs.is_file() or any(p in {"target", ".claude"} for p in rs.parts):
                 continue
-            raw = rs.read_text(encoding="utf-8")
-            text = mask_string_literals(raw)
             rel = rs.relative_to(REPO)
+            try:
+                raw = rs.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                violation("ERR-FR-MODEL-BIND-002", str(rel), f"failed to read source file (fail closed): {exc}")
+                continue
+            text = mask_string_literals(raw)
             for matched_crate in find_foreign_bindings(text, pre_cleaned=True):
                 violation("ERR-FR-MODEL-BIND-002", str(rel), f"foreign runtime binding '{matched_crate}'")
             # Foreign process invocation and dynamic loading keep literals
@@ -219,7 +223,7 @@ def rule_sources() -> None:
                 # examples. Test harnesses may drive foreign tools by design
                 # (sealed qualification drivers), which is NOT a production
                 # path.
-                if FOREIGN_PROCESS.search(raw) and FOREIGN_PROCESS.search(_strip_rust_comments(raw)):
+                if "Command" in raw and FOREIGN_PROCESS.search(_strip_rust_comments(raw)):
                     violation("ERR-FR-MODEL-PROC-003", str(rel), "foreign runtime/executable process invocation")
                 if DYNAMIC_LOADING.search(text):
                     violation("ERR-FR-MODEL-DYN-004", str(rel), "dynamic loading of a native library")
@@ -261,10 +265,32 @@ def rule_build_scripts() -> None:
                 str(mf.relative_to(REPO)),
                 f"invalid package.build type '{type(custom_build).__name__}' in Cargo.toml (fail closed)",
             )
-        elif isinstance(custom_build, str) and custom_build.strip():
-            candidate = (mf.parent / custom_build).resolve()
-            if candidate.is_file():
-                build_scripts.add(candidate)
+        elif isinstance(custom_build, str):
+            if not custom_build.strip():
+                violation(
+                    "ERR-FR-MODEL-BUILD-005",
+                    str(mf.relative_to(REPO)),
+                    "empty package.build path in Cargo.toml (fail closed)",
+                )
+            else:
+                candidate = (mf.parent / custom_build).resolve()
+                try:
+                    candidate.relative_to(repo_resolved)
+                except ValueError:
+                    violation(
+                        "ERR-FR-MODEL-BUILD-005",
+                        str(mf.relative_to(REPO)),
+                        f"package.build '{custom_build}' escapes repository root (fail closed)",
+                    )
+                else:
+                    if not candidate.is_file():
+                        violation(
+                            "ERR-FR-MODEL-BUILD-005",
+                            str(mf.relative_to(REPO)),
+                            f"declared package.build '{custom_build}' is missing (fail closed)",
+                        )
+                    else:
+                        build_scripts.add(candidate)
     for bs in sorted(build_scripts):
         try:
             rel = bs.relative_to(repo_resolved)
@@ -310,11 +336,16 @@ def rule_negative_controls() -> tuple[int, int]:
         ("binding", "extern crate r#tch;"),
         ("binding", '// comment with stray "\nuse ort::Session;\nlet s = "x";'),
         ("binding", "/* outer /* inner */ */ use tch::Tensor;"),
+        ("binding", 'let s = "hello \\\nworld";\nuse ort::Session;\nlet t = "ok";'),
         ("process", 'Command::new("ffmpeg")'),
         ("process", 'Command::new(&"/usr/bin/ffmpeg")'),
         ("process", 'Command::new(("python3.12"))'),
+        ("process", 'Command::new(/* comment */ "ffmpeg")'),
+        ("process", 'Command :: new("python3")'),
         ("dyn", "let l = libloading::Library::new(\"x\").ok();"),
         ("build", "println!(\"cargo:rustc-link-lib=onnxruntime\");"),
+        ("build", "println!(\"cargo::rustc-link-lib=onnxruntime\");"),
+        ("build", 'println!(r#"cargo::rustc-link-search=native=/usr/lib"#);'),
     ]
     for kind, sample in fixtures:
         hit = bool(

@@ -299,7 +299,7 @@ class PublicationJournal:
         highest = 0
         for entry in self.entries:
             fence = entry.get("payload", {}).get("leaseFence")
-            if isinstance(fence, int) and fence > highest:
+            if isinstance(fence, int) and not isinstance(fence, bool) and fence > highest:
                 highest = fence
         return highest
 
@@ -444,10 +444,10 @@ def _verify_detached_signature(
         return False, "detached signature and public_key must both be supplied for cryptographic verification"
     if shutil.which("minisign") is None:
         return False, "minisign binary unavailable for detached signature verification"
-    from signing_authority import _minisign_verify  # local module
+    from signing_authority import _minisign_verify, signing_payload  # local module
 
     manifest_digest = "sha256:" + _sha256_bytes(root_bytes)
-    payload = _canonical_json_bytes({"manifestDigest": manifest_digest, "builder": builder, "signer": signer})
+    payload = signing_payload(manifest_digest, builder, signer)
     if not _minisign_verify(public_key, payload, sig_bytes):
         return False, "minisign detached signature verification failed"
     return True, None
@@ -503,6 +503,9 @@ def publish_release(cfg: PublishConfig) -> dict[str, Any]:
             "same_authority_refused",
             "builder and signer identities coincide; signing_separate_from_build forbids this",
         )
+
+    if isinstance(cfg.lease_fence, bool) or not isinstance(cfg.lease_fence, int) or cfg.lease_fence < 0:
+        return fail("invalid_input", f"lease_fence must be a non-negative integer: {cfg.lease_fence!r}")
 
     if cfg.pressure not in VALID_PRESSURES:
         return fail("invalid_input", f"unknown resource pressure: {cfg.pressure}")
@@ -779,14 +782,54 @@ def publish_release(cfg: PublishConfig) -> dict[str, Any]:
         )
 
     # Download back the published root manifest and verify byte-exact parity!
-    fetched_root = store.get_root()
+    # Because put_root() already executed, any post-publish read or verification
+    # anomaly leaves the remote state indeterminate and MUST block conflicting
+    # publishes until reconcile_indeterminate inspects the remote store.
+    def _mark_post_publish_indeterminate(code: str, detail: str) -> dict[str, Any]:
+        journal.append(
+            cfg.release_id,
+            "indeterminate",
+            {
+                "planDigest": plan_digest,
+                "rootDigest": root_digest,
+                "reason": detail,
+                "errorCode": code,
+                "leaseFence": cfg.lease_fence,
+            },
+        )
+        transitions.append("indeterminate")
+        return fail(
+            code,
+            detail,
+            state="indeterminate",
+            planDigest=plan_digest,
+            rootDigest=root_digest,
+            journalHeadDigest=journal.head_digest(),
+        )
+
+    try:
+        fetched_root = store.get_root()
+    except RemoteStoreError as exc:
+        return _mark_post_publish_indeterminate(
+            "root_post_publish_read_failed",
+            f"post-publish root read failed ({exc.code}): {exc.detail}",
+        )
     if fetched_root is None:
-        return fail("root_not_retrievable", "root manifest missing on post-publish download check")
+        return _mark_post_publish_indeterminate(
+            "root_not_retrievable",
+            "root manifest missing on post-publish download check",
+        )
     fetched_root_bytes, fetched_sig_bytes = fetched_root
     if "sha256:" + _sha256_bytes(fetched_root_bytes) != root_digest:
-        return fail("root_digest_mismatch", "downloaded root manifest digest differs from published root")
+        return _mark_post_publish_indeterminate(
+            "root_digest_mismatch",
+            "downloaded root manifest digest differs from published root",
+        )
     if sig_bytes is not None and fetched_sig_bytes != sig_bytes:
-        return fail("root_signature_mismatch", "downloaded detached signature differs from published signature")
+        return _mark_post_publish_indeterminate(
+            "root_signature_mismatch",
+            "downloaded detached signature differs from published signature",
+        )
 
     journal.append(
         cfg.release_id,
@@ -831,6 +874,28 @@ def _download_and_verify_payloads(
     expected_inventory: dict[str, dict[str, Any]],
 ) -> tuple[bool, str | None, str | None]:
     """Downloads every payload asset into a clean temp dir and checks exact enumeration + SHA-256."""
+    if not isinstance(expected_inventory, dict) or not expected_inventory:
+        return False, "invalid_inventory", "expected asset inventory must be a non-empty object"
+    for rel_name, meta in expected_inventory.items():
+        if (
+            not isinstance(rel_name, str)
+            or not rel_name
+            or rel_name.startswith("/")
+            or "\\" in rel_name
+            or rel_name in (".", "..")
+            or ".." in Path(rel_name).parts
+        ):
+            return False, "invalid_asset_path", f"unsafe asset path in inventory: {rel_name!r}"
+        if (
+            not isinstance(meta, dict)
+            or isinstance(meta.get("sizeBytes"), bool)
+            or not isinstance(meta.get("sizeBytes"), int)
+            or meta["sizeBytes"] < 0
+            or not isinstance(meta.get("sha256"), str)
+            or not re.fullmatch(r"[0-9a-f]{64}", meta["sha256"])
+        ):
+            return False, "invalid_inventory", f"malformed asset metadata for {rel_name!r}"
+
     try:
         remote_names = store.list_assets()
     except RemoteStoreError as exc:
@@ -847,13 +912,15 @@ def _download_and_verify_payloads(
         )
 
     with tempfile.TemporaryDirectory(prefix="fss-rel-dlverify-") as td:
-        dl_root = Path(td)
+        dl_root = Path(td).resolve()
         for rel_name in expected_names:
             try:
                 data = store.get_asset(rel_name)
             except RemoteStoreError as exc:
                 return False, exc.code, exc.detail
-            dl_path = dl_root / rel_name
+            dl_path = (dl_root / rel_name).resolve()
+            if dl_root not in dl_path.parents:
+                return False, "invalid_asset_path", f"asset escapes verification scratch root: {rel_name!r}"
             dl_path.parent.mkdir(parents=True, exist_ok=True)
             dl_path.write_bytes(data)
             expected_meta = expected_inventory[rel_name]
@@ -916,7 +983,16 @@ def reconcile_indeterminate(
     lease_fence = prep_payload["leaseFence"]
 
     store = DirectoryReleaseStore(remote_store_dir)
-    fetched = store.get_root()
+    try:
+        fetched = store.get_root()
+    except RemoteStoreError as exc:
+        return {
+            "schema": SCHEMA,
+            "releaseId": release_id,
+            "state": "failed",
+            "errorCode": exc.code,
+            "detail": exc.detail,
+        }
     if fetched is None:
         journal.append(
             release_id,
@@ -1004,7 +1080,15 @@ def verify_published_release(
     """Independent read-only verifier: downloads root manifest + every declared asset
     and proves exact enumeration, digest integrity, separated authority, and signature."""
     store = DirectoryReleaseStore(remote_store_dir)
-    fetched = store.get_root()
+    try:
+        fetched = store.get_root()
+    except RemoteStoreError as exc:
+        return {
+            "schema": SCHEMA,
+            "state": "failed",
+            "errorCode": exc.code,
+            "detail": exc.detail,
+        }
     if fetched is None:
         return {
             "schema": SCHEMA,
@@ -1022,6 +1106,13 @@ def verify_published_release(
             "errorCode": "root_corrupt",
             "detail": f"root manifest invalid JSON: {exc}",
         }
+    if not isinstance(manifest, dict):
+        return {
+            "schema": SCHEMA,
+            "state": "failed",
+            "errorCode": "root_corrupt",
+            "detail": "root manifest must be a JSON object",
+        }
     if manifest.get("schema") != "fss.release_root_manifest.v1":
         return {
             "schema": SCHEMA,
@@ -1029,23 +1120,48 @@ def verify_published_release(
             "errorCode": "root_schema_mismatch",
             "detail": f"unexpected root schema: {manifest.get('schema')!r}",
         }
-    if manifest.get("builder") == manifest.get("signer"):
+    builder = manifest.get("builder")
+    signer = manifest.get("signer")
+    if not isinstance(builder, str) or not builder.strip() or not isinstance(signer, str) or not signer.strip():
+        return {
+            "schema": SCHEMA,
+            "state": "failed",
+            "errorCode": "root_corrupt",
+            "detail": "published root manifest missing non-empty builder/signer identities",
+        }
+    if builder == signer:
         return {
             "schema": SCHEMA,
             "state": "failed",
             "errorCode": "same_authority_refused",
             "detail": "published root manifest violates builder != signer separation",
         }
-    if _is_forbidden_latest(str(manifest.get("version", ""))):
+    version = manifest.get("version")
+    if not isinstance(version, str) or not version.strip():
+        return {
+            "schema": SCHEMA,
+            "state": "failed",
+            "errorCode": "root_corrupt",
+            "detail": "published root manifest missing non-empty version",
+        }
+    if _is_forbidden_latest(version):
         return {
             "schema": SCHEMA,
             "state": "failed",
             "errorCode": "forbidden_latest_alias",
             "detail": "published root manifest contains forbidden 'latest' version",
         }
+    assets = manifest.get("assets")
+    if not isinstance(assets, dict) or not assets:
+        return {
+            "schema": SCHEMA,
+            "state": "failed",
+            "errorCode": "root_corrupt",
+            "detail": "published root manifest missing non-empty assets object",
+        }
     if public_key is not None:
         sig_ok, sig_err = _verify_detached_signature(
-            root_bytes, manifest["builder"], manifest["signer"], sig_bytes, public_key
+            root_bytes, builder, signer, sig_bytes, public_key
         )
         if not sig_ok:
             return {
@@ -1054,7 +1170,7 @@ def verify_published_release(
                 "errorCode": "signature_verify_failed",
                 "detail": sig_err or "detached signature verification failed",
             }
-    ok, err_code, err_detail = _download_and_verify_payloads(store, manifest.get("assets", {}))
+    ok, err_code, err_detail = _download_and_verify_payloads(store, assets)
     if not ok:
         return {
             "schema": SCHEMA,

@@ -7,6 +7,7 @@ import hashlib
 import json
 import lzma
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -21,6 +22,13 @@ from qualification_receipt import atomic_write_bytes, is_atomic_temp_name, write
 ROOT = Path(__file__).resolve().parents[1]
 FIXED_ZIP_DATE = (1980, 1, 1, 0, 0, 0)
 EXIT_LEFTOVER_ATOMIC_TEMP = 3
+SAFE_COMPONENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
+
+
+def validate_component(label: str, value: str) -> str:
+    if value in ("", ".", "..") or not SAFE_COMPONENT_RE.fullmatch(value):
+        raise ValueError(f"invalid {label}: {value!r}")
+    return value
 
 
 @dataclass(frozen=True)
@@ -296,8 +304,15 @@ def slsa_provenance(
         {"uri": "git+https://github.com/Dicklesworthstone/franken_surveillance_system", "digest": {"gitCommit": source_commit}},
         {"uri": "file:Cargo.lock", "digest": {"sha256": sha256(ROOT / "Cargo.lock")}},
         {"uri": "file:MANIFEST.sha256", "digest": {"sha256": sha256(ROOT / "MANIFEST.sha256")}},
-        {"uri": metadata_path.name, "digest": {"sha256": sha256(metadata_path)}},
     ]
+    delta_manifest = ROOT / "MANIFEST.delta.sha256"
+    if delta_manifest.is_file():
+        resolved_dependencies.append(
+            {"uri": "file:MANIFEST.delta.sha256", "digest": {"sha256": sha256(delta_manifest)}}
+        )
+    resolved_dependencies.append(
+        {"uri": metadata_path.name, "digest": {"sha256": sha256(metadata_path)}}
+    )
     if source_manifest_path is not None:
         resolved_dependencies.append(
             {"uri": source_manifest_path.name, "digest": {"sha256": sha256(source_manifest_path)}}
@@ -336,8 +351,8 @@ def slsa_provenance(
 
 
 def copy_receipt(source: Path, destination: Path) -> Path:
-    if not source.is_file():
-        raise ValueError(f"required receipt missing: {source}")
+    if source.is_symlink() or not source.is_file():
+        raise ValueError(f"required receipt missing or symlinked: {source}")
     atomic_write_bytes(destination, source.read_bytes())
     return destination
 
@@ -432,8 +447,8 @@ def package(ctx: Context, metadata_path: Path, source_commit: str) -> None:
 
 def parse_context(args: argparse.Namespace) -> Context:
     return Context(
-        version=args.version,
-        target=args.target,
+        version=validate_component("version", args.version),
+        target=validate_component("target", args.target),
         stage=args.stage.resolve(),
         artifacts=args.artifacts.resolve(),
         receipts=args.receipts.resolve(),
@@ -453,7 +468,11 @@ def main() -> int:
     parser.add_argument("--metadata", type=Path)
     parser.add_argument("--source-commit")
     args = parser.parse_args()
-    ctx = parse_context(args)
+    try:
+        ctx = parse_context(args)
+    except ValueError as exc:
+        print(f"release_artifacts: {exc}", file=sys.stderr)
+        return 2
     ctx.artifacts.mkdir(parents=True, exist_ok=True)
     ctx.receipts.mkdir(parents=True, exist_ok=True)
     try:

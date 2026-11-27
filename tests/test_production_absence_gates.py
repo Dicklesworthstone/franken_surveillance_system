@@ -200,35 +200,49 @@ class ForeignModelRuntimeAbsenceGateTests(unittest.TestCase):
 
     def test_negative_controls_all_fire(self) -> None:
         fired, total = fmra.rule_negative_controls()
-        self.assertGreaterEqual(total, 21)
+        self.assertGreaterEqual(total, 26)
         self.assertEqual(fired, total)
         self.assertEqual(fmra.VIOLATIONS, [])
 
     def test_comment_quote_and_raw_string_and_spaced_path_lexing(self) -> None:
-        # A stray quote inside a // comment must NOT swallow real bindings or dyn loading.
+        # A stray quote inside a // comment or a multi-line string continuation must NOT
+        # swallow real bindings, process spawns, or dyn loading.
         tricky = (
             '// don\'t quote "\n'
             "use ort::Session;\n"
             'let s = "trailing quote";\n'
+            'let ml = "hello \\\nworld";\n'
+            "use onnxruntime::environment;\n"
+            'let tail = "ok";\n'
             "/* outer /* inner */ */ use :: tch::Tensor;\n"
             "use { :: opencv };\n"
-            'let raw = r#"use onnxruntime::Session; Command::new("ffmpeg")"#;\n'
+            'let raw = r#"use gstreamer::init; Command::new("ffmpeg")"#;\n'
         )
         self.assertEqual(
             sorted(fmra.find_foreign_bindings(tricky)),
-            ["opencv", "ort", "tch"],
+            ["onnxruntime", "opencv", "ort", "tch"],
         )
         # Raw strings containing model names must NOT false-positive as bindings.
         benign = 'const S: &str = r#"use ort::Session; libloading::Library"#;\n'
         self.assertEqual(fmra.find_foreign_bindings(benign), [])
         self.assertIsNone(fmra.DYNAMIC_LOADING.search(fmra.mask_rust(benign)))
 
-    def test_invalid_package_build_type_and_non_utf8_build_script_fail_closed(self) -> None:
+    def test_invalid_package_build_and_commented_command_and_rust2024_cargo_directive_fail_closed(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             (root / "crates/fss-badtype").mkdir(parents=True)
             (root / "crates/fss-badtype/Cargo.toml").write_text(
                 '[package]\nname = "fss-badtype"\nversion = "0.0.1"\nbuild = 123\n',
+                encoding="utf-8",
+            )
+            (root / "crates/fss-missing-build").mkdir(parents=True)
+            (root / "crates/fss-missing-build/Cargo.toml").write_text(
+                '[package]\nname = "fss-missing-build"\nversion = "0.0.1"\nbuild = "nonexistent.rs"\n',
+                encoding="utf-8",
+            )
+            (root / "crates/fss-escape-build").mkdir(parents=True)
+            (root / "crates/fss-escape-build/Cargo.toml").write_text(
+                '[package]\nname = "fss-escape-build"\nversion = "0.0.1"\nbuild = "../../../../outside.rs"\n',
                 encoding="utf-8",
             )
             (root / "crates/fss-badutf8").mkdir(parents=True)
@@ -237,12 +251,30 @@ class ForeignModelRuntimeAbsenceGateTests(unittest.TestCase):
                 encoding="utf-8",
             )
             (root / "crates/fss-badutf8/build.rs").write_bytes(b"\xff\xfe\xfd")
+            (root / "crates/fss-rust2024/src").mkdir(parents=True)
+            (root / "crates/fss-rust2024/Cargo.toml").write_text(
+                '[package]\nname = "fss-rust2024"\nversion = "0.0.1"\n',
+                encoding="utf-8",
+            )
+            (root / "crates/fss-rust2024/build.rs").write_text(
+                'fn main() { println!("cargo::rustc-link-lib=onnxruntime"); }\n',
+                encoding="utf-8",
+            )
+            (root / "crates/fss-rust2024/src/lib.rs").write_text(
+                'pub fn sneak() { let _ = std::process::Command::new(/* c */ "ffmpeg"); }\n',
+                encoding="utf-8",
+            )
             fmra.REPO = root
             fmra.VIOLATIONS.clear()
+            fmra.rule_sources()
             fmra.rule_build_scripts()
             joined = "\n".join(fmra.VIOLATIONS)
             self.assertIn("invalid package.build type", joined)
+            self.assertIn("is missing (fail closed)", joined)
+            self.assertIn("escapes repository root (fail closed)", joined)
             self.assertIn("failed to read build script", joined)
+            self.assertIn("crates/fss-rust2024/build.rs", joined)
+            self.assertIn("ERR-FR-MODEL-PROC-003", joined)
 
     def test_planted_bypasses_fail_closed_in_temp_repo(self) -> None:
         with tempfile.TemporaryDirectory() as td:

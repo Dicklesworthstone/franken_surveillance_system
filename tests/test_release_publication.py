@@ -382,6 +382,71 @@ class TestReleasePublication(unittest.TestCase):
             self.assertEqual(vout["state"], "verified")
             self.assertEqual(vout["rootDigest"], out["rootDigest"])
 
+    def test_corrupt_remote_root_and_post_publish_get_root_anomaly_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as t:
+            td = Path(t)
+            # Non-dict JSON root must fail cleanly with root_corrupt (no AttributeError).
+            remote_bad = td / "remote_bad"
+            (remote_bad / "root").mkdir(parents=True)
+            (remote_bad / "payloads").mkdir(parents=True)
+            (remote_bad / "root" / rp.ROOT_MANIFEST_NAME).write_text("[]\n", encoding="utf-8")
+            ver_arr = rp.verify_published_release(remote_bad)
+            self.assertEqual(ver_arr["state"], "failed")
+            self.assertEqual(ver_arr["errorCode"], "root_corrupt")
+
+            # Missing builder/signer or non-dict assets must fail cleanly.
+            (remote_bad / "root" / rp.ROOT_MANIFEST_NAME).write_text(
+                json.dumps({"schema": "fss.release_root_manifest.v1", "version": "0.1.0", "assets": []}),
+                encoding="utf-8",
+            )
+            ver_nobuilder = rp.verify_published_release(remote_bad)
+            self.assertEqual(ver_nobuilder["state"], "failed")
+            self.assertEqual(ver_nobuilder["errorCode"], "root_corrupt")
+
+            # Unsafe asset path / malformed metadata inside remote root fails closed.
+            (remote_bad / "root" / rp.ROOT_MANIFEST_NAME).write_text(
+                json.dumps(
+                    {
+                        "schema": "fss.release_root_manifest.v1",
+                        "version": "0.1.0",
+                        "builder": "b:1",
+                        "signer": "s:1",
+                        "assets": {"../escape.bin": {"sizeBytes": 1, "sha256": "0" * 64}},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            ver_trav = rp.verify_published_release(remote_bad)
+            self.assertEqual(ver_trav["state"], "failed")
+            self.assertEqual(ver_trav["errorCode"], "invalid_asset_path")
+
+            # Post-publish get_root() failure after put_root() MUST mark release indeterminate
+            # in the journal and block new publishes until reconciled.
+            expected = _seed_artifacts(td / "artifacts")
+            orig_cls = rp.DirectoryReleaseStore
+
+            class _FlakyPostPublishStore(orig_cls):
+                def get_root(self):
+                    raise rp.RemoteStoreError("store_unavailable", "transient post-publish read error")
+
+            try:
+                rp.DirectoryReleaseStore = _FlakyPostPublishStore  # type: ignore[assignment]
+                cfg = _base_cfg(td, expected_assets=expected)
+                res = rp.publish_release(cfg)
+            finally:
+                rp.DirectoryReleaseStore = orig_cls
+
+            self.assertEqual(res["state"], "indeterminate", res)
+            self.assertEqual(res["errorCode"], "root_post_publish_read_failed")
+            blocked = rp.publish_release(
+                _base_cfg(td, release_id="rel:after-flaky-read", version="0.1.1", expected_assets=expected, lease_fence=2)
+            )
+            self.assertEqual(blocked["state"], "failed")
+            self.assertEqual(blocked["errorCode"], "indeterminate_pending")
+            rec = rp.reconcile_indeterminate(cfg.release_id, td / "remote", td / "state")
+            self.assertEqual(rec["state"], "published", rec)
+            self.assertEqual(rec["reconciled"], "confirmed_published")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -23,6 +23,7 @@ usage_error. Exit codes: 0 signed/verified, 1 refused/failed, 2 usage error.
 import argparse
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -30,6 +31,31 @@ import tempfile
 from pathlib import Path
 
 SCHEMA = "fss.signing_authority.v1"
+
+
+def signing_payload(manifest_digest: str, builder: str, signer: str) -> bytes:
+    """Canonical compact JSON payload signed and verified by both signing_authority
+    and release_publication so detached signatures are byte-compatible across both."""
+    return json.dumps(
+        {"manifestDigest": manifest_digest, "builder": builder, "signer": signer},
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+
+
+def _atomic_write_bytes(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.tmp.")
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, path)
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
 
 
 def _emit(state: str, **fields) -> int:
@@ -52,8 +78,10 @@ def _builder_identity(manifest_path: Path) -> str | None:
         data = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
+    if not isinstance(data, dict):
+        return None
     value = data.get("builder") or data.get("builtBy") or data.get("builderIdentity")
-    return value if isinstance(value, str) and value else None
+    return value if isinstance(value, str) and value.strip() else None
 
 
 def _minisign_sign(secret_key: Path, payload: bytes) -> bytes | None:
@@ -90,6 +118,8 @@ def _minisign_verify(public_key: str, payload: bytes, signature: bytes) -> bool:
 
 
 def cmd_sign(args: argparse.Namespace) -> int:
+    if not isinstance(args.signer, str) or not args.signer.strip():
+        return _emit("usage_error", detail="signer identity must be non-empty")
     if shutil.which("minisign") is None:
         return _emit("unavailable", detail="minisign not installed on this host")
     if not args.key.is_file():
@@ -105,28 +135,32 @@ def cmd_sign(args: argparse.Namespace) -> int:
             "same_authority_refused",
             detail="builder and signer identities coincide; signing_separate_from_build forbids this",
         )
-    payload = json.dumps(
-        {"manifestDigest": digest, "builder": builder, "signer": args.signer},
-        sort_keys=True,
-    ).encode()
+    payload = signing_payload(digest, builder, args.signer)
     signature = _minisign_sign(args.key, payload)
     if signature is None:
         return _emit("unavailable", detail="minisign signing failed")
-    args.out.write_bytes(signature)
+    _atomic_write_bytes(args.out, signature)
     return _emit("signed", manifestDigest=digest, builder=builder, signer=args.signer, signature=str(args.out))
 
 
 def cmd_verify(args: argparse.Namespace) -> int:
+    if not isinstance(args.signer, str) or not args.signer.strip():
+        return _emit("usage_error", detail="signer identity must be non-empty")
     if shutil.which("minisign") is None:
         return _emit("unavailable", detail="minisign not installed on this host")
     digest = _manifest_digest(args.manifest)
     if digest is None:
         return _emit("usage_error", detail="manifest unreadable")
-    builder = _builder_identity(args.manifest) or ""
-    payload = json.dumps(
-        {"manifestDigest": digest, "builder": builder, "signer": args.signer},
-        sort_keys=True,
-    ).encode()
+    builder = _builder_identity(args.manifest)
+    if builder is None:
+        return _emit("verify_failed", manifestDigest=digest, detail="manifest has no builder identity field")
+    if builder == args.signer:
+        return _emit(
+            "same_authority_refused",
+            manifestDigest=digest,
+            detail="builder and signer identities coincide; signing_separate_from_build forbids this",
+        )
+    payload = signing_payload(digest, builder, args.signer)
     try:
         signature = args.signature.read_bytes()
     except OSError:

@@ -24,6 +24,7 @@ run directory.
 """
 
 import argparse
+import errno
 import json
 import os
 import sys
@@ -137,19 +138,25 @@ def main() -> int:
         "reasons": reasons,
     }
     verdict_path = run_dir / "runner_verdict.json"
-    if verdict_path.is_symlink():
-        print(f"runner_verdict: refusing symlinked verdict path: {verdict_path}", file=sys.stderr)
+    payload = json.dumps(result, sort_keys=True) + "\n"
+    open_flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+    if hasattr(os, "O_NOFOLLOW"):
+        open_flags |= os.O_NOFOLLOW
+    try:
+        if verdict_path.is_symlink():
+            raise OSError(errno.ELOOP, "symlinked runner_verdict.json", str(verdict_path))
+        fd = os.open(verdict_path, open_flags, 0o644)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(payload)
+    except OSError as err:
+        if err.errno == errno.ELOOP:
+            print(f"runner_verdict: refusing symlinked verdict path: {verdict_path}", file=sys.stderr)
+            result["reasons"].append("runner_verdict_path_is_symlink")
+        else:
+            print(f"runner_verdict: could not write runner_verdict.json: {err}", file=sys.stderr)
+            result["reasons"].append("runner_verdict_write_failed")
         verdict = "fail"
         result["runner_verdict"] = "fail"
-        result["reasons"].append("runner_verdict_path_is_symlink")
-    else:
-        try:
-            verdict_path.write_text(json.dumps(result, sort_keys=True) + "\n", encoding="utf-8")
-        except OSError as err:
-            print(f"runner_verdict: could not write runner_verdict.json: {err}", file=sys.stderr)
-            verdict = "fail"
-            result["runner_verdict"] = "fail"
-            result["reasons"].append("runner_verdict_write_failed")
     print(json.dumps(result, sort_keys=True))
     return 0 if verdict == "pass" else 1
 

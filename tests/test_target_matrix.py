@@ -116,6 +116,38 @@ class TestNoPartialBlessing(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 2)
 
+    def test_malformed_declared_empty_digest_and_extra_target_fail_closed(self):
+        with tempfile.TemporaryDirectory() as t:
+            td = Path(t)
+            # Corrupt state with non-list declared field must fail closed with exit 2 (not KeyError/TypeError).
+            bad = td / "bad_declared.json"
+            bad.write_text(json.dumps({"schema": "fss.target_matrix.v1", "declared": 42, "targets": {}}), encoding="utf-8")
+            rc, out = _run("complete", "--state", str(bad))
+            self.assertEqual(rc, 2)
+            self.assertEqual(out["state"], "corrupt")
+
+            # Empty digest refused with exit 3.
+            state = self._init(td)
+            rc, out = _run("record", "--state", str(state), "--target", TARGETS[0], "--digest", "   ")
+            self.assertEqual(rc, 3)
+            self.assertEqual(out["state"], "usage-error")
+
+            # Undeclared extra target in state must prevent record() from claiming complete=True.
+            extra_state = td / "extra.json"
+            extra_state.write_text(
+                json.dumps(
+                    {
+                        "schema": "fss.target_matrix.v1",
+                        "declared": ["x86_64-unknown-linux-gnu"],
+                        "targets": {"stray-target": "sha256:bad"},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            rc, out = _run("record", "--state", str(extra_state), "--target", "x86_64-unknown-linux-gnu", "--digest", "sha256:ok")
+            self.assertEqual(rc, 0)
+            self.assertFalse(out["complete"], "record must not claim complete when undeclared extra targets exist")
+
 
 if __name__ == "__main__":
     unittest.main()

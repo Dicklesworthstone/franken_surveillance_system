@@ -103,6 +103,27 @@ class TestAgreement(unittest.TestCase):
         failures = sbom_crosscheck.crosscheck(sbom, inv, LOCK, METADATA, stale)
         self.assertTrue(any("cargoLockDigest" in f for f in failures), failures)
 
+    def test_malformed_entries_empty_lock_and_non_dict_docs_fail_closed(self):
+        sbom, inv = _bundle()
+        # Extra malformed SBOM entry missing versionInfo must NOT be silently ignored.
+        sbom_mal = json.loads(json.dumps(sbom))
+        sbom_mal["packages"].append({"name": "sneaky-crate"})
+        failures = sbom_crosscheck.crosscheck(sbom_mal, inv, LOCK, METADATA, _good_receipt(LOCK))
+        self.assertTrue(any("malformed package" in f for f in failures), failures)
+
+        # Empty Cargo.lock with empty SBOM/inventory must NOT vacuously pass.
+        empty_sbom = {"spdxVersion": "SPDX-2.3", "packages": []}
+        empty_inv = {"schema": "fss.license_inventory.v1", "packages": []}
+        failures_empty = sbom_crosscheck.crosscheck(empty_sbom, empty_inv, "version = 4\n", None, None)
+        self.assertTrue(any("zero packages" in f for f in failures_empty), failures_empty)
+
+        # Non-dict JSON inputs and non-string documentNamespace must fail cleanly without TypeError/AttributeError.
+        self.assertTrue(sbom_crosscheck.crosscheck([], inv, LOCK, None, None))  # type: ignore[arg-type]
+        sbom_badns = json.loads(json.dumps(sbom))
+        sbom_badns["documentNamespace"] = 12345
+        failures_ns = sbom_crosscheck.crosscheck(sbom_badns, inv, LOCK, METADATA, None)
+        self.assertTrue(any("provenance" in f for f in failures_ns), failures_ns)
+
 
 class TestCli(unittest.TestCase):
     def _write_bundle(self, td: Path):

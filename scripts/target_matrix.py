@@ -33,10 +33,13 @@ SCHEMA = "fss.target_matrix.v1"
 
 
 def _atomic_write(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".matrix-")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(data, fh, sort_keys=True, indent=1)
+            fh.flush()
+            os.fsync(fh.fileno())
         os.replace(tmp, path)
     finally:
         if os.path.exists(tmp):
@@ -48,7 +51,17 @@ def load_state(path: Path) -> dict:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise SystemExit(_emit({"state": "corrupt", "detail": str(exc)}, 2))
-    if not isinstance(data, dict) or data.get("schema") != SCHEMA or not isinstance(data.get("targets"), dict):
+    if (
+        not isinstance(data, dict)
+        or data.get("schema") != SCHEMA
+        or not isinstance(data.get("declared"), list)
+        or not all(isinstance(t, str) and t.strip() for t in data["declared"])
+        or not isinstance(data.get("targets"), dict)
+        or not all(
+            isinstance(k, str) and k.strip() and isinstance(v, str) and v.strip()
+            for k, v in data["targets"].items()
+        )
+    ):
         raise SystemExit(_emit({"state": "corrupt", "detail": "not a target-matrix document"}, 2))
     return data
 
@@ -59,12 +72,16 @@ def _emit(payload: dict, code: int) -> int:
 
 
 def cmd_init(args: argparse.Namespace) -> int:
+    if any(not isinstance(t, str) or not t.strip() for t in args.targets):
+        return _emit({"state": "usage-error", "detail": "target names must be non-empty"}, 3)
     state = {"schema": SCHEMA, "declared": sorted(set(args.targets)), "targets": {}}
     _atomic_write(args.state, state)
     return _emit({"state": "initialized", "declared": state["declared"]}, 0)
 
 
 def cmd_record(args: argparse.Namespace) -> int:
+    if not isinstance(args.digest, str) or not args.digest.strip():
+        return _emit({"state": "usage-error", "detail": "digest must be non-empty"}, 3)
     state = load_state(args.state)
     if args.target not in state["declared"]:
         return _emit({"state": "undeclared-target", "target": args.target}, 1)
@@ -77,7 +94,8 @@ def cmd_record(args: argparse.Namespace) -> int:
     state["targets"][args.target] = args.digest
     _atomic_write(args.state, state)
     done = sorted(state["targets"])
-    complete = set(done) >= set(state["declared"])
+    declared = set(state["declared"])
+    complete = bool(declared) and set(done) == declared
     return _emit({"state": "recorded", "target": args.target, "doneCount": len(done), "complete": complete}, 0)
 
 

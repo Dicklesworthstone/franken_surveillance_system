@@ -393,6 +393,75 @@ class ReleaseArtifactTests(unittest.TestCase):
                     )
                     self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
                     self.assertIn("invalid ", proc.stderr)
+        for bad_root in ("-rf", "--escape"):
+            with self.subTest(env_var="FSS_RELEASE_ROOT", value=bad_root):
+                env = {**os.environ, "FSS_RELEASE_ROOT": bad_root}
+                proc = subprocess.run(
+                    ["bash", os.fspath(script), "verify"],
+                    cwd=ROOT, env=env, capture_output=True, text=True, timeout=30,
+                )
+                self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+                self.assertIn("invalid release root", proc.stderr)
+
+    def test_release_artifacts_rejects_traversal_version_and_target(self) -> None:
+        """Direct CLI invocation of release_artifacts.py must reject traversal/flag components."""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.make_input(root)
+            for flag, bad in (
+                ("--target", "../../escape"),
+                ("--target", "-rf"),
+                ("--target", ".."),
+                ("--version", "../bad"),
+                ("--version", "."),
+            ):
+                with self.subTest(flag=flag, value=bad):
+                    args = [
+                        "verify",
+                        f"--version={bad if flag == '--version' else '0.0.1'}",
+                        f"--target={bad if flag == '--target' else 'x86_64-unknown-linux-gnu'}",
+                        "--stage",
+                        str(root / "stage"),
+                        "--artifacts",
+                        str(root / "artifacts"),
+                        "--receipts",
+                        str(root / "receipts"),
+                        "--source-date-epoch",
+                        str(EPOCH),
+                    ]
+                    proc = subprocess.run(
+                        [sys.executable, os.fspath(SCRIPT), *args],
+                        cwd=ROOT, capture_output=True, text=True, timeout=30,
+                    )
+                    self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+                    self.assertIn("invalid ", proc.stderr)
+
+    def test_slsa_provenance_binds_manifest_delta_sha256(self) -> None:
+        """slsa_provenance must bind MANIFEST.delta.sha256 alongside MANIFEST.sha256."""
+        if str(SCRIPT.parent) not in sys.path:
+            sys.path.insert(0, str(SCRIPT.parent))
+        import release_artifacts
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.make_input(root)
+            primary = root / "artifacts" / "fss-x86_64-unknown-linux-gnu.tar.xz"
+            primary.write_bytes(b"fixture-archive")
+            ctx = release_artifacts.Context(
+                version="0.0.1",
+                target="x86_64-unknown-linux-gnu",
+                stage=root / "stage",
+                artifacts=root / "artifacts",
+                receipts=root / "receipts",
+                source_date_epoch=EPOCH,
+            )
+            prov = release_artifacts.slsa_provenance(
+                ctx, primary, root / "receipts" / "build.json", root / "metadata.json", None, COMMIT
+            )
+            deps = {d["uri"]: d["digest"] for d in prov["predicate"]["buildDefinition"]["resolvedDependencies"]}
+            self.assertIn("file:MANIFEST.sha256", deps)
+            self.assertIn("file:MANIFEST.delta.sha256", deps)
+            self.assertEqual(deps["file:MANIFEST.delta.sha256"]["sha256"], digest(ROOT / "MANIFEST.delta.sha256"))
 
 
 if __name__ == "__main__":

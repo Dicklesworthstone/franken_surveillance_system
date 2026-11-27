@@ -61,6 +61,12 @@ release_context() {
     exit 3
   }
   RELEASE_ROOT="${FSS_RELEASE_ROOT:-qualification-artifacts/release}"
+  case "$RELEASE_ROOT" in
+    ""|-*)
+      printf 'invalid release root: %s\n' "$RELEASE_ROOT" >&2
+      exit 2
+      ;;
+  esac
   SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git show -s --format=%ct HEAD)}"
   case "$SOURCE_DATE_EPOCH" in
     ""|*[!0-9]*) printf 'invalid SOURCE_DATE_EPOCH: %s\n' "$SOURCE_DATE_EPOCH" >&2; exit 2 ;;
@@ -94,8 +100,8 @@ release_preflight() {
 build_release() {
   release_context
   bash scripts/qualify.sh --lane rust
-  rm -rf "$STAGE_DIR" "$ARTIFACT_DIR" "$RECEIPT_DIR"
-  mkdir -p "$STAGE_DIR" "$ARTIFACT_DIR"
+  rm -rf -- "$STAGE_DIR" "$ARTIFACT_DIR" "$RECEIPT_DIR"
+  mkdir -p -- "$STAGE_DIR" "$ARTIFACT_DIR"
   python3 scripts/qualification_receipt.py mkdirs "$RECEIPT_DIR"
 
   # Receipt outputs are captured atomically: build.json binds their digests, so a crash or a

@@ -121,6 +121,43 @@ class TestSeparation(unittest.TestCase):
         )
         self.assertIn(proc.returncode, (1, 2))
 
+    def test_signing_payload_matches_release_publication_and_verify_refuses_same_authority(self):
+        sys.path.insert(0, str(REPO / "scripts"))
+        import release_publication as rp  # noqa: E402
+        import signing_authority as sa  # noqa: E402
+
+        # Both modules must sign/verify the exact same canonical payload bytes.
+        digest = "sha256:" + "a" * 64
+        self.assertEqual(
+            sa.signing_payload(digest, "builder:1", "signer:2"),
+            rp._canonical_json_bytes({"manifestDigest": digest, "builder": "builder:1", "signer": "signer:2"}),
+        )
+        # Non-dict JSON manifest must not crash _builder_identity.
+        with tempfile.TemporaryDirectory() as t:
+            td = Path(t)
+            arr_manifest = td / "arr.json"
+            arr_manifest.write_text("[]\n", encoding="utf-8")
+            self.assertIsNone(sa._builder_identity(arr_manifest))
+            # Empty signer rejected on sign and verify.
+            rc, out = _run(["verify", "--manifest", str(arr_manifest), "--signer", "   ",
+                            "--public-key", "RWQ", "--signature", str(td / "sig")])
+            self.assertEqual(rc, 2)
+            self.assertEqual(out["state"], "usage_error")
+            if MINISIGN:
+                # verify must refuse builder == signer even before minisign check.
+                same_m = _manifest(td, builder="same:id")
+                sig = td / "sig"
+                sig.write_bytes(b"fake")
+                rc, out = _run(["verify", "--manifest", str(same_m), "--signer", "same:id",
+                                "--public-key", "RWQ", "--signature", str(sig)])
+                self.assertEqual(rc, 1)
+                self.assertEqual(out["state"], "same_authority_refused")
+                # verify must refuse manifest with missing builder identity.
+                rc, out = _run(["verify", "--manifest", str(arr_manifest), "--signer", "signer:2",
+                                "--public-key", "RWQ", "--signature", str(sig)])
+                self.assertEqual(rc, 1)
+                self.assertEqual(out["state"], "verify_failed")
+
 
 if __name__ == "__main__":
     unittest.main()
