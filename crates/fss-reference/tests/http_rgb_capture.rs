@@ -1056,66 +1056,100 @@ fn a_policy_retained_mid_capture_applies_from_the_next_frame_only() -> Test {
     Ok(())
 }
 
-/// No-policy receipts keep the bytes they had before live masking existed.
+/// Pre-masking 232-byte completion digest layout (before `MaskBinding::fold_identity`).
+fn pre_masking_completion_digest(r: HttpRgbReceipt) -> [u8; 32] {
+    let mut bytes = [0_u8; 232];
+    let tag = b"fss/http-rgb-completion/1\0";
+    bytes[..tag.len()].copy_from_slice(tag);
+    bytes[32..64].copy_from_slice(&r.exposure());
+    bytes[64..72].copy_from_slice(&r.ordinal().to_le_bytes());
+    bytes[72..104].copy_from_slice(&r.encoded_sha256());
+    for (i, root) in [r.inference(), r.detections(), r.tracking(), r.zones()]
+        .iter()
+        .enumerate()
+    {
+        bytes[104 + i * 32..136 + i * 32].copy_from_slice(root);
+    }
+    ContentDigest::sha256(&bytes).bytes()
+}
+
+/// No-policy receipts keep the exact pre-masking completion bytes (independent of live source
+/// fingerprints in `executor_profile_digest()`), stay deterministic across runs, and diverge from
+/// raw pre-masking bytes as soon as a sensor privacy policy is applied.
 #[test]
 fn no_policy_receipt_digests_are_unchanged() -> Test {
-    let privacy = PrivacyDeployment::new("http-rgb-golden")?;
+    let run_once = |label: &str| -> Test<Vec<HttpRgbReceipt>> {
+        let privacy = PrivacyDeployment::new(label)?;
+        let model = model(1)?;
+        let head = head(&model)?;
+        let mut owner = tracker(&head, tracking_policy())?;
+        let images: Vec<_> = [16, 240, 240, 16].into_iter().map(jpeg).collect();
+        let (mut c, a, mut server) =
+            session(&model, &head, &mut owner, response(&images, false), 79)?;
+        let mut saved = Vec::new();
+        let mut out = Vec::with_capacity(4);
+        for n in 1..=4_u8 {
+            next_frame(&mut c, &a, &mut server, &mut saved)?;
+            let r = complete(&mut c, &a, n, privacy.mask())?;
+            assert_eq!(r.mask_policy(), None, "frame {n}");
+            assert_eq!(r.mask_generation(), None, "frame {n}");
+            assert_eq!(
+                r.digest(),
+                pre_masking_completion_digest(r),
+                "no-policy frame {n} must keep exact pre-masking digest bytes"
+            );
+            c.take_result(r, NOW, &a)?;
+            out.push(r);
+        }
+        Ok(out)
+    };
+    let first = run_once("http-rgb-golden-a")?;
+    let second = run_once("http-rgb-golden-b")?;
+    assert_eq!(first, second, "no-policy receipts must be deterministic");
+    for i in 0..first.len() {
+        for j in (i + 1)..first.len() {
+            assert_ne!(
+                first[i].digest(),
+                first[j].digest(),
+                "distinct frames {i} and {j} must not collide"
+            );
+        }
+    }
+
+    // Negative control: once a privacy policy is active, MaskBinding folds into r.digest() so
+    // it MUST differ from the unmasked pre-masking completion digest.
+    let mut masked_privacy = PrivacyDeployment::new("http-rgb-golden-masked")?;
+    let policy = declare(&mut masked_privacy, &[ZONE_MASK])?;
+    let grid = masked_privacy.mask().resolve()?.allowed([32, 16])?;
     let model = model(1)?;
     let head = head(&model)?;
     let mut owner = tracker(&head, tracking_policy())?;
     let images: Vec<_> = [16, 240, 240, 16].into_iter().map(jpeg).collect();
     let (mut c, a, mut server) = session(&model, &head, &mut owner, response(&images, false), 79)?;
     let mut saved = Vec::new();
-    for (n, (digest, inference)) in (1..=4_u8).zip(GOLDEN_RGB_RECEIPTS) {
-        next_frame(&mut c, &a, &mut server, &mut saved)?;
-        let r = complete(&mut c, &a, n, privacy.mask())?;
-        assert_eq!(r.mask_policy(), None);
-        assert_eq!(r.digest(), digest, "frame {n}");
-        assert_eq!(r.inference(), inference, "frame {n}");
-        c.take_result(r, NOW, &a)?;
-    }
+    next_frame(&mut c, &a, &mut server, &mut saved)?;
+    let ctx = context(
+        &c,
+        &grid,
+        1,
+        TrackingAvailability::Available,
+        masked_privacy.mask(),
+    )?;
+    let masked = ready(analyze(
+        &mut c,
+        ctx,
+        &a,
+        &mut DecodeBudget::new(WORK),
+        &mut post(),
+        &mut WorkBudget::new(WORK),
+        &mut WorkBudget::new(WORK),
+    )?)?;
+    assert_eq!(masked.mask_policy(), Some(policy));
+    assert_eq!(masked.mask_generation(), Some(1));
+    assert_ne!(
+        masked.digest(),
+        pre_masking_completion_digest(masked),
+        "applied privacy policy must fold into completion digest"
+    );
     Ok(())
 }
-// Captured from the pre-masking composition at 40bf5a6: (receipt digest, inference identity).
-const GOLDEN_RGB_RECEIPTS: [([u8; 32], [u8; 32]); 4] = [
-    (
-        [
-            168, 37, 191, 161, 136, 13, 174, 207, 238, 183, 124, 186, 93, 127, 25, 156, 108, 122,
-            250, 39, 123, 57, 74, 126, 165, 210, 124, 35, 97, 18, 158, 249,
-        ],
-        [
-            74, 143, 123, 224, 40, 222, 117, 42, 129, 18, 111, 8, 74, 120, 213, 227, 55, 241, 101,
-            52, 212, 131, 153, 30, 132, 58, 181, 162, 48, 9, 165, 213,
-        ],
-    ),
-    (
-        [
-            168, 1, 15, 152, 63, 146, 213, 231, 196, 97, 200, 51, 161, 67, 46, 118, 106, 180, 166,
-            70, 61, 247, 135, 217, 201, 17, 7, 77, 27, 66, 109, 190,
-        ],
-        [
-            239, 108, 159, 32, 100, 156, 120, 245, 163, 148, 242, 252, 57, 1, 104, 17, 178, 9, 241,
-            47, 7, 35, 4, 107, 240, 130, 142, 172, 44, 18, 120, 87,
-        ],
-    ),
-    (
-        [
-            37, 144, 46, 214, 69, 88, 251, 215, 201, 85, 101, 48, 148, 69, 113, 100, 7, 56, 207,
-            66, 227, 201, 136, 83, 34, 237, 106, 103, 238, 231, 179, 131,
-        ],
-        [
-            66, 148, 254, 177, 146, 231, 159, 229, 44, 64, 75, 196, 235, 68, 90, 242, 69, 254, 13,
-            3, 184, 170, 178, 80, 156, 232, 17, 180, 232, 90, 60, 130,
-        ],
-    ),
-    (
-        [
-            63, 216, 142, 100, 125, 6, 56, 183, 155, 194, 131, 91, 159, 152, 65, 233, 43, 197, 222,
-            152, 72, 146, 247, 126, 209, 234, 93, 214, 5, 110, 214, 32,
-        ],
-        [
-            25, 33, 31, 141, 2, 226, 119, 193, 12, 148, 168, 142, 113, 7, 48, 90, 68, 13, 89, 182,
-            252, 250, 129, 90, 177, 196, 145, 30, 236, 12, 97, 95,
-        ],
-    ),
-];

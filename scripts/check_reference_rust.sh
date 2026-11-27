@@ -454,6 +454,7 @@ run_ingest_custody_contracts() {
     --test historical_reconstruction || status=1
   cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-reference \
     --test http_check \
+    --test http_rgb_capture \
     --test http_rgb_custody \
     --test http_rgb_evidence_recording \
     --test http_rgb_history_replay_contract \
@@ -464,6 +465,7 @@ run_ingest_custody_contracts() {
     --test mjpeg_split_contract \
     --test mjpeg_splitter_contract \
     --test mock_model_contract \
+    --test mpeg_ts_import_contract \
     --test native_preview_contract || status=1
   cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-reference \
     --test onvif_analytics_metadata_contract \

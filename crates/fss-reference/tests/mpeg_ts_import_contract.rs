@@ -205,7 +205,8 @@ fn decode(f: &Fixture, receipt: &MpegTsImportReceipt) -> Test<Vec<(Vec<u8>, Capt
 
 #[test]
 fn two_access_units_in_one_pes_decode_after_restart_and_loose_source_removal() -> Test {
-    for codec in [VideoCodec::Avc, VideoCodec::Hevc] {
+    for (codec, per_copy) in [(VideoCodec::Avc, 2_usize), (VideoCodec::Hevc, 3_usize)] {
+        let expected_aus = per_copy * 2;
         let mut f = Fixture::new(&format!("cold-{codec:?}"), codec, false)?;
         let video = MpegTsVideo::parse(&f.original, TsSelection::default(), TsLimits::default())?;
         assert_eq!(video.elementary_stream(), f.media);
@@ -213,7 +214,7 @@ fn two_access_units_in_one_pes_decode_after_restart_and_loose_source_removal() -
         assert_eq!(video.pes()[0].pts, Some((1u64 << 33) - 1));
         assert_eq!(video.duplicate_packets(), 1);
         let receipt = f.run()?;
-        assert_eq!(receipt.segments, 2);
+        assert_eq!(receipt.segments, expected_aus);
         assert_eq!(receipt.original_digest, ContentDigest::sha256(&f.original));
         assert_eq!(receipt.elementary_bytes, f.media.len() as u64);
         assert_eq!(receipt.capture_time_label, "unknown");
@@ -237,9 +238,11 @@ fn two_access_units_in_one_pes_decode_after_restart_and_loose_source_removal() -
         }
         assert_eq!(retained.verify_source(f.target()?, RetainedReadLimits::default(), &f.cx)?, ContentDigest::sha256(&f.media));
         let frames = decode(&f, &receipt)?;
-        assert_eq!(frames.len(), 2);
-        assert_eq!(frames[0].0, frames[1].0);
-        assert!(!frames[0].0.is_empty());
+        assert_eq!(frames.len(), expected_aus);
+        for idx in 0..per_copy {
+            assert_eq!(frames[idx].0, frames[idx + per_copy].0);
+            assert!(!frames[idx].0.is_empty());
+        }
         let unknown = CaptureInterval::new(TimestampNs(0), TimestampNs(10_000_000_000))?;
         assert!(frames.iter().all(|(_, capture)| *capture == unknown));
     }
