@@ -930,7 +930,7 @@ class TestSchemaConstitution(unittest.TestCase):
         # SLO-INGEST-001, SLO-QUIESCENCE-001, SLO-CONTINUITY-001, FSS-080 perception eval,
         # SLO-QUALITY-001, SLO-RECALL-001, SLO-FALSE-ALERT-001, VIT-010 rights leases,
         # SLO-AGENT-* qualification domains, TEST-MODEL-QUALITY-001, DOC-019, DOC-028, NS-4, VIT-022, and VIT-019 domains.
-        self.assertEqual(result["digestDomainCount"], 1146)
+        self.assertEqual(result["digestDomainCount"], 1214)
 
         # Continuation cursor is verified implemented
         implemented_names = {s["name"] for s in result["schemas"] if s["status"] == "implemented"}
@@ -1545,7 +1545,7 @@ class TestSchemaConstitutionCrossReviewRegressions(unittest.TestCase):
         # SLO-INGEST-001, SLO-QUIESCENCE-001, SLO-CONTINUITY-001, FSS-080 perception eval,
         # SLO-QUALITY-001, SLO-RECALL-001, SLO-FALSE-ALERT-001, VIT-010 rights leases,
         # SLO-AGENT-* qualification domains, TEST-MODEL-QUALITY-001, DOC-019, DOC-028, NS-4, VIT-022, and VIT-019 domains.
-        self.assertEqual(result["digestDomainCount"], 1146)
+        self.assertEqual(result["digestDomainCount"], 1214)
         # 36 = 28 + fss.sensor_tamper_status.v1 (owner SensorTamperStatus, fss-2uftm)
         # + fss.agent_operations.v1 / fss.agent_views.v1 / fss.agent_request_envelope.v1
         #   (owners AgentOperation / AgentView / AgentRequestEnvelope, fss-x4a.30.83.17-40)
