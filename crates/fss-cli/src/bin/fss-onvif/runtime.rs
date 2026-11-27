@@ -18,7 +18,7 @@ const BUDGET: &str = "ERR-ONVIF-BUDGET-001";
 const CANCELLED: &str = "ERR-ONVIF-CANCELLED-001";
 
 /// Maximum native wait per admission; the original request deadline never renews.
-pub(crate) const WAIT_QUANTUM_NS: u64 = 1_000_000;
+pub const WAIT_QUANTUM_NS: u64 = 1_000_000;
 
 fn execution_error(error: &ExecutionError) -> &'static str {
     match error {
@@ -28,20 +28,20 @@ fn execution_error(error: &ExecutionError) -> &'static str {
     }
 }
 
-pub(crate) struct Request {
-    pub(crate) approval: ContentDigest,
-    pub(crate) principal: String,
-    pub(crate) timeout_ns: u64,
-    pub(crate) bytes: u64,
-    pub(crate) network_bytes: u64,
-    pub(crate) storage_operations: u64,
-    pub(crate) network: bool,
-    pub(crate) write: bool,
-    pub(crate) secrets: bool,
+pub struct Request {
+    pub approval: ContentDigest,
+    pub principal: String,
+    pub timeout_ns: u64,
+    pub bytes: u64,
+    pub network_bytes: u64,
+    pub storage_operations: u64,
+    pub network: bool,
+    pub write: bool,
+    pub secrets: bool,
 }
 
 /// A live TaskCx is carried through every clock, wait, file and socket boundary.
-pub(crate) struct Scope<'a, 'task> {
+pub struct Scope<'a, 'task> {
     task: &'a TaskCx<'task>,
     clock: &'a dyn Clock,
     observed_ns: Cell<u64>,
@@ -52,13 +52,13 @@ pub(crate) struct Scope<'a, 'task> {
     deadline: u64,
 }
 impl Scope<'_, '_> {
-    pub(crate) fn cancelled(&self) -> Result<bool, &'static str> {
+    pub fn cancelled(&self) -> Result<bool, &'static str> {
         self.task
             .is_cancel_requested()
             .map_err(|error| execution_error(&error))
     }
 
-    pub(crate) fn now(&self) -> Result<u64, &'static str> {
+    pub fn now(&self) -> Result<u64, &'static str> {
         if self.cancelled()? {
             return Err(CANCELLED);
         }
@@ -85,11 +85,7 @@ impl Scope<'_, '_> {
         Ok(now)
     }
 
-    pub(crate) fn admit(
-        &self,
-        grant: RuntimeGrant,
-        file_operation: bool,
-    ) -> Result<u64, &'static str> {
+    pub fn admit(&self, grant: RuntimeGrant, file_operation: bool) -> Result<u64, &'static str> {
         let now = self.now()?;
         let mut cost = BudgetVector::ZERO;
         cost.storage_operations = u64::from(file_operation);
@@ -99,26 +95,18 @@ impl Scope<'_, '_> {
         Ok(now)
     }
 
-    pub(crate) fn input(&self) -> Result<(), &'static str> {
+    pub fn input(&self) -> Result<(), &'static str> {
         self.admit(RuntimeGrant::ReadMedia, true).map(|_| ())
     }
     /// Last admitted owner clock, usable for retirement after live authority expires.
-    #[allow(
-        dead_code,
-        reason = "Shared owner also serves commands without native capture"
-    )]
-    pub(crate) fn observed_ns(&self) -> u64 {
+    pub fn observed_ns(&self) -> u64 {
         self.observed_ns.get()
     }
 
     /// Account actual socket bytes within this request's prepaid network reservation.
     /// The complete ceiling is charged once at request admission. Revalidate live
     /// network authority here without charging that reservation a second time.
-    #[allow(
-        dead_code,
-        reason = "Shared owner also serves commands without native capture"
-    )]
-    pub(crate) fn network_bytes(&self, bytes: u64) -> Result<(), &'static str> {
+    pub fn network_bytes(&self, bytes: u64) -> Result<(), &'static str> {
         self.admit(RuntimeGrant::AdapterNet, false)?;
         let observed = self
             .observed_network_bytes
@@ -131,12 +119,12 @@ impl Scope<'_, '_> {
         self.observed_network_bytes.set(observed);
         Ok(())
     }
-    pub(crate) fn output(&self) -> Result<(), &'static str> {
+    pub fn output(&self) -> Result<(), &'static str> {
         self.admit(RuntimeGrant::ObjectStage, true)?;
         self.admit(RuntimeGrant::ObjectPublish, false).map(|_| ())
     }
 
-    pub(crate) fn wait(&self, deadline: u64) -> Result<(), &'static str> {
+    pub fn wait(&self, deadline: u64) -> Result<(), &'static str> {
         let now = self.admit(RuntimeGrant::AdapterNet, false)?;
         if deadline > self.deadline || now >= deadline {
             return Err(DEADLINE);
@@ -150,19 +138,11 @@ impl Scope<'_, '_> {
 /// Explicit declaration from the durable owner, after its commit has succeeded.
 /// This is result metadata only: it grants no authority and performs no publication.
 /// It must never wrap an uncommitted preparation or an uncertain write outcome.
-#[allow(
-    dead_code,
-    reason = "Shared boundary is also included by read-only ONVIF commands"
-)]
-pub(crate) struct Committed<T> {
+pub struct Committed<T> {
     value: T,
 }
 impl<T> Committed<T> {
-    #[allow(
-        dead_code,
-        reason = "Shared boundary is also included by read-only ONVIF commands"
-    )]
-    pub(crate) fn new(value: T) -> Self {
+    pub fn new(value: T) -> Self {
         Self { value }
     }
 }
@@ -170,12 +150,12 @@ impl<T> Committed<T> {
 /// The durable publication outcome and its independent request-retirement state.
 /// Failure to retire a request does not unpublish its already committed result.
 #[derive(Debug, Eq, PartialEq)]
-pub(crate) struct CommittedCompletion<T> {
-    pub(crate) value: T,
+pub struct CommittedCompletion<T> {
+    pub value: T,
     /// Late cancellation, expiry, budget or authority failure after durable commit.
-    pub(crate) post_commit_error: Option<&'static str>,
+    pub post_commit_error: Option<&'static str>,
     /// Task drain/receipt or region closure could not be proved; recovery is required.
-    pub(crate) finalization_error: Option<&'static str>,
+    pub finalization_error: Option<&'static str>,
 }
 
 struct WorkValue<T> {
@@ -210,7 +190,7 @@ fn late_error<T>(
 
 /// Native handles must be owned inside `work`. Callers return only bounded metadata.
 /// Ordinary reads are released only after final authorization and full finalization.
-pub(crate) fn run<T>(
+pub fn run<T>(
     request: Request,
     work: impl FnOnce(&Scope<'_, '_>) -> Result<T, &'static str>,
 ) -> Result<T, &'static str> {
@@ -229,8 +209,7 @@ pub(crate) fn run<T>(
 
 /// Use the same native ownership, budget, cancellation and finalization contract
 /// for an explicitly approved site probe. Only the audit namespace differs.
-#[allow(dead_code, reason = "Shared owner is also included by ONVIF commands")]
-pub(crate) fn run_site_probe<T>(
+pub fn run_site_probe<T>(
     request: Request,
     work: impl FnOnce(&Scope<'_, '_>) -> Result<T, &'static str>,
 ) -> Result<T, &'static str> {
@@ -251,8 +230,7 @@ pub(crate) fn run_site_probe<T>(
 /// A site probe with one explicitly bound private source-metadata lease. Unlike
 /// direct RTSP probing this owner needs ReadMedia for the protected export, but
 /// never grants archive writes or credentials merely because the export exists.
-#[allow(dead_code, reason = "Shared owner is also included by ONVIF commands")]
-pub(crate) fn run_private_site_probe<T>(
+pub fn run_private_site_probe<T>(
     request: Request,
     work: impl FnOnce(&Scope<'_, '_>) -> Result<T, &'static str>,
 ) -> Result<T, &'static str> {
@@ -274,11 +252,7 @@ pub(crate) fn run_private_site_probe<T>(
 /// Every failure before that marker remains an ordinary error. After it, the
 /// publication identifiers survive cancellation, deadlines and retirement failures;
 /// callers must expose both error fields instead of claiming clean completion.
-#[allow(
-    dead_code,
-    reason = "Shared boundary is also included by read-only ONVIF commands"
-)]
-pub(crate) fn run_committing<T>(
+pub fn run_committing<T>(
     request: Request,
     work: impl FnOnce(&Scope<'_, '_>) -> Result<Committed<T>, &'static str>,
 ) -> Result<CommittedCompletion<T>, &'static str> {

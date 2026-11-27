@@ -156,6 +156,9 @@ impl Inputs {
                     }
                 }
                 let child = import_plan::Options::parse(&arguments)?;
+                if child.approve.is_some() {
+                    return Err("child approval/work/timeout forbidden; use the outer owner");
+                }
                 if child.root != root || child.site != site || child.principal != principal {
                     return Err("every child must use the exact outer root, site and principal");
                 }

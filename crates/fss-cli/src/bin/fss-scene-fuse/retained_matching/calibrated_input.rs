@@ -199,9 +199,9 @@ pub(super) fn parse_rig(bytes: &[u8]) -> Result<AdoptedRig> {
 
 /// Existing exact query schemas and their established native binding/geometry policies.
 pub(super) enum MatchingQuery {
-    Pair(shared::Query),
-    Multi(multiview::input::Query),
-    Temporal(temporal_input::Query),
+    Pair(Box<shared::Query>),
+    Multi(Box<multiview::input::Query>),
+    Temporal(Box<temporal_input::Query>),
 }
 
 impl MatchingQuery {
@@ -256,9 +256,9 @@ impl MatchingQuery {
             }
         };
         let query = match schema {
-            0 => Self::Pair(shared::parse(bytes, rig_file_digest)?),
-            1 => Self::Multi(multiview::input::parse(bytes, rig_file_digest)?),
-            _ => Self::Temporal(temporal_input::parse(bytes, rig_file_digest)?),
+            0 => Self::Pair(Box::new(shared::parse(bytes, rig_file_digest)?)),
+            1 => Self::Multi(Box::new(multiview::input::parse(bytes, rig_file_digest)?)),
+            _ => Self::Temporal(Box::new(temporal_input::parse(bytes, rig_file_digest)?)),
         };
         if !rectification
             && query

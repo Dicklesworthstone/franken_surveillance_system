@@ -8,8 +8,7 @@ use std::path::{Path, PathBuf};
 
 use fss_reference::rtsp::authentication::DigestCredentials;
 
-#[path = "authentication_plan.rs"]
-pub(crate) mod plan;
+pub use fss_cli::capture_plan::authentication as plan;
 pub(super) use plan::{AuthPlan, MAX_CREDENTIAL_BYTES, MAX_SECRET_IO_CALLS};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

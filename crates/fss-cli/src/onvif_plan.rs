@@ -15,12 +15,9 @@ use fss_core::{CanonicalEncoder, ContentDigest, DigestAlgorithm};
 
 use crate::json_output::{object, string};
 
-#[allow(
-    dead_code,
-    reason = "The native ONVIF producer shares the same handoff contract"
-)]
+#[doc(hidden)]
 #[path = "bin/fss-onvif/handoff.rs"]
-mod handoff;
+pub mod handoff;
 
 /// Existing payload-free handoff/selection refusal identity.
 pub const ERR_ONVIF_HANDOFF: &str = "ERR-CAPTURE-ONVIF-HANDOFF-001";

@@ -11,18 +11,18 @@ use fss_cli::agent_json::{object, string};
 use fss_core::ContentDigest;
 use fss_reference::rtsp::authentication::DigestPolicy;
 
-pub(crate) const MAX_CREDENTIAL_BYTES: usize = 256 + 1 + 1024 + 1;
-pub(crate) const MAX_SECRET_IO_CALLS: usize = 16;
+pub const MAX_CREDENTIAL_BYTES: usize = 256 + 1 + 1024 + 1;
+pub const MAX_SECRET_IO_CALLS: usize = 16;
 
 #[derive(Debug)]
-pub(crate) struct AuthPlan {
-    pub(crate) credential_file: PathBuf,
-    pub(crate) realm: String,
-    pub(crate) policy: DigestPolicy,
+pub struct AuthPlan {
+    pub credential_file: PathBuf,
+    pub realm: String,
+    pub policy: DigestPolicy,
 }
 
 impl AuthPlan {
-    pub(crate) fn parse(
+    pub fn parse(
         values: &BTreeMap<&str, &str>,
         path: fn(&str) -> Result<PathBuf, &'static str>,
     ) -> Result<Option<Self>, &'static str> {
@@ -67,7 +67,7 @@ impl AuthPlan {
         }))
     }
 
-    pub(crate) fn preview(&self) -> String {
+    pub fn preview(&self) -> String {
         object(&[
             (
                 "credential_file",

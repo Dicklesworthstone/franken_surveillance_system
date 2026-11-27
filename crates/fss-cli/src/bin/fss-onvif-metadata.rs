@@ -36,8 +36,7 @@ mod capture_rtp;
 mod control;
 #[path = "fss-onvif-metadata/rtp.rs"]
 mod rtp;
-#[path = "fss-onvif/runtime.rs"]
-mod runtime;
+use fss_cli::site_unifi::runtime;
 #[path = "fss-onvif-metadata/tracks.rs"]
 mod tracks;
 #[path = "fss-onvif-metadata/zones.rs"]
@@ -150,7 +149,7 @@ fn parse(args: &[OsString]) -> Result<Option<Options>, &'static str> {
         return Err(ARGUMENT_ERROR);
     }
     let mut values = BTreeMap::new();
-    for pair in args[1..].chunks_exact(2) {
+    for pair in args[1..].as_chunks::<2>().0 {
         let key = pair[0].to_str().ok_or(ARGUMENT_ERROR)?;
         let common = matches!(
             key,

@@ -97,11 +97,13 @@ fn preflight(
         .validate_destination(history, &owner.options.root)
         .map_err(|error| error.stable_id())?;
     super::preflight::check(
-        &owner.options.root,
-        &owner.options.plan.history_root,
-        history,
-        &owner.options.children,
-        &[],
+        super::preflight::CheckTarget {
+            root: &owner.options.root,
+            history_root: &owner.options.plan.history_root,
+            history,
+            children: &owner.options.children,
+            input_files: &[],
+        },
         &|| owner.check(),
         work,
         super::preflight::Errors {

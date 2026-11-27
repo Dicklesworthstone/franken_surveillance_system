@@ -88,7 +88,7 @@ impl CaptureReceipt {
                 .iter()
                 .filter_map(|(boundary, released)| match boundary {
                     Boundary::History(observation, pin) => Some(CaptureBoundary {
-                        observation: observation.clone(),
+                        observation: (**observation).clone(),
                         pin: *pin,
                         released: *released,
                     }),

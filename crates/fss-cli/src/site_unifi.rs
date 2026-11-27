@@ -20,19 +20,12 @@ use crate::unifi_plan::{ProtectedUnifiInput, UnifiSourceSpec};
 /// Pure borrowed observations live with the compiler, independently of this native reader.
 pub use crate::site_plan::SiteUnifiInput;
 
-#[allow(
-    dead_code,
-    unused_imports,
-    reason = "The shared owner also supports private output"
-)]
+#[doc(hidden)]
 #[path = "bin/fss-onvif/private_file.rs"]
-pub(crate) mod private_file;
-#[allow(
-    dead_code,
-    reason = "The shared owner also supports network and durable output"
-)]
+pub mod private_file;
+#[doc(hidden)]
 #[path = "bin/fss-onvif/runtime.rs"]
-pub(crate) mod runtime;
+pub mod runtime;
 
 /// Strict operator binding document; no endpoint or credential can be supplied here.
 pub const SITE_UNIFI_BINDINGS_SCHEMA: &str = "fss.site_unifi_bindings.v1";

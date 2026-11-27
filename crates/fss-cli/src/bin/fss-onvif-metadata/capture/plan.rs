@@ -120,13 +120,13 @@ impl Plan {
         cleanup: Option<(ContentDigest, ContentDigest, ContentDigest)>,
     ) -> Result<Self, &'static str> {
         if args.len() > 64
-            || args.len() % 2 != 0
+            || !args.len().is_multiple_of(2)
             || args.iter().any(|arg| arg.as_encoded_bytes().len() > 4096)
         {
             return Err(ARGUMENT_ERROR);
         }
         let mut values = BTreeMap::new();
-        for pair in args.chunks_exact(2) {
+        for pair in args.as_chunks::<2>().0 {
             let key = pair[0].to_str().ok_or(ARGUMENT_ERROR)?;
             let common = matches!(
                 key,

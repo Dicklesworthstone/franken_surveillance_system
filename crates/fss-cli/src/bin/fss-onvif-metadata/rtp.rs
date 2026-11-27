@@ -66,13 +66,15 @@ complete canonical report and every packet mapping remain in the verified root.
 No coverage, physical absence, identity, calibrated geometry or effects are claimed.
 ";
 
+struct ImportAction {
+    input: PathBuf,
+    source: SourceBinding,
+    config: RtpMetadataConfig,
+    expected_source: Option<ContentDigest>,
+}
+
 enum Action {
-    Import {
-        input: PathBuf,
-        source: SourceBinding,
-        config: RtpMetadataConfig,
-        expected_source: Option<ContentDigest>,
-    },
+    Import(Box<ImportAction>),
     Inspect {
         identity: ContentDigest,
         expected_root: Option<ContentDigest>,
@@ -126,7 +128,7 @@ fn parse(args: &[OsString]) -> Result<Options, &'static str> {
     }
     let importing = command == "import-rtp";
     let mut values = BTreeMap::new();
-    for pair in args[1..].chunks_exact(2) {
+    for pair in args[1..].as_chunks::<2>().0 {
         let key = pair[0].to_str().ok_or(ARGUMENT_ERROR)?;
         let common = matches!(
             key,
@@ -279,12 +281,12 @@ fn parse(args: &[OsString]) -> Result<Options, &'static str> {
             },
         };
         config.validate().map_err(|_| ARGUMENT_ERROR)?;
-        Action::Import {
+        Action::Import(Box::new(ImportAction {
             input: PathBuf::from(values.get("--input").ok_or(ARGUMENT_ERROR)?),
             source,
             config,
             expected_source: optional_digest(&values, "--source-sha256")?,
-        }
+        }))
     } else {
         Action::Inspect {
             identity: digest(text(&values, "--import-id")?)?,
@@ -362,14 +364,11 @@ fn run(options: Options) -> Result<(CommandOutput, bool), &'static str> {
     };
     let work = |scope: &runtime::Scope<'_, '_>| {
         let input = match &options.action {
-            Action::Import {
-                input,
-                config,
-                expected_source,
-                ..
-            } => {
-                let bytes = read_input(input, config.limits.max_input_bytes, scope)?;
-                if expected_source.is_some_and(|expected| expected != ContentDigest::sha256(&bytes))
+            Action::Import(import) => {
+                let bytes = read_input(&import.input, import.config.limits.max_input_bytes, scope)?;
+                if import
+                    .expected_source
+                    .is_some_and(|expected| expected != ContentDigest::sha256(&bytes))
                 {
                     return Err(CUSTODY_ERROR);
                 }
@@ -421,11 +420,11 @@ fn run(options: Options) -> Result<(CommandOutput, bool), &'static str> {
             let mut deployment = ReferenceDeployment::open(&options.root, &options.site, &cx)
                 .map_err(|_| "ERR-ONVIF-METADATA-PUBLICATION-001")?;
             match &options.action {
-                Action::Import { source, config, .. } => rtp::retain(
+                Action::Import(import) => rtp::retain(
                     &mut deployment,
                     input.as_deref().ok_or(INPUT_ERROR)?,
-                    source.clone(),
-                    config.clone(),
+                    import.source.clone(),
+                    import.config,
                     &cx,
                 )
                 .map_err(|error| error.code()),

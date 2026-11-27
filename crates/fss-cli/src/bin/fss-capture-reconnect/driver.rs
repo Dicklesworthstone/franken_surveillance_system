@@ -431,7 +431,7 @@ fn drive<W: Write>(
                     return Err(Failure::Inconsistent);
                 }
                 stats.prefixes.insert(generation, observation.prefix());
-                let boundary = Boundary::History(observation, pin);
+                let boundary = Boundary::History(Box::new(observation), pin);
                 let detail = object(&[
                     ("history_pin", history_pin_json(pin)),
                     ("boundary", boundary.json(false)),

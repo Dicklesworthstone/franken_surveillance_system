@@ -17,8 +17,7 @@ use fss_publication::{LocalPublicationLimits, LocalRootPublisher};
 use fss_reference::ingest::http_import::{HttpImportAuthority, HttpImportRequest, import_http};
 use fss_reference::{ReferenceDeployment, ReplayCx};
 
-#[path = "fss-import-http/plan.rs"]
-mod plan;
+use fss_cli::http_import_plan as plan;
 use plan::{FORMAT, Options};
 
 const CAPS: [&str; 4] = [

@@ -17,9 +17,9 @@ use fss_reference::ingest::CaptureHint;
 use fss_reference::ingest::http_archive::{HttpWirePin, HttpWireScope};
 use fss_reference::ingest::http_import::{HttpImportRequest, MAX_BYTES, MAX_FRAMES};
 
-pub(super) const FORMAT: &str = "fss.http_mjpeg_import_operator.v1";
+pub const FORMAT: &str = "fss.http_mjpeg_import_operator.v1";
 
-pub(super) struct Options {
+pub struct Options {
     pub archive: PathBuf,
     pub root: PathBuf,
     pub site: String,

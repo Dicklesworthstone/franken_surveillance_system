@@ -37,9 +37,9 @@ enum Mode {
 }
 
 enum InputPlan {
-    Explicit(RetainedSupervisorPlan),
+    Explicit(Box<RetainedSupervisorPlan>),
     Discover {
-        request: NativeRequest,
+        request: Box<NativeRequest>,
         bytes: Vec<u8>,
         registration: Option<SupervisionRegistration>,
     },
@@ -196,19 +196,18 @@ fn load_plan(path: &Path, expected: ContentDigest, mode: Mode) -> Result<InputPl
         })
         .map_err(Failure::malformed)?;
     match mode {
-        Mode::Explicit => {
-            RetainedSupervisorPlan::from_json(&bytes, expected).map(InputPlan::Explicit)
-        }
+        Mode::Explicit => RetainedSupervisorPlan::from_json(&bytes, expected)
+            .map(|plan| InputPlan::Explicit(Box::new(plan))),
         Mode::Discover => RetainedDiscoveryRequest::from_json(&bytes, expected).map(|request| {
             InputPlan::Discover {
-                request: NativeRequest::Event(request),
+                request: Box::new(NativeRequest::Event(request)),
                 bytes,
                 registration: None,
             }
         }),
         Mode::Detection => RetainedDetectionRequest::from_json(&bytes, expected).map(|request| {
             InputPlan::Discover {
-                request: NativeRequest::Detection(request),
+                request: Box::new(NativeRequest::Detection(request)),
                 bytes,
                 registration: None,
             }
@@ -301,16 +300,16 @@ fn run(options: Options) -> Result<()> {
             match &plan {
                 InputPlan::Explicit(plan) => run_retained_supervisor(&mut deployment, plan, &cx)
                     .and_then(|report| report.to_json()),
-                InputPlan::Discover {
-                    request: NativeRequest::Event(request),
-                    ..
-                } => run_discovered_retained_supervisor(&mut deployment, request, &cx)
-                    .and_then(|report| report.to_json()),
-                InputPlan::Discover {
-                    request: NativeRequest::Detection(request),
-                    ..
-                } => run_discovered_detection_supervisor(&mut deployment, request, &cx)
-                    .and_then(|report| report.to_json()),
+                InputPlan::Discover { request, .. } => match request.as_ref() {
+                    NativeRequest::Event(request) => {
+                        run_discovered_retained_supervisor(&mut deployment, request, &cx)
+                            .and_then(|report| report.to_json())
+                    }
+                    NativeRequest::Detection(request) => {
+                        run_discovered_detection_supervisor(&mut deployment, request, &cx)
+                            .and_then(|report| report.to_json())
+                    }
+                },
             }
             .map_err(|error| Failure {
                 exit: ExitIdentity::RUNTIME_FAILURE.code,

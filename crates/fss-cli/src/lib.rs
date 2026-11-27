@@ -63,6 +63,9 @@ pub mod footage_query_cmd;
 pub mod fss_cmd;
 /// Pure canonical JSON rendering of numerical and source-once fusion receipts.
 pub mod fusion_json;
+#[doc(hidden)]
+#[path = "bin/fss-import-http/plan.rs"]
+pub mod http_import_plan;
 pub mod hydration_cmd;
 /// `fss investigate` (AOP-006): durable mission-scoped investigation cases; agent-plane writes.
 pub mod investigate_cmd;
@@ -135,6 +138,8 @@ pub mod token;
 pub mod tracks_query_cmd;
 /// Direct Rust API, CLI binary, and MCP stdio transcript-equivalence harness (FSS-235).
 pub mod transcript_equivalence;
+#[doc(hidden)]
+pub mod unifi_discover;
 /// Pure native UniFi selection, private argument composition and outer approval.
 pub mod unifi_plan;
 

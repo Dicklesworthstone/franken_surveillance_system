@@ -121,6 +121,9 @@ impl Options {
                 }
             }
             let child = import_plan::Options::parse(&args)?;
+            if child.approve.is_some() {
+                return Err("child approval/work/timeout forbidden; use the outer owner");
+            }
             if child.request.capture_origin.is_none() {
                 return Err("every selection requires an explicit capture origin and uncertainty");
             }

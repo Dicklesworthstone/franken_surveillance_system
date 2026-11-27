@@ -71,21 +71,21 @@ const HELP: &str = "fss-event graph analyze --root DIR --site SITE\n\
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ProjectionKind {
-    SensorCoverageGraph,
-    EvidenceClaimGraph,
-    DeviceFailureGraph,
-    ArchiveObjectGraph,
-    PlanObligationGraph,
+    SensorCoverage,
+    EvidenceClaim,
+    DeviceFailure,
+    ArchiveObject,
+    PlanObligation,
 }
 
 impl ProjectionKind {
     fn parse(raw: &str) -> Result<Self, String> {
         match raw {
-            "SensorCoverageGraph" => Ok(Self::SensorCoverageGraph),
-            "EvidenceClaimGraph" => Ok(Self::EvidenceClaimGraph),
-            "DeviceFailureGraph" => Ok(Self::DeviceFailureGraph),
-            "ArchiveObjectGraph" => Ok(Self::ArchiveObjectGraph),
-            "PlanObligationGraph" => Ok(Self::PlanObligationGraph),
+            "SensorCoverageGraph" => Ok(Self::SensorCoverage),
+            "EvidenceClaimGraph" => Ok(Self::EvidenceClaim),
+            "DeviceFailureGraph" => Ok(Self::DeviceFailure),
+            "ArchiveObjectGraph" => Ok(Self::ArchiveObject),
+            "PlanObligationGraph" => Ok(Self::PlanObligation),
             other => Err(format!(
                 "unsupported `--projection` `{other}`; expected one of `SensorCoverageGraph`, `EvidenceClaimGraph`, `DeviceFailureGraph`, `ArchiveObjectGraph`, or `PlanObligationGraph`"
             )),
@@ -94,11 +94,11 @@ impl ProjectionKind {
 
     const fn as_str(self) -> &'static str {
         match self {
-            Self::SensorCoverageGraph => "SensorCoverageGraph",
-            Self::EvidenceClaimGraph => "EvidenceClaimGraph",
-            Self::DeviceFailureGraph => "DeviceFailureGraph",
-            Self::ArchiveObjectGraph => "ArchiveObjectGraph",
-            Self::PlanObligationGraph => "PlanObligationGraph",
+            Self::SensorCoverage => "SensorCoverageGraph",
+            Self::EvidenceClaim => "EvidenceClaimGraph",
+            Self::DeviceFailure => "DeviceFailureGraph",
+            Self::ArchiveObject => "ArchiveObjectGraph",
+            Self::PlanObligation => "PlanObligationGraph",
         }
     }
 }
@@ -442,7 +442,7 @@ pub(super) fn main(args: &[OsString]) -> ExitCode {
 
     let limits = OrientLimits::default();
     let opened = match projection_kind {
-        ProjectionKind::SensorCoverageGraph | ProjectionKind::DeviceFailureGraph => {
+        ProjectionKind::SensorCoverage | ProjectionKind::DeviceFailure => {
             DeploymentHistory::read_metadata_bounded(&root, &limits)
         }
         _ => DeploymentHistory::read(&root, &limits),
@@ -659,16 +659,16 @@ fn compile_projection(
     };
 
     let unit = match kind {
-        ProjectionKind::SensorCoverageGraph => {
+        ProjectionKind::SensorCoverage => {
             let graph = weighted_historical_coverage(snapshot, Default::default())?;
             return Ok((format!("{projection_id}:retained-witnesses:v1"), graph));
         }
-        ProjectionKind::EvidenceClaimGraph => {
+        ProjectionKind::EvidenceClaim => {
             let projection =
                 retained_evidence_projection(snapshot.events.iter(), Default::default())?;
             return Ok((evidence::PROJECTION_ID.to_owned(), projection.into_graph()));
         }
-        ProjectionKind::DeviceFailureGraph => {
+        ProjectionKind::DeviceFailure => {
             nodes.insert("plane:site".to_owned());
             for cov in &snapshot.coverage {
                 let sensor = cov.record.sensor_id.as_str();
@@ -695,7 +695,7 @@ fn compile_projection(
             }
             "failure-coupling:retained-witnesses:v1"
         }
-        ProjectionKind::ArchiveObjectGraph => {
+        ProjectionKind::ArchiveObject => {
             nodes.insert("root:deployment".to_owned());
             for import in &snapshot.completed_imports {
                 let imp_node = format!("import:{import}");
@@ -717,7 +717,7 @@ fn compile_projection(
             }
             "objects"
         }
-        ProjectionKind::PlanObligationGraph => {
+        ProjectionKind::PlanObligation => {
             nodes.insert("root:control".to_owned());
             for op in &snapshot.operations {
                 let op_node = format!("op:{}", op.intent.operation_id);
@@ -746,7 +746,7 @@ fn compile_projection(
         builder.add_arc(from, to, weight);
     }
     let graph = builder.build()?;
-    let projection_id = if kind == ProjectionKind::DeviceFailureGraph {
+    let projection_id = if kind == ProjectionKind::DeviceFailure {
         format!("{projection_id}:retained-witnesses:v1")
     } else {
         projection_id
@@ -1275,7 +1275,7 @@ fn run_submodular_projection(
     let mut target_utilities: BTreeMap<String, u64> = BTreeMap::new();
 
     match projection_kind {
-        ProjectionKind::SensorCoverageGraph => {
+        ProjectionKind::SensorCoverage => {
             for idx in 0..graph.node_count() as u32 {
                 let id = graph.id(idx);
                 if id.starts_with("zone/") {
@@ -1302,7 +1302,7 @@ fn run_submodular_projection(
                 *util = util.saturating_add(arc.weight.max(1));
             }
         }
-        ProjectionKind::EvidenceClaimGraph => {
+        ProjectionKind::EvidenceClaim => {
             for idx in 0..graph.node_count() as u32 {
                 let id = graph.id(idx);
                 if id.starts_with("event:") {

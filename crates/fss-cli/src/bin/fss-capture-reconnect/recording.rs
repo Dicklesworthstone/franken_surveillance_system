@@ -184,7 +184,7 @@ pub(super) fn history_pin_json(pin: ReconnectHistoryPin) -> String {
 
 pub(super) enum Boundary {
     Native(HttpReconnectBoundary),
-    History(ArchivedReconnectBoundary, ReconnectHistoryPin),
+    History(Box<ArchivedReconnectBoundary>, ReconnectHistoryPin),
 }
 impl Boundary {
     pub(super) fn complete(&self) -> bool {

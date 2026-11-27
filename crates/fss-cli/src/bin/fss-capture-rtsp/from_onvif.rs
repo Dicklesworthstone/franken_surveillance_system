@@ -13,16 +13,8 @@ use super::driver;
 use super::plan::Options;
 use super::reconnect::{self, ReconnectPlan};
 
-#[allow(
-    dead_code,
-    reason = "The handoff parser and producer are shared with the pure planner"
-)]
-#[path = "../fss-onvif/handoff.rs"]
-mod handoff;
-#[path = "../fss-onvif/private_file.rs"]
-pub(super) mod private_file;
-#[path = "../fss-onvif/runtime.rs"]
-pub(super) mod runtime;
+use fss_cli::onvif_plan::handoff;
+pub(super) use fss_cli::site_unifi::{private_file, runtime};
 
 const ERROR: &str = "ERR-CAPTURE-ONVIF-HANDOFF-001";
 pub(super) const MAX_ARGUMENTS: usize = reconnect::MAX_ARGUMENTS + 6;

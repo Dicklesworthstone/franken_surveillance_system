@@ -422,6 +422,7 @@ pub(super) fn compute(
     })
 }
 
+#[cfg(test)]
 pub(super) fn assumptions() -> String {
     assumptions_with_clock(false)
 }

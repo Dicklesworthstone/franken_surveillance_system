@@ -31,13 +31,16 @@ enum Mode {
     Export,
     Verify,
 }
-struct ReceiptOptions {
-    base: Options,
+struct ReceiptSpec {
     mode: Mode,
     path: PathBuf,
     expected: Option<ContentDigest>,
     maximum_receipt: usize,
     maximum_stream: u64,
+}
+struct ReceiptOptions {
+    base: Options,
+    spec: ReceiptSpec,
 }
 
 /// Returns None only for an existing command, leaving its parser and output unchanged.
@@ -61,32 +64,15 @@ pub(super) fn dispatch(args: &[OsString]) -> Option<ExitCode> {
             ExitCode::from(2)
         }
         Ok(options) => {
-            let ReceiptOptions {
-                base,
-                mode,
-                path,
-                expected,
-                maximum_receipt,
-                maximum_stream,
-            } = options;
+            let ReceiptOptions { base, spec } = options;
             let mut out = io::stdout().lock();
             let result = super::run_with(base, &mut out, |base, root, cx, out| {
-                execute(
-                    base,
-                    mode,
-                    &path,
-                    expected,
-                    maximum_receipt,
-                    maximum_stream,
-                    root,
-                    cx,
-                    out,
-                )
+                execute(base, &spec, root, cx, out)
             });
             match result {
                 Ok(()) => ExitCode::from(ExitIdentity::SUCCESS.code),
                 Err(error) => {
-                    let marker = if mode == Mode::Export {
+                    let marker = if spec.mode == Mode::Export {
                         "receipts_complete"
                     } else {
                         "receipts_verified"
@@ -181,25 +167,34 @@ fn parse(args: &[OsString], mode: Mode) -> ParseResult<ReceiptOptions> {
     }
     Ok(ReceiptOptions {
         base,
-        mode,
-        path,
-        expected,
-        maximum_receipt,
-        maximum_stream,
+        spec: ReceiptSpec {
+            mode,
+            path,
+            expected,
+            maximum_receipt,
+            maximum_stream,
+        },
     })
 }
 
 fn execute(
     base: &Options,
-    mode: Mode,
-    path: &Path,
-    expected: Option<ContentDigest>,
-    maximum_receipt: usize,
-    maximum_stream: u64,
+    spec: &ReceiptSpec,
     root: &Path,
     cx: &ReplayCx,
     out: &mut impl Write,
 ) -> Result<()> {
+    let ReceiptSpec {
+        mode,
+        path,
+        expected,
+        maximum_receipt,
+        maximum_stream,
+    } = spec;
+    let mode = *mode;
+    let expected = *expected;
+    let maximum_receipt = *maximum_receipt;
+    let maximum_stream = *maximum_stream;
     let deployment = ReferenceDeployment::reopen(root, &base.site, cx)?;
     let retained = inspect_rtp_import(base.source_root, 1, base.policy, cx, &deployment)?;
     let parameters = base

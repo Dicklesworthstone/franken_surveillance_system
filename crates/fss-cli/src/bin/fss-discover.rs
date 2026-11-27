@@ -21,9 +21,7 @@ use fss_reference::discovery::{DiscoverConfig, DiscoverReport, discover};
 mod liveness;
 // Reuse the scoped laboratory probe without invoking a second process or
 // promoting its unauthenticated observations to enrolled camera identities.
-#[allow(dead_code)]
-#[path = "fss-unifi-discover.rs"]
-mod unifi_discovery;
+use fss_cli::unifi_discover as unifi_discovery;
 
 const HELP: &str = "fss-discover --subnet CIDR [--subnet CIDR ...] [--iface IP] [--beacon-seconds N] [--watch N]\n\
                     \x20 [--standards-seconds N] [--unifi-only] [--unifi-principal PRINCIPAL --unifi-approval SHA256] --owner-authorized --json\n\

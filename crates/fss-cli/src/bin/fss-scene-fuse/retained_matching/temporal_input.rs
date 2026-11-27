@@ -246,6 +246,7 @@ fn validate_declarations(views: &[View]) -> Result<()> {
 
 /// Bind every original exposure and its full aligned interval before descriptor expansion.
 /// Repeated encoded bytes are allowed; they are not a second independent sensor claim.
+#[cfg(test)]
 pub(super) fn bind(
     query: &Query,
     resolved: &[ResolvedFrame<'_>],

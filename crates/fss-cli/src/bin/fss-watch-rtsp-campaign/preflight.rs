@@ -55,18 +55,29 @@ fn resolved(
     Err(errors.limit)
 }
 
+pub(super) struct CheckTarget<'a> {
+    pub(super) root: &'a Path,
+    pub(super) history_root: &'a Path,
+    pub(super) history: &'a VerifiedCampaignHistory,
+    pub(super) children: &'a [Option<import_plan::Options>],
+    pub(super) input_files: &'a [PathBuf],
+}
+
 /// The caller first validates its exact pure history mapping/destination. Protect every frozen
 /// custody path, including unobserved successors, plus any separately approved input files.
 pub(super) fn check(
-    root: &Path,
-    history_root: &Path,
-    history: &VerifiedCampaignHistory,
-    children: &[Option<import_plan::Options>],
-    input_files: &[PathBuf],
+    target: CheckTarget<'_>,
     owner: &dyn Fn() -> Result<(), &'static str>,
     work: &mut WorkBudget<'_>,
     errors: Errors,
 ) -> Result<Vec<PathBuf>, &'static str> {
+    let CheckTarget {
+        root,
+        history_root,
+        history,
+        children,
+        input_files,
+    } = target;
     let mut paths = vec![root.to_path_buf(), history_root.to_path_buf()];
     for attempt in &history.plan().attempts {
         paths.push(PathBuf::from(&attempt.archive_path));

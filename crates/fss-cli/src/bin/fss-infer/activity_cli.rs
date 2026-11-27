@@ -319,7 +319,7 @@ fn report(options: &Options, receipt: &RecordedActivityReceipt) -> String {
     let plan = &receipt.plan;
     let verification = match result.outcome {
         ExecutorModelOutcome::Abstained { .. } => "null".to_owned(),
-        _ => strings(&verification_arguments(options, receipt)),
+        _ => strings(verification_arguments(options, receipt)),
     };
     let score = result.outcome.score().map_or_else(
         || "null".to_owned(),

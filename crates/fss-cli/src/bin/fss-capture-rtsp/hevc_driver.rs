@@ -582,16 +582,21 @@ fn drive<W: Write>(
     }
 }
 
+pub(super) struct RunSink<'a, 'b, W: Write> {
+    pub(super) stats: &'a mut Statistics,
+    pub(super) log: &'a mut Transcript<'b, W>,
+    pub(super) source: &'a mut Option<SourceCustody>,
+}
+
 pub(super) fn run<W: Write>(
     options: &Options,
     pin_root: &Path,
     publisher: &mut LocalRootPublisher,
     owner: &Owner<'_, '_>,
     entropy: Option<&mut Entropy>,
-    stats: &mut Statistics,
-    log: &mut Transcript<'_, W>,
-    source: &mut Option<SourceCustody>,
+    sink: RunSink<'_, '_, W>,
 ) -> Result<(), Failure> {
+    let RunSink { stats, log, source } = sink;
     let mut pins =
         HevcArchivePinJournal::create(pin_root, options.pin_scope(), options.pin_limits(), owner)
             .map_err(|_| Failure::Storage)?;
@@ -640,13 +645,12 @@ pub(super) fn run<W: Write>(
     stats.connection_attempted = true;
     // Pin the already-approved liveness method before the first automatic request.
     // Always run the normal retirement path, even if this pure selection is refused.
-    let selection = capture.select_keepalive(options.keepalive).and_then(|()| {
-        if let Some(request) = &options.replay {
-            capture.select_replay(request.window())
-        } else {
-            Ok(())
-        }
-    });
+    let mut selection = capture.select_keepalive(options.keepalive);
+    if selection.is_ok()
+        && let Some(request) = &options.replay
+    {
+        selection = capture.select_replay(request.window());
+    }
     let result = match selection {
         Ok(()) => drive(options, source, &mut capture, owner, entropy, stats, log),
         Err(error) => Err(failure(error, stats)),

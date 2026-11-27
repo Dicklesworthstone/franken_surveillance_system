@@ -211,7 +211,7 @@ pub(super) fn recover(
         }
     })?;
     Ok(InputPlan::Discover {
-        request: discovery,
+        request: Box::new(discovery),
         bytes: registration.configuration.clone(),
         registration: Some(registration),
     })

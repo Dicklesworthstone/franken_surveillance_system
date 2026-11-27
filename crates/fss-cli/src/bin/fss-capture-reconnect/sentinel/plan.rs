@@ -269,6 +269,9 @@ impl Options {
             );
         }
         let analysis = analysis_plan::Options::parse(&analysis_args)?;
+        if analysis.approve.is_some() {
+            return Err("nested history sentinel plan must not include --approve-import");
+        }
         if !analysis.plan.retain {
             return Err("--retain-analysis yes required for source-closed live sentinel");
         }
@@ -431,6 +434,9 @@ impl Options {
             }
         }
         let analysis = analysis_plan::Options::parse(&args)?;
+        if analysis.approve.is_some() {
+            return Err("nested history sentinel plan must not include --approve-import");
+        }
         let mut continuation = vec!["fss-sentinel-http-history".to_owned()];
         for word in args {
             continuation.push(word.into_string().map_err(|_| super::PATH)?);

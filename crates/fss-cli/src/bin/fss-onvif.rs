@@ -4,20 +4,17 @@
 use std::io::{self, Write};
 use std::process::ExitCode;
 
+use fss_cli::onvif_plan::handoff;
+use fss_cli::site_unifi::{private_file, runtime};
+
 #[path = "fss-capture-rtsp/authentication.rs"]
 mod authentication;
 #[path = "fss-onvif/driver.rs"]
 mod driver;
-#[path = "fss-onvif/handoff.rs"]
-mod handoff;
 #[path = "fss-onvif/plan.rs"]
 mod plan;
 #[path = "fss-onvif/recorder.rs"]
 mod recorder;
-#[path = "fss-onvif/private_file.rs"]
-mod private_file;
-#[path = "fss-onvif/runtime.rs"]
-mod runtime;
 
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os()

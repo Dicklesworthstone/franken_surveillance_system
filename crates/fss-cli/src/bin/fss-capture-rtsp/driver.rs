@@ -1617,9 +1617,11 @@ fn run_owned<W: Write>(
                     &mut publisher,
                     &owner,
                     entropy.as_mut(),
-                    stats,
-                    log,
-                    &mut source,
+                    hevc::RunSink {
+                        stats,
+                        log,
+                        source: &mut source,
+                    },
                 );
             }
             let mut pins = ArchivePinJournal::create(

@@ -205,11 +205,13 @@ pub(super) fn execute(options: &Options) -> Result<String, &'static str> {
             .validate_destination(&history, &options.input.root)
             .map_err(|error| error.stable_id())?;
         let allowed_archives = super::preflight::check(
-            &options.input.root,
-            &options.plan.history_root,
-            &history,
-            &options.input.children,
-            std::slice::from_ref(&options.package),
+            super::preflight::CheckTarget {
+                root: &options.input.root,
+                history_root: &options.plan.history_root,
+                history: &history,
+                children: &options.input.children,
+                input_files: std::slice::from_ref(&options.package),
+            },
             &|| owner.check(),
             &mut work,
             super::preflight::Errors {

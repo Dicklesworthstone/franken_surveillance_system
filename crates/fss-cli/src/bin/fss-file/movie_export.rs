@@ -205,31 +205,18 @@ fn export(
     for (ordinal, span) in selected.selection.decode_spans.iter().enumerate() {
         cx.checkpoint("file_cli:movie_decode_span")?;
         writeln!(out, "movie_decoding_span={ordinal}")?;
+        let mut decode_ctx = DecodeContext {
+            deployment,
+            output: &mut output,
+            provenance: &mut provenance,
+            budget: decode_budget,
+            source_budget,
+            cx,
+            out,
+        };
         let decoded = match selected.codec {
-            VideoCodec::Avc => decode_avc(
-                action,
-                &selected,
-                span,
-                deployment,
-                &mut output,
-                &mut provenance,
-                decode_budget,
-                source_budget,
-                cx,
-                out,
-            )?,
-            VideoCodec::Hevc => decode_hevc(
-                action,
-                &selected,
-                span,
-                deployment,
-                &mut output,
-                &mut provenance,
-                decode_budget,
-                source_budget,
-                cx,
-                out,
-            )?,
+            VideoCodec::Avc => decode_avc(action, &selected, span, &mut decode_ctx)?,
+            VideoCodec::Hevc => decode_hevc(action, &selected, span, &mut decode_ctx)?,
         };
         decoded_frames = decoded_frames
             .checked_add(decoded)
@@ -381,17 +368,21 @@ fn segment_in_span(segment: u64, span: &MovieDecodeSpan) -> RunResult<usize> {
     Ok(segment)
 }
 
-fn decode_avc(
+struct DecodeContext<'a, 'b, W: Write> {
+    deployment: &'a ReferenceDeployment,
+    output: &'a mut MovieOutput<'b>,
+    provenance: &'a mut BTreeMap<usize, FrameProvenance>,
+    budget: &'a mut RecordedVideoDecodeBudget,
+    source_budget: &'a SourceReadBudget,
+    cx: &'a ReplayCx,
+    out: &'a mut W,
+}
+
+fn decode_avc<W: Write>(
     action: &Action,
     selected: &RetainedMovieSelection,
     span: &MovieDecodeSpan,
-    deployment: &ReferenceDeployment,
-    output: &mut MovieOutput,
-    provenance: &mut BTreeMap<usize, FrameProvenance>,
-    budget: &mut RecordedVideoDecodeBudget,
-    source_budget: &SourceReadBudget,
-    cx: &ReplayCx,
-    out: &mut impl Write,
+    ctx: &mut DecodeContext<'_, '_, W>,
 ) -> RunResult<u64> {
     let limits = action.decode_limits;
     let request = RecordedH264Request {
@@ -411,15 +402,20 @@ fn decode_avc(
             ..DecoderLimits::default()
         },
     };
-    let mut range =
-        RecordedH264Range::open_with_budgets(deployment, request, source_budget, budget, cx)?;
+    let mut range = RecordedH264Range::open_with_budgets(
+        ctx.deployment,
+        request,
+        ctx.source_budget,
+        ctx.budget,
+        ctx.cx,
+    )?;
     check_source(range.retained(), selected)?;
-    privacy_lines(out, range.mask().policy_digest(), range.mask().digest())?;
-    while let Some(frame) = range.next_frame_with_budget(deployment, budget, cx)? {
+    privacy_lines(ctx.out, range.mask().policy_digest(), range.mask().digest())?;
+    while let Some(frame) = range.next_frame_with_budget(ctx.deployment, ctx.budget, ctx.cx)? {
         let segment = segment_in_span(frame.segment_index(), span)?;
-        if output.wants(segment) {
+        if ctx.output.wants(segment) {
             let receipt = frame.receipt();
-            output.insert(
+            ctx.output.insert(
                 FrameInput {
                     segment,
                     dimensions: frame.dimensions(),
@@ -427,9 +423,9 @@ fn decode_avc(
                     luma_sha256: receipt.luma_sha256().bytes(),
                     decode_receipt: receipt.digest(),
                 },
-                &mut || cache_checkpoint(cx),
+                &mut || cache_checkpoint(ctx.cx),
             )?;
-            provenance.insert(
+            ctx.provenance.insert(
                 segment,
                 FrameProvenance {
                     capsule: receipt.capsule().clone(),
@@ -441,17 +437,11 @@ fn decode_avc(
     Ok(range.decoded())
 }
 
-fn decode_hevc(
+fn decode_hevc<W: Write>(
     action: &Action,
     selected: &RetainedMovieSelection,
     span: &MovieDecodeSpan,
-    deployment: &ReferenceDeployment,
-    output: &mut MovieOutput,
-    provenance: &mut BTreeMap<usize, FrameProvenance>,
-    budget: &mut RecordedVideoDecodeBudget,
-    source_budget: &SourceReadBudget,
-    cx: &ReplayCx,
-    out: &mut impl Write,
+    ctx: &mut DecodeContext<'_, '_, W>,
 ) -> RunResult<u64> {
     let limits = action.decode_limits;
     let request = RecordedH265Request {
@@ -471,15 +461,20 @@ fn decode_hevc(
             ..H265DecoderLimits::default()
         },
     };
-    let mut range =
-        RecordedH265Range::open_with_budgets(deployment, request, source_budget, budget, cx)?;
+    let mut range = RecordedH265Range::open_with_budgets(
+        ctx.deployment,
+        request,
+        ctx.source_budget,
+        ctx.budget,
+        ctx.cx,
+    )?;
     check_source(range.retained(), selected)?;
-    privacy_lines(out, range.mask().policy_digest(), range.mask().digest())?;
-    while let Some(frame) = range.next_frame_with_budget(deployment, budget, cx)? {
+    privacy_lines(ctx.out, range.mask().policy_digest(), range.mask().digest())?;
+    while let Some(frame) = range.next_frame_with_budget(ctx.deployment, ctx.budget, ctx.cx)? {
         let segment = segment_in_span(frame.segment_index(), span)?;
-        if output.wants(segment) {
+        if ctx.output.wants(segment) {
             let receipt = frame.receipt();
-            output.insert(
+            ctx.output.insert(
                 FrameInput {
                     segment,
                     dimensions: frame.dimensions(),
@@ -487,9 +482,9 @@ fn decode_hevc(
                     luma_sha256: receipt.luma_sha256().bytes(),
                     decode_receipt: receipt.digest(),
                 },
-                &mut || cache_checkpoint(cx),
+                &mut || cache_checkpoint(ctx.cx),
             )?;
-            provenance.insert(
+            ctx.provenance.insert(
                 segment,
                 FrameProvenance {
                     capsule: receipt.capsule().clone(),
@@ -499,8 +494,8 @@ fn decode_hevc(
         }
     }
     for segment in range.skipped_rasl_segments() {
-        cx.checkpoint("file_cli:movie_skipped_rasl")?;
-        writeln!(out, "movie_skipped_rasl_segment={segment}")?;
+        ctx.cx.checkpoint("file_cli:movie_skipped_rasl")?;
+        writeln!(ctx.out, "movie_skipped_rasl_segment={segment}")?;
     }
     Ok(range.decoded())
 }

@@ -24,7 +24,7 @@ enum UriValidity {
     Media2Indefinite,
 }
 
-pub(crate) fn digest(text: &str) -> Result<ContentDigest, &'static str> {
+pub fn digest(text: &str) -> Result<ContentDigest, &'static str> {
     let digest = ContentDigest::parse(text).map_err(|_| ERROR)?;
     if digest.algorithm() != DigestAlgorithm::Sha256 || digest.bytes() == [0; 32] {
         return Err(ERROR);
@@ -33,17 +33,17 @@ pub(crate) fn digest(text: &str) -> Result<ContentDigest, &'static str> {
 }
 
 /// No Debug/Display: the exact URI can carry an opaque query capability.
-pub(crate) struct Handoff {
-    pub(crate) onboarding_plan: ContentDigest,
-    pub(crate) profile_digest: ContentDigest,
-    pub(crate) peer: SocketAddr,
-    pub(crate) authority: String,
-    pub(crate) uri: String,
-    pub(crate) codec: String,
+pub struct Handoff {
+    pub onboarding_plan: ContentDigest,
+    pub profile_digest: ContentDigest,
+    pub peer: SocketAddr,
+    pub authority: String,
+    pub uri: String,
+    pub codec: String,
     validity: UriValidity,
 }
 impl Handoff {
-    pub(crate) fn from_selected(
+    pub fn from_selected(
         selected: &SelectedStream,
         plan: ContentDigest,
     ) -> Result<Self, &'static str> {
@@ -75,7 +75,7 @@ impl Handoff {
         Ok(result)
     }
 
-    pub(crate) fn validate(&self) -> Result<(), &'static str> {
+    pub fn validate(&self) -> Result<(), &'static str> {
         if !matches!(self.codec.as_str(), "avc" | "hevc")
             || (self.validity == UriValidity::Media1Stable && self.codec != "avc")
             || self.uri.len() > 2048
@@ -93,13 +93,13 @@ impl Handoff {
         Ok(())
     }
 
-    pub(crate) fn presentation(&self) -> Result<&str, &'static str> {
+    pub fn presentation(&self) -> Result<&str, &'static str> {
         validated_uri_parts(&self.uri)
             .map(|(_, path)| path)
             .map_err(|_| ERROR)
     }
 
-    pub(crate) fn render(&self) -> Result<String, &'static str> {
+    pub fn render(&self) -> Result<String, &'static str> {
         self.validate()?;
         let mut fields = vec![
             (
@@ -137,7 +137,7 @@ impl Handoff {
         Ok(object(&fields) + "\n")
     }
 
-    pub(crate) fn parse(bytes: &[u8]) -> Result<Self, &'static str> {
+    pub fn parse(bytes: &[u8]) -> Result<Self, &'static str> {
         if bytes.is_empty() || bytes.len() > 8192 {
             return Err(ERROR);
         }

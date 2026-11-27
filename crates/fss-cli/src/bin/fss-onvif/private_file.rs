@@ -4,11 +4,11 @@
 
 use std::path::{Component, Path, PathBuf};
 
-pub(crate) const MAX_FILE_BYTES: usize = 262_144;
+pub const MAX_FILE_BYTES: usize = 262_144;
 const MAX_IO_CALLS: usize = 1024;
 const FILE: &str = "ERR-ONVIF-PRIVATE-FILE-001";
 
-pub(crate) fn absolute_path(text: &str) -> Result<PathBuf, &'static str> {
+pub fn absolute_path(text: &str) -> Result<PathBuf, &'static str> {
     let path = PathBuf::from(text);
     if text.is_empty()
         || text.len() > 4096
@@ -74,14 +74,14 @@ mod native {
         })
     }
 
-    pub(crate) struct InputLease {
+    pub struct InputLease {
         path: PathBuf,
         file: File,
         identity: Identity,
         bytes: Vec<u8>,
     }
     impl InputLease {
-        pub(crate) fn open(
+        pub fn open(
             path: &Path,
             check: &impl Fn() -> Result<(), &'static str>,
         ) -> Result<Self, &'static str> {
@@ -142,7 +142,7 @@ mod native {
             Ok(result)
         }
 
-        pub(crate) fn bytes(&self) -> &[u8] {
+        pub fn bytes(&self) -> &[u8] {
             &self.bytes
         }
 
@@ -152,7 +152,7 @@ mod native {
             dead_code,
             reason = "Used by fss-capture-rtsp private handoff consumers sharing this module"
         )]
-        pub(crate) fn fingerprint(&self) -> [u8; 88] {
+        pub fn fingerprint(&self) -> [u8; 88] {
             let identity = self.identity;
             let values = [
                 identity.device,
@@ -174,7 +174,7 @@ mod native {
             bytes
         }
 
-        pub(crate) fn revalidate(
+        pub fn revalidate(
             &self,
             check: &impl Fn() -> Result<(), &'static str>,
         ) -> Result<(), &'static str> {
@@ -201,14 +201,14 @@ mod native {
 
     /// Parent identity is pinned before network work; the file is created only after
     /// the complete response has been validated. Incomplete writes remain private.
-    pub(crate) struct Output {
+    pub struct Output {
         path: PathBuf,
         parent_path: PathBuf,
         parent: File,
         identity: (u64, u64),
     }
     impl Output {
-        pub(crate) fn prepare(
+        pub fn prepare(
             path: &Path,
             check: &impl Fn() -> Result<(), &'static str>,
         ) -> Result<Self, &'static str> {
@@ -246,11 +246,7 @@ mod native {
         /// Identity of the pinned destination parent, for an approval that spans
         /// separately owned requests. Metadata is not itself a publication grant;
         /// the next owner must prepare again and compare before writing.
-        #[allow(
-            dead_code,
-            reason = "Only multi-stage protected outputs bind parent identity"
-        )]
-        pub(crate) fn fingerprint(&self) -> [u8; 16] {
+        pub fn fingerprint(&self) -> [u8; 16] {
             let mut fingerprint = [0; 16];
             fingerprint[..8].copy_from_slice(&self.identity.0.to_be_bytes());
             fingerprint[8..].copy_from_slice(&self.identity.1.to_be_bytes());
@@ -298,7 +294,7 @@ mod native {
             check()
         }
 
-        pub(crate) fn write(
+        pub fn write(
             &self,
             bytes: &[u8],
             check: &impl Fn() -> Result<(), &'static str>,
@@ -365,22 +361,22 @@ mod native {
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 mod native {
     use super::*;
-    pub(crate) struct InputLease;
+    pub struct InputLease;
     impl InputLease {
-        pub(crate) fn open(
+        pub fn open(
             _: &Path,
             check: &impl Fn() -> Result<(), &'static str>,
         ) -> Result<Self, &'static str> {
             check()?;
             Err(FILE)
         }
-        pub(crate) fn bytes(&self) -> &[u8] {
+        pub fn bytes(&self) -> &[u8] {
             &[]
         }
-        pub(crate) fn fingerprint(&self) -> [u8; 88] {
+        pub fn fingerprint(&self) -> [u8; 88] {
             [0_u8; 88]
         }
-        pub(crate) fn revalidate(
+        pub fn revalidate(
             &self,
             check: &impl Fn() -> Result<(), &'static str>,
         ) -> Result<(), &'static str> {
@@ -388,9 +384,9 @@ mod native {
             Err(FILE)
         }
     }
-    pub(crate) struct Output;
+    pub struct Output;
     impl Output {
-        pub(crate) fn prepare(
+        pub fn prepare(
             _: &Path,
             check: &impl Fn() -> Result<(), &'static str>,
         ) -> Result<Self, &'static str> {
@@ -401,10 +397,10 @@ mod native {
             dead_code,
             reason = "Output preparation refuses on unsupported targets"
         )]
-        pub(crate) fn fingerprint(&self) -> [u8; 16] {
+        pub fn fingerprint(&self) -> [u8; 16] {
             [0; 16]
         }
-        pub(crate) fn write(
+        pub fn write(
             &self,
             _: &[u8],
             check: &impl Fn() -> Result<(), &'static str>,
@@ -415,7 +411,7 @@ mod native {
     }
 }
 
-pub(crate) use native::{InputLease, Output};
+pub use native::{InputLease, Output};
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 #[path = "private_file_tests.rs"]

@@ -452,7 +452,7 @@ fn report(
         ),
     ])
 }
-fn path<'a>(value: &'a Option<PathBuf>) -> Result<&'a Path, Error> {
+fn path(value: &Option<PathBuf>) -> Result<&Path, Error> {
     value
         .as_deref()
         .ok_or(Error::Usage("required path is absent"))

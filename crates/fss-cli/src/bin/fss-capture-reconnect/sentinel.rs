@@ -9,8 +9,7 @@ mod archive_open;
 mod continuation;
 #[path = "sentinel/driver.rs"]
 mod driver;
-#[path = "../fss-import-http/plan.rs"]
-mod import_plan;
+use fss_cli::http_import_plan as import_plan;
 #[path = "../fss-sentinel-rtsp-campaign/model.rs"]
 mod model;
 #[path = "sentinel/plan.rs"]
