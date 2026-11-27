@@ -1273,6 +1273,111 @@ impl AliasOutput {
         errors = [f for f in findings if f.severity == "error"]
         self.assertEqual(errors, [], f"Subsystem generation constructor audit failed on repo: {errors}")
 
+    def test_associated_error_types_do_not_poison_unrelated_modules(self) -> None:
+        """Trait impl associated types (type Error = ModelManifestError) must not leak across workspace_alias_map."""
+        with tempfile.TemporaryDirectory() as td:
+            tmp_root = Path(td)
+            core_src = tmp_root / "crates/fss-core/src"
+            core_src.mkdir(parents=True, exist_ok=True)
+            for core_name in ("effect.rs", "event.rs", "belief.rs", "region.rs"):
+                (core_src / core_name).write_text("", encoding="utf-8")
+            obj_src = tmp_root / "crates/fss-object/src"
+            obj_src.mkdir(parents=True, exist_ok=True)
+            (obj_src / "manifest.rs").write_text(
+                """pub struct ModelManifestError;
+pub struct Manifest;
+impl TryFrom<&[u8]> for Manifest {
+    type Error = ModelManifestError;
+    fn try_from(_: &[u8]) -> Result<Self, Self::Error> { Ok(Manifest) }
+}
+type LocalSecretAlias = ModelManifestError;
+""",
+                encoding="utf-8",
+            )
+            ref_src = tmp_root / "crates/fss-reference/src"
+            ref_src.mkdir(parents=True, exist_ok=True)
+            (ref_src / "checkpoint.rs").write_text(
+                """pub struct EffectState;
+pub struct Error;
+pub fn match_recovered_journal() -> Result<EffectState, Error> {
+    Ok(EffectState)
+}
+""",
+                encoding="utf-8",
+            )
+            reg = tmp_root / "architecture"
+            reg.mkdir(parents=True, exist_ok=True)
+            (reg / "semantic_plane_registry.json").write_text(
+                json.dumps({
+                    "schema": "fss.semantic_plane_registry.v1",
+                    "planes": {"authority": {}, "cognition": {}, "effect": {}, "ambiguous": {}, "support": {}},
+                    "registered_boundary_modules": [],
+                    "module_declarations": {
+                        "crates/fss-core/src/effect.rs": "effect",
+                        "crates/fss-core/src/event.rs": "ambiguous",
+                        "crates/fss-core/src/belief.rs": "cognition",
+                        "crates/fss-core/src/region.rs": "authority",
+                        "crates/fss-object/src/manifest.rs": "support",
+                        "crates/fss-reference/src/checkpoint.rs": "support",
+                    },
+                    "types": {
+                        "EffectState": {"file": "crates/fss-reference/src/checkpoint.rs", "plane": "effect"},
+                    },
+                }),
+                encoding="utf-8",
+            )
+            is_valid, findings, _ = audit_semantic_planes(tmp_root, check_doctests=False)
+            model_effect_findings = [f for f in findings if f.code == ERR_MODEL_OUTPUT_REACHES_EFFECT]
+            self.assertEqual(
+                model_effect_findings,
+                [],
+                f"Associated/private Error type falsely poisoned unrelated module: {model_effect_findings}",
+            )
+            self.assertTrue(is_valid, f"Unexpected findings: {findings}")
+
+    def test_pub_cross_module_model_type_alias_still_fails_closed(self) -> None:
+        """Public cross-module type alias to ModelOutput must still be caught under NEG-003."""
+        with tempfile.TemporaryDirectory() as td:
+            tmp_root = Path(td)
+            src = tmp_root / "crates/fss-cognition/src"
+            src.mkdir(parents=True, exist_ok=True)
+            (src / "defs.rs").write_text(
+                """pub struct ModelOutput;
+pub type ExportedModelScore = ModelOutput;
+""",
+                encoding="utf-8",
+            )
+            (src / "consumer.rs").write_text(
+                """pub struct EffectIntent;
+pub fn sneaky_bridge(score: ExportedModelScore) -> EffectIntent {
+    let _ = score;
+    EffectIntent
+}
+""",
+                encoding="utf-8",
+            )
+            reg = tmp_root / "architecture"
+            reg.mkdir(parents=True, exist_ok=True)
+            (reg / "semantic_plane_registry.json").write_text(
+                json.dumps({
+                    "schema": "fss.semantic_plane_registry.v1",
+                    "planes": {"authority": {}, "cognition": {}, "effect": {}, "ambiguous": {}, "support": {}},
+                    "registered_boundary_modules": [],
+                    "module_declarations": {
+                        "crates/fss-cognition/src/defs.rs": "cognition",
+                        "crates/fss-cognition/src/consumer.rs": "cognition",
+                    },
+                    "types": {
+                        "ModelOutput": {"file": "crates/fss-cognition/src/defs.rs", "plane": "cognition"},
+                        "EffectIntent": {"file": "crates/fss-cognition/src/consumer.rs", "plane": "effect"},
+                    },
+                }),
+                encoding="utf-8",
+            )
+            is_valid, findings, _ = audit_semantic_planes(tmp_root, check_doctests=False)
+            self.assertFalse(is_valid, "Cross-module pub type alias to ModelOutput must fail closed")
+            self.assertIn(ERR_MODEL_OUTPUT_REACHES_EFFECT, [f.code for f in findings])
+
 
 if __name__ == "__main__":
     unittest.main()

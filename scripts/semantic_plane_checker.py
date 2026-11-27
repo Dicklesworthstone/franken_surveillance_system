@@ -682,7 +682,7 @@ MUTABLE_GENERATION_TOKENS: set[str] = {
 }
 
 
-@functools.lru_cache(maxsize=2048)
+@functools.lru_cache(maxsize=8192)
 def mask_comments_and_strings(source: str) -> str:
     """Masks comments and strings with spaces, preserving character offsets and newlines."""
     result = list(source)
@@ -1013,39 +1013,83 @@ def parse_all_generic_bounds(
     return bounds
 
 
-def extract_type_aliases(content: str) -> dict[str, str]:
-    """Extracts type aliases from Rust source code.
+_TYPE_ALIAS_TOKEN_RE = re.compile(r"\b(?:impl|trait|type)\b|[;{}]")
 
+
+def extract_type_aliases(content: str, pub_only: bool = False) -> dict[str, str]:
+    """Extracts type aliases from Rust source code, skipping impl/trait associated types.
+
+    When ``pub_only`` is True, only ``pub``/``pub(...)`` aliases are returned so module-private
+    aliases (e.g. ``type Error = ...`` or ``type Test<T> = ...``) cannot leak across files.
     Returns dict mapping alias name to clean target type string.
     """
+    if "type" not in content:
+        return {}
     masked = mask_comments_and_strings(content)
+    if "type" not in masked:
+        return {}
     n = len(masked)
     aliases: dict[str, str] = {}
-    i = 0
-    while i < n:
-        idx = masked.find("type", i)
-        if idx == -1:
-            break
-        if (idx > 0 and (masked[idx - 1].isalnum() or masked[idx - 1] == "_")) or (
-            idx + 4 < n and (masked[idx + 4].isalnum() or masked[idx + 4] == "_")
-        ):
-            i = idx + 4
+    brace_depth = 0
+    skip_depths: list[int] = []
+    pending_assoc_block = False
+    pos_floor = 0
+    for m in _TYPE_ALIAS_TOKEN_RE.finditer(masked):
+        i = m.start()
+        if i < pos_floor:
+            continue
+        tok = m.group(0)
+        if tok == "{":
+            brace_depth += 1
+            if pending_assoc_block:
+                skip_depths.append(brace_depth)
+                pending_assoc_block = False
+            continue
+        if tok == "}":
+            if skip_depths and brace_depth <= skip_depths[-1]:
+                skip_depths.pop()
+            brace_depth = max(0, brace_depth - 1)
+            continue
+        if tok == ";":
+            if pending_assoc_block:
+                pending_assoc_block = False
+            continue
+        if tok == "impl":
+            line_start = masked.rfind("\n", 0, i)
+            line_start = 0 if line_start == -1 else line_start + 1
+            prefix = masked[line_start:i].strip()
+            if not prefix or re.fullmatch(r"unsafe", prefix):
+                pending_assoc_block = True
+            continue
+        if tok == "trait":
+            line_start = masked.rfind("\n", 0, i)
+            line_start = 0 if line_start == -1 else line_start + 1
+            prefix = masked[line_start:i].strip()
+            if not prefix or re.fullmatch(
+                r"(?:pub(?:\([^\)]*\))?\s+)?(?:unsafe\s+)?", prefix + " "
+            ):
+                pending_assoc_block = True
             continue
 
-        line_start = masked.rfind("\n", 0, idx)
+        # tok == "type"
+        if skip_depths:
+            continue
+
+        line_start = masked.rfind("\n", 0, i)
         line_start = 0 if line_start == -1 else line_start + 1
-        prefix = masked[line_start:idx].strip()
-        if prefix and not re.fullmatch(r"(?:pub(?:\([^\)]*\))?\s*)?", prefix):
-            i = idx + 4
+        prefix = masked[line_start:i].strip()
+        if pub_only:
+            if not re.fullmatch(r"pub(?:\([^\)]*\))?", prefix):
+                continue
+        elif prefix and not re.fullmatch(r"pub(?:\([^\)]*\))?", prefix):
             continue
 
-        m_name = re.match(r"\s+([A-Za-z0-9_]+)", masked[idx + 4 :])
+        m_name = re.match(r"\s+([A-Za-z0-9_]+)", masked[i + 4 :])
         if not m_name:
-            i = idx + 4
             continue
 
         alias_name = m_name.group(1)
-        after_name = idx + 4 + m_name.end()
+        after_name = i + 4 + m_name.end()
 
         if after_name < n and masked[after_name] == "<":
             depth = 1
@@ -1068,10 +1112,7 @@ def extract_type_aliases(content: str) -> dict[str, str]:
                 raw_target = content[target_start:target_end].strip()
                 clean_target = re.split(r"\bwhere\b", raw_target)[0].strip()
                 aliases[alias_name] = clean_target
-                i = target_end + 1
-                continue
-
-        i = idx + 4
+                pos_floor = target_end + 1
 
     return aliases
 
@@ -1328,7 +1369,7 @@ def check_module_imports(
         if m_abs.is_file():
             try:
                 m_content = m_abs.read_text(encoding="utf-8")
-                workspace_alias_map.update(extract_type_aliases(m_content))
+                workspace_alias_map.update(extract_type_aliases(m_content, pub_only=True))
                 workspace_alias_map.update(extract_use_renames(m_content, pub_only=True))
             except Exception:
                 pass
