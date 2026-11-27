@@ -610,6 +610,61 @@ class E2eLibFailClosed(unittest.TestCase):
                       + "\n", encoding="utf-8")
         validate_file(ok)
 
+    def test_runner_verdict_handles_malformed_summary_types_without_crashing(self):
+        """Non-list summary.failures / summary.run_failures produce a JSON fail verdict, not TypeError."""
+        rc, verdict, res, _, _ = self.run_via_runner('e2e_step "ok_step" echo fine\ne2e_summary')
+        self.assertEqual(rc, 0, res.stderr)
+        log = Path(verdict["log"])
+        run_dir = log.parent.parent
+        recs = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+        recs[-1]["failures"] = 1
+        recs[-1]["run_failures"] = True
+        log.write_text("\n".join(json.dumps(r) for r in recs) + "\n", encoding="utf-8")
+        judged = subprocess.run([sys.executable, str(REPO_ROOT / "scripts" / "e2e" / "runner_verdict.py"),
+                                 "--run-dir", str(run_dir), "--child-exit", "0", "--script", "x"],
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(judged.returncode, 1, judged.stderr)
+        out = json.loads(judged.stdout)
+        self.assertEqual(out["runner_verdict"], "fail", out)
+        self.assertIn("summary_failures_invalid_type:int", out["reasons"])
+        self.assertIn("summary_run_failures_invalid_type:bool", out["reasons"])
+
+    def test_runner_verdict_rejects_symlink_log_escape(self):
+        """A symlinked run log pointing to an external passing log is refused."""
+        rc, verdict, res, case_dir, _ = self.run_via_runner('e2e_step "ok_step" echo fine\ne2e_summary')
+        self.assertEqual(rc, 0, res.stderr)
+        real_log = Path(verdict["log"])
+        spoof_run = case_dir / "spoof_run"
+        (spoof_run / "suite").mkdir(parents=True)
+        (spoof_run / "suite" / "run_0001.log").symlink_to(real_log)
+        judged = subprocess.run([sys.executable, str(REPO_ROOT / "scripts" / "e2e" / "runner_verdict.py"),
+                                 "--run-dir", str(spoof_run), "--child-exit", "0", "--script", "x"],
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(judged.returncode, 1, judged.stdout + judged.stderr)
+        out = json.loads(judged.stdout)
+        self.assertEqual(out["runner_verdict"], "fail", out)
+        self.assertIn("log_or_suite_dir_is_symlink", out["reasons"])
+        self.assertIn("log_outside_run_dir", out["reasons"])
+
+    def test_runner_verdict_write_failure_updates_stdout_json_to_fail(self):
+        """If runner_verdict.json cannot be written, stdout JSON agrees with exit 1 (verdict=fail)."""
+        rc, verdict, res, _, _ = self.run_via_runner('e2e_step "ok_step" echo fine\ne2e_summary')
+        self.assertEqual(rc, 0, res.stderr)
+        run_dir = Path(verdict["log"]).parent.parent
+        verdict_path = run_dir / "runner_verdict.json"
+        verdict_path.unlink()
+        verdict_path.mkdir()  # IsADirectoryError -> OSError on write_text()
+        try:
+            judged = subprocess.run([sys.executable, str(REPO_ROOT / "scripts" / "e2e" / "runner_verdict.py"),
+                                     "--run-dir", str(run_dir), "--child-exit", "0", "--script", "x"],
+                                    capture_output=True, text=True, timeout=60)
+        finally:
+            verdict_path.rmdir()
+        self.assertEqual(judged.returncode, 1, judged.stdout + judged.stderr)
+        out = json.loads(judged.stdout)
+        self.assertEqual(out["runner_verdict"], "fail", out)
+        self.assertIn("runner_verdict_write_failed", out["reasons"])
+
 
 if __name__ == "__main__":
     unittest.main()

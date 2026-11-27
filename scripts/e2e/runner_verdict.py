@@ -40,9 +40,10 @@ def judge(run_dir: Path, child_exit: int) -> tuple[list[str], str | None]:
     if child_exit != 0:
         reasons.append(f"child_exit_{child_exit}")
 
-    logs = sorted(p for p in run_dir.glob("*/run_*.log") if p.is_file())
+    run_dir_resolved = run_dir.resolve()
+    logs = sorted(p for p in run_dir.glob("*/run_*.log") if p.is_file() or p.is_symlink())
     stray = sorted(p for p in run_dir.rglob("run_*.log")
-                   if p.is_file() and p not in logs
+                   if (p.is_file() or p.is_symlink()) and p not in logs
                    and not any(part.startswith("tmp_") for part in p.relative_to(run_dir).parts))
     if stray:
         reasons.append(f"unexpected_log_files:{len(stray)}")
@@ -50,6 +51,12 @@ def judge(run_dir: Path, child_exit: int) -> tuple[list[str], str | None]:
         reasons.append(f"expected_exactly_one_log_found_{len(logs)}")
         return reasons, None
     log = logs[0]
+    if log.is_symlink() or log.parent.is_symlink():
+        reasons.append("log_or_suite_dir_is_symlink")
+    try:
+        log.resolve().relative_to(run_dir_resolved)
+    except ValueError:
+        reasons.append("log_outside_run_dir")
 
     try:
         validate_file(log)
@@ -73,10 +80,18 @@ def judge(run_dir: Path, child_exit: int) -> tuple[list[str], str | None]:
         summary = records[-1]
         if summary.get("verdict") != "pass":
             reasons.append(f"summary_verdict_{summary.get('verdict')}")
-        if summary.get("failures"):
-            reasons.append(f"summary_failures:{len(summary['failures'])}")
-        if summary.get("run_failures"):
-            reasons.append("summary_run_failures:" + ",".join(map(str, summary["run_failures"])))
+        failures_val = summary.get("failures")
+        if failures_val:
+            if isinstance(failures_val, list):
+                reasons.append(f"summary_failures:{len(failures_val)}")
+            else:
+                reasons.append(f"summary_failures_invalid_type:{type(failures_val).__name__}")
+        run_failures_val = summary.get("run_failures")
+        if run_failures_val:
+            if isinstance(run_failures_val, list):
+                reasons.append("summary_run_failures:" + ",".join(map(str, run_failures_val)))
+            else:
+                reasons.append(f"summary_run_failures_invalid_type:{type(run_failures_val).__name__}")
         for field in ("failures_truncated", "skipped_truncated", "preserved_tmpdirs_truncated"):
             if summary.get(field):
                 reasons.append(f"summary_{field}")
@@ -121,13 +136,14 @@ def main() -> int:
         "log": log,
         "reasons": reasons,
     }
-    text = json.dumps(result, sort_keys=True)
     try:
-        (run_dir / "runner_verdict.json").write_text(text + "\n", encoding="utf-8")
+        (run_dir / "runner_verdict.json").write_text(json.dumps(result, sort_keys=True) + "\n", encoding="utf-8")
     except OSError as err:
         print(f"runner_verdict: could not write runner_verdict.json: {err}", file=sys.stderr)
         verdict = "fail"
-    print(text)
+        result["runner_verdict"] = "fail"
+        result["reasons"].append("runner_verdict_write_failed")
+    print(json.dumps(result, sort_keys=True))
     return 0 if verdict == "pass" else 1
 
 

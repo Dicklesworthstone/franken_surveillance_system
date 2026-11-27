@@ -338,6 +338,11 @@ policy_lane() {
   run dependency-audit python3 scripts/dependency_audit.py
   run lab-oracle-absence python3 scripts/lab_oracle_absence.py
   run foreign-model-runtime-absence python3 scripts/foreign_model_runtime_absence.py
+  run production-absence-gate-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_production_absence_gates.py
+  run workflow-action-pins-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_workflow_action_pins.py
+  run workflow-yaml-portable-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_workflow_yaml_portable.py
+  run capacity-check-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_capacity_check.py
+  run netseal-selftest-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_netseal_selftest.py
   run traceability-matrix python3 scripts/traceability_matrix.py
   run traceability-matrix-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_traceability_matrix.py
   run schema-validate-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_schema_validate.py
@@ -370,6 +375,7 @@ policy_lane() {
   run e2e-harness-fail-closed-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_e2e_lib_fail_closed.py
   run e2e-harness-self-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_e2e_lib.py
   run e2e-validate-log-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_e2e_validate_log.py
+  run e2e-supervised-child-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_supervised_child.py
   run e2e-selftest-via-runner env FSS_E2E_LOG_DIR="$RECEIPT_DIR/e2e-logs" bash scripts/e2e/run.sh scripts/e2e/selftest.sh
   run diff-check git diff --check
   run shell-syntax bash -n scripts/qualify.sh scripts/release_qualify.sh scripts/publish_to_github.sh \
@@ -384,7 +390,12 @@ policy_lane() {
     scripts/dependency_closure_scanner.py scripts/semantic_plane_checker.py scripts/qualification_receipt.py \
     scripts/standards_first_adapter_checker.py scripts/generate_robot_docs.py scripts/robot_docs_checker.py \
     scripts/generate-manifest.py scripts/release_artifacts.py scripts/json_instance_validate.py \
-    scripts/e2e/validate_log.py scripts/e2e/runner_verdict.py tests/test_e2e_lib_fail_closed.py \
+    scripts/lab_oracle_absence.py scripts/foreign_model_runtime_absence.py \
+    scripts/capacity_check.py scripts/netseal_selftest.py \
+    scripts/e2e/validate_log.py scripts/e2e/runner_verdict.py scripts/e2e/supervised_child.py \
+    tests/test_e2e_lib_fail_closed.py tests/test_supervised_child.py \
+    tests/test_production_absence_gates.py tests/test_workflow_action_pins.py \
+    tests/test_workflow_yaml_portable.py tests/test_capacity_check.py tests/test_netseal_selftest.py \
     tests/test_manifest_audit.py tests/test_stable_id_audit.py tests/test_release_artifacts.py \
     tests/test_schema_validate.py tests/test_slo_validate.py tests/test_slo_operation_cost_consistency.py \
     tests/test_architecture_registry_consistency.py tests/test_dependency_dag_checker.py \

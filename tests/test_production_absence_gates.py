@@ -200,7 +200,7 @@ class ForeignModelRuntimeAbsenceGateTests(unittest.TestCase):
 
     def test_negative_controls_all_fire(self) -> None:
         fired, total = fmra.rule_negative_controls()
-        self.assertGreaterEqual(total, 15)
+        self.assertGreaterEqual(total, 17)
         self.assertEqual(fired, total)
         self.assertEqual(fmra.VIOLATIONS, [])
 
@@ -217,6 +217,8 @@ class ForeignModelRuntimeAbsenceGateTests(unittest.TestCase):
             (root / "crates/fss-app/src/lib.rs").write_text(
                 'use {serde, ort};\n'
                 'use {std::{io}, onnxruntime};\n'
+                'use {{ffmpeg_next}};\n'
+                'use {std::{fmt}, ::{opencv}};\n'
                 'extern crate r#tch;\n'
                 'fn run() { let _ = std::process::Command::new(&"/usr/bin/ffmpeg"); }\n',
                 encoding="utf-8",
@@ -234,10 +236,24 @@ class ForeignModelRuntimeAbsenceGateTests(unittest.TestCase):
             self.assertIn("ERR-FR-MODEL-BIND-002", joined)
             self.assertIn("foreign runtime binding 'ort'", joined)
             self.assertIn("foreign runtime binding 'onnxruntime'", joined)
+            self.assertIn("foreign runtime binding 'ffmpeg_next'", joined)
+            self.assertIn("foreign runtime binding 'opencv'", joined)
             self.assertIn("foreign runtime binding 'tch'", joined)
             self.assertIn("ERR-FR-MODEL-PROC-003", joined)
             self.assertIn("ERR-FR-MODEL-BUILD-005", joined)
             self.assertIn("native_build.rs", joined)
+
+    def test_malformed_cargo_toml_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "crates/fss-broken").mkdir(parents=True)
+            (root / "crates/fss-broken/Cargo.toml").write_text("not = [valid toml\n", encoding="utf-8")
+            fmra.REPO = root
+            fmra.VIOLATIONS.clear()
+            fmra.rule_build_scripts()
+            self.assertEqual(len(fmra.VIOLATIONS), 1, fmra.VIOLATIONS)
+            self.assertIn("ERR-FR-MODEL-BUILD-005", fmra.VIOLATIONS[0])
+            self.assertIn("failed to parse Cargo.toml", fmra.VIOLATIONS[0])
 
     def test_live_repo_passes(self) -> None:
         fmra.REPO = REPO_ROOT

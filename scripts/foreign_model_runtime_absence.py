@@ -59,29 +59,39 @@ _LEADING_IDENT_RE = re.compile(r"^\s*(?:::)?(?:r#)?([A-Za-z_][A-Za-z0-9_]*)\b")
 def find_foreign_bindings(text: str) -> list[str]:
     """Return every foreign runtime crate identifier bound via `use` or `extern crate`,
     including raw identifiers (`r#ort`) and arbitrarily nested root brace groups
-    (`use {std::{io}, ort};`)."""
-    hits: list[str] = [m.group(1) for m in FOREIGN_BINDING_CONSTRUCT.finditer(text)]
-    n = len(text)
-    for m in _ROOT_GROUPED_USE_RE.finditer(text):
+    (`use {std::{io}, ort};`, `use {{ort}};`, `use {::{tch}};`)."""
+    cleaned = _strip_rust_comments(text)
+    hits: list[str] = [m.group(1) for m in FOREIGN_BINDING_CONSTRUCT.finditer(cleaned)]
+    n = len(cleaned)
+    for m in _ROOT_GROUPED_USE_RE.finditer(cleaned):
         i = m.end()
-        depth = 1
+        root_scope: list[bool] = [True]
         seg_start = i
-        while i < n and depth > 0:
-            ch = text[i]
+        while i < n and root_scope:
+            ch = cleaned[i]
             if ch == "{":
-                if depth == 1:
-                    seg_match = _LEADING_IDENT_RE.match(text[seg_start:i])
-                    if seg_match and seg_match.group(1) in _FOREIGN_CRATE_SET:
-                        hits.append(seg_match.group(1))
-                depth += 1
+                if root_scope[-1]:
+                    seg = cleaned[seg_start:i].strip()
+                    if seg in ("", "::"):
+                        root_scope.append(True)
+                        seg_start = i + 1
+                    else:
+                        seg_match = _LEADING_IDENT_RE.match(seg)
+                        if seg_match and seg_match.group(1) in _FOREIGN_CRATE_SET:
+                            hits.append(seg_match.group(1))
+                        root_scope.append(False)
+                else:
+                    root_scope.append(False)
             elif ch == "}":
-                if depth == 1:
-                    seg_match = _LEADING_IDENT_RE.match(text[seg_start:i])
+                if root_scope[-1]:
+                    seg_match = _LEADING_IDENT_RE.match(cleaned[seg_start:i])
                     if seg_match and seg_match.group(1) in _FOREIGN_CRATE_SET:
                         hits.append(seg_match.group(1))
-                depth -= 1
-            elif ch == "," and depth == 1:
-                seg_match = _LEADING_IDENT_RE.match(text[seg_start:i])
+                root_scope.pop()
+                if root_scope and root_scope[-1]:
+                    seg_start = i + 1
+            elif ch == "," and root_scope[-1]:
+                seg_match = _LEADING_IDENT_RE.match(cleaned[seg_start:i])
                 if seg_match and seg_match.group(1) in _FOREIGN_CRATE_SET:
                     hits.append(seg_match.group(1))
                 seg_start = i + 1
@@ -161,12 +171,28 @@ def rule_build_scripts() -> None:
     repo_resolved = REPO.resolve()
     build_scripts: set[Path] = {p.resolve() for p in REPO.glob("crates/*/build.rs")}
     for mf in sorted(REPO.glob("crates/*/Cargo.toml")):
-        with mf.open("rb") as fh:
-            doc = tomllib.load(fh)
-        links = doc.get("package", {}).get("links")
+        try:
+            with mf.open("rb") as fh:
+                doc = tomllib.load(fh)
+        except (OSError, tomllib.TOMLDecodeError) as exc:
+            violation(
+                "ERR-FR-MODEL-BUILD-005",
+                str(mf.relative_to(REPO)),
+                f"failed to parse Cargo.toml (fail closed): {exc}",
+            )
+            continue
+        pkg = doc.get("package", {})
+        if not isinstance(pkg, dict):
+            violation(
+                "ERR-FR-MODEL-BUILD-005",
+                str(mf.relative_to(REPO)),
+                "non-table [package] in Cargo.toml (fail closed)",
+            )
+            continue
+        links = pkg.get("links")
         if isinstance(links, str) and links in FOREIGN_MODEL_RUNTIME_CRATES:
             violation("ERR-FR-MODEL-BUILD-005", str(mf.relative_to(REPO)), f"package.links = '{links}' names a foreign native library")
-        custom_build = doc.get("package", {}).get("build")
+        custom_build = pkg.get("build")
         if isinstance(custom_build, str) and custom_build.strip():
             candidate = (mf.parent / custom_build).resolve()
             if candidate.is_file():
@@ -200,6 +226,8 @@ def rule_negative_controls() -> tuple[int, int]:
         ("binding", "use {ort};"),
         ("binding", "use {serde, tch as t};"),
         ("binding", "use {std::{io}, ort};"),
+        ("binding", "use {{ort}};"),
+        ("binding", "use {std::{io}, {tch}};"),
         ("binding", "use r#ort::Session;"),
         ("binding", "extern crate r#tch;"),
         ("process", 'Command::new("ffmpeg")'),

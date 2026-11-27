@@ -379,6 +379,21 @@ class ReleaseArtifactTests(unittest.TestCase):
             self.assertNotIn("STAGE_SHA256SUMS.txt", receipt_names)
             self.assertTrue(leftover.is_file(), "verify must not silently delete the evidence of the killed write")
 
+    def test_release_qualify_rejects_dot_and_dotdot_components(self) -> None:
+        """validate_component must reject '.' and '..' so FSS_RELEASE_VERSION/FSS_TARGET_TRIPLE
+        cannot traverse out of FSS_RELEASE_ROOT before rm -rf in build_release."""
+        script = ROOT / "scripts" / "release_qualify.sh"
+        for env_var in ("FSS_RELEASE_VERSION", "FSS_TARGET_TRIPLE"):
+            for bad in (".", "..", "../escape"):
+                with self.subTest(env_var=env_var, value=bad):
+                    env = {**os.environ, env_var: bad}
+                    proc = subprocess.run(
+                        ["bash", os.fspath(script), "verify"],
+                        cwd=ROOT, env=env, capture_output=True, text=True, timeout=30,
+                    )
+                    self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+                    self.assertIn("invalid ", proc.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
