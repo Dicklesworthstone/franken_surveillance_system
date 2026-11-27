@@ -260,6 +260,18 @@ impl EnvelopeDispatchReceipt {
         if !self.egress_clean_verified {
             return Err(DispatchReceiptError::EgressUnverified);
         }
+        if verify_protocol_egress_clean(&self.operation_id).is_err()
+            || verify_protocol_egress_clean(&self.request_payload_schema).is_err()
+            || verify_protocol_egress_clean(&self.principal_id).is_err()
+            || verify_protocol_egress_clean(&self.response_payload_schema).is_err()
+            || verify_protocol_egress_clean(&self.outcome).is_err()
+            || self
+                .error_id
+                .as_deref()
+                .is_some_and(|err| verify_protocol_egress_clean(err).is_err())
+        {
+            return Err(DispatchReceiptError::EgressUnverified);
+        }
         if self.grants_ambient_effect_authority {
             return Err(DispatchReceiptError::AmbientAuthorityViolation);
         }
@@ -1285,10 +1297,16 @@ impl UniversalEnvelopeDispatcher {
             } else {
                 "principal:redacted"
             };
+        let receipt_request_schema =
+            if verify_protocol_egress_clean(request.payload_schema()).is_ok() {
+                request.payload_schema()
+            } else {
+                "schema:redacted"
+            };
         let receipt = seal_dispatch_receipt(DispatchReceiptParams {
             contract_basis_digest: basis.basis_digest(),
             operation: request.operation(),
-            request_payload_schema: request.payload_schema(),
+            request_payload_schema: receipt_request_schema,
             request_envelope_digest: request.request_digest(),
             principal_id: receipt_principal,
             deployment_root_digest: self.deployment_root_digest,
@@ -2107,11 +2125,20 @@ pub fn stale_basis_is_superseded(marker: &StaleBasis) -> bool {
 }
 
 fn request_contains_confused_deputy_directive(request: &AgentRequestEnvelope) -> bool {
+    let basis = request.contract_basis();
     detect_confused_deputy_directive(request.payload_json())
+        || detect_confused_deputy_directive(request.payload_schema())
         || detect_confused_deputy_directive(request.request_id())
         || detect_confused_deputy_directive(request.principal_id().as_str())
         || detect_confused_deputy_directive(request.session_id().as_str())
         || detect_confused_deputy_directive(request.mission_id().as_str())
+        || detect_confused_deputy_directive(&basis.semantic_protocol)
+        || detect_confused_deputy_directive(&basis.ontology_generation_id)
+        || detect_confused_deputy_directive(&basis.producer_release_id)
+        || basis
+            .accepted_nightly
+            .as_deref()
+            .is_some_and(detect_confused_deputy_directive)
         || request
             .idempotency_key()
             .is_some_and(detect_confused_deputy_directive)
@@ -2145,11 +2172,20 @@ fn request_contains_confused_deputy_directive(request: &AgentRequestEnvelope) ->
 }
 
 fn request_ingress_is_clean(request: &AgentRequestEnvelope) -> bool {
+    let basis = request.contract_basis();
     verify_protocol_egress_clean(request.payload_json()).is_ok()
+        && verify_protocol_egress_clean(request.payload_schema()).is_ok()
         && verify_protocol_egress_clean(request.request_id()).is_ok()
         && verify_protocol_egress_clean(request.principal_id().as_str()).is_ok()
         && verify_protocol_egress_clean(request.session_id().as_str()).is_ok()
         && verify_protocol_egress_clean(request.mission_id().as_str()).is_ok()
+        && verify_protocol_egress_clean(&basis.semantic_protocol).is_ok()
+        && verify_protocol_egress_clean(&basis.ontology_generation_id).is_ok()
+        && verify_protocol_egress_clean(&basis.producer_release_id).is_ok()
+        && basis
+            .accepted_nightly
+            .as_deref()
+            .is_none_or(|nightly| verify_protocol_egress_clean(nightly).is_ok())
         && request
             .idempotency_key()
             .is_none_or(|key| verify_protocol_egress_clean(key).is_ok())
@@ -3001,6 +3037,121 @@ mod tests {
         assert!(!out.dispatch_receipt.principal_id.contains(leaked_token));
         assert!(out.typed_refusal_envelope.is_none());
         out.dispatch_receipt.verify()?;
+        Ok(())
+    }
+
+    #[test]
+    fn contract_basis_metadata_scanned_and_receipt_verify_rejects_secret_fields()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let pinned_root = PathBuf::from("/nonexistent-fss-pinned-root");
+        let mut dispatcher = UniversalEnvelopeDispatcher::new(&pinned_root, "principal:owner");
+        let ctx = DispatchContext::with_full_agent_capabilities(
+            &pinned_root,
+            "principal:owner",
+            TimestampNs(1_000),
+        );
+        let budget = BudgetVector::new(BudgetVectorSpec {
+            tokens: 1_000,
+            ..BudgetVectorSpec::ZERO
+        })?;
+        let leaked_token = "ghp_1234567890abcdef1234567890abcdef1234";
+        let mut secret_basis = reference_contract_basis();
+        secret_basis.producer_release_id = format!("release-{leaked_token}");
+        let req_secret_basis = AgentRequestEnvelope::new(AgentRequestEnvelopeParams {
+            contract_basis: secret_basis,
+            operation_name: AgentOperation::Doctor.name().to_owned(),
+            request_id: "req:basis-secret".to_owned(),
+            principal_id: PrincipalId::parse("principal:owner")?,
+            session_id: SessionId::parse("session:basis-secret")?,
+            mission_id: MissionId::parse("mission:basis-secret")?,
+            input_anchor: None,
+            expected_workspace_revision: None,
+            view_id: AgentOperation::Doctor.default_view().to_owned(),
+            target_uris: vec!["fss://deployment/unit-test/doctor".to_owned()],
+            privacy: PrivacyProjection {
+                purpose: "diagnostics".to_owned(),
+                policy_generation_id: "gen:policy:v1".to_owned(),
+                allowed_domains: vec!["ops".to_owned()],
+                redacted_domains: Vec::new(),
+            },
+            budget,
+            deadline_ns: None,
+            idempotency_key: None,
+            continuation: None,
+            expected_decision_fingerprint: None,
+            max_hydration_level: HydrationLevel::H1,
+            accept_compression: true,
+            payload_schema: AgentOperation::Doctor.request_payload_schema().to_owned(),
+            payload_json: r#"{"schema":"fss.agent_query_plan.v1"}"#.to_owned(),
+            taint: RequestTaint {
+                contains_untrusted_control_text: false,
+                sources: Vec::new(),
+            },
+            created_at: TimestampNs(1_000),
+        })?;
+        let outcome_secret = dispatcher.dispatch(
+            &req_secret_basis,
+            &ctx,
+            EquivalenceMode::CanonicalSemanticClonedRoots,
+        );
+        assert!(!outcome_secret.succeeded);
+        assert_eq!(
+            outcome_secret.projection.error_id.as_deref(),
+            Some("ERR-AUTH-DENIED-001")
+        );
+        assert!(!outcome_secret.response_json.contains(leaked_token));
+        outcome_secret.dispatch_receipt.verify()?;
+
+        let mut deputy_basis = reference_contract_basis();
+        deputy_basis.accepted_nightly =
+            Some("nightly-2026-08-31:--allow-qsr-source-verification".to_owned());
+        let req_deputy_basis = AgentRequestEnvelope::new(AgentRequestEnvelopeParams {
+            contract_basis: deputy_basis,
+            operation_name: AgentOperation::Doctor.name().to_owned(),
+            request_id: "req:basis-deputy".to_owned(),
+            principal_id: PrincipalId::parse("principal:owner")?,
+            session_id: SessionId::parse("session:basis-deputy")?,
+            mission_id: MissionId::parse("mission:basis-deputy")?,
+            input_anchor: None,
+            expected_workspace_revision: None,
+            view_id: AgentOperation::Doctor.default_view().to_owned(),
+            target_uris: vec!["fss://deployment/unit-test/doctor".to_owned()],
+            privacy: PrivacyProjection {
+                purpose: "diagnostics".to_owned(),
+                policy_generation_id: "gen:policy:v1".to_owned(),
+                allowed_domains: vec!["ops".to_owned()],
+                redacted_domains: Vec::new(),
+            },
+            budget,
+            deadline_ns: None,
+            idempotency_key: None,
+            continuation: None,
+            expected_decision_fingerprint: None,
+            max_hydration_level: HydrationLevel::H1,
+            accept_compression: true,
+            payload_schema: AgentOperation::Doctor.request_payload_schema().to_owned(),
+            payload_json: r#"{"schema":"fss.agent_query_plan.v1"}"#.to_owned(),
+            taint: RequestTaint {
+                contains_untrusted_control_text: false,
+                sources: Vec::new(),
+            },
+            created_at: TimestampNs(1_000),
+        })?;
+        let outcome_deputy = dispatcher.dispatch(
+            &req_deputy_basis,
+            &ctx,
+            EquivalenceMode::CanonicalSemanticClonedRoots,
+        );
+        assert!(!outcome_deputy.succeeded);
+        assert_eq!(
+            outcome_deputy.projection.error_id.as_deref(),
+            Some("ERR-AUTH-DENIED-001")
+        );
+
+        let mut forged = outcome_secret.dispatch_receipt;
+        forged.principal_id = format!("principal:{leaked_token}");
+        forged.receipt_digest = compute_dispatch_receipt_digest(&forged);
+        assert_eq!(forged.verify(), Err(DispatchReceiptError::EgressUnverified));
         Ok(())
     }
 }
