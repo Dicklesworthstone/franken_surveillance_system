@@ -715,7 +715,7 @@ impl<'scope, 'task, 'policy> MediaCandidates<'scope, 'task, 'policy> {
                 usize,
                 Result<super::ingress::NameProbeStep, super::pipeline::NameProbeError>,
             ),
-            Accept(Result<Pipeline, Error>),
+            Accept(Result<Box<Pipeline>, Error>),
         }
         loop {
             let remaining = Duration::from_nanos(
@@ -813,7 +813,7 @@ impl<'scope, 'task, 'policy> MediaCandidates<'scope, 'task, 'policy> {
                     if let Some(accept) = accept.as_mut()
                         && let Poll::Ready(result) = accept.as_mut().poll(context)
                     {
-                        return Poll::Ready(Ready::Accept(result));
+                        return Poll::Ready(Ready::Accept(result.map(Box::new)));
                     }
                     Poll::Pending
                 }),
@@ -835,7 +835,7 @@ impl<'scope, 'task, 'policy> MediaCandidates<'scope, 'task, 'policy> {
                     };
                     self.keys[self.attempts] = key;
                     self.attempts += 1;
-                    let installed = slot.insert(Box::new(pipeline));
+                    let installed = slot.insert(pipeline);
                     if let Some(requirement) = &self.name_requirement {
                         let probe = match requirement.owner() {
                             Ok(probe) => probe,
@@ -1122,7 +1122,17 @@ pub async fn start_tracked<IO: asupersync::io::AsyncRead + asupersync::io::Async
     }
     trace.attempted = true;
     let (progress, pipeline, _listener) = start_inner(
-        owner, session, cfg, framer, recorder, true, trace, None, None,
+        owner,
+        session,
+        cfg,
+        framer,
+        recorder,
+        StartOptions {
+            wait_for_reply: true,
+            trace,
+            startup_motion: None,
+            event_replies: None,
+        },
     )
     .await?;
     match progress {
@@ -1170,7 +1180,17 @@ pub async fn start_before_reply_tracked<
     }
     trace.attempted = true;
     let (progress, pipeline, _listener) = start_inner(
-        owner, session, cfg, framer, recorder, false, trace, None, None,
+        owner,
+        session,
+        cfg,
+        framer,
+        recorder,
+        StartOptions {
+            wait_for_reply: false,
+            trace,
+            startup_motion: None,
+            event_replies: None,
+        },
     )
     .await?;
     match progress {
@@ -1215,7 +1235,17 @@ where
         .map_err(|_| StartError::Request)?;
     trace.attempted = true;
     let (progress, pipeline, listener) = start_inner(
-        owner, session, cfg, framer, recorder, false, trace, None, None,
+        owner,
+        session,
+        cfg,
+        framer,
+        recorder,
+        StartOptions {
+            wait_for_reply: false,
+            trace,
+            startup_motion: None,
+            event_replies: None,
+        },
     )
     .await?;
     match progress {
@@ -1263,10 +1293,12 @@ pub async fn start_before_reply_with_motion_tracked<
         cfg,
         framer,
         recorder,
-        false,
-        trace,
-        Some((motion, motion_trace)),
-        None,
+        StartOptions {
+            wait_for_reply: false,
+            trace,
+            startup_motion: Some((motion, motion_trace)),
+            event_replies: None,
+        },
     )
     .await?;
     match progress {
@@ -1317,10 +1349,12 @@ pub async fn start_before_reply_with_events_tracked<
         cfg,
         framer,
         recorder,
-        false,
-        trace,
-        motion,
-        Some((events, event_trace)),
+        StartOptions {
+            wait_for_reply: false,
+            trace,
+            startup_motion: motion,
+            event_replies: Some((events, event_trace)),
+        },
     )
     .await?;
     match progress {
@@ -1377,10 +1411,12 @@ where
         cfg,
         framer,
         recorder,
-        false,
-        trace,
-        motion,
-        Some((events, event_trace)),
+        StartOptions {
+            wait_for_reply: false,
+            trace,
+            startup_motion: motion,
+            event_replies: Some((events, event_trace)),
+        },
     )
     .await?;
     match progress {
@@ -1658,14 +1694,14 @@ where
             .ok_or(CandidateControlError::Candidate(CandidateError::Deadline))?;
         enum Ready {
             Media(Result<(), CandidateError>),
-            Control(Result<super::receive::Step, super::receive::Error>),
+            Control(Result<Box<super::receive::Step>, super::receive::Error>),
         }
         let ready = timeout_at(
             deadline,
             poll_fn(|cx| {
                 let mut control = pin!(session.next(left));
                 if let Poll::Ready(result) = control.as_mut().poll(cx) {
-                    return Poll::Ready(Ready::Control(result));
+                    return Poll::Ready(Ready::Control(result.map(Box::new)));
                 }
                 selection.as_mut().poll(cx).map(Ready::Media)
             }),
@@ -1679,100 +1715,119 @@ where
                     ConversationError::SessionDetail(error),
                 ));
             }
-            Ready::Control(Ok(super::receive::Step::Retired { reason, controller })) => {
-                trace.protocol.retain_controller_retirement(controller);
-                return Err(CandidateControlError::Conversation(
-                    ConversationError::SessionRetired {
-                        reason,
-                        phase: controller.previous_phase,
-                        rejected_message: controller.rejected_message,
-                    },
-                ));
-            }
-            Ready::Control(Ok(super::receive::Step::WaitElapsed)) => {
-                return Err(CandidateControlError::Candidate(CandidateError::Deadline));
-            }
-            Ready::Control(Ok(super::receive::Step::StartupEventBackpressure)) => {
-                return Err(CandidateControlError::Conversation(
-                    ConversationError::EventBackpressure,
-                ));
-            }
-            Ready::Control(Ok(super::receive::Step::EventReplyBackpressure)) => {
-                let Some((events, event_trace)) = event_replies.as_mut() else {
+            Ready::Control(Ok(step)) => match *step {
+                super::receive::Step::Retired { reason, controller } => {
+                    trace.protocol.retain_controller_retirement(controller);
+                    return Err(CandidateControlError::Conversation(
+                        ConversationError::SessionRetired {
+                            reason,
+                            phase: controller.previous_phase,
+                            rejected_message: controller.rejected_message,
+                        },
+                    ));
+                }
+                super::receive::Step::WaitElapsed => {
+                    return Err(CandidateControlError::Candidate(CandidateError::Deadline));
+                }
+                super::receive::Step::StartupEventBackpressure => {
                     return Err(CandidateControlError::Conversation(
                         ConversationError::EventBackpressure,
                     ));
-                };
-                let left = deadline
-                    .as_nanos()
-                    .checked_sub(owner.cx.now().as_nanos())
-                    .filter(|v| *v > 0)
-                    .map(Duration::from_nanos)
-                    .ok_or(CandidateControlError::Candidate(CandidateError::Deadline))?;
-                trace.selection_reply_in_flight = true;
-                owner
-                    .answer_startup_event(session, cfg.management, events, event_trace, left)
-                    .await
-                    .map_err(CandidateControlError::Conversation)?;
-                trace.selection_reply_in_flight = false;
-            }
-            Ready::Control(Ok(
+                }
+                super::receive::Step::EventReplyBackpressure => {
+                    let Some((events, event_trace)) = event_replies.as_mut() else {
+                        return Err(CandidateControlError::Conversation(
+                            ConversationError::EventBackpressure,
+                        ));
+                    };
+                    let left = deadline
+                        .as_nanos()
+                        .checked_sub(owner.cx.now().as_nanos())
+                        .filter(|v| *v > 0)
+                        .map(Duration::from_nanos)
+                        .ok_or(CandidateControlError::Candidate(CandidateError::Deadline))?;
+                    trace.selection_reply_in_flight = true;
+                    owner
+                        .answer_startup_event(session, cfg.management, events, event_trace, left)
+                        .await
+                        .map_err(CandidateControlError::Conversation)?;
+                    trace.selection_reply_in_flight = false;
+                }
                 super::receive::Step::CameraEvent(frame)
-                | super::receive::Step::StartupRequest(frame),
-            )) => return Err(CandidateControlError::CapturedFrame(frame)),
-            Ready::Control(Ok(super::receive::Step::Observation(
-                super::Observation::TimeSyncRequested,
-            ))) => {
-                trace.clock_requests = trace.clock_requests.checked_add(1).ok_or(
-                    CandidateControlError::Conversation(ConversationError::Limit),
-                )?;
-                let index = dispatched
-                    .time_syncs
-                    .checked_add(trace.clock_replies_written)
-                    .ok_or(CandidateControlError::Conversation(
-                        ConversationError::Limit,
-                    ))?;
-                let operation =
-                    cfg.time_sync
-                        .get(index)
+                | super::receive::Step::StartupRequest(frame) => {
+                    return Err(CandidateControlError::CapturedFrame(frame));
+                }
+                super::receive::Step::Observation(super::Observation::TimeSyncRequested) => {
+                    trace.clock_requests = trace.clock_requests.checked_add(1).ok_or(
+                        CandidateControlError::Conversation(ConversationError::Limit),
+                    )?;
+                    let index = dispatched
+                        .time_syncs
+                        .checked_add(trace.clock_replies_written)
                         .ok_or(CandidateControlError::Conversation(
                             ConversationError::Limit,
                         ))?;
-                let left = deadline
-                    .as_nanos()
-                    .checked_sub(owner.cx.now().as_nanos())
-                    .filter(|v| *v > 0)
-                    .map(Duration::from_nanos)
-                    .ok_or(CandidateControlError::Candidate(CandidateError::Deadline))?;
-                let sync_trace = trace
-                    .protocol
-                    .next_clock()
-                    .map_err(CandidateControlError::Conversation)?;
-                trace.selection_reply_in_flight = true;
-                owner
-                    .answer_time_sync_tracked(session, operation, cfg.management, left, sync_trace)
-                    .await
-                    .map_err(CandidateControlError::Conversation)?;
-                trace.clock_replies_written += 1;
-                trace.selection_reply_in_flight = false;
-            }
-            Ready::Control(Ok(super::receive::Step::Observation(observation))) => {
-                let rejected = matches!(
-                    observation,
-                    super::Observation::StreamSettingsReply {
-                        success: Some(false),
-                        ..
-                    }
-                );
-                trace.observations.push(observation);
-                if rejected {
-                    return Err(CandidateControlError::Conversation(
-                        ConversationError::Unexpected,
-                    ));
+                    let operation =
+                        cfg.time_sync
+                            .get(index)
+                            .ok_or(CandidateControlError::Conversation(
+                                ConversationError::Limit,
+                            ))?;
+                    let left = deadline
+                        .as_nanos()
+                        .checked_sub(owner.cx.now().as_nanos())
+                        .filter(|v| *v > 0)
+                        .map(Duration::from_nanos)
+                        .ok_or(CandidateControlError::Candidate(CandidateError::Deadline))?;
+                    let sync_trace = trace
+                        .protocol
+                        .next_clock()
+                        .map_err(CandidateControlError::Conversation)?;
+                    trace.selection_reply_in_flight = true;
+                    owner
+                        .answer_time_sync_tracked(
+                            session,
+                            operation,
+                            cfg.management,
+                            left,
+                            sync_trace,
+                        )
+                        .await
+                        .map_err(CandidateControlError::Conversation)?;
+                    trace.clock_replies_written += 1;
+                    trace.selection_reply_in_flight = false;
                 }
-            }
+                super::receive::Step::Observation(observation) => {
+                    let rejected = matches!(
+                        observation,
+                        super::Observation::StreamSettingsReply {
+                            success: Some(false),
+                            ..
+                        }
+                    );
+                    trace.observations.push(observation);
+                    if rejected {
+                        return Err(CandidateControlError::Conversation(
+                            ConversationError::Unexpected,
+                        ));
+                    }
+                }
+            },
         }
     }
+}
+
+struct StartOptions<'a, 'm, 'mo, 'mt, 'e, 'eo, 'et> {
+    wait_for_reply: bool,
+    trace: &'a mut StartTrace,
+    startup_motion: Option<(
+        &'m super::conversation::StartupMotion<'mo>,
+        &'mt mut super::conversation::StartupMotionTrace,
+    )>,
+    event_replies: Option<(
+        &'e super::conversation::StartupEventReplies<'eo>,
+        &'et mut super::conversation::StartupEventTrace,
+    )>,
 }
 
 async fn start_inner<
@@ -1786,17 +1841,14 @@ async fn start_inner<
     cfg: &Start<'policy>,
     framer: Framer,
     recorder: Recorder,
-    wait_for_reply: bool,
-    trace: &mut StartTrace,
-    startup_motion: Option<(
-        &super::conversation::StartupMotion<'_>,
-        &mut super::conversation::StartupMotionTrace,
-    )>,
-    mut event_replies: Option<(
-        &super::conversation::StartupEventReplies<'_>,
-        &mut super::conversation::StartupEventTrace,
-    )>,
+    options: StartOptions<'_, '_, '_, '_, '_, '_, '_>,
 ) -> Result<(StartProgress, Pipeline, Listener<'scope, 'task, 'policy>), StartError> {
+    let StartOptions {
+        wait_for_reply,
+        trace,
+        startup_motion,
+        mut event_replies,
+    } = options;
     if !valid_wait(cfg.bind_wait)
         || !valid_wait(cfg.conversation_wait)
         || !valid_wait(cfg.accept_wait)
@@ -1918,17 +1970,20 @@ async fn start_inner<
                 .map(Duration::from_nanos)
                 .ok_or(StartError::Listener(Error::Deadline))?;
             enum Ready {
-                Media(Result<Pipeline, Error>),
-                Control(Result<super::receive::Step, super::receive::Error>),
+                Media(Result<Box<Pipeline>, Error>),
+                Control(Result<Box<super::receive::Step>, super::receive::Error>),
             }
             let ready = timeout_at(
                 deadline,
                 poll_fn(|cx| {
                     let mut control = pin!(session.next(left));
                     if let Poll::Ready(result) = control.as_mut().poll(cx) {
-                        return Poll::Ready(Ready::Control(result));
+                        return Poll::Ready(Ready::Control(result.map(Box::new)));
                     }
-                    accept.as_mut().poll(cx).map(Ready::Media)
+                    accept
+                        .as_mut()
+                        .poll(cx)
+                        .map(|result| Ready::Media(result.map(Box::new)))
                 }),
             )
             .await
@@ -1941,7 +1996,7 @@ async fn start_inner<
                             time_syncs_during_accept: trace.clock_replies_written,
                             observations_during_accept: trace.observations.clone(),
                         },
-                        result.map_err(StartError::Listener)?,
+                        *result.map_err(StartError::Listener)?,
                     );
                 }
                 Ready::Control(Err(error)) => {
@@ -1949,89 +2004,94 @@ async fn start_inner<
                         super::conversation::Error::SessionDetail(error),
                     ));
                 }
-                Ready::Control(Ok(super::receive::Step::Retired { reason, controller })) => {
-                    trace.protocol.retain_controller_retirement(controller);
-                    return Err(StartError::Conversation(
-                        super::conversation::Error::SessionRetired {
-                            reason,
-                            phase: controller.previous_phase,
-                            rejected_message: controller.rejected_message,
-                        },
-                    ));
-                }
-                Ready::Control(Ok(super::receive::Step::WaitElapsed)) => {
-                    return Err(StartError::Listener(Error::Deadline));
-                }
-                Ready::Control(Ok(super::receive::Step::StartupEventBackpressure)) => {
-                    return Err(StartError::Conversation(
-                        super::conversation::Error::EventBackpressure,
-                    ));
-                }
-                Ready::Control(Ok(super::receive::Step::EventReplyBackpressure)) => {
-                    let Some((events, event_trace)) = event_replies.as_mut() else {
+                Ready::Control(Ok(step)) => match *step {
+                    super::receive::Step::Retired { reason, controller } => {
+                        trace.protocol.retain_controller_retirement(controller);
+                        return Err(StartError::Conversation(
+                            super::conversation::Error::SessionRetired {
+                                reason,
+                                phase: controller.previous_phase,
+                                rejected_message: controller.rejected_message,
+                            },
+                        ));
+                    }
+                    super::receive::Step::WaitElapsed => {
+                        return Err(StartError::Listener(Error::Deadline));
+                    }
+                    super::receive::Step::StartupEventBackpressure => {
                         return Err(StartError::Conversation(
                             super::conversation::Error::EventBackpressure,
                         ));
-                    };
-                    let left = deadline
-                        .as_nanos()
-                        .checked_sub(guarded_owner.cx.now().as_nanos())
-                        .filter(|v| *v > 0)
-                        .map(Duration::from_nanos)
-                        .ok_or(StartError::Listener(Error::Deadline))?;
-                    guarded_owner
-                        .answer_startup_event(session, cfg.management, events, event_trace, left)
-                        .await
-                        .map_err(StartError::Conversation)?;
-                }
-                // This listener runs before the supervisor enables event capture.
-                Ready::Control(Ok(
-                    super::receive::Step::CameraEvent(_) | super::receive::Step::StartupRequest(_),
-                )) => {
-                    return Err(StartError::Conversation(
-                        super::conversation::Error::Unexpected,
-                    ));
-                }
-                Ready::Control(Ok(super::receive::Step::Observation(
-                    super::Observation::TimeSyncRequested,
-                ))) => {
-                    trace.clock_requests = trace
-                        .clock_requests
-                        .checked_add(1)
-                        .ok_or(StartError::Conversation(super::conversation::Error::Limit))?;
-                    let index = dispatched
-                        .time_syncs
-                        .checked_add(trace.clock_replies_written)
-                        .ok_or(StartError::Conversation(super::conversation::Error::Limit))?;
-                    let operation = cfg
-                        .time_sync
-                        .get(index)
-                        .ok_or(StartError::Conversation(super::conversation::Error::Limit))?;
-                    let left = deadline
-                        .as_nanos()
-                        .checked_sub(guarded_owner.cx.now().as_nanos())
-                        .filter(|v| *v > 0)
-                        .map(Duration::from_nanos)
-                        .ok_or(StartError::Listener(Error::Deadline))?;
-                    let sync_trace = trace
-                        .protocol
-                        .next_clock()
-                        .map_err(StartError::Conversation)?;
-                    guarded_owner
-                        .answer_time_sync_tracked(
-                            session,
-                            operation,
-                            cfg.management,
-                            left,
-                            sync_trace,
-                        )
-                        .await
-                        .map_err(StartError::Conversation)?;
-                    trace.clock_replies_written += 1;
-                }
-                Ready::Control(Ok(super::receive::Step::Observation(observation))) => {
-                    trace.observations.push(observation);
-                }
+                    }
+                    super::receive::Step::EventReplyBackpressure => {
+                        let Some((events, event_trace)) = event_replies.as_mut() else {
+                            return Err(StartError::Conversation(
+                                super::conversation::Error::EventBackpressure,
+                            ));
+                        };
+                        let left = deadline
+                            .as_nanos()
+                            .checked_sub(guarded_owner.cx.now().as_nanos())
+                            .filter(|v| *v > 0)
+                            .map(Duration::from_nanos)
+                            .ok_or(StartError::Listener(Error::Deadline))?;
+                        guarded_owner
+                            .answer_startup_event(
+                                session,
+                                cfg.management,
+                                events,
+                                event_trace,
+                                left,
+                            )
+                            .await
+                            .map_err(StartError::Conversation)?;
+                    }
+                    // This listener runs before the supervisor enables event capture.
+                    super::receive::Step::CameraEvent(_)
+                    | super::receive::Step::StartupRequest(_) => {
+                        return Err(StartError::Conversation(
+                            super::conversation::Error::Unexpected,
+                        ));
+                    }
+                    super::receive::Step::Observation(super::Observation::TimeSyncRequested) => {
+                        trace.clock_requests = trace
+                            .clock_requests
+                            .checked_add(1)
+                            .ok_or(StartError::Conversation(super::conversation::Error::Limit))?;
+                        let index = dispatched
+                            .time_syncs
+                            .checked_add(trace.clock_replies_written)
+                            .ok_or(StartError::Conversation(super::conversation::Error::Limit))?;
+                        let operation = cfg
+                            .time_sync
+                            .get(index)
+                            .ok_or(StartError::Conversation(super::conversation::Error::Limit))?;
+                        let left = deadline
+                            .as_nanos()
+                            .checked_sub(guarded_owner.cx.now().as_nanos())
+                            .filter(|v| *v > 0)
+                            .map(Duration::from_nanos)
+                            .ok_or(StartError::Listener(Error::Deadline))?;
+                        let sync_trace = trace
+                            .protocol
+                            .next_clock()
+                            .map_err(StartError::Conversation)?;
+                        guarded_owner
+                            .answer_time_sync_tracked(
+                                session,
+                                operation,
+                                cfg.management,
+                                left,
+                                sync_trace,
+                            )
+                            .await
+                            .map_err(StartError::Conversation)?;
+                        trace.clock_replies_written += 1;
+                    }
+                    super::receive::Step::Observation(observation) => {
+                        trace.observations.push(observation);
+                    }
+                },
             }
         }
     };

@@ -470,49 +470,36 @@ impl WorkerCustody {
         &mut self,
         journal: &UnknownTimeJournal,
         keeper: &UnknownTimeAnchorKeeper,
-        deployment: &mut ReferenceDeployment,
-        read: &dyn archive::ReadAuthority,
-        retain: &dyn archive::RetainAuthority,
-        limits: archive::Limits,
-        objects: archive::StagedAvLimits,
-        work: &mut WorkBudget<'_>,
-        cx: &ReplayCx,
+        ctx: SettledVerifyCx<'_, '_>,
     ) -> Result<UnknownTimePin, SettledAvError> {
-        self.verify_settled(
-            journal, keeper, deployment, read, retain, limits, objects, work, cx, false,
-        )
+        self.verify_settled(journal, keeper, ctx, false)
     }
 
     pub(crate) fn verify_settled_video(
         &mut self,
         journal: &UnknownTimeJournal,
         keeper: &UnknownTimeAnchorKeeper,
-        deployment: &mut ReferenceDeployment,
-        read: &dyn archive::ReadAuthority,
-        retain: &dyn archive::RetainAuthority,
-        limits: archive::Limits,
-        objects: archive::StagedAvLimits,
-        work: &mut WorkBudget<'_>,
-        cx: &ReplayCx,
+        ctx: SettledVerifyCx<'_, '_>,
     ) -> Result<UnknownTimePin, SettledAvError> {
-        self.verify_settled(
-            journal, keeper, deployment, read, retain, limits, objects, work, cx, true,
-        )
+        self.verify_settled(journal, keeper, ctx, true)
     }
 
     fn verify_settled(
         &mut self,
         journal: &UnknownTimeJournal,
         keeper: &UnknownTimeAnchorKeeper,
-        deployment: &mut ReferenceDeployment,
-        read: &dyn archive::ReadAuthority,
-        retain: &dyn archive::RetainAuthority,
-        limits: archive::Limits,
-        objects: archive::StagedAvLimits,
-        work: &mut WorkBudget<'_>,
-        cx: &ReplayCx,
+        ctx: SettledVerifyCx<'_, '_>,
         video_only: bool,
     ) -> Result<UnknownTimePin, SettledAvError> {
+        let SettledVerifyCx {
+            deployment,
+            read,
+            retain,
+            limits,
+            objects,
+            work,
+            cx,
+        } = ctx;
         self.check(journal, keeper, cx)
             .map_err(SettledAvError::History)?;
         let verify = if video_only {
@@ -534,6 +521,16 @@ impl WorkerCustody {
         }
         Ok(pin)
     }
+}
+
+pub(crate) struct SettledVerifyCx<'a, 'w> {
+    pub(crate) deployment: &'a mut ReferenceDeployment,
+    pub(crate) read: &'a dyn archive::ReadAuthority,
+    pub(crate) retain: &'a dyn archive::RetainAuthority,
+    pub(crate) limits: archive::Limits,
+    pub(crate) objects: archive::StagedAvLimits,
+    pub(crate) work: &'a mut WorkBudget<'w>,
+    pub(crate) cx: &'a ReplayCx,
 }
 
 impl WorkerTransition {
@@ -1067,13 +1064,15 @@ impl RecoveredLineage {
         self.custody.verify_settled_av(
             &self.current.journal,
             &self.current.keeper,
-            deployment,
-            read,
-            retain,
-            limits,
-            objects,
-            work,
-            cx,
+            SettledVerifyCx {
+                deployment,
+                read,
+                retain,
+                limits,
+                objects,
+                work,
+                cx,
+            },
         )
     }
 

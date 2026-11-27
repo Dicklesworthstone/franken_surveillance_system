@@ -1231,16 +1231,26 @@ fn deterministic_dispatch_latency_ms(
     (dispatch_ms, separate_delivery_ms)
 }
 
+struct NominalTrialHarness<'a> {
+    objects: &'a mut InMemoryObjectStore,
+    authority: &'a mut DurableReferenceLedger,
+    journal: &'a mut EffectJournal,
+    provider: &'a mut ReferenceAlertProvider,
+}
+
 fn run_single_nominal_trial(
     trial_id: u32,
     regime: AlertTrialRegime,
     channel: &str,
-    objects: &mut InMemoryObjectStore,
-    authority: &mut DurableReferenceLedger,
-    journal: &mut EffectJournal,
-    provider: &mut ReferenceAlertProvider,
+    harness: &mut NominalTrialHarness<'_>,
     base_ts: i128,
 ) -> Result<AlertTrialRecord, String> {
+    let NominalTrialHarness {
+        objects,
+        authority,
+        journal,
+        provider,
+    } = harness;
     let tag = format!("nom-{trial_id}");
     let seed_base = u64::from(trial_id) * 10 + 100;
     let (decision, event_receipt) =
@@ -2239,14 +2249,17 @@ pub fn run_reference_slo_alert_001_campaign(
         let mut journal = EffectJournal::new();
         let mut provider = ReferenceAlertProvider::new(format!("provider:cold:{trial_id}"));
         let channel = channels[i % channels.len()];
+        let mut harness = NominalTrialHarness {
+            objects: &mut objects,
+            authority: &mut authority,
+            journal: &mut journal,
+            provider: &mut provider,
+        };
         let rec = run_single_nominal_trial(
             trial_id,
             AlertTrialRegime::NominalCold,
             channel,
-            &mut objects,
-            &mut authority,
-            &mut journal,
-            &mut provider,
+            &mut harness,
             100_000_i128 + i128::from(trial_id) * 1_000,
         )?;
         raw_trials.push(rec);
@@ -2264,6 +2277,12 @@ pub fn run_reference_slo_alert_001_campaign(
         .map_err(|e| format!("warm ledger open: {e:?}"))?;
         let mut journal = EffectJournal::new();
         let mut provider = ReferenceAlertProvider::new("provider:warm:steady-state");
+        let mut harness = NominalTrialHarness {
+            objects: &mut objects,
+            authority: &mut authority,
+            journal: &mut journal,
+            provider: &mut provider,
+        };
         for i in 0..fixture.nominal_warm_trials {
             trial_id += 1;
             let channel = channels[i % channels.len()];
@@ -2271,10 +2290,7 @@ pub fn run_reference_slo_alert_001_campaign(
                 trial_id,
                 AlertTrialRegime::NominalWarm,
                 channel,
-                &mut objects,
-                &mut authority,
-                &mut journal,
-                &mut provider,
+                &mut harness,
                 200_000_i128 + i128::from(trial_id) * 1_000,
             )?;
             raw_trials.push(rec);

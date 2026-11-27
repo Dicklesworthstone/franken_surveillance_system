@@ -270,16 +270,26 @@ fn check_source(
     if matches { Ok(()) } else { Err(Error::Source) }
 }
 
+struct VerifyTarget<'a> {
+    copied: &'a FreshStoreCopy,
+    pending: &'a FreshStorePending,
+    camera: ContentDigest,
+    expect_fenced: bool,
+}
+
 fn verify(
     old: &mut Retirement,
     next: &mut Parts,
-    copied: &FreshStoreCopy,
-    pending: &FreshStorePending,
-    camera: ContentDigest,
+    target: VerifyTarget<'_>,
     read: &dyn archive::ReadAuthority,
     work: &mut WorkBudget<'_>,
-    expect_fenced: bool,
 ) -> Result<Binding, Error> {
+    let VerifyTarget {
+        copied,
+        pending,
+        camera,
+        expect_fenced,
+    } = target;
     old.parts
         .replay
         .checkpoint("unifi-source-cross-store")
@@ -409,7 +419,18 @@ impl<'a> Staged<'a> {
         read: &'a dyn archive::ReadAuthority,
         work: &mut WorkBudget<'_>,
     ) -> Result<Self, Error> {
-        let binding = verify(old, next, copied, pending, camera, read, work, false)?;
+        let binding = verify(
+            old,
+            next,
+            VerifyTarget {
+                copied,
+                pending,
+                camera,
+                expect_fenced: false,
+            },
+            read,
+            work,
+        )?;
         Ok(Self {
             old,
             next,
@@ -439,12 +460,14 @@ impl<'a> Staged<'a> {
             if verify(
                 self.old,
                 self.next,
-                self.copied,
-                self.pending,
-                self.binding.camera,
+                VerifyTarget {
+                    copied: self.copied,
+                    pending: self.pending,
+                    camera: self.binding.camera,
+                    expect_fenced: false,
+                },
                 self.read,
                 work,
-                false,
             )? != self.binding
             {
                 return Err(Error::Preconditions);
@@ -490,12 +513,14 @@ impl<'a> Staged<'a> {
             if verify(
                 self.old,
                 self.next,
-                self.copied,
-                self.pending,
-                self.binding.camera,
+                VerifyTarget {
+                    copied: self.copied,
+                    pending: self.pending,
+                    camera: self.binding.camera,
+                    expect_fenced: true,
+                },
                 self.read,
                 work,
-                true,
             )? != self.binding
             {
                 return Err(Error::Preconditions);

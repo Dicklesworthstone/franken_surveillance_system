@@ -277,16 +277,20 @@ pub fn from_archive_with_policy_and_probe(
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<ArchivedStill, Error> {
     from_media(
-        clip.bytes(),
-        clip.samples(),
-        clip.pin(),
-        clip.claimed_source(),
-        Provenance::RecoveredArchive,
-        color,
-        quality,
-        limits,
-        pixel_work_limit,
-        encode_work_limit,
+        MediaInput {
+            media: clip.bytes(),
+            samples: clip.samples(),
+            pin: clip.pin(),
+            source: clip.claimed_source(),
+            provenance: Provenance::RecoveredArchive,
+        },
+        StillEncodeParams {
+            color,
+            quality,
+            limits,
+            pixel_work_limit,
+            encode_work_limit,
+        },
         cancelled,
     )
 }
@@ -332,33 +336,59 @@ pub fn from_published_with_policy_and_probe(
             StillSourceError::Cancelled => Error::Cancelled,
         })?;
     from_media(
-        &media,
-        source.samples(),
-        source.pin(),
-        source.claimed_source(),
-        Provenance::ConfirmedPublication,
+        MediaInput {
+            media: &media,
+            samples: source.samples(),
+            pin: source.pin(),
+            source: source.claimed_source(),
+            provenance: Provenance::ConfirmedPublication,
+        },
+        StillEncodeParams {
+            color,
+            quality,
+            limits,
+            pixel_work_limit,
+            encode_work_limit,
+        },
+        cancelled,
+    )
+}
+
+struct MediaInput<'a> {
+    media: &'a [u8],
+    samples: usize,
+    pin: super::archive::UnknownTimePin,
+    source: fss_container::flv_avc::SourceKey,
+    provenance: Provenance,
+}
+
+struct StillEncodeParams<'a> {
+    color: ColorPolicy,
+    quality: u8,
+    limits: &'a EncodeLimits,
+    pixel_work_limit: u64,
+    encode_work_limit: u64,
+}
+
+fn from_media(
+    input: MediaInput<'_>,
+    params: StillEncodeParams<'_>,
+    cancelled: &(dyn Fn() -> bool + Sync),
+) -> Result<ArchivedStill, Error> {
+    let MediaInput {
+        media,
+        samples,
+        pin,
+        source,
+        provenance,
+    } = input;
+    let StillEncodeParams {
         color,
         quality,
         limits,
         pixel_work_limit,
         encode_work_limit,
-        cancelled,
-    )
-}
-
-fn from_media(
-    media: &[u8],
-    samples: usize,
-    pin: super::archive::UnknownTimePin,
-    source: fss_container::flv_avc::SourceKey,
-    provenance: Provenance,
-    color: ColorPolicy,
-    quality: u8,
-    limits: &EncodeLimits,
-    pixel_work_limit: u64,
-    encode_work_limit: u64,
-    cancelled: &(dyn Fn() -> bool + Sync),
-) -> Result<ArchivedStill, Error> {
+    } = params;
     use fss_container::demux::{AvcMp4, DemuxError, DemuxLimits};
     let mut check = || {
         if cancelled() {

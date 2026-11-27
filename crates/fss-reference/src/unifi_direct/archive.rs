@@ -347,6 +347,49 @@ impl fmt::Display for UnknownTimePublishError {
 impl std::error::Error for UnknownTimePublishError {}
 
 /// Publish a video-only graph with journaled intent and confirmation.
+struct RetainCx<'a, 'w> {
+    deployment: &'a mut ReferenceDeployment,
+    authority: &'a dyn RetainAuthority,
+    limits: Limits,
+    work: &'a mut WorkBudget<'w>,
+    cx: &'a ReplayCx,
+}
+
+struct ReadCx<'a, 'w> {
+    deployment: &'a mut ReferenceDeployment,
+    authority: &'a dyn ReadAuthority,
+    limits: Limits,
+    work: &'a mut WorkBudget<'w>,
+    cx: &'a ReplayCx,
+}
+
+struct ReadRefCx<'a, 'w> {
+    deployment: &'a ReferenceDeployment,
+    authority: &'a dyn ReadAuthority,
+    limits: Limits,
+    work: &'a mut WorkBudget<'w>,
+    cx: &'a ReplayCx,
+}
+
+struct ConfirmedGraphCx<'a, 'w> {
+    deployment: &'a mut ReferenceDeployment,
+    read_authority: &'a dyn ReadAuthority,
+    limits: Limits,
+    object_limits: StagedAvLimits,
+    work: &'a mut WorkBudget<'w>,
+    cx: &'a ReplayCx,
+}
+
+struct StagedReadCx<'a, 'w> {
+    deployment: &'a ReferenceDeployment,
+    authority: &'a dyn ReadAuthority,
+    work: &'a mut WorkBudget<'w>,
+    cx: &'a ReplayCx,
+    object_limit: usize,
+}
+
+/// Publish an already prepared unknown-time video graph with a separately
+/// anchored intent and confirmation.
 /// No audio configuration, clock or physical capture time is inferred. The
 /// caller retains the exact source and must reconcile an uncertain result
 /// against this same root and storage history.
@@ -362,7 +405,17 @@ pub fn publish_unknown_time_video_anchored(
 ) -> Result<RootLedgerReceipt, UnknownTimePublishError> {
     let pin = UnknownTimePin::from_plan(plan).ok_or(UnknownTimePublishError::Candidate)?;
     publish_unknown_time_anchored(
-        plan, pin, deployment, authority, limits, work, cx, journal, keeper,
+        plan,
+        pin,
+        RetainCx {
+            deployment,
+            authority,
+            limits,
+            work,
+            cx,
+        },
+        journal,
+        keeper,
     )
 }
 
@@ -382,7 +435,17 @@ pub fn publish_unknown_time_av_anchored(
 ) -> Result<RootLedgerReceipt, UnknownTimePublishError> {
     let pin = UnknownTimePin::from_av_plan(plan).ok_or(UnknownTimePublishError::Candidate)?;
     publish_unknown_time_anchored(
-        plan, pin, deployment, authority, limits, work, cx, journal, keeper,
+        plan,
+        pin,
+        RetainCx {
+            deployment,
+            authority,
+            limits,
+            work,
+            cx,
+        },
+        journal,
+        keeper,
     )
 }
 
@@ -402,7 +465,17 @@ pub fn publish_unknown_time_av_video_only_anchored(
     let pin =
         UnknownTimePin::from_av_video_only_plan(plan).ok_or(UnknownTimePublishError::Candidate)?;
     publish_unknown_time_anchored(
-        plan, pin, deployment, authority, limits, work, cx, journal, keeper,
+        plan,
+        pin,
+        RetainCx {
+            deployment,
+            authority,
+            limits,
+            work,
+            cx,
+        },
+        journal,
+        keeper,
     )
 }
 
@@ -421,7 +494,17 @@ pub fn publish_unknown_time_source_anchored(
 ) -> Result<RootLedgerReceipt, UnknownTimePublishError> {
     let pin = UnknownTimePin::from_source_plan(plan);
     publish_unknown_time_anchored(
-        plan, pin, deployment, authority, limits, work, cx, journal, keeper,
+        plan,
+        pin,
+        RetainCx {
+            deployment,
+            authority,
+            limits,
+            work,
+            cx,
+        },
+        journal,
+        keeper,
     )
 }
 
@@ -439,7 +522,17 @@ pub fn publish_unknown_time_source_batch_anchored(
 ) -> Result<RootLedgerReceipt, UnknownTimePublishError> {
     let pin = UnknownTimePin::from_source_batch(plan);
     publish_unknown_time_anchored(
-        plan, pin, deployment, authority, limits, work, cx, journal, keeper,
+        plan,
+        pin,
+        RetainCx {
+            deployment,
+            authority,
+            limits,
+            work,
+            cx,
+        },
+        journal,
+        keeper,
     )
 }
 
@@ -458,21 +551,34 @@ pub fn publish_unknown_time_event_anchored(
 ) -> Result<RootLedgerReceipt, UnknownTimePublishError> {
     let pin = UnknownTimePin::from_event_plan(plan);
     publish_unknown_time_anchored(
-        plan, pin, deployment, authority, limits, work, cx, journal, keeper,
+        plan,
+        pin,
+        RetainCx {
+            deployment,
+            authority,
+            limits,
+            work,
+            cx,
+        },
+        journal,
+        keeper,
     )
 }
 
 fn publish_unknown_time_anchored(
     plan: &impl Graph,
     pin: UnknownTimePin,
-    deployment: &mut ReferenceDeployment,
-    authority: &dyn RetainAuthority,
-    limits: Limits,
-    work: &mut WorkBudget<'_>,
-    cx: &ReplayCx,
+    retain: RetainCx<'_, '_>,
     journal: &mut journal::UnknownTimeJournal,
     keeper: &mut journal::UnknownTimeAnchorKeeper,
 ) -> Result<RootLedgerReceipt, UnknownTimePublishError> {
+    let RetainCx {
+        deployment,
+        authority,
+        limits,
+        work,
+        cx,
+    } = retain;
     if journal
         .pending()
         .or(journal.replay_pin())
@@ -489,8 +595,19 @@ fn publish_unknown_time_anchored(
     keeper
         .retain(journal, cx)
         .map_err(UnknownTimePublishError::BeforePublication)?;
-    stage_graph(plan, deployment, authority, limits, work, cx, true, true)
-        .map_err(UnknownTimePublishError::Archive)?;
+    stage_graph(
+        plan,
+        RetainCx {
+            deployment: &mut *deployment,
+            authority,
+            limits,
+            work: &mut *work,
+            cx,
+        },
+        true,
+        true,
+    )
+    .map_err(UnknownTimePublishError::Archive)?;
     let receipt = publish_unknown_graph(plan, deployment, authority, limits, work, cx)
         .map_err(UnknownTimePublishError::Archive)?;
     if receipt.root != pin.root {
@@ -890,7 +1007,17 @@ pub fn publish_next_av_segment(
         return Err(AvSegmentPublishError::JournalScope);
     }
     publish_next_av_segment_inner(
-        input, muxer, deployment, authority, limits, work, cx, None, None,
+        input,
+        muxer,
+        RetainCx {
+            deployment,
+            authority,
+            limits,
+            work,
+            cx,
+        },
+        None,
+        None,
     )
 }
 
@@ -923,11 +1050,13 @@ pub fn publish_next_av_segment_journaled(
     publish_next_av_segment_inner(
         input,
         muxer,
-        deployment,
-        authority,
-        limits,
-        work,
-        cx,
+        RetainCx {
+            deployment,
+            authority,
+            limits,
+            work,
+            cx,
+        },
         Some(journal),
         None,
     )
@@ -961,11 +1090,13 @@ pub fn publish_next_av_segment_anchored(
     publish_next_av_segment_inner(
         input,
         muxer,
-        deployment,
-        authority,
-        limits,
-        work,
-        cx,
+        RetainCx {
+            deployment,
+            authority,
+            limits,
+            work,
+            cx,
+        },
         Some(journal),
         Some(keeper),
     )
@@ -974,14 +1105,17 @@ pub fn publish_next_av_segment_anchored(
 fn publish_next_av_segment_inner(
     input: &AvSegmentPublication<'_>,
     muxer: &mut av_recording::Muxer,
-    deployment: &mut ReferenceDeployment,
-    authority: &dyn RetainAuthority,
-    limits: Limits,
-    work: &mut WorkBudget<'_>,
-    cx: &ReplayCx,
+    retain: RetainCx<'_, '_>,
     mut journal: Option<&mut journal::Journal>,
     mut keeper: Option<&mut journal::AnchorKeeper>,
 ) -> Result<PublishedAvSegment, AvSegmentPublishError> {
+    let RetainCx {
+        deployment,
+        authority,
+        limits,
+        work,
+        cx,
+    } = retain;
     match (&input.audio, muxer.source_binding()) {
         (AvSegmentAudio::SuppliedUnverified(_), None) => {}
         (AvSegmentAudio::InBand(bound), Some(binding)) => {
@@ -1061,8 +1195,19 @@ fn publish_next_av_segment_inner(
                     // verified spool before attempting root publication. A crash
                     // before this completes leaves an unresolved intent, not a
                     // claim that every source object is recoverable.
-                    stage_graph(&av, deployment, authority, limits, work, cx, true, false)
-                        .map_err(|source| AvSegmentPublishError::Archive { pin, source })?;
+                    stage_graph(
+                        &av,
+                        RetainCx {
+                            deployment: &mut *deployment,
+                            authority,
+                            limits,
+                            work: &mut *work,
+                            cx,
+                        },
+                        true,
+                        false,
+                    )
+                    .map_err(|source| AvSegmentPublishError::Archive { pin, source })?;
                 }
                 let receipt = publish_av(&av, deployment, authority, limits, work, cx)
                     .map_err(|source| AvSegmentPublishError::Archive { pin, source })?;
@@ -1263,13 +1408,15 @@ pub fn replay_confirmed_unknown_time_av_anchored(
     keeper: &mut journal::UnknownTimeAnchorKeeper,
 ) -> Result<RootLedgerReceipt, ConfirmedAvReplayError> {
     replay_confirmed_unknown_time_graph_anchored(
-        deployment,
-        read_authority,
+        ConfirmedGraphCx {
+            deployment,
+            read_authority,
+            limits,
+            object_limits,
+            work,
+            cx,
+        },
         retain_authority,
-        limits,
-        object_limits,
-        work,
-        cx,
         journal,
         keeper,
         ConfirmedGraphProfile::AudioVideo,
@@ -1294,13 +1441,15 @@ pub fn replay_confirmed_unknown_time_video_anchored(
     keeper: &mut journal::UnknownTimeAnchorKeeper,
 ) -> Result<RootLedgerReceipt, ConfirmedVideoReplayError> {
     replay_confirmed_unknown_time_graph_anchored(
-        deployment,
-        read_authority,
+        ConfirmedGraphCx {
+            deployment,
+            read_authority,
+            limits,
+            object_limits,
+            work,
+            cx,
+        },
         retain_authority,
-        limits,
-        object_limits,
-        work,
-        cx,
         journal,
         keeper,
         ConfirmedGraphProfile::Video,
@@ -1331,13 +1480,15 @@ pub fn verify_settled_unknown_time_av_anchored(
     keeper: &journal::UnknownTimeAnchorKeeper,
 ) -> Result<UnknownTimePin, ConfirmedAvReplayError> {
     verify_settled_unknown_time_graph_anchored(
-        deployment,
-        read_authority,
+        ConfirmedGraphCx {
+            deployment,
+            read_authority,
+            limits,
+            object_limits,
+            work,
+            cx,
+        },
         retain_authority,
-        limits,
-        object_limits,
-        work,
-        cx,
         journal,
         keeper,
         ConfirmedGraphProfile::AudioVideo,
@@ -1358,13 +1509,15 @@ pub fn verify_settled_unknown_time_video_anchored(
     keeper: &journal::UnknownTimeAnchorKeeper,
 ) -> Result<UnknownTimePin, ConfirmedVideoReplayError> {
     verify_settled_unknown_time_graph_anchored(
-        deployment,
-        read_authority,
+        ConfirmedGraphCx {
+            deployment,
+            read_authority,
+            limits,
+            object_limits,
+            work,
+            cx,
+        },
         retain_authority,
-        limits,
-        object_limits,
-        work,
-        cx,
         journal,
         keeper,
         ConfirmedGraphProfile::Video,
@@ -1372,13 +1525,8 @@ pub fn verify_settled_unknown_time_video_anchored(
 }
 
 fn verify_settled_unknown_time_graph_anchored(
-    deployment: &mut ReferenceDeployment,
-    read_authority: &dyn ReadAuthority,
+    mut ctx: ConfirmedGraphCx<'_, '_>,
     retain_authority: &dyn RetainAuthority,
-    limits: Limits,
-    object_limits: StagedAvLimits,
-    work: &mut WorkBudget<'_>,
-    cx: &ReplayCx,
     journal: &journal::UnknownTimeJournal,
     keeper: &journal::UnknownTimeAnchorKeeper,
     profile: ConfirmedGraphProfile,
@@ -1387,72 +1535,63 @@ fn verify_settled_unknown_time_graph_anchored(
     if !retain_authority.permits(pin.retention, pin.root) {
         return Err(ConfirmedAvReplayError::Readback(Error::Denied));
     }
-    let (checked, _graph) = read_confirmed_unknown_time_graph(
-        deployment,
-        read_authority,
-        limits,
-        object_limits,
-        work,
-        cx,
-        journal,
-        keeper,
-        profile,
-        false,
-    )?;
+    let (checked, _graph) =
+        read_confirmed_unknown_time_graph(&mut ctx, journal, keeper, profile, false)?;
     if checked != pin || !retain_authority.permits(pin.retention, pin.root) {
         return Err(ConfirmedAvReplayError::Readback(Error::Denied));
     }
-    read_authorize(pin.access_pin(), read_authority, cx)
+    read_authorize(pin.access_pin(), ctx.read_authority, ctx.cx)
         .map_err(ConfirmedAvReplayError::Readback)?;
     Ok(pin)
 }
 
 fn replay_confirmed_unknown_time_graph_anchored(
-    deployment: &mut ReferenceDeployment,
-    read_authority: &dyn ReadAuthority,
+    mut ctx: ConfirmedGraphCx<'_, '_>,
     retain_authority: &dyn RetainAuthority,
-    limits: Limits,
-    object_limits: StagedAvLimits,
-    work: &mut WorkBudget<'_>,
-    cx: &ReplayCx,
     journal: &mut journal::UnknownTimeJournal,
     keeper: &mut journal::UnknownTimeAnchorKeeper,
     profile: ConfirmedGraphProfile,
 ) -> Result<RootLedgerReceipt, ConfirmedAvReplayError> {
-    let (pin, plan) = read_confirmed_unknown_time_graph(
+    let (pin, plan) = read_confirmed_unknown_time_graph(&mut ctx, journal, keeper, profile, true)?;
+    let gate = ReplayRetainGate {
+        read: ctx.read_authority,
+        retain: retain_authority,
+    };
+    publish_unknown_time_anchored(
+        &plan,
+        pin,
+        RetainCx {
+            deployment: ctx.deployment,
+            authority: &gate,
+            limits: ctx.limits,
+            work: ctx.work,
+            cx: ctx.cx,
+        },
+        journal,
+        keeper,
+    )
+    .map_err(ConfirmedAvReplayError::Publication)
+}
+
+fn read_confirmed_unknown_time_graph(
+    ctx: &mut ConfirmedGraphCx<'_, '_>,
+    journal: &journal::UnknownTimeJournal,
+    keeper: &journal::UnknownTimeAnchorKeeper,
+    profile: ConfirmedGraphProfile,
+    needs_replay: bool,
+) -> Result<(UnknownTimePin, RecoveredConfirmedAvGraph), ConfirmedAvReplayError> {
+    let ConfirmedGraphCx {
         deployment,
         read_authority,
         limits,
         object_limits,
         work,
         cx,
-        journal,
-        keeper,
-        profile,
-        true,
-    )?;
-    let gate = ReplayRetainGate {
-        read: read_authority,
-        retain: retain_authority,
-    };
-    publish_unknown_time_anchored(
-        &plan, pin, deployment, &gate, limits, work, cx, journal, keeper,
-    )
-    .map_err(ConfirmedAvReplayError::Publication)
-}
-
-fn read_confirmed_unknown_time_graph(
-    deployment: &mut ReferenceDeployment,
-    read_authority: &dyn ReadAuthority,
-    limits: Limits,
-    object_limits: StagedAvLimits,
-    work: &mut WorkBudget<'_>,
-    cx: &ReplayCx,
-    journal: &journal::UnknownTimeJournal,
-    keeper: &journal::UnknownTimeAnchorKeeper,
-    profile: ConfirmedGraphProfile,
-    needs_replay: bool,
-) -> Result<(UnknownTimePin, RecoveredConfirmedAvGraph), ConfirmedAvReplayError> {
+    } = ctx;
+    let limits = *limits;
+    let object_limits = *object_limits;
+    let read_authority = *read_authority;
+    let cx = *cx;
     let pin = journal.confirmed().ok_or(ConfirmedAvReplayError::History)?;
     if journal.pending().is_some()
         || journal.replay_pin() != needs_replay.then_some(pin)
@@ -1561,7 +1700,18 @@ fn publish_graph(
     cx: &ReplayCx,
 ) -> Result<RootLedgerReceipt, Error> {
     let capture = plan.capture().ok_or(Error::UnknownCapture)?;
-    stage_graph(plan, deployment, authority, limits, work, cx, false, false)?;
+    stage_graph(
+        plan,
+        RetainCx {
+            deployment: &mut *deployment,
+            authority,
+            limits,
+            work: &mut *work,
+            cx,
+        },
+        false,
+        false,
+    )?;
     let gate = Gate {
         plan,
         authority,
@@ -1589,7 +1739,18 @@ fn publish_unknown_graph(
     if plan.capture().is_some() {
         return Err(Error::Mismatch);
     }
-    stage_graph(plan, deployment, authority, limits, work, cx, false, true)?;
+    stage_graph(
+        plan,
+        RetainCx {
+            deployment: &mut *deployment,
+            authority,
+            limits,
+            work: &mut *work,
+            cx,
+        },
+        false,
+        true,
+    )?;
     let gate = Gate {
         plan,
         authority,
@@ -1643,14 +1804,17 @@ fn check_unknown_ledger_validity(
 
 fn stage_graph(
     plan: &impl Graph,
-    deployment: &mut ReferenceDeployment,
-    authority: &dyn RetainAuthority,
-    limits: Limits,
-    work: &mut WorkBudget<'_>,
-    cx: &ReplayCx,
+    retain: RetainCx<'_, '_>,
     include_manifest: bool,
     allow_unknown: bool,
 ) -> Result<(), Error> {
+    let RetainCx {
+        deployment,
+        authority,
+        limits,
+        work,
+        cx,
+    } = retain;
     if !allow_unknown && plan.capture().is_none() {
         return Err(Error::UnknownCapture);
     }
@@ -1762,12 +1926,14 @@ pub fn read_av_object(
     cx: &ReplayCx,
 ) -> Result<Vec<u8>, Error> {
     let (manifest, _) = open_graph_kind(
-        deployment,
+        ReadCx {
+            deployment: &mut *deployment,
+            authority,
+            limits,
+            work: &mut *work,
+            cx,
+        },
         pin,
-        authority,
-        limits,
-        work,
-        cx,
         av_evidence::KIND,
         av_evidence::DOMAIN,
     )?;
@@ -1787,7 +1953,17 @@ pub fn read_unknown_time_object(
     cx: &ReplayCx,
 ) -> Result<Vec<u8>, Error> {
     read_unknown_time_object_kind(
-        deployment, pin, object, authority, limits, work, cx, KIND, DOMAIN,
+        ReadCx {
+            deployment,
+            authority,
+            limits,
+            work,
+            cx,
+        },
+        pin,
+        object,
+        KIND,
+        DOMAIN,
     )
 }
 
@@ -1803,13 +1979,15 @@ pub fn read_unknown_time_av_object(
     cx: &ReplayCx,
 ) -> Result<Vec<u8>, Error> {
     read_unknown_time_object_kind(
-        deployment,
+        ReadCx {
+            deployment,
+            authority,
+            limits,
+            work,
+            cx,
+        },
         pin,
         object,
-        authority,
-        limits,
-        work,
-        cx,
         av_evidence::KIND,
         av_evidence::DOMAIN,
     )
@@ -1855,25 +2033,29 @@ pub fn read_unknown_time_event(
     cx: &ReplayCx,
 ) -> Result<RecoveredEvent, Error> {
     let (manifest, metadata) = open_graph_kind_with_time(
-        deployment,
+        ReadCx {
+            deployment: &mut *deployment,
+            authority,
+            limits,
+            work: &mut *work,
+            cx,
+        },
         pin.access_pin(),
-        authority,
-        limits,
-        work,
-        cx,
         event_evidence::KIND,
         event_evidence::DOMAIN,
         false,
     )?;
     recover_event_components(
-        deployment,
+        ReadRefCx {
+            deployment,
+            authority,
+            limits,
+            work,
+            cx,
+        },
         pin,
         manifest,
         metadata,
-        authority,
-        limits,
-        work,
-        cx,
         SourcePublicationState::Ledgered,
     )
 }
@@ -1913,14 +2095,16 @@ pub fn read_staged_unknown_time_event(
     require_child(&manifest, metadata_digest, work)?;
     let metadata = read_part(deployment, access, metadata_digest, authority, work, cx)?;
     let recovered = recover_event_components(
-        deployment,
+        ReadRefCx {
+            deployment,
+            authority,
+            limits,
+            work: &mut *work,
+            cx,
+        },
         pin,
         manifest,
         metadata,
-        authority,
-        limits,
-        work,
-        cx,
         SourcePublicationState::Staged,
     )?;
     read_authorize(access, authority, cx)?;
@@ -1935,16 +2119,19 @@ pub fn read_staged_unknown_time_event(
 }
 
 fn recover_event_components(
-    deployment: &ReferenceDeployment,
+    read: ReadRefCx<'_, '_>,
     pin: UnknownTimePin,
     manifest: ObjectManifest,
     metadata: Vec<u8>,
-    authority: &dyn ReadAuthority,
-    limits: Limits,
-    work: &mut WorkBudget<'_>,
-    cx: &ReplayCx,
     state: SourcePublicationState,
 ) -> Result<RecoveredEvent, Error> {
+    let ReadRefCx {
+        deployment,
+        authority,
+        limits,
+        work,
+        cx,
+    } = read;
     let access = pin.access_pin();
     work.charge((metadata.len() as u64).checked_mul(4).ok_or(Error::Limit)?)?;
     let mut decoder = CanonicalDecoder::new(&metadata);
@@ -2069,25 +2256,29 @@ pub fn read_unknown_time_source(
 ) -> Result<RecoveredSource, Error> {
     let access = pin.access_pin();
     let (manifest, metadata) = open_graph_kind_with_time(
-        deployment,
+        ReadCx {
+            deployment: &mut *deployment,
+            authority,
+            limits,
+            work: &mut *work,
+            cx,
+        },
         access,
-        authority,
-        limits,
-        work,
-        cx,
         source_evidence::KIND,
         source_evidence::DOMAIN,
         false,
     )?;
     recover_source_components(
-        deployment,
+        ReadRefCx {
+            deployment,
+            authority,
+            limits,
+            work,
+            cx,
+        },
         pin,
         manifest,
         metadata,
-        authority,
-        limits,
-        work,
-        cx,
         SourcePublicationState::Ledgered,
     )
 }
@@ -2104,12 +2295,14 @@ pub fn read_unknown_time_source_batch(
 ) -> Result<source_batch::Recovered, Error> {
     let access = pin.access_pin();
     let (manifest, metadata) = open_graph_kind_with_time(
-        deployment,
+        ReadCx {
+            deployment: &mut *deployment,
+            authority,
+            limits,
+            work: &mut *work,
+            cx,
+        },
         access,
-        authority,
-        limits,
-        work,
-        cx,
         source_batch::KIND,
         source_batch::DOMAIN,
         false,
@@ -2134,12 +2327,14 @@ pub(super) fn read_unknown_time_source_graph(
     cx: &ReplayCx,
 ) -> Result<RecoveredSourceGraph, Error> {
     let (manifest, metadata) = open_graph_allowed_with_time(
-        deployment,
+        ReadCx {
+            deployment: &mut *deployment,
+            authority,
+            limits,
+            work: &mut *work,
+            cx,
+        },
         pin.access_pin(),
-        authority,
-        limits,
-        work,
-        cx,
         &[
             (source_evidence::KIND, source_evidence::DOMAIN),
             (source_batch::KIND, source_batch::DOMAIN),
@@ -2148,14 +2343,16 @@ pub(super) fn read_unknown_time_source_graph(
     )?;
     match manifest.kind() {
         source_evidence::KIND => recover_source_components(
-            deployment,
+            ReadRefCx {
+                deployment,
+                authority,
+                limits,
+                work,
+                cx,
+            },
             pin,
             manifest,
             metadata,
-            authority,
-            limits,
-            work,
-            cx,
             SourcePublicationState::Ledgered,
         )
         .map(RecoveredSourceGraph::Single),
@@ -2287,14 +2484,16 @@ pub fn read_staged_unknown_time_source(
     require_child(&manifest, metadata_digest, work)?;
     let metadata = read_part(deployment, access, metadata_digest, authority, work, cx)?;
     let recovered = recover_source_components(
-        deployment,
+        ReadRefCx {
+            deployment,
+            authority,
+            limits,
+            work: &mut *work,
+            cx,
+        },
         pin,
         manifest,
         metadata,
-        authority,
-        limits,
-        work,
-        cx,
         SourcePublicationState::Staged,
     )?;
     read_authorize(access, authority, cx)?;
@@ -2309,16 +2508,19 @@ pub fn read_staged_unknown_time_source(
 }
 
 fn recover_source_components(
-    deployment: &ReferenceDeployment,
+    read: ReadRefCx<'_, '_>,
     pin: UnknownTimePin,
     manifest: ObjectManifest,
     metadata: Vec<u8>,
-    authority: &dyn ReadAuthority,
-    limits: Limits,
-    work: &mut WorkBudget<'_>,
-    cx: &ReplayCx,
     state: SourcePublicationState,
 ) -> Result<RecoveredSource, Error> {
+    let ReadRefCx {
+        deployment,
+        authority,
+        limits,
+        work,
+        cx,
+    } = read;
     use super::recording::SourceDisposition;
     use fss_packet::extended_flv::stream::RecordKind;
 
@@ -2419,19 +2621,32 @@ fn recover_source_components(
 }
 
 fn read_unknown_time_object_kind(
-    deployment: &mut ReferenceDeployment,
+    read: ReadCx<'_, '_>,
     pin: UnknownTimePin,
     object: ContentDigest,
-    authority: &dyn ReadAuthority,
-    limits: Limits,
-    work: &mut WorkBudget<'_>,
-    cx: &ReplayCx,
     kind: &str,
     domain: &str,
 ) -> Result<Vec<u8>, Error> {
+    let ReadCx {
+        deployment,
+        authority,
+        limits,
+        work,
+        cx,
+    } = read;
     let access = pin.access_pin();
     let (manifest, _) = open_graph_kind_with_time(
-        deployment, access, authority, limits, work, cx, kind, domain, false,
+        ReadCx {
+            deployment: &mut *deployment,
+            authority,
+            limits,
+            work: &mut *work,
+            cx,
+        },
+        access,
+        kind,
+        domain,
+        false,
     )?;
     require_child(&manifest, object, work)?;
     read_part(deployment, access, object, authority, work, cx)
@@ -2485,28 +2700,33 @@ fn read_av_audio_configuration_with_time(
     capture_known: bool,
 ) -> Result<AvAudioConfiguration, Error> {
     read_av_audio_configuration_profile(
-        deployment,
+        ReadCx {
+            deployment,
+            authority,
+            limits,
+            work,
+            cx,
+        },
         pin,
-        authority,
-        limits,
-        work,
-        cx,
         capture_known,
         false,
     )
 }
 
 fn read_av_audio_configuration_profile(
-    deployment: &mut ReferenceDeployment,
+    read: ReadCx<'_, '_>,
     pin: Pin,
-    authority: &dyn ReadAuthority,
-    limits: Limits,
-    work: &mut WorkBudget<'_>,
-    cx: &ReplayCx,
     capture_known: bool,
     video_only: bool,
 ) -> Result<AvAudioConfiguration, Error> {
     use fss_packet::extended_flv::{self, Parse, Tag, aac};
+    let ReadCx {
+        deployment,
+        authority,
+        limits,
+        work,
+        cx,
+    } = read;
 
     let (kind, domain) = if video_only {
         (av_evidence::VIDEO_ONLY_KIND, av_evidence::VIDEO_ONLY_DOMAIN)
@@ -2514,12 +2734,14 @@ fn read_av_audio_configuration_profile(
         (av_evidence::KIND, av_evidence::DOMAIN)
     };
     let (manifest, metadata) = open_graph_kind_with_time(
-        deployment,
+        ReadCx {
+            deployment: &mut *deployment,
+            authority,
+            limits,
+            work: &mut *work,
+            cx,
+        },
         pin,
-        authority,
-        limits,
-        work,
-        cx,
         kind,
         domain,
         capture_known,
@@ -2614,57 +2836,52 @@ fn open_graph(
     work: &mut WorkBudget<'_>,
     cx: &ReplayCx,
 ) -> Result<(ObjectManifest, Vec<u8>), Error> {
-    open_graph_kind(deployment, pin, authority, limits, work, cx, KIND, DOMAIN)
-}
-
-fn open_graph_kind(
-    deployment: &mut ReferenceDeployment,
-    pin: Pin,
-    authority: &dyn ReadAuthority,
-    limits: Limits,
-    work: &mut WorkBudget<'_>,
-    cx: &ReplayCx,
-    kind: &str,
-    domain: &str,
-) -> Result<(ObjectManifest, Vec<u8>), Error> {
-    open_graph_kind_with_time(
-        deployment, pin, authority, limits, work, cx, kind, domain, true,
+    open_graph_kind(
+        ReadCx {
+            deployment,
+            authority,
+            limits,
+            work,
+            cx,
+        },
+        pin,
+        KIND,
+        DOMAIN,
     )
 }
 
-fn open_graph_kind_with_time(
-    deployment: &mut ReferenceDeployment,
+fn open_graph_kind(
+    read: ReadCx<'_, '_>,
     pin: Pin,
-    authority: &dyn ReadAuthority,
-    limits: Limits,
-    work: &mut WorkBudget<'_>,
-    cx: &ReplayCx,
+    kind: &str,
+    domain: &str,
+) -> Result<(ObjectManifest, Vec<u8>), Error> {
+    open_graph_kind_with_time(read, pin, kind, domain, true)
+}
+
+fn open_graph_kind_with_time(
+    read: ReadCx<'_, '_>,
+    pin: Pin,
     kind: &str,
     domain: &str,
     capture_known: bool,
 ) -> Result<(ObjectManifest, Vec<u8>), Error> {
-    open_graph_allowed_with_time(
+    open_graph_allowed_with_time(read, pin, &[(kind, domain)], capture_known)
+}
+
+fn open_graph_allowed_with_time(
+    read: ReadCx<'_, '_>,
+    pin: Pin,
+    allowed: &[(&str, &str)],
+    capture_known: bool,
+) -> Result<(ObjectManifest, Vec<u8>), Error> {
+    let ReadCx {
         deployment,
-        pin,
         authority,
         limits,
         work,
         cx,
-        &[(kind, domain)],
-        capture_known,
-    )
-}
-
-fn open_graph_allowed_with_time(
-    deployment: &mut ReferenceDeployment,
-    pin: Pin,
-    authority: &dyn ReadAuthority,
-    limits: Limits,
-    work: &mut WorkBudget<'_>,
-    cx: &ReplayCx,
-    allowed: &[(&str, &str)],
-    capture_known: bool,
-) -> Result<(ObjectManifest, Vec<u8>), Error> {
+    } = read;
     read_authorize(pin, authority, cx)?;
     if !(1024..=64 * 1024 * 1024).contains(&limits.maximum_spool_object_bytes)
         || !(1..=262_144).contains(&limits.maximum_ledger_deltas)
@@ -3032,15 +3249,17 @@ fn verify_staged_av_candidate_with_time(
         }
     }
     let source = staged_source_index(
-        deployment,
+        StagedReadCx {
+            deployment,
+            authority,
+            work: &mut *work,
+            cx,
+            object_limit: limits.max_object_bytes,
+        },
         pin,
         &manifest,
         &lengths,
         metadata,
-        limits.max_object_bytes,
-        authority,
-        work,
-        cx,
         capture_known,
     )?;
     read_authorize(pin, authority, cx)?;
@@ -3063,17 +3282,20 @@ fn verify_staged_av_candidate_with_time(
 }
 
 fn staged_source_index(
-    deployment: &ReferenceDeployment,
+    ctx: StagedReadCx<'_, '_>,
     pin: Pin,
     outer: &ObjectManifest,
     lengths: &[(ContentDigest, usize)],
     av_metadata: ContentDigest,
-    object_limit: usize,
-    authority: &dyn ReadAuthority,
-    work: &mut WorkBudget<'_>,
-    cx: &ReplayCx,
     capture_known: bool,
 ) -> Result<StagedSourceIndex, Error> {
+    let StagedReadCx {
+        deployment,
+        authority,
+        work,
+        cx,
+        object_limit,
+    } = ctx;
     let metadata = read_part_bounded(
         deployment,
         pin,
@@ -3462,7 +3684,17 @@ pub fn read_clip(
 ) -> Result<RecoveredClip, Error> {
     let (manifest, metadata) = open_graph(deployment, pin, authority, limits, work, cx)?;
     recover_video_graph(
-        deployment, pin, &manifest, &metadata, authority, limits, work, cx, true,
+        ReadCx {
+            deployment,
+            authority,
+            limits,
+            work,
+            cx,
+        },
+        pin,
+        &manifest,
+        &metadata,
+        true,
     )
 }
 
@@ -3480,14 +3712,16 @@ pub fn read_av_video_clip(
     let (_, _, video, video_metadata) =
         open_av_video_graph(deployment, pin, authority, limits, work, cx)?;
     recover_video_graph(
-        deployment,
+        ReadCx {
+            deployment,
+            authority,
+            limits,
+            work,
+            cx,
+        },
         pin,
         &video,
         &video_metadata,
-        authority,
-        limits,
-        work,
-        cx,
         true,
     )
 }
@@ -3577,10 +3811,30 @@ pub fn read_unknown_time_video_clip(
 ) -> Result<RecoveredUnknownTimeVideoClip, Error> {
     let access_pin = pin.access_pin();
     let (manifest, metadata) = open_graph_kind_with_time(
-        deployment, access_pin, authority, limits, work, cx, KIND, DOMAIN, false,
+        ReadCx {
+            deployment: &mut *deployment,
+            authority,
+            limits,
+            work: &mut *work,
+            cx,
+        },
+        access_pin,
+        KIND,
+        DOMAIN,
+        false,
     )?;
     let clip = recover_video_graph(
-        deployment, access_pin, &manifest, &metadata, authority, limits, work, cx, false,
+        ReadCx {
+            deployment,
+            authority,
+            limits,
+            work,
+            cx,
+        },
+        access_pin,
+        &manifest,
+        &metadata,
+        false,
     )?;
     Ok(RecoveredUnknownTimeVideoClip {
         pin,
@@ -3717,12 +3971,14 @@ pub fn read_unknown_time_video_sequence(
     }
     for part in &parts {
         let _ = open_graph_kind_with_time(
-            deployment,
+            ReadCx {
+                deployment: &mut *deployment,
+                authority,
+                limits,
+                work: &mut *work,
+                cx,
+            },
             part.pin.access_pin(),
-            authority,
-            limits,
-            work,
-            cx,
             KIND,
             DOMAIN,
             false,
@@ -3746,7 +4002,17 @@ pub fn read_unknown_time_av_video_clip(
     let (_, _, video, metadata) =
         open_av_video_graph_with_time(deployment, access_pin, authority, limits, work, cx, false)?;
     let clip = recover_video_graph(
-        deployment, access_pin, &video, &metadata, authority, limits, work, cx, false,
+        ReadCx {
+            deployment,
+            authority,
+            limits,
+            work,
+            cx,
+        },
+        access_pin,
+        &video,
+        &metadata,
+        false,
     )?;
     Ok(RecoveredUnknownTimeVideoClip {
         pin,
@@ -3782,39 +4048,46 @@ fn open_av_video_graph_with_time(
     capture_known: bool,
 ) -> Result<(ObjectManifest, Vec<u8>, ObjectManifest, Vec<u8>), Error> {
     open_av_video_graph_profile(
-        deployment,
+        ReadCx {
+            deployment,
+            authority,
+            limits,
+            work,
+            cx,
+        },
         pin,
-        authority,
-        limits,
-        work,
-        cx,
         capture_known,
         false,
     )
 }
 
 fn open_av_video_graph_profile(
-    deployment: &mut ReferenceDeployment,
+    read: ReadCx<'_, '_>,
     pin: Pin,
-    authority: &dyn ReadAuthority,
-    limits: Limits,
-    work: &mut WorkBudget<'_>,
-    cx: &ReplayCx,
     capture_known: bool,
     video_only: bool,
 ) -> Result<(ObjectManifest, Vec<u8>, ObjectManifest, Vec<u8>), Error> {
+    let ReadCx {
+        deployment,
+        authority,
+        limits,
+        work,
+        cx,
+    } = read;
     let (kind, domain) = if video_only {
         (av_evidence::VIDEO_ONLY_KIND, av_evidence::VIDEO_ONLY_DOMAIN)
     } else {
         (av_evidence::KIND, av_evidence::DOMAIN)
     };
     let (outer, metadata) = open_graph_kind_with_time(
-        deployment,
+        ReadCx {
+            deployment: &mut *deployment,
+            authority,
+            limits,
+            work: &mut *work,
+            cx,
+        },
         pin,
-        authority,
-        limits,
-        work,
-        cx,
         kind,
         domain,
         capture_known,
@@ -4095,12 +4368,14 @@ pub fn read_av_sequence(
     // sequential observations, not a claim of an atomic multi-root snapshot.
     for &pin in pins {
         let _ = open_graph_kind(
-            deployment,
+            ReadCx {
+                deployment: &mut *deployment,
+                authority,
+                limits,
+                work: &mut *work,
+                cx,
+            },
             pin,
-            authority,
-            limits,
-            work,
-            cx,
             av_evidence::KIND,
             av_evidence::DOMAIN,
         )?;
@@ -4394,12 +4669,14 @@ pub fn read_unknown_time_av_sequence(
             (av_evidence::VIDEO_ONLY_KIND, av_evidence::VIDEO_ONLY_DOMAIN)
         };
         let _ = open_graph_kind_with_time(
-            deployment,
+            ReadCx {
+                deployment: &mut *deployment,
+                authority,
+                limits,
+                work: &mut *work,
+                cx,
+            },
             part.pin.access_pin(),
-            authority,
-            limits,
-            work,
-            cx,
             kind,
             domain,
             false,
@@ -4467,19 +4744,40 @@ pub fn read_unknown_time_av_video_only_clip(
     use fss_packet::extended_flv::aac;
     let access = pin.access_pin();
     let configuration = read_av_audio_configuration_profile(
-        deployment, access, authority, limits, work, cx, false, true,
+        ReadCx {
+            deployment: &mut *deployment,
+            authority,
+            limits,
+            work: &mut *work,
+            cx,
+        },
+        access,
+        false,
+        true,
     )?;
-    let (outer, metadata, video, video_metadata) =
-        open_av_video_graph_profile(deployment, access, authority, limits, work, cx, false, true)?;
+    let (outer, metadata, video, video_metadata) = open_av_video_graph_profile(
+        ReadCx {
+            deployment: &mut *deployment,
+            authority,
+            limits,
+            work: &mut *work,
+            cx,
+        },
+        access,
+        false,
+        true,
+    )?;
     let verified_video = recover_video_graph(
-        deployment,
+        ReadCx {
+            deployment: &mut *deployment,
+            authority,
+            limits,
+            work: &mut *work,
+            cx,
+        },
         access,
         &video,
         &video_metadata,
-        authority,
-        limits,
-        work,
-        cx,
         false,
     )?;
     work.charge(metadata.len() as u64 * 4)?;
@@ -4736,14 +5034,16 @@ fn verify_av_graph_with_time(
     let (outer, metadata, video, video_metadata) =
         open_av_video_graph_with_time(deployment, pin, authority, limits, work, cx, capture_known)?;
     let verified_video = recover_video_graph(
-        deployment,
+        ReadCx {
+            deployment: &mut *deployment,
+            authority,
+            limits,
+            work: &mut *work,
+            cx,
+        },
         pin,
         &video,
         &video_metadata,
-        authority,
-        limits,
-        work,
-        cx,
         capture_known,
     )?;
     work.charge(metadata.len() as u64 * 4)?;
@@ -5032,18 +5332,21 @@ fn verify_av_graph_with_time(
 }
 
 fn recover_video_graph(
-    deployment: &mut ReferenceDeployment,
+    read: ReadCx<'_, '_>,
     pin: Pin,
     manifest: &ObjectManifest,
     metadata: &[u8],
-    authority: &dyn ReadAuthority,
-    limits: Limits,
-    work: &mut WorkBudget<'_>,
-    cx: &ReplayCx,
     capture_known: bool,
 ) -> Result<RecoveredClip, Error> {
     use fss_container::demux::{AvcMp4, DemuxLimits};
     use std::collections::BTreeSet;
+    let ReadCx {
+        deployment,
+        authority,
+        limits,
+        work,
+        cx,
+    } = read;
     work.charge(metadata.len() as u64 * 4)?;
     let mut d = CanonicalDecoder::new(metadata);
     check_prefix_kind_with_time(&mut d, pin, DOMAIN, capture_known)?;

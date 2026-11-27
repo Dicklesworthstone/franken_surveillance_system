@@ -442,6 +442,22 @@ enum StartResult {
     Reply(Reply),
 }
 
+struct PermitSpec<'a> {
+    request: ContentDigest,
+    preconditions: ContentDigest,
+    resource: &'a str,
+    fence: u64,
+    prepare_grant: RuntimeGrant,
+    commit_grant: RuntimeGrant,
+}
+
+struct ObserveState<'a, 'er, 'e, 'et, 'pt> {
+    syncs: &'a mut usize,
+    messages: &'a mut usize,
+    event_replies: &'a mut Option<(&'er StartupEventReplies<'e>, &'et mut StartupEventTrace)>,
+    protocol_trace: &'a mut Option<&'pt mut StartupProtocolTrace>,
+}
+
 /// Runtime resources and current policies for one owned conversation.
 pub struct Owner<'a, 'scope, 'task> {
     /// The already-owned runtime context.
@@ -498,12 +514,14 @@ impl Owner<'_, '_, '_> {
         }
         self.permit(
             operation,
-            intent.request_digest(),
-            intent.precondition_digest(),
-            &intent.resource(),
-            intent.fence(),
-            RuntimeGrant::CameraManagementPrepare,
-            RuntimeGrant::CameraManagementCommit,
+            PermitSpec {
+                request: intent.request_digest(),
+                preconditions: intent.precondition_digest(),
+                resource: &intent.resource(),
+                fence: intent.fence(),
+                prepare_grant: RuntimeGrant::CameraManagementPrepare,
+                commit_grant: RuntimeGrant::CameraManagementCommit,
+            },
             None,
         )
     }
@@ -511,14 +529,17 @@ impl Owner<'_, '_, '_> {
     fn permit(
         &mut self,
         operation: &OperationId,
-        request: ContentDigest,
-        preconditions: ContentDigest,
-        resource: &str,
-        fence: u64,
-        prepare_grant: RuntimeGrant,
-        commit_grant: RuntimeGrant,
+        spec: PermitSpec<'_>,
         deadline: Option<u64>,
     ) -> Result<CommittedEffect, Error> {
+        let PermitSpec {
+            request,
+            preconditions,
+            resource,
+            fence,
+            prepare_grant,
+            commit_grant,
+        } = spec;
         let key = IdempotencyKey::parse(operation.as_str()).map_err(|_| Error::Configuration)?;
         let now = self.clock.now().map_err(|_| Error::Clock)?;
         let prepared = self
@@ -580,12 +601,14 @@ impl Owner<'_, '_, '_> {
         self.remaining(deadline)?;
         let permit = self.permit(
             operation,
-            intent.request_digest(),
-            intent.precondition_digest(),
-            &intent.resource(),
-            intent.fence(),
-            RuntimeGrant::CameraManagementPrepare,
-            RuntimeGrant::CameraManagementCommit,
+            PermitSpec {
+                request: intent.request_digest(),
+                preconditions: intent.precondition_digest(),
+                resource: &intent.resource(),
+                fence: intent.fence(),
+                prepare_grant: RuntimeGrant::CameraManagementPrepare,
+                commit_grant: RuntimeGrant::CameraManagementCommit,
+            },
             Some(deadline),
         )?;
         let wait = self.remaining(deadline)?;
@@ -618,12 +641,14 @@ impl Owner<'_, '_, '_> {
         self.remaining(deadline)?;
         let permit = self.permit(
             operation,
-            intent.request_digest(),
-            intent.precondition_digest(),
-            &intent.resource(),
-            intent.fence(),
-            RuntimeGrant::CameraManagementPrepare,
-            RuntimeGrant::CameraManagementCommit,
+            PermitSpec {
+                request: intent.request_digest(),
+                preconditions: intent.precondition_digest(),
+                resource: &intent.resource(),
+                fence: intent.fence(),
+                prepare_grant: RuntimeGrant::CameraManagementPrepare,
+                commit_grant: RuntimeGrant::CameraManagementCommit,
+            },
             Some(deadline),
         )?;
         trace.pending_permit = Some(permit);
@@ -712,12 +737,14 @@ impl Owner<'_, '_, '_> {
         self.remaining(deadline)?;
         let permit = self.permit(
             operation,
-            intent.request_digest(),
-            intent.precondition_digest(),
-            &intent.resource(),
-            intent.fence(),
-            RuntimeGrant::CameraManagementPrepare,
-            RuntimeGrant::CameraManagementCommit,
+            PermitSpec {
+                request: intent.request_digest(),
+                preconditions: intent.precondition_digest(),
+                resource: &intent.resource(),
+                fence: intent.fence(),
+                prepare_grant: RuntimeGrant::CameraManagementPrepare,
+                commit_grant: RuntimeGrant::CameraManagementCommit,
+            },
             Some(deadline),
         )?;
         trace.attempts[index].pending_permit = Some(permit);
@@ -752,11 +779,14 @@ impl Owner<'_, '_, '_> {
         cfg: &Config<'_>,
         deadline: u64,
         slice: Duration,
-        syncs: &mut usize,
-        messages: &mut usize,
-        event_replies: &mut Option<(&StartupEventReplies<'_>, &mut StartupEventTrace)>,
-        protocol_trace: &mut Option<&mut StartupProtocolTrace>,
+        state: ObserveState<'_, '_, '_, '_, '_>,
     ) -> Result<Option<Observation>, Error> {
+        let ObserveState {
+            syncs,
+            messages,
+            event_replies,
+            protocol_trace,
+        } = state;
         let wait = self.remaining(deadline)?.min(slice);
         match session.next(wait).await.map_err(Error::SessionDetail)? {
             Step::WaitElapsed => Ok(None),
@@ -1085,10 +1115,12 @@ impl Owner<'_, '_, '_> {
                     cfg,
                     deadline,
                     cfg.wait,
-                    &mut syncs,
-                    &mut messages,
-                    &mut event_replies,
-                    &mut protocol_trace,
+                    ObserveState {
+                        syncs: &mut syncs,
+                        messages: &mut messages,
+                        event_replies: &mut event_replies,
+                        protocol_trace: &mut protocol_trace,
+                    },
                 )
                 .await?
             {
@@ -1136,10 +1168,12 @@ impl Owner<'_, '_, '_> {
                     cfg,
                     deadline,
                     slice,
-                    &mut syncs,
-                    &mut messages,
-                    &mut event_replies,
-                    &mut protocol_trace,
+                    ObserveState {
+                        syncs: &mut syncs,
+                        messages: &mut messages,
+                        event_replies: &mut event_replies,
+                        protocol_trace: &mut protocol_trace,
+                    },
                 )
                 .await?
             {
@@ -1181,10 +1215,12 @@ impl Owner<'_, '_, '_> {
                     cfg,
                     deadline,
                     cfg.wait,
-                    &mut syncs,
-                    &mut messages,
-                    &mut event_replies,
-                    &mut protocol_trace,
+                    ObserveState {
+                        syncs: &mut syncs,
+                        messages: &mut messages,
+                        event_replies: &mut event_replies,
+                        protocol_trace: &mut protocol_trace,
+                    },
                 )
                 .await?
             {
@@ -1203,12 +1239,14 @@ impl Owner<'_, '_, '_> {
             self.remaining(deadline)?;
             let permit = self.permit(
                 motion.operation,
-                intent.request_digest(),
-                intent.precondition_digest(),
-                &intent.resource(),
-                intent.fence(),
-                RuntimeGrant::CameraSettingPrepare,
-                RuntimeGrant::CameraSettingCommit,
+                PermitSpec {
+                    request: intent.request_digest(),
+                    preconditions: intent.precondition_digest(),
+                    resource: &intent.resource(),
+                    fence: intent.fence(),
+                    prepare_grant: RuntimeGrant::CameraSettingPrepare,
+                    commit_grant: RuntimeGrant::CameraSettingCommit,
+                },
                 Some(deadline),
             )?;
             trace.pending_permit = Some(permit);
@@ -1244,12 +1282,14 @@ impl Owner<'_, '_, '_> {
         self.remaining(deadline)?;
         let permit = self.permit(
             cfg.stream,
-            intent.request_digest(),
-            intent.precondition_digest(),
-            &intent.resource(),
-            intent.fence(),
-            RuntimeGrant::CameraSettingPrepare,
-            RuntimeGrant::CameraSettingCommit,
+            PermitSpec {
+                request: intent.request_digest(),
+                preconditions: intent.precondition_digest(),
+                resource: &intent.resource(),
+                fence: intent.fence(),
+                prepare_grant: RuntimeGrant::CameraSettingPrepare,
+                commit_grant: RuntimeGrant::CameraSettingCommit,
+            },
             Some(deadline),
         )?;
         if let Some(trace) = protocol_trace.as_mut() {
@@ -1304,10 +1344,12 @@ impl Owner<'_, '_, '_> {
                     cfg,
                     deadline,
                     cfg.wait,
-                    &mut syncs,
-                    &mut messages,
-                    &mut event_replies,
-                    &mut protocol_trace,
+                    ObserveState {
+                        syncs: &mut syncs,
+                        messages: &mut messages,
+                        event_replies: &mut event_replies,
+                        protocol_trace: &mut protocol_trace,
+                    },
                 )
                 .await?
             {

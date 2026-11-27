@@ -259,6 +259,13 @@ pub struct ReconnectingRecovery {
     pub previous_completion: Option<crate::unifi_direct::av_worker::UnknownTimeCompletion>,
 }
 
+struct RecordingAdmissions<'a> {
+    source: ArchiveAdmission<'a>,
+    av: ArchiveAdmission<'a>,
+    supply_cost: &'a BudgetVector,
+    rollover: ArchiveAdmission<'a>,
+}
+
 #[inline(never)]
 fn recording_step<'a, 'scope: 'a, 'task: 'scope>(
     manager: &'a mut managed::Managed,
@@ -266,12 +273,18 @@ fn recording_step<'a, 'scope: 'a, 'task: 'scope>(
     cx: &'scope Cx,
     clock: MeteredClock<'scope, 'task>,
     wait: Duration,
-    source: ArchiveAdmission<'a>,
-    av: ArchiveAdmission<'a>,
-    supply_cost: &'a BudgetVector,
-    rollover: ArchiveAdmission<'a>,
+    admissions: RecordingAdmissions<'a>,
 ) -> Pin<Box<dyn Future<Output = managed::Step> + 'a>> {
-    Box::pin(manager.step(task, cx, clock, wait, source, av, supply_cost, rollover))
+    Box::pin(manager.step(
+        task,
+        cx,
+        clock,
+        wait,
+        admissions.source,
+        admissions.av,
+        admissions.supply_cost,
+        admissions.rollover,
+    ))
 }
 
 #[inline(never)]
@@ -515,10 +528,12 @@ impl<'scope, 'task, 'policy> Supervisor<'scope, 'task, 'policy> {
                     cx,
                     clock,
                     wait,
-                    source,
-                    av,
-                    supply_cost,
-                    rollover,
+                    RecordingAdmissions {
+                        source,
+                        av,
+                        supply_cost,
+                        rollover,
+                    },
                 )
                 .await;
                 if matches!(

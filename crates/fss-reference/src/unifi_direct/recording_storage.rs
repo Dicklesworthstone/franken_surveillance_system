@@ -318,6 +318,24 @@ impl std::fmt::Display for Error {
 }
 impl std::error::Error for Error {}
 
+#[derive(Clone, Copy)]
+struct AdmissionCx<'a, 'task> {
+    task: &'a TaskCx<'task>,
+    cx: &'a Cx,
+    clock: MeteredClock<'a, 'task>,
+}
+
+struct RecoverOneSpec<'a> {
+    root: &'a Path,
+    name: &'a str,
+    scope: ContentDigest,
+    limits: EffectJournalLimits,
+    minimum: HistoryMinimum,
+    replay: ReplayCx,
+    journal_retainer: Option<Box<dyn EffectPinRetainer>>,
+    keeper_retainer: Option<Box<dyn EffectPinRetainer>>,
+}
+
 /// Create a new source and A/V archive; never reopen or delete prior state.
 ///
 /// `source_replay` and `av_replay` are independently supplied storage
@@ -337,9 +355,7 @@ pub fn create<'task>(
     authority: Arc<dyn archive::RetainAuthority + Send + Sync>,
 ) -> Result<Created, Error> {
     create_inner(
-        task,
-        cx,
-        clock,
+        AdmissionCx { task, cx, clock },
         cfg,
         source_replay,
         av_replay,
@@ -362,9 +378,7 @@ pub fn create_retained<'task>(
     retainers: Retainers,
 ) -> Result<Created, Error> {
     create_inner(
-        task,
-        cx,
-        clock,
+        AdmissionCx { task, cx, clock },
         cfg,
         source_replay,
         av_replay,
@@ -374,15 +388,14 @@ pub fn create_retained<'task>(
 }
 
 fn create_inner<'task>(
-    task: &TaskCx<'task>,
-    cx: &Cx,
-    clock: MeteredClock<'_, 'task>,
+    admission: AdmissionCx<'_, 'task>,
     cfg: Configuration<'_>,
     source_replay: ReplayCx,
     av_replay: ReplayCx,
     authority: Arc<dyn archive::RetainAuthority + Send + Sync>,
     retainers: Option<Retainers>,
 ) -> Result<Created, Error> {
+    let AdmissionCx { task, cx, clock } = admission;
     if !valid_configuration(&cfg, &source_replay, &av_replay) {
         return Err(Error::Configuration);
     }
@@ -515,9 +528,7 @@ pub fn recover_histories<'task>(
     av_replay: ReplayCx,
 ) -> Result<Recovered, Error> {
     recover_histories_inner(
-        task,
-        cx,
-        clock,
+        AdmissionCx { task, cx, clock },
         cfg,
         source_minimum,
         av_minimum,
@@ -546,9 +557,7 @@ pub fn recover_histories_retained<'task>(
     retainers: Retainers,
 ) -> Result<Recovered, Error> {
     recover_histories_inner(
-        task,
-        cx,
-        clock,
+        AdmissionCx { task, cx, clock },
         cfg,
         source_minimum,
         av_minimum,
@@ -587,17 +596,17 @@ pub fn recover_source_retained<'task>(
         return Err(Error::Recovery);
     }
     let history = recover_one(
-        task,
-        cx,
-        clock,
-        cfg.root,
-        "source",
-        cfg.source_scope,
-        cfg.source_history_limits,
-        minimum,
-        source_replay,
-        Some(retainers.journal),
-        Some(retainers.keeper),
+        AdmissionCx { task, cx, clock },
+        RecoverOneSpec {
+            root: cfg.root,
+            name: "source",
+            scope: cfg.source_scope,
+            limits: cfg.source_history_limits,
+            minimum,
+            replay: source_replay,
+            journal_retainer: Some(retainers.journal),
+            keeper_retainer: Some(retainers.keeper),
+        },
     )?;
     Ok(RetainedSourceHistory { history })
 }
@@ -644,9 +653,7 @@ pub fn join_source_and_av_lineage(
 }
 
 fn recover_histories_inner<'task>(
-    task: &TaskCx<'task>,
-    cx: &Cx,
-    clock: MeteredClock<'_, 'task>,
+    admission: AdmissionCx<'_, 'task>,
     cfg: Configuration<'_>,
     source_minimum: HistoryMinimum,
     av_minimum: HistoryMinimum,
@@ -654,6 +661,7 @@ fn recover_histories_inner<'task>(
     av_replay: ReplayCx,
     retainers: Option<Retainers>,
 ) -> Result<Recovered, Error> {
+    let AdmissionCx { task, cx, clock } = admission;
     if !valid_configuration(&cfg, &source_replay, &av_replay) {
         return Err(Error::Configuration);
     }
@@ -677,30 +685,30 @@ fn recover_histories_inner<'task>(
         None => (None, None, None, None),
     };
     let source = recover_one(
-        task,
-        cx,
-        clock,
-        cfg.root,
-        "source",
-        cfg.source_scope,
-        cfg.source_history_limits,
-        source_minimum,
-        source_replay,
-        source_journal,
-        source_keeper,
+        admission,
+        RecoverOneSpec {
+            root: cfg.root,
+            name: "source",
+            scope: cfg.source_scope,
+            limits: cfg.source_history_limits,
+            minimum: source_minimum,
+            replay: source_replay,
+            journal_retainer: source_journal,
+            keeper_retainer: source_keeper,
+        },
     )?;
     let av = recover_one(
-        task,
-        cx,
-        clock,
-        cfg.root,
-        "av",
-        cfg.av_scope,
-        cfg.av_history_limits,
-        av_minimum,
-        av_replay,
-        av_journal,
-        av_keeper,
+        admission,
+        RecoverOneSpec {
+            root: cfg.root,
+            name: "av",
+            scope: cfg.av_scope,
+            limits: cfg.av_history_limits,
+            minimum: av_minimum,
+            replay: av_replay,
+            journal_retainer: av_journal,
+            keeper_retainer: av_keeper,
+        },
     )?;
     Ok(Recovered {
         source,
@@ -732,9 +740,7 @@ pub fn resume_confirmed<'task>(
     object_limits: archive::StagedAvLimits,
 ) -> Result<Resumed, ResumeRefusal> {
     resume_confirmed_inner(
-        task,
-        cx,
-        clock,
+        AdmissionCx { task, cx, clock },
         cfg,
         histories,
         read_authority,
@@ -760,9 +766,7 @@ pub fn resume_confirmed_video<'task>(
     object_limits: archive::StagedAvLimits,
 ) -> Result<Resumed, ResumeRefusal> {
     resume_confirmed_inner(
-        task,
-        cx,
-        clock,
+        AdmissionCx { task, cx, clock },
         cfg,
         histories,
         read_authority,
@@ -773,9 +777,7 @@ pub fn resume_confirmed_video<'task>(
 }
 
 fn resume_confirmed_inner<'task>(
-    task: &TaskCx<'task>,
-    cx: &Cx,
-    clock: MeteredClock<'_, 'task>,
+    admission: AdmissionCx<'_, 'task>,
     cfg: Configuration<'_>,
     mut histories: Recovered,
     read_authority: &dyn archive::ReadAuthority,
@@ -783,6 +785,7 @@ fn resume_confirmed_inner<'task>(
     object_limits: archive::StagedAvLimits,
     video_only: bool,
 ) -> Result<Resumed, ResumeRefusal> {
+    let AdmissionCx { task, cx, clock } = admission;
     let prepared = (|| -> Result<_, Error> {
         if !histories.retained {
             return Err(Error::Custody);
@@ -908,17 +911,20 @@ fn resume_confirmed_inner<'task>(
             } else {
                 archive::journal::rollover::WorkerCustody::verify_settled_av
             };
+            let mut work = fss_geometry::WorkBudget::new(cfg.work_limit);
             let checked = verify(
                 custody,
                 &histories.av.journal,
                 &histories.av.keeper,
-                &mut av_deployment,
-                read_authority,
-                retain_authority.as_ref(),
-                cfg.limits,
-                object_limits,
-                &mut fss_geometry::WorkBudget::new(cfg.work_limit),
-                &histories.av.replay,
+                archive::journal::rollover::SettledVerifyCx {
+                    deployment: &mut av_deployment,
+                    read: read_authority,
+                    retain: retain_authority.as_ref(),
+                    limits: cfg.limits,
+                    objects: object_limits,
+                    work: &mut work,
+                    cx: &histories.av.replay,
+                },
             )
             .map_err(|_| Error::Reconciliation)?;
             if checked != av_pin {
@@ -1114,18 +1120,20 @@ pub fn readback_confirmed<'task>(
 }
 
 fn recover_one<'task>(
-    task: &TaskCx<'task>,
-    cx: &Cx,
-    clock: MeteredClock<'_, 'task>,
-    root: &Path,
-    name: &str,
-    scope: ContentDigest,
-    limits: EffectJournalLimits,
-    minimum: HistoryMinimum,
-    replay: ReplayCx,
-    journal_retainer: Option<Box<dyn EffectPinRetainer>>,
-    keeper_retainer: Option<Box<dyn EffectPinRetainer>>,
+    admission: AdmissionCx<'_, 'task>,
+    spec: RecoverOneSpec<'_>,
 ) -> Result<RecoveredHistory, Error> {
+    let AdmissionCx { task, cx, clock } = admission;
+    let RecoverOneSpec {
+        root,
+        name,
+        scope,
+        limits,
+        minimum,
+        replay,
+        journal_retainer,
+        keeper_retainer,
+    } = spec;
     let resource = root.to_str().ok_or(Error::Configuration)?;
     admit(task, cx, clock, resource, &replay)?;
     let store = FileEffectJournal::open(
