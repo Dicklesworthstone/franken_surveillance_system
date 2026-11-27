@@ -46,6 +46,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+import foreign_model_runtime_absence  # noqa: E402
 import qualification_receipt  # noqa: E402
 
 SCHEMA = "fss.dep_inv_010_optimization_authority_report.v1"
@@ -183,18 +184,11 @@ def redact_obj(obj: Any) -> Any:
 
 
 def _strip_rust_comments(text: str) -> str:
-    text = re.sub(r"/\*[\s\S]*?\*/", "", text)
-    return re.sub(r"//[^\n]*", "", text)
+    return foreign_model_runtime_absence.lex_rust(text, mask_strings=False)
 
 
 def _mask_string_literals_preserve_extern(text: str) -> str:
-    out_lines: list[str] = []
-    for line in text.splitlines():
-        if 'extern "C"' in line:
-            out_lines.append(line)
-        else:
-            out_lines.append(re.sub(r'"(?:[^"\\]|\\.)*"', '""', line))
-    return "\n".join(out_lines)
+    return foreign_model_runtime_absence.lex_rust(text, mask_strings=True, preserve_extern=True)
 
 
 def _add_finding(

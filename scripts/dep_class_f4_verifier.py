@@ -39,6 +39,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+import foreign_model_runtime_absence  # noqa: E402
 import qualification_receipt  # noqa: E402
 
 SCHEMA = "fss.dep_class_f4_report.v1"
@@ -150,12 +151,11 @@ def redact_obj(obj: Any) -> Any:
 
 
 def _mask_string_literals(text: str) -> str:
-    return re.sub(r'"(?:[^"\\]|\\.)*"', '""', text)
+    return foreign_model_runtime_absence.lex_rust(text, mask_strings=True)
 
 
 def _strip_rust_comments(text: str) -> str:
-    text = re.sub(r"/\*[\s\S]*?\*/", "", text)
-    return re.sub(r"//[^\n]*", "", text)
+    return foreign_model_runtime_absence.lex_rust(text, mask_strings=False)
 
 
 def _add_finding(

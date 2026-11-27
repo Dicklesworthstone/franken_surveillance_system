@@ -47,6 +47,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+import foreign_model_runtime_absence  # noqa: E402
 import qualification_receipt  # noqa: E402
 
 SCHEMA = "fss.dep_class_f3_report.v1"
@@ -172,8 +173,7 @@ def _add_finding(findings: list[dict[str, Any]], code: str, location: str, detai
 
 
 def _strip_comments(text: str) -> str:
-    text = re.sub(r"/\*[\s\S]*?\*/", "", text)
-    return re.sub(r"//[^\n]*", "", text)
+    return foreign_model_runtime_absence.lex_rust(text, mask_strings=False)
 
 
 def audit_fundamental_data_shape_class(

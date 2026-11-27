@@ -58,6 +58,25 @@ class TestDepClassF1Asupersync(unittest.TestCase):
             "stale_generation",
         )
 
+    def test_lexer_and_spaced_path_bypasses_fail_closed(self) -> None:
+        samples = [
+            ('let url = "http://example.com"; use tokio::runtime::Runtime;\n', "ERR-DEP-F1-RIVAL-BINDING-001"),
+            ('let a = "/*"; use tokio::runtime::Runtime; let b = "*/";\n', "ERR-DEP-F1-RIVAL-BINDING-001"),
+            ('let c = \'"\'; use tokio::runtime::Runtime;\n', "ERR-DEP-F1-RIVAL-BINDING-001"),
+            ('let s = "hello \\\nworld"; use :: tokio :: runtime::Runtime;\n', "ERR-DEP-F1-RIVAL-BINDING-001"),
+            ('let r = r#"\\"#; use r#rayon::prelude::*;\n', "ERR-DEP-F1-RIVAL-BINDING-001"),
+            ('let url = "http://"; pub fn bad() { let _ = Cx :: current(); }\n', "ERR-DEP-F1-AMBIENT-CX-001"),
+        ]
+        for idx, (src, expected_code) in enumerate(samples):
+            with self.subTest(case=idx, expected=expected_code):
+                flist: list[dict] = []
+                f1.audit_asupersync_runtime_and_rivals(
+                    REPO_ROOT,
+                    flist,
+                    injected_rust_source=(f"crates/fss-runtime/src/bypass_{idx}.rs", src),
+                )
+                self.assertIn(expected_code, [item["code"] for item in flist], flist)
+
 
 if __name__ == "__main__":
     unittest.main()

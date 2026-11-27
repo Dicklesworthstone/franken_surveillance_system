@@ -57,6 +57,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+import foreign_model_runtime_absence  # noqa: E402
 import qualification_receipt  # noqa: E402
 
 SCHEMA = "fss.dep_inv_002_report.v1"
@@ -286,52 +287,16 @@ def _add_finding(
 
 
 def strip_rust_comments(text: str) -> str:
-    no_block = re.sub(r"/\*[\s\S]*?\*/", "", text)
-    return re.sub(r"//[^\n]*", "", no_block)
+    return foreign_model_runtime_absence.lex_rust(text, mask_strings=False)
 
 
 def mask_string_literals(text: str) -> str:
-    return re.sub(r'"(?:[^"\\]|\\.)*"', '""', text)
+    return foreign_model_runtime_absence.lex_rust(text, mask_strings=True)
 
 
 def strip_cfg_test_sections(text: str) -> str:
-    """Remove trailing `#[cfg(test)] mod ... { ... }` blocks from production-surface scans.
-
-    Production Rust files often include inline `#[cfg(test)] mod tests { ... }` blocks at the end
-    of the file; those test modules are never compiled into production binaries.
-    """
-    lines = text.splitlines(keepends=True)
-    out: list[str] = []
-    i = 0
-    n = len(lines)
-    while i < n:
-        stripped = lines[i].strip()
-        if stripped.startswith("#[cfg(test)]") or stripped.startswith('#[cfg(any(test,'):
-            # Advance across attributes and opening brace of the test item/module.
-            j = i + 1
-            while j < n and (lines[j].strip().startswith("#[") or lines[j].strip() == ""):
-                j += 1
-            depth = 0
-            found_brace = False
-            while j < n:
-                line = lines[j]
-                if "{" in line or "}" in line:
-                    for ch in line:
-                        if ch == "{":
-                            depth += 1
-                            found_brace = True
-                        elif ch == "}":
-                            depth -= 1
-                j += 1
-                if found_brace and depth <= 0:
-                    break
-                if not found_brace and ";" in line:
-                    break
-            i = j
-            continue
-        out.append(lines[i])
-        i += 1
-    return "".join(out)
+    """Remove `#[cfg(test)]` / `#[cfg(any(test, ...))]` items using comment/string-masked brace matching."""
+    return foreign_model_runtime_absence.strip_cfg_test_sections(text)
 
 
 def verify_constitution_and_mirrors(repo_root: Path, findings: list[dict[str, Any]]) -> dict[str, Any]:

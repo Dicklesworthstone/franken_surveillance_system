@@ -45,6 +45,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+import foreign_model_runtime_absence  # noqa: E402
 import qualification_receipt  # noqa: E402
 
 SCHEMA = "fss.dep_class_f0_report.v1"
@@ -140,10 +141,7 @@ def _add_finding(
 
 
 def _strip_rust_comments_and_strings(text: str) -> str:
-    # Remove line comments and block comments so comment examples don't false-trigger `#![feature(...)]`.
-    text = re.sub(r"/\*[\s\S]*?\*/", "", text)
-    text = re.sub(r"//[^\n]*", "", text)
-    return re.sub(r'"(?:[^"\\]|\\.)*"', '""', text)
+    return foreign_model_runtime_absence.lex_rust(text, mask_strings=True)
 
 
 def parse_rustc_vv(output: str) -> dict[str, str]:

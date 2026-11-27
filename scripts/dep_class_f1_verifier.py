@@ -44,6 +44,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+import foreign_model_runtime_absence  # noqa: E402
 import qualification_receipt  # noqa: E402
 
 SCHEMA = "fss.dep_class_f1_report.v1"
@@ -90,11 +91,11 @@ RIVAL_ASYNC_RUNTIMES: frozenset[str] = frozenset(
     }
 )
 RIVAL_BINDING_RE = re.compile(
-    r"\b(?:use|extern\s+crate)\s+(?:::)?(?:\w+::)*("
+    r"\b(?:use|extern\s+crate)\s+(?:::\s*)?(?:(?:r#)?\w+\s*::\s*)*(?:r#)?("
     + "|".join(re.escape(c.replace("-", "_")) for c in sorted(RIVAL_ASYNC_RUNTIMES))
     + r")\b"
 )
-AMBIENT_CX_RE = re.compile(r"\bCx::current\s*\(")
+AMBIENT_CX_RE = re.compile(r"\bCx\s*::\s*current\s*\(")
 
 REQUIRED_RUNTIME_SURFACES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("crates/fss-runtime/src/lib.rs", ("#![forbid(unsafe_code)]", "pub mod authority;", "pub mod cancellation;", "pub mod obligation;")),
@@ -159,9 +160,7 @@ def _add_finding(
 
 
 def _strip_comments_and_strings(text: str) -> str:
-    text = re.sub(r"/\*[\s\S]*?\*/", "", text)
-    text = re.sub(r"//[^\n]*", "", text)
-    return re.sub(r'"(?:[^"\\]|\\.)*"', '""', text)
+    return foreign_model_runtime_absence.lex_rust(text, mask_strings=True)
 
 
 def verify_constitution_and_registries(

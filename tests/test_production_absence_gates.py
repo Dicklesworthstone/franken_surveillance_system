@@ -327,6 +327,61 @@ class ForeignModelRuntimeAbsenceGateTests(unittest.TestCase):
             self.assertIn("ERR-FR-MODEL-BUILD-005", fmra.VIOLATIONS[0])
             self.assertIn("failed to parse Cargo.toml", fmra.VIOLATIONS[0])
 
+    def test_shared_rust_lexer_and_cfg_test_stripper_close_bypasses(self) -> None:
+        # 1. preserve_cfg keeps multi-line/comment-split #[cfg(...)] strings while masking normal strings.
+        cfg_src = (
+            'let s = "http://";\n'
+            'let cont = "hello \\\nworld";\n'
+            '#[ /* comment */ cfg(\n    feature = "tokio"\n)]\n'
+            '#[doc = "tokio"]\n'
+            'use tokio::runtime::Runtime;\n'
+        )
+        lexed_cfg = fmra.lex_rust(cfg_src, mask_strings=True, preserve_cfg=True)
+        self.assertIn('feature = "tokio"', lexed_cfg)
+        self.assertIn("use tokio::runtime::Runtime;", lexed_cfg)
+        self.assertNotIn('#[doc = "tokio"]', lexed_cfg)
+        self.assertEqual(lexed_cfg.count("\n"), cfg_src.count("\n"))
+
+        # 2. preserve_extern keeps ABI strings across comments/newlines while masking normal strings.
+        ext_src = (
+            'let s = "http://";\n'
+            'let decoy = "extern \\"C\\"";\n'
+            'let cont = "a \\\nb";\n'
+            'extern /* c */ "C" { fn c_fn(); }\n'
+            'extern\n"system" { fn sys_fn(); }\n'
+        )
+        lexed_ext = fmra.lex_rust(ext_src, mask_strings=True, preserve_extern=True)
+        self.assertIn('extern   "C"', lexed_ext)
+        self.assertIn('extern\n"system"', lexed_ext)
+        self.assertNotIn('decoy = "extern', lexed_ext)
+        self.assertEqual(lexed_ext.count("\n"), ext_src.count("\n"))
+
+        # 3. strip_cfg_test_sections resists comment/string-planted #[cfg(test)], unmatched '{' in strings,
+        #    and single-line `#[cfg(test)] mod t {} pub fn sneaky()`.
+        cfg_test_src = (
+            '/*\n#[cfg(test)]\n*/\n'
+            'pub fn after_comment_cfg() { let _ = "python3"; }\n'
+            'const LIT: &str = "\n#[cfg(test)]\n";\n'
+            'pub fn after_string_cfg() {}\n'
+            '#[cfg(test)]\n'
+            'mod tests {\n'
+            '    const BRACE: &str = "{";\n'
+            '    // {\n'
+            '    const RAW: &str = r#"{"#;\n'
+            '    fn test_only() {}\n'
+            '}\n'
+            'pub fn after_unbalanced_test_mod() { let _ = "ffmpeg"; }\n'
+            '#[cfg(test)] mod one_line {} pub fn same_line_prod() {}\n'
+        )
+        stripped = fmra.strip_cfg_test_sections(cfg_test_src)
+        self.assertIn("pub fn after_comment_cfg()", stripped)
+        self.assertIn("pub fn after_string_cfg()", stripped)
+        self.assertIn("pub fn after_unbalanced_test_mod()", stripped)
+        self.assertIn("pub fn same_line_prod()", stripped)
+        self.assertNotIn("fn test_only()", stripped)
+        self.assertNotIn("mod one_line", stripped)
+        self.assertEqual(stripped.count("\n"), cfg_test_src.count("\n"))
+
     def test_live_repo_passes(self) -> None:
         fmra.REPO = REPO_ROOT
         fmra.VIOLATIONS.clear()

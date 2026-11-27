@@ -66,13 +66,94 @@ _RUST_LEX_TOKEN_RE = re.compile(
 )
 
 
-def _lex_rust(text: str, *, mask_strings: bool) -> str:
+_ATTR_IDENT_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)")
+_EXTERN_TAIL_RE = re.compile(r"\bextern$")
+_CFG_TEST_ATTR_RE = re.compile(
+    r"#\[\s*cfg\s*\(\s*(?:test|any\s*\(\s*test\b[^)]*)\s*\)\s*\]"
+)
+
+
+def _advance_cfg_attr_state(
+    chunk: str,
+    attr_depth: int,
+    awaiting_head: bool,
+    in_cfg_attr: bool,
+) -> tuple[int, bool, bool]:
+    """Track whether the lexer is currently inside a `#[cfg(...)]` or `#[cfg_attr(...)]` attribute."""
+    i = 0
+    n = len(chunk)
+    while i < n:
+        if attr_depth == 0:
+            if chunk[i : i + 2] == "#[":
+                attr_depth = 1
+                awaiting_head = True
+                in_cfg_attr = False
+                i += 2
+                continue
+            if chunk[i : i + 3] == "#![":
+                attr_depth = 1
+                awaiting_head = True
+                in_cfg_attr = False
+                i += 3
+                continue
+            i += 1
+            continue
+        if awaiting_head:
+            if chunk[i].isspace():
+                i += 1
+                continue
+            m_head = _ATTR_IDENT_RE.match(chunk, i)
+            if m_head is not None:
+                in_cfg_attr = m_head.group(1) in ("cfg", "cfg_attr")
+                awaiting_head = False
+                i = m_head.end()
+                continue
+            awaiting_head = False
+        if chunk[i] == "[":
+            attr_depth += 1
+        elif chunk[i] == "]":
+            attr_depth -= 1
+            if attr_depth == 0:
+                in_cfg_attr = False
+                awaiting_head = False
+        i += 1
+    return attr_depth, awaiting_head, in_cfg_attr
+
+
+def _preceded_by_extern(out: list[str]) -> bool:
+    """Return True if the emitted code immediately before a string literal ends with `extern`."""
+    tail_parts: list[str] = []
+    collected = 0
+    for part in reversed(out):
+        tail_parts.append(part)
+        collected += len(part)
+        if collected >= 64 and part.strip():
+            break
+    tail = "".join(reversed(tail_parts)).rstrip()
+    return bool(_EXTERN_TAIL_RE.search(tail))
+
+
+def lex_rust(
+    text: str,
+    *,
+    mask_strings: bool,
+    preserve_cfg: bool = False,
+    preserve_extern: bool = False,
+) -> str:
     """Single-pass Rust lexer that strips line comments and nested block comments
-    without letting quotes inside comments swallow subsequent real code.
-    Optionally replaces string/raw-string/char literal contents with empty literals."""
+    without letting quotes inside comments swallow subsequent real code or letting
+    `//` / `/*` inside string/raw-string/char literals swallow subsequent real code.
+
+    Preserves newline counts across stripped multi-line block comments and masked
+    multi-line strings. Optionally keeps string literals inside `#[cfg(...)]` /
+    `#[cfg_attr(...)]` attributes (`preserve_cfg=True`) or ABI strings immediately
+    following `extern` (`preserve_extern=True`)."""
     out: list[str] = []
     n = len(text)
     pos = 0
+    attr_depth = 0
+    awaiting_head = False
+    in_cfg_attr = False
     while pos < n:
         m = _RUST_LEX_TOKEN_RE.search(text, pos)
         if m is None:
@@ -80,7 +161,12 @@ def _lex_rust(text: str, *, mask_strings: bool) -> str:
             break
         start, end = m.span()
         if start > pos:
-            out.append(text[pos:start])
+            chunk = text[pos:start]
+            out.append(chunk)
+            if preserve_cfg:
+                attr_depth, awaiting_head, in_cfg_attr = _advance_cfg_attr_state(
+                    chunk, attr_depth, awaiting_head, in_cfg_attr
+                )
         tok = m.group(0)
         if tok.startswith("//"):
             out.append(" ")
@@ -100,20 +186,134 @@ def _lex_rust(text: str, *, mask_strings: bool) -> str:
                 else:
                     depth -= 1
                     i = next_close + 2
-            out.append(" ")
+            nl = text[start:i].count("\n")
+            out.append(" " + ("\n" * nl) if nl else " ")
             pos = i
         elif m.group(1) is not None:
             # Raw string literal: r"...", r#"..."#, br#"..."#, cr#"..."#
             closer = '"' + m.group(1)
             end_idx = text.find(closer, end + 1)
             pos = n if end_idx == -1 else end_idx + len(closer)
-            out.append('""' if mask_strings else text[start:pos])
+            if mask_strings and not (preserve_cfg and in_cfg_attr):
+                nl = text[start:pos].count("\n")
+                out.append('""' + ("\n" * nl))
+            else:
+                out.append(text[start:pos])
         elif tok.startswith("'"):
             out.append("''" if mask_strings else tok)
             pos = end
         else:
-            out.append('""' if mask_strings else tok)
+            keep = (preserve_cfg and in_cfg_attr) or (
+                preserve_extern and tok.startswith('"') and _preceded_by_extern(out)
+            )
+            if mask_strings and not keep:
+                nl = tok.count("\n")
+                out.append('""' + ("\n" * nl))
+            else:
+                out.append(tok)
             pos = end
+    return "".join(out)
+
+
+def _lex_rust(text: str, *, mask_strings: bool) -> str:
+    return lex_rust(text, mask_strings=mask_strings)
+
+
+def _mask_rust_exact_offsets(text: str) -> str:
+    """Replace Rust comments and string/char literals with spaces at exact offsets."""
+    chars = list(text)
+    n = len(text)
+    pos = 0
+    while pos < n:
+        m = _RUST_LEX_TOKEN_RE.search(text, pos)
+        if m is None:
+            break
+        start, end = m.span()
+        tok = m.group(0)
+        if tok.startswith("//"):
+            span_end = end
+        elif tok == "/*":
+            depth = 1
+            i = end
+            while i < n and depth > 0:
+                next_open = text.find("/*", i)
+                next_close = text.find("*/", i)
+                if next_close == -1:
+                    i = n
+                    break
+                if next_open != -1 and next_open < next_close:
+                    depth += 1
+                    i = next_open + 2
+                else:
+                    depth -= 1
+                    i = next_close + 2
+            span_end = i
+        elif m.group(1) is not None:
+            closer = '"' + m.group(1)
+            end_idx = text.find(closer, end + 1)
+            span_end = n if end_idx == -1 else end_idx + len(closer)
+        else:
+            span_end = end
+        for k in range(start, span_end):
+            if chars[k] != "\n":
+                chars[k] = " "
+        pos = span_end
+    return "".join(chars)
+
+
+def strip_cfg_test_sections(text: str) -> str:
+    """Remove `#[cfg(test)]` / `#[cfg(any(test, ...))]` items using comment/string-masked brace matching.
+
+    Immune to `#[cfg(test)]` inside block comments/strings, unmatched `{`/`}` inside
+    strings/comments inside a test module, and single-line `#[cfg(test)] mod t {} pub fn bad()`.
+    """
+    if "cfg" not in text:
+        return text
+    masked = _mask_rust_exact_offsets(text)
+    out: list[str] = []
+    n = len(text)
+    pos = 0
+    while pos < n:
+        m = _CFG_TEST_ATTR_RE.search(masked, pos)
+        if m is None:
+            out.append(text[pos:])
+            break
+        attr_start = m.start()
+        out.append(text[pos:attr_start])
+        j = m.end()
+        while j < n:
+            while j < n and masked[j].isspace():
+                j += 1
+            if j + 1 < n and masked[j : j + 2] == "#[":
+                b_depth = 1
+                j += 2
+                while j < n and b_depth > 0:
+                    if masked[j] == "[":
+                        b_depth += 1
+                    elif masked[j] == "]":
+                        b_depth -= 1
+                    j += 1
+            else:
+                break
+        depth = 0
+        found_brace = False
+        while j < n:
+            ch = masked[j]
+            if ch == "{":
+                depth += 1
+                found_brace = True
+            elif ch == "}":
+                if found_brace:
+                    depth -= 1
+                    if depth <= 0:
+                        j += 1
+                        break
+            elif ch == ";" and not found_brace:
+                j += 1
+                break
+            j += 1
+        out.append("\n" * text[attr_start:j].count("\n"))
+        pos = j
     return "".join(out)
 
 

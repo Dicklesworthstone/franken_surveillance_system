@@ -36,6 +36,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+import foreign_model_runtime_absence  # noqa: E402
 import qualification_receipt  # noqa: E402
 
 SCHEMA = "fss.dep_class_f0_report.v1"
@@ -133,69 +134,12 @@ def _add_finding(
 
 
 def strip_rust_comments(text: str) -> str:
-    """String-aware Rust comment stripper (preserves // and /* inside strings)."""
-    out: list[str] = []
-    i = 0
-    n = len(text)
-    while i < n:
-        ch = text[i]
-        if ch == "r" and i + 1 < n and text[i + 1] in ('"', "#"):
-            j = i + 1
-            hashes = 0
-            while j < n and text[j] == "#":
-                hashes += 1
-                j += 1
-            if j < n and text[j] == '"':
-                out.append(text[i : j + 1])
-                i = j + 1
-                closing = '"' + ("#" * hashes)
-                end_idx = text.find(closing, i)
-                if end_idx == -1:
-                    out.append(text[i:])
-                    break
-                out.append(text[i : end_idx + len(closing)])
-                i = end_idx + len(closing)
-                continue
-        if ch == '"':
-            out.append(ch)
-            i += 1
-            while i < n:
-                c = text[i]
-                out.append(c)
-                i += 1
-                if c == "\\" and i < n:
-                    out.append(text[i])
-                    i += 1
-                elif c == '"':
-                    break
-            continue
-        if ch == "/" and i + 1 < n and text[i + 1] == "/":
-            i += 2
-            while i < n and text[i] != "\n":
-                i += 1
-            continue
-        if ch == "/" and i + 1 < n and text[i + 1] == "*":
-            i += 2
-            depth = 1
-            while i < n and depth > 0:
-                if text[i] == "/" and i + 1 < n and text[i + 1] == "*":
-                    depth += 1
-                    i += 2
-                elif text[i] == "*" and i + 1 < n and text[i + 1] == "/":
-                    depth -= 1
-                    i += 2
-                else:
-                    if text[i] == "\n":
-                        out.append("\n")
-                    i += 1
-            continue
-        out.append(ch)
-        i += 1
-    return "".join(out)
+    """Single-pass string/raw-string/char-aware Rust comment stripper."""
+    return foreign_model_runtime_absence.lex_rust(text, mask_strings=False)
 
 
 def mask_string_literals(text: str) -> str:
-    return re.sub(r'"(?:[^"\\]|\\.)*"', '""', text)
+    return foreign_model_runtime_absence.lex_rust(text, mask_strings=True)
 
 
 def parse_rustc_vv(text: str) -> dict[str, str]:

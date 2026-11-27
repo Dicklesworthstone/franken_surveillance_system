@@ -42,6 +42,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+import foreign_model_runtime_absence  # noqa: E402
 import qualification_receipt  # noqa: E402
 
 SCHEMA = "fss.dep_inv_001_async_semantics_report.v1"
@@ -210,19 +211,12 @@ def is_forbidden_async_crate(name: str) -> bool:
 
 
 def _strip_rust_comments(text: str) -> str:
-    text = re.sub(r"/\*[\s\S]*?\*/", "", text)
-    return re.sub(r"//[^\n]*", "", text)
+    return foreign_model_runtime_absence.lex_rust(text, mask_strings=False)
 
 
 def _mask_string_literals_preserve_cfg(text: str) -> str:
-    """Mask string literals except inside #[cfg(...)] so cfg(feature = "tokio") stays inspectable."""
-    out_lines: list[str] = []
-    for line in text.splitlines():
-        if "#[cfg" in line or "#![cfg" in line:
-            out_lines.append(line)
-        else:
-            out_lines.append(re.sub(r'"(?:[^"\\]|\\.)*"', '""', line))
-    return "\n".join(out_lines)
+    """Mask string literals except inside #[cfg(...)] / #[cfg_attr(...)] so feature gates stay inspectable."""
+    return foreign_model_runtime_absence.lex_rust(text, mask_strings=True, preserve_cfg=True)
 
 
 def _add_finding(

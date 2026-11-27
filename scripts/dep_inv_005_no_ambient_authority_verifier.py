@@ -49,6 +49,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+import foreign_model_runtime_absence  # noqa: E402
 import qualification_receipt  # noqa: E402
 
 SCHEMA = "fss.dep_inv_005_report.v1"
@@ -205,89 +206,16 @@ def _add_finding(
 
 
 def strip_rust_comments(text: str) -> str:
-    """Strip Rust `//` and `/* ... */` comments while preserving string literals intact."""
-    out: list[str] = []
-    i = 0
-    n = len(text)
-    in_str = False
-    while i < n:
-        ch = text[i]
-        if in_str:
-            out.append(ch)
-            if ch == "\\" and i + 1 < n:
-                out.append(text[i + 1])
-                i += 2
-                continue
-            if ch == '"':
-                in_str = False
-            i += 1
-            continue
-        if ch == '"':
-            in_str = True
-            out.append(ch)
-            i += 1
-            continue
-        if ch == "/" and i + 1 < n and text[i + 1] == "/":
-            i += 2
-            while i < n and text[i] != "\n":
-                i += 1
-            continue
-        if ch == "/" and i + 1 < n and text[i + 1] == "*":
-            i += 2
-            depth = 1
-            while i < n and depth > 0:
-                if text[i] == "/" and i + 1 < n and text[i + 1] == "*":
-                    depth += 1
-                    i += 2
-                elif text[i] == "*" and i + 1 < n and text[i + 1] == "/":
-                    depth -= 1
-                    i += 2
-                else:
-                    if text[i] == "\n":
-                        out.append("\n")
-                    i += 1
-            continue
-        out.append(ch)
-        i += 1
-    return "".join(out)
+    """Strip Rust `//` and nested `/* ... */` comments while preserving string/raw-string/char literals intact."""
+    return foreign_model_runtime_absence.lex_rust(text, mask_strings=False)
 
 
 def mask_string_literals(text: str) -> str:
-    return re.sub(r'"(?:[^"\\]|\\.)*"', '""', text)
+    return foreign_model_runtime_absence.lex_rust(text, mask_strings=True)
 
 
 def strip_cfg_test_sections(text: str) -> str:
-    lines = text.splitlines(keepends=True)
-    out: list[str] = []
-    i = 0
-    n = len(lines)
-    while i < n:
-        stripped = lines[i].strip()
-        if stripped.startswith("#[cfg(test)]") or stripped.startswith('#[cfg(any(test,'):
-            j = i + 1
-            while j < n and (lines[j].strip().startswith("#[") or lines[j].strip() == ""):
-                j += 1
-            depth = 0
-            found_brace = False
-            while j < n:
-                line = lines[j]
-                if "{" in line or "}" in line:
-                    for ch in line:
-                        if ch == "{":
-                            depth += 1
-                            found_brace = True
-                        elif ch == "}":
-                            depth -= 1
-                j += 1
-                if found_brace and depth <= 0:
-                    break
-                if not found_brace and ";" in line:
-                    break
-            i = j
-            continue
-        out.append(lines[i])
-        i += 1
-    return "".join(out)
+    return foreign_model_runtime_absence.strip_cfg_test_sections(text)
 
 
 def verify_constitution_and_topology(repo_root: Path, findings: list[dict[str, Any]]) -> dict[str, Any]:
