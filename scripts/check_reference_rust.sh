@@ -592,6 +592,73 @@ run_rtsp_unifi_contracts() {
   return "${status}"
 }
 
+run_deployment_archive_contracts() {
+  local status=0
+  cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-reference \
+    --test activity_model_contract \
+    --test activity_replay_contract \
+    --test agent_localizations_contract \
+    --test agent_recording_replay_context_contract \
+    --test alert_operation_status_contract \
+    --test alert_reconciliation_contract \
+    --test archive_work_checkpoint \
+    --test archive_write_ahead \
+    --test decode_receipt_contract \
+    --test deployment_disclosure_contract \
+    --test deployment_missing_journal_contract \
+    --test deployment_source_hydration_contract \
+    --test executor_observation_contract || status=1
+  cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-reference \
+    --test hevc_archive_pin_contract \
+    --test hevc_catalog_local_contract \
+    --test http_history_sentinel_contract \
+    --test http_prefix_sentinel_contract \
+    --test immutable_retained_localization_contract \
+    --test local_source_hydration_contract \
+    --test long_corroboration_contract \
+    --test long_watch_contract \
+    --test model_receipt_contract \
+    --test onnx_package_import \
+    --test onvif_capture_operation \
+    --test onvif_wire_contract \
+    --test recording_catalog_local_contract || status=1
+  return "${status}"
+}
+
+run_rtpdump_campaign_contracts() {
+  local status=0
+  cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-reference \
+    --test retention_cohort_contract \
+    --test rtpdump_avc_contract \
+    --test rtpdump_custody_decode_contract \
+    --test rtpdump_decode_contract \
+    --test rtpdump_deletion_contract \
+    --test rtpdump_detection_contract \
+    --test rtpdump_frame_receipt_contract \
+    --test rtpdump_hold_contract \
+    --test rtpdump_motion_contract \
+    --test rtpdump_receipt_stream_contract \
+    --test rtpdump_recovery_contract \
+    --test rtpdump_retained_decode_contract \
+    --test rtpdump_sampled_tracking_contract \
+    --test rtpdump_tracking_contract || status=1
+  cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-reference \
+    --test rtpdump_tracking_stream_contract \
+    --test rtsp_campaign_history_contract \
+    --test rtsp_campaign_sentinel_contract \
+    --test rtsp_campaign_sentinel_hevc_contract \
+    --test rtsp_campaign_sentinel_plan_contract \
+    --test rtsp_prefix_recovery_contract \
+    --test rtsp_replay_import_contract \
+    --test rtsp_replay_import_lifecycle_contract \
+    --test rtsp_replay_time_pinned_contract \
+    --test rtsp_retained_replay_time_contract \
+    --test source_binding_recovery_contract \
+    --test source_binding_registration_contract \
+    --test source_deletion_closure_contract || status=1
+  return "${status}"
+}
+
 run_cli_bin_unittests() {
   local status=0
   cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-cli \
@@ -841,6 +908,8 @@ case "${STAGE}" in
   ingest-custody-contracts) run_ingest_custody_contracts ;;
   recording-rtpdump-contracts) run_recording_rtpdump_contracts ;;
   rtsp-unifi-contracts) run_rtsp_unifi_contracts ;;
+  deployment-archive-contracts) run_deployment_archive_contracts ;;
+  rtpdump-campaign-contracts) run_rtpdump_campaign_contracts ;;
   fmt-follow) run_fmt_follow ;;
   fmt-localization) run_fmt_localization ;;
   fmt-liveness) run_fmt_liveness ;;
@@ -861,6 +930,7 @@ case "${STAGE}" in
       run_cli_media_watch_contracts run_cli_sentinel_contracts \
       run_adapter_kernel_contracts run_ingest_custody_contracts \
       run_recording_rtpdump_contracts run_rtsp_unifi_contracts \
+      run_deployment_archive_contracts run_rtpdump_campaign_contracts \
       run_fmt_follow run_fmt_localization run_fmt_liveness run_fmt_dwell run_fmt_jpeg_media; do
       "$fn" || overall=1
     done
