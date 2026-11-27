@@ -737,6 +737,16 @@ run_loopback_rtsp_unifi_contracts() {
   return "${status}"
 }
 
+run_loopback_live_archive_contracts() {
+  cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-reference \
+    --test automatic_archive_control_backpressure \
+    --test automatic_control_backpressure \
+    --test automatic_live_archive_contract \
+    --test journaled_live_hevc_archive_contract \
+    --test live_hevc_archive_contract \
+    --test live_hevc_recording_contract
+}
+
 run_cli_bin_unittests() {
   local status=0
   cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-cli \
@@ -992,6 +1002,7 @@ case "${STAGE}" in
   model-inference-contracts) run_model_inference_contracts ;;
   loopback-media-onvif-contracts) run_loopback_media_onvif_contracts ;;
   loopback-rtsp-unifi-contracts) run_loopback_rtsp_unifi_contracts ;;
+  loopback-live-archive-contracts) run_loopback_live_archive_contracts ;;
   fmt-follow) run_fmt_follow ;;
   fmt-localization) run_fmt_localization ;;
   fmt-liveness) run_fmt_liveness ;;
@@ -1015,6 +1026,7 @@ case "${STAGE}" in
       run_deployment_archive_contracts run_rtpdump_campaign_contracts \
       run_recording_supervision_contracts run_model_inference_contracts \
       run_loopback_media_onvif_contracts run_loopback_rtsp_unifi_contracts \
+      run_loopback_live_archive_contracts \
       run_fmt_follow run_fmt_localization run_fmt_liveness run_fmt_dwell run_fmt_jpeg_media; do
       "$fn" || overall=1
     done
