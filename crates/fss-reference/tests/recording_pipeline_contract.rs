@@ -5,14 +5,15 @@ use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use fss_codec_mjpeg::DecodeError;
 use fss_core::region::{ContextAuthority, RootAuthoritySpec};
 use fss_core::{BudgetVector, ContentDigest, OperationId, SensorId, StreamId, TimestampNs};
 use fss_reference::ingest::analysis::{AnalysisBudget, AnalysisLimits, AnalysisReport};
 use fss_reference::ingest::detections::{BoxEncoding, CoordinateSpace, DetectionSpec};
 use fss_reference::ingest::inference::RecordedModel;
 use fss_reference::ingest::recorded_decode::{
-    ComponentInterpretation, DecodeBudget, RecordedDecodeRequest, RecordedFrame,
-    STAGE_RECORDED_DECODE_COMMIT,
+    ComponentInterpretation, DecodeBudget, RecordedDecodeError, RecordedDecodeRequest,
+    RecordedFrame, STAGE_RECORDED_DECODE_COMMIT,
 };
 use fss_reference::ingest::recording_pipeline::{
     RecordingBudget, RecordingError, RecordingRequest, RecordingStage, run_recording,
@@ -578,6 +579,11 @@ fn cached_runs_still_enforce_tensor_and_decoded_frame_bounds() -> TestResult {
         return Err("cached decode must still refuse narrower pixel bounds".into());
     };
     assert_eq!(narrow_refused.progress.stage, RecordingStage::Decode);
+    assert!(matches!(
+        &narrow_refused.cause,
+        RecordingError::Decode(err)
+            if matches!(err.as_ref(), RecordedDecodeError::Codec(DecodeError::Limit))
+    ));
     assert_eq!(work.model_charged(), 0);
     assert_eq!(*f.deployment.current_anchor(), before);
     // History independence (fss-2h5zq.42 D4): narrower decode limits re-run codec admission so
@@ -596,6 +602,11 @@ fn cached_runs_still_enforce_tensor_and_decoded_frame_bounds() -> TestResult {
         return Err("fresh decode must refuse narrower pixel bounds".into());
     };
     assert_eq!(fresh_refused.progress.stage, RecordingStage::Decode);
+    assert!(matches!(
+        &fresh_refused.cause,
+        RecordingError::Decode(err)
+            if matches!(err.as_ref(), RecordedDecodeError::Codec(DecodeError::Limit))
+    ));
     assert_eq!(work.decode.used(), fresh_work.decode.used());
     assert!(work.decode.used() > 0);
     f.request.limits = AnalysisLimits::default();
