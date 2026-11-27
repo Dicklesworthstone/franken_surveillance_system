@@ -136,13 +136,20 @@ def main() -> int:
         "log": log,
         "reasons": reasons,
     }
-    try:
-        (run_dir / "runner_verdict.json").write_text(json.dumps(result, sort_keys=True) + "\n", encoding="utf-8")
-    except OSError as err:
-        print(f"runner_verdict: could not write runner_verdict.json: {err}", file=sys.stderr)
+    verdict_path = run_dir / "runner_verdict.json"
+    if verdict_path.is_symlink():
+        print(f"runner_verdict: refusing symlinked verdict path: {verdict_path}", file=sys.stderr)
         verdict = "fail"
         result["runner_verdict"] = "fail"
-        result["reasons"].append("runner_verdict_write_failed")
+        result["reasons"].append("runner_verdict_path_is_symlink")
+    else:
+        try:
+            verdict_path.write_text(json.dumps(result, sort_keys=True) + "\n", encoding="utf-8")
+        except OSError as err:
+            print(f"runner_verdict: could not write runner_verdict.json: {err}", file=sys.stderr)
+            verdict = "fail"
+            result["runner_verdict"] = "fail"
+            result["reasons"].append("runner_verdict_write_failed")
     print(json.dumps(result, sort_keys=True))
     return 0 if verdict == "pass" else 1
 

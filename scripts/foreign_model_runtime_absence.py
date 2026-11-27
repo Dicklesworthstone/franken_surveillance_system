@@ -48,19 +48,81 @@ _FOREIGN_CRATE_IDENTS = "|".join(
 _FOREIGN_CRATE_SET = frozenset(_code_identifiers(FOREIGN_MODEL_RUNTIME_CRATES))
 
 FOREIGN_BINDING_CONSTRUCT = re.compile(
-    r"\b(?:use|extern\s+crate)\s+(?:::)?(?:(?:r#)?\w+::)*(?:r#)?("
+    r"\b(?:use|extern\s+crate)\s+(?:::\s*)?(?:(?:r#)?\w+\s*::\s*)*(?:r#)?("
     + _FOREIGN_CRATE_IDENTS
     + r")\b"
 )
-_ROOT_GROUPED_USE_RE = re.compile(r"\buse\s+(?:::)?\s*\{")
-_LEADING_IDENT_RE = re.compile(r"^\s*(?:::)?(?:r#)?([A-Za-z_][A-Za-z0-9_]*)\b")
+_ROOT_GROUPED_USE_RE = re.compile(r"\buse\s+(?:::\s*)?\{")
+_LEADING_IDENT_RE = re.compile(r"^\s*(?:::\s*)?(?:r#)?([A-Za-z_][A-Za-z0-9_]*)\b")
 
 
-def find_foreign_bindings(text: str) -> list[str]:
+_RUST_LEX_TOKEN_RE = re.compile(
+    r"//[^\n]*"
+    r"|/\*"
+    r"|(?<![A-Za-z0-9_])(?:[bc]?r)(#*)(?=\")"
+    r"|(?<![A-Za-z0-9_])[bc]\"(?:[^\"\\]|\\.)*\""
+    r"|\"(?:[^\"\\]|\\.)*\""
+    r"|'(?:\\(?:u\{[^}\n]*\}|x[0-9A-Fa-f]{2}|[^\n])|[^'\\\n])'"
+)
+
+
+def _lex_rust(text: str, *, mask_strings: bool) -> str:
+    """Single-pass Rust lexer that strips line comments and nested block comments
+    without letting quotes inside comments swallow subsequent real code.
+    Optionally replaces string/raw-string/char literal contents with empty literals."""
+    out: list[str] = []
+    n = len(text)
+    pos = 0
+    while pos < n:
+        m = _RUST_LEX_TOKEN_RE.search(text, pos)
+        if m is None:
+            out.append(text[pos:])
+            break
+        start, end = m.span()
+        if start > pos:
+            out.append(text[pos:start])
+        tok = m.group(0)
+        if tok.startswith("//"):
+            out.append(" ")
+            pos = end
+        elif tok == "/*":
+            depth = 1
+            i = end
+            while i < n and depth > 0:
+                next_open = text.find("/*", i)
+                next_close = text.find("*/", i)
+                if next_close == -1:
+                    i = n
+                    break
+                if next_open != -1 and next_open < next_close:
+                    depth += 1
+                    i = next_open + 2
+                else:
+                    depth -= 1
+                    i = next_close + 2
+            out.append(" ")
+            pos = i
+        elif m.group(1) is not None:
+            # Raw string literal: r"...", r#"..."#, br#"..."#, cr#"..."#
+            closer = '"' + m.group(1)
+            end_idx = text.find(closer, end + 1)
+            pos = n if end_idx == -1 else end_idx + len(closer)
+            out.append('""' if mask_strings else text[start:pos])
+        elif tok.startswith("'"):
+            out.append("''" if mask_strings else tok)
+            pos = end
+        else:
+            out.append('""' if mask_strings else tok)
+            pos = end
+    return "".join(out)
+
+
+def find_foreign_bindings(text: str, *, pre_cleaned: bool = False) -> list[str]:
     """Return every foreign runtime crate identifier bound via `use` or `extern crate`,
-    including raw identifiers (`r#ort`) and arbitrarily nested root brace groups
-    (`use {std::{io}, ort};`, `use {{ort}};`, `use {::{tch}};`)."""
-    cleaned = _strip_rust_comments(text)
+    including raw identifiers (`r#ort`), spaced paths (`use :: ort::Session;`), and
+    arbitrarily nested root brace groups (`use {std::{io}, ort};`, `use {{ort}};`,
+    `use {::{tch}};`)."""
+    cleaned = text if pre_cleaned else _lex_rust(text, mask_strings=True)
     hits: list[str] = [m.group(1) for m in FOREIGN_BINDING_CONSTRUCT.finditer(cleaned)]
     n = len(cleaned)
     for m in _ROOT_GROUPED_USE_RE.finditer(cleaned):
@@ -134,9 +196,10 @@ def rule_lockfile() -> None:
 
 
 def mask_string_literals(text: str) -> str:
-    """Blank out string-literal contents so pinned model-NAME data (e.g.
-    \"opencv-people-shadow-1\") is not conflated with a binding construct."""
-    return re.sub(r'"(?:[^"\\]|\\.)*"', '""', text)
+    """Strip Rust comments and blank out string/raw-string/char literal contents so
+    pinned model-NAME data (e.g. \"opencv-people-shadow-1\") is not conflated with
+    a binding construct and quotes inside comments cannot swallow subsequent code."""
+    return _lex_rust(text, mask_strings=True)
 
 
 def rule_sources() -> None:
@@ -144,27 +207,26 @@ def rule_sources() -> None:
         for rs in sorted((REPO / d).rglob("*.rs")):
             if any(p in {"target", ".claude"} for p in rs.parts):
                 continue
-            text = mask_string_literals(rs.read_text(encoding="utf-8"))
+            raw = rs.read_text(encoding="utf-8")
+            text = mask_string_literals(raw)
             rel = rs.relative_to(REPO)
-            for matched_crate in find_foreign_bindings(text):
+            for matched_crate in find_foreign_bindings(text, pre_cleaned=True):
                 violation("ERR-FR-MODEL-BIND-002", str(rel), f"foreign runtime binding '{matched_crate}'")
             # Foreign process invocation and dynamic loading keep literals
-            # visible (they ARE the offense), so scan the raw text.
+            # visible (they ARE the offense), so scan comments-stripped text.
             if not any(seg in rs.as_posix() for seg in ("/tests/", "/benches/")):
                 # Production surface only: the release closure is src/bin/
                 # examples. Test harnesses may drive foreign tools by design
                 # (sealed qualification drivers), which is NOT a production
                 # path.
-                raw = rs.read_text(encoding="utf-8")
-                if FOREIGN_PROCESS.search(raw):
+                if FOREIGN_PROCESS.search(raw) and FOREIGN_PROCESS.search(_strip_rust_comments(raw)):
                     violation("ERR-FR-MODEL-PROC-003", str(rel), "foreign runtime/executable process invocation")
-                if DYNAMIC_LOADING.search(mask_string_literals(raw)):
+                if DYNAMIC_LOADING.search(text):
                     violation("ERR-FR-MODEL-DYN-004", str(rel), "dynamic loading of a native library")
 
 
 def _strip_rust_comments(text: str) -> str:
-    text = re.sub(r"/\*[\s\S]*?\*/", "", text)
-    return re.sub(r"//[^\n]*", "", text)
+    return _lex_rust(text, mask_strings=False)
 
 
 def rule_build_scripts() -> None:
@@ -193,17 +255,31 @@ def rule_build_scripts() -> None:
         if isinstance(links, str) and links in FOREIGN_MODEL_RUNTIME_CRATES:
             violation("ERR-FR-MODEL-BUILD-005", str(mf.relative_to(REPO)), f"package.links = '{links}' names a foreign native library")
         custom_build = pkg.get("build")
-        if isinstance(custom_build, str) and custom_build.strip():
+        if custom_build is not None and not isinstance(custom_build, (str, bool)):
+            violation(
+                "ERR-FR-MODEL-BUILD-005",
+                str(mf.relative_to(REPO)),
+                f"invalid package.build type '{type(custom_build).__name__}' in Cargo.toml (fail closed)",
+            )
+        elif isinstance(custom_build, str) and custom_build.strip():
             candidate = (mf.parent / custom_build).resolve()
             if candidate.is_file():
                 build_scripts.add(candidate)
     for bs in sorted(build_scripts):
-        text = _strip_rust_comments(bs.read_text(encoding="utf-8"))
+        try:
+            rel = bs.relative_to(repo_resolved)
+        except ValueError:
+            rel = bs
+        try:
+            text = _strip_rust_comments(bs.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError) as exc:
+            violation(
+                "ERR-FR-MODEL-BUILD-005",
+                str(rel),
+                f"failed to read build script (fail closed): {exc}",
+            )
+            continue
         if BUILD_SCRIPT_NATIVE.search(text):
-            try:
-                rel = bs.relative_to(repo_resolved)
-            except ValueError:
-                rel = bs
             violation("ERR-FR-MODEL-BUILD-005", str(rel), "build script links/generates/downloads a foreign or network-acquired artifact")
 
 
@@ -223,13 +299,17 @@ def rule_negative_controls() -> tuple[int, int]:
         ("binding", "use ffmpeg_next::codec;"),
         ("binding", "use tract_onnx::model;"),
         ("binding", "use ::torch_sys::lib_torch;"),
+        ("binding", "use :: ort::Session;"),
         ("binding", "use {ort};"),
+        ("binding", "use { :: ort };"),
         ("binding", "use {serde, tch as t};"),
         ("binding", "use {std::{io}, ort};"),
         ("binding", "use {{ort}};"),
         ("binding", "use {std::{io}, {tch}};"),
         ("binding", "use r#ort::Session;"),
         ("binding", "extern crate r#tch;"),
+        ("binding", '// comment with stray "\nuse ort::Session;\nlet s = "x";'),
+        ("binding", "/* outer /* inner */ */ use tch::Tensor;"),
         ("process", 'Command::new("ffmpeg")'),
         ("process", 'Command::new(&"/usr/bin/ffmpeg")'),
         ("process", 'Command::new(("python3.12"))'),
@@ -238,10 +318,10 @@ def rule_negative_controls() -> tuple[int, int]:
     ]
     for kind, sample in fixtures:
         hit = bool(
-            find_foreign_bindings(mask_rust(sample))
-            or FOREIGN_PROCESS.search(sample)
+            find_foreign_bindings(sample)
+            or FOREIGN_PROCESS.search(_strip_rust_comments(sample))
             or DYNAMIC_LOADING.search(mask_rust(sample))
-            or BUILD_SCRIPT_NATIVE.search(sample)
+            or BUILD_SCRIPT_NATIVE.search(_strip_rust_comments(sample))
         )
         if not hit:
             violation(

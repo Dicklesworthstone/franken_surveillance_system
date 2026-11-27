@@ -200,9 +200,49 @@ class ForeignModelRuntimeAbsenceGateTests(unittest.TestCase):
 
     def test_negative_controls_all_fire(self) -> None:
         fired, total = fmra.rule_negative_controls()
-        self.assertGreaterEqual(total, 17)
+        self.assertGreaterEqual(total, 21)
         self.assertEqual(fired, total)
         self.assertEqual(fmra.VIOLATIONS, [])
+
+    def test_comment_quote_and_raw_string_and_spaced_path_lexing(self) -> None:
+        # A stray quote inside a // comment must NOT swallow real bindings or dyn loading.
+        tricky = (
+            '// don\'t quote "\n'
+            "use ort::Session;\n"
+            'let s = "trailing quote";\n'
+            "/* outer /* inner */ */ use :: tch::Tensor;\n"
+            "use { :: opencv };\n"
+            'let raw = r#"use onnxruntime::Session; Command::new("ffmpeg")"#;\n'
+        )
+        self.assertEqual(
+            sorted(fmra.find_foreign_bindings(tricky)),
+            ["opencv", "ort", "tch"],
+        )
+        # Raw strings containing model names must NOT false-positive as bindings.
+        benign = 'const S: &str = r#"use ort::Session; libloading::Library"#;\n'
+        self.assertEqual(fmra.find_foreign_bindings(benign), [])
+        self.assertIsNone(fmra.DYNAMIC_LOADING.search(fmra.mask_rust(benign)))
+
+    def test_invalid_package_build_type_and_non_utf8_build_script_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "crates/fss-badtype").mkdir(parents=True)
+            (root / "crates/fss-badtype/Cargo.toml").write_text(
+                '[package]\nname = "fss-badtype"\nversion = "0.0.1"\nbuild = 123\n',
+                encoding="utf-8",
+            )
+            (root / "crates/fss-badutf8").mkdir(parents=True)
+            (root / "crates/fss-badutf8/Cargo.toml").write_text(
+                '[package]\nname = "fss-badutf8"\nversion = "0.0.1"\n',
+                encoding="utf-8",
+            )
+            (root / "crates/fss-badutf8/build.rs").write_bytes(b"\xff\xfe\xfd")
+            fmra.REPO = root
+            fmra.VIOLATIONS.clear()
+            fmra.rule_build_scripts()
+            joined = "\n".join(fmra.VIOLATIONS)
+            self.assertIn("invalid package.build type", joined)
+            self.assertIn("failed to read build script", joined)
 
     def test_planted_bypasses_fail_closed_in_temp_repo(self) -> None:
         with tempfile.TemporaryDirectory() as td:

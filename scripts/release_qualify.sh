@@ -40,7 +40,7 @@ host_triple() {
 validate_component() {
   local label="$1" value="$2"
   case "$value" in
-    ""|.|..|*[!A-Za-z0-9._+-]*)
+    ""|.|..|-*|*[!A-Za-z0-9._+-]*)
       printf 'invalid %s: %s\n' "$label" "$value" >&2
       exit 2
       ;;

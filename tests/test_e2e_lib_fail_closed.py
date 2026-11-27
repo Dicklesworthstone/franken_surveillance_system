@@ -665,6 +665,28 @@ class E2eLibFailClosed(unittest.TestCase):
         self.assertEqual(out["runner_verdict"], "fail", out)
         self.assertIn("runner_verdict_write_failed", out["reasons"])
 
+    def test_runner_verdict_refuses_symlinked_verdict_output(self):
+        """A child-planted symlink at runner_verdict.json must fail closed without overwriting its target."""
+        rc, verdict, res, case_dir, _ = self.run_via_runner('e2e_step "ok_step" echo fine\ne2e_summary')
+        self.assertEqual(rc, 0, res.stderr)
+        run_dir = Path(verdict["log"]).parent.parent
+        verdict_path = run_dir / "runner_verdict.json"
+        verdict_path.unlink()
+        sentinel = case_dir / "sentinel.txt"
+        sentinel.write_text("untouched\n", encoding="utf-8")
+        verdict_path.symlink_to(sentinel)
+        try:
+            judged = subprocess.run([sys.executable, str(REPO_ROOT / "scripts" / "e2e" / "runner_verdict.py"),
+                                     "--run-dir", str(run_dir), "--child-exit", "0", "--script", "x"],
+                                    capture_output=True, text=True, timeout=60)
+        finally:
+            verdict_path.unlink()
+        self.assertEqual(judged.returncode, 1, judged.stdout + judged.stderr)
+        out = json.loads(judged.stdout)
+        self.assertEqual(out["runner_verdict"], "fail", out)
+        self.assertIn("runner_verdict_path_is_symlink", out["reasons"])
+        self.assertEqual(sentinel.read_text(encoding="utf-8"), "untouched\n")
+
 
 if __name__ == "__main__":
     unittest.main()
