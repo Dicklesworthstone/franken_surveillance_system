@@ -690,6 +690,52 @@ run_model_inference_contracts() {
     --test yolox_package_detect
 }
 
+run_loopback_media_onvif_contracts() {
+  local status=0
+  cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-reference \
+    --test automatic_avc_keepalive_contract \
+    --test fss_043_scoped_onvif_discovery \
+    --test fss_044_onvif_capability_negotiation \
+    --test hevc_interruption_custody_contract \
+    --test hevc_recording_selection_contract \
+    --test http_completion \
+    --test http_reconnect_barriers \
+    --test http_recording || status=1
+  cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-reference \
+    --test http_wire_replay \
+    --test live_onvif_metadata_contract \
+    --test onvif_onboarding_contract \
+    --test onvif_pullpoint_capture_contract \
+    --test onvif_snapshot_contract \
+    --test rtsp_hevc_payload_selection \
+    --test supervised_hevc_recording_contract || status=1
+  return "${status}"
+}
+
+run_loopback_rtsp_unifi_contracts() {
+  local status=0
+  cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-reference \
+    --test rtsp_read_reset_contract \
+    --test rtsp_transcript_contract \
+    --test site_live_probe_contract \
+    --test unifi_direct_camera_http_contract \
+    --test unifi_direct_discovery_contract \
+    --test unifi_direct_handoff_dispatch_contract \
+    --test unifi_direct_http_stream_dispatch_contract \
+    --test unifi_direct_ingress_contract \
+    --test unifi_direct_ipc_diagnostic_io_contract || status=1
+  cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-reference \
+    --test unifi_direct_ipc_diagnostic_unix_contract \
+    --test unifi_direct_listener_reconnect_contract \
+    --test unifi_direct_name_probe_contract \
+    --test unifi_direct_owner_contract \
+    --test unifi_direct_pipeline_audio_contract \
+    --test unifi_direct_receive_contract \
+    --test unifi_direct_recording_live \
+    --test unifi_direct_upgrade_contract || status=1
+  return "${status}"
+}
+
 run_cli_bin_unittests() {
   local status=0
   cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-cli \
@@ -943,6 +989,8 @@ case "${STAGE}" in
   rtpdump-campaign-contracts) run_rtpdump_campaign_contracts ;;
   recording-supervision-contracts) run_recording_supervision_contracts ;;
   model-inference-contracts) run_model_inference_contracts ;;
+  loopback-media-onvif-contracts) run_loopback_media_onvif_contracts ;;
+  loopback-rtsp-unifi-contracts) run_loopback_rtsp_unifi_contracts ;;
   fmt-follow) run_fmt_follow ;;
   fmt-localization) run_fmt_localization ;;
   fmt-liveness) run_fmt_liveness ;;
@@ -965,6 +1013,7 @@ case "${STAGE}" in
       run_recording_rtpdump_contracts run_rtsp_unifi_contracts \
       run_deployment_archive_contracts run_rtpdump_campaign_contracts \
       run_recording_supervision_contracts run_model_inference_contracts \
+      run_loopback_media_onvif_contracts run_loopback_rtsp_unifi_contracts \
       run_fmt_follow run_fmt_localization run_fmt_liveness run_fmt_dwell run_fmt_jpeg_media; do
       "$fn" || overall=1
     done
