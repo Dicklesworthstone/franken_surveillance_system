@@ -827,6 +827,17 @@ run_cli_custody_rtp_contracts() {
   return "${status}"
 }
 
+run_loopback_cli_contracts() {
+  cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-cli \
+    --test capture_rtsp_reset_cli \
+    --test fss_235_transcript_equivalence \
+    --test lab_pipeline \
+    --test mcp_full_rehearsal_contract \
+    --test site_probe_file \
+    --test vit_002_site_plan_e2e_contract \
+    --test vit_004_unifi_site_e2e_contract
+}
+
 run_fmt_follow() {
   rustup run "${TOOLCHAIN_CHANNEL}" rustfmt --check --edition 2024 --config skip_children=true \
     crates/fss-object/src/lib.rs \
@@ -1003,6 +1014,7 @@ case "${STAGE}" in
   loopback-media-onvif-contracts) run_loopback_media_onvif_contracts ;;
   loopback-rtsp-unifi-contracts) run_loopback_rtsp_unifi_contracts ;;
   loopback-live-archive-contracts) run_loopback_live_archive_contracts ;;
+  loopback-cli-contracts) run_loopback_cli_contracts ;;
   fmt-follow) run_fmt_follow ;;
   fmt-localization) run_fmt_localization ;;
   fmt-liveness) run_fmt_liveness ;;
@@ -1026,7 +1038,7 @@ case "${STAGE}" in
       run_deployment_archive_contracts run_rtpdump_campaign_contracts \
       run_recording_supervision_contracts run_model_inference_contracts \
       run_loopback_media_onvif_contracts run_loopback_rtsp_unifi_contracts \
-      run_loopback_live_archive_contracts \
+      run_loopback_live_archive_contracts run_loopback_cli_contracts \
       run_fmt_follow run_fmt_localization run_fmt_liveness run_fmt_dwell run_fmt_jpeg_media; do
       "$fn" || overall=1
     done
