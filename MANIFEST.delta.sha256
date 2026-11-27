@@ -79,6 +79,7 @@ a7c1550eb97e1d6b07f0bb0280147e64c5afda8739dff47bbdf80a5b3cd3e558  crates/fss-cli
 eef348ef8e5983053876a0bb355dfba728287fde43ca340d7677c4c6eec7fc4c  crates/fss-cli/src/bin/fss-event/watch/immutable_tests.rs
 0993d02538a4c5eeaf1985cbb74f833937cce9a6e092f5a7e9cc5dfc016fcb63  crates/fss-cli/src/bin/fss-event/watch/whole.rs
 ab4c3065de8f9001c8d580710112f552a347c852c2deac8ad08a608fffe6cd29  crates/fss-cli/src/bin/fss-export.rs
+ca803355c3f7bb8ac4ac8304e87c80ed76c23a1a60ec9994502f0ca6c03e0bc0  crates/fss-cli/src/bin/fss-export/media/file/tests.rs
 d654e135db4908d5e44ed898f106864f85a8380f2aa9fb8419cb425eed8fd757  crates/fss-cli/src/bin/fss-export/review.rs
 a1c36afa9b5a36361a218852587a608f774cabfec76c7e7c17556b7c248bd2ea  crates/fss-cli/src/bin/fss-export/review/delivery.rs
 839cc3c0328913d291a9716c4fb6434b90194b10c8cb7689e0a34f6ec3dc0b7b  crates/fss-cli/src/bin/fss-export/review/delivery_tests.rs

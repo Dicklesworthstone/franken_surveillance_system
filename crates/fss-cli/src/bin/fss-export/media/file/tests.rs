@@ -6,6 +6,17 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
+fn create_private_dir(path: &Path) -> io::Result<()> {
+    fs::create_dir(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+        debug_assert_eq!(fs::metadata(path)?.permissions().mode() & 0o777, 0o700);
+    }
+    Ok(())
+}
+
 struct Fixture {
     directory: PathBuf,
     deployment: PathBuf,
@@ -18,12 +29,7 @@ impl Fixture {
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
-        fs::create_dir(&directory)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))?;
-        }
+        create_private_dir(&directory)?;
         let deployment = directory.join("deployment");
         fs::create_dir(&deployment)?;
         let output = directory.join("export");
@@ -198,12 +204,12 @@ fn destination_inode_replacement_invalidates_exact_approval_binding() -> RunResu
     }
     let fixture = Fixture::new()?;
     let parent = fixture.directory.join("handoff");
-    fs::create_dir(&parent)?;
+    create_private_dir(&parent)?;
     let path = parent.join("export");
     let target = Target::new(&path, &fixture.deployment)?;
     let binding = target.binding()?;
     fs::rename(&parent, fixture.directory.join("old-handoff"))?;
-    fs::create_dir(&parent)?;
+    create_private_dir(&parent)?;
     assert!(target.binding().is_err());
     assert_ne!(Target::new(&path, &fixture.deployment)?.binding()?, binding);
     assert!(publish(&target, &files(b"source"), b"complete", |_| Ok(())).is_err());
@@ -218,7 +224,7 @@ fn parent_replacement_after_mkdir_cannot_redirect_original_bytes() -> RunResult<
     }
     let fixture = Fixture::new()?;
     let parent = fixture.directory.join("handoff");
-    fs::create_dir(&parent)?;
+    create_private_dir(&parent)?;
     let output = parent.join("export");
     let target = Target::new(&output, &fixture.deployment)?;
     let moved = fixture.directory.join("old-handoff");
@@ -229,13 +235,8 @@ fn parent_replacement_after_mkdir_cannot_redirect_original_bytes() -> RunResult<
         |stage| {
             if stage == "original_media:directory_created" {
                 fs::rename(&parent, &moved)?;
-                fs::create_dir(&parent)?;
-                fs::create_dir(&output)?;
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    fs::set_permissions(&output, fs::Permissions::from_mode(0o700))?;
-                }
+                create_private_dir(&parent)?;
+                create_private_dir(&output)?;
             }
             Ok(())
         },
