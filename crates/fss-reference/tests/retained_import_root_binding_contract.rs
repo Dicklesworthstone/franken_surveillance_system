@@ -10,7 +10,7 @@ use fss_core::{
     BatchId, CaptureInterval, ContentDigest, EvidenceDelta, ObjectId, Plane, TimestampNs,
 };
 use fss_object::ObjectManifest;
-use fss_publication::SlotName;
+use fss_publication::{LocalPublicationState, SlotName};
 use fss_reference::ingest::{
     FileImportManifest, FileIngestAdapter, FileIngestError, RetainedFileImport, RetainedReadLimits,
 };
@@ -240,6 +240,13 @@ fn staged_roots_and_retroactive_publication_do_not_validate_completion() -> Test
         .publisher_mut()
         .stage_manifest(&slot, &manifest)?;
     deployment.publisher_mut().verify_object(manifest.root())?;
+    assert_eq!(
+        deployment
+            .publisher()
+            .root(&slot)
+            .map(|visible| visible.state),
+        Some(LocalPublicationState::Staged),
+    );
     complete_fixture(
         &mut deployment,
         identity,
@@ -254,10 +261,11 @@ fn staged_roots_and_retroactive_publication_do_not_validate_completion() -> Test
         RetainedReadLimits::default(),
         &context,
     );
-    assert!(
-        matches!(result, Err(FileIngestError::CorruptSegment { detail })
-        if detail.contains("durable publication"))
-    );
+    assert!(matches!(
+        result,
+        Err(FileIngestError::CorruptSegment { detail })
+            if detail == "retained publication differs from its authority"
+    ));
     assert_eq!(snapshot(&root)?, before);
     deployment.publish_and_commit(
         &slot,

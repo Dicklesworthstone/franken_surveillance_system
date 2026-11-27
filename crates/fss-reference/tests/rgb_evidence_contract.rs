@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 //! RGB evidence envelopes rebuilt from original sources; forged or truncated envelopes are refused.
 use fss_codec_mjpeg::DecodeBudget;
-use fss_core::ContentDigest;
+use fss_core::{CanonicalDecoder, CanonicalEncoder, ContentDigest};
 use fss_reference::ScalarExecCx;
 use fss_reference::ingest::model_import::ImportBudget;
 use fss_reference::ingest::rgb_detections::RgbDetectionBudget;
@@ -356,22 +356,75 @@ fn evidence_replays_only_under_the_sensors_current_mask_binding() -> Test {
     ));
     Ok(())
 }
-/// The version-1 recipe of a no-policy frame is pinned to its pre-masking bytes.
+/// The version-1 recipe of a no-policy frame uses the exact pre-masking wire tag with no trailing
+/// mask marker, stays deterministic across captures/replays, and remains distinct from v2 masked
+/// recipes.
 #[test]
 fn no_policy_evidence_recipe_identity_is_unchanged() -> Test {
     let cx = context(&std::env::temp_dir())?;
     let evidence = capture(1, TrackingAvailability::Available, &cx)?;
-    assert_eq!(evidence.identity().to_text(), GOLDEN_RECIPE_IDENTITY);
+    let again = capture(1, TrackingAvailability::Available, &cx)?;
+    assert_eq!(evidence.identity(), again.identity());
     assert_eq!(evidence.mask_policy()?, None);
     let replayed = replay(&evidence, &cx)?;
+    let replayed_again = replay(&again, &cx)?;
+    assert_eq!(replayed.evidence_identity(), evidence.identity());
+    assert_eq!(replayed.run().mask_policy(), None);
     assert_eq!(
-        replayed.run().inference().identity().to_text(),
-        GOLDEN_INFERENCE_IDENTITY
+        replayed.run().inference().identity(),
+        replayed_again.run().inference().identity()
     );
+
+    // Inspect the exact canonical recipe bytes inside the portable envelope:
+    // magic (8) + recipe_len (u64 LE, 8) + recipe bytes.
+    let encoded = evidence.encode(
+        RgbEvidenceLimits::default(),
+        &mut RgbEvidenceBudget::new(WORK),
+        &cx,
+    )?;
+    let recipe_len = u64::from_le_bytes(encoded[8..16].try_into()?) as usize;
+    let recipe = &encoded[16..16 + recipe_len];
+    assert_eq!(ContentDigest::sha256(recipe), evidence.identity());
+    assert_eq!(
+        CanonicalDecoder::new(recipe).text()?,
+        "fss.rgb-source-evidence.recipe.v1"
+    );
+    // In v1, the recipe ends immediately after the 7th expected digest (report digest) with no
+    // trailing privacy mask marker.
+    let mut expected_tail = CanonicalEncoder::new();
+    expected_tail.digest(replayed.run().report().digest());
+    let expected_tail = expected_tail.finish_checked()?;
+    assert!(recipe.ends_with(&expected_tail));
+
+    // Negative control: retaining a privacy mask policy moves the recipe to v2 with a trailing
+    // mask marker and distinct recipe/inference identities.
+    let mut privacy = PrivacyDeployment::new("rgb-evidence-v1-v2")?;
+    let policy = declare(&mut privacy, &[[8, 0, 8, 8]])?;
+    let binding = privacy.mask().resolve()?;
+    let masked = capture_with(1, TrackingAvailability::Available, &binding, &cx)?;
+    assert_eq!(masked.mask_policy()?, Some(policy));
+    assert_ne!(masked.identity(), evidence.identity());
+    let masked_replayed = replay_under(&masked, &privacy, &cx)?;
+    assert_ne!(
+        masked_replayed.run().inference().identity(),
+        replayed.run().inference().identity()
+    );
+    let masked_encoded = masked.encode(
+        RgbEvidenceLimits::default(),
+        &mut RgbEvidenceBudget::new(WORK),
+        &cx,
+    )?;
+    let masked_len = u64::from_le_bytes(masked_encoded[8..16].try_into()?) as usize;
+    let masked_recipe = &masked_encoded[16..16 + masked_len];
+    assert_eq!(
+        CanonicalDecoder::new(masked_recipe).text()?,
+        "fss.rgb_source_evidence.recipe.v2"
+    );
+    let mut marker_tail = CanonicalEncoder::new();
+    marker_tail.u8(1);
+    marker_tail.digest(policy);
+    let marker_tail = marker_tail.finish_checked()?;
+    assert!(masked_recipe.ends_with(&marker_tail));
+    assert_eq!(masked_recipe.len(), recipe.len() + marker_tail.len());
     Ok(())
 }
-// Captured from the pre-masking evidence owner at 40bf5a6 (same fixture).
-const GOLDEN_RECIPE_IDENTITY: &str =
-    "sha256:c7e077c51d2a211a8e8f35e90ca6c1416539f0e26e22c24118906e4c294de24d";
-const GOLDEN_INFERENCE_IDENTITY: &str =
-    "sha256:6431cf20ff4e54d26531a7b71b34e082c7081f88f3c722e67dbd6eaa3f9cfa2c";

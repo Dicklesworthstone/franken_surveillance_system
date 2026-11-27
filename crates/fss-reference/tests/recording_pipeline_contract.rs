@@ -567,19 +567,37 @@ fn cached_runs_still_enforce_tensor_and_decoded_frame_bounds() -> TestResult {
     let before = f.deployment.current_anchor().clone();
     f.request.limits.decode_limits.maximum_pixels = 1;
     let mut work = budget();
-    assert!(
-        run_recording(
-            &mut f.deployment,
-            &f.request,
-            &f.model,
-            &mut work,
-            &ScalarExecCx::new(),
-            &f.cx
-        )
-        .is_err()
-    );
-    assert_eq!(work.decode.used(), 0);
+    let Err(narrow_refused) = run_recording(
+        &mut f.deployment,
+        &f.request,
+        &f.model,
+        &mut work,
+        &ScalarExecCx::new(),
+        &f.cx,
+    ) else {
+        return Err("cached decode must still refuse narrower pixel bounds".into());
+    };
+    assert_eq!(narrow_refused.progress.stage, RecordingStage::Decode);
+    assert_eq!(work.model_charged(), 0);
     assert_eq!(*f.deployment.current_anchor(), before);
+    // History independence (fss-2h5zq.42 D4): narrower decode limits re-run codec admission so
+    // refusal and codec work match a fresh root rather than depending on prior wider decodes.
+    let mut fresh = fixture("cached-limits-fresh")?;
+    fresh.request.limits.decode_limits.maximum_pixels = 1;
+    let mut fresh_work = budget();
+    let Err(fresh_refused) = run_recording(
+        &mut fresh.deployment,
+        &fresh.request,
+        &fresh.model,
+        &mut fresh_work,
+        &ScalarExecCx::new(),
+        &fresh.cx,
+    ) else {
+        return Err("fresh decode must refuse narrower pixel bounds".into());
+    };
+    assert_eq!(fresh_refused.progress.stage, RecordingStage::Decode);
+    assert_eq!(work.decode.used(), fresh_work.decode.used());
+    assert!(work.decode.used() > 0);
     f.request.limits = AnalysisLimits::default();
     f.request.maximum_tensor_bytes =
         f.model
@@ -589,17 +607,20 @@ fn cached_runs_still_enforce_tensor_and_decoded_frame_bounds() -> TestResult {
             .try_fold(0_usize, |sum, port| {
                 Ok::<usize, fss_tensor::TensorError>(sum + port.shape().size_bytes(port.dtype())?)
             })?;
+    let mut ceiling_work = budget();
     let Err(refused) = run_recording(
         &mut f.deployment,
         &f.request,
         &f.model,
-        &mut budget(),
+        &mut ceiling_work,
         &ScalarExecCx::new(),
         &f.cx,
     ) else {
         return Err("cached intermediate/output accounting exceeds the input-only ceiling".into());
     };
     assert_eq!(refused.progress.stage, RecordingStage::Inference);
+    assert_eq!(ceiling_work.decode.used(), 0);
+    assert_eq!(ceiling_work.model_charged(), 0);
     assert_eq!(*f.deployment.current_anchor(), before);
     Ok(())
 }

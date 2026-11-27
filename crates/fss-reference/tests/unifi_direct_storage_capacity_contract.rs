@@ -865,7 +865,8 @@ fn rollover_replays_source_before_next_publication(batch: bool) -> Test {
             false
         }
     }
-    let root = std::env::temp_dir().join(format!("fss-rollover-source-{}", std::process::id()));
+    let root =
+        std::env::temp_dir().join(format!("fss-rollover-source-{}-{batch}", std::process::id()));
     std::fs::create_dir(&root)?;
     let temp = Temp(std::fs::canonicalize(root)?);
     let replay_authority = fss_core::region::ContextAuthority::new_root(RootAuthoritySpec {
@@ -2623,7 +2624,10 @@ fn source_root_capacity_with_cross_store(scenario: u8) -> Test {
     use fss_runtime::effect_journal::{EffectJournalPin, EffectJournalStore, EffectPersistenceError, EffectPinRetainer, PinRetainedEffectJournal};
     use fss_runtime::tcp_ingress::{EndState, Retirement};
 
-    let parent = std::env::temp_dir().join(format!("fss-source-root-capacity-{}", std::process::id()));
+    let parent = std::env::temp_dir().join(format!(
+        "fss-source-root-capacity-{}-{scenario}",
+        std::process::id()
+    ));
     std::fs::create_dir(&parent)?;
     let temp = Temp(std::fs::canonicalize(parent)?);
     let mut budget = BudgetVector::ZERO;

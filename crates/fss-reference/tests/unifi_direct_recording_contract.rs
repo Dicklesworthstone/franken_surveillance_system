@@ -6986,7 +6986,7 @@ fn av_worker_rollover_scenario(pre_replay_fault: bool, capacity_case: u8, fail_p
     let runtime = RuntimeBuilder::current_thread()
         .blocking_threads(1, 1)
         .build()?;
-    runtime.block_on(async {
+    runtime.block_on(Box::pin(async {
         let cx = asupersync::Cx::current().ok_or("missing runtime")?;
         let run = run_owned_async(
             &mut authority,
@@ -6997,7 +6997,7 @@ fn av_worker_rollover_scenario(pre_replay_fault: bool, capacity_case: u8, fail_p
             },
             &cx,
             async |task, cx| {
-                let output: TestResult = async {
+                let output: TestResult = Box::pin(async {
                     let clock = MeteredClock::new(task, cx, TimestampNs(3))?;
                     let mut pins = Vec::new();
                     for segment in [first, second] {
@@ -7298,7 +7298,7 @@ fn av_worker_rollover_scenario(pre_replay_fault: bool, capacity_case: u8, fail_p
                         fault_fragment
                     );
                     Ok(())
-                }
+                })
                 .await;
                 let outcome = if output.is_ok() {
                     TaskOutcome::Success
@@ -7315,7 +7315,7 @@ fn av_worker_rollover_scenario(pre_replay_fault: bool, capacity_case: u8, fail_p
         .await?;
         run.receipt?;
         run.output
-    })?;
+    }))?;
     assert!(authority.finalize_report(&tree)?.is_empty());
     Ok(())
 }

@@ -200,6 +200,15 @@ fn model_free_corroboration_report_is_byte_identical_to_the_pre_cascade_tree() -
         Some("fss-event alert"),
     );
     assert!(json.contains("\"candidate_count\":1"), "{json}");
+    let (before_deps, deps_and_close) = json
+        .split_once(",\"detection_quality_claim\":false,\"dependencies\":")
+        .ok_or("missing dependencies report section")?;
+    assert!(deps_and_close.ends_with('}'));
+    let pre_dependencies_json = format!("{before_deps},\"detection_quality_claim\":false}}");
+    assert_eq!(
+        digest(&pre_dependencies_json),
+        PRE_DEPENDENCY_GOLDEN_CORROBORATION
+    );
     let observed = digest(&json);
     println!("golden corroboration digest: {observed}");
     assert_eq!(observed, GOLDEN_CORROBORATION);
@@ -219,6 +228,11 @@ const GOLDEN_WATCH: [&str; 3] = [
     "sha256:ffece0f940ef3e11dc75706ceb7c0dd6ecf0e145b2022bee29341181adad043e",
     "sha256:93b85cbe6548a18f7c007ab847c9876fc0c2c090c98d7d0665f02f64b03c7102",
 ];
-/// Two mirrored square MJPEG recordings (produced at 2c0cc07).
-const GOLDEN_CORROBORATION: &str =
+/// Two mirrored square MJPEG recordings prior to 58c1ab2e adding the `"dependencies"` member.
+const PRE_DEPENDENCY_GOLDEN_CORROBORATION: &str =
     "sha256:726106ca2e20a0922e944ff2b4f398dd0f33a2efd41d8863c346a881399bd2b4";
+/// Two mirrored square MJPEG recordings including the explicit `"dependencies"` compatibility
+/// object added in 58c1ab2e; stripping only `"dependencies"` reproduces
+/// [`PRE_DEPENDENCY_GOLDEN_CORROBORATION`] byte-for-byte.
+const GOLDEN_CORROBORATION: &str =
+    "sha256:335fb3910b32acb08971805651b2bff802f83971f62bf62c90af09761229c396";
