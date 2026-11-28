@@ -31,11 +31,13 @@ This first lane conservatively refuses nonterminal metadata retirement and
 parameter-before-AUD layouts. In-band configuration renegotiation, Main10, UDP
 and companion-track setup remain outside the admitted profile.
 
-**Verification boundary:** eight regression functions cover decoder/oracle
-association, timestamps, native loopback acquisition, source custody reopened from
-storage, credentials, configuration/loss refusal and sequence boundaries. They are
-authored but unexecuted: native and exact-source component attempts were blocked by
-shared-host resource exhaustion and executor loss. Source reviews and most pinned
+**Verification boundary:** the exact production decoder module compiled with the
+actual core/packet/HEVC crates and all three component tests passed: source/pixel
+association against the independent oracle, clock wrap/ambiguity, and explicit
+configuration/truncation/profile refusals. Five additional native daemon/network
+test functions are authored but unexecuted, covering loopback acquisition, storage
+reopen, credentials, manifest identity and sequence boundaries. Full integration
+remains blocked by shared-host resource failures. Source reviews and most pinned
 formatting completed; the final small metadata-retirement addition still needs its
 normal formatting/build check. No live camera, fleet, uptime or release qualification
 is claimed. See `docs/DAEMON_HEVC_ACQUISITION.md`. Broad `fss-x4a.12` and
@@ -69,13 +71,16 @@ tag 11 and journal tag 6 leave legacy response/admission bytes unchanged; unsupp
 older readers must refuse new records. The history inspection schema adds an optional
 nullable outcome and the new outcome contract has its own schema and digest domain.
 
-**Verification boundary:** source/API review, pinned formatting and the schema catalog
-check passed. Native test execution remains blocked by repeated shared-host resource
-failures; authored regressions are not passing receipts. The exact checks and focused
-continuation are recorded in `docs/daemon_control_retries.md`. This advances the outcome
-verification part of `fss-x4a.30.1.7` / INV-007; verified snapshot custody, the remaining
-control families and explicit operator resumption remain open. No broad bead closure
-or release qualification is claimed.
+**Verification boundary:** the exact production IPC codec modules compiled with
+actual `fss-core` and passed all ten original wire/receipt tests (four outcome,
+six existing wire contracts). Source/API review, pinned formatting and the
+210-schema catalog check also passed. This component result does not validate
+the live server, durable journal/supervisor or CLI integration; those tests remain
+unexecuted after repeated shared-host resource failures. The exact checks and
+focused continuation are recorded in `docs/daemon_control_retries.md`. This advances
+`fss-x4a.30.1.7` / INV-007; verified snapshot custody, the remaining control families
+and explicit operator resumption remain open. No broad bead closure or release
+qualification is claimed.
 
 ## Recoverable exact daemon retirement across storage boundaries — 2026-11-27
 

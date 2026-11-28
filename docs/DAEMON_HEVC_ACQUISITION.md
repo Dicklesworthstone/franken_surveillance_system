@@ -132,16 +132,26 @@ device and operational evidence.
 
 ## Validation status — 2026-11-28
 
-Eight focused test functions have been authored; none has completed execution on
-this revision. Native builds were blocked by repeated shared-host memory/disk
-exhaustion and executor resets. A smaller harness importing the exact production
-decoder source and actual core/packet/HEVC crates resolved its three local
-dependencies, but the executor became unavailable before its tests could run.
+The exact production `hevc_decode.rs` module compiled with the actual `fss-core`,
+`fss-packet` and `fss-codec-h265` crates. A scratch harness supplied module layout
+only, with no mocks or replacement implementation. All three decoder tests passed:
 
-Source reviews checked adapter routing, original-source/pixel association,
+- `reordered_hevc_keeps_each_original_access_unit_with_its_exact_pixels_and_clock`
+- `hevc_clock_wrap_and_ambiguous_epoch_preserve_or_refuse_generation`
+- `hevc_refuses_changed_configuration_truncated_picture_and_unsupported_profile`
+
+The same three tests were rerun successfully after synchronizing the committed
+source. This proves the tested decoder/source association and refusal behavior.
+The other five authored test functions require the full daemon: loopback RTSP,
+Digest credentials, durable storage reopen, manifest routing and standalone EOS
+refusal. They have not executed. The metadata-retirement case is included in the
+network refusal test.
+
+Full native builds were blocked by repeated shared-host memory/disk exhaustion and
+executor resets. Source reviews checked routing, original-source/pixel association,
 generation boundaries and bounded ownership. Most changed Rust source was parsed
 by the pinned formatter before the last outage; the final metadata-retirement
 test addition still needs the normal formatting/build check. The two sequence
 boundary regressions above address concrete findings from independent review.
-These are implementation and authored-regression results, not passing native,
-live-camera or release qualification receipts.
+Passing decoder components do not qualify daemon integration, live cameras or a
+release.

@@ -236,21 +236,31 @@ reload tests now assert exact applied/refused/unchanged outcomes, survival acros
 restart with a different active manifest, and inert replay after source removal.
 The malformed client cases preserve the original retry key and input anchor.
 
-**Executed:** pinned `nightly-2026-08-31` formatting parsed the changed Rust sources;
-independent reviews checked owner identity, approval binding, capacity, append
-uncertainty, historical versus current state and snapshot refusal. The schema
-validator passed with 210 schemas, 3,524 resolved references and zero errors.
-Changed-path manifests accompany the commits.
+**Passing component evidence:** a supplemental harness compiled the exact production
+control, outcome, error, handshake, protocol, security, status, trace and transport
+modules with actual `fss-core`, then ran the original test files unchanged:
+`control_outcome_contract.rs` passed 4/4 and `ipc_wire_protocol.rs` passed 6/6.
+It introduced no mocks, runtime substitutes or production feature changes.
+This validates receipt encoding/identity, malformed and impossible-state refusal,
+legacy bytes and framing contracts.
 
-**Blocked:** native compilation/test execution has not completed. Two integrated
-checks were killed while compiling unchanged `asupersync`; a later IPC test build was
-cancelled during severe shared-host memory/disk contention and repeated executor loss.
-No production features, dependency versions or qualification gates were weakened.
-Source review and authored regressions do not qualify daemon/client integration,
-physical device behavior or a release.
+**Other executed checks:** pinned `nightly-2026-08-31` formatting parsed the changed
+Rust sources; independent reviews checked owner identity, approval binding, capacity,
+append uncertainty, historical versus current state and snapshot refusal. The schema
+validator passed with 210 schemas, 3,524 resolved references and zero errors.
+Changed-path integrity manifests accompany the commits. The repository-wide manifest
+audit still reports inherited proof-file mismatches and excluded/missing historical
+entries outside this feature; no whole-repository integrity pass is claimed.
+
+**Full runtime remains unverified:** two integrated checks were killed while compiling
+unchanged `asupersync`; a later full IPC test build was cancelled during severe
+shared-host memory/disk contention and repeated executor loss. The passing codec
+harness does not validate the live server, daemon journal/supervisor, client
+integration or physical device behavior. No dependency versions or qualification
+gates were weakened.
 
 On a responsive pinned-toolchain host, run these focused checks before making a
-native validation claim:
+full native validation claim:
 
 ```sh
 cargo +nightly-2026-08-31 test --locked -p fss-ipc --test ipc_wire_protocol --test control_outcome_contract
