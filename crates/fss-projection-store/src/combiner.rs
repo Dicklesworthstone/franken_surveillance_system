@@ -27,7 +27,8 @@ use crate::schema::PROJECTION_COALESCED_BATCH_DOMAIN;
 pub use types::{
     CoalescedCommitReceipt, CommitCombinerConfig, CommitCombinerStats, CommitProposal, CommitSink,
     DEFAULT_MAX_BATCH_PROPOSALS, DEFAULT_MAX_DELTAS_PER_BATCH, DEFAULT_MAX_OBJECTS_PER_BATCH,
-    DEFAULT_MAX_PENDING_PROPOSALS, LedgerPackProjectionSink, OwnedPackObject, SinkCommitOutcome,
+    DEFAULT_MAX_PENDING_PROPOSALS, LedgerPackProjectionSink, OwnedPackObject,
+    PublishedCanonicalBatch, SinkCommitOutcome,
 };
 
 struct PendingSubmission {
@@ -238,6 +239,21 @@ impl<S: CommitSink> CommitCombiner<S> {
         }
         let sink = self.sink.lock().map_err(|_| CombinerError::LockPoisoned)?;
         sink.receipt_for_exact_batch(batch, budget)
+    }
+
+    /// Selects and proves an original canonical batch under the commit admission lock.
+    ///
+    /// Target selection and history verification consume one cumulative read/work budget.
+    /// The returned projection head and current revisions are captured before releasing
+    /// the sink lock, so an old batch cannot masquerade as a currently active import.
+    /// No append, repair, queue admission, or telemetry mutation is performed.
+    pub fn verified_batch_at(
+        &self,
+        sequence: u64,
+        budget: ReceiptProofBudget,
+    ) -> Result<Option<PublishedCanonicalBatch>, CombinerError> {
+        let sink = self.sink.lock().map_err(|_| CombinerError::LockPoisoned)?;
+        sink.verified_batch_at(sequence, budget)
     }
 
     /// Returns cumulative coalescing and fsync amortization telemetry.

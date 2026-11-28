@@ -159,3 +159,6 @@ fn unresolved_append_fences_receipt_recovery_until_native_reconciliation() -> Te
 
 #[path = "exact_head_receipt_contract/historical.rs"]
 mod historical;
+
+#[path = "exact_head_receipt_contract/sequence_lookup.rs"]
+mod sequence_lookup;

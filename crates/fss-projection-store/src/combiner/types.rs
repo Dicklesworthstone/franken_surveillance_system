@@ -1,10 +1,12 @@
 #![forbid(unsafe_code)]
 //! Proposal, receipt, configuration, and production [`CommitSink`] types for [`crate::CommitCombiner`].
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use fss_core::{BatchId, ContentDigest, EvidenceDelta, EvidenceDeltaBatch, ObjectId};
+use fss_core::{
+    BatchId, ContentDigest, EvidenceDelta, EvidenceDeltaBatch, ObjectId, ObjectRevision,
+};
 use fss_ledger::{
     CommitReceipt, EpochLedgerError, MAX_ORACLE_CHILDREN_PER_BATCH, MAX_ORACLE_DELTAS_PER_BATCH,
     MerkleEpochLedger, ReceiptProofBudget, VerifiedBatchReceipt,
@@ -13,7 +15,7 @@ use fss_pack::{DEFAULT_MAX_READ_BYTES, PackObjectInput, PackReadBudget, PackStor
 
 use crate::error::{CombinerError, ProjectionError};
 use crate::payloads::PackStorePayloadResolver;
-use crate::schema::HistoryChainMode;
+use crate::schema::{HistoryChainMode, ProjectionAnchor};
 use crate::store::{MvccProjectionStore, ProjectionStore};
 
 /// Default maximum queued proposals waiting in the bounded collector.
@@ -206,6 +208,26 @@ pub struct SinkCommitOutcome {
     pub projection_snapshot_failure: Option<Arc<str>>,
 }
 
+/// An exact canonical batch, fully published head, and current object revisions at one cut.
+///
+/// The batch's deltas retain their original object identities, generations, payloads, and
+/// witnesses. Current revisions are captured separately: callers must compare the complete
+/// revision when an old import must still be active. This proves canonical publication,
+/// not custody of referenced media bytes or future retention.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PublishedCanonicalBatch {
+    /// Original immutable batch selected by its commit sequence.
+    pub batch: EvidenceDeltaBatch,
+    /// Bounded historical proof, including all selection and verification work.
+    pub proof: VerifiedBatchReceipt,
+    /// Materialized projection anchor matching the complete verified canonical head.
+    pub anchor: ProjectionAnchor,
+    /// Current canonical revisions for the original batch's objects, captured at that head.
+    ///
+    /// Missing objects are omitted; tombstoned or superseded revisions are returned unchanged.
+    pub current_revisions: BTreeMap<ObjectId, ObjectRevision>,
+}
+
 /// Abstract durable commit target invoked exclusively by the elected combiner thread.
 pub trait CommitSink: Send {
     /// Returns the currently committed generation of `object_id` (`None` if not yet created).
@@ -231,6 +253,18 @@ pub trait CommitSink: Send {
         _batch: &EvidenceDeltaBatch,
         _budget: ReceiptProofBudget,
     ) -> Result<Option<VerifiedBatchReceipt>, CombinerError> {
+        Ok(None)
+    }
+
+    /// Reads an exact retained batch and current revisions at a fully published canonical cut.
+    ///
+    /// Implementations must charge target selection and suffix verification to the same
+    /// budget. Unsupported sinks leave the request unresolved.
+    fn verified_batch_at(
+        &self,
+        _sequence: u64,
+        _budget: ReceiptProofBudget,
+    ) -> Result<Option<PublishedCanonicalBatch>, CombinerError> {
         Ok(None)
     }
 
@@ -401,6 +435,49 @@ impl CommitSink for LedgerPackProjectionSink {
             .into());
         }
         Ok(Some(proof))
+    }
+
+    fn verified_batch_at(
+        &self,
+        sequence: u64,
+        budget: ReceiptProofBudget,
+    ) -> Result<Option<PublishedCanonicalBatch>, CombinerError> {
+        let Some(verified) = self.ledger.verified_batch_at(sequence, budget)? else {
+            return Ok(None);
+        };
+        let snapshot = self.projection.try_snapshot_latest()?;
+        let anchor = snapshot.anchor();
+        let proof = &verified.proof;
+        if snapshot.history_mode != HistoryChainMode::V2MerkleEpoch
+            || anchor.commit_sequence != proof.head_anchor.commit_sequence
+            || anchor.authority_root != proof.head_anchor.state_root
+            || anchor.history_root != proof.head_history_root
+            || anchor.high_water_digest != proof.head_batch_digest
+        {
+            return Err(ProjectionError::AnchorMismatch {
+                expected_sequence: proof.head_anchor.commit_sequence,
+                actual_sequence: anchor.commit_sequence,
+                detail: "selected canonical batch has no matching materialized head publication",
+            }
+            .into());
+        }
+        let current_revisions = verified
+            .batch
+            .deltas
+            .iter()
+            .filter_map(|delta| {
+                self.ledger
+                    .get_object(&delta.object_id)
+                    .cloned()
+                    .map(|revision| (delta.object_id.clone(), revision))
+            })
+            .collect();
+        Ok(Some(PublishedCanonicalBatch {
+            batch: verified.batch,
+            proof: verified.proof,
+            anchor,
+            current_revisions,
+        }))
     }
 
     fn commit_exact_batch(

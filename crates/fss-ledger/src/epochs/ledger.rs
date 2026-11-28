@@ -22,7 +22,8 @@ use super::checkpoint::{
     read_checkpoint_with_head_digest, write_checkpoint_atomic,
 };
 use super::receipt::{
-    ReceiptProofBudget, ReceiptProofUsage, VerifiedBatchReceipt, verify_receipt_from_epochs,
+    ReceiptProofBudget, ReceiptProofUsage, VerifiedBatchReceipt, VerifiedCanonicalBatch,
+    verify_batch_from_epochs, verify_receipt_from_epochs,
 };
 use super::segment::{
     EPOCH_HEADER_LEN, EpochHeader, create_epoch_file_atomic, list_epoch_ids, scan_epoch_from,
@@ -393,6 +394,42 @@ impl MerkleEpochLedger {
             budget,
         )
         .map(Some)
+    }
+
+    /// Selects an original canonical batch and proves it belongs to this verified history.
+    ///
+    /// Selection, epoch-header probes, and the complete suffix proof share one cumulative
+    /// budget. Even a current-head request reads and charges the target bytes; no offered
+    /// batch body is trusted or inferred from current object state. Sequence zero and
+    /// sequences beyond the verified head return `None`. Missing retained history,
+    /// corruption, budget exhaustion, and unresolved appends are errors. No state is changed.
+    pub fn verified_batch_at(
+        &self,
+        sequence: u64,
+        budget: ReceiptProofBudget,
+    ) -> Result<Option<VerifiedCanonicalBatch>, EpochLedgerError> {
+        self.active_writer.ensure_reconciled()?;
+        if sequence == 0 || sequence > self.head_anchor.commit_sequence {
+            return Ok(None);
+        }
+        let verified = verify_batch_from_epochs(
+            &self.epochs_dir,
+            sequence,
+            None,
+            self.active_writer.epoch_id(),
+            &self.head_anchor,
+            self.history_root,
+            budget,
+        )?;
+        if self.batch_index.get(&verified.batch.batch_id)
+            != Some(&(sequence, verified.batch.batch_digest))
+            || Some(verified.proof.head_batch_digest) != self.head_batch_digest
+        {
+            return Err(EpochLedgerError::LiveStateDivergence(
+                "selected canonical batch disagrees with the verified owner index or head",
+            ));
+        }
+        Ok(Some(verified))
     }
 
     /// Latest committed canonical v2 Radix-Merkle state root.

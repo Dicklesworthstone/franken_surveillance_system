@@ -361,3 +361,6 @@ fn exact_batch_refuses_malformed_projection_payload_before_canonical_commit() ->
 
 #[path = "exact_batch_combiner_contract/head_recovery.rs"]
 mod head_recovery;
+
+#[path = "exact_batch_combiner_contract/sequence_lookup.rs"]
+mod sequence_lookup;

@@ -130,6 +130,13 @@ fn poisoned_publication_refuses_current_and_historical_receipt_recovery() -> Tes
             combiner.receipt_for_exact_batch(batch, ReceiptProofBudget::default()),
             Err(CombinerError::Projection(ProjectionError::LockPoisoned))
         ));
+        assert!(matches!(
+            combiner.verified_batch_at(
+                batch.new_anchor.commit_sequence,
+                ReceiptProofBudget::default()
+            ),
+            Err(CombinerError::Projection(ProjectionError::LockPoisoned))
+        ));
     }
     assert!(matches!(
         combiner.receipt_for_exact_head(&second),

@@ -84,6 +84,18 @@ pub struct VerifiedBatchReceipt {
     pub usage: ReceiptProofUsage,
 }
 
+/// An exact retained canonical batch and its bounded proof through the verified live head.
+///
+/// Unlike a receipt for an offered current-head batch, selecting a batch by sequence always
+/// reads retained bytes. Its proof usage includes locating and reading the target itself.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VerifiedCanonicalBatch {
+    /// Original canonical batch at the requested sequence.
+    pub batch: EvidenceDeltaBatch,
+    /// Original receipt and the verified current history to which it belongs.
+    pub proof: VerifiedBatchReceipt,
+}
+
 pub(super) struct ReceiptProofMeter {
     budget: ReceiptProofBudget,
     pub(super) usage: ReceiptProofUsage,
@@ -192,8 +204,29 @@ pub(super) fn verify_receipt_from_epochs(
     head_history_root: ContentDigest,
     budget: ReceiptProofBudget,
 ) -> Result<VerifiedBatchReceipt, EpochLedgerError> {
+    verify_batch_from_epochs(
+        epochs_dir,
+        offered.new_anchor.commit_sequence,
+        Some(offered),
+        active_epoch_id,
+        head_anchor,
+        head_history_root,
+        budget,
+    )
+    .map(|verified| verified.proof)
+}
+
+/// Selects and verifies the target in the same metered pass as its canonical history proof.
+pub(super) fn verify_batch_from_epochs(
+    epochs_dir: &Path,
+    target_sequence: u64,
+    offered: Option<&EvidenceDeltaBatch>,
+    active_epoch_id: u64,
+    head_anchor: &LedgerAnchor,
+    head_history_root: ContentDigest,
+    budget: ReceiptProofBudget,
+) -> Result<VerifiedCanonicalBatch, EpochLedgerError> {
     let mut meter = ReceiptProofMeter::new(budget);
-    let target_sequence = offered.new_anchor.commit_sequence;
     let mut first_epoch_id = active_epoch_id;
     let first_header = loop {
         let header = read_locator_header(epochs_dir, first_epoch_id, &mut meter)?;
@@ -208,12 +241,13 @@ pub(super) fn verify_receipt_from_epochs(
                 ))?;
     };
 
-    let expected_payload = encode_batch(offered)?;
+    let expected_payload = offered.map(encode_batch).transpose()?;
     let mut next_sequence = first_header.first_commit_seq;
     let mut history_root = first_header.prev_history_root;
     let mut previous_anchor: Option<LedgerAnchor> = None;
     let mut head_batch_digest = None;
     let mut receipt = None;
+    let mut selected_batch = None;
 
     for epoch_id in first_epoch_id..=active_epoch_id {
         let report = scan_epoch_from_budgeted(
@@ -280,11 +314,16 @@ pub(super) fn verify_receipt_from_epochs(
                 });
             }
             if record.commit_seq == target_sequence {
-                if record.payload != expected_payload || &batch != offered {
+                if offered.is_some_and(|offered| &batch != offered)
+                    || expected_payload
+                        .as_ref()
+                        .is_some_and(|expected| &record.payload != expected)
+                {
                     return Err(EpochLedgerError::LiveStateDivergence(
                         "indexed receipt differs from the exact retained batch bytes",
                     ));
                 }
+                selected_batch = Some(batch.clone());
                 receipt = Some(CommitReceipt {
                     sequence: record.commit_seq,
                     batch_id: batch.batch_id.clone(),
@@ -317,11 +356,17 @@ pub(super) fn verify_receipt_from_epochs(
     let head_batch_digest = head_batch_digest.ok_or(EpochLedgerError::LiveStateDivergence(
         "receipt proof has no current canonical batch",
     ))?;
-    Ok(VerifiedBatchReceipt {
-        receipt,
-        head_anchor: head_anchor.clone(),
-        head_history_root,
-        head_batch_digest,
-        usage: meter.usage,
+    let batch = selected_batch.ok_or(EpochLedgerError::LiveStateDivergence(
+        "requested canonical batch is absent from its retained epoch history",
+    ))?;
+    Ok(VerifiedCanonicalBatch {
+        batch,
+        proof: VerifiedBatchReceipt {
+            receipt,
+            head_anchor: head_anchor.clone(),
+            head_history_root,
+            head_batch_digest,
+            usage: meter.usage,
+        },
     })
 }

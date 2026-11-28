@@ -86,9 +86,9 @@ pub use epochs::{
     EpochCorruptionKind, EpochHeader, EpochLedgerConfig, EpochLedgerError, EpochLedgerInspection,
     EpochRecord, EpochScanReport, EpochVerificationReport, MIN_MAX_EPOCH_BYTES, MerkleEpochLedger,
     OpenRecoverySummary, ReceiptProofBudget, ReceiptProofResource, ReceiptProofUsage,
-    VerifiedBatchReceipt, archive_sealed_epochs, checkpoint_file_path, crc32_ieee, epoch_file_path,
-    genesis_history_root_v2, inspect_epochs_readonly, read_and_verify_checkpoint,
-    successor_history_root_v2,
+    VerifiedBatchReceipt, VerifiedCanonicalBatch, archive_sealed_epochs, checkpoint_file_path,
+    crc32_ieee, epoch_file_path, genesis_history_root_v2, inspect_epochs_readonly,
+    read_and_verify_checkpoint, successor_history_root_v2,
 };
 pub use error::{
     AppendPhase, CorruptionKind, ERR_LEDGER_LENGTH_OVERFLOW_001, ExternalMutationKind, JournalError,
