@@ -3339,6 +3339,11 @@
       "file": "crates/fss-runtime/src/observability.rs",
       "plane": "authority",
       "description": "Canonical append-only hash-chained audit verification receipt (DOC-044); binds sealed epoch continuity, fail-closed consequential refusals, and strict non-evidence/non-authority invariants."
+    },
+    "SecretLifecycleReceipt": {
+      "file": "crates/fss-vault/src/lifecycle.rs",
+      "plane": "authority",
+      "description": "Canonical non-secret lifecycle receipt binding platform SecretStore transitions, fenced LeaseRegistry borrows, and fail-closed AppendOnlyAuditLog commitments (DOC-006); never carries raw secret bytes."
     }
   }
 }

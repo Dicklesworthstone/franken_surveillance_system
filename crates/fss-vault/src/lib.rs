@@ -19,6 +19,7 @@ pub mod access_cx;
 pub mod crypto;
 pub mod error;
 pub mod fs_guard;
+pub mod lifecycle;
 pub mod local_vault;
 pub mod manager;
 pub mod os_backend;
@@ -52,6 +53,14 @@ pub use error::{
     ERR_SECRET_VAULT_LOCKED_001, SecretError,
 };
 pub use fs_guard::{VAULT_DIR_MODE, VAULT_FILE_MODE};
+pub use lifecycle::{
+    AuditedSecretProvider, ERR_SECRET_AUDIT_FAIL_CLOSED_001, ERR_SECRET_IDEMPOTENCY_CONFLICT_001,
+    ERR_SECRET_LEASE_INVALID_001, ERR_SECRET_PRESSURE_SHED_001, ERR_SECRET_STALE_GENERATION_001,
+    LeasedSecret, MAX_RETAINED_SECRET_IDEMPOTENCY, MAX_SECRET_LEASE_TTL_NS,
+    MIN_SECRET_LEASE_TTL_NS, SecretLifecycleError, SecretLifecycleOp, SecretLifecycleReceipt,
+    SecretMigrationReceipt, ZeroSecretFixture, audit_handle_for_secret, required_runtime_grant,
+    set_audit_sink_fault,
+};
 pub use local_vault::{LocalEncryptedVault, VAULT_FILENAME};
 pub use manager::VaultManager;
 pub use os_backend::{LinuxKeyringBackend, MacOsKeychainBackend};

@@ -3350,6 +3350,26 @@ impl AppendOnlyAuditLog {
         self.injected_fault = fault;
     }
 
+    /// Preflights whether a consequential audit append can currently commit (verifying chain
+    /// integrity, absence of active sink faults, and available hot epoch capacity) so callers
+    /// can fail closed BEFORE mutating external state.
+    pub fn can_append_consequential(&self) -> Result<(), ObservabilityError> {
+        let _ = self.verify_chain()?;
+        if let Some(fault) = self.injected_fault {
+            return Err(ObservabilityError::AuditFailClosed {
+                fault,
+                guidance: "rotate audit epoch or repair audit storage before retrying consequential operation",
+            });
+        }
+        if self.entries.len() >= self.max_hot_entries {
+            return Err(ObservabilityError::AuditFailClosed {
+                fault: AuditSinkFault::StorageFull,
+                guidance: "rotate audit epoch or repair audit storage before retrying consequential operation",
+            });
+        }
+        Ok(())
+    }
+
     /// Appends one sanitized, hash-chained audit entry bound to explicit `AuthorityCx` + `RegionTree`.
     ///
     /// Consequential operations strictly fail closed on any active [`AuditSinkFault`] or
