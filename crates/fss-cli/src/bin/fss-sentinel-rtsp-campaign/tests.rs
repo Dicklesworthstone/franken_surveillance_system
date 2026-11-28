@@ -225,11 +225,11 @@ fn consent_schedule_native_scope_and_numeric_threads_are_explicit_without_foregr
         "--sentinel-max-inferences",
     ] {
         let mut missing = args(&[None]);
-        let at = missing
-            .iter()
-            .position(|part| part == key)
-            .expect("required fixture key");
-        missing.drain(at..at + 2);
+        let found = missing.iter().position(|part| part == key);
+        assert!(found.is_some(), "missing required fixture key {key}");
+        if let Some(at) = found {
+            missing.drain(at..at + 2);
+        }
         assert!(plan::Options::parse(&missing).is_err(), "missing {key}");
     }
     for (key, value) in [

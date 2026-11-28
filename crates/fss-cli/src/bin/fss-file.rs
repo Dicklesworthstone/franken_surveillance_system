@@ -1204,7 +1204,8 @@ mod tests {
         assert!(parse(&media_args("inspect", &valid)).is_err());
     }
     #[test]
-    fn movie_export_requires_destination_and_separate_bounded_decode_options() {
+    fn movie_export_requires_destination_and_separate_bounded_decode_options()
+    -> Result<(), Box<dyn std::error::Error>> {
         let valid = [
             "--start-movie-tick",
             "400",
@@ -1215,7 +1216,9 @@ mod tests {
             "--output",
             "/unused-output.pgm",
         ];
-        let parsed = parse(&media_args("export-movie", &valid)).unwrap().unwrap();
+        let parsed = parse(&media_args("export-movie", &valid))
+            .map_err(|(code, msg)| format!("{code}: {msg}"))?
+            .ok_or("export-movie options")?;
         assert!(
             matches!(parsed.action, Action::Media(ref action) if action.name() == "export-movie")
         );
@@ -1257,6 +1260,7 @@ mod tests {
             pgm.extend(["--output-timing", mode]);
             assert!(parse(&media_args("export-movie", &pgm)).is_err());
         }
+        Ok(())
     }
 
     #[test]

@@ -522,20 +522,24 @@ mod tests {
     }
 
     #[test]
-    fn parses_minimal_args() {
-        let o = parse(&base_args()).unwrap();
+    fn parses_minimal_args() -> Result<(), String> {
+        let o = parse(&base_args())?;
         assert_eq!(o.secs, 30);
         assert!(o.owner_authorized);
+        Ok(())
     }
 
     #[test]
-    fn refuses_missing_owner_attestation() {
+    fn refuses_missing_owner_attestation() -> Result<(), String> {
         let args: Vec<OsString> = ["--root", "/tmp/x", "--cfg", "/tmp/c.json"]
             .into_iter()
             .map(OsString::from)
             .collect();
-        let e = parse(&args).unwrap_err();
+        let Err(e) = parse(&args) else {
+            return Err("expected missing owner-authorized refusal".to_owned());
+        };
         assert!(e.contains("owner-authorized"), "{e}");
+        Ok(())
     }
 
     #[test]
@@ -557,15 +561,16 @@ mod tests {
     }
 
     #[test]
-    fn parses_rtsp_enable_and_mode() {
+    fn parses_rtsp_enable_and_mode() -> Result<(), String> {
         let mut args = base_args();
         args.push(OsString::from("--rtsp-enable"));
         args.push(OsString::from("op:pa\"ss\\w"));
         args.push(OsString::from("--rtsp-mode"));
         args.push(OsString::from("2"));
-        let o = parse(&args).unwrap();
+        let o = parse(&args)?;
         assert_eq!(o.rtsp, Some(("op".to_owned(), "pa\"ss\\w".to_owned())));
         assert_eq!(o.rtsp_mode, 2);
+        Ok(())
     }
 
     #[test]
@@ -581,13 +586,15 @@ mod tests {
     }
 
     #[test]
-    fn rtsp_payload_keeps_quote_and_backslash() {
+    fn rtsp_payload_keeps_quote_and_backslash() -> Result<(), String> {
         // The camera parses this as JSON; stripping a quote would change the password.
         let mut args = base_args();
         args.push(OsString::from("--rtsp-enable"));
         args.push(OsString::from("op:pa\"ss\\w"));
-        let o = parse(&args).unwrap();
-        let (u, p) = o.rtsp.clone().unwrap();
+        let o = parse(&args)?;
+        let (u, p) = o
+            .rtsp
+            .ok_or_else(|| "missing rtsp credentials".to_owned())?;
         let payload = format!(
             "{{\"name\":{},\"pwd\":{},\"rtspMode\":{}}}",
             json_string(&u),
@@ -595,6 +602,7 @@ mod tests {
             o.rtsp_mode
         );
         assert_eq!(payload, r#"{"name":"op","pwd":"pa\"ss\\w","rtspMode":1}"#);
+        Ok(())
     }
 
     #[test]

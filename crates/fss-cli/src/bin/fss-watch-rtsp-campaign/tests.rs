@@ -99,11 +99,11 @@ fn set(input: &mut Vec<OsString>, key: &str, value: &str) {
     }
 }
 fn child_set(input: &mut [String], key: &str, value: &str) {
-    let index = input
-        .iter()
-        .position(|part| part == key)
-        .expect("fixture key");
-    input[index + 1] = value.into();
+    let found = input.iter().position(|part| part == key);
+    assert!(found.is_some(), "missing fixture key {key}");
+    if let Some(index) = found {
+        input[index + 1] = value.into();
+    }
 }
 fn field<'a>(value: &'a Value, key: &str) -> Test<&'a Value> {
     Ok(value
@@ -268,15 +268,21 @@ fn missing_consent_partial_selectors_owner_drift_and_child_budget_refills_refuse
     }
     let mut window = child(1);
     for key in ["--decode-clock", "--time-scale"] {
-        let index = window.iter().position(|part| part == key).unwrap();
-        window.drain(index..index + 2);
+        let found = window.iter().position(|part| part == key);
+        assert!(found.is_some(), "missing fixture key {key}");
+        if let Some(index) = found {
+            window.drain(index..index + 2);
+        }
     }
     for (key, replacement) in [
         ("--catalog-slot", "--window-slot"),
         ("--catalog-root", "--window-root"),
     ] {
-        let index = window.iter().position(|part| part == key).unwrap();
-        window[index] = replacement.into();
+        let found = window.iter().position(|part| part == key);
+        assert!(found.is_some(), "missing fixture key {key}");
+        if let Some(index) = found {
+            window[index] = replacement.into();
+        }
     }
     assert!(plan::Options::parse(&args(&[Some(window)])).is_err());
 }

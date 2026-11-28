@@ -2101,7 +2101,8 @@ mod completion_tests {
     }
 
     #[test]
-    fn publication_receipt_distinguishes_timed_success_from_reaching_picture_target() {
+    fn publication_receipt_distinguishes_timed_success_from_reaching_picture_target()
+    -> Result<(), String> {
         let mut bytes = Vec::new();
         let mut log = Transcript {
             out: &mut bytes,
@@ -2117,8 +2118,8 @@ mod completion_tests {
             10,
             &mut log,
         )
-        .unwrap();
-        let text = String::from_utf8(bytes).unwrap();
+        .map_err(|error| format!("{error:?}"))?;
+        let text = String::from_utf8(bytes).map_err(|error| error.to_string())?;
         for expected in [
             "\"kind\":\"capture_duration_complete\"",
             "\"picture_ceiling_reached\":false",
@@ -2129,6 +2130,7 @@ mod completion_tests {
         ] {
             assert!(text.contains(expected), "missing {expected}: {text}");
         }
+        Ok(())
     }
 
     #[test]

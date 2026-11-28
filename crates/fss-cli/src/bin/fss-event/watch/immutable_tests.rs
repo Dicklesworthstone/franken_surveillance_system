@@ -1,8 +1,7 @@
 #![forbid(unsafe_code)]
 //! Short native watch results remain stable while one recorder owns the publisher.
 
-#[path = "../../../../../fss-reference/tests/cascade_support/mod.rs"]
-mod support;
+use crate::cascade_support as support;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -170,7 +169,9 @@ fn active_writer_previews_preserve_native_mjpeg_avc_hevc_and_screened_reports() 
     approval.insert(0, "watch".into());
     let options = crate::parse(&approval)?.ok_or("watch unexpectedly parsed as help")?;
     let mut output = Vec::new();
-    let refused = crate::run(options, &mut output).expect_err("approval bypassed active publisher");
+    let refused = crate::run(options, &mut output)
+        .err()
+        .ok_or("approval bypassed active publisher")?;
     assert!(matches!(
         refused.downcast_ref::<fss_reference::ReferenceError>(),
         Some(fss_reference::ReferenceError::DeploymentLocked { .. })
@@ -423,7 +424,13 @@ fn read_allowances_cover_temporal_previews_but_never_mutation_or_checkpoints() -
         vec![],
         vec!["--stream-watch"],
         vec!["--dwell-for-ns", "100", "--dwell-max-gap-ns", "200"],
-        vec!["--stream-dwell", "--dwell-for-ns", "100", "--dwell-max-gap-ns", "200"],
+        vec![
+            "--stream-dwell",
+            "--dwell-for-ns",
+            "100",
+            "--dwell-max-gap-ns",
+            "200",
+        ],
     ] {
         let mut args = preview.clone();
         args.extend(suffix.iter().map(|value| OsString::from(*value)));
@@ -441,12 +448,20 @@ fn read_allowances_cover_temporal_previews_but_never_mutation_or_checkpoints() -
         vec!["--approve", approval.as_str()],
         vec!["--retain-coverage", approval.as_str()],
         vec![
-            "--stream-watch", "--sensor-health", "conservative-v1",
-            "--retain-health", approval.as_str(),
+            "--stream-watch",
+            "--sensor-health",
+            "conservative-v1",
+            "--retain-health",
+            approval.as_str(),
         ],
         vec![
-            "--stream-dwell", "--dwell-for-ns", "100", "--dwell-max-gap-ns", "200",
-            "--dwell-step-frames", "4",
+            "--stream-dwell",
+            "--dwell-for-ns",
+            "100",
+            "--dwell-max-gap-ns",
+            "200",
+            "--dwell-step-frames",
+            "4",
         ],
     ] {
         let mut legacy = base.clone();

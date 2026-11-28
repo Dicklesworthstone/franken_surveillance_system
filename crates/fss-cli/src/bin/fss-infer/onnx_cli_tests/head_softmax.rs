@@ -32,6 +32,17 @@ fn recipe_v6_explicitly_normalizes_complete_class_axes_and_preserves_v4_raw_scor
     assert_eq!(parsed.head.class_score, HeadScore::Probability);
     assert!(parsed.head.objectness.is_none());
     assert_eq!(parsed.labels, ["fixture-class-two", "fixture-class-zero"]);
+    assert_eq!(fixture::SCORE_FIELDS, 3);
+    assert_eq!(
+        fixture::sample_rgb().len(),
+        fixture::TARGET[0] * fixture::TARGET[1] * 3
+    );
+    let sample_oracle = fixture::oracle(&fixture::sample_input());
+    assert_eq!(
+        sample_oracle.len(),
+        fixture::ROWS * (4 + fixture::CLASS_INDICES.len())
+    );
+    assert!(sample_oracle.iter().all(|value| value.is_finite()));
     for older in [RECIPE, RECIPE_V2, RECIPE_V3, RECIPE_V4, RECIPE_V5] {
         assert!(recipe(older)?.head_softmax_assembly.is_none());
     }

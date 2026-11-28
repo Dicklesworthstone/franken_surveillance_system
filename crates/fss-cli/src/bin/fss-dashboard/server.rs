@@ -312,10 +312,10 @@ mod tests {
         }
     }
     #[test]
-    fn frame_paths_are_exact_bounded_identifiers_not_files() {
+    fn frame_paths_are_exact_bounded_identifiers_not_files() -> Result<(), &'static str> {
         assert_eq!(
             frame_path(&format!("/api/frame/0/{}", "a".repeat(64)))
-                .unwrap()
+                .ok_or("valid frame path")?
                 .0,
             0
         );
@@ -327,5 +327,6 @@ mod tests {
         ] {
             assert!(frame_path(p).is_none());
         }
+        Ok(())
     }
 }

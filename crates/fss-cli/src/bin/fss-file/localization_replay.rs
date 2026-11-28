@@ -280,7 +280,6 @@ fn output(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::ffi::OsString;
 
     const PIN: &str = "sha256:1111111111111111111111111111111111111111111111111111111111111111";
@@ -319,7 +318,8 @@ mod tests {
         }
     }
     #[test]
-    fn native_replay_requires_explicit_execution_and_all_three_pins() {
+    fn native_replay_requires_explicit_execution_and_all_three_pins()
+    -> Result<(), Box<dyn std::error::Error>> {
         let mut values = args("verify-localization");
         assert!(super::super::parse(&values).is_err());
         values.extend(["--execute-perception".into(), "yes".into()]);
@@ -329,17 +329,19 @@ mod tests {
             let index = missing
                 .iter()
                 .position(|arg| arg == key)
-                .expect("fixture key");
+                .ok_or("fixture key")?;
             missing.drain(index..index + 2);
             assert!(super::super::parse(&missing).is_err(), "{key}");
         }
         let last = values.len() - 1;
         values[last] = "no".into();
         assert!(super::super::parse(&values).is_err());
+        Ok(())
     }
 
     #[test]
-    fn shared_read_allowances_are_bounded_and_unavailable_on_the_perception_path() {
+    fn shared_read_allowances_are_bounded_and_unavailable_on_the_perception_path()
+    -> Result<(), Box<dyn std::error::Error>> {
         let mut bounded = args("read-localization");
         bounded.extend([
             "--max-read-bytes".into(),
@@ -348,10 +350,10 @@ mod tests {
             "32".into(),
         ]);
         let options = super::super::parse(&bounded)
-            .expect("bounded read")
-            .expect("read command");
+            .map_err(|(code, msg)| format!("{code}: {msg}"))?
+            .ok_or("read command")?;
         let super::super::Action::LocalizationReplay(action) = options.action else {
-            panic!("localization read action");
+            return Err("localization read action".into());
         };
         assert!(action.is_read_only());
         assert_eq!(action.read_limits.max_read_bytes, 4096);
@@ -378,5 +380,6 @@ mod tests {
             ]);
             assert!(super::super::parse(&values).is_err(), "{flag}");
         }
+        Ok(())
     }
 }

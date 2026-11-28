@@ -482,11 +482,11 @@ mod tests {
         assert!(matches!(parse_replay(&args()), Ok(Some(_))));
         for key in ["--root", "--site", "--report-digest"] {
             let mut input = args();
-            let index = input
-                .iter()
-                .position(|value| value == key)
-                .expect("fixture option");
-            input.drain(index..index + 2);
+            let found = input.iter().position(|value| value == key);
+            assert!(found.is_some(), "missing fixture option {key}");
+            if let Some(index) = found {
+                input.drain(index..index + 2);
+            }
             assert!(parse_replay(&input).is_err(), "{key}");
         }
         for flags in [

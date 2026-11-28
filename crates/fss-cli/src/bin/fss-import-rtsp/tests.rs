@@ -121,11 +121,11 @@ fn original_read_and_retention_are_independently_explicit() {
         let mut input = args();
         set(&mut input, key, "no");
         assert!(Options::parse(&input).is_err(), "{key}");
-        let position = input
-            .iter()
-            .position(|argument| argument == key)
-            .expect("fixture");
-        input.drain(position..position + 2);
+        let found = input.iter().position(|argument| argument == key);
+        assert!(found.is_some(), "missing fixture {key}");
+        if let Some(position) = found {
+            input.drain(position..position + 2);
+        }
         assert!(Options::parse(&input).is_err(), "{key}");
     }
 }
@@ -202,11 +202,11 @@ fn catalog_args() -> Vec<OsString> {
         ("--window-slot", "--catalog-slot"),
         ("--window-root", "--catalog-root"),
     ] {
-        let position = input
-            .iter()
-            .position(|argument| argument == old)
-            .expect("fixture");
-        input[position] = new.into();
+        let found = input.iter().position(|argument| argument == old);
+        assert!(found.is_some(), "missing fixture {old}");
+        if let Some(position) = found {
+            input[position] = new.into();
+        }
     }
     set(
         &mut input,
@@ -266,8 +266,11 @@ fn incomplete_mixed_or_oversized_catalog_selection_refuses_before_io() {
         "--time-scale",
     ] {
         let mut input = catalog_args();
-        let at = input.iter().position(|a| a == key).expect("fixture");
-        input.drain(at..at + 2);
+        let found = input.iter().position(|a| a == key);
+        assert!(found.is_some(), "missing fixture {key}");
+        if let Some(at) = found {
+            input.drain(at..at + 2);
+        }
         assert!(Options::parse(&input).is_err(), "{key}");
     }
     for (key, value) in [
@@ -357,11 +360,11 @@ fn gap_mode_refuses_single_windows_unknown_values_and_duplicates_before_io() {
 fn page_args() -> Vec<OsString> {
     let mut input = catalog_args();
     for key in ["--catalog-slot", "--catalog-root"] {
-        let index = input
-            .iter()
-            .position(|argument| argument == key)
-            .expect("catalog fixture");
-        input.drain(index..index + 2);
+        let found = input.iter().position(|argument| argument == key);
+        assert!(found.is_some(), "missing catalog fixture {key}");
+        if let Some(index) = found {
+            input.drain(index..index + 2);
+        }
     }
     let first = ContentDigest::sha256(b"first exact page").to_text();
     let second = ContentDigest::sha256(b"second exact page").to_text();

@@ -622,15 +622,15 @@ mod tests {
     }
 
     #[test]
-    fn parses_minimal() {
+    fn parses_minimal() -> Result<(), Box<dyn std::error::Error>> {
         let o = parse(&args(&[
             "--subnet",
             "192.168.4.0/22",
             "--json",
             "--owner-authorized",
-        ]))
-        .unwrap();
+        ]))?;
         assert_eq!(o.subnets, vec!["192.168.4.0/22"]);
+        Ok(())
     }
 
     #[test]
@@ -644,7 +644,8 @@ mod tests {
     }
 
     #[test]
-    fn unifi_probe_requires_both_authority_inputs_and_valid_scopes() {
+    fn unifi_probe_requires_both_authority_inputs_and_valid_scopes()
+    -> Result<(), Box<dyn std::error::Error>> {
         const APPROVAL: &str =
             "sha256:1111111111111111111111111111111111111111111111111111111111111111";
         let base = ["--subnet", "192.168.4.0/22", "--json", "--owner-authorized"];
@@ -652,7 +653,7 @@ mod tests {
         supplied.extend(["--unifi-principal", "principal:owner"]);
         assert!(parse(&args(&supplied)).is_err());
         supplied.extend(["--unifi-approval", APPROVAL]);
-        let options = parse(&args(&supplied)).unwrap();
+        let options = parse(&args(&supplied))?;
         assert_eq!(options.unifi.len(), 1);
         supplied.extend(["--subnet", "8.8.8.0/24"]);
         assert!(parse(&args(&supplied)).is_err());
@@ -664,10 +665,12 @@ mod tests {
             "sha256:0000000000000000000000000000000000000000000000000000000000000000",
         ]);
         assert!(parse(&args(&supplied)).is_err());
+        Ok(())
     }
 
     #[test]
-    fn unifi_only_refuses_without_authority_or_with_other_modes() {
+    fn unifi_only_refuses_without_authority_or_with_other_modes()
+    -> Result<(), Box<dyn std::error::Error>> {
         const APPROVAL: &str =
             "sha256:1111111111111111111111111111111111111111111111111111111111111111";
         let mut values = vec![
@@ -684,16 +687,17 @@ mod tests {
             "--unifi-approval",
             APPROVAL,
         ]);
-        assert!(parse(&args(&values)).unwrap().unifi_only);
+        assert!(parse(&args(&values))?.unifi_only);
         values.extend(["--watch", "300"]);
         assert!(parse(&args(&values)).is_err());
         values.truncate(values.len() - 2);
         values.extend(["--root", "/tmp/fss", "--site", "site:one"]);
         assert!(parse(&args(&values)).is_err());
+        Ok(())
     }
 
     #[test]
-    fn eight_subnets_fit_the_argument_bound() {
+    fn eight_subnets_fit_the_argument_bound() -> Result<(), Box<dyn std::error::Error>> {
         let o = parse(&args(&[
             "--json",
             "--owner-authorized",
@@ -713,9 +717,8 @@ mod tests {
             "10.0.6.0/24",
             "--subnet",
             "10.0.7.0/24",
-        ]));
-        assert!(o.is_ok(), "8 subnets + required flags must fit: {o:?}");
-        assert_eq!(o.unwrap().subnets.len(), 8);
+        ]))?;
+        assert_eq!(o.subnets.len(), 8);
         // Nine subnets refuse at the subnet check.
         let mut v = vec!["--json", "--owner-authorized"];
         for _ in 0..9 {
@@ -723,6 +726,7 @@ mod tests {
             v.push("10.0.0.0/24");
         }
         assert!(parse(&args(&v)).is_err());
+        Ok(())
     }
 
     #[test]

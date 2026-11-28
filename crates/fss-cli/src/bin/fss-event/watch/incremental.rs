@@ -682,11 +682,12 @@ mod tests {
     }
 
     #[test]
-    fn incremental_admission_is_explicit_and_refuses_incompatible_modes() {
+    fn incremental_admission_is_explicit_and_refuses_incompatible_modes()
+    -> Result<(), Box<dyn std::error::Error>> {
         let base = values(&[("--dwell-step-frames", "128")]);
-        assert!(parse(&base, true, false).unwrap().is_some());
+        assert!(parse(&base, true, false)?.is_some());
         assert!(parse(&base, false, false).is_err());
-        assert!(parse(&base, true, true).unwrap().is_some());
+        assert!(parse(&base, true, true)?.is_some());
         let mut classifier = base.clone();
         let detector_digest = ContentDigest::sha256(b"classifier package").to_text();
         classifier.extend(values(&[
@@ -694,7 +695,7 @@ mod tests {
             ("--detector-digest", &detector_digest),
             ("--detector-max-inferences", "1"),
         ]));
-        assert!(parse(&classifier, true, false).unwrap().is_some());
+        assert!(parse(&classifier, true, false)?.is_some());
         for field in ["--fusion-profile", "--fusion-digest"] {
             let mut fusion = classifier.clone();
             fusion.push((field.to_owned(), "not-opened".to_owned()));
@@ -704,10 +705,12 @@ mod tests {
         for n in ["0", "65537"] {
             assert!(parse(&values(&[("--dwell-step-frames", n)]), true, false).is_err());
         }
+        Ok(())
     }
 
     #[test]
-    fn cold_resume_requires_both_pins_and_separate_prefix_work_admission() {
+    fn cold_resume_requires_both_pins_and_separate_prefix_work_admission()
+    -> Result<(), Box<dyn std::error::Error>> {
         let digest = ContentDigest::sha256(b"checkpoint").to_text();
         let mut v = values(&[
             ("--dwell-step-frames", "128"),
@@ -717,7 +720,7 @@ mod tests {
         v.push(("--dwell-checkpoint-root".into(), digest));
         assert!(parse(&v, true, false).is_err());
         v.push(("--dwell-restore-max-frames".into(), "127".into()));
-        assert!(parse(&v, true, false).unwrap().is_some());
+        assert!(parse(&v, true, false)?.is_some());
         assert!(
             parse(
                 &values(&[("--dwell-restore-max-frames", "127")]),
@@ -726,5 +729,6 @@ mod tests {
             )
             .is_err()
         );
+        Ok(())
     }
 }

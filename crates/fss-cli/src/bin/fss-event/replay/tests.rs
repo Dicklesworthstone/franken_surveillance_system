@@ -56,7 +56,8 @@ fn only_whole_recording_reads_and_explicit_verify_take_this_dispatch() {
 }
 
 #[test]
-fn verify_needs_both_nonzero_pins_and_explicit_execution() {
+fn verify_needs_both_nonzero_pins_and_explicit_execution() -> Result<(), Box<dyn std::error::Error>>
+{
     assert!(parse(&verify()).is_ok());
     assert!(parse(&args("verify")).is_err());
     for remove in [
@@ -65,23 +66,27 @@ fn verify_needs_both_nonzero_pins_and_explicit_execution() {
         "--execute-perception",
     ] {
         let mut request = verify();
-        let index = request.iter().position(|value| value == remove).unwrap();
+        let index = request
+            .iter()
+            .position(|value| value == remove)
+            .ok_or("fixture flag")?;
         request.drain(index..index + 2);
         assert!(parse(&request).is_err(), "{remove}");
     }
     let mut request = verify();
-    *request.last_mut().unwrap() = "no".into();
+    *request.last_mut().ok_or("non-empty verify request")? = "no".into();
     assert!(parse(&request).is_err());
     let mut request = verify();
     let index = request
         .iter()
         .position(|value| value == "--expected-event-revision")
-        .unwrap();
+        .ok_or("expected-event-revision flag")?;
     request[index + 1] = format!("sha256:{}", "0".repeat(64)).into();
     assert!(parse(&request).is_err());
     let mut request = verify();
     request[6] = "event:recorded:outside-profile".into();
     assert!(parse(&request).is_err());
+    Ok(())
 }
 
 #[test]
@@ -163,14 +168,15 @@ fn every_exposed_budget_is_positive_bounded_unsigned_decimal() {
 }
 
 #[test]
-fn immutable_read_allowances_do_not_grant_native_replay_authority() {
+fn immutable_read_allowances_do_not_grant_native_replay_authority()
+-> Result<(), Box<dyn std::error::Error>> {
     for (key, maximum) in [
         ("--max-read-bytes", 4_u64 * 1024 * 1024 * 1024),
         ("--max-read-objects", 4_000_000),
     ] {
         let mut request = args("read");
         request.extend([key.into(), maximum.to_string().into()]);
-        let parsed = parse(&request).unwrap();
+        let parsed = parse(&request)?;
         assert!(parsed.pins.is_none());
         let admitted = if key == "--max-read-bytes" {
             parsed.read_limits.max_read_bytes
@@ -178,30 +184,36 @@ fn immutable_read_allowances_do_not_grant_native_replay_authority() {
             parsed.read_limits.max_read_objects
         };
         assert_eq!(admitted as u64, maximum);
-        *request.last_mut().unwrap() = (maximum + 1).to_string().into();
+        *request.last_mut().ok_or("non-empty read request")? = (maximum + 1).to_string().into();
         assert!(parse(&request).is_err());
         let mut request = verify();
         request.extend([key.into(), "1".into()]);
         assert!(parse(&request).is_err());
     }
+    Ok(())
 }
 
 #[cfg(unix)]
 #[test]
-fn root_and_export_paths_preserve_os_bytes_without_lossy_conversion() {
+fn root_and_export_paths_preserve_os_bytes_without_lossy_conversion()
+-> Result<(), Box<dyn std::error::Error>> {
     use std::os::unix::ffi::OsStringExt;
     let root = OsString::from_vec(b"/fss-root-\xff".to_vec());
     let event = OsString::from_vec(b"/fss-output-\xfe".to_vec());
     let mut request = args("read");
     request[2] = root.clone();
     request.extend(["--event-out".into(), event.clone()]);
-    let parsed = parse(&request).unwrap();
+    let parsed = parse(&request)?;
     assert_eq!(parsed.root.as_os_str(), root.as_os_str());
-    assert_eq!(parsed.event_out.unwrap().as_os_str(), event.as_os_str());
+    assert_eq!(
+        parsed.event_out.ok_or("parsed event_out")?.as_os_str(),
+        event.as_os_str()
+    );
+    Ok(())
 }
 
 #[test]
-fn output_interruptions_have_a_finite_retry_budget() {
+fn output_interruptions_have_a_finite_retry_budget() -> Result<(), Box<dyn std::error::Error>> {
     struct InterruptedOutput {
         remaining: usize,
         bytes: Vec<u8>,
@@ -223,17 +235,21 @@ fn output_interruptions_have_a_finite_retry_budget() {
         remaining: 8,
         bytes: Vec::new(),
     };
-    emit(&mut recoverable, b"complete output").unwrap();
+    emit(&mut recoverable, b"complete output")?;
     assert_eq!(recoverable.bytes, b"complete output");
     let mut repeated = InterruptedOutput {
         remaining: 9,
         bytes: Vec::new(),
     };
     assert_eq!(
-        emit(&mut repeated, b"no output").unwrap_err().kind(),
+        emit(&mut repeated, b"no output")
+            .err()
+            .ok_or("expected interrupted emit failure")?
+            .kind(),
         io::ErrorKind::Interrupted
     );
     assert!(repeated.bytes.is_empty());
+    Ok(())
 }
 
 #[test]

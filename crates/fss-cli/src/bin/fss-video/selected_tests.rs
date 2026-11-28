@@ -256,10 +256,12 @@ fn frame(output: u64, source: usize) -> TestFrame {
 fn metadata(frame: &TestFrame) -> (u64, [u32; 2]) {
     (frame.output, frame.dimensions)
 }
-fn refusal<T>(result: Result<T>) -> Box<RecordedDecodeError> {
+fn refusal<T>(result: Result<T>) -> Result<Box<RecordedDecodeError>> {
     match result {
-        Ok(_) => panic!("expected refusal"),
-        Err(error) => error.downcast().expect("native error preserved"),
+        Ok(_) => Err("expected refusal".into()),
+        Err(error) => error
+            .downcast()
+            .map_err(|_| "native error preserved".into()),
     }
 }
 
@@ -292,17 +294,22 @@ fn late_error_after_chosen_output_never_returns_a_publishable_frame() {
         RecordedDecodeError::InvalidReceipt,
     ] {
         let mut steps = [Ok(Some(frame(0, 0))), Err(error.into())].into_iter();
+        let extra_poll = Cell::new(false);
         assert!(
             drain(
                 3,
                 0,
                 256,
                 16,
-                || steps.next().expect("no poll after error"),
+                || steps.next().unwrap_or_else(|| {
+                    extra_poll.set(true);
+                    Err(RecordedDecodeError::InvalidReceipt.into())
+                }),
                 metadata
             )
             .is_err()
         );
+        assert!(!extra_poll.get(), "no poll after error");
         assert!(steps.next().is_none());
     }
 }
@@ -315,37 +322,39 @@ fn rasl_omissions_do_not_substitute_a_missing_display_position() -> Result<()> {
     assert_eq!(chosen.frame.source, 2);
     let mut frames = [frame(0, 0), frame(1, 2)].into_iter();
     assert!(matches!(
-        *refusal(drain(3, 2, 256, 16, || Ok(frames.next()), metadata)),
+        *refusal(drain(3, 2, 256, 16, || Ok(frames.next()), metadata))?,
         RecordedDecodeError::Unavailable
     ));
     Ok(())
 }
 
 #[test]
-fn duplicate_unordered_or_extra_display_frames_are_refused() {
+fn duplicate_unordered_or_extra_display_frames_are_refused() -> Result<()> {
     for outputs in [[0, 0], [1, 0]] {
         let mut frames = outputs.into_iter().map(|i| frame(i, i as usize));
         assert!(matches!(
-            *refusal(drain(2, 0, 256, 16, || Ok(frames.next()), metadata)),
+            *refusal(drain(2, 0, 256, 16, || Ok(frames.next()), metadata))?,
             RecordedDecodeError::InvalidReceipt
         ));
     }
     let mut frames = [frame(0, 0), frame(1, 1)].into_iter();
     assert!(matches!(
-        *refusal(drain(1, 0, 256, 16, || Ok(frames.next()), metadata)),
+        *refusal(drain(1, 0, 256, 16, || Ok(frames.next()), metadata))?,
         RecordedDecodeError::Limit
     ));
+    Ok(())
 }
 
 #[test]
-fn unselected_oversize_frame_refuses_without_widening_the_pixel_cap() {
+fn unselected_oversize_frame_refuses_without_widening_the_pixel_cap() -> Result<()> {
     let mut large = frame(1, 1);
     large.dimensions = [17, 16];
     let mut frames = [frame(0, 0), large].into_iter();
     assert!(matches!(
-        *refusal(drain(2, 0, 256, 32, || Ok(frames.next()), metadata)),
+        *refusal(drain(2, 0, 256, 32, || Ok(frames.next()), metadata))?,
         RecordedDecodeError::Limit
     ));
+    Ok(())
 }
 
 #[test]

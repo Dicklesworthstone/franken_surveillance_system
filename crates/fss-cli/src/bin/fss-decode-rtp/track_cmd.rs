@@ -561,7 +561,7 @@ mod tests {
         out.extend(extra.iter().map(|value| OsString::from(*value)));
         out
     }
-    fn valid<'a>(digest: &'a str) -> Vec<&'a str> {
+    fn valid(digest: &str) -> Vec<&str> {
         vec![
             "--custody",
             "current",
@@ -590,7 +590,9 @@ mod tests {
             "--report-out",
         ] {
             let filtered: Vec<_> = required
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .filter(|pair| pair[0] != key)
                 .flatten()
                 .copied()

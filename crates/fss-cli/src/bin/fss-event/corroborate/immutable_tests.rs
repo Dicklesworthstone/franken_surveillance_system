@@ -1,8 +1,7 @@
 #![forbid(unsafe_code)]
 //! Two-camera corroboration remains available without acquiring the active capture publisher.
 
-#[path = "../../../../../fss-reference/tests/cascade_support/mod.rs"]
-mod support;
+use crate::cascade_support as support;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -227,7 +226,9 @@ fn active_writer_previews_preserve_native_mjpeg_avc_hevc_and_screened_reports() 
     approval.insert(0, "corroborate".into());
     let options = crate::parse(&approval)?.ok_or("corroborate unexpectedly parsed as help")?;
     let mut output = Vec::new();
-    let refused = crate::run(options, &mut output).expect_err("approval bypassed active publisher");
+    let refused = crate::run(options, &mut output)
+        .err()
+        .ok_or("approval bypassed active publisher")?;
     assert!(matches!(
         refused.downcast_ref::<fss_reference::ReferenceError>(),
         Some(fss_reference::ReferenceError::DeploymentLocked { .. })

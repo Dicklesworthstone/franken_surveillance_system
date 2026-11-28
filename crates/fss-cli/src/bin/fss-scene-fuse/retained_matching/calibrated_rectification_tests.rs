@@ -34,7 +34,7 @@ fn jpeg(camera: usize, exposure: usize) -> Test<Vec<u8>> {
         .collect::<Vec<_>>();
     assert_eq!(digits.len() % 2, 0);
     let mut bytes = Vec::with_capacity(digits.len() / 2);
-    for pair in digits.chunks_exact(2) {
+    for pair in digits.as_chunks::<2>().0 {
         bytes.push(u8::from_str_radix(std::str::from_utf8(pair)?, 16)?);
     }
     assert_eq!(h(&bytes).to_text(), RAW_DIGESTS[camera]);
@@ -598,7 +598,9 @@ fn a_genuinely_adopted_folded_lens_is_refused_before_original_jpeg_decode() -> T
         [-1., 0., 0.]
     );
     let mut stdout = Vec::new();
-    let error = execute(&f.base.options, &mut stdout).expect_err("folded native lens must refuse");
+    let error = execute(&f.base.options, &mut stdout)
+        .err()
+        .ok_or("folded native lens must refuse")?;
     assert_eq!(error.code, "ERR-SCENE-FUSION-INPUT-001");
     assert_eq!(
         error.detail,

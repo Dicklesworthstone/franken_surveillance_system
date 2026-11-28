@@ -584,10 +584,9 @@ mod tests {
     }
 
     #[test]
-    fn policy_package_and_execution_are_explicit_before_any_io() {
-        let parsed = parse(&request())
-            .expect("valid explicit request")
-            .expect("request");
+    fn policy_package_and_execution_are_explicit_before_any_io()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let parsed = parse(&request())?.ok_or("request")?;
         assert_eq!(parsed.request.plan.policy.threshold().to_bits(), 0x3c23d70a);
         assert_eq!(parsed.request.plan.policy.generation(), 1);
         for required in [
@@ -607,14 +606,16 @@ mod tests {
             let index = args
                 .iter()
                 .position(|v| v == required)
-                .expect("required flag");
+                .ok_or("required flag")?;
             args.drain(index..index + 2);
             assert!(parse(&args).is_err(), "missing {required} accepted");
         }
+        Ok(())
     }
 
     #[test]
-    fn malformed_or_ambiguous_activity_configuration_is_refused() {
+    fn malformed_or_ambiguous_activity_configuration_is_refused()
+    -> Result<(), Box<dyn std::error::Error>> {
         for (key, bad) in [
             ("--policy-generation", "0"),
             ("--threshold-bits", "0.01"),
@@ -631,7 +632,7 @@ mod tests {
             ("--job", "job:\ninvalid"),
         ] {
             let mut args = request();
-            let index = args.iter().position(|v| v == key).expect("flag");
+            let index = args.iter().position(|v| v == key).ok_or("flag")?;
             args[index + 1] = bad.into();
             assert!(parse(&args).is_err(), "{key}={bad} accepted");
         }
@@ -646,5 +647,6 @@ mod tests {
             assert!(parse(&args).is_err());
         }
         assert!(parse(&["--help".into(), "extra".into()]).is_err());
+        Ok(())
     }
 }

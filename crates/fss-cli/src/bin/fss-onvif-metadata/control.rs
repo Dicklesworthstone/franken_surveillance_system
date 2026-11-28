@@ -1048,7 +1048,8 @@ mod tests {
     }
 
     #[test]
-    fn created_recovery_requires_exact_raw_custody_and_explicit_local_approval() {
+    fn created_recovery_requires_exact_raw_custody_and_explicit_local_approval()
+    -> Result<(), Box<dyn std::error::Error>> {
         let identity = ContentDigest::sha256(b"raw-create-outcome").to_text();
         let root = ContentDigest::sha256(b"raw-create-root").to_text();
         let valid = args(&[
@@ -1078,7 +1079,7 @@ mod tests {
             "--recover",
         ] {
             let mut changed = vec![valid[0].clone()];
-            for pair in valid[1..].chunks_exact(2) {
+            for pair in valid[1..].as_chunks::<2>().0 {
                 if pair[0] != missing {
                     changed.extend_from_slice(pair);
                 }
@@ -1101,7 +1102,7 @@ mod tests {
             let index = changed
                 .iter()
                 .position(|argument| argument == flag)
-                .unwrap();
+                .ok_or("test flag missing")?;
             changed[index + 1] = value.into();
             assert!(parse_cold(&changed).is_err(), "accepted {flag} {value}");
         }
@@ -1127,16 +1128,15 @@ mod tests {
         let index = changed
             .iter()
             .position(|argument| argument == "--expected-root")
-            .unwrap();
+            .ok_or("expected-root flag missing")?;
         changed[index + 1] = ContentDigest::sha256(b"different-root").to_text().into();
-        assert_ne!(
-            parse_cold(&valid).unwrap().approval,
-            parse_cold(&changed).unwrap().approval
-        );
+        assert_ne!(parse_cold(&valid)?.approval, parse_cold(&changed)?.approval);
+        Ok(())
     }
 
     #[test]
-    fn reconciliation_requires_exact_terminal_custody_and_fresh_local_approval() {
+    fn reconciliation_requires_exact_terminal_custody_and_fresh_local_approval()
+    -> Result<(), Box<dyn std::error::Error>> {
         let hash = ContentDigest::sha256(b"terminal").to_text();
         let valid = args(&[
             "reconcile-operation",
@@ -1172,7 +1172,7 @@ mod tests {
             "--reconcile",
         ] {
             let mut changed = vec![valid[0].clone()];
-            for pair in valid[1..].chunks_exact(2) {
+            for pair in valid[1..].as_chunks::<2>().0 {
                 if pair[0] != missing {
                     changed.extend_from_slice(pair);
                 }
@@ -1186,9 +1186,10 @@ mod tests {
             ("--reconcile", "no"),
         ] {
             let mut changed = valid.clone();
-            let Some(index) = changed.iter().position(|argument| argument == flag) else {
-                panic!("test flag missing");
-            };
+            let index = changed
+                .iter()
+                .position(|argument| argument == flag)
+                .ok_or("test flag missing")?;
             changed[index + 1] = value.into();
             assert!(parse_cold(&changed).is_err(), "accepted {flag} {value}");
         }
@@ -1205,6 +1206,7 @@ mod tests {
                 "accepted network/secret field {flag}"
             );
         }
+        Ok(())
     }
 
     #[test]

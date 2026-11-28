@@ -32,6 +32,9 @@ mod source_mode;
 mod timing;
 
 #[cfg(test)]
+#[path = "../../../fss-reference/tests/hevc_recording_support/mod.rs"]
+mod hevc_recording_support;
+#[cfg(test)]
 #[path = "fss-capture-rtsp/plan_mode_tests.rs"]
 mod plan_mode_tests;
 

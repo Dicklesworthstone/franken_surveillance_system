@@ -662,11 +662,11 @@ mod tests {
 
     fn stream_args() -> Vec<OsString> {
         let mut input = args();
-        let frames = input
-            .iter()
-            .position(|value| value == "--frames")
-            .expect("fixture frames");
-        input[frames + 1] = "170".into();
+        let found = input.iter().position(|value| value == "--frames");
+        assert!(found.is_some(), "missing fixture --frames");
+        if let Some(frames) = found {
+            input[frames + 1] = "170".into();
+        }
         input.extend(
             [
                 "--stream-sentinel",
@@ -684,11 +684,11 @@ mod tests {
     }
 
     fn replace(input: &mut [OsString], key: &str, value: &str) {
-        let at = input
-            .iter()
-            .position(|argument| argument == key)
-            .expect("fixture option");
-        input[at + 1] = value.into();
+        let found = input.iter().position(|argument| argument == key);
+        assert!(found.is_some(), "missing fixture option {key}");
+        if let Some(at) = found {
+            input[at + 1] = value.into();
+        }
     }
 
     #[test]

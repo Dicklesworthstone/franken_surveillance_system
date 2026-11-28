@@ -575,7 +575,7 @@ mod tests {
         let args = arguments();
         let first = parse(&args)?.ok_or("missing plan")?;
         let mut reordered = vec![args[0].clone()];
-        for pair in args[1..].chunks_exact(2).rev() {
+        for pair in args[1..].as_chunks::<2>().0.iter().rev() {
             reordered.extend_from_slice(pair);
         }
         assert_eq!(

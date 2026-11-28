@@ -62,19 +62,19 @@ fn args(children: &[Vec<String>]) -> Vec<OsString> {
 }
 
 fn set(child: &mut [String], key: &str, value: &str) {
-    let at = child
-        .iter()
-        .position(|text| text == key)
-        .expect("fixture option");
-    child[at + 1] = value.into();
+    let found = child.iter().position(|text| text == key);
+    assert!(found.is_some(), "missing fixture option {key}");
+    if let Some(at) = found {
+        child[at + 1] = value.into();
+    }
 }
 
 fn omit(child: &mut Vec<String>, key: &str) {
-    let at = child
-        .iter()
-        .position(|text| text == key)
-        .expect("fixture option");
-    child.drain(at..at + 2);
+    let found = child.iter().position(|text| text == key);
+    assert!(found.is_some(), "missing fixture option {key}");
+    if let Some(at) = found {
+        child.drain(at..at + 2);
+    }
 }
 
 fn field<'a>(value: &'a Value, name: &str) -> Test<&'a Value> {

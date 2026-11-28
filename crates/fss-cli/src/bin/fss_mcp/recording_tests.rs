@@ -1452,31 +1452,31 @@ fn utc_sessions_mcp_preserves_each_scope_exact_request_and_native_response() -> 
                 ),
             ] {
                 let mut calls = 0;
+                let mut captured = None;
                 let answer = server
                     .handle_with(&request(&values), |command| {
                         calls += 1;
-                        let FssCommand::RecordingUtcSessionsQuery(actual) = command else {
-                            panic!("MCP session request escaped its native command owner");
-                        };
-                        assert_eq!(actual.root, expected.root);
-                        assert_eq!(actual.archive_root, expected.archive_root);
-                        assert_eq!(actual.request.principal, expected.request.principal);
-                        assert_eq!(
-                            actual.request.expected_anchor,
-                            expected.request.expected_anchor
-                        );
-                        assert_eq!(
-                            actual
-                                .request
-                                .recording
-                                .request_digest(limits)
-                                .expect("valid sessions"),
-                            expected_digest
-                        );
+                        captured = Some(command);
                         (bytes.to_owned(), exit)
                     })
                     .ok_or("missing session response")?;
                 assert_eq!(calls, 1);
+                let FssCommand::RecordingUtcSessionsQuery(actual) =
+                    captured.ok_or("missing captured session command")?
+                else {
+                    return Err("MCP session request escaped its native command owner".into());
+                };
+                assert_eq!(actual.root, expected.root);
+                assert_eq!(actual.archive_root, expected.archive_root);
+                assert_eq!(actual.request.principal, expected.request.principal);
+                assert_eq!(
+                    actual.request.expected_anchor,
+                    expected.request.expected_anchor
+                );
+                assert_eq!(
+                    actual.request.recording.request_digest(limits)?,
+                    expected_digest
+                );
                 assert_eq!(
                     response_text(&answer)?,
                     (bytes.to_owned(), exit != ExitIdentity::SUCCESS)

@@ -304,8 +304,8 @@ impl Fixture {
             original,
         })
     }
-    pub fn target(&self) -> &ReferenceDeployment {
-        self.target.as_ref().expect("fixture target")
+    pub fn target(&self) -> Test<&ReferenceDeployment> {
+        Ok(self.target.as_ref().ok_or("fixture target")?)
     }
     pub fn run(&mut self) -> Test<RtspSelectedWatchReport> {
         Ok(process_rtsp_selections(

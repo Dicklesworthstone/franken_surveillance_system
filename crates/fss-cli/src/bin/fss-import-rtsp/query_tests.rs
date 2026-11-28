@@ -165,11 +165,11 @@ fn query_selection_never_reinterprets_capture_hints_pages_or_gap_modes() {
         "--catalog-root",
     ] {
         let mut missing = args();
-        let index = missing
-            .iter()
-            .position(|arg| arg == key)
-            .expect("fixture option");
-        missing.drain(index..index + 2);
+        let found = missing.iter().position(|arg| arg == key);
+        assert!(found.is_some(), "missing fixture option {key}");
+        if let Some(index) = found {
+            missing.drain(index..index + 2);
+        }
         assert!(QueryOptions::parse(&missing).is_err(), "{key}");
     }
     let mut repeated = args();

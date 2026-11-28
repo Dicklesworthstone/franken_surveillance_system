@@ -349,22 +349,26 @@ fn retained_replay_mcp_needs_source_grant_but_not_an_archive_binding() -> Test {
         values.insert("retained_import", quote(CATALOG));
         values.insert("max_query_read_objects", quote("12345"));
         let mut calls = 0;
+        let mut captured = None;
         let output = ready(false)
             .with_replay_source_verification()
             .handle_with(&request(&values), |command| {
                 calls += 1;
-                let FssCommand::RetainedRecordingReplayQuery(args) = command else {
-                    panic!("retained selector chose external archive");
-                };
-                assert_eq!(args.root, std::path::PathBuf::from("/owner/deployment"));
-                assert_eq!(args.request.import_identity.to_text(), CATALOG);
-                assert_eq!(args.request.replay.replay.codec.as_str(), codec);
-                assert_eq!(args.limits.read.max_read_objects, 12345);
-                assert!(args.verify_replay_source);
+                captured = Some(command);
                 ("{\"retained\":true}".to_owned(), ExitIdentity::SUCCESS)
             })
             .ok_or("missing imported replay response")?;
         assert_eq!(calls, 1);
+        let FssCommand::RetainedRecordingReplayQuery(args) =
+            captured.ok_or("missing captured command")?
+        else {
+            return Err("retained selector chose external archive".into());
+        };
+        assert_eq!(args.root, std::path::PathBuf::from("/owner/deployment"));
+        assert_eq!(args.request.import_identity.to_text(), CATALOG);
+        assert_eq!(args.request.replay.replay.codec.as_str(), codec);
+        assert_eq!(args.limits.read.max_read_objects, 12345);
+        assert!(args.verify_replay_source);
         assert_eq!(
             response_text(&output)?,
             ("{\"retained\":true}".to_owned(), false)

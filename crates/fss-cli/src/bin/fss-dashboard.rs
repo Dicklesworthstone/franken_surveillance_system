@@ -231,9 +231,9 @@ mod tests {
         Options::parse(&args.iter().map(OsString::from).collect::<Vec<_>>())
     }
     #[test]
-    fn demo_and_snapshot_are_explicit_and_pure() {
-        assert!(parse(&["--demo", "--snapshot"]).unwrap().snapshot);
-        assert_eq!(parse(&["--demo", "--port", "0"]).unwrap().port, 0);
+    fn demo_and_snapshot_are_explicit_and_pure() -> Result<(), &'static str> {
+        assert!(parse(&["--demo", "--snapshot"])?.snapshot);
+        assert_eq!(parse(&["--demo", "--port", "0"])?.port, 0);
         for a in [
             vec!["--demo", "--root", "/abs"],
             vec!["--demo", "--allow-local-metadata", "yes"],
@@ -243,6 +243,7 @@ mod tests {
         ] {
             assert!(parse(&a).is_err());
         }
+        Ok(())
     }
     #[test]
     fn unbounded_ambiguous_or_missing_authority_refuses() {
@@ -259,7 +260,7 @@ mod tests {
         }
     }
     #[test]
-    fn frame_authority_requires_scene_and_cannot_hide_in_snapshot() {
+    fn frame_authority_requires_scene_and_cannot_hide_in_snapshot() -> Result<(), &'static str> {
         let base = [
             "--root",
             "/abs",
@@ -272,8 +273,9 @@ mod tests {
         a.extend(["--allow-local-frames", "yes"]);
         assert!(parse(&a).is_err());
         a.extend(["--scene", "/scene.json"]);
-        assert!(parse(&a).unwrap().allow_frames);
+        assert!(parse(&a)?.allow_frames);
         a.push("--snapshot");
         assert!(parse(&a).is_err());
+        Ok(())
     }
 }

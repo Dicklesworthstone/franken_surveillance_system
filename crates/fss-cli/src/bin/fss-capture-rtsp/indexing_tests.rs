@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 //! Native HEVC custody and independent journals, reopened after the former owner retired.
 use super::*;
+use crate::hevc_recording_support as source;
 use fss_cli::json_input::{Value, parse};
 use fss_reference::rtsp::archive_pins::{ArchivePinError, HevcArchivePinJournal};
 use fss_reference::rtsp::recording::hevc::prepare_hevc_recording;
@@ -10,8 +11,6 @@ use fss_reference::rtsp::recording_archive::checkpoint::write_ahead::{
 use std::cell::Cell;
 use std::ffi::OsString;
 use std::sync::atomic::{AtomicU64, Ordering};
-#[path = "../../../../fss-reference/tests/hevc_recording_support/mod.rs"]
-mod source;
 type Test<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 const TIMEOUT: u64 = 30_000_000_000;
 static NEXT: AtomicU64 = AtomicU64::new(0);

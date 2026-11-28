@@ -205,8 +205,9 @@ impl Options {
 mod tests {
     use super::*;
     #[test]
-    fn missing_or_ambiguous_bindings_refuse_before_any_io() {
-        assert!(Options::parse(None, None, vec![]).unwrap().is_none());
+    fn missing_or_ambiguous_bindings_refuse_before_any_io() -> Result<(), Box<dyn std::error::Error>>
+    {
+        assert!(Options::parse(None, None, vec![])?.is_none());
         assert!(
             Options::parse(
                 Some("/tmp/liveness-no-create".into()),
@@ -231,31 +232,30 @@ mod tests {
             )
             .is_err()
         );
+        Ok(())
     }
     #[test]
-    fn out_of_scope_binding_is_rejected_without_creating_the_deployment() {
+    fn out_of_scope_binding_is_rejected_without_creating_the_deployment()
+    -> Result<(), Box<dyn std::error::Error>> {
         let root = std::env::temp_dir().join(format!(
             "fss-liveness-scope-no-create-{}",
             std::process::id()
         ));
         assert!(!root.exists());
         let options = Options::parse(
-            Some(root.to_str().unwrap().to_owned()),
+            Some(root.to_str().ok_or("utf-8 temp dir")?.to_owned()),
             Some("site:test".into()),
             vec!["10.0.0.5=sensor:a".into()],
-        )
-        .unwrap()
-        .unwrap();
-        let config = DiscoverConfig::for_subnets(
-            vec!["192.168.4.0/24".into()],
-            "192.168.4.1".parse().unwrap(),
-        );
-        assert!(
-            options
-                .preflight(&config)
-                .unwrap_err()
-                .contains("inside an authorized subnet")
-        );
+        )?
+        .ok_or("parsed liveness options")?;
+        let config =
+            DiscoverConfig::for_subnets(vec!["192.168.4.0/24".into()], "192.168.4.1".parse()?);
+        let err = options
+            .preflight(&config)
+            .err()
+            .ok_or("out-of-scope binding must be refused")?;
+        assert!(err.contains("inside an authorized subnet"), "{err}");
         assert!(!root.exists());
+        Ok(())
     }
 }

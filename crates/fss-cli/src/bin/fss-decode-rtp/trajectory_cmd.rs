@@ -428,7 +428,12 @@ mod tests {
             }
             for key in required {
                 let mut input = vec![original[0].clone()];
-                for pair in original[1..].chunks_exact(2).filter(|pair| pair[0] != key) {
+                for pair in original[1..]
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .filter(|pair| pair[0] != key)
+                {
                     input.extend_from_slice(pair);
                 }
                 assert!(parse(&input, mode).is_err(), "missing {key}");

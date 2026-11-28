@@ -16,8 +16,7 @@ use std::ffi::OsString;
 use std::io::Write;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-#[path = "../../../../fss-reference/tests/hevc_recording_support/mod.rs"]
-mod source;
+use crate::hevc_recording_support as source;
 
 type Test<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 const TIMEOUT: u64 = 30_000_000_000;

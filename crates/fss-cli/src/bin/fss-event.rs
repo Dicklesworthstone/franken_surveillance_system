@@ -61,6 +61,10 @@ mod supervise;
 #[path = "fss-event/watch.rs"]
 mod watch;
 
+#[cfg(test)]
+#[path = "../../../fss-reference/tests/cascade_support/mod.rs"]
+mod cascade_support;
+
 const HELP: &str = "fss-event <report|prepare|publish|read|verify|watch|corroborate|package-zones|qsr|health|calibrate|calibration|alert|privacy-mask|graph|delete> [options]\n\
   All: --root DIR --site SITE [--principal ID]\n\
   report: --import-id sha256:HEX --runs FILE --interpretation gray|ycbcr\n\

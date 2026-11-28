@@ -48,8 +48,11 @@ fn args() -> Vec<OsString> {
 }
 
 fn set(args: &mut [OsString], key: &str, value: &str) {
-    let index = args.iter().position(|v| v == key).expect("test option") + 1;
-    args[index] = value.into();
+    let found = args.iter().position(|v| v == key);
+    assert!(found.is_some(), "missing test option {key}");
+    if let Some(index) = found {
+        args[index + 1] = value.into();
+    }
 }
 
 fn member<'a>(value: &'a Value, key: &str) -> Test<&'a Value> {
@@ -154,13 +157,20 @@ fn approval_is_order_independent_except_for_connection_order() -> Test {
     let original = args();
     let baseline = Options::parse(&original)?.approval()?;
     let mut pairs = original
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .filter(|p| p[0] != "--binding")
-        .map(<[OsString]>::to_vec)
+        .map(|p| p.to_vec())
         .collect::<Vec<_>>();
     pairs.reverse();
     let mut reordered = pairs.into_iter().flatten().collect::<Vec<_>>();
-    for pair in original.chunks_exact(2).filter(|p| p[0] == "--binding") {
+    for pair in original
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .filter(|p| p[0] == "--binding")
+    {
         reordered.extend_from_slice(pair);
     }
     assert_eq!(Options::parse(&reordered)?.approval()?, baseline);
@@ -185,11 +195,11 @@ fn missing_consent_unknown_modes_and_invalid_sampling_refuse_before_io() {
         "--retain-analysis",
     ] {
         let mut changed = args();
-        let index = changed
-            .iter()
-            .position(|v| v == key)
-            .expect("required option");
-        changed.drain(index..index + 2);
+        let found = changed.iter().position(|v| v == key);
+        assert!(found.is_some(), "missing required option {key}");
+        if let Some(index) = found {
+            changed.drain(index..index + 2);
+        }
         assert!(Options::parse(&changed).is_err(), "{key}");
     }
     for (key, value) in [
