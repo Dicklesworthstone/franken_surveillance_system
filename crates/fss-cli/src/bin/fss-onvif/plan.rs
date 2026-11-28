@@ -604,7 +604,8 @@ mod tests {
     }
 
     #[test]
-    fn unsigned_and_http_digest_approval_bytes_remain_compatible() {
+    fn unsigned_and_http_digest_approval_bytes_remain_compatible()
+    -> Result<(), Box<dyn std::error::Error>> {
         // Independently reconstructed using the pre-UsernameToken canonical
         // field order and big-endian encoding; the first also matches 410a257.
         let golden = [
@@ -663,13 +664,14 @@ mod tests {
                     "127.0.0.1:554",
                 ]);
             }
-            let default = Plan::parse(&arguments(&extra)).unwrap();
-            assert_eq!(default.digest().unwrap().to_text(), expected);
+            let default = Plan::parse(&arguments(&extra))?;
+            assert_eq!(default.digest()?.to_text(), expected);
             extra.extend(["--auth-mode", "http-digest"]);
-            let explicit = Plan::parse(&arguments(&extra)).unwrap();
-            assert_eq!(explicit.digest().unwrap(), default.digest().unwrap());
-            assert_eq!(explicit.preview().unwrap(), default.preview().unwrap());
+            let explicit = Plan::parse(&arguments(&extra))?;
+            assert_eq!(explicit.digest()?, default.digest()?);
+            assert_eq!(explicit.preview()?, default.preview()?);
         }
+        Ok(())
     }
 
     #[test]
@@ -724,23 +726,24 @@ mod tests {
     }
 
     #[test]
-    fn username_token_approval_binds_mode_media_selection_and_clock_policy() {
+    fn username_token_approval_binds_mode_media_selection_and_clock_policy()
+    -> Result<(), Box<dyn std::error::Error>> {
         let base = [
             "--auth-mode",
             "username-token",
             "--credential-file",
             "/tmp/fss-onvif-credentials",
         ];
-        let plan = Plan::parse(&arguments(&base)).unwrap();
-        let approval = plan.digest().unwrap();
+        let plan = Plan::parse(&arguments(&base))?;
+        let approval = plan.digest()?;
         assert!(plan.uses_username_token());
         assert_eq!(plan.schema(), "fss.onvif_operator_plan.v3");
         assert_eq!(plan.max_http_exchanges(), 3);
         assert!(matches!(
-            plan.config(approval).unwrap().auth,
+            plan.config(approval)?.auth,
             Some(AuthenticationConfig::UsernameTokenDigest)
         ));
-        let preview = plan.preview().unwrap();
+        let preview = plan.preview()?;
         for field in [
             "\"clock_bootstrap\":\"unsigned-GetSystemDateAndTime\"",
             "\"created_time_source\":\"camera-utc-plus-owned-monotonic\"",
@@ -765,15 +768,13 @@ mod tests {
             "/tmp/fss-onvif-credentials",
             "--auth-realm",
             "camera",
-        ]))
-        .unwrap()
-        .digest()
-        .unwrap();
+        ]))?
+        .digest()?;
         assert_ne!(approval, digest);
         let mut options = base.to_vec();
         options.extend(["--media-version", "media2"]);
-        let media2 = Plan::parse(&arguments(&options)).unwrap();
-        assert_ne!(media2.digest().unwrap(), approval);
+        let media2 = Plan::parse(&arguments(&options))?;
+        assert_ne!(media2.digest()?, approval);
         assert_eq!(media2.schema(), "fss.onvif_operator_plan.v3");
         options.extend([
             "--profile",
@@ -783,23 +784,25 @@ mod tests {
             "--rtsp-authority",
             "127.0.0.1:554",
         ]);
-        let selection = Plan::parse(&arguments(&options)).unwrap();
-        assert_ne!(selection.digest().unwrap(), media2.digest().unwrap());
+        let selection = Plan::parse(&arguments(&options))?;
+        assert_ne!(selection.digest()?, media2.digest()?);
         assert_eq!(selection.max_http_exchanges(), 4);
-        let mut alternate = Plan::parse(&arguments(&base)).unwrap();
+        let mut alternate = Plan::parse(&arguments(&base))?;
         alternate.auth = Some(OnvifAuthPlan::UsernameTokenDigest {
             credential_file: PathBuf::from("/tmp/fss-other-credentials"),
         });
-        assert_ne!(alternate.digest().unwrap(), approval);
+        assert_ne!(alternate.digest()?, approval);
         let mut stale = base.to_vec();
         let digest_text = digest.to_text();
         stale.extend(["--approve", &digest_text]);
-        let stale = Plan::parse(&arguments(&stale)).unwrap();
-        assert_ne!(stale.approval, Some(stale.digest().unwrap()));
+        let stale = Plan::parse(&arguments(&stale))?;
+        assert_ne!(stale.approval, Some(stale.digest()?));
+        Ok(())
     }
 
     #[test]
-    fn media1_approval_is_compatible_and_media2_requires_a_distinct_approval() {
+    fn media1_approval_is_compatible_and_media2_requires_a_distinct_approval()
+    -> Result<(), Box<dyn std::error::Error>> {
         let mut args: Vec<_> = [
             "--peer",
             "127.0.0.1:8080",
@@ -819,32 +822,22 @@ mod tests {
         .into_iter()
         .map(OsString::from)
         .collect();
-        let default = Plan::parse(&args).unwrap();
+        let default = Plan::parse(&args)?;
         // Retained from the original Media1 binary at commit 410a257.
         let original = "sha256:208bbac9cd0f816ff3bc6c0c1ee922bc846cf09b5cae30ac1ca97615d1824060";
-        assert_eq!(default.digest().unwrap().to_text(), original);
+        assert_eq!(default.digest()?.to_text(), original);
         args.extend([OsString::from("--media-version"), OsString::from("media1")]);
+        assert_eq!(Plan::parse(&args)?.digest()?, default.digest()?);
+        *args.last_mut().ok_or("media-version value")? = OsString::from("media2");
+        let media2 = Plan::parse(&args)?;
+        assert_ne!(media2.digest()?, default.digest()?);
         assert_eq!(
-            Plan::parse(&args).unwrap().digest().unwrap(),
-            default.digest().unwrap()
-        );
-        *args.last_mut().unwrap() = OsString::from("media2");
-        let media2 = Plan::parse(&args).unwrap();
-        assert_ne!(media2.digest().unwrap(), default.digest().unwrap());
-        assert_eq!(
-            media2
-                .config(media2.digest().unwrap())
-                .unwrap()
-                .media_version,
+            media2.config(media2.digest()?)?.media_version,
             MediaVersion::Media2
         );
-        assert!(
-            media2
-                .preview()
-                .unwrap()
-                .contains("\"media_version\":\"media2\"")
-        );
-        *args.last_mut().unwrap() = OsString::from("auto");
+        assert!(media2.preview()?.contains("\"media_version\":\"media2\""));
+        *args.last_mut().ok_or("media-version value")? = OsString::from("auto");
         assert!(Plan::parse(&args).is_err());
+        Ok(())
     }
 }

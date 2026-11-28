@@ -534,6 +534,15 @@ mod tests {
     use super::*;
     use fss_tuya::sim::{HomebaseSim, SimConfig};
 
+    type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     fn base_args() -> Vec<OsString> {
         [
             "--root",
@@ -548,21 +557,25 @@ mod tests {
     }
 
     #[test]
-    fn parses_minimal_args() {
-        let o = parse(&base_args()).unwrap();
+    fn parses_minimal_args() -> Test {
+        let o = parse(&base_args())?;
         assert_eq!(o.secs, 5);
         assert!(o.owner_authorized);
         assert!(!o.root.as_os_str().is_empty());
+        Ok(())
     }
 
     #[test]
-    fn refuses_missing_owner_attestation() {
+    fn refuses_missing_owner_attestation() -> Test {
         let args: Vec<OsString> = ["--root", "/tmp/root", "--cfg", "/tmp/c.json"]
             .into_iter()
             .map(OsString::from)
             .collect();
-        let e = parse(&args).unwrap_err();
+        let e = parse(&args)
+            .err()
+            .ok_or("missing owner-authorized accepted")?;
         assert!(e.contains("owner-authorized"), "{e}");
+        Ok(())
     }
 
     #[test]
@@ -572,13 +585,14 @@ mod tests {
     }
 
     #[test]
-    fn refuses_missing_root() {
+    fn refuses_missing_root() -> Test {
         let args: Vec<OsString> = ["--cfg", "/tmp/c.json", "--owner-authorized"]
             .into_iter()
             .map(OsString::from)
             .collect();
-        let e = parse(&args).unwrap_err();
+        let e = parse(&args).err().ok_or("missing root accepted")?;
         assert!(e.contains("root"), "{e}");
+        Ok(())
     }
 
     #[test]
@@ -607,8 +621,8 @@ mod tests {
     }
 
     #[test]
-    fn hex16_roundtrip_and_rejects() {
-        let b = parse_hex16("00112233445566778899aabbccddeeff").unwrap();
+    fn hex16_roundtrip_and_rejects() -> Test {
+        let b = parse_hex16("00112233445566778899aabbccddeeff").ok_or("valid hex16")?;
         assert_eq!(
             b,
             [
@@ -619,6 +633,7 @@ mod tests {
         assert!(parse_hex16("00112233445566778899aabbccddeef").is_none());
         assert!(parse_hex16("zz112233445566778899aabbccddeeff").is_none());
         assert_eq!(parse_hex16("0x00112233445566778899aabbccddeeff"), Some(b));
+        Ok(())
     }
 
     #[test]
@@ -654,14 +669,13 @@ mod tests {
     /// End-to-end: the real pump over a real 127.0.0.1 TCP socket against the
     /// oracle-simulated homebase must negotiate and read the sim's live dps.
     #[test]
-    fn loopback_negotiates_and_reads_dps() {
+    fn loopback_negotiates_and_reads_dps() -> Test {
         let key = SimConfig::test_key();
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = std::thread::spawn(move || {
-            let (mut sock, _) = listener.accept().unwrap();
-            sock.set_read_timeout(Some(Duration::from_millis(100)))
-                .unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+        let server = std::thread::spawn(move || -> io::Result<bool> {
+            let (mut sock, _) = listener.accept()?;
+            sock.set_read_timeout(Some(Duration::from_millis(100)))?;
             let mut sim = HomebaseSim::new(SimConfig::v35_homebase());
             let mut buf: Vec<u8> = Vec::new();
             let mut tmp = [0u8; 8192];
@@ -678,18 +692,16 @@ mod tests {
                     let responses = sim.handle(&frame);
                     for r in responses {
                         if sock.write_all(&r).is_err() {
-                            return sim.is_established();
+                            return Ok(sim.is_established());
                         }
                     }
                 }
             }
-            sim.is_established()
+            Ok(sim.is_established())
         });
         let outcome = {
-            let mut stream = TcpStream::connect(addr).unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_millis(100)))
-                .unwrap();
+            let mut stream = TcpStream::connect(addr)?;
+            stream.set_read_timeout(Some(Duration::from_millis(100)))?;
             pump(&mut stream, key, Proto::V35, Duration::from_secs(3))
         };
         assert!(
@@ -723,22 +735,22 @@ mod tests {
         );
         let root = std::env::temp_dir().join(format!("fss-tuya-seal-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
+        let _cleanup = Cleanup(root.clone());
         let authority = ContextAuthority::new_root(RootAuthoritySpec {
             trace_id: "trace:aosu-seal-test".to_owned(),
-            operation_id: OperationId::parse("op:aosu-seal-test:01").unwrap(),
+            operation_id: OperationId::parse("op:aosu-seal-test:01")?,
             principal: "operator:lab".to_owned(),
             capabilities: vec![ADP_REPLAY_ROW_ID.to_owned()],
             deadline: None,
             priority: 10,
-            budgets: BudgetVector::builder().bytes(1u64 << 30).build().unwrap(),
+            budgets: BudgetVector::builder().bytes(1u64 << 30).build()?,
             privacy_scope: "privacy:owner-authorized-lan".into(),
             retention_scope: "retention:existing-deployment-policy".into(),
             anchor_universe: ContentDigest::sha256(SITE.as_bytes()),
             generation: 1,
-        })
-        .unwrap();
-        let cx = ReplayCx::from_context_authority(&authority, &root).unwrap();
-        let mut deployment = ReferenceDeployment::open(&root, SITE, &cx).unwrap();
+        })?;
+        let cx = ReplayCx::from_context_authority(&authority, &root)?;
+        let mut deployment = ReferenceDeployment::open(&root, SITE, &cx)?;
         let mut mapper = TuyaEventMapper::new(TuyaMapperConfig {
             site_lineage: SITE.to_owned(),
             homebase_id: "h2e".to_owned(),
@@ -750,15 +762,11 @@ mod tests {
             let observed = CaptureInterval::new(
                 TimestampNs(*observed_ns as i128),
                 TimestampNs(*observed_ns as i128),
-            )
-            .unwrap();
-            mapper
-                .map_device_state("fsssimhomebase00", dps, observed)
-                .unwrap();
+            )?;
+            mapper.map_device_state("fsssimhomebase00", dps, observed)?;
         }
-        let seal = mapper.seal_to_deployment(&mut deployment, &cx).unwrap();
+        let seal = mapper.seal_to_deployment(&mut deployment, &cx)?;
         cx.drain_and_finalize();
-        let _ = std::fs::remove_dir_all(&root);
         assert!(
             seal.batches_committed >= 1,
             "the committed dps must seal into the deployment"
@@ -766,12 +774,13 @@ mod tests {
         assert!(!seal.batch_ids.is_empty());
         assert!(seal.payloads_staged >= 1);
         let committed = mapper.ledger().batches()[0].deltas[0].payload_digest;
-        let text = String::from_utf8_lossy(mapper.custody(&committed).unwrap());
+        let text = String::from_utf8_lossy(mapper.custody(&committed).ok_or("missing custody")?);
         assert!(text.contains("armed_away"), "raw dps preserved: {text}");
         assert!(text.contains("\"ground_truth\":false"), "{text}");
         assert!(
-            server.join().unwrap(),
+            server.join().map_err(|_| "tuya sim thread panicked")??,
             "sim must have established a session"
         );
+        Ok(())
     }
 }

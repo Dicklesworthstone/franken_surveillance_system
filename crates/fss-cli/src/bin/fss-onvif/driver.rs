@@ -354,7 +354,9 @@ pub(super) fn execute(plan: &Plan) -> Result<String, &'static str> {
             let observation = super::recorder::observe(recording, &config, &owner, approval)?;
             let file_digest = ContentDigest::sha256(observation.bytes.as_bytes());
             if let Some(lease) = &credentials {
-                lease.revalidate(&check).map_err(|error| secret_error(error).code())?;
+                lease
+                    .revalidate(&check)
+                    .map_err(|error| secret_error(error).code())?;
             }
             output.write(observation.bytes.as_bytes(), &|| scope.output())?;
             return Ok(observation.result(approval, file_digest));
@@ -395,7 +397,9 @@ mod tests {
     use fss_reference::rtsp::authentication::DigestCredentials;
     use std::ffi::OsString;
 
-    fn plan(media: &str, profile: Option<&str>) -> Plan {
+    type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+    fn plan(media: &str, profile: Option<&str>) -> Test<Plan> {
         let mut args = vec![
             "--peer",
             "127.0.0.1:8080",
@@ -428,44 +432,45 @@ mod tests {
                 "127.0.0.1:554",
             ]);
         }
-        Plan::parse(&args.into_iter().map(OsString::from).collect::<Vec<_>>()).unwrap()
+        Ok(Plan::parse(
+            &args.into_iter().map(OsString::from).collect::<Vec<_>>(),
+        )?)
     }
 
-    fn route(plan: &Plan, path: &str) -> HttpRoute {
-        HttpRoute::new(
+    fn route(plan: &Plan, path: &str) -> Test<HttpRoute> {
+        Ok(HttpRoute::new(
             plan.peer,
             &plan.authority,
             path,
             plan.generation,
-            plan.digest().unwrap(),
-        )
-        .unwrap()
+            plan.digest()?,
+        )?)
     }
 
     #[test]
-    fn token_owner_admits_only_exact_media_operations_and_selected_profile() {
+    fn token_owner_admits_only_exact_media_operations_and_selected_profile() -> Test {
         for media in ["media1", "media2"] {
-            let plan = plan(media, Some("selected-profile"));
-            let device = route(&plan, &plan.device_path);
-            let service = route(&plan, "/onvif/media_service");
+            let plan = plan(media, Some("selected-profile"))?;
+            let device = route(&plan, &plan.device_path)?;
+            let service = route(&plan, "/onvif/media_service")?;
             let (discovery, profiles, selected, other_discovery, other_profiles, other_selected) =
                 if media == "media1" {
                     (
                         wire::get_capabilities_request(),
                         wire::get_profiles_request(),
-                        wire::get_stream_uri_request("selected-profile").unwrap(),
+                        wire::get_stream_uri_request("selected-profile")?,
                         wire::get_services_request(),
                         wire::get_media2_profiles_request(),
-                        wire::get_media2_stream_uri_request("selected-profile").unwrap(),
+                        wire::get_media2_stream_uri_request("selected-profile")?,
                     )
                 } else {
                     (
                         wire::get_services_request(),
                         wire::get_media2_profiles_request(),
-                        wire::get_media2_stream_uri_request("selected-profile").unwrap(),
+                        wire::get_media2_stream_uri_request("selected-profile")?,
                         wire::get_capabilities_request(),
                         wire::get_profiles_request(),
-                        wire::get_stream_uri_request("selected-profile").unwrap(),
+                        wire::get_stream_uri_request("selected-profile")?,
                     )
                 };
             assert!(username_token_request_matches(&plan, &device, &discovery));
@@ -476,36 +481,37 @@ mod tests {
                 other_discovery,
                 other_profiles,
                 other_selected,
-                wire::get_stream_uri_request("different-profile").unwrap(),
-                wire::get_media2_stream_uri_request("different-profile").unwrap(),
-                wire::get_snapshot_uri_request("selected-profile").unwrap(),
+                wire::get_stream_uri_request("different-profile")?,
+                wire::get_media2_stream_uri_request("different-profile")?,
+                wire::get_snapshot_uri_request("selected-profile")?,
                 wire::get_system_date_and_time_request(),
             ] {
                 assert!(!username_token_request_matches(&plan, &device, &refused));
                 assert!(!username_token_request_matches(&plan, &service, &refused));
             }
             let token = UsernameToken::new(
-                &DigestCredentials::new("fixture-user", "fixture-password").unwrap(),
+                &DigestCredentials::new("fixture-user", "fixture-password")?,
                 [7; 16],
-                UtcDateTime::new(2026, 10, 21, 12, 0, 0).unwrap(),
+                UtcDateTime::new(2026, 10, 21, 12, 0, 0)?,
             );
-            let already_signed = profiles.with_username_token(&token).unwrap();
+            let already_signed = profiles.with_username_token(&token)?;
             assert!(!username_token_request_matches(
                 &plan,
                 &service,
                 &already_signed
             ));
         }
+        Ok(())
     }
 
     #[test]
-    fn token_owner_refuses_stream_selection_without_a_profile_or_auth_mode() {
+    fn token_owner_refuses_stream_selection_without_a_profile_or_auth_mode() -> Test {
         for media in ["media1", "media2"] {
-            let mut plan = plan(media, None);
-            let service = route(&plan, "/onvif/media_service");
+            let mut plan = plan(media, None)?;
+            let service = route(&plan, "/onvif/media_service")?;
             for request in [
-                wire::get_stream_uri_request("main").unwrap(),
-                wire::get_media2_stream_uri_request("main").unwrap(),
+                wire::get_stream_uri_request("main")?,
+                wire::get_media2_stream_uri_request("main")?,
             ] {
                 assert!(!username_token_request_matches(&plan, &service, &request));
             }
@@ -521,6 +527,7 @@ mod tests {
                 &wire::get_media2_profiles_request()
             ));
         }
+        Ok(())
     }
 
     #[test]

@@ -9,6 +9,8 @@ use fss_reference::http_reconnect_history::ReconnectHistoryPin;
 
 use super::plan::Options;
 
+type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
 fn digest(byte: u8) -> String {
     ContentDigest::sha256(&[byte]).to_text()
 }
@@ -63,7 +65,12 @@ fn args() -> Vec<OsString> {
 }
 
 fn replace(args: &mut Vec<OsString>, key: &str, value: &str) {
-    if let Some(pair) = args.chunks_exact_mut(2).find(|pair| pair[0] == key) {
+    if let Some(pair) = args
+        .as_chunks_mut::<2>()
+        .0
+        .iter_mut()
+        .find(|pair| pair[0] == key)
+    {
         pair[1] = value.into();
     } else {
         args.extend([key.into(), value.into()]);
@@ -71,10 +78,10 @@ fn replace(args: &mut Vec<OsString>, key: &str, value: &str) {
 }
 
 #[test]
-fn pure_parent_preview_binds_model_route_capture_and_full_analysis_reservation() {
+fn pure_parent_preview_binds_model_route_capture_and_full_analysis_reservation() -> Test {
     let original = args();
-    let plan = Options::parse(&original).unwrap();
-    let preview = plan.preview().unwrap();
+    let plan = Options::parse(&original)?;
+    let preview = plan.preview()?;
     assert!(preview.contains("\"format\":\"fss.http_capture_sentinel.v1\""));
     assert!(
         preview.contains("\"history_selection\":\"exact_typed_settled_prefix_from_this_capture\"")
@@ -86,16 +93,18 @@ fn pure_parent_preview_binds_model_route_capture_and_full_analysis_reservation()
     assert!(plan.approve.is_none());
     assert!(plan.capture.approve.is_none());
     assert!(plan.analysis.approve.is_none());
-    assert_ne!(plan.approval().unwrap(), plan.capture.approval());
-    assert_ne!(plan.approval().unwrap(), plan.analysis.approval().unwrap());
-    let mut reordered: Vec<_> = original.chunks_exact(2).map(<[OsString]>::to_vec).collect();
+    assert_ne!(plan.approval()?, plan.capture.approval());
+    assert_ne!(plan.approval()?, plan.analysis.approval()?);
+    let mut reordered: Vec<_> = original
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| pair.to_vec())
+        .collect();
     reordered.sort_by(|left, right| left[0].cmp(&right[0]));
     assert_eq!(
-        Options::parse(&reordered.into_iter().flatten().collect::<Vec<_>>())
-            .unwrap()
-            .approval()
-            .unwrap(),
-        plan.approval().unwrap()
+        Options::parse(&reordered.into_iter().flatten().collect::<Vec<_>>())?.approval()?,
+        plan.approval()?
     );
     for (key, value) in [
         ("--target", "/other"),
@@ -113,16 +122,17 @@ fn pure_parent_preview_binds_model_route_capture_and_full_analysis_reservation()
         let mut changed = original.clone();
         replace(&mut changed, key, value);
         assert_ne!(
-            Options::parse(&changed).unwrap().approval().unwrap(),
-            plan.approval().unwrap(),
+            Options::parse(&changed)?.approval()?,
+            plan.approval()?,
             "{key}"
         );
     }
+    Ok(())
 }
 
 #[test]
-fn native_capture_approval_cannot_authorize_parent_model_or_source_work() {
-    let mut plan = Options::parse(&args()).unwrap();
+fn native_capture_approval_cannot_authorize_parent_model_or_source_work() -> Test {
+    let mut plan = Options::parse(&args())?;
     plan.approve = Some(plan.capture.approval());
     let mut output = Vec::new();
     assert_eq!(
@@ -131,16 +141,17 @@ fn native_capture_approval_cannot_authorize_parent_model_or_source_work() {
     );
     assert!(output.is_empty());
     // These deliberately absent resources are never consulted by an unapproved operation.
-    plan.approve = Some(plan.analysis.approval().unwrap());
+    plan.approve = Some(plan.analysis.approval()?);
     assert_eq!(
         super::driver::execute(&mut plan, &mut output),
         Err(super::AUTHORITY)
     );
     assert!(output.is_empty());
+    Ok(())
 }
 
 #[test]
-fn declared_bindings_and_analysis_capacity_must_cover_every_reserved_generation() {
+fn declared_bindings_and_analysis_capacity_must_cover_every_reserved_generation() -> Test {
     for (key, value) in [
         (
             "--binding",
@@ -167,21 +178,22 @@ fn declared_bindings_and_analysis_capacity_must_cover_every_reserved_generation(
     let index = missing
         .iter()
         .position(|value| value == "--binding")
-        .unwrap();
+        .ok_or("missing --binding")?;
     missing.drain(index..index + 2);
     assert!(Options::parse(&missing).is_err());
+    Ok(())
 }
 
 #[test]
-fn exact_typed_history_selects_only_started_bindings_without_refilling_any_ceiling() {
-    let plan = Options::parse(&args()).unwrap();
-    let outer = plan.approval().unwrap();
+fn exact_typed_history_selects_only_started_bindings_without_refilling_any_ceiling() -> Test {
+    let plan = Options::parse(&args())?;
+    let outer = plan.approval()?;
     let pin = ReconnectHistoryPin {
         session: plan.capture.approval(),
         root: ContentDigest::sha256(b"actual source-closed history"),
         connections: 1,
     };
-    let (resolved, argv) = plan.resolve(pin).unwrap();
+    let (resolved, argv) = plan.resolve(pin)?;
     assert_eq!(resolved.plan.history, pin);
     assert_eq!(resolved.plan.bindings.len(), 1);
     assert_eq!(resolved.plan.bindings[0].generation, 7);
@@ -217,10 +229,9 @@ fn exact_typed_history_selects_only_started_bindings_without_refilling_any_ceili
     assert!(!argv.iter().any(|word| word == "--approve-import"));
     let parsed = super::analysis_plan::Options::parse(
         &argv[1..].iter().map(OsString::from).collect::<Vec<_>>(),
-    )
-    .unwrap();
-    assert_eq!(parsed.approval().unwrap(), resolved.approval().unwrap());
-    assert_eq!(plan.approval().unwrap(), outer);
+    )?;
+    assert_eq!(parsed.approval()?, resolved.approval()?);
+    assert_eq!(plan.approval()?, outer);
     assert!(
         plan.resolve(ReconnectHistoryPin {
             connections: 0,
@@ -242,11 +253,12 @@ fn exact_typed_history_selects_only_started_bindings_without_refilling_any_ceili
         })
         .is_err()
     );
+    Ok(())
 }
 
 #[test]
-fn complete_parent_row_refuses_oversized_or_failed_output() {
-    let mut plan = Options::parse(&args()).unwrap();
+fn complete_parent_row_refuses_oversized_or_failed_output() -> Test {
+    let mut plan = Options::parse(&args())?;
     plan.analysis.limits.maximum_report_bytes = 1024;
     let mut output = Vec::new();
     assert_eq!(
@@ -272,29 +284,30 @@ fn complete_parent_row_refuses_oversized_or_failed_output() {
         super::emit(&plan, &mut Broken, "analysis_failed", "{}".into()),
         Err(super::OUTPUT)
     );
+    Ok(())
 }
 
-fn prefix_args() -> Vec<OsString> {
+fn prefix_args() -> Test<Vec<OsString>> {
     let mut args = args();
     replace(&mut args, "--generations", "7");
     let second = args
         .iter()
         .position(|value| value == "9,sensor:camera,stream:camera,10000000000,0,0,25")
-        .unwrap();
+        .ok_or("missing second binding")?;
     args.drain(second - 1..=second);
     replace(&mut args, "--stop-after-frames", "4");
     replace(&mut args, "--max-frames", "8");
     replace(&mut args, "--max-frames-per-generation", "8");
     replace(&mut args, "--max-output-bytes", "4096");
-    args
+    Ok(args)
 }
 
 #[test]
-fn requested_prefix_is_a_distinct_approved_single_generation_selection() {
-    let original = prefix_args();
-    let options = Options::parse_prefix(&original).unwrap();
+fn requested_prefix_is_a_distinct_approved_single_generation_selection() -> Test {
+    let original = prefix_args()?;
+    let options = Options::parse_prefix(&original)?;
     assert_eq!(options.prefix_frames, Some(4));
-    let preview = options.preview().unwrap();
+    let preview = options.preview()?;
     assert!(preview.contains("\"format\":\"fss.http_prefix_capture_sentinel.v1\""));
     assert!(preview.contains("requested_frame_prefix_without_ended_history"));
     assert!(Options::parse(&original).is_err());
@@ -310,8 +323,8 @@ fn requested_prefix_is_a_distinct_approved_single_generation_selection() {
     let mut changed = original.clone();
     replace(&mut changed, "--stop-after-frames", "3");
     assert_ne!(
-        Options::parse_prefix(&changed).unwrap().approval().unwrap(),
-        options.approval().unwrap()
+        Options::parse_prefix(&changed)?.approval()?,
+        options.approval()?
     );
     let mut excessive = original.clone();
     replace(&mut excessive, "--sentinel-max-inferences", "65");
@@ -323,22 +336,23 @@ fn requested_prefix_is_a_distinct_approved_single_generation_selection() {
     let index = without
         .iter()
         .position(|value| value == "--stop-after-frames")
-        .unwrap();
+        .ok_or("missing --stop-after-frames")?;
     without.drain(index..index + 2);
     assert!(Options::parse_prefix(&without).is_err());
-    let mut unapproved = Options::parse_prefix(&original).unwrap();
+    let mut unapproved = Options::parse_prefix(&original)?;
     unapproved.approve = Some(unapproved.capture.approval());
     assert_eq!(
         super::driver::execute(&mut unapproved, &mut Vec::new()),
         Err(super::AUTHORITY)
     );
+    Ok(())
 }
 
 #[test]
-fn prefix_continuations_preserve_exact_original_selection_and_native_model_output_cap() {
+fn prefix_continuations_preserve_exact_original_selection_and_native_model_output_cap() -> Test {
     use fss_codec_mjpeg::stream::StreamBasis;
     use fss_reference::ingest::http_archive::{HttpWirePin, HttpWireScope};
-    let options = Options::parse_prefix(&prefix_args()).unwrap();
+    let options = Options::parse_prefix(&prefix_args()?)?;
     let scope = HttpWireScope {
         stream: StreamBasis {
             source: options.capture.source.bytes(),
@@ -348,22 +362,18 @@ fn prefix_continuations_preserve_exact_original_selection_and_native_model_outpu
         retention_evidence: options.capture.retention_evidence.bytes(),
     };
     let pin = HttpWirePin {
-        scope: scope.digest().unwrap(),
+        scope: scope.digest()?,
         head: ContentDigest::sha256(b"original prefix"),
         reads: 2,
         bytes: 8192,
     };
-    let plan = options.prefix_plan(pin).unwrap();
-    let args = super::prefix_continuation::import(&options, &plan.import).unwrap();
+    let plan = options.prefix_plan(pin)?;
+    let args = super::prefix_continuation::import(&options, &plan.import)?;
     let parsed = super::import_plan::Options::parse(
         &args[1..].iter().map(OsString::from).collect::<Vec<_>>(),
-    )
-    .unwrap();
-    assert_eq!(
-        parsed.request.digest().unwrap(),
-        plan.import.digest().unwrap()
-    );
-    assert_eq!(parsed.approve, Some(parsed.approval().unwrap()));
+    )?;
+    assert_eq!(parsed.request.digest()?, plan.import.digest()?);
+    assert_eq!(parsed.approve, Some(parsed.approval()?));
     assert_eq!(
         parsed.request.max_frames, 8,
         "all bounded read-ahead remains importable"
@@ -373,17 +383,16 @@ fn prefix_continuations_preserve_exact_original_selection_and_native_model_outpu
         "only acknowledged original frames enter sampling"
     );
     let identity = ContentDigest::sha256(b"actual retained import");
-    let analysis = super::prefix_continuation::analyze(&options, identity).unwrap();
+    let analysis = super::prefix_continuation::analyze(&options, identity)?;
     let replay = super::continuation::replay(
         &options.analysis,
         ContentDigest::sha256(b"actual retained report"),
-    )
-    .unwrap();
+    )?;
     for args in [&analysis, &replay] {
         let position = args
             .iter()
             .position(|word| word == "--max-output-bytes")
-            .unwrap();
+            .ok_or("missing --max-output-bytes")?;
         assert_eq!(args[position + 1], "4096");
     }
     for (key, value) in [
@@ -392,7 +401,11 @@ fn prefix_continuations_preserve_exact_original_selection_and_native_model_outpu
         ("--retain", "yes"),
         ("--stream-sentinel", "yes"),
     ] {
-        let position = analysis.iter().position(|word| word == key).unwrap();
+        let position = analysis
+            .iter()
+            .position(|word| word == key)
+            .ok_or("missing continuation argument")?;
         assert_eq!(analysis[position + 1], value);
     }
+    Ok(())
 }

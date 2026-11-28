@@ -471,16 +471,18 @@ mod tests {
     }
 
     /// A minimal one-shot loopback HTTP server: serves `body` once, then closes.
-    fn serve_loopback(body: Vec<u8>, status: &'static str, port_tx: std::sync::mpsc::Sender<u16>) {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        port_tx.send(port).unwrap();
-        for stream in listener.incoming() {
-            let mut s = match stream {
-                Ok(s) => s,
-                Err(_) => break,
-            };
-            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    fn serve_loopback(
+        body: Vec<u8>,
+        status: &'static str,
+        port_tx: std::sync::mpsc::Sender<u16>,
+    ) -> std::io::Result<()> {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let port = listener.local_addr()?.port();
+        if port_tx.send(port).is_err() {
+            return Ok(());
+        }
+        if let Ok((mut s, _)) = listener.accept() {
+            s.set_read_timeout(Some(Duration::from_secs(5)))?;
             let mut req = [0u8; 4096];
             let _ = s.read(&mut req);
             let resp = format!(
@@ -490,29 +492,30 @@ mod tests {
             let _ = s.write_all(resp.as_bytes());
             let _ = s.write_all(&body);
             let _ = s.flush();
-            break;
         }
+        Ok(())
     }
 
     #[test]
-    fn parse_url_splits_host_port_path_query() {
+    fn parse_url_splits_host_port_path_query() -> Test {
         let (host, port, path, query) = parse_url(
             "http://192.168.5.211:9000/bucket/clip.mjpeg?X-Amz-Signature=abc&X-Amz-Expires=600",
-        )
-        .unwrap();
+        )?;
         assert_eq!(host, "192.168.5.211");
         assert_eq!(port, 9000);
         assert_eq!(path, "/bucket/clip.mjpeg");
         assert_eq!(query, "X-Amz-Signature=abc&X-Amz-Expires=600");
+        Ok(())
     }
 
     #[test]
-    fn parse_url_defaults_port_and_no_query() {
-        let (host, port, path, query) = parse_url("http://nas.local/footage/a.mp4").unwrap();
+    fn parse_url_defaults_port_and_no_query() -> Test {
+        let (host, port, path, query) = parse_url("http://nas.local/footage/a.mp4")?;
         assert_eq!(host, "nas.local");
         assert_eq!(port, 80);
         assert_eq!(path, "/footage/a.mp4");
         assert!(query.is_empty());
+        Ok(())
     }
 
     #[test]
@@ -523,36 +526,43 @@ mod tests {
     }
 
     #[test]
-    fn http_get_fetches_bounded_body() {
+    fn http_get_fetches_bounded_body() -> Test {
         let body = b"hello nas object".to_vec();
         let expected = body.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         let t = std::thread::spawn(move || serve_loopback(body, "200 OK", tx));
-        let port = rx.recv().unwrap();
-        let got = http_get("127.0.0.1", port, "/o.bin", 1024).unwrap();
+        let port = rx.recv()?;
+        let got = http_get("127.0.0.1", port, "/o.bin", 1024)?;
         assert_eq!(got, expected);
-        t.join().unwrap();
+        t.join().map_err(|_| "loopback server panicked")??;
+        Ok(())
     }
 
     #[test]
-    fn http_get_enforces_max_bytes() {
+    fn http_get_enforces_max_bytes() -> Test {
         let body = vec![0u8; 4096];
         let (tx, rx) = std::sync::mpsc::channel();
         let t = std::thread::spawn(move || serve_loopback(body, "200 OK", tx));
-        let port = rx.recv().unwrap();
-        let err = http_get("127.0.0.1", port, "/big.bin", 16).unwrap_err();
+        let port = rx.recv()?;
+        let err = http_get("127.0.0.1", port, "/big.bin", 16)
+            .err()
+            .ok_or("oversized body accepted")?;
         assert!(err.contains("exceeds"), "{err}");
-        t.join().unwrap();
+        t.join().map_err(|_| "loopback server panicked")??;
+        Ok(())
     }
 
     #[test]
-    fn http_get_refuses_non_200() {
+    fn http_get_refuses_non_200() -> Test {
         let (tx, rx) = std::sync::mpsc::channel();
         let t = std::thread::spawn(move || serve_loopback(b"nope".to_vec(), "404 Not Found", tx));
-        let port = rx.recv().unwrap();
-        let err = http_get("127.0.0.1", port, "/missing", 1024).unwrap_err();
+        let port = rx.recv()?;
+        let err = http_get("127.0.0.1", port, "/missing", 1024)
+            .err()
+            .ok_or("non-200 status accepted")?;
         assert!(err.contains("404"), "{err}");
-        t.join().unwrap();
+        t.join().map_err(|_| "loopback server panicked")??;
+        Ok(())
     }
 
     #[test]
@@ -594,7 +604,7 @@ mod tests {
             max_source_bytes: DEFAULT_MAX_SOURCE_BYTES,
         };
         let report = run(&opts)?;
-        t.join().map_err(|_| "loopback server panicked")?;
+        t.join().map_err(|_| "loopback server panicked")??;
         let parsed = fss_cli::json_input::parse(&report)?;
         let fields = parsed.object().ok_or("report object")?;
         assert_eq!(

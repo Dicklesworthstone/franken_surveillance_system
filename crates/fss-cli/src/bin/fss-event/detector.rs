@@ -292,6 +292,8 @@ fn join_fusion(native: &str, advice: &str) -> Result<String, EventFusionError> {
 mod fusion_tests {
     use super::*;
 
+    type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
     fn values(extra: &[(&str, &str)]) -> Vec<(String, String)> {
         let digest = ContentDigest::sha256(b"profile fixture").to_text();
         let mut values = vec![
@@ -307,18 +309,17 @@ mod fusion_tests {
         values
     }
 
-    fn calibrated() -> DetectorOptions {
+    fn calibrated() -> Test<DetectorOptions> {
         let digest = ContentDigest::sha256(b"profile fixture").to_text();
-        parse(&values(&[
+        Ok(parse(&values(&[
             ("--fusion-profile", "profile.json"),
             ("--fusion-digest", &digest),
-        ]))
-        .unwrap()
-        .unwrap()
+        ]))?
+        .ok_or("calibrated detector options")?)
     }
 
     #[test]
-    fn fusion_profile_requires_both_pins_and_a_detector() {
+    fn fusion_profile_requires_both_pins_and_a_detector() -> Test {
         for extra in [
             vec![("--fusion-profile", "profile.json")],
             vec![("--fusion-digest", "bad")],
@@ -333,52 +334,70 @@ mod fusion_tests {
             ]))
             .is_err()
         );
-        assert!(calibrated().fusion.is_some());
-        assert!(parse(&values(&[])).unwrap().unwrap().fusion.is_none());
-        assert!(parse(&[]).unwrap().is_none());
+        assert!(calibrated()?.fusion.is_some());
+        assert!(
+            parse(&values(&[]))?
+                .ok_or("plain detector options")?
+                .fusion
+                .is_none()
+        );
+        assert!(parse(&[])?.is_none());
+        Ok(())
     }
 
     #[test]
-    fn fusion_refuses_unsupported_modes_and_authority_changes() {
-        let options = calibrated();
+    fn fusion_refuses_unsupported_modes_and_authority_changes() -> Test {
+        let options = calibrated()?;
         assert!(check_fusion_mode(Some(&options), true, false).is_ok());
         assert!(check_fusion_mode(Some(&options), false, false).is_err());
         assert!(check_fusion_mode(Some(&options), true, true).is_err());
-        let plain = parse(&values(&[])).unwrap().unwrap();
+        let plain = parse(&values(&[]))?.ok_or("plain detector options")?;
         assert!(check_fusion_mode(Some(&plain), false, true).is_ok());
         assert!(check_fusion_mode(None, false, true).is_ok());
+        Ok(())
     }
 
     #[test]
-    fn fusion_join_preserves_native_fields_and_complete_advice() {
+    fn fusion_join_preserves_native_fields_and_complete_advice() -> Test {
         assert_eq!(
             join_fusion(
                 r#"{"proposal":"original","coverage":{"state":"gap"}}"#,
                 r#"{"effect_authority":false,"candidates":[]}"#,
             )
-            .unwrap(),
+            .map_err(|error| format!("{error:?}"))?,
             r#"{"proposal":"original","coverage":{"state":"gap"},"calibrated_class_advice":{"effect_authority":false,"candidates":[]}}"#,
         );
         assert_eq!(
-            join_fusion("{}", "{}").unwrap(),
+            join_fusion("{}", "{}").map_err(|error| format!("{error:?}"))?,
             r#"{"calibrated_class_advice":{}}"#,
         );
         assert_eq!(join_fusion("[]", "{}"), Err(EventFusionError::Evidence));
         let original = "old bytes\n".to_owned();
-        assert_eq!(with_fusion(original.clone(), None).unwrap(), original);
+        assert_eq!(
+            with_fusion(original.clone(), None).map_err(|error| format!("{error:?}"))?,
+            original
+        );
+        Ok(())
     }
 
     #[test]
-    fn fusion_join_prices_the_whole_report_including_newline() {
-        let fixed = join_fusion("{}", "{}").unwrap().len() + 1;
+    fn fusion_join_prices_the_whole_report_including_newline() -> Test {
+        let fixed = join_fusion("{}", "{}")
+            .map_err(|error| format!("{error:?}"))?
+            .len()
+            + 1;
         let advice = format!("{{{}}}", " ".repeat(MAX_REPORT_BYTES - fixed));
         assert_eq!(
-            join_fusion("{}", &advice).unwrap().len() + 1,
+            join_fusion("{}", &advice)
+                .map_err(|error| format!("{error:?}"))?
+                .len()
+                + 1,
             MAX_REPORT_BYTES
         );
         assert_eq!(
             join_fusion("{}", &(advice + " ")),
             Err(EventFusionError::Limit),
         );
+        Ok(())
     }
 }

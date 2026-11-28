@@ -572,6 +572,8 @@ mod tests {
     use super::*;
     use std::ffi::OsString;
 
+    type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
     const PIN: &str = "sha256:1111111111111111111111111111111111111111111111111111111111111111";
     const ZERO: &str = "sha256:0000000000000000000000000000000000000000000000000000000000000000";
 
@@ -617,36 +619,38 @@ mod tests {
         .map(OsString::from)
         .collect()
     }
-    fn replace(args: &mut [OsString], key: &str, value: &str) {
+    fn replace(args: &mut [OsString], key: &str, value: &str) -> Test {
         let at = args
             .iter()
             .position(|arg| arg == key)
-            .expect("fixture option");
+            .ok_or("fixture option")?;
         args[at + 1] = value.into();
+        Ok(())
     }
-    fn remove(args: &mut Vec<OsString>, key: &str) {
+    fn remove(args: &mut Vec<OsString>, key: &str) -> Test {
         let at = args
             .iter()
             .position(|arg| arg == key)
-            .expect("fixture option");
+            .ok_or("fixture option")?;
         args.drain(at..at + 2);
+        Ok(())
     }
     fn append(args: &mut Vec<OsString>, key: &str, value: &str) {
         args.push(key.into());
         args.push(value.into());
     }
-    fn parse_command(args: &[OsString]) -> Action {
+    fn parse_command(args: &[OsString]) -> Test<Action> {
         let options = super::super::parse(args)
-            .expect("admitted complete localization command")
-            .expect("localization action, not help");
+            .map_err(|(code, msg)| format!("{code}: {msg}"))?
+            .ok_or("localization action, not help")?;
         let super::super::Action::Localize(action) = options.action else {
-            panic!("localize must dispatch to retained twin localization");
+            return Err("localize must dispatch to retained twin localization".into());
         };
-        *action
+        Ok(*action)
     }
-    fn raw_arguments() -> Vec<OsString> {
+    fn raw_arguments() -> Test<Vec<OsString>> {
         let mut args = arguments();
-        replace(&mut args, "--image-mode", "raw");
+        replace(&mut args, "--image-mode", "raw")?;
         for (key, value) in [
             ("--source-camera", "96,96,80,80,48,48"),
             ("--distortion", "brown,-0.1,0.001,0.0001,0.001,-0.001"),
@@ -656,12 +660,12 @@ mod tests {
         ] {
             append(&mut args, key, value);
         }
-        args
+        Ok(args)
     }
 
     #[test]
-    fn complete_pinhole_command_dispatches_exact_retained_source_and_owner_pins() {
-        let action = parse_command(&arguments());
+    fn complete_pinhole_command_dispatches_exact_retained_source_and_owner_pins() -> Test {
+        let action = parse_command(&arguments())?;
         assert_eq!(action.identity().bytes(), [0x11; 32]);
         assert_eq!(action.segment, 2);
         assert_eq!((action.first, action.count), (None, None));
@@ -673,14 +677,12 @@ mod tests {
         assert_eq!(action.report, PathBuf::from("pose.json"));
         assert!(action.receipt.is_none());
         let RecordedImageMode::Pinhole(camera) = action.image else {
-            panic!("explicit pinhole image mode");
+            return Err("explicit pinhole image mode".into());
         };
         assert_eq!(camera.intrinsics.dimensions(), [96, 96]);
         assert_eq!(camera.image_domain, [0x11; 32]);
-        let RecordedLocalizationSource::Jpeg(request) =
-            source(&action, "mjpeg").expect("JPEG selection")
-        else {
-            panic!("JPEG source must use native retained JPEG decoding");
+        let RecordedLocalizationSource::Jpeg(request) = source(&action, "mjpeg")? else {
+            return Err("JPEG source must use native retained JPEG decoding".into());
         };
         assert_eq!(request.import_identity, action.identity());
         assert_eq!(request.segment_index, 2);
@@ -690,7 +692,7 @@ mod tests {
         assert!(source(&action, "hevc").is_err());
         for required in ["--image-mode", "--image-domain", "--camera", "--report-out"] {
             let mut args = arguments();
-            remove(&mut args, required);
+            remove(&mut args, required)?;
             assert!(super::super::parse(&args).is_err(), "missing {required}");
         }
         for (key, value) in [
@@ -707,13 +709,14 @@ mod tests {
                 "{key} requires explicit raw mode"
             );
         }
+        Ok(())
     }
 
     #[test]
-    fn raw_command_requires_a_complete_lens_model_and_declared_sample_range() {
-        let action = parse_command(&raw_arguments());
+    fn raw_command_requires_a_complete_lens_model_and_declared_sample_range() -> Test {
+        let action = parse_command(&raw_arguments()?)?;
         let RecordedImageMode::Raw(spec) = action.image else {
-            panic!("explicit raw image mode");
+            return Err("explicit raw image mode".into());
         };
         assert_eq!(spec.source.dimensions(), [96, 96]);
         assert_eq!(spec.target.dimensions(), [96, 96]);
@@ -731,15 +734,15 @@ mod tests {
             "--calibration-sha256",
             "--luma-range",
         ] {
-            let mut args = raw_arguments();
-            remove(&mut args, required);
+            let mut args = raw_arguments()?;
+            remove(&mut args, required)?;
             assert!(super::super::parse(&args).is_err(), "missing {required}");
         }
-        let mut args = raw_arguments();
-        replace(&mut args, "--distortion", "fisheye,0,0,0,0");
-        replace(&mut args, "--luma-range", "video");
-        let RecordedImageMode::Raw(spec) = parse_command(&args).image else {
-            panic!("raw image mode");
+        let mut args = raw_arguments()?;
+        replace(&mut args, "--distortion", "fisheye,0,0,0,0")?;
+        replace(&mut args, "--luma-range", "video")?;
+        let RecordedImageMode::Raw(spec) = parse_command(&args)?.image else {
+            return Err("raw image mode".into());
         };
         assert_eq!(spec.range, LumaRange::Video);
         assert!(matches!(
@@ -748,10 +751,11 @@ mod tests {
                 coefficients: [0.0, 0.0, 0.0, 0.0]
             }
         ));
+        Ok(())
     }
 
     #[test]
-    fn bounded_video_ranges_are_explicit_containing_and_codec_specific() {
+    fn bounded_video_ranges_are_explicit_containing_and_codec_specific() -> Test {
         for (first, count) in [
             (Some("0"), None),
             (None, Some("3")),
@@ -773,7 +777,7 @@ mod tests {
             );
         }
         let mut overflow = arguments();
-        replace(&mut overflow, "--segment", &usize::MAX.to_string());
+        replace(&mut overflow, "--segment", &usize::MAX.to_string())?;
         append(&mut overflow, "--range-start", &usize::MAX.to_string());
         append(&mut overflow, "--range-count", "1");
         assert!(
@@ -782,10 +786,10 @@ mod tests {
         );
 
         let mut args = arguments();
-        replace(&mut args, "--interpretation", "ycbcr");
+        replace(&mut args, "--interpretation", "ycbcr")?;
         append(&mut args, "--range-start", "1");
         append(&mut args, "--range-count", "2");
-        let action = parse_command(&args);
+        let action = parse_command(&args)?;
         assert_eq!(
             (action.first, action.count, action.segment),
             (Some(1), Some(2), 2)
@@ -795,10 +799,9 @@ mod tests {
             "JPEG cannot ignore video range bounds"
         );
         for format in ["annexb", "mp4avc", "mkvavc"] {
-            let RecordedLocalizationSource::H264 { request, segment } =
-                source(&action, format).expect("AVC range dispatch")
+            let RecordedLocalizationSource::H264 { request, segment } = source(&action, format)?
             else {
-                panic!("AVC decoder");
+                return Err("AVC decoder".into());
             };
             assert_eq!(
                 (request.first_segment, request.segment_count, segment),
@@ -808,10 +811,9 @@ mod tests {
             assert_eq!(request.interpretation, ComponentInterpretation::YCbCr);
         }
         for format in ["hevc", "mp4hevc", "mkvhevc"] {
-            let RecordedLocalizationSource::H265 { request, segment } =
-                source(&action, format).expect("HEVC range dispatch")
+            let RecordedLocalizationSource::H265 { request, segment } = source(&action, format)?
             else {
-                panic!("HEVC decoder");
+                return Err("HEVC decoder".into());
             };
             assert_eq!(
                 (request.first_segment, request.segment_count, segment),
@@ -820,10 +822,11 @@ mod tests {
             assert_eq!(request.import_identity, action.identity());
         }
         assert!(source(&action, "unknown").is_err());
+        Ok(())
     }
 
     #[test]
-    fn malformed_cameras_lens_models_and_unpinned_map_identities_are_refused() {
+    fn malformed_cameras_lens_models_and_unpinned_map_identities_are_refused() -> Test {
         for invalid in [
             "0,96,80,80,48,48",
             "4097,96,80,80,48,48",
@@ -833,7 +836,7 @@ mod tests {
             "96,96,80,80,48",
         ] {
             let mut args = arguments();
-            replace(&mut args, "--camera", invalid);
+            replace(&mut args, "--camera", invalid)?;
             assert!(super::super::parse(&args).is_err(), "camera {invalid}");
         }
         for key in [
@@ -845,7 +848,7 @@ mod tests {
         ] {
             for invalid in [ZERO, "sha256:bad", "unknown:1111"] {
                 let mut args = arguments();
-                replace(&mut args, key, invalid);
+                replace(&mut args, key, invalid)?;
                 assert!(super::super::parse(&args).is_err(), "{key} {invalid}");
             }
         }
@@ -859,9 +862,10 @@ mod tests {
             ("--distortion", "fisheye,0,0,0,NaN"),
             ("--distortion", "automatic"),
         ] {
-            let mut args = raw_arguments();
-            replace(&mut args, key, invalid);
+            let mut args = raw_arguments()?;
+            replace(&mut args, key, invalid)?;
             assert!(super::super::parse(&args).is_err(), "{key} {invalid}");
         }
+        Ok(())
     }
 }
