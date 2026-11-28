@@ -760,11 +760,11 @@ mod tests {
     }
 
     #[test]
-    fn yi_recipe_is_sd_card_class_d() {
+    fn yi_recipe_is_sd_card_class_d() -> Result<(), Box<dyn std::error::Error>> {
         let registry = RecipeRegistry::new();
-        let Some(yi) = registry.get(CameraFamily::Yi) else {
-            return;
-        };
+        let yi = registry
+            .get(CameraFamily::Yi)
+            .ok_or("Yi family recipe missing")?;
         assert_eq!(yi.friction_class(), FrictionClass::DSdCardOnce);
         assert_eq!(yi.transport(), Transport::SdImage);
         assert!(!yi.software_wireless());
@@ -780,14 +780,15 @@ mod tests {
         );
         assert!(yi.data_lane() == DataLane::OnvifT);
         assert!(yi.brick_recovery().is_some());
+        Ok(())
     }
 
     #[test]
-    fn openipc_is_wireless_network_flash() {
+    fn openipc_is_wireless_network_flash() -> Result<(), Box<dyn std::error::Error>> {
         let registry = RecipeRegistry::new();
-        let Some(openipc) = registry.get(CameraFamily::OpenIPCClassA) else {
-            return;
-        };
+        let openipc = registry
+            .get(CameraFamily::OpenIPCClassA)
+            .ok_or("OpenIPCClassA family recipe missing")?;
         assert_eq!(openipc.friction_class(), FrictionClass::AOpenByDesign);
         assert_eq!(openipc.transport(), Transport::NetworkUpdate);
         assert!(openipc.software_wireless());
@@ -798,27 +799,28 @@ mod tests {
                 .any(|s| s.kind() == StepKind::NetworkFlashOpenipc)
         );
         assert!(!openipc.steps().iter().any(|s| s.is_physical()));
+        Ok(())
     }
 
     #[test]
-    fn wyze_and_aosu_are_locked_software_with_live_data_lanes() {
+    fn wyze_and_aosu_are_locked_software_with_live_data_lanes()
+    -> Result<(), Box<dyn std::error::Error>> {
         let registry = RecipeRegistry::new();
-        let wyze = match registry.get(CameraFamily::WyzeV4) {
-            Some(r) => r,
-            None => return,
-        };
+        let wyze = registry
+            .get(CameraFamily::WyzeV4)
+            .ok_or("WyzeV4 family recipe missing")?;
         assert_eq!(wyze.friction_class(), FrictionClass::FLocked);
         assert_eq!(wyze.transport(), Transport::NetworkUpdate);
         assert!(!wyze.steps().is_empty());
         assert!(wyze.brick_recovery().is_some());
         assert_eq!(wyze.data_lane(), DataLane::TutkNew);
 
-        let aosu = match registry.get(CameraFamily::AosUP1Max) {
-            Some(r) => r,
-            None => return,
-        };
+        let aosu = registry
+            .get(CameraFamily::AosUP1Max)
+            .ok_or("AosUP1Max family recipe missing")?;
         assert_eq!(aosu.data_lane(), DataLane::Tuya35);
         assert!(aosu.prerequisites().contains(&Prerequisite::LocalKey));
+        Ok(())
     }
 
     #[test]

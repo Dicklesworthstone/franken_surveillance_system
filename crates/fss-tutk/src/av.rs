@@ -176,16 +176,18 @@ pub fn build_ack(
 
 /// Build an HL message (16-byte header + payload) with an explicit version
 /// byte. The vendor head is `"HL" | version | 0x00 | cmd u16 | len u16 | 8 zero`.
+/// Payloads longer than `u16::MAX` are clamped so the 16-bit wire length never wraps.
 #[must_use]
 pub fn build_hl_versioned(command_id: u16, version: u8, payload: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(16 + payload.len());
+    let bounded = &payload[..payload.len().min(usize::from(u16::MAX))];
+    let mut out = Vec::with_capacity(16 + bounded.len());
     out.extend_from_slice(b"HL");
     out.push(version);
     out.push(0);
     out.extend_from_slice(&command_id.to_le_bytes());
-    out.extend_from_slice(&(payload.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(bounded.len() as u16).to_le_bytes());
     out.extend_from_slice(&[0; 8]);
-    out.extend_from_slice(payload);
+    out.extend_from_slice(bounded);
     out
 }
 
@@ -488,17 +490,54 @@ pub const MAX_PENDING_FRAMES: usize = 64;
 /// Hard cap on packet fragments admitted for one reassembled AV frame.
 pub const MAX_PACKETS_PER_FRAME: u16 = 1_024;
 
-type ReassemblyEntry = (
-    u16,
-    std::collections::BTreeMap<u16, Vec<u8>>,
-    Option<FrameInfo>,
-);
+/// Hard cap on assembled payload bytes for any single AV frame (4 MiB).
+pub const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
+
+/// Hard cap on aggregate payload bytes retained across all pending frames (8 MiB).
+pub const MAX_PENDING_BYTES: usize = 8 * 1024 * 1024;
+
+const _: () = assert!(MAX_FRAME_BYTES <= MAX_PENDING_BYTES);
+
+/// Typed result of feeding one packet into [`FrameReassembler::push`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReassemblyOutcome {
+    /// Packet header/bounds invalid or conflicting with an in-flight frame; zero state mutated.
+    Rejected,
+    /// Fragment accepted and buffered; frame is not yet complete.
+    Pending {
+        /// Oldest incomplete `(channel, frame_no)` keys evicted to satisfy frame or byte caps.
+        evicted: Vec<(u8, u32)>,
+        /// Whether this fragment replaced an already-buffered `pkt_idx`.
+        duplicate: bool,
+    },
+    /// All fragments for the frame are present and assembled.
+    Complete {
+        /// AV channel id.
+        channel: u8,
+        /// Camera frame number.
+        frame_no: u32,
+        /// Assembled payload bytes.
+        data: Vec<u8>,
+        /// Validated FRAMEINFO trailer if present.
+        frameinfo: Option<FrameInfo>,
+        /// Oldest incomplete `(channel, frame_no)` keys evicted before completion.
+        evicted: Vec<(u8, u32)>,
+    },
+}
+
+struct ReassemblyEntry {
+    pkt_total: u16,
+    parts: std::collections::BTreeMap<u16, Vec<u8>>,
+    bytes: usize,
+    frameinfo: Option<FrameInfo>,
+}
 
 /// Bounded FIFO reassembler for multi-packet AV frames keyed by `(channel, frame_no)`.
 #[derive(Default)]
 pub struct FrameReassembler {
     frames: std::collections::BTreeMap<(u8, u32), ReassemblyEntry>,
     order: std::collections::VecDeque<(u8, u32)>,
+    buffered_bytes: usize,
 }
 
 impl FrameReassembler {
@@ -514,63 +553,179 @@ impl FrameReassembler {
         self.frames.contains_key(&(channel, frame_no))
     }
 
+    /// Aggregate payload bytes currently retained across all incomplete frames.
+    #[must_use]
+    pub fn buffered_bytes(&self) -> usize {
+        self.buffered_bytes
+    }
+
     /// Evicts the oldest incomplete frame in FIFO insertion order, returning its key.
     pub fn evict_oldest(&mut self) -> Option<(u8, u32)> {
         while let Some(oldest) = self.order.pop_front() {
-            if self.frames.remove(&oldest).is_some() {
+            if let Some(entry) = self.frames.remove(&oldest) {
+                self.buffered_bytes = self.buffered_bytes.saturating_sub(entry.bytes);
                 return Some(oldest);
             }
         }
         None
     }
 
-    /// Add one packet; returns `(channel, frame_no, assembled, frameinfo)` when complete.
+    fn evict_oldest_other(&mut self, keep: (u8, u32)) -> Option<(u8, u32)> {
+        while let Some(pos) = self.order.iter().position(|k| *k != keep) {
+            if let Some(oldest) = self.order.remove(pos)
+                && let Some(entry) = self.frames.remove(&oldest)
+            {
+                self.buffered_bytes = self.buffered_bytes.saturating_sub(entry.bytes);
+                return Some(oldest);
+            }
+        }
+        None
+    }
+
+    /// Push one packet and report whether it was rejected, buffered, or completed.
     ///
-    /// Rejects malformed headers (`pkt_total == 0`, `pkt_total > MAX_PACKETS_PER_FRAME`,
-    /// `pkt_idx >= pkt_total`, or conflicting `pkt_total` for an in-flight frame) without
-    /// growing memory, and evicts the oldest incomplete frame before exceeding
-    /// [`MAX_PENDING_FRAMES`].
-    pub fn add(&mut self, info: &AvPacket) -> Option<(u8, u32, Vec<u8>, Option<FrameInfo>)> {
+    /// Malformed headers (`pkt_total == 0`, `pkt_total > MAX_PACKETS_PER_FRAME`,
+    /// `pkt_idx >= pkt_total`), conflicting `pkt_total` for an in-flight frame,
+    /// or payloads that would exceed [`MAX_FRAME_BYTES`] are rejected BEFORE any
+    /// eviction or state mutation.
+    pub fn push(&mut self, info: &AvPacket) -> ReassemblyOutcome {
         if info.pkt_total == 0
             || info.pkt_total > MAX_PACKETS_PER_FRAME
             || info.pkt_idx >= info.pkt_total
+            || info.payload.len() > MAX_FRAME_BYTES
         {
-            return None;
+            return ReassemblyOutcome::Rejected;
         }
         let key = (info.channel, info.frame_no);
-        if !self.frames.contains_key(&key) {
-            while self.frames.len() >= MAX_PENDING_FRAMES {
-                if self.evict_oldest().is_none() {
-                    break;
+        if let Some(existing) = self.frames.get(&key) {
+            if existing.pkt_total != info.pkt_total {
+                return ReassemblyOutcome::Rejected;
+            }
+            let prev_len = existing.parts.get(&info.pkt_idx).map_or(0, Vec::len);
+            let duplicate = existing.parts.contains_key(&info.pkt_idx);
+            let Some(next_frame_bytes) = existing
+                .bytes
+                .checked_sub(prev_len)
+                .and_then(|v| v.checked_add(info.payload.len()))
+            else {
+                return ReassemblyOutcome::Rejected;
+            };
+            if next_frame_bytes > MAX_FRAME_BYTES {
+                return ReassemblyOutcome::Rejected;
+            }
+            let will_complete =
+                !duplicate && existing.parts.len() + 1 == usize::from(info.pkt_total);
+            let mut evicted = Vec::new();
+            if !will_complete {
+                while self
+                    .buffered_bytes
+                    .saturating_sub(prev_len)
+                    .saturating_add(info.payload.len())
+                    > MAX_PENDING_BYTES
+                {
+                    let Some(old) = self.evict_oldest_other(key) else {
+                        break;
+                    };
+                    evicted.push(old);
                 }
             }
-            self.order.push_back(key);
-            self.frames
-                .insert(key, (info.pkt_total, Default::default(), None));
-        }
-        let entry = self.frames.get_mut(&key)?;
-        if entry.0 != info.pkt_total {
-            return None;
-        }
-        entry.1.insert(info.pkt_idx, info.payload.clone());
-        if info.frameinfo.is_some() {
-            entry.2 = info.frameinfo.clone();
-        }
-        let total = entry.0;
-        if entry.1.len() == usize::from(total) && (0..total).all(|i| entry.1.contains_key(&i)) {
-            let mut data = Vec::new();
-            for i in 0..total {
-                if let Some(p) = entry.1.get(&i) {
-                    data.extend_from_slice(p);
+            let Some(entry) = self.frames.get_mut(&key) else {
+                return ReassemblyOutcome::Rejected;
+            };
+            entry.parts.insert(info.pkt_idx, info.payload.clone());
+            entry.bytes = next_frame_bytes;
+            self.buffered_bytes = self
+                .buffered_bytes
+                .saturating_sub(prev_len)
+                .saturating_add(info.payload.len());
+            if info.frameinfo.is_some() {
+                entry.frameinfo = info.frameinfo.clone();
+            }
+            let total = entry.pkt_total;
+            if entry.parts.len() == usize::from(total)
+                && (0..total).all(|i| entry.parts.contains_key(&i))
+            {
+                let Some(removed) = self.frames.remove(&key) else {
+                    return ReassemblyOutcome::Rejected;
+                };
+                self.buffered_bytes = self.buffered_bytes.saturating_sub(removed.bytes);
+                if let Some(pos) = self.order.iter().position(|k| *k == key) {
+                    self.order.remove(pos);
                 }
+                let mut data = Vec::with_capacity(removed.bytes);
+                for i in 0..total {
+                    if let Some(p) = removed.parts.get(&i) {
+                        data.extend_from_slice(p);
+                    }
+                }
+                return ReassemblyOutcome::Complete {
+                    channel: info.channel,
+                    frame_no: info.frame_no,
+                    data,
+                    frameinfo: removed.frameinfo,
+                    evicted,
+                };
             }
-            let (_, _, fi) = self.frames.remove(&key)?;
-            if let Some(pos) = self.order.iter().position(|k| *k == key) {
-                self.order.remove(pos);
-            }
-            return Some((info.channel, info.frame_no, data, fi));
+            return ReassemblyOutcome::Pending { evicted, duplicate };
         }
-        None
+
+        // Fast path: single-packet frame completes immediately without evicting in-flight frames.
+        if info.pkt_total == 1 {
+            return ReassemblyOutcome::Complete {
+                channel: info.channel,
+                frame_no: info.frame_no,
+                data: info.payload.clone(),
+                frameinfo: info.frameinfo.clone(),
+                evicted: Vec::new(),
+            };
+        }
+
+        let mut evicted = Vec::new();
+        while self.frames.len() >= MAX_PENDING_FRAMES
+            || self.buffered_bytes.saturating_add(info.payload.len()) > MAX_PENDING_BYTES
+        {
+            let Some(old) = self.evict_oldest() else {
+                break;
+            };
+            evicted.push(old);
+        }
+        let mut parts = std::collections::BTreeMap::new();
+        let len = info.payload.len();
+        parts.insert(info.pkt_idx, info.payload.clone());
+        self.order.push_back(key);
+        self.frames.insert(
+            key,
+            ReassemblyEntry {
+                pkt_total: info.pkt_total,
+                parts,
+                bytes: len,
+                frameinfo: info.frameinfo.clone(),
+            },
+        );
+        self.buffered_bytes = self.buffered_bytes.saturating_add(len);
+        ReassemblyOutcome::Pending {
+            evicted,
+            duplicate: false,
+        }
+    }
+
+    /// Add one packet; returns `(channel, frame_no, assembled, frameinfo)` when complete.
+    ///
+    /// Rejects malformed headers (`pkt_total == 0`, `pkt_total > MAX_PACKETS_PER_FRAME`,
+    /// `pkt_idx >= pkt_total`, conflicting `pkt_total`, or payloads exceeding
+    /// [`MAX_FRAME_BYTES`]) without growing memory, and evicts the oldest incomplete frames
+    /// before exceeding [`MAX_PENDING_FRAMES`] or [`MAX_PENDING_BYTES`].
+    pub fn add(&mut self, info: &AvPacket) -> Option<(u8, u32, Vec<u8>, Option<FrameInfo>)> {
+        match self.push(info) {
+            ReassemblyOutcome::Complete {
+                channel,
+                frame_no,
+                data,
+                frameinfo,
+                ..
+            } => Some((channel, frame_no, data, frameinfo)),
+            ReassemblyOutcome::Rejected | ReassemblyOutcome::Pending { .. } => None,
+        }
     }
 
     /// Number of incomplete frames pending.
@@ -679,5 +834,76 @@ mod hl_version_tests {
         let done = r.add(&make(10, 2, 1, b"part1"));
         assert!(matches!(done, Some((CHANNEL_I_VIDEO, 10, ref buf, None)) if buf == b"part0part1"));
         assert_eq!(r.pending(), MAX_PENDING_FRAMES - 1);
+    }
+
+    #[test]
+    fn frame_reassembler_enforces_byte_budget_and_single_packet_fast_path() {
+        let mut r = FrameReassembler::new();
+        let big_chunk = vec![0xABu8; 3 * 1024 * 1024]; // 3 MiB
+        let mk = |frame_no: u32, pkt_total: u16, pkt_idx: u16, payload: Vec<u8>| AvPacket {
+            channel: CHANNEL_I_VIDEO,
+            ftype: 0x00,
+            pkt_total,
+            pkt_idx,
+            frame_no,
+            total: 28 + payload.len(),
+            payload,
+            frameinfo: None,
+        };
+
+        // Single fragment > MAX_FRAME_BYTES is rejected with zero buffered bytes.
+        assert_eq!(
+            r.push(&mk(1, 2, 0, vec![0u8; MAX_FRAME_BYTES + 1])),
+            ReassemblyOutcome::Rejected
+        );
+        assert_eq!(r.buffered_bytes(), 0);
+
+        // Two 3 MiB pending frames fit inside MAX_PENDING_BYTES (8 MiB); the third evicts frame 10.
+        assert!(matches!(
+            r.push(&mk(10, 2, 0, big_chunk.clone())),
+            ReassemblyOutcome::Pending { ref evicted, duplicate: false } if evicted.is_empty()
+        ));
+        assert!(matches!(
+            r.push(&mk(11, 2, 0, big_chunk.clone())),
+            ReassemblyOutcome::Pending { ref evicted, duplicate: false } if evicted.is_empty()
+        ));
+        assert_eq!(r.buffered_bytes(), 6 * 1024 * 1024);
+
+        // Second fragment pushing frame 11 over MAX_FRAME_BYTES (3 + 3 = 6 MiB > 4 MiB) is rejected
+        // without evicting frame 10 or mutating buffered_bytes.
+        assert_eq!(
+            r.push(&mk(11, 2, 1, big_chunk.clone())),
+            ReassemblyOutcome::Rejected
+        );
+        assert!(r.contains_pending(CHANNEL_I_VIDEO, 10));
+        assert_eq!(r.buffered_bytes(), 6 * 1024 * 1024);
+
+        // Third 3 MiB pending frame evicts oldest (frame 10) to remain <= MAX_PENDING_BYTES.
+        assert!(matches!(
+            r.push(&mk(12, 2, 0, big_chunk)),
+            ReassemblyOutcome::Pending { ref evicted, duplicate: false }
+                if evicted == &[(CHANNEL_I_VIDEO, 10)]
+        ));
+        assert!(r.buffered_bytes() <= MAX_PENDING_BYTES);
+        assert!(!r.contains_pending(CHANNEL_I_VIDEO, 10));
+
+        // Single-packet frame completes immediately without evicting any pending frame.
+        assert!(matches!(
+            r.push(&mk(99, 1, 0, b"solo".to_vec())),
+            ReassemblyOutcome::Complete {
+                channel: CHANNEL_I_VIDEO,
+                frame_no: 99,
+                ref data,
+                frameinfo: None,
+                ref evicted,
+            } if data == b"solo" && evicted.is_empty()
+        ));
+        assert_eq!(r.pending(), 2);
+
+        // HL payload longer than u16::MAX clamps length consistently with emitted bytes.
+        let huge = vec![0x5Au8; usize::from(u16::MAX) + 128];
+        let hl = build_hl_versioned(0x284c, IOCTL_HL_VERSION, &huge);
+        assert_eq!(hl.len(), 16 + usize::from(u16::MAX));
+        assert_eq!(u16::from_le_bytes([hl[6], hl[7]]), u16::MAX);
     }
 }

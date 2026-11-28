@@ -166,7 +166,9 @@ impl AvStreamParser {
                     return Dispatch::NeedMore;
                 }
                 let psize = u32::from_le_bytes([view[16], view[17], view[18], view[19]]) as usize;
-                if psize == 0 || psize > 4096 {
+                // `parse_av_login_response` requires >= 44 bytes (`24 + psize >= 44`), so
+                // `psize < 20` can never succeed and must resync immediately without stalling.
+                if !(20..=4096).contains(&psize) {
                     return Dispatch::Resync;
                 }
                 let total = 24 + psize;
@@ -463,6 +465,22 @@ mod tests {
             "IOCTRL-magic resync took {:?}",
             start.elapsed()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn login_resp_psize_below_minimum_resyncs_immediately() -> TestResult {
+        let mut p = AvStreamParser::new();
+        let mut wire = vec![0u8; 20];
+        wire[0..2].copy_from_slice(&MAGIC_AV_LOGIN_RESP.to_le_bytes());
+        // 19 is the exact boundary below the 20-byte minimum (`24 + 19 = 43 < 44`) and
+        // does not collide with an AV channel byte (`0x03`/`0x05`/`0x07`).
+        wire[16..20].copy_from_slice(&19u32.to_le_bytes());
+        wire.extend_from_slice(&crate::av::build_ack(9, 1, 2, 3, 4));
+        let msgs = p.feed(&wire)?;
+        assert_eq!(msgs.len(), 1);
+        assert!(matches!(msgs[0], StreamMsg::Ack(_)));
+        assert_eq!(p.dropped_bytes(), 20);
         Ok(())
     }
 }

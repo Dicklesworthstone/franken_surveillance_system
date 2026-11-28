@@ -386,32 +386,27 @@ impl HomebaseSim {
             }
         };
         let msg = match self.config.proto {
-            Proto::V35 => match wire::unpack_6699_mode(frame, &self.config.local_key, inbound_mode) {
-                Ok(m) => m,
-                Err(_) => {
-                    // A GCM failure under the device key outside negotiation
-                    // is indistinguishable from a wrong key; inside an
-                    // established session we retry under the session key.
-                    match self.session.clone() {
-                        Session::Established { key, seen } => {
-                            match wire::unpack_6699_mode(frame, &key, inbound_mode) {
-                                Ok(m) => {
-                                    self.session = Session::Established { key, seen };
-                                    m
-                                }
-                                Err(_) => {
-                                    self.events.push(SimEvent::WrongKeyRejected);
-                                    return Vec::new();
-                                }
-                            }
-                        }
-                        Session::AwaitingFinish { .. } | Session::None => {
-                            self.events.push(SimEvent::WrongKeyRejected);
-                            return Vec::new();
-                        }
+            Proto::V35 => {
+                // Match V34 key discipline: negotiation commands (cmd 3/5) use the static
+                // local_key even during an established session (renegotiation), while
+                // post-negotiation session commands MUST authenticate under the active
+                // session key and must never be accepted under the static local_key.
+                let key = match (&self.session, msg_cmd_is_negotiation) {
+                    (Session::Established { key, .. }, false) => *key,
+                    _ => self.config.local_key,
+                };
+                match wire::unpack_6699_mode(frame, &key, inbound_mode) {
+                    Ok(m) => m,
+                    Err(wire::WireError::GcmAuth) => {
+                        self.events.push(SimEvent::WrongKeyRejected);
+                        return Vec::new();
+                    }
+                    Err(_) => {
+                        self.events.push(SimEvent::MalformedInput);
+                        return Vec::new();
                     }
                 }
-            },
+            }
             Proto::V34 => {
                 // Negotiation frames (cmd 3/5) are always keyed with the
                 // static local key — even mid-session, a fresh negotiation
@@ -513,7 +508,14 @@ impl HomebaseSim {
             }
         };
         let expect = crypto::hmac_sha256(&self.config.local_key, &device_nonce);
-        if msg.payload != expect {
+        let proof_ok = msg.payload.len() == expect.len()
+            && msg
+                .payload
+                .iter()
+                .zip(expect.iter())
+                .fold(0u8, |acc, (&a, &b)| acc | (a ^ b))
+                == 0;
+        if !proof_ok {
             self.session = Session::None;
             self.events.push(SimEvent::WrongKeyRejected);
             return Vec::new();
@@ -555,7 +557,7 @@ impl HomebaseSim {
                 return Vec::new();
             }
         };
-        let seen = seen + 1;
+        let seen = seen.saturating_add(1);
         if self.config.session_ttl_msgs > 0 && seen > self.config.session_ttl_msgs {
             self.session = Session::None;
             self.events.push(SimEvent::SessionExpired);
@@ -568,3 +570,49 @@ impl HomebaseSim {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn v35_established_session_rejects_static_local_key_and_classifies_malformed()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let key = SimConfig::test_key();
+        let iv = *b"testiv000001";
+        let mut sim = HomebaseSim::new(SimConfig::v35_homebase());
+        let client_nonce = *b"0123456789abcdef";
+
+        let start = wire::pack_6699(1, cmd::SESS_KEY_NEG_START, None, &client_nonce, &key, iv)?;
+        let resp = sim.handle(&start);
+        assert_eq!(resp.len(), 1);
+        let msg = wire::unpack_6699_mode(&resp[0], &key, wire::RetcodeMode::Present)?;
+        let device_nonce: [u8; 16] = msg.payload[..16].try_into()?;
+        let proof = crypto::hmac_sha256(&key, &device_nonce);
+        let fin = wire::pack_6699(2, cmd::SESS_KEY_NEG_FINISH, None, &proof, &key, iv)?;
+        assert!(sim.handle(&fin).is_empty());
+        assert!(sim.is_established());
+
+        // Session command sealed under static local_key MUST be rejected once session is active.
+        let spoofed_ctl = wire::pack_6699(3, cmd::CONTROL_NEW, None, b"{}", &key, iv)?;
+        assert!(sim.handle(&spoofed_ctl).is_empty());
+        assert_eq!(sim.events().last(), Some(&SimEvent::WrongKeyRejected));
+
+        // Structural framing error (55AA frame sent to V35 sim) must classify as MalformedInput,
+        // not WrongKeyRejected.
+        let wrong_family = wire::pack_55aa(4, cmd::HEART_BEAT, None, b"", Some(&key))?;
+        assert!(sim.handle(&wrong_family).is_empty());
+        assert_eq!(sim.events().last(), Some(&SimEvent::MalformedInput));
+
+        // Fresh negotiation under local_key mid-session remains answerable (renegotiation).
+        let reneg = wire::pack_6699(
+            5,
+            cmd::SESS_KEY_NEG_START,
+            None,
+            b"fedcba9876543210",
+            &key,
+            iv,
+        )?;
+        assert_eq!(sim.handle(&reneg).len(), 1);
+        Ok(())
+    }
+}

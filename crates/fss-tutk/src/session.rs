@@ -12,7 +12,7 @@
 //! Bounded everything: event queue, pending frames, phase deadlines, retry
 //! counters. A drop is always counted and surfaced — never silent.
 
-use crate::av::{self, AvPacket, CHANNEL_AUDIO, FrameInfo, FrameReassembler};
+use crate::av::{self, AvPacket, CHANNEL_AUDIO, FrameInfo, FrameReassembler, ReassemblyOutcome};
 use crate::av_stream::{AvStreamParser, StreamMsg};
 use crate::digest::Sha256;
 use crate::dtls::DtlsClient;
@@ -296,15 +296,18 @@ pub struct TutkSession {
     rx_seq_start: u16,
     rx_seq_end: u16,
     rx_seq_init: bool,
+    rx_seq_seen: bool,
     ack_ticker_next_ns: Option<u64>,
     resend_frame: Option<Vec<u8>>,
     resend_next_ns: Option<u64>,
     audio_started: bool,
     // per-packet frame timing + continuity
     pkt_times: std::collections::BTreeMap<(u8, u32), (u64, u64, u16)>, // (first,last,count)
-    last_recv_ns: u64,
+    last_recv_ns: Option<u64>,
     last_frame_no: Option<u32>,
+    last_audio_frame_no: Option<u32>,
     gap_pending: bool,
+    audio_gap_pending: bool,
     stats: SessionStats,
 }
 
@@ -344,14 +347,17 @@ impl TutkSession {
             rx_seq_start: 0,
             rx_seq_end: 0,
             rx_seq_init: false,
+            rx_seq_seen: false,
             ack_ticker_next_ns: None,
             resend_frame: None,
             resend_next_ns: None,
             audio_started: false,
             pkt_times: Default::default(),
             last_frame_no: None,
-            last_recv_ns: 0,
+            last_audio_frame_no: None,
+            last_recv_ns: None,
             gap_pending: false,
+            audio_gap_pending: false,
             stats: SessionStats::default(),
         };
         let pkt = s.proto.build_discovery(0, 0, &s.session_id).ok()?;
@@ -416,7 +422,7 @@ impl TutkSession {
                         self.outgoing.push_back(pkt.to_vec());
                     }
                     self.discovery_attempts += 1;
-                    self.discovery_next_ns = now_ns + DISCOVERY_INTERVAL_NS;
+                    self.discovery_next_ns = now_ns.saturating_add(DISCOVERY_INTERVAL_NS);
                 }
                 if now_ns >= self.phase_deadline {
                     self.fail("discovery", "handshake deadline exceeded");
@@ -448,7 +454,7 @@ impl TutkSession {
                         self.outgoing.push_back(wrapped);
                     }
                     self.dtls_flight_retries += 1;
-                    self.dtls_flight_next_ns = Some(now_ns + DTLS_RESEND_INTERVAL_NS);
+                    self.dtls_flight_next_ns = Some(now_ns.saturating_add(DTLS_RESEND_INTERVAL_NS));
                 }
                 if let Some(due) = self.login2_due_ns
                     && now_ns >= due
@@ -460,12 +466,12 @@ impl TutkSession {
                     && now_ns >= next
                 {
                     self.send_appdata(&frame);
-                    self.resend_next_ns = Some(now_ns + RESEND_INTERVAL_NS);
+                    self.resend_next_ns = Some(now_ns.saturating_add(RESEND_INTERVAL_NS));
                 }
             }
             Phase::Streaming => {
-                if self.last_recv_ns > 0
-                    && now_ns.saturating_sub(self.last_recv_ns) > STREAM_SILENCE_TIMEOUT_NS
+                if let Some(last_recv) = self.last_recv_ns
+                    && now_ns.saturating_sub(last_recv) > STREAM_SILENCE_TIMEOUT_NS
                 {
                     self.fail(
                         "stream",
@@ -477,7 +483,7 @@ impl TutkSession {
                     && now_ns >= next
                 {
                     self.send_ack();
-                    self.ack_ticker_next_ns = Some(now_ns + ACK_TICKER_NS);
+                    self.ack_ticker_next_ns = Some(now_ns.saturating_add(ACK_TICKER_NS));
                 }
             }
             Phase::Terminal => {}
@@ -516,7 +522,7 @@ impl TutkSession {
     fn send_hl_raw(&mut self, frame: &[u8]) {
         self.send_appdata(frame);
         self.resend_frame = Some(frame.to_vec());
-        self.resend_next_ns = Some(self.now_ns + RESEND_INTERVAL_NS);
+        self.resend_next_ns = Some(self.now_ns.saturating_add(RESEND_INTERVAL_NS));
     }
 
     /// Send raw application data (already DTLS-wrapped by the session).
@@ -546,7 +552,7 @@ impl TutkSession {
         if resp.direction != wire::DIR_RESPONSE || resp.session_id != self.session_id {
             return;
         }
-        self.last_recv_ns = now_ns;
+        self.last_recv_ns = Some(now_ns);
         match (self.discovery_seq, resp.seq) {
             (0, 1) => {
                 self.ticket = resp.ticket;
@@ -554,7 +560,8 @@ impl TutkSession {
                     self.outgoing.push_back(pkt.to_vec());
                 }
                 self.discovery_seq = 2;
-                self.phase_deadline = now_ns + DISCOVERY_INTERVAL_NS * DISCOVERY_ATTEMPTS as u64;
+                self.phase_deadline =
+                    now_ns.saturating_add(DISCOVERY_INTERVAL_NS * DISCOVERY_ATTEMPTS as u64);
             }
             (2, 3) if resp.ticket == self.ticket => {
                 let sid = self.session_id;
@@ -589,7 +596,7 @@ impl TutkSession {
                 self.dtls = Some(c);
                 self.phase = Phase::Dtls;
                 self.drain_dtls_out();
-                self.phase_deadline = now_ns + PHASE_TIMEOUT_NS;
+                self.phase_deadline = now_ns.saturating_add(PHASE_TIMEOUT_NS);
             }
             None => self.fail("dtls", "empty PSK"),
         }
@@ -612,15 +619,15 @@ impl TutkSession {
             self.fail("dtls", &format!("{e:?}"));
             return;
         }
-        self.last_recv_ns = now_ns;
+        self.last_recv_ns = Some(now_ns);
         self.drain_dtls_out();
         let established = self.dtls.as_ref().is_some_and(|d| d.established());
         if established {
             self.events.push_back(SessionEvent::DtlsEstablished);
             self.phase = Phase::Login;
-            self.phase_deadline = now_ns + PHASE_TIMEOUT_NS;
+            self.phase_deadline = now_ns.saturating_add(PHASE_TIMEOUT_NS);
             self.send_login1();
-            self.login2_due_ns = Some(now_ns + LOGIN2_DELAY_NS);
+            self.login2_due_ns = Some(now_ns.saturating_add(LOGIN2_DELAY_NS));
         }
     }
 
@@ -635,7 +642,8 @@ impl TutkSession {
                 // RFC 6347 retransmission: cache the LATEST flight; resend it
                 // on schedule until the peer answers (bounded).
                 self.dtls_flight = flight.clone();
-                self.dtls_flight_next_ns = Some(self.now_ns + DTLS_RESEND_INTERVAL_NS);
+                self.dtls_flight_next_ns =
+                    Some(self.now_ns.saturating_add(DTLS_RESEND_INTERVAL_NS));
             }
             for dgram in flight {
                 let wrapped = self.proto.wrap_dtls(&dgram, ticket, &sid, CHANNEL_MAIN);
@@ -656,7 +664,7 @@ impl TutkSession {
         {
             match self.proto.parse_keepalive(data) {
                 Ok((_, ksid, true)) if ksid == self.session_id => {
-                    self.last_recv_ns = now_ns;
+                    self.last_recv_ns = Some(now_ns);
                 }
                 Ok((_, _, false)) => {
                     self.stats.outer_auth_dropped = self.stats.outer_auth_dropped.saturating_add(1);
@@ -691,7 +699,7 @@ impl TutkSession {
         if msgs.is_empty() {
             return;
         }
-        self.last_recv_ns = now_ns;
+        self.last_recv_ns = Some(now_ns);
         let parsed = match self.parser.feed(&msgs) {
             Ok(m) => m,
             Err(_) => {
@@ -717,13 +725,13 @@ impl TutkSession {
                 }
                 if resp.success {
                     self.send_ack();
-                    self.ack_ticker_next_ns = Some(now_ns + ACK_TICKER_NS);
+                    self.ack_ticker_next_ns = Some(now_ns.saturating_add(ACK_TICKER_NS));
                     self.events.push_back(SessionEvent::LoginAccepted {
                         capabilities: resp.capabilities,
                         two_way_audio: resp.two_way_audio != 0,
                     });
                     self.phase = Phase::KAuth;
-                    self.phase_deadline = now_ns + PHASE_TIMEOUT_NS;
+                    self.phase_deadline = now_ns.saturating_add(PHASE_TIMEOUT_NS);
                     self.send_k10000();
                 } else {
                     self.events.push_back(SessionEvent::LoginRejected {
@@ -819,7 +827,7 @@ impl TutkSession {
                 self.events
                     .push_back(SessionEvent::KAuthComplete { camera_info: info });
                 self.phase = Phase::StreamStart;
-                self.phase_deadline = now_ns + PHASE_TIMEOUT_NS;
+                self.phase_deadline = now_ns.saturating_add(PHASE_TIMEOUT_NS);
                 let hl = av::build_k10010(1, true);
                 self.send_hl(hl);
             }
@@ -845,7 +853,7 @@ impl TutkSession {
         self.phase = Phase::Streaming;
         // Silence budget starts at stream start: a camera that never sends
         // its first packet dies by the same clock as one that stops mid-stream.
-        self.last_recv_ns = now_ns;
+        self.last_recv_ns = Some(now_ns);
     }
 
     // -- packets, continuity, reassembly -------------------------------------
@@ -859,62 +867,89 @@ impl TutkSession {
             return;
         }
         let key = (pkt.channel, pkt.frame_no);
-        // Bound pending reassembly state before inserting a *new* frame key so
-        // the completing packet of an already-pending frame is never evicted.
-        if !self.reasm.contains_pending(pkt.channel, pkt.frame_no)
-            && self.reasm.pending() >= PENDING_FRAMES_MAX
-        {
-            self.drop_oldest_pending();
-        }
-        let done = self.reasm.add(&pkt);
-        if let Some((channel, frame_no, au, info)) = done {
-            let (first, last, count) = match self.pkt_times.remove(&key) {
-                Some((first, _, prev_count)) => (first, now_ns, prev_count.saturating_add(1)),
-                None => (now_ns, now_ns, 1),
-            };
-            let gap = self.compute_gap(frame_no);
-            if gap {
-                self.stats.continuity_gaps += 1;
+        match self.reasm.push(&pkt) {
+            ReassemblyOutcome::Rejected => {}
+            ReassemblyOutcome::Pending { evicted, duplicate } => {
+                self.record_evictions(&evicted);
+                let entry = self.pkt_times.entry(key).or_insert((now_ns, now_ns, 0));
+                entry.1 = now_ns;
+                if !duplicate {
+                    entry.2 = entry.2.saturating_add(1);
+                }
             }
-            if self.events.len() >= EVENT_QUEUE_MAX {
-                self.stats.events_dropped += 1;
-                self.gap_pending = true;
-                return;
-            }
-            self.stats.video_frames += 1;
-            self.events.push_back(SessionEvent::Frame(AssembledFrame {
+            ReassemblyOutcome::Complete {
                 channel,
                 frame_no,
-                au,
-                info,
-                first_recv_ns: first,
-                last_recv_ns: last,
-                packets: count,
-                gap_before: gap,
-            }));
-        } else if self.reasm.contains_pending(pkt.channel, pkt.frame_no) {
-            let entry = self.pkt_times.entry(key).or_insert((now_ns, now_ns, 0));
-            entry.1 = now_ns;
-            entry.2 = entry.2.saturating_add(1);
+                data: au,
+                frameinfo: info,
+                evicted,
+            } => {
+                self.record_evictions(&evicted);
+                let (first, last, count) = match self.pkt_times.remove(&key) {
+                    Some((first, _, prev_count)) => (first, now_ns, prev_count.saturating_add(1)),
+                    None => (now_ns, now_ns, 1),
+                };
+                let gap = self.compute_gap(channel, frame_no);
+                if gap {
+                    self.stats.continuity_gaps += 1;
+                }
+                if self.events.len() >= EVENT_QUEUE_MAX {
+                    self.stats.events_dropped += 1;
+                    if channel == CHANNEL_AUDIO {
+                        self.audio_gap_pending = true;
+                    } else {
+                        self.gap_pending = true;
+                    }
+                    return;
+                }
+                if channel != CHANNEL_AUDIO {
+                    self.stats.video_frames += 1;
+                }
+                self.events.push_back(SessionEvent::Frame(AssembledFrame {
+                    channel,
+                    frame_no,
+                    au,
+                    info,
+                    first_recv_ns: first,
+                    last_recv_ns: last,
+                    packets: count,
+                    gap_before: gap,
+                }));
+            }
         }
     }
 
-    fn compute_gap(&mut self, frame_no: u32) -> bool {
-        let gap = match self.last_frame_no {
-            None => self.gap_pending,
-            Some(last) => frame_no != last.wrapping_add(1) || self.gap_pending,
+    fn compute_gap(&mut self, channel: u8, frame_no: u32) -> bool {
+        let (slot, pending) = if channel == CHANNEL_AUDIO {
+            (&mut self.last_audio_frame_no, &mut self.audio_gap_pending)
+        } else {
+            (&mut self.last_frame_no, &mut self.gap_pending)
         };
-        self.last_frame_no = Some(frame_no);
-        self.gap_pending = false;
+        let gap = match *slot {
+            None => *pending,
+            Some(last) => frame_no != last.wrapping_add(1) || *pending,
+        };
+        *slot = Some(frame_no);
+        *pending = false;
         gap
     }
 
-    fn drop_oldest_pending(&mut self) {
-        if let Some(evicted) = self.reasm.evict_oldest() {
-            self.pkt_times.remove(&evicted);
-            self.gap_pending = true;
-            self.stats.pending_frames_dropped += 1;
+    fn record_evictions(&mut self, evicted: &[(u8, u32)]) {
+        if evicted.is_empty() {
+            return;
         }
+        for key in evicted {
+            self.pkt_times.remove(key);
+            if key.0 == CHANNEL_AUDIO {
+                self.audio_gap_pending = true;
+            } else {
+                self.gap_pending = true;
+            }
+        }
+        self.stats.pending_frames_dropped = self
+            .stats
+            .pending_frames_dropped
+            .saturating_add(evicted.len() as u64);
     }
 
     // -- senders --------------------------------------------------------------
@@ -932,7 +967,13 @@ impl TutkSession {
     }
 
     fn track_rx(&mut self, wseq: u16) {
-        if wseq > self.rx_seq_end || self.rx_seq_end == 0xFFFF {
+        if !self.rx_seq_seen {
+            self.rx_seq_end = wseq;
+            self.rx_seq_seen = true;
+            return;
+        }
+        let delta = wseq.wrapping_sub(self.rx_seq_end);
+        if delta > 0 && delta < 0x8000 {
             self.rx_seq_end = wseq;
         }
     }
@@ -985,7 +1026,7 @@ impl TutkSession {
         let frame = av::build_ioctrl(avseq, sub, &hl_msg);
         self.send_appdata(&frame);
         self.resend_frame = Some(frame);
-        self.resend_next_ns = Some(self.now_ns + RESEND_INTERVAL_NS);
+        self.resend_next_ns = Some(self.now_ns.saturating_add(RESEND_INTERVAL_NS));
     }
 
     fn send_k10000(&mut self) {
@@ -1373,5 +1414,92 @@ mod tests {
             extract_json_field(utf8_esc, "model").as_deref(),
             Some("OK\u{00E9}")
         );
+    }
+
+    #[test]
+    fn rejected_packets_never_evict_or_corrupt_pending_and_track_rx_wraps_cleanly() -> TestResult {
+        let mut s = TutkSession::new(test_cfg()).ok_or("valid test session config")?;
+        s.phase = Phase::Streaming;
+        s.last_recv_ns = Some(0);
+
+        // Stream silence must still fire even when streaming started at timestamp 0.
+        s.advance(STREAM_SILENCE_TIMEOUT_NS + 1);
+        assert_eq!(s.phase(), PhaseName::Terminal);
+
+        let mut s = TutkSession::new(test_cfg()).ok_or("valid test session config")?;
+        s.phase = Phase::Streaming;
+        let mk = |channel: u8, frame_no: u32, pkt_total: u16, pkt_idx: u16, data: &[u8]| AvPacket {
+            channel,
+            ftype: 0x00,
+            pkt_total,
+            pkt_idx,
+            frame_no,
+            payload: data.to_vec(),
+            frameinfo: None,
+            total: 28 + data.len(),
+        };
+
+        // Fill PENDING_FRAMES_MAX incomplete frames (frame_no 1..=64).
+        for fno in 1..=(PENDING_FRAMES_MAX as u32) {
+            s.handle_packet(
+                mk(av::CHANNEL_I_VIDEO, fno, 2, 0, b"head"),
+                1_000 + u64::from(fno),
+            );
+        }
+        assert_eq!(s.reasm.pending(), PENDING_FRAMES_MAX);
+        assert_eq!(s.stats().pending_frames_dropped, 0);
+
+        // Malformed packet for a brand-new frame must NOT evict any valid pending frame.
+        s.handle_packet(mk(av::CHANNEL_I_VIDEO, 999, 0, 0, b"bad"), 5_000);
+        assert_eq!(s.stats().pending_frames_dropped, 0);
+        assert!(s.reasm.contains_pending(av::CHANNEL_I_VIDEO, 1));
+
+        // Conflicting pkt_total for already-pending frame 1 must NOT corrupt its pkt_times.
+        s.handle_packet(mk(av::CHANNEL_I_VIDEO, 1, 3, 1, b"conflict"), 9_999);
+        assert_eq!(
+            s.pkt_times.get(&(av::CHANNEL_I_VIDEO, 1)),
+            Some(&(1_001, 1_001, 1))
+        );
+
+        // Completing frame 1 yields exact count=2 and last_recv_ns=2_000 (not 9_999).
+        s.handle_packet(mk(av::CHANNEL_I_VIDEO, 1, 2, 1, b"tail"), 2_000);
+        let frame = s.poll_event().ok_or("completed frame event")?;
+        match frame {
+            SessionEvent::Frame(f) => {
+                assert_eq!(f.frame_no, 1);
+                assert_eq!(f.au, b"headtail");
+                assert_eq!(f.first_recv_ns, 1_001);
+                assert_eq!(f.last_recv_ns, 2_000);
+                assert_eq!(f.packets, 2);
+            }
+            other => return Err(format!("expected frame, got {other:?}").into()),
+        }
+
+        // 16-bit rx_seq wraparound must advance even when wseq == 0xFFFF was lost in transit.
+        s.track_rx(0xFFFE);
+        assert_eq!(s.rx_seq_end, 0xFFFE);
+        s.track_rx(0x0000);
+        assert_eq!(s.rx_seq_end, 0x0000);
+        s.track_rx(0xFFFD); // stale out-of-order behind wrap must not rewind
+        assert_eq!(s.rx_seq_end, 0x0000);
+
+        // An interleaved audio frame must not clear a pending video gap or inflate video_frames.
+        s.cfg.audio = true;
+        s.gap_pending = true;
+        let video_before = s.stats().video_frames;
+        s.handle_packet(mk(av::CHANNEL_AUDIO, 10, 1, 0, b"aud"), 3_000);
+        assert_eq!(s.stats().video_frames, video_before);
+        match s.poll_event() {
+            Some(SessionEvent::Frame(f)) => {
+                assert_eq!(f.channel, av::CHANNEL_AUDIO);
+                assert!(!f.gap_before);
+            }
+            other => return Err(format!("expected audio frame, got {other:?}").into()),
+        }
+        assert!(s.gap_pending);
+
+        // Near-u64::MAX timestamps must saturate instead of panicking/wrapping.
+        s.advance(u64::MAX - 10);
+        Ok(())
     }
 }

@@ -122,26 +122,36 @@ impl TuyaClient {
         self.state = State::Idle;
     }
 
-    fn next_seq(&mut self) -> u32 {
-        self.seq = self.seq.wrapping_add(1);
-        self.seq
-    }
-
-    fn pack(&mut self, cmd_word: u32, key: &[u8; 16], plaintext: &[u8], iv: [u8; 12]) -> Vec<u8> {
-        let seq = self.next_seq();
-        match self.proto {
-            // Bounded payloads: these frames are small by construction; an
-            // over-bound payload yields an empty frame (never a truncated
-            // length field) — callers see the empty frame as a local error
-            // and never emit a malformed packet.
-            Proto::V35 => {
-                wire::pack_6699(seq, cmd_word, None, plaintext, key, iv).unwrap_or_default()
-            }
+    fn try_pack(
+        &mut self,
+        cmd_word: u32,
+        key: &[u8; 16],
+        plaintext: &[u8],
+        iv: [u8; 12],
+    ) -> Result<Vec<u8>, ClientError> {
+        let next_seq = self.seq.wrapping_add(1);
+        let frame = match self.proto {
+            Proto::V35 => wire::pack_6699(next_seq, cmd_word, None, plaintext, key, iv)?,
             Proto::V34 => {
+                // Pre-validate PKCS7-padded + 36-byte HMAC/suffix wire length before allocating or
+                // running AES-128-ECB over an over-bound plaintext.
+                let pad_len = 16 - (plaintext.len() % 16);
+                let body_len = plaintext
+                    .len()
+                    .checked_add(pad_len)
+                    .and_then(|n| n.checked_add(36))
+                    .ok_or(wire::WireError::LengthOverBound(usize::MAX))?;
+                if body_len > wire::MAX_PAYLOAD_LENGTH {
+                    return Err(ClientError::Wire(wire::WireError::LengthOverBound(
+                        body_len,
+                    )));
+                }
                 let sealed = crypto::aes128_ecb_encrypt_pkcs7(key, plaintext);
-                wire::pack_55aa(seq, cmd_word, None, &sealed, Some(key)).unwrap_or_default()
+                wire::pack_55aa(next_seq, cmd_word, None, &sealed, Some(key))?
             }
-        }
+        };
+        self.seq = next_seq;
+        Ok(frame)
     }
 
     fn session_key(&self) -> Result<[u8; 16], ClientError> {
@@ -157,7 +167,8 @@ impl TuyaClient {
     pub fn start_session(&mut self, client_nonce: [u8; 16], iv: [u8; 12]) -> Vec<u8> {
         self.state = State::AwaitingNegResp { client_nonce };
         let key = self.local_key;
-        self.pack(cmd::SESS_KEY_NEG_START, &key, &client_nonce, iv)
+        self.try_pack(cmd::SESS_KEY_NEG_START, &key, &client_nonce, iv)
+            .unwrap_or_default()
     }
 
     /// Completes negotiation: consumes the device's cmd-4 response, verifies
@@ -222,7 +233,7 @@ impl TuyaClient {
             }
         };
         let finish = crypto::hmac_sha256(&self.local_key, &device_nonce);
-        let frame = self.pack(cmd::SESS_KEY_NEG_FINISH, &key, &finish, iv);
+        let frame = self.try_pack(cmd::SESS_KEY_NEG_FINISH, &key, &finish, iv)?;
         self.state = State::Established { session_key };
         Ok(frame)
     }
@@ -230,7 +241,7 @@ impl TuyaClient {
     /// Emits a heartbeat frame; `Err(NoSession)` without a session.
     pub fn heartbeat(&mut self, iv: [u8; 12]) -> Result<Vec<u8>, ClientError> {
         let key = self.session_key()?;
-        Ok(self.pack(cmd::HEART_BEAT, &key, b"", iv))
+        self.try_pack(cmd::HEART_BEAT, &key, b"", iv)
     }
 
     /// Emits a dp_query frame: DP_QUERY_NEW (0x10) with an empty JSON
@@ -238,23 +249,45 @@ impl TuyaClient {
     /// is in the header-exempt command set, so no version header).
     pub fn dp_query(&mut self, iv: [u8; 12]) -> Result<Vec<u8>, ClientError> {
         let key = self.session_key()?;
-        Ok(self.pack(cmd::DP_QUERY_NEW, &key, b"{}", iv))
+        self.try_pack(cmd::DP_QUERY_NEW, &key, b"{}", iv)
     }
 
     /// Emits a control frame writing the given dps JSON payload.
     /// Wire-faithful per the laboratory oracle: 3.4/3.5 use CONTROL_NEW
     /// (0x0d) and prepend the 15-byte version header (CONTROL is not in the
-    /// header-exempt command set).
+    /// header-exempt command set). Fails closed before allocation when the
+    /// encoded frame would exceed [`wire::MAX_PAYLOAD_LENGTH`].
     pub fn control(&mut self, dps_json: &[u8], iv: [u8; 12]) -> Result<Vec<u8>, ClientError> {
         let key = self.session_key()?;
         let header = match self.proto {
             Proto::V34 => wire::PROTOCOL_VERSION_HEADER_34,
             Proto::V35 => wire::PROTOCOL_VERSION_HEADER_35,
         };
-        let mut payload = Vec::with_capacity(15 + dps_json.len());
+        let plain_len = header
+            .len()
+            .checked_add(dps_json.len())
+            .ok_or(wire::WireError::LengthOverBound(usize::MAX))?;
+        let wire_len = match self.proto {
+            Proto::V35 => plain_len
+                .checked_add(12 + 16)
+                .ok_or(wire::WireError::LengthOverBound(usize::MAX))?,
+            Proto::V34 => {
+                let pad_len = 16 - (plain_len % 16);
+                plain_len
+                    .checked_add(pad_len)
+                    .and_then(|n| n.checked_add(36))
+                    .ok_or(wire::WireError::LengthOverBound(usize::MAX))?
+            }
+        };
+        if wire_len > wire::MAX_PAYLOAD_LENGTH {
+            return Err(ClientError::Wire(wire::WireError::LengthOverBound(
+                wire_len,
+            )));
+        }
+        let mut payload = Vec::with_capacity(plain_len);
         payload.extend_from_slice(&header);
         payload.extend_from_slice(dps_json);
-        Ok(self.pack(cmd::CONTROL_NEW, &key, &payload, iv))
+        self.try_pack(cmd::CONTROL_NEW, &key, &payload, iv)
     }
 
     /// Consumes one inbound session-traffic frame (heartbeats, status
@@ -292,6 +325,31 @@ impl TuyaClient {
                 payload,
                 retcode: msg.retcode,
             }),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn control_over_bound_fails_closed_for_both_v34_and_v35() {
+        for proto in [Proto::V34, Proto::V35] {
+            let mut client = TuyaClient::new(*b"0123456789abcdef", proto);
+            client.state = State::Established {
+                session_key: *b"fedcba9876543210",
+            };
+            let oversized = vec![b'a'; wire::MAX_PAYLOAD_LENGTH];
+            let res = client.control(&oversized, [0u8; 12]);
+            assert!(
+                matches!(
+                    res,
+                    Err(ClientError::Wire(wire::WireError::LengthOverBound(_)))
+                ),
+                "proto={proto:?} got={res:?}"
+            );
+            assert_eq!(client.seq, 0, "over-bound control must not advance seq");
         }
     }
 }

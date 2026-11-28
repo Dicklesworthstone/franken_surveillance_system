@@ -172,6 +172,15 @@ pub const MAX_HANDSHAKE_MSG_LEN: usize = 65_536;
 /// Maximum concurrent incomplete or unconsumed DTLS handshake messages retained.
 pub const MAX_PENDING_HANDSHAKE_MSGS: usize = 16;
 
+/// Maximum aggregate bytes retained across one server handshake flight (256 KiB).
+const MAX_SERVER_FLIGHT_BYTES: usize = MAX_HANDSHAKE_MSG_LEN * 4;
+
+/// Maximum consecutive `HelloVerifyRequest` cookie retries per handshake.
+const MAX_HVR_RETRIES: u8 = 4;
+
+/// Maximum PSK identity bytes so `ClientKeyExchange` always fits one DTLS plaintext record.
+const MAX_PSK_IDENTITY_LEN: usize = MAX_DTLS_PLAINTEXT_LEN - 64;
+
 struct PartialHandshake {
     mtype: u8,
     mlen: usize,
@@ -327,6 +336,8 @@ pub struct DtlsClient {
     server_reasm: HandshakeReassembler,
     seen_server_seqs: std::collections::BTreeSet<u16>,
     server_flight_msgs: std::collections::BTreeMap<u16, (u8, Vec<u8>)>,
+    server_flight_bytes: usize,
+    hvr_retries: u8,
     server_hello_done: bool,
     recv_replay_max: Option<u64>,
     recv_replay_mask: u64,
@@ -380,7 +391,7 @@ impl DtlsClient {
         let identity = identity.unwrap_or_else(|| PSK_IDENTITY.to_vec());
         if psk.is_empty()
             || psk.len() > u16::MAX as usize
-            || identity.len() > u16::MAX as usize
+            || identity.len() > MAX_PSK_IDENTITY_LEN
             || client_random == eph_secret
             || eph_secret == [0u8; 32]
         {
@@ -403,6 +414,8 @@ impl DtlsClient {
             server_reasm: HandshakeReassembler::new(),
             seen_server_seqs: std::collections::BTreeSet::new(),
             server_flight_msgs: std::collections::BTreeMap::new(),
+            server_flight_bytes: 0,
+            hvr_retries: 0,
             server_hello_done: false,
             recv_replay_max: None,
             recv_replay_mask: 0,
@@ -660,6 +673,10 @@ impl DtlsClient {
                             "unexpected HelloVerifyRequest after server flight started",
                         ));
                     }
+                    if self.hvr_retries >= MAX_HVR_RETRIES {
+                        self.state = State::Failed;
+                        return Err(DtlsError::Malformed("too many HelloVerifyRequest messages"));
+                    }
                     if self.epoch0_seq > MAX_DTLS_SEQ {
                         self.state = State::Failed;
                         return Err(DtlsError::Malformed("DTLS epoch-0 sequence exhausted"));
@@ -668,17 +685,31 @@ impl DtlsClient {
                         return Err(DtlsError::Malformed("HelloVerifyRequest"));
                     }
                     let clen = body[2] as usize;
-                    if body.len() < 3 + clen {
+                    if body.len() != 3 + clen {
                         return Err(DtlsError::Malformed("HelloVerifyRequest cookie"));
                     }
                     let cookie = body[3..3 + clen].to_vec();
+                    self.hvr_retries += 1;
                     self.server_reasm = HandshakeReassembler::new();
                     self.seen_server_seqs.clear();
                     self.server_flight_msgs.clear();
+                    self.server_flight_bytes = 0;
                     self.server_hello_done = false;
                     self.transcript.clear();
                     self.send_client_hello(&cookie);
                     return Ok(());
+                }
+                if self.server_flight_msgs.len() >= MAX_PENDING_HANDSHAKE_MSGS
+                    || self.seen_server_seqs.len() >= MAX_PENDING_HANDSHAKE_MSGS
+                    || self
+                        .server_flight_bytes
+                        .checked_add(body.len())
+                        .is_none_or(|n| n > MAX_SERVER_FLIGHT_BYTES)
+                {
+                    self.state = State::Failed;
+                    return Err(DtlsError::Malformed(
+                        "server handshake flight exceeds limits",
+                    ));
                 }
                 self.seen_server_seqs.insert(mseq);
                 match mtype {
@@ -705,12 +736,14 @@ impl DtlsClient {
                     }
                     _ => {}
                 }
+                self.server_flight_bytes += body.len();
                 self.server_flight_msgs.insert(mseq, (mtype, body));
                 if self.server_hello_done
                     && self.server_hello.is_some()
                     && self.server_ske.is_some()
                 {
                     let ordered = std::mem::take(&mut self.server_flight_msgs);
+                    self.server_flight_bytes = 0;
                     for (seq, (ht, msg_body)) in ordered {
                         self.transcript
                             .extend_from_slice(&pack_handshake(ht, seq, &msg_body));
@@ -1188,6 +1221,60 @@ mod reassembler_tests {
         client.send_seq = MAX_DTLS_SEQ + 1;
         assert!(client.send_appdata(b"x").is_err());
         assert!(!client.established());
+        Ok(())
+    }
+
+    #[test]
+    fn bounds_unauthenticated_server_flight_hvr_loop_and_psk_identity()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // Oversized PSK identity that would overflow a single DTLS plaintext record is refused.
+        assert!(
+            DtlsClient::with_identity(
+                b"psk",
+                Some(vec![b'a'; MAX_PSK_IDENTITY_LEN + 1]),
+                [0x11; 32],
+                [0x22; 32],
+            )
+            .is_none()
+        );
+
+        // Unauthenticated flood of unknown handshake messages in WaitServerFlight fails closed.
+        let mut client =
+            DtlsClient::new(b"test-psk", [0x11; 32], [0x22; 32]).ok_or("valid dtls client")?;
+        client.start();
+        let _ = client.poll_send();
+        for seq in 0..MAX_PENDING_HANDSHAKE_MSGS as u16 {
+            let msg = pack_handshake(99, seq, b"pad");
+            client.feed_datagram(&pack_record(CT_HANDSHAKE, 0, u64::from(seq), &msg))?;
+        }
+        let overflow = pack_handshake(99, MAX_PENDING_HANDSHAKE_MSGS as u16, b"pad");
+        assert_eq!(
+            client.feed_datagram(&pack_record(CT_HANDSHAKE, 0, 99, &overflow)),
+            Err(DtlsError::Malformed(
+                "server handshake flight exceeds limits"
+            ))
+        );
+        assert_eq!(client.state, State::Failed);
+
+        // HelloVerifyRequest with trailing garbage is refused, and repeated HVRs are capped.
+        let mut hvr_client =
+            DtlsClient::new(b"test-psk", [0x11; 32], [0x22; 32]).ok_or("valid dtls client")?;
+        hvr_client.start();
+        let _ = hvr_client.poll_send();
+        let bad_hvr = pack_handshake(HT_HELLO_VERIFY_REQUEST, 0, &[0xFE, 0xFD, 2, 1, 2, 99]);
+        assert_eq!(
+            hvr_client.feed_datagram(&pack_record(CT_HANDSHAKE, 0, 0, &bad_hvr)),
+            Err(DtlsError::Malformed("HelloVerifyRequest cookie"))
+        );
+        let good_hvr = pack_handshake(HT_HELLO_VERIFY_REQUEST, 0, &[0xFE, 0xFD, 2, 1, 2]);
+        for i in 0..u64::from(MAX_HVR_RETRIES) {
+            hvr_client.feed_datagram(&pack_record(CT_HANDSHAKE, 0, i + 1, &good_hvr))?;
+        }
+        assert_eq!(
+            hvr_client.feed_datagram(&pack_record(CT_HANDSHAKE, 0, 10, &good_hvr)),
+            Err(DtlsError::Malformed("too many HelloVerifyRequest messages"))
+        );
+        assert_eq!(hvr_client.state, State::Failed);
         Ok(())
     }
 }
