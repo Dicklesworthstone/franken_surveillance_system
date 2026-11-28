@@ -1760,3 +1760,45 @@ fn test_writer_refuses_existing_target_and_leaves_it_untouched() -> TestResult {
     let _ = fs::remove_file(&path);
     Ok(())
 }
+
+/// ReplayBundleReader::read_from_path_with_limits refuses non-regular paths (directories and
+/// symlinks) fail-closed before reading bytes.
+#[test]
+fn test_reader_refuses_directory_and_symlink_paths() -> TestResult {
+    let run = RunDir::new("reader-path-type")?;
+    let dir_res = ReplayBundleReader::read_from_path(&run.path);
+    assert!(
+        matches!(
+            dir_res,
+            Err(ReplayBundleError::Io {
+                operation: "file_metadata",
+                kind: ErrorKind::InvalidInput
+            })
+        ),
+        "directory must be refused with InvalidInput, got: {dir_res:?}"
+    );
+
+    #[cfg(unix)]
+    {
+        let bundle = sample_bundle("site:test:replay:reader_symlink")?;
+        let real_path = run.fresh("real.replay")?;
+        ReplayBundleWriter::write_to_path(&real_path, &bundle)?;
+        let link_path = run.fresh("link.replay")?;
+        std::os::unix::fs::symlink(&real_path, &link_path)?;
+        let sym_res = ReplayBundleReader::read_from_path(&link_path);
+        assert!(
+            matches!(
+                sym_res,
+                Err(ReplayBundleError::Io {
+                    operation: "file_metadata",
+                    kind: ErrorKind::InvalidInput
+                })
+            ),
+            "symlink must be refused with InvalidInput, got: {sym_res:?}"
+        );
+        let _ = fs::remove_file(&link_path);
+        let _ = fs::remove_file(&real_path);
+    }
+
+    Ok(())
+}

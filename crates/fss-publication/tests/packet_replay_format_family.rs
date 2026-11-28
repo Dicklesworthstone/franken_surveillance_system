@@ -227,3 +227,30 @@ fn p5_truncation_is_refused() -> Result<(), Box<dyn std::error::Error>> {
     emit("truncation-refusal", 7);
     Ok(())
 }
+
+/// P6 OVER-LIMIT U64 COUNT: a crafted valid-envelope payload declaring a 64-bit record count
+/// above `MAX_REPLAY_RECORDS` (including values whose low 32 bits are small) is refused as
+/// `OverLimit`, never truncated or accepted.
+#[test]
+fn p6_u64_record_count_over_limit_is_refused() -> Result<(), Box<dyn std::error::Error>> {
+    use fss_publication::packet_replay::{ReplayFormatError, packet_replay_format};
+
+    for bad_count in [u64::MAX, (1u64 << 32) | 1, (MAX_REPLAY_RECORDS as u64) + 1] {
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&header().ssrc.to_be_bytes());
+        payload.push(header().payload_type);
+        payload.extend_from_slice(&header().clock_rate_hz.to_be_bytes());
+        payload.extend_from_slice(&bad_count.to_be_bytes());
+        payload.extend_from_slice(&0u64.to_be_bytes());
+        payload.extend_from_slice(&0u64.to_be_bytes());
+        let wrapped = packet_replay_format().encode(&payload)?;
+        assert_eq!(
+            decode_replay(&wrapped),
+            Err(ReplayFormatError::OverLimit {
+                what: "record count"
+            })
+        );
+    }
+    emit("u64-record-count-bound", 3);
+    Ok(())
+}

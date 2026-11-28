@@ -222,8 +222,8 @@ fn local_tombstones_also_deny_bytes_without_an_upstream_deletion_index() -> Test
         Generation(2),
         Generation(1),
         TombstoneReason::Deleted,
-        Some(leaf),
-        ContentDigest::sha256(b"privacy policy"),
+        Some(ContentDigest::sha256(b"privacy policy")),
+        leaf,
     )?;
     fs::write(
         f.0.join("tombstones")
@@ -233,6 +233,40 @@ fn local_tombstones_also_deny_bytes_without_an_upstream_deletion_index() -> Test
     let audit = f.audit(&[root])?;
     assert_eq!(state(&audit, leaf)?, CustodyObjectState::LocallyTombstoned);
     assert!(!audit.all_verified());
+    Ok(())
+}
+
+#[test]
+fn mismatched_tombstone_payload_digest_is_catalogue_invalid() -> TestResult {
+    let f = Fixture::new("tombstone-mismatch")?;
+    let leaf = f.put(b"target payload")?;
+    let other = f.put(b"unrelated payload")?;
+    let root = f.publish("root", &[leaf])?;
+    // Valid canonical tombstone for `other`, placed under `leaf`'s tombstone filename.
+    let swapped = TombstoneRecord::new(
+        ObjectId::parse("object:source:other")?,
+        Generation(2),
+        Generation(1),
+        TombstoneReason::Deleted,
+        Some(ContentDigest::sha256(b"privacy policy")),
+        other,
+    )?;
+    fs::write(
+        f.0.join("tombstones")
+            .join(format!("{}.tomb", leaf.to_text().replacen(':', "-", 1))),
+        tombstone_record_bytes(&swapped)?,
+    )?;
+    assert_eq!(
+        audit_local_roots(
+            &HostSpoolIo,
+            &f.0,
+            &[root],
+            &BTreeMap::new(),
+            limits(),
+            &|| false
+        ),
+        Err(CustodyAuditError::CatalogueInvalid)
+    );
     Ok(())
 }
 

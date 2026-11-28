@@ -269,14 +269,15 @@ pub fn decode_replay(raw: &[u8]) -> Result<PacketReplay, ReplayFormatError> {
         payload_type: r.u8()?,
         clock_rate_hz: r.u32()?,
     };
-    let record_count = r.u64()? as usize;
+    let record_count_u64 = r.u64()?;
     let loss_count = r.u64()?;
     let dup_count = r.u64()?;
-    if record_count > MAX_REPLAY_RECORDS {
+    if record_count_u64 > MAX_REPLAY_RECORDS as u64 {
         return Err(ReplayFormatError::OverLimit {
             what: "record count",
         });
     }
+    let record_count = record_count_u64 as usize;
     let mut records = Vec::with_capacity(record_count.min(1024));
     let mut losses = 0u64;
     let mut dups = 0u64;

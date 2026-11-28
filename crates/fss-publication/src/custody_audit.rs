@@ -334,7 +334,7 @@ fn root_record(bytes: &[u8], slot: &SlotName) -> Result<(ContentDigest, u64), Cu
     }
     Ok((root, count))
 }
-fn tombstone_record(bytes: &[u8]) -> Result<(), CustodyAuditError> {
+fn tombstone_record(bytes: &[u8], expected: ContentDigest) -> Result<(), CustodyAuditError> {
     let invalid = || CustodyAuditError::CatalogueInvalid;
     let mut d = CanonicalDecoder::new(bytes);
     if d.text().map_err(|_| invalid())? != LOCAL_TOMBSTONE_RECORD_DOMAIN
@@ -344,10 +344,11 @@ fn tombstone_record(bytes: &[u8]) -> Result<(), CustodyAuditError> {
     }
     let record = TombstoneRecord::from_canonical_bytes(d.bytes().map_err(|_| invalid())?)
         .map_err(|_| invalid())?;
-    if tombstone_record_bytes(&record)
-        .map_err(|_| invalid())?
-        .as_slice()
-        != bytes
+    if record.payload_digest != expected
+        || tombstone_record_bytes(&record)
+            .map_err(|_| invalid())?
+            .as_slice()
+            != bytes
     {
         return Err(invalid());
     }
@@ -445,7 +446,7 @@ fn catalogue(io: &dyn SpoolIo, root: &Path, limit: usize) -> Result<Catalogue, C
                     return Err(invalid());
                 }
                 let bytes = small_read(io, &path, MAX_TOMBSTONE_RECORD_BYTES)?;
-                tombstone_record(&bytes)?;
+                tombstone_record(&bytes, digest)?;
                 result
                     .tombstones
                     .insert(digest, ContentDigest::sha256(&bytes));

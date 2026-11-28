@@ -1633,7 +1633,8 @@ impl ReplayBundleReader {
         if directive_count > limits.max_fault_directives {
             return Err(ReplayBundleError::BoundExceeded("fault_directives"));
         }
-        let mut directives = Vec::with_capacity(directive_count);
+        let mut directives =
+            Vec::with_capacity(directive_count.min(body.len().saturating_sub(cursor) / 9));
         for _ in 0..directive_count {
             let source_sequence = read_u64(body, &mut cursor)?;
             let action_tag = read_u8(body, &mut cursor)?;
@@ -1678,7 +1679,8 @@ impl ReplayBundleReader {
         if batch_count > limits.max_batches {
             return Err(ReplayBundleError::BoundExceeded("batches"));
         }
-        let mut batches = Vec::with_capacity(batch_count);
+        let mut batches =
+            Vec::with_capacity(batch_count.min(body.len().saturating_sub(cursor) / 4));
         for _ in 0..batch_count {
             let batch_bytes_len = read_u32(body, &mut cursor)? as usize;
             let batch_bytes = read_slice(body, &mut cursor, batch_bytes_len)?;
@@ -1691,7 +1693,8 @@ impl ReplayBundleReader {
         if object_count > limits.max_objects {
             return Err(ReplayBundleError::BoundExceeded("objects"));
         }
-        let mut objects = Vec::with_capacity(object_count);
+        let mut objects =
+            Vec::with_capacity(object_count.min(body.len().saturating_sub(cursor) / 43));
         for _ in 0..object_count {
             let object_id_str = read_text(body, &mut cursor, limits)?;
             let object_id = ObjectId::parse(object_id_str)?;
@@ -1753,7 +1756,17 @@ impl ReplayBundleReader {
         path: &Path,
         limits: &ReplayBundleLimits,
     ) -> Result<ReplayBundle, ReplayBundleError> {
-        let mut file = File::open(path).map_err(|e| ReplayBundleError::Io {
+        let link_meta = std::fs::symlink_metadata(path).map_err(|e| ReplayBundleError::Io {
+            operation: "file_metadata",
+            kind: e.kind(),
+        })?;
+        if link_meta.file_type().is_symlink() || !link_meta.file_type().is_file() {
+            return Err(ReplayBundleError::Io {
+                operation: "file_metadata",
+                kind: std::io::ErrorKind::InvalidInput,
+            });
+        }
+        let file = File::open(path).map_err(|e| ReplayBundleError::Io {
             operation: "open_file",
             kind: e.kind(),
         })?;
@@ -1761,17 +1774,28 @@ impl ReplayBundleReader {
             operation: "file_metadata",
             kind: e.kind(),
         })?;
+        if !metadata.file_type().is_file() {
+            return Err(ReplayBundleError::Io {
+                operation: "file_metadata",
+                kind: std::io::ErrorKind::InvalidInput,
+            });
+        }
         if metadata.len() > limits.max_total_bytes as u64 {
             return Err(ReplayBundleError::BoundExceeded("total_bytes"));
         }
         let file_len = usize::try_from(metadata.len())
             .map_err(|_| ReplayBundleError::BoundExceeded("total_bytes"))?;
-        let mut bytes = Vec::with_capacity(file_len);
-        file.read_to_end(&mut bytes)
+        let mut bytes = Vec::with_capacity(file_len.min(64 * 1024));
+        let read_cap = (limits.max_total_bytes as u64).saturating_add(1);
+        file.take(read_cap)
+            .read_to_end(&mut bytes)
             .map_err(|e| ReplayBundleError::Io {
                 operation: "read_file",
                 kind: e.kind(),
             })?;
+        if bytes.len() > limits.max_total_bytes {
+            return Err(ReplayBundleError::BoundExceeded("total_bytes"));
+        }
         Self::from_bytes_with_limits(&bytes, limits)
     }
 }
@@ -1790,45 +1814,49 @@ fn encode_text(
 }
 
 fn read_u8(buf: &[u8], cursor: &mut usize) -> Result<u8, ReplayBundleError> {
-    if *cursor + 1 > buf.len() {
-        return Err(ReplayBundleError::UnexpectedEof);
-    }
+    let end = cursor
+        .checked_add(1)
+        .filter(|&end| end <= buf.len())
+        .ok_or(ReplayBundleError::UnexpectedEof)?;
     let val = buf[*cursor];
-    *cursor += 1;
+    *cursor = end;
     Ok(val)
 }
 
 fn read_u16(buf: &[u8], cursor: &mut usize) -> Result<u16, ReplayBundleError> {
-    if *cursor + 2 > buf.len() {
-        return Err(ReplayBundleError::UnexpectedEof);
-    }
+    let end = cursor
+        .checked_add(2)
+        .filter(|&end| end <= buf.len())
+        .ok_or(ReplayBundleError::UnexpectedEof)?;
     let val = u16::from_be_bytes([buf[*cursor], buf[*cursor + 1]]);
-    *cursor += 2;
+    *cursor = end;
     Ok(val)
 }
 
 fn read_u32(buf: &[u8], cursor: &mut usize) -> Result<u32, ReplayBundleError> {
-    if *cursor + 4 > buf.len() {
-        return Err(ReplayBundleError::UnexpectedEof);
-    }
+    let end = cursor
+        .checked_add(4)
+        .filter(|&end| end <= buf.len())
+        .ok_or(ReplayBundleError::UnexpectedEof)?;
     let val = u32::from_be_bytes([
         buf[*cursor],
         buf[*cursor + 1],
         buf[*cursor + 2],
         buf[*cursor + 3],
     ]);
-    *cursor += 4;
+    *cursor = end;
     Ok(val)
 }
 
 fn read_u64(buf: &[u8], cursor: &mut usize) -> Result<u64, ReplayBundleError> {
-    if *cursor + 8 > buf.len() {
-        return Err(ReplayBundleError::UnexpectedEof);
-    }
+    let end = cursor
+        .checked_add(8)
+        .filter(|&end| end <= buf.len())
+        .ok_or(ReplayBundleError::UnexpectedEof)?;
     let mut bytes = [0_u8; 8];
-    bytes.copy_from_slice(&buf[*cursor..*cursor + 8]);
+    bytes.copy_from_slice(&buf[*cursor..end]);
     let val = u64::from_be_bytes(bytes);
-    *cursor += 8;
+    *cursor = end;
     Ok(val)
 }
 
@@ -1836,12 +1864,13 @@ fn read_exact_array<const N: usize>(
     buf: &[u8],
     cursor: &mut usize,
 ) -> Result<[u8; N], ReplayBundleError> {
-    if *cursor + N > buf.len() {
-        return Err(ReplayBundleError::UnexpectedEof);
-    }
+    let end = cursor
+        .checked_add(N)
+        .filter(|&end| end <= buf.len())
+        .ok_or(ReplayBundleError::UnexpectedEof)?;
     let mut arr = [0_u8; N];
-    arr.copy_from_slice(&buf[*cursor..*cursor + N]);
-    *cursor += N;
+    arr.copy_from_slice(&buf[*cursor..end]);
+    *cursor = end;
     Ok(arr)
 }
 
@@ -1850,11 +1879,12 @@ fn read_slice<'a>(
     cursor: &mut usize,
     len: usize,
 ) -> Result<&'a [u8], ReplayBundleError> {
-    if *cursor + len > buf.len() {
-        return Err(ReplayBundleError::UnexpectedEof);
-    }
-    let slice = &buf[*cursor..*cursor + len];
-    *cursor += len;
+    let end = cursor
+        .checked_add(len)
+        .filter(|&end| end <= buf.len())
+        .ok_or(ReplayBundleError::UnexpectedEof)?;
+    let slice = &buf[*cursor..end];
+    *cursor = end;
     Ok(slice)
 }
 
