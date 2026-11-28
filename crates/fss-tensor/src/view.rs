@@ -190,29 +190,38 @@ impl TensorView {
         };
 
         let old_stride = self.strides.as_slice()[dim];
-        let added_elem_offset =
-            start
-                .checked_mul(old_stride)
+        let (new_offset_bytes, new_stride) = if new_dim_size == 0 {
+            // Empty slice contains zero elements: never advance offset past storage bounds.
+            (self.offset_bytes, old_stride)
+        } else {
+            let added_elem_offset =
+                start
+                    .checked_mul(old_stride)
+                    .ok_or(TensorError::ArithmeticOverflow {
+                        operation: "slice offset element multiplication",
+                    })?;
+            let added_bytes = added_elem_offset
+                .checked_mul(self.dtype.size_bytes())
                 .ok_or(TensorError::ArithmeticOverflow {
-                    operation: "slice offset element multiplication",
+                    operation: "slice offset byte multiplication",
                 })?;
-        let added_bytes = added_elem_offset
-            .checked_mul(self.dtype.size_bytes())
-            .ok_or(TensorError::ArithmeticOverflow {
-                operation: "slice offset byte multiplication",
-            })?;
-        let new_offset_bytes =
-            self.offset_bytes
-                .checked_add(added_bytes)
-                .ok_or(TensorError::ArithmeticOverflow {
+            let new_offset_bytes = self.offset_bytes.checked_add(added_bytes).ok_or(
+                TensorError::ArithmeticOverflow {
                     operation: "slice new offset bytes accumulation",
-                })?;
+                },
+            )?;
 
-        let new_stride = old_stride
-            .checked_mul(step)
-            .ok_or(TensorError::ArithmeticOverflow {
-                operation: "slice stride step multiplication",
-            })?;
+            let new_stride = if new_dim_size == 1 {
+                old_stride.checked_mul(step).unwrap_or(old_stride)
+            } else {
+                old_stride
+                    .checked_mul(step)
+                    .ok_or(TensorError::ArithmeticOverflow {
+                        operation: "slice stride step multiplication",
+                    })?
+            };
+            (new_offset_bytes, new_stride)
+        };
 
         let mut new_dims = self.shape.dims().to_vec();
         new_dims[dim] = new_dim_size;
@@ -431,5 +440,34 @@ impl TensorView {
             .storage
             .slice_range(absolute_offset, self.dtype.size_bytes())?;
         T::from_ne_bytes(bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_end_slice_and_single_elem_large_step_succeed_on_strided_view()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // Storage holds 11 f32 elements (44 bytes); view spans indices 0 and 10.
+        let storage = Arc::new(TensorStorage::zeros(44, Generation::GENESIS)?);
+        let view = TensorView::new(
+            storage,
+            0,
+            DType::F32,
+            Shape::new(vec![2])?,
+            Strides::new(vec![10]),
+            Generation::GENESIS,
+        )?;
+        // Empty slice at the end [2..2) must not advance offset past storage length.
+        let empty = view.slice(0, 2, 2, 1)?;
+        assert_eq!(empty.shape().dims(), &[0]);
+        assert_eq!(empty.offset_bytes(), 0);
+        // Single-element slice with huge step must not fail with stride overflow.
+        let single = view.slice(0, 1, 2, usize::MAX)?;
+        assert_eq!(single.shape().dims(), &[1]);
+        assert_eq!(single.read_element::<f32>(&[0])?, 0.0);
+        Ok(())
     }
 }

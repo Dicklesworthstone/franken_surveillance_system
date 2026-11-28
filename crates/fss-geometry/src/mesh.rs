@@ -230,7 +230,7 @@ impl TriangleMesh {
             return Err(GeometryError::Degenerate);
         }
         self.validate_query(basis, endpoint_margin, length - endpoint_margin, budget)?;
-        let ray = Ray::new(from, delta)?;
+        let ray = Ray::new(from, scale(delta, 1.0 / length))?;
         for (index, triangle) in self.triangles.iter().enumerate() {
             budget.charge(1)?;
             if triangle.opaque
@@ -300,11 +300,11 @@ fn intersect(
     let u = dot(tvec, p) / det;
     let q = cross(tvec, e1);
     let v = dot(ray.direction(), q) / det;
-    if u < -1e-10 || v < -1e-10 || u + v > 1.0 + 1e-10 {
+    if !u.is_finite() || !v.is_finite() || u < -1e-10 || v < -1e-10 || u + v > 1.0 + 1e-10 {
         return Ok(None);
     }
     let distance = dot(e2, q) / det;
-    if distance < near || distance > far {
+    if !distance.is_finite() || distance < near || distance > far {
         return Ok(None);
     }
     let normal = cross(e1, e2);
@@ -316,4 +316,41 @@ fn intersect(
         feature: triangle.feature,
         triangle: index,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn segment_occluded_handles_valid_wide_span_without_delta_overflow() -> Result<(), GeometryError>
+    {
+        let basis = GeometryBasis::new(1, 1)?;
+        let vertices = [[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [0.0, 1.0, 0.0]];
+        let triangles = [IndexedTriangle {
+            vertices: [0, 1, 2],
+            feature: 7,
+            support: true,
+            opaque: true,
+        }];
+        let mut budget = WorkBudget::new(10_000);
+        let mesh = TriangleMesh::from_indexed(
+            basis,
+            &vertices,
+            &triangles,
+            MeshLimits::default(),
+            &mut budget,
+        )?;
+        // `to - from = [0, 0, 1.2e12]` exceeds checked's 1e12 coordinate cap, yet endpoints and
+        // `length - endpoint_margin = 9.5e11` are all strictly within bounds.
+        let occluded = mesh.segment_occluded(
+            basis,
+            [0.0, 0.0, -6e11],
+            [0.0, 0.0, 6e11],
+            2.5e11,
+            &mut budget,
+        )?;
+        assert!(occluded);
+        Ok(())
+    }
 }

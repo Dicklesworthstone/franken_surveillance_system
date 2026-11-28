@@ -424,30 +424,50 @@ fn refine(
         if norm(step) <= tolerance {
             return Ok(point);
         }
+        // Directional derivative of `cost = sum_i r_i^2` along `step`: `2 * g^T * step <= 0`.
+        let directional_slope = (2.0 * dot(g, step)).min(0.0);
         let mut accepted = None;
+        let mut plateau = None;
         let mut fraction = 1.0;
         for _ in 0..12 {
             budget.charge(32)?;
-            let candidate = checked(add(point, scale(step, fraction)))?;
+            let Ok(candidate) = checked(add(point, scale(step, fraction))) else {
+                fraction *= 0.5;
+                continue;
+            };
             let mut next_cost = 0.0;
             let mut valid = true;
             for (i, view) in views.iter().enumerate() {
                 budget.charge(128)?;
                 if mask & (1 << i) != 0 {
-                    if let Some(error) = residual(*view, candidate, options.max_distance)? {
-                        next_cost += (error / view.sigma_pixels).powi(2);
-                    } else {
-                        valid = false;
+                    match residual(*view, candidate, options.max_distance) {
+                        Ok(Some(error)) => {
+                            next_cost += (error / view.sigma_pixels).powi(2);
+                        }
+                        Ok(None)
+                        | Err(TriangulationError::Geometry(
+                            GeometryError::OutOfRange | GeometryError::NonFinite,
+                        )) => {
+                            valid = false;
+                        }
+                        Err(err) => return Err(err),
                     }
                 }
             }
-            if valid && next_cost <= cost {
-                accepted = Some((candidate, next_cost));
-                break;
+            if valid && next_cost.is_finite() {
+                // Armijo sufficient-decrease condition prevents accepting a full step that vaults
+                // symmetrically across a valley with a 1-ULP drop and stops at a non-minimum.
+                if next_cost <= cost + 1e-4 * fraction * directional_slope {
+                    accepted = Some((candidate, next_cost));
+                    break;
+                }
+                if next_cost <= cost && fraction <= 1.0 / 1024.0 {
+                    plateau = Some((candidate, next_cost));
+                }
             }
             fraction *= 0.5;
         }
-        let Some((candidate, next_cost)) = accepted else {
+        let Some((candidate, next_cost)) = accepted.or(plateau) else {
             return Err(TriangulationError::NotConverged);
         };
         point = candidate;
@@ -746,6 +766,43 @@ mod tests {
         let second = solve(&shifted)?;
         assert!(norm(sub(add(first.position, offset), second.position)) < 1e-7);
         assert!((first.condition_number / second.condition_number - 1.0).abs() < 1e-8);
+        Ok(())
+    }
+
+    #[test]
+    fn refine_backtracks_when_full_step_overshoots_coordinate_bound()
+    -> Result<(), TriangulationError> {
+        // Cameras all lie strictly inside 1e12 while the target sits 0.5 units below the
+        // 1e12 checked boundary; starting shifted in -x and +z causes undamped Gauss-Newton steps
+        // to overshoot 1e12 unless line search backtracks instead of aborting.
+        let target = [1e12 - 0.5, 0.0, 10.0];
+        let views = vec![
+            view(1, [1e12 - 5.0, 0.0, 0.0], target)?,
+            view(2, [1e12 - 1.0, 0.0, 0.0], target)?,
+            view(3, [1e12 - 3.0, 2.0, 0.0], target)?,
+        ];
+        let overshoot_seed = [1e12 - 5.0, 0.0, 30.0];
+        let refined = refine(
+            &views,
+            0b111,
+            overshoot_seed,
+            TriangulationOptions::default(),
+            &mut WorkBudget::new(1_000_000),
+        )?;
+        assert!(norm(sub(refined, target)) < 1e-8);
+
+        // Starting directly above the target at 3x depth triggers a symmetric equal-cost full step
+        // (z = 15 -> 7.5 across z = 10); strict-descent line search must backtrack rather than
+        // stopping prematurely at a non-minimum.
+        let symmetric_seed = [1e12 - 0.5, 0.0, 30.0];
+        let refined_sym = refine(
+            &views,
+            0b111,
+            symmetric_seed,
+            TriangulationOptions::default(),
+            &mut WorkBudget::new(1_000_000),
+        )?;
+        assert!(norm(sub(refined_sym, target)) < 1e-8);
         Ok(())
     }
 }

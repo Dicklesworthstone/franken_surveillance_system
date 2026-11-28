@@ -25,6 +25,7 @@ use fss_core::{ContentDigest, Generation};
 
 use crate::dtype::DType;
 use crate::shape::{MAX_TENSOR_RANK, Shape};
+use crate::storage::MAX_STORAGE_BYTES;
 use crate::tensor::Tensor;
 
 /// Magic bytes of the canonical tensor form.
@@ -97,11 +98,20 @@ fn put_u64(out: &mut Vec<u8>, v: u64) {
     out.extend_from_slice(&v.to_be_bytes());
 }
 
+fn check_storage_bound(len: usize) -> Result<(), CanonicalTensorError> {
+    if len > MAX_STORAGE_BYTES {
+        return Err(CanonicalTensorError::Inconsistent {
+            reason: "storage length exceeds tensor limit",
+        });
+    }
+    Ok(())
+}
+
 /// Encodes the canonical form of `(dtype, shape, generation, storage)`.
 ///
 /// # Errors
 /// Typed refusal if the storage length does not match the shape's element
-/// count times the dtype size.
+/// count times the dtype size or exceeds [`MAX_STORAGE_BYTES`].
 pub fn canonical_tensor_bytes(
     dtype: DType,
     shape: &Shape,
@@ -124,7 +134,15 @@ pub fn canonical_tensor_bytes(
             reason: "storage length does not match shape x dtype size",
         });
     }
-    let mut out = Vec::with_capacity(HEADER_LEN + shape.rank() * 8 + 24 + storage.len());
+    check_storage_bound(storage.len())?;
+    let total_len = HEADER_LEN
+        .checked_add(shape.rank() * 8)
+        .and_then(|n| n.checked_add(24))
+        .and_then(|n| n.checked_add(storage.len()))
+        .ok_or(CanonicalTensorError::Inconsistent {
+            reason: "canonical tensor length overflow",
+        })?;
+    let mut out = Vec::with_capacity(total_len);
     out.extend_from_slice(CANONICAL_TENSOR_MAGIC);
     put_u32(&mut out, CANONICAL_TENSOR_VERSION);
     out.push(dtype.type_tag());
@@ -294,10 +312,27 @@ pub fn decode_canonical_tensor(bytes: &[u8]) -> Result<CanonicalTensor, Canonica
             Err(CanonicalTensorError::Truncated)
         };
     }
+    check_storage_bound(storage_len)?;
     Ok(CanonicalTensor {
         dtype,
         shape,
         generation,
         storage: bytes[pos..storage_end].to_vec(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn storage_bound_enforces_max_storage_bytes() {
+        assert_eq!(check_storage_bound(MAX_STORAGE_BYTES), Ok(()));
+        assert_eq!(
+            check_storage_bound(MAX_STORAGE_BYTES + 1),
+            Err(CanonicalTensorError::Inconsistent {
+                reason: "storage length exceeds tensor limit",
+            })
+        );
+    }
 }

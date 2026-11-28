@@ -187,23 +187,45 @@ pub struct FactorJoinOutput {
 
 impl FactorJoinOutput {
     /// Reconstructs the complete joined tuples in lexicographic order from the factorized trie.
+    /// Malformed, out-of-bounds, or cyclic factor chains are ignored rather than panicking or looping.
     #[must_use]
     pub fn materialize_tuples(&self, arity: usize) -> Vec<Vec<String>> {
         if arity == 0 || self.factors.is_empty() {
             return Vec::new();
         }
-        let target_depth = (arity - 1) as u32;
+        let Ok(target_depth) = u32::try_from(arity - 1) else {
+            return Vec::new();
+        };
         let mut out = Vec::new();
         for (idx, factor) in self.factors.iter().enumerate() {
             if factor.depth == target_depth {
                 let mut tuple = vec![String::new(); arity];
-                let mut cur = Some(idx as u32);
+                let mut seen_depth = vec![false; arity];
+                let mut cur = Some(idx);
+                let mut steps = 0usize;
+                let mut valid = true;
                 while let Some(c) = cur {
-                    let node = &self.factors[c as usize];
-                    tuple[node.depth as usize] = node.value.clone();
-                    cur = node.parent;
+                    if steps >= arity {
+                        valid = false;
+                        break;
+                    }
+                    let Some(node) = self.factors.get(c) else {
+                        valid = false;
+                        break;
+                    };
+                    let depth = node.depth as usize;
+                    if depth >= arity || seen_depth[depth] {
+                        valid = false;
+                        break;
+                    }
+                    seen_depth[depth] = true;
+                    tuple[depth] = node.value.clone();
+                    cur = node.parent.map(|p| p as usize);
+                    steps += 1;
                 }
-                out.push(tuple);
+                if valid && steps == arity {
+                    out.push(tuple);
+                }
             }
         }
         out
@@ -295,7 +317,9 @@ pub fn factorized_free_join(
 
     let mut val_to_idx: BTreeMap<&str, u32> = BTreeMap::new();
     for (idx, val) in problem.domain.iter().enumerate() {
-        val_to_idx.insert(val.as_str(), idx as u32);
+        if val_to_idx.insert(val.as_str(), idx as u32).is_some() {
+            return Err(GraphError::DuplicateNode(val.clone()));
+        }
     }
 
     // Build indexed adjacency `left_val -> sorted Vec<right_val>` and `left_domain` per relation.
@@ -337,7 +361,7 @@ pub fn factorized_free_join(
         });
     }
 
-    let max_factors = (v_count * r_count.max(1)) as u64;
+    let max_factors = mul(v_count as u64, (r_count.max(1)) as u64);
     let all_domain: Vec<u32> = (0..v_count as u32).collect();
     let empty_vec: Vec<u32> = Vec::new();
 
@@ -423,7 +447,10 @@ pub fn factorized_free_join(
     let target_depth = (arity - 1) as u32;
     let complete_bindings = factors.iter().filter(|f| f.depth == target_depth).count() as u64;
 
-    let working_bytes = ((v_count + m_count + factors.len()) * 32) as u64;
+    let working_bytes = mul(
+        add(add(v_count as u64, m_count as u64), factors.len() as u64),
+        32,
+    );
     meter.finish(
         &IDENTITY,
         InputShape {
@@ -526,5 +553,47 @@ mod regression_tests {
         );
         assert_eq!(run.output.complete_bindings, 0);
         Ok(())
+    }
+
+    #[test]
+    fn rejects_duplicate_domain_values_and_handles_malformed_trie_without_panic() {
+        let dup_domain = FactorJoinProblem {
+            variables: vec!["x".into(), "y".into()],
+            domain: vec!["a".into(), "a".into()],
+            relations: vec![PatternRelation {
+                name: "r".into(),
+                left_var: 0,
+                right_var: 1,
+                pairs: vec![("a".into(), "a".into())],
+            }],
+        };
+        assert_eq!(
+            factorized_free_join(&dup_domain, Budget::new(10_000, 1_000)),
+            Err(GraphError::DuplicateNode("a".into()))
+        );
+
+        // Cyclic parent links and OOB parent indices must terminate cleanly without panicking.
+        let malformed = FactorJoinOutput {
+            factors: vec![
+                FactorNode {
+                    depth: 0,
+                    parent: Some(1),
+                    value: "a".into(),
+                },
+                FactorNode {
+                    depth: 1,
+                    parent: Some(0),
+                    value: "b".into(),
+                },
+                FactorNode {
+                    depth: 1,
+                    parent: Some(99),
+                    value: "c".into(),
+                },
+            ],
+            complete_bindings: 0,
+            capped: false,
+        };
+        assert!(malformed.materialize_tuples(2).is_empty());
     }
 }

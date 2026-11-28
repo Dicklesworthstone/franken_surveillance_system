@@ -263,14 +263,15 @@ pub fn interdiction(
             InterdictionOutcome::BlindPath { path: ids(&path) }
         } else if sensors.len() <= MAX_EXACT_SENSORS {
             let s = sensors.len();
-            let mut best: Option<(u64, u32, Vec<usize>, Vec<u32>)> = None;
+            let mut best: Option<(u128, u32, Vec<usize>, Vec<u32>)> = None;
             for mask in 1_u32..(1_u32 << s) {
                 meter.tick("branch_nodes")?;
-                let mut cost = 0_u64;
+                // Accumulate in u128 so an unused high-cost sensor never aborts a cheaper optimum.
+                let mut cost = 0_u128;
                 for (bit, &sensor_cost) in costs.iter().enumerate() {
                     if mask & (1 << bit) != 0 {
                         meter.tick("cost_sums")?;
-                        cost = checked_add(cost, sensor_cost, "interdiction cost")?;
+                        cost += u128::from(sensor_cost);
                     }
                 }
                 let size = mask.count_ones();
@@ -285,17 +286,21 @@ pub fn interdiction(
                     .map(|observers| observers.iter().all(|&sensor| mask & (1 << sensor) != 0))
                     .collect();
                 if let Some(path) = walk(graph, &open, &entries, &targets, &mut meter)? {
-                    meter.decide(1, u64::from(mask), cost);
+                    meter.decide(1, u64::from(mask), u64::try_from(cost).unwrap_or(u64::MAX));
                     best = Some((cost, size, chosen, path));
                 }
             }
             match best {
-                Some((cost, _, chosen, path)) => InterdictionOutcome::Interdiction {
-                    sensors: chosen.iter().map(|&i| sensors[i].clone()).collect(),
-                    cost,
-                    path: ids(&path),
-                    exact: true,
-                },
+                Some((cost, _, chosen, path)) => {
+                    let cost = u64::try_from(cost)
+                        .map_err(|_| GraphError::ArithmeticOverflow("interdiction cost"))?;
+                    InterdictionOutcome::Interdiction {
+                        sensors: chosen.iter().map(|&i| sensors[i].clone()).collect(),
+                        cost,
+                        path: ids(&path),
+                        exact: true,
+                    }
+                }
                 None => {
                     return Err(GraphError::Inconsistent(
                         "a reachable target has no interdiction".to_owned(),
@@ -306,16 +311,11 @@ pub fn interdiction(
             // Feasible upper bound: a walk minimizing the sum of its zones' observer costs
             // (shared sensors counted per zone), then the exact union cost of that walk.
             meter.tick("branch_nodes")?;
-            let zone_cost: Vec<u64> = zone_sensors
+            let zone_cost: Vec<u128> = zone_sensors
                 .iter()
-                .map(|observers| {
-                    observers
-                        .iter()
-                        .map(|&s| costs[s])
-                        .fold(0_u64, u64::saturating_add)
-                })
+                .map(|observers| observers.iter().map(|&s| u128::from(costs[s])).sum())
                 .collect();
-            let mut best: Vec<Option<(u64, u64)>> = vec![None; n];
+            let mut best: Vec<Option<(u128, u64)>> = vec![None; n];
             let mut parent = vec![u32::MAX; n];
             let mut heap = std::collections::BinaryHeap::new();
             for &entry in &entries {
@@ -417,4 +417,48 @@ pub fn interdiction(
         &bound(n64, m64, s64),
         peak,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::weighted::WeightedGraphBuilder;
+
+    #[test]
+    fn unused_max_cost_sensor_does_not_abort_cheap_exact_interdiction() -> Result<(), GraphError> {
+        let mut builder = WeightedGraphBuilder::new(Orientation::Directed, "hops");
+        builder
+            .add_node("entry")
+            .add_node("cheap")
+            .add_node("vault")
+            .add_node("target")
+            .add_arc("entry", "cheap", 1)
+            .add_arc("cheap", "target", 1)
+            .add_arc("entry", "vault", 1)
+            .add_arc("vault", "target", 1);
+        let graph = builder.build()?;
+        let query = InterdictionQuery {
+            observers: BTreeMap::from([
+                ("cheap".to_owned(), BTreeSet::from(["cam_cheap".to_owned()])),
+                ("vault".to_owned(), BTreeSet::from(["cam_vault".to_owned()])),
+            ]),
+            costs: BTreeMap::from([
+                ("cam_cheap".to_owned(), 10),
+                ("cam_vault".to_owned(), u64::MAX),
+            ]),
+            entries: BTreeSet::from(["entry".to_owned()]),
+            targets: BTreeSet::from(["target".to_owned()]),
+        };
+        let run = interdiction(&graph, &query, Budget::new(100_000, 1_000))?;
+        assert_eq!(
+            run.output.outcome,
+            InterdictionOutcome::Interdiction {
+                sensors: vec!["cam_cheap".to_owned()],
+                cost: 10,
+                path: vec!["entry".to_owned(), "cheap".to_owned(), "target".to_owned()],
+                exact: true,
+            }
+        );
+        Ok(())
+    }
 }

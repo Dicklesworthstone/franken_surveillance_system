@@ -44,20 +44,15 @@ pub const MAX_OUTCOMES: usize = 1_000_000;
 /// Fixed-point scale of Wilson bounds.
 const SCALE: u128 = 1_000_000_000_000;
 
-/// Floor and ceiling of `sqrt(value)`.
+/// Floor and ceiling of `sqrt(value)` using exact integer arithmetic across all of `u128`.
 fn isqrt(value: u128) -> (u128, u128) {
-    if value < 2 {
-        return (value, value);
-    }
-    let mut x = (value as f64).sqrt() as u128;
-    while x.saturating_mul(x) > value {
-        x -= 1;
-    }
-    while (x + 1).saturating_mul(x + 1) <= value {
-        x += 1;
-    }
-    let ceil = if x * x == value { x } else { x + 1 };
-    (x, ceil)
+    let floor = value.isqrt();
+    let ceil = if floor * floor == value {
+        floor
+    } else {
+        floor + 1
+    };
+    (floor, ceil)
 }
 
 /// Wilson score interval (`z = 2`) of `successes` out of `trials`, in parts per 10^12,
@@ -338,10 +333,19 @@ mod tests {
             101,
             1 << 100,
             (1 << 100) + 1,
+            u128::from(u64::MAX) * u128::from(u64::MAX),
+            u128::MAX - 1,
+            u128::MAX,
         ] {
             let (floor, ceil) = isqrt(value);
-            assert!(floor * floor <= value && value < (floor + 1) * (floor + 1));
-            assert!(ceil * ceil >= value && (ceil == 0 || (ceil - 1) * (ceil - 1) < value));
+            assert!(floor * floor <= value);
+            if let Some(next_sq) = (floor + 1).checked_mul(floor + 1) {
+                assert!(value < next_sq);
+            }
+            if let Some(ceil_sq) = ceil.checked_mul(ceil) {
+                assert!(ceil_sq >= value);
+            }
+            assert!(ceil == 0 || (ceil - 1) * (ceil - 1) < value);
         }
     }
 

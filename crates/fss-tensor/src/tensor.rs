@@ -378,6 +378,18 @@ impl Tensor {
         // Hash contiguous logical payload bytes
         let elem_size = self.dtype().size_bytes();
         let total_elements = self.num_elements()?;
+        let total_bytes =
+            total_elements
+                .checked_mul(elem_size)
+                .ok_or(TensorError::ArithmeticOverflow {
+                    operation: "digest byte length multiplication",
+                })?;
+        if total_bytes > MAX_STORAGE_BYTES {
+            return Err(TensorError::AllocationLimitExceeded {
+                requested_bytes: total_bytes,
+                max_bytes: MAX_STORAGE_BYTES,
+            });
+        }
 
         if self.shape().is_scalar() {
             let bytes = self
@@ -435,5 +447,28 @@ impl fmt::Display for Tensor {
             self.strides(),
             self.generation().get()
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn content_digest_refuses_oversized_broadcast_view_without_spinning()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let storage = Arc::new(TensorStorage::zeros(4, Generation::GENESIS)?);
+        let shape = Shape::new(vec![1_000_000, 1_000_000])?;
+        let strides = Strides::new(vec![0, 0]);
+        let view = TensorView::new(storage, 0, DType::F32, shape, strides, Generation::GENESIS)?;
+        let tensor = Tensor::from_view(view);
+        assert!(matches!(
+            tensor.content_digest(),
+            Err(TensorError::AllocationLimitExceeded {
+                max_bytes: MAX_STORAGE_BYTES,
+                ..
+            })
+        ));
+        Ok(())
     }
 }
