@@ -85,8 +85,10 @@ const FORBIDDEN_QUERY_KEYS: &[&str] = &[
 /// Supported heterogeneous camera adapter families supervised by `fss-daemon`.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum CameraAdapterKind {
-    /// Native RTSP-over-TCP interleaved stream (`H.264`/`H.265`/`MJPEG`).
+    /// Native H.264 RTSP-over-TCP interleaved stream.
     Rtsp,
+    /// Native Main-profile 8-bit 4:2:0 HEVC RTSP-over-TCP stream with an exact SDP tuple.
+    RtspHevc,
     /// Native TUTK IOTC P2P stream (e.g. Wyze Cam v4).
     Tutk,
     /// Owner-authorized UniFi Protect controller stream.
@@ -103,6 +105,7 @@ impl CameraAdapterKind {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Rtsp => "rtsp",
+            Self::RtspHevc => "rtsp_hevc",
             Self::Tutk => "tutk",
             Self::UniFiProtect => "unifi_protect",
             Self::OnvifHttp => "onvif_http",
@@ -114,6 +117,7 @@ impl CameraAdapterKind {
     pub fn parse(value: &str) -> Result<Self, DaemonError> {
         match value {
             "rtsp" => Ok(Self::Rtsp),
+            "rtsp_hevc" => Ok(Self::RtspHevc),
             "tutk" => Ok(Self::Tutk),
             "unifi_protect" => Ok(Self::UniFiProtect),
             "onvif_http" => Ok(Self::OnvifHttp),
@@ -128,7 +132,7 @@ impl CameraAdapterKind {
     #[must_use]
     pub const fn vault_adapter_family(self) -> AdapterFamily {
         match self {
-            Self::Rtsp | Self::Synthetic => AdapterFamily::Rtsp,
+            Self::Rtsp | Self::RtspHevc | Self::Synthetic => AdapterFamily::Rtsp,
             Self::Tutk => AdapterFamily::Tutk,
             Self::UniFiProtect => AdapterFamily::UniFiProtect,
             Self::OnvifHttp => AdapterFamily::Onvif,

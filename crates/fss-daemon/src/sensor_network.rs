@@ -6,8 +6,8 @@
 //!
 //! # Honesty Invariant
 //! This module NEVER fabricates synthetic or blank frames on network adapters. Every emitted
-//! [`CameraFrame`] carries real encoded wire access units (H.264 Annex-B or JPEG bytes), their
-//! exact SHA-256 digest, and real pure-Rust decoded pixels (`fss-codec-h264` or `fss-codec-mjpeg`).
+//! [`CameraFrame`] carries real encoded wire access units (H.264/HEVC Annex-B or JPEG bytes),
+//! their exact SHA-256 digest, and real pure-Rust decoded pixels from the admitted codecs.
 //! Adapters whose session bootstrap credentials are not provisioned (`Tutk`, `UniFiProtect`) fail
 //! closed with an explicit typed [`SensorDisconnectReason::DriverError`].
 
@@ -42,6 +42,9 @@ use crate::sensor::{
 
 mod avc_decode;
 use avc_decode::{AvcSourceDecoder, collect_avc_media};
+mod hevc_decode;
+mod hevc_network;
+use hevc_network::HevcSessionState;
 
 const MAX_RTSP_POLL_STEPS_PER_TICK: usize = 32;
 const MAX_HTTP_HEADER_BYTES: usize = 16 * 1024;
@@ -100,6 +103,7 @@ impl Drop for HttpMjpegSessionState {
 enum ActiveSession {
     Disconnected,
     Rtsp(Box<RtspSessionState>),
+    Hevc(Box<HevcSessionState>),
     HttpMjpeg(Box<HttpMjpegSessionState>),
 }
 
@@ -474,6 +478,9 @@ impl NetworkAdapterDriver {
     }
 
     fn ready_rtsp_frame(&mut self) -> Result<Option<Arc<CameraFrame>>, SensorDisconnectReason> {
+        if matches!(self.session, ActiveSession::Hevc(_)) {
+            return self.ready_hevc_frame();
+        }
         let ActiveSession::Rtsp(state) = &mut self.session else {
             return Ok(None);
         };
@@ -731,6 +738,9 @@ impl SensorDriver for NetworkAdapterDriver {
             CameraAdapterKind::Rtsp => {
                 self.connect_rtsp(generation, addr)?;
             }
+            CameraAdapterKind::RtspHevc => {
+                self.connect_hevc(generation, addr)?;
+            }
             CameraAdapterKind::OnvifHttp => {
                 self.connect_http_mjpeg(addr)?;
             }
@@ -768,15 +778,18 @@ impl SensorDriver for NetworkAdapterDriver {
                 SensorDriverEvent::Disconnected(SensorDisconnectReason::NetworkDrop)
             }
             ActiveSession::Rtsp(_) => self.poll_rtsp(now_ns),
+            ActiveSession::Hevc(_) => self.poll_hevc(now_ns),
             ActiveSession::HttpMjpeg(_) => self.poll_http_mjpeg(now_ns),
         }
     }
 
     fn disconnect(&mut self) {
-        if let ActiveSession::Rtsp(mut state) =
-            std::mem::replace(&mut self.session, ActiveSession::Disconnected)
-        {
-            let _ = state.conn.cancel();
+        match std::mem::replace(&mut self.session, ActiveSession::Disconnected) {
+            ActiveSession::Rtsp(mut state) => {
+                let _ = state.conn.cancel();
+            }
+            ActiveSession::Hevc(mut state) => state.cancel(),
+            _ => {}
         }
         self.pending_disconnect = None;
     }
@@ -1024,7 +1037,7 @@ fn parse_endpoint_socket_addr(endpoint: &str, adapter: CameraAdapterKind) -> Opt
         return Some(addr);
     }
     let default_port = match adapter {
-        CameraAdapterKind::Rtsp => 554,
+        CameraAdapterKind::Rtsp | CameraAdapterKind::RtspHevc => 554,
         CameraAdapterKind::OnvifHttp => 80,
         CameraAdapterKind::UniFiProtect => 7441,
         CameraAdapterKind::Tutk => 32100,

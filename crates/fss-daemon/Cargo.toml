@@ -24,6 +24,7 @@ fss-object = { path = "../fss-object" }
 fss-pack = { path = "../fss-pack" }
 fss-packet = { path = "../fss-packet" }
 fss-codec-h264 = { path = "../fss-codec-h264" }
+fss-codec-h265 = { path = "../fss-codec-h265" }
 fss-codec-mjpeg = { path = "../fss-codec-mjpeg" }
 fss-publication = { path = "../fss-publication" }
 fss-projection-store = { path = "../fss-projection-store" }

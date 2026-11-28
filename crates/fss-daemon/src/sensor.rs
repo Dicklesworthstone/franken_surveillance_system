@@ -245,6 +245,7 @@ pub fn default_driver_for_camera(entry: &CameraManifestEntry) -> Box<dyn SensorD
             Box::new(SyntheticCameraDriver::new(entry, ctrl))
         }
         CameraAdapterKind::Rtsp
+        | CameraAdapterKind::RtspHevc
         | CameraAdapterKind::Tutk
         | CameraAdapterKind::UniFiProtect
         | CameraAdapterKind::OnvifHttp => Box::new(NetworkAdapterDriver::new(entry)),

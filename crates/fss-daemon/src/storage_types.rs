@@ -299,7 +299,9 @@ pub(crate) fn forward_payload_binding(
 
 pub(crate) const fn map_footage_adapter(adapter: CameraAdapterKind) -> FootageAdapterKind {
     match adapter {
-        CameraAdapterKind::Rtsp | CameraAdapterKind::Synthetic => FootageAdapterKind::Rtsp,
+        CameraAdapterKind::Rtsp | CameraAdapterKind::RtspHevc | CameraAdapterKind::Synthetic => {
+            FootageAdapterKind::Rtsp
+        }
         CameraAdapterKind::Tutk => FootageAdapterKind::Tutk,
         CameraAdapterKind::UniFiProtect | CameraAdapterKind::OnvifHttp => FootageAdapterKind::Http,
     }

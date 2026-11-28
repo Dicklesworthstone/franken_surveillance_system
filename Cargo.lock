@@ -596,6 +596,7 @@ version = "0.0.1"
 dependencies = [
  "asupersync",
  "fss-codec-h264",
+ "fss-codec-h265",
  "fss-codec-jpeg-encode",
  "fss-codec-mjpeg",
  "fss-core",

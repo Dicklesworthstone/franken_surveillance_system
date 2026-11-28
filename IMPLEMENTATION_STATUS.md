@@ -5,6 +5,42 @@
 **Current change qualification:** each dated section below states its exact verification boundary. Native passes for one component do not qualify other changes, and prior receipts do not qualify new bytes.
 **Release authority:** repository-owned local qualification (`scripts/qualify.sh`) and retained DSR receipts, not hosted CI
 
+## Native HEVC acquisition in the supervised daemon — 2026-11-28
+
+The explicit `rtsp_hevc` camera adapter now connects the existing native RTSP/TCP
+HEVC owner and pure-Rust decoder to daemon camera frames, ring fan-out, perception
+input, original-source storage and generation-scoped reconnect. Existing `rtsp`
+configuration keeps its AVC meaning. HEVC admission requires one selected SDP
+VPS/SPS/PPS tuple and native Main 8-bit 4:2:0 syntax within the existing codec limits.
+It uses the normal RTSP vault family and realm-pinned Digest authentication.
+
+A bounded decode-index association joins reordered native output with each original
+encoded access unit, digest and timestamp, then releases frames in source decode
+order. Original H265 bytes and codec identity pass through the existing storage
+writer. Signed RTP timestamp extension admits B-picture reordering and ordinary
+wrap while keeping media time separate from host receipt and physical capture
+claims. Pending ownership is limited to 32 source pictures, 128 MiB aggregate and
+32 MiB per access unit.
+
+Complete EOF tails drain before disconnect. Loss, incomplete source pictures,
+configuration drift, unsupported syntax, ambiguous timestamp epochs and bounded
+resource failures refuse the generation. Independent review also identified and
+fixed standalone EOS after AUD and discarded parameter-only prefixes: neither
+can let later pictures silently reuse stale decoder references/configuration.
+This first lane conservatively refuses nonterminal metadata retirement and
+parameter-before-AUD layouts. In-band configuration renegotiation, Main10, UDP
+and companion-track setup remain outside the admitted profile.
+
+**Verification boundary:** eight regression functions cover decoder/oracle
+association, timestamps, native loopback acquisition, source custody reopened from
+storage, credentials, configuration/loss refusal and sequence boundaries. They are
+authored but unexecuted: native and exact-source component attempts were blocked by
+shared-host resource exhaustion and executor loss. Source reviews and most pinned
+formatting completed; the final small metadata-retirement addition still needs its
+normal formatting/build check. No live camera, fleet, uptime or release qualification
+is claimed. See `docs/DAEMON_HEVC_ACQUISITION.md`. Broad `fss-x4a.12` and
+`fss-vit-je36t.5` remain open.
+
 ## Durable original-owner control outcomes — 2026-11-28
 
 Exact keyed retries now expose a retained owner observation independently of dispatch
