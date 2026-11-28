@@ -997,3 +997,243 @@ fn doc_019_svlc_checkpoint_determinism_and_tamper_refusal() -> Test {
     );
     Ok(())
 }
+
+#[test]
+fn doc_019_refused_lifecycle_commands_preserve_state_leases_and_budget() -> Test {
+    // 1. Invalid dot/traversal identifiers must fail spec validation.
+    for bad_id in [".", "..", ".hidden", "site..escape"] {
+        let spec = make_spec(ServicePlatform::LinuxSystemd, bad_id, 1);
+        assert!(
+            matches!(
+                fss_runtime::service_lifecycle::validate_install_spec(&spec),
+                Err(ServiceLifecycleError::InvalidSpec { ref field, .. }) if field == "instance_id"
+            ),
+            "identifier '{bad_id}' must be refused"
+        );
+    }
+
+    // 2. Invalid stop drain schedules (unknown worker, duplicate worker, blank note, secret note)
+    //    must refuse BEFORE transitioning to Draining or discarding the active runtime instance.
+    let mut ctrl = ServiceDaemonController::new(generous_budget()?);
+    let spec = make_spec(ServicePlatform::LinuxSystemd, "fss-site-atomic", 1);
+    ctrl.install(
+        &make_auth("at-inst", 1_000_000_000, 1, BASIS_DIGEST_V1, full_grants())?,
+        spec,
+    )?;
+    let started = ctrl.start(&make_auth(
+        "at-start",
+        2_000_000_000,
+        1,
+        BASIS_DIGEST_V1,
+        full_grants(),
+    )?)?;
+    let fence = started.lease_fence.ok_or("active fence")?;
+
+    let invalid_schedules = [
+        (
+            "at-stop-unknown",
+            DrainSchedule {
+                cooperative_workers: vec!["nonexistent-worker".to_owned()],
+                elapsed_drain_ns: 1_000,
+                indeterminate_reconciliation_note: None,
+            },
+        ),
+        (
+            "at-stop-dup",
+            DrainSchedule {
+                cooperative_workers: vec![
+                    "ingest-supervisor".to_owned(),
+                    "ingest-supervisor".to_owned(),
+                ],
+                elapsed_drain_ns: 1_000,
+                indeterminate_reconciliation_note: None,
+            },
+        ),
+        (
+            "at-stop-blank-note",
+            DrainSchedule {
+                cooperative_workers: vec!["ingest-supervisor".to_owned()],
+                elapsed_drain_ns: 20_000_000_000,
+                indeterminate_reconciliation_note: Some("   ".to_owned()),
+            },
+        ),
+    ];
+    for (tag, schedule) in invalid_schedules {
+        assert!(matches!(
+            ctrl.stop(
+                &make_auth(tag, 3_000_000_000, 1, BASIS_DIGEST_V1, full_grants())?,
+                &schedule,
+            ),
+            Err(ServiceLifecycleError::InvalidSpec { .. })
+        ));
+        assert_eq!(
+            ctrl.state(),
+            ServiceState::Running,
+            "{tag} must not brick controller into Draining"
+        );
+        ctrl.verify_active_fence(fence, 3_000_000_000)?;
+    }
+
+    assert!(matches!(
+        ctrl.stop(
+            &make_auth(
+                "at-stop-secret-note",
+                3_000_000_000,
+                1,
+                BASIS_DIGEST_V1,
+                full_grants(),
+            )?,
+            &DrainSchedule {
+                cooperative_workers: vec!["ingest-supervisor".to_owned()],
+                elapsed_drain_ns: 20_000_000_000,
+                indeterminate_reconciliation_note: Some(
+                    "Authorization: Bearer sk_live_1234567890abcdef".to_owned()
+                ),
+            },
+        ),
+        Err(ServiceLifecycleError::SecretLeakRefused { .. })
+    ));
+    assert_eq!(ctrl.state(), ServiceState::Running);
+
+    // A clean stop still succeeds after all refused attempts.
+    let stopped = ctrl.stop(
+        &make_auth(
+            "at-stop-ok",
+            4_000_000_000,
+            1,
+            BASIS_DIGEST_V1,
+            full_grants(),
+        )?,
+        &clean_drain_schedule(),
+    )?;
+    assert_eq!(stopped.new_state, ServiceState::InstalledStopped);
+
+    // 3. Budget overdraft in Bytes must NOT partially consume CpuMillis.
+    let bytes_tight = BudgetVector::new(BudgetVectorSpec {
+        latency_ms: 5_000,
+        tokens: 0,
+        bytes: 30_000, // install takes 16_384, leaving 13_616 (< start's 32_768)
+        model_calls: 0,
+        cpu_millis: 100, // install takes 25, leaving 75 (>= start's 40, >= rotate's 15)
+        accelerator_millis: 0,
+        energy_millijoules: 0,
+        network_bytes: 0,
+        storage_operations: 10,
+        privacy_exposure: 0.0,
+        operator_attention_seconds: 0.0,
+    })?;
+    let mut bctrl = ServiceDaemonController::new(bytes_tight);
+    bctrl.install(
+        &make_auth("bt-inst", 1_000_000_000, 1, BASIS_DIGEST_V1, full_grants())?,
+        make_spec(ServicePlatform::LinuxSystemd, "fss-site-budget", 1),
+    )?;
+    // Repeated refused start() calls fail on Bytes and must not drain CpuMillis (75 remains).
+    for idx in 0..3 {
+        assert!(matches!(
+            bctrl.start(&make_auth(
+                &format!("bt-start-{idx}"),
+                2_000_000_000,
+                1,
+                BASIS_DIGEST_V1,
+                full_grants(),
+            )?),
+            Err(ServiceLifecycleError::BudgetExhausted {
+                dimension: BudgetDimension::Bytes,
+                ..
+            })
+        ));
+    }
+    // A smaller operation (rotate_logs: 15 cpu, 8_192 bytes, 2 storage) must still succeed!
+    let (rot, _) = bctrl.rotate_logs(
+        &make_auth("bt-rot", 3_000_000_000, 1, BASIS_DIGEST_V1, full_grants())?,
+        &LogWriteBatch {
+            appended_bytes: 1_024,
+            sample_lines: vec!["level=info msg=still_has_cpu_budget".to_owned()],
+        },
+    )?;
+    assert_eq!(rot.effect_state, EffectState::Verified);
+
+    // 4. Failed start (invalid empty trace_id rejected by AuthorityCx::root) must release the
+    //    acquired lease and refund budget so a subsequent valid start succeeds cleanly.
+    let mut lctrl = ServiceDaemonController::new(generous_budget()?);
+    lctrl.install(
+        &make_auth("lk-inst", 1_000_000_000, 1, BASIS_DIGEST_V1, full_grants())?,
+        make_spec(ServicePlatform::LinuxSystemd, "fss-site-rollback", 1),
+    )?;
+    let mut bad_start_auth = make_auth("lk-bad", 2_000_000_000, 1, BASIS_DIGEST_V1, full_grants())?;
+    bad_start_auth.trace_id = String::new();
+    assert!(matches!(
+        lctrl.start(&bad_start_auth),
+        Err(ServiceLifecycleError::RuntimeRegionFailure { .. })
+    ));
+    assert_eq!(lctrl.state(), ServiceState::InstalledStopped);
+    let recovered_start = lctrl.start(&make_auth(
+        "lk-ok",
+        3_000_000_000,
+        1,
+        BASIS_DIGEST_V1,
+        full_grants(),
+    )?)?;
+    assert_eq!(recovered_start.new_state, ServiceState::Running);
+
+    // 5. Restart with enough budget for stop (35, 16_384, 2) but not start (40, 32_768, 3)
+    //    must refuse BEFORE stopping the running daemon.
+    let restart_tight = BudgetVector::new(BudgetVectorSpec {
+        latency_ms: 5_000,
+        tokens: 0,
+        bytes: 80_000, // install (16_384) + start (32_768) = 49_152 -> 30_848 left (< 49_152)
+        model_calls: 0,
+        cpu_millis: 500,
+        accelerator_millis: 0,
+        energy_millijoules: 0,
+        network_bytes: 0,
+        storage_operations: 50,
+        privacy_exposure: 0.0,
+        operator_attention_seconds: 0.0,
+    })?;
+    let mut rctrl = ServiceDaemonController::new(restart_tight);
+    rctrl.install(
+        &make_auth("rt-inst", 1_000_000_000, 1, BASIS_DIGEST_V1, full_grants())?,
+        make_spec(ServicePlatform::LinuxSystemd, "fss-site-restart", 1),
+    )?;
+    rctrl.start(&make_auth(
+        "rt-start",
+        2_000_000_000,
+        1,
+        BASIS_DIGEST_V1,
+        full_grants(),
+    )?)?;
+    assert!(matches!(
+        rctrl.restart(
+            &make_auth(
+                "rt-restart",
+                3_000_000_000,
+                1,
+                BASIS_DIGEST_V1,
+                full_grants()
+            )?,
+            &clean_drain_schedule(),
+        ),
+        Err(ServiceLifecycleError::BudgetExhausted {
+            dimension: BudgetDimension::Bytes,
+            ..
+        })
+    ));
+    assert_eq!(rctrl.state(), ServiceState::Running);
+
+    // 6. Restart with invalid empty trace_id must refuse BEFORE stopping the running daemon.
+    let mut bad_restart_auth = make_auth(
+        "lk-restart-bad",
+        4_000_000_000,
+        1,
+        BASIS_DIGEST_V1,
+        full_grants(),
+    )?;
+    bad_restart_auth.trace_id = String::new();
+    assert!(matches!(
+        lctrl.restart(&bad_restart_auth, &clean_drain_schedule()),
+        Err(ServiceLifecycleError::RuntimeRegionFailure { .. })
+    ));
+    assert_eq!(lctrl.state(), ServiceState::Running);
+    Ok(())
+}

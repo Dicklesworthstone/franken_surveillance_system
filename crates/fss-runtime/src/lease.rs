@@ -412,35 +412,50 @@ impl LeaseRegistry {
 
     /// Forcible revocation: the lease ends and its fence is invalidated
     /// immediately by advancing the resource's current fence past the
-    /// revoked token.
+    /// revoked token using the registry's monotone fence source.
     pub fn revoke(&mut self, lease_id: &str) -> Result<(), LeaseError> {
-        let lease = self
-            .leases
-            .get_mut(lease_id)
-            .ok_or_else(|| LeaseError::UnknownLease {
-                lease: lease_id.to_string(),
-            })?;
-        if lease.state != LeaseState::Active {
-            return Err(LeaseError::NotActive {
-                lease: lease_id.to_string(),
-                state: lease.state,
-            });
-        }
-        lease.state = LeaseState::Revoked;
-        let resource = lease.resource.clone();
-        let fence = lease.fence;
-        let Some(fence_state) = self.resources.get_mut(&resource) else {
-            return Err(LeaseError::NoFence {
-                resource: resource.clone(),
-            });
+        let (resource, fence) = {
+            let lease = self
+                .leases
+                .get(lease_id)
+                .ok_or_else(|| LeaseError::UnknownLease {
+                    lease: lease_id.to_string(),
+                })?;
+            if lease.state != LeaseState::Active {
+                return Err(LeaseError::NotActive {
+                    lease: lease_id.to_string(),
+                    state: lease.state,
+                });
+            }
+            (lease.resource.clone(), lease.fence)
         };
-        if let Some(current) = &mut fence_state.lease
-            && current.id == lease_id
-        {
-            current.state = LeaseState::Revoked;
+        if !self.resources.contains_key(&resource) {
+            return Err(LeaseError::NoFence { resource });
         }
-        // Advance the fence so the revoked token is permanently stale.
-        fence_state.current_fence = fence_state.current_fence.max(fence) + 1;
+        // Allocate a fresh monotone invalidation fence from the global source so
+        // subsequent acquisitions never reuse a revocation epoch. When the source
+        // has already reached `u64::MAX`, no lease can ever be minted at `u64::MAX`,
+        // so `u64::MAX` remains a permanently unreachable terminal tombstone.
+        let revocation_fence = match self.next_fence.checked_add(1) {
+            Some(next) => {
+                let issued = self.next_fence;
+                self.next_fence = next;
+                issued
+            }
+            None => u64::MAX,
+        };
+        if let Some(lease) = self.leases.get_mut(lease_id) {
+            lease.state = LeaseState::Revoked;
+        }
+        if let Some(fence_state) = self.resources.get_mut(&resource) {
+            if let Some(current) = &mut fence_state.lease
+                && current.id == lease_id
+            {
+                current.state = LeaseState::Revoked;
+            }
+            // Advance the fence so the revoked token is permanently stale.
+            fence_state.current_fence = fence_state.current_fence.max(fence).max(revocation_fence);
+        }
         Ok(())
     }
 
@@ -510,5 +525,63 @@ impl LeaseRegistry {
     #[must_use]
     pub fn current_fence(&self, resource: &str) -> Option<u64> {
         self.resources.get(resource).map(|f| f.current_fence)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn revoke_consumes_monotone_fence_and_handles_u64_max_boundary()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut reg = LeaseRegistry::new();
+        let first = reg.acquire("cam:front", "region:r1", None, TimestampNs(1))?;
+        assert_eq!(first.fence, 1);
+
+        reg.revoke(&first.id)?;
+        let revoked_fence = reg
+            .current_fence("cam:front")
+            .ok_or("missing fence after revoke")?;
+        assert!(revoked_fence > first.fence);
+
+        // Next acquisition on the same resource must NOT reuse the revocation fence.
+        let second = reg.acquire("cam:front", "region:r2", None, TimestampNs(2))?;
+        assert!(
+            second.fence > revoked_fence,
+            "second fence {} must strictly exceed revocation fence {}",
+            second.fence,
+            revoked_fence
+        );
+
+        // Next acquisition on another resource also must not collide with a revocation fence.
+        reg.revoke(&second.id)?;
+        let second_revoked_fence = reg
+            .current_fence("cam:front")
+            .ok_or("missing fence after second revoke")?;
+        let other = reg.acquire("cam:rear", "region:r3", None, TimestampNs(3))?;
+        assert!(other.fence > second_revoked_fence);
+
+        // At the u64::MAX fence ceiling, revoking the final possible lease must not overflow
+        // and must leave subsequent acquisitions refused with FenceSourceExhausted.
+        let mut maxed = LeaseRegistry::new();
+        maxed.next_fence = u64::MAX - 1;
+        let last = maxed.acquire("cam:edge", "region:last", None, TimestampNs(10))?;
+        assert_eq!(last.fence, u64::MAX - 1);
+        maxed.revoke(&last.id)?;
+        assert_eq!(maxed.current_fence("cam:edge"), Some(u64::MAX));
+        assert_eq!(
+            maxed.check_fence("cam:edge", last.fence, TimestampNs(11)),
+            Err(LeaseError::StaleFence {
+                resource: "cam:edge".to_string(),
+                presented: u64::MAX - 1,
+                current: u64::MAX,
+            })
+        );
+        assert_eq!(
+            maxed.acquire("cam:edge", "region:after", None, TimestampNs(12)),
+            Err(LeaseError::FenceSourceExhausted)
+        );
+        Ok(())
     }
 }

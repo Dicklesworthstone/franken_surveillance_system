@@ -840,14 +840,25 @@ fn release_and_revoke_are_terminal_for_fence_use() -> Result<(), Box<dyn std::er
         }
     ));
 
-    // Revocation advances the fence: the revoked token reports StaleFence.
+    // Revocation advances the fence: the revoked token reports StaleFence,
+    // and the next acquisition strictly exceeds the revocation fence rather than reusing it.
     let b = reg.acquire("device:ptz", "region:r2", None, TimestampNs(2))?;
     reg.revoke(&b.id)?;
+    let revoked_fence = reg.current_fence("device:ptz").ok_or("revoked fence")?;
+    assert!(revoked_fence > b.fence);
     let err = reg
         .check_fence("device:ptz", b.fence, TimestampNs(3))
         .err()
         .ok_or("revoked")?;
     assert!(matches!(err, LeaseError::StaleFence { presented, .. } if presented == b.fence));
+    let c = reg.acquire("device:ptz", "region:r3", None, TimestampNs(3))?;
+    assert!(
+        c.fence > revoked_fence,
+        "re-acquired lease fence {} must strictly exceed revocation fence {}",
+        c.fence,
+        revoked_fence
+    );
+    reg.release(&c.id)?;
 
     // Double-release and unknown leases are typed refusals.
     assert!(matches!(

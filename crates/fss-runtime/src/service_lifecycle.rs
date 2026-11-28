@@ -1197,6 +1197,7 @@ impl ServiceDaemonController {
 
         let unit = render_platform_unit(&spec)?;
         validate_no_secret_leak("rendered_platform_unit", &unit.content)?;
+        self.ensure_receipt_capacity(1)?;
         self.debit_budget(25, 16_384, 2)?;
 
         let prev = self.state;
@@ -1315,25 +1316,39 @@ impl ServiceDaemonController {
             }
         }
 
+        self.ensure_receipt_capacity(1)?;
         self.debit_budget(40, 32_768, 3)?;
         let now = TimestampNs(i128::from(auth.now_ns));
         let resource = format!("service:{}", spec.instance_id);
         let holder = format!("region:process:{}", spec.instance_id);
-        let lease = self
+        let lease = match self
             .leases
             .acquire(&resource, &holder, Some(spec.lease_ttl_ns), now)
-            .map_err(|e| ServiceLifecycleError::LeaseConflict {
-                detail: e.to_string(),
-            })?;
+        {
+            Ok(lease) => lease,
+            Err(e) => {
+                self.refund_budget(40, 32_768, 3);
+                return Err(ServiceLifecycleError::LeaseConflict {
+                    detail: e.to_string(),
+                });
+            }
+        };
 
-        let active_instance = build_active_runtime_instance(
+        let active_instance = match build_active_runtime_instance(
             &spec,
             auth,
             &lease.id,
             lease.fence,
             now,
             self.budget.remaining(),
-        )?;
+        ) {
+            Ok(instance) => instance,
+            Err(err) => {
+                let _ = self.leases.release(&lease.id);
+                self.refund_budget(40, 32_768, 3);
+                return Err(err);
+            }
+        };
 
         let prev = self.state;
         self.last_lease_fence = lease.fence;
@@ -1399,11 +1414,7 @@ impl ServiceDaemonController {
         let req_fp = fingerprint_request(
             ServiceCommandKind::Stop,
             &spec.instance_id,
-            &format!(
-                "{}:{}",
-                schedule.elapsed_drain_ns,
-                schedule.cooperative_workers.join(",")
-            ),
+            &fingerprint_drain_schedule(schedule),
             spec.config_generation,
         );
         if let Some(replayed) = self.check_idempotency(&auth.idempotency_key, &req_fp)? {
@@ -1421,6 +1432,16 @@ impl ServiceDaemonController {
                     .to_owned(),
             });
         }
+
+        self.ensure_receipt_capacity(1)?;
+        let active_workers = &self
+            .active
+            .as_ref()
+            .ok_or_else(|| ServiceLifecycleError::RuntimeRegionFailure {
+                detail: "active runtime instance missing during stop".to_owned(),
+            })?
+            .active_workers;
+        validate_drain_schedule(active_workers, schedule)?;
 
         self.debit_budget(35, 16_384, 2)?;
         let prev = self.state;
@@ -1684,47 +1705,86 @@ impl ServiceDaemonController {
         let req_fp = fingerprint_request(
             ServiceCommandKind::Restart,
             &spec.instance_id,
-            &format!(
-                "{}:{}",
-                schedule.elapsed_drain_ns,
-                schedule.cooperative_workers.join(",")
-            ),
+            &fingerprint_drain_schedule(schedule),
             spec.config_generation,
         );
         if let Some(replayed) = self.check_idempotency(&auth.idempotency_key, &req_fp)? {
             return Ok(replayed);
         }
 
-        // Enforce sliding-window restart burst ceiling (prevents unbounded restart storms).
+        if !matches!(
+            self.state,
+            ServiceState::Running | ServiceState::SupervisedForegroundRunning
+        ) {
+            return Err(ServiceLifecycleError::IllegalStateTransition {
+                from: self.state,
+                command: ServiceCommandKind::Restart,
+                guidance: "service is not currently running; inspect status before restarting"
+                    .to_owned(),
+            });
+        }
+        let active_workers = &self
+            .active
+            .as_ref()
+            .ok_or_else(|| ServiceLifecycleError::RuntimeRegionFailure {
+                detail: "active runtime instance missing during restart".to_owned(),
+            })?
+            .active_workers;
+        validate_drain_schedule(active_workers, schedule)?;
+
+        let stop_key = IdempotencyKey::parse(format!("{}:drain", auth.idempotency_key.as_str()))
+            .map_err(|_| ServiceLifecycleError::InvalidSpec {
+                field: "idempotency_key".to_owned(),
+                detail: "derived restart drain idempotency key exceeds bounds".to_owned(),
+            })?;
+        let start_key = IdempotencyKey::parse(format!("{}:start", auth.idempotency_key.as_str()))
+            .map_err(|_| ServiceLifecycleError::InvalidSpec {
+            field: "idempotency_key".to_owned(),
+            detail: "derived restart start idempotency key exceeds bounds".to_owned(),
+        })?;
+        for derived in [&stop_key, &start_key] {
+            if self.idempotency_ledger.contains_key(derived.as_str()) {
+                return Err(ServiceLifecycleError::IdempotencyConflict {
+                    idempotency_key: derived.as_str().to_owned(),
+                });
+            }
+        }
+        self.ensure_receipt_capacity(3)?;
+
+        // Enforce sliding-window restart burst ceiling (prevents unbounded restart storms)
+        // without mutating controller history before preflight completes.
         let window_start = auth
             .now_ns
             .saturating_sub(spec.resource_limits.restart_window_ns);
-        while let Some(&oldest) = self.restart_timestamps_ns.front() {
-            if oldest < window_start {
-                self.restart_timestamps_ns.pop_front();
-            } else {
-                break;
-            }
-        }
-        if self.restart_timestamps_ns.len() as u32 >= spec.resource_limits.max_restart_burst {
+        let recent_restarts = self
+            .restart_timestamps_ns
+            .iter()
+            .filter(|&&ts| ts >= window_start)
+            .count() as u32;
+        if recent_restarts >= spec.resource_limits.max_restart_burst {
             return Err(ServiceLifecycleError::RestartBurstExceeded {
-                recent_restarts: self.restart_timestamps_ns.len() as u32,
+                recent_restarts,
                 max_restart_burst: spec.resource_limits.max_restart_burst,
                 restart_window_ns: spec.resource_limits.restart_window_ns,
             });
         }
+        // Preflight combined stop (35, 16_384, 2) + start (40, 32_768, 3) budget and runtime
+        // authority construction so restart never tears down a running daemon only to fail
+        // mid-flight during re-start.
+        self.check_budget_available(75, 49_152, 5)?;
+        let _ = build_active_runtime_instance(
+            &spec,
+            auth,
+            "preflight",
+            self.last_lease_fence.saturating_add(1).max(1),
+            TimestampNs(i128::from(auth.now_ns)),
+            self.budget.remaining(),
+        )?;
 
         let was_foreground = matches!(self.state, ServiceState::SupervisedForegroundRunning);
         let prev = self.state;
         let stop_auth = ServiceCommandAuthority {
-            idempotency_key: IdempotencyKey::parse(format!(
-                "{}:drain",
-                auth.idempotency_key.as_str()
-            ))
-            .map_err(|_| ServiceLifecycleError::InvalidSpec {
-                field: "idempotency_key".to_owned(),
-                detail: "derived restart drain idempotency key exceeds bounds".to_owned(),
-            })?,
+            idempotency_key: stop_key,
             ..auth.clone()
         };
         let stop_receipt = self.stop(&stop_auth, schedule)?;
@@ -1757,18 +1817,18 @@ impl ServiceDaemonController {
 
         let start_ts = self.last_timestamp_ns.saturating_add(1);
         let start_auth = ServiceCommandAuthority {
-            idempotency_key: IdempotencyKey::parse(format!(
-                "{}:start",
-                auth.idempotency_key.as_str()
-            ))
-            .map_err(|_| ServiceLifecycleError::InvalidSpec {
-                field: "idempotency_key".to_owned(),
-                detail: "derived restart start idempotency key exceeds bounds".to_owned(),
-            })?,
+            idempotency_key: start_key,
             now_ns: start_ts,
             ..auth.clone()
         };
         let start_receipt = self.start_internal(&start_auth, was_foreground)?;
+        while let Some(&oldest) = self.restart_timestamps_ns.front() {
+            if oldest < window_start {
+                self.restart_timestamps_ns.pop_front();
+            } else {
+                break;
+            }
+        }
         self.restart_timestamps_ns.push_back(start_ts);
 
         self.build_and_store_receipt(
@@ -1884,6 +1944,7 @@ impl ServiceDaemonController {
             });
         }
 
+        self.ensure_receipt_capacity(1)?;
         self.debit_budget(50, 32_768, 4)?;
         let prev = self.state;
 
@@ -1970,6 +2031,7 @@ impl ServiceDaemonController {
             return Ok((replayed, self.log_state.clone()));
         }
 
+        self.ensure_receipt_capacity(1)?;
         self.debit_budget(15, 8_192, 2)?;
         let policy = &spec.log_rotation;
         let mut remaining = batch.appended_bytes;
@@ -2165,6 +2227,7 @@ impl ServiceDaemonController {
 
         let unit = render_platform_unit(&new_spec)?;
         validate_no_secret_leak("migrated_platform_unit", &unit.content)?;
+        self.ensure_receipt_capacity(1)?;
         self.debit_budget(25, 16_384, 2)?;
 
         self.spec = Some(new_spec.clone());
@@ -2232,6 +2295,7 @@ impl ServiceDaemonController {
             });
         }
 
+        self.ensure_receipt_capacity(1)?;
         self.debit_budget(20, 8_192, 2)?;
         let prev = self.state;
         self.state = ServiceState::Uninstalled;
@@ -2646,12 +2710,59 @@ impl ServiceDaemonController {
         Ok(None)
     }
 
+    fn ensure_receipt_capacity(&self, required_slots: usize) -> Result<(), ServiceLifecycleError> {
+        if self.idempotency_ledger.len().saturating_add(required_slots)
+            > MAX_RETAINED_LIFECYCLE_RECEIPTS
+        {
+            return Err(ServiceLifecycleError::BudgetExhausted {
+                dimension: BudgetDimension::StorageOperations,
+                detail: format!(
+                    "retained lifecycle idempotency ledger reached limit ({MAX_RETAINED_LIFECYCLE_RECEIPTS})"
+                ),
+            });
+        }
+        Ok(())
+    }
+
+    fn check_budget_available(
+        &self,
+        cpu_millis: u64,
+        bytes: u64,
+        storage_ops: u64,
+    ) -> Result<(), ServiceLifecycleError> {
+        let remaining = self.budget.remaining();
+        let checks = [
+            (BudgetDimension::CpuMillis, cpu_millis, remaining.cpu_millis),
+            (BudgetDimension::Bytes, bytes, remaining.bytes),
+            (
+                BudgetDimension::StorageOperations,
+                storage_ops,
+                remaining.storage_operations,
+            ),
+        ];
+        for (dimension, requested, available) in checks {
+            if requested > available {
+                return Err(ServiceLifecycleError::BudgetExhausted {
+                    dimension,
+                    detail: format!(
+                        "budget overdraft in {}: requested {requested}, remaining {available}",
+                        dimension.as_str()
+                    ),
+                });
+            }
+        }
+        Ok(())
+    }
+
     fn debit_budget(
         &mut self,
         cpu_millis: u64,
         bytes: u64,
         storage_ops: u64,
     ) -> Result<(), ServiceLifecycleError> {
+        // Verify all three dimensions before spending so an overdraft in Bytes or
+        // StorageOperations never leaves CpuMillis/Bytes partially consumed.
+        self.check_budget_available(cpu_millis, bytes, storage_ops)?;
         self.budget
             .spend(BudgetDimension::CpuMillis, cpu_millis)
             .map_err(|e| ServiceLifecycleError::BudgetExhausted {
@@ -2671,6 +2782,13 @@ impl ServiceDaemonController {
                 detail: e.to_string(),
             })?;
         Ok(())
+    }
+
+    fn refund_budget(&mut self, cpu_millis: u64, bytes: u64, storage_ops: u64) {
+        self.budget.refund(BudgetDimension::CpuMillis, cpu_millis);
+        self.budget.refund(BudgetDimension::Bytes, bytes);
+        self.budget
+            .refund(BudgetDimension::StorageOperations, storage_ops);
     }
 
     fn build_and_store_receipt(
@@ -2788,6 +2906,51 @@ fn require_grant(
             required_grant,
             guidance: guidance.to_owned(),
         });
+    }
+    Ok(())
+}
+
+fn fingerprint_drain_schedule(schedule: &DrainSchedule) -> String {
+    let mut h = HashBuf::new("doc019-drain-schedule");
+    h.push_u64(schedule.elapsed_drain_ns);
+    h.push_u64(schedule.cooperative_workers.len() as u64);
+    for worker in &schedule.cooperative_workers {
+        h.push_str(worker);
+    }
+    h.push_bool(schedule.indeterminate_reconciliation_note.is_some());
+    if let Some(note) = &schedule.indeterminate_reconciliation_note {
+        h.push_str(note);
+    }
+    h.finish_hex()
+}
+
+fn validate_drain_schedule(
+    active_workers: &[String],
+    schedule: &DrainSchedule,
+) -> Result<(), ServiceLifecycleError> {
+    let mut seen = BTreeSet::new();
+    for worker in &schedule.cooperative_workers {
+        if !active_workers.iter().any(|registered| registered == worker) {
+            return Err(ServiceLifecycleError::InvalidSpec {
+                field: "drain_schedule.cooperative_workers".to_owned(),
+                detail: format!("unknown worker '{worker}'"),
+            });
+        }
+        if !seen.insert(worker.as_str()) {
+            return Err(ServiceLifecycleError::InvalidSpec {
+                field: "drain_schedule.cooperative_workers".to_owned(),
+                detail: format!("duplicate worker '{worker}'"),
+            });
+        }
+    }
+    if let Some(note) = &schedule.indeterminate_reconciliation_note {
+        if note.trim().is_empty() {
+            return Err(ServiceLifecycleError::InvalidSpec {
+                field: "drain_schedule.indeterminate_reconciliation_note".to_owned(),
+                detail: "reconciliation note must be non-empty when provided".to_owned(),
+            });
+        }
+        validate_no_secret_leak("indeterminate_reconciliation_note", note)?;
     }
     Ok(())
 }
@@ -3219,13 +3382,17 @@ fn validate_safe_identifier(
 ) -> Result<(), ServiceLifecycleError> {
     if value.is_empty()
         || value.len() > max_len
+        || value.starts_with('.')
+        || value.contains("..")
         || !value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
     {
         return Err(ServiceLifecycleError::InvalidSpec {
             field: field.to_owned(),
-            detail: format!("must be 1..={max_len} ASCII [A-Za-z0-9._-]"),
+            detail: format!(
+                "must be 1..={max_len} ASCII [A-Za-z0-9._-] without leading '.' or '..'"
+            ),
         });
     }
     Ok(())
