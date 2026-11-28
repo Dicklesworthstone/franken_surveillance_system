@@ -440,3 +440,100 @@ fn doc_044_multidimensional_health_and_bounded_cardinality_metrics() -> TestResu
     );
     Ok(())
 }
+
+#[test]
+fn doc_044_multi_uri_credential_leak_health_duplicates_and_histogram_bounds() -> TestResult {
+    // 1. Multi-URI credentialed bypasses and token-only userinfo MUST fail closed, while
+    //    innocuous prose containing `@` and `:` after a pathless URI is allowed.
+    for hostile in [
+        "primary https://ok.example/a fallback rtsp://admin:hunter2@192.168.1.50/live",
+        "rtsp://secret_token@192.168.1.50/live",
+        "http://ok://admin:hunter2@192.168.1.50/live",
+    ] {
+        assert!(
+            matches!(
+                validate_privacy_safe_text("detail", hostile, 256),
+                Err(TelemetryError::ProhibitedContentLeak {
+                    category: "credentialed_uri",
+                    ..
+                })
+            ),
+            "expected credentialed_uri refusal for {hostile}"
+        );
+    }
+    validate_privacy_safe_text(
+        "detail",
+        "see https://ok.example mail ops@site.test: ok",
+        256,
+    )?;
+    validate_privacy_safe_text("detail", "https://ok.example?email=ops@site.test:1", 256)?;
+
+    // 2. Duplicate health dimension readings and inverted validity windows fail closed so
+    //    a later Healthy entry cannot silently overwrite an earlier Impaired reading.
+    let corr = sample_correlation()?;
+    let impaired = HealthDimensionReading {
+        dimension: HealthDimension::ImageUsefulnessObstruction,
+        status: HealthStatus::Impaired,
+        knowledge_state: KnowledgeState::Known,
+        provenance: ProvenanceClass::Derived,
+        pressure: ResourcePressure::Nominal,
+        observed_at: TimestampNs(100),
+        valid_until: TimestampNs(2_000),
+        evidence_handle: None,
+        degradation_reason: Some("lens occluded".into()),
+    };
+    let spoofing_healthy = HealthDimensionReading {
+        status: HealthStatus::Healthy,
+        degradation_reason: None,
+        ..impaired.clone()
+    };
+    assert!(matches!(
+        MultidimensionalHealthSnapshot::evaluate_and_seal(
+            TimestampNs(500),
+            corr.clone(),
+            vec![impaired.clone(), spoofing_healthy],
+        ),
+        Err(TelemetryError::InvalidField {
+            field: "readings",
+            ..
+        })
+    ));
+
+    let inverted = HealthDimensionReading {
+        observed_at: TimestampNs(1_000),
+        valid_until: TimestampNs(500),
+        ..impaired
+    };
+    assert!(matches!(
+        MultidimensionalHealthSnapshot::evaluate_and_seal(TimestampNs(600), corr, vec![inverted],),
+        Err(TelemetryError::InvalidField {
+            field: "valid_until",
+            ..
+        })
+    ));
+
+    // 3. Histogram bounds must be bounded (<= 64), strictly increasing, and consistent per series.
+    let mut metrics = BoundedMetricRegistry::new();
+    metrics.register(MetricSchema::new(
+        "fss_stage_ms",
+        MetricKind::Histogram,
+        vec!["stage".into()],
+        4,
+    )?)?;
+    let lbl = BTreeMap::from([("stage".into(), "decode".into())]);
+    assert!(matches!(
+        metrics.observe_histogram("fss_stage_ms", lbl.clone(), 5, &[50, 10]),
+        Err(TelemetryError::InvalidPolicy(_))
+    ));
+    let too_many: Vec<u64> = (1..=65).collect();
+    assert!(matches!(
+        metrics.observe_histogram("fss_stage_ms", lbl.clone(), 5, &too_many),
+        Err(TelemetryError::InvalidPolicy(_))
+    ));
+    metrics.observe_histogram("fss_stage_ms", lbl.clone(), 12, &[10, 50, 100])?;
+    assert!(matches!(
+        metrics.observe_histogram("fss_stage_ms", lbl, 20, &[10, 25, 100]),
+        Err(TelemetryError::InvalidPolicy(_))
+    ));
+    Ok(())
+}

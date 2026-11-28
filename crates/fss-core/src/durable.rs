@@ -935,6 +935,11 @@ impl DurableFormat {
                 actual: version,
             });
         }
+        if checksum.algorithm() != self.checksum_algorithm {
+            return Err(DurableError::InvalidFormat {
+                reason: "supplied checksum algorithm does not match format checksum_algorithm",
+            });
+        }
         if (self.length_width == LengthWidth::U32 && payload.len() > u32::MAX as usize)
             || payload.len() > self.max_payload_len
         {
@@ -1131,6 +1136,16 @@ impl DurableFormatBuilder {
 
     /// Finalizes and builds the [`DurableFormat`].
     pub fn build(self) -> Result<DurableFormat, DurableError> {
+        if self.magic.is_empty() {
+            return Err(DurableError::InvalidFormat {
+                reason: "magic prefix must be non-empty",
+            });
+        }
+        if self.checksum_algorithm != DigestAlgorithm::Sha256 {
+            return Err(DurableError::InvalidFormat {
+                reason: "only DigestAlgorithm::Sha256 is supported for durable envelopes",
+            });
+        }
         if self.min_version > self.max_version {
             return Err(DurableError::InvalidFormat {
                 reason: "min_version exceeds max_version in version_range",

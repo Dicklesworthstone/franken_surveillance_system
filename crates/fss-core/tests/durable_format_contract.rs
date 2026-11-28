@@ -575,3 +575,22 @@ fn finding_10_endianness_variations_contract() -> TestResult {
 
     Ok(())
 }
+
+#[test]
+fn empty_magic_and_unsupported_checksum_algorithm_rejected() -> TestResult {
+    let err_magic = expect_err(DurableFormat::builder(b"").build())?;
+    assert!(err_magic.is_invalid_format());
+
+    let err_algo = expect_err(
+        DurableFormat::builder(b"TEST")
+            .checksum_algorithm(fss_core::DigestAlgorithm::Blake3)
+            .build(),
+    )?;
+    assert!(err_algo.is_invalid_format());
+
+    let format = DurableFormat::canonical(&CANONICAL_DURABLE_MAGIC, 1, 512);
+    let wrong_algo = ContentDigest::new(fss_core::DigestAlgorithm::Blake3, [0xAA; 32]);
+    let err_mismatch = expect_err(format.encode_with_checksum(b"payload", wrong_algo))?;
+    assert!(err_mismatch.is_invalid_format());
+    Ok(())
+}

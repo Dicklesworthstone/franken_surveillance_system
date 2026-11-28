@@ -3187,3 +3187,72 @@ fn coverage_refused_silent_gap_blocks_authorized_domain_after_rotation() -> Test
     );
     Ok(())
 }
+
+#[test]
+fn coverage_refused_and_live_gapped_witness_lists_gapped_reason_once() -> TestResult {
+    let site = "site-dedup-gapped";
+    let domain = "domain.monitored_gate";
+    let mut store = EventRevisionStore::new(LedgerAnchor::genesis(site));
+    store.rotate_coverage_registry(
+        store.current_anchor().clone(),
+        vec![silent_gap_witness(domain)],
+        TimestampNs(1_000),
+    )?;
+    store.register_coverage_witness(
+        store.current_anchor().clone(),
+        sample_coverage_witness(domain, false, true, false)?,
+        TimestampNs(2_000),
+    )?;
+    assert_eq!(
+        store.coverage_non_observability_reasons(domain),
+        vec![NotObservableReason::CoverageWitnessGapped]
+    );
+    Ok(())
+}
+
+#[test]
+fn append_revision_refuses_dropped_sticky_tamper_edge() -> TestResult {
+    let site = "site-tamper-append-rev";
+    let mut store = EventRevisionStore::new(LedgerAnchor::genesis(site));
+    let mut genesis = sample_genesis("evt_tamper_append_01")?;
+    genesis.evidence.push(EventEvidence {
+        digest: ContentDigest::sha256(b"tamper-edge-cam-01"),
+        class: EvidenceClass::Derived,
+        failure_domain: "sensor.cam_01".to_string(),
+        relation: EvidenceEdgeRelation::SensorTamper,
+        supports: false,
+        capsule_digest: None,
+        identity_digest: Some(ContentDigest::sha256(b"sensor:cam_01")),
+    });
+    let prior_digest = genesis.canonical_digest(EventHypothesis::SCHEMA);
+    store.append_genesis(
+        store.current_anchor().clone(),
+        genesis.clone(),
+        "domain.monitored_gate",
+        TimestampNs(1_000),
+    )?;
+
+    // Build revision 2 in Witnessed state while dropping the unretired SensorTamper edge.
+    let mut stripped_rev = genesis;
+    stripped_rev.revision = 2;
+    stripped_rev.supersedes = Some(prior_digest);
+    stripped_rev.state = EventState::Witnessed;
+    stripped_rev
+        .evidence
+        .retain(|e| e.relation != EvidenceEdgeRelation::SensorTamper);
+
+    let err = expect_err(store.append_revision(
+        store.current_anchor().clone(),
+        stripped_rev,
+        TimestampNs(2_000),
+    ))?;
+    assert!(matches!(
+        err,
+        EventStoreError::IllegalStateTransition {
+            detail: fss_core::event::EventTransitionError::SensorIntegrityRisk,
+            ..
+        }
+    ));
+    assert_eq!(store.commit_count(), 1);
+    Ok(())
+}

@@ -525,6 +525,23 @@ impl ConfigGenerationSpec {
                     detail: "map key must match EnrolledDevice.device_id".to_owned(),
                 });
             }
+            validate_safe_label("devices.adapter_id", &dev.adapter_id)?;
+            validate_safe_label("devices.owner_principal", &dev.owner_principal)?;
+            validate_safe_label("devices.secret_ref_key", &dev.secret_ref_key)?;
+            if dev.state == EnrollmentState::Enrolled && dev.revoked_at.is_some() {
+                return Err(ConfigError::InvalidField {
+                    field: "devices.revoked_at",
+                    detail: "enrolled device cannot carry a revoked_at timestamp".to_owned(),
+                });
+            }
+            if let Some(revoked_at) = dev.revoked_at
+                && revoked_at < dev.enrolled_at
+            {
+                return Err(ConfigError::InvalidField {
+                    field: "devices.revoked_at",
+                    detail: "revoked_at cannot precede enrolled_at".to_owned(),
+                });
+            }
             let Some(sref) = self.secret_refs.get(&dev.secret_ref_key) else {
                 return Err(ConfigError::InvalidField {
                     field: "devices.secret_ref_key",
@@ -865,8 +882,8 @@ impl ConfigLifecycleManager {
         &self.rollback_stack
     }
 
-    fn verify_authority(
-        &mut self,
+    fn check_authority(
+        &self,
         authority: &EffectAuthority,
         required_cap: &str,
     ) -> Result<(), ConfigError> {
@@ -876,16 +893,23 @@ impl ConfigLifecycleManager {
                 authority.capability
             )));
         }
-        if let Some(fence) = authority.lease_fence {
-            if fence < self.highest_lease_fence {
-                return Err(ConfigError::AuthorityRefused(format!(
-                    "stale lease fence {fence} < highest {}",
-                    self.highest_lease_fence
-                )));
-            }
-            self.highest_lease_fence = fence;
+        if let Some(fence) = authority.lease_fence
+            && fence < self.highest_lease_fence
+        {
+            return Err(ConfigError::AuthorityRefused(format!(
+                "stale lease fence {fence} < highest {}",
+                self.highest_lease_fence
+            )));
         }
         Ok(())
+    }
+
+    fn record_lease_fence(&mut self, authority: &EffectAuthority) {
+        if let Some(fence) = authority.lease_fence
+            && fence > self.highest_lease_fence
+        {
+            self.highest_lease_fence = fence;
+        }
     }
 
     fn check_tombstones(&self, candidate: &ConfigGenerationSpec) -> Result<(), ConfigError> {
@@ -920,7 +944,7 @@ impl ConfigLifecycleManager {
         authority: &EffectAuthority,
         now: TimestampNs,
     ) -> Result<MigrationPlan, ConfigError> {
-        self.verify_authority(authority, CAP_CONFIG_MIGRATE)?;
+        self.check_authority(authority, CAP_CONFIG_MIGRATE)?;
         candidate.validate()?;
         self.check_tombstones(&candidate)?;
         if candidate.sequence_order < self.min_allowed_sequence_order {
@@ -988,10 +1012,8 @@ impl ConfigLifecycleManager {
             profile_changed: candidate.profile != self.active.profile,
             privacy_or_retention_changed: candidate.retention_days != self.active.retention_days
                 || candidate.require_privacy_masks != self.active.require_privacy_masks,
-            authority_surface_changed: !added_devices.is_empty()
-                || !revoked_devices.is_empty()
-                || !added_grants.is_empty()
-                || !revoked_grants.is_empty(),
+            authority_surface_changed: candidate.devices != self.active.devices
+                || candidate.capability_grants != self.active.capability_grants,
             added_devices,
             revoked_devices,
             added_grants,
@@ -1009,6 +1031,7 @@ impl ConfigLifecycleManager {
             planned_at: now,
             plan_digest,
         };
+        self.record_lease_fence(authority);
         self.prepared_plans.insert(plan_digest, plan.clone());
         Ok(plan)
     }
@@ -1030,7 +1053,7 @@ impl ConfigLifecycleManager {
         if let Some(&already) = self.applied_operations.get(&operation_id) {
             return Ok(already);
         }
-        self.verify_authority(authority, CAP_CONFIG_MIGRATE)?;
+        self.check_authority(authority, CAP_CONFIG_MIGRATE)?;
         if cancelled {
             return Err(ConfigError::Cancelled("apply_migration"));
         }
@@ -1044,6 +1067,12 @@ impl ConfigLifecycleManager {
             return Err(ConfigError::StaleGeneration {
                 current_digest: self.active_digest,
                 supplied_digest: plan.source_digest,
+            });
+        }
+        if plan.target_spec.sequence_order < self.min_allowed_sequence_order {
+            return Err(ConfigError::AntiRollbackRefused {
+                candidate_order: plan.target_spec.sequence_order,
+                minimum_order: self.min_allowed_sequence_order,
             });
         }
         self.check_tombstones(&plan.target_spec)?;
@@ -1066,6 +1095,7 @@ impl ConfigLifecycleManager {
             })
             .map_err(ConfigError::AuditFailedClosed)?;
 
+        self.record_lease_fence(authority);
         self.commit_active(plan.target_spec, plan.target_digest);
         self.applied_operations
             .insert(operation_id, plan.target_digest);
@@ -1087,8 +1117,8 @@ impl ConfigLifecycleManager {
         if let Some(&already) = self.applied_operations.get(&operation_id) {
             return Ok(already);
         }
-        self.verify_authority(authority, CAP_CONFIG_ROLLBACK)?;
-        let Some(mut prev) = self.rollback_stack.pop() else {
+        self.check_authority(authority, CAP_CONFIG_ROLLBACK)?;
+        let Some(mut prev) = self.rollback_stack.last().cloned() else {
             return Err(ConfigError::NoRollbackTarget);
         };
         if prev.sequence_order < self.min_allowed_sequence_order {
@@ -1123,6 +1153,9 @@ impl ConfigLifecycleManager {
             })
             .map_err(ConfigError::AuditFailedClosed)?;
 
+        // Pop only after anti-rollback validation and fail-closed audit commit succeed.
+        let _ = self.rollback_stack.pop();
+        self.record_lease_fence(authority);
         self.active = prev;
         self.active_digest = target_digest;
         self.activation_epoch = self.activation_epoch.saturating_add(1);
@@ -1139,7 +1172,7 @@ impl ConfigLifecycleManager {
         audit: &mut AppendOnlyAuditLog,
         correlation: CorrelationContext,
     ) -> Result<ContentDigest, ConfigError> {
-        self.verify_authority(authority, CAP_DEVICE_ENROLL)?;
+        self.check_authority(authority, CAP_DEVICE_ENROLL)?;
         proof.validate()?;
         if self.revoked_device_tombstones.contains(&proof.device_id) {
             return Err(ConfigError::TombstoneResurrectionRefused {
@@ -1179,6 +1212,7 @@ impl ConfigLifecycleManager {
                 detail: format!("enrolled owner-verified device {}", proof.device_id),
             })
             .map_err(ConfigError::AuditFailedClosed)?;
+        self.record_lease_fence(authority);
         self.commit_active(next, digest);
         Ok(digest)
     }
@@ -1195,7 +1229,7 @@ impl ConfigLifecycleManager {
         audit: &mut AppendOnlyAuditLog,
         correlation: CorrelationContext,
     ) -> Result<ContentDigest, ConfigError> {
-        self.verify_authority(authority, CAP_DEVICE_ENROLL)?;
+        self.check_authority(authority, CAP_DEVICE_ENROLL)?;
         let mut next = self.active.clone();
         let Some(dev) = next.devices.get_mut(device_id) else {
             return Err(ConfigError::InvalidField {
@@ -1226,7 +1260,7 @@ impl ConfigLifecycleManager {
                 detail: format!("revoked device {device_id} and secret slot {secret_key}"),
             })
             .map_err(ConfigError::AuditFailedClosed)?;
-        self.revoked_device_tombstones.insert(device_id.to_owned());
+        self.record_lease_fence(authority);
         if bump_anti_rollback_floor {
             self.min_allowed_sequence_order = next.sequence_order;
         }
@@ -1243,7 +1277,7 @@ impl ConfigLifecycleManager {
         audit: &mut AppendOnlyAuditLog,
         correlation: CorrelationContext,
     ) -> Result<ContentDigest, ConfigError> {
-        self.verify_authority(authority, CAP_AUTHORITY_ADMIN)?;
+        self.check_authority(authority, CAP_AUTHORITY_ADMIN)?;
         grant.validate()?;
         if self.revoked_grant_tombstones.contains(&grant.grant_id) {
             return Err(ConfigError::TombstoneResurrectionRefused {
@@ -1271,6 +1305,7 @@ impl ConfigLifecycleManager {
                 detail: format!("granted capability record {gid}"),
             })
             .map_err(ConfigError::AuditFailedClosed)?;
+        self.record_lease_fence(authority);
         self.commit_active(next, digest);
         Ok(digest)
     }
@@ -1284,7 +1319,7 @@ impl ConfigLifecycleManager {
         audit: &mut AppendOnlyAuditLog,
         correlation: CorrelationContext,
     ) -> Result<ContentDigest, ConfigError> {
-        self.verify_authority(authority, CAP_AUTHORITY_ADMIN)?;
+        self.check_authority(authority, CAP_AUTHORITY_ADMIN)?;
         let mut next = self.active.clone();
         let Some(grant) = next.capability_grants.get_mut(grant_id) else {
             return Err(ConfigError::InvalidField {
@@ -1310,12 +1345,22 @@ impl ConfigLifecycleManager {
                 detail: format!("revoked capability record {grant_id}"),
             })
             .map_err(ConfigError::AuditFailedClosed)?;
-        self.revoked_grant_tombstones.insert(grant_id.to_owned());
+        self.record_lease_fence(authority);
         self.commit_active(next, digest);
         Ok(digest)
     }
 
     fn commit_active(&mut self, next: ConfigGenerationSpec, next_digest: ContentDigest) {
+        for (id, dev) in &next.devices {
+            if dev.state == EnrollmentState::Revoked {
+                self.revoked_device_tombstones.insert(id.clone());
+            }
+        }
+        for (id, grant) in &next.capability_grants {
+            if grant.state == GrantLifecycleState::Revoked {
+                self.revoked_grant_tombstones.insert(id.clone());
+            }
+        }
         let displaced = std::mem::replace(&mut self.active, next);
         self.rollback_stack.push(displaced);
         if self.rollback_stack.len() > MAX_CONFIG_ROLLBACK_DEPTH {

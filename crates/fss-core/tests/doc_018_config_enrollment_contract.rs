@@ -427,3 +427,108 @@ fn doc_018_device_onboarding_ownership_proof_capability_grants_and_revocation_to
     );
     Ok(())
 }
+
+#[test]
+fn doc_018_regression_device_secrets_migration_tombstones_and_atomic_rollback() -> TestResult {
+    // 1. EnrolledDevice plaintext secrets and inconsistent revoked_at timestamps fail validation.
+    let initial = ConfigGenerationSpec::example_owner_private_site(TimestampNs(100));
+    let mut bad_dev_secret = initial.clone();
+    if let Some(dev) = bad_dev_secret.devices.get_mut("cam:front-porch") {
+        dev.owner_principal = "Bearer secret_leaked_token_12345".into();
+    }
+    assert!(matches!(
+        bad_dev_secret.validate(),
+        Err(ConfigError::PlaintextSecretForbidden {
+            field: "devices.owner_principal",
+            ..
+        })
+    ));
+
+    let mut bad_revoked_at = initial.clone();
+    if let Some(dev) = bad_revoked_at.devices.get_mut("cam:front-porch") {
+        dev.revoked_at = Some(TimestampNs(200));
+    }
+    assert!(matches!(
+        bad_revoked_at.validate(),
+        Err(ConfigError::InvalidField {
+            field: "devices.revoked_at",
+            ..
+        })
+    ));
+
+    // 2. In-place grant privilege change MUST flag authority_surface_changed=true, and
+    //    revocations committed via apply_migration MUST record permanent tombstones.
+    let mut mgr = ConfigLifecycleManager::bootstrap(initial.clone())?;
+    let mut audit = AppendOnlyAuditLog::new(64)?;
+
+    let mut escalated = initial.clone();
+    escalated.generation_id = "cfg:owner-private:v2".into();
+    escalated.sequence_order = 2;
+    if let Some(grant) = escalated.capability_grants.get_mut("grant:owner-query") {
+        grant.capability = CAP_AUTHORITY_ADMIN.into();
+    }
+    let esc_plan =
+        mgr.dry_run_migration(escalated, &auth(CAP_CONFIG_MIGRATE, 1)?, TimestampNs(150))?;
+    assert!(esc_plan.diff.authority_surface_changed);
+
+    let mut mig_revoke = initial.clone();
+    mig_revoke.generation_id = "cfg:owner-private:v2-revoke".into();
+    mig_revoke.sequence_order = 2;
+    if let Some(grant) = mig_revoke.capability_grants.get_mut("grant:owner-query") {
+        grant.state = GrantLifecycleState::Revoked;
+    }
+    let rev_plan =
+        mgr.dry_run_migration(mig_revoke, &auth(CAP_CONFIG_MIGRATE, 2)?, TimestampNs(160))?;
+    mgr.apply_migration(
+        OperationId::parse("op:mig-revoke-grant")?,
+        rev_plan.plan_digest,
+        &auth(CAP_CONFIG_MIGRATE, 3)?,
+        ResourcePressure::Nominal,
+        false,
+        TimestampNs(170),
+        &mut audit,
+        corr("span:mig-revoke")?,
+    )?;
+
+    // Resurrecting the migration-revoked grant MUST be refused!
+    let mut resurrect = initial.clone();
+    resurrect.generation_id = "cfg:owner-private:v3-resurrect".into();
+    resurrect.sequence_order = 3;
+    assert!(matches!(
+        mgr.dry_run_migration(resurrect, &auth(CAP_CONFIG_MIGRATE, 4)?, TimestampNs(180)),
+        Err(ConfigError::TombstoneResurrectionRefused { kind: "grant", .. })
+    ));
+
+    // 3. Failed rollback due to unavailable audit sink MUST NOT pop/destroy rollback stack,
+    //    and MUST NOT advance highest_lease_fence so retry at the same fence succeeds cleanly!
+    audit.set_sink_state(AuditSinkState::Unavailable {
+        reason: "temporary audit outage".into(),
+    });
+    assert!(matches!(
+        mgr.rollback_to_previous(
+            OperationId::parse("op:rb-audit-fail")?,
+            &auth(CAP_CONFIG_ROLLBACK, 10)?,
+            TimestampNs(190),
+            &mut audit,
+            corr("span:rb-fail")?,
+        ),
+        Err(ConfigError::AuditFailedClosed(_))
+    ));
+    assert_eq!(mgr.rollback_stack().len(), 1);
+
+    audit.set_sink_state(AuditSinkState::Healthy);
+    // Retry at fence 5 (below the failed fence 10) proves failed rollback did not poison fence!
+    mgr.rollback_to_previous(
+        OperationId::parse("op:rb-retry-ok")?,
+        &auth(CAP_CONFIG_ROLLBACK, 5)?,
+        TimestampNs(200),
+        &mut audit,
+        corr("span:rb-retry")?,
+    )?;
+    // Tombstone from migration-revoked grant MUST remain Revoked after rollback!
+    assert_eq!(
+        mgr.active().capability_grants["grant:owner-query"].state,
+        GrantLifecycleState::Revoked
+    );
+    Ok(())
+}

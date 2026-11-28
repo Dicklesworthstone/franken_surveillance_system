@@ -326,17 +326,22 @@ pub fn validate_privacy_safe_text(
             return Err(TelemetryError::ProhibitedContentLeak { field, category });
         }
     }
-    // Block embedded credentials in URI authority (`scheme://user:pass@host`).
-    if let Some(scheme_pos) = lower.find("://") {
-        let after = &lower[scheme_pos + 3..];
-        let authority_end = after.find('/').unwrap_or(after.len());
+    // Block embedded credentials (`user:pass@` or `token@`) in ANY URI authority.
+    let mut search_from = 0_usize;
+    while let Some(rel) = lower[search_from..].find("://") {
+        let after_start = search_from + rel + 3;
+        let after = &lower[after_start..];
+        let authority_end = after
+            .find(|c: char| matches!(c, '/' | '?' | '#') || c.is_whitespace())
+            .unwrap_or(after.len());
         let authority = &after[..authority_end];
-        if authority.contains('@') && authority.contains(':') {
+        if authority.find('@').is_some_and(|at| at > 0) {
             return Err(TelemetryError::ProhibitedContentLeak {
                 field,
                 category: "credentialed_uri",
             });
         }
+        search_from = after_start;
     }
     // Block raw JPEG / PNG / fMP4 binary magic sequences masquerading as text.
     let bytes = text.as_bytes();
@@ -1346,6 +1351,21 @@ impl MultidimensionalHealthSnapshot {
         correlation.validate()?;
         let mut dimensions = BTreeMap::new();
         for mut r in readings {
+            if r.valid_until < r.observed_at {
+                return Err(TelemetryError::InvalidField {
+                    field: "valid_until",
+                    detail: "valid_until cannot precede observed_at".to_owned(),
+                });
+            }
+            if dimensions.contains_key(&r.dimension) {
+                return Err(TelemetryError::InvalidField {
+                    field: "readings",
+                    detail: format!(
+                        "duplicate reading for health dimension '{}'",
+                        r.dimension.stable_id()
+                    ),
+                });
+            }
             if let Some(ref reason) = r.degradation_reason {
                 validate_privacy_safe_text(
                     "degradation_reason",
@@ -1646,7 +1666,29 @@ impl BoundedMetricRegistry {
                 "histogram requires at least one upper bound".to_owned(),
             ));
         }
+        if bounds.len() > 64 {
+            return Err(TelemetryError::InvalidPolicy(
+                "histogram exceeds maximum of 64 upper bounds".to_owned(),
+            ));
+        }
+        if bounds.windows(2).any(|w| w[0] >= w[1]) {
+            return Err(TelemetryError::InvalidPolicy(
+                "histogram upper bounds must be strictly increasing".to_owned(),
+            ));
+        }
         let map = self.validate_and_resolve_series(name, MetricKind::Histogram, &labels)?;
+        if let Some(MetricValue::Histogram { buckets, .. }) = map.get(&labels) {
+            let mut expected = BTreeSet::new();
+            for &b in bounds {
+                expected.insert(b);
+            }
+            expected.insert(u64::MAX);
+            if buckets.len() != expected.len() || !buckets.keys().all(|k| expected.contains(k)) {
+                return Err(TelemetryError::InvalidPolicy(
+                    "histogram upper bounds cannot change for an existing series".to_owned(),
+                ));
+            }
+        }
         let entry = map.entry(labels).or_insert_with(|| {
             let mut buckets = BTreeMap::new();
             for &b in bounds {

@@ -877,3 +877,108 @@ fn doc_010_faults_revocation_pressure_stale_idempotency_cancel_crash_restart_qua
     );
     Ok(())
 }
+
+#[test]
+fn doc_010_regression_replay_authority_hard_off_checkpoint_and_mp4_audio_boxes() -> TestResult {
+    let all_stages = AudioStageCapabilities {
+        acquisition: true,
+        decode: true,
+        storage: true,
+        inference: true,
+        export: true,
+        remote_transfer: true,
+    };
+    let policy = opt_in_policy(all_stages);
+    let auth_a = authority_with(true, all_stages);
+    let mut engine = AudioGovernanceEngine::new(policy.clone(), Generation(1))?;
+
+    let req = stage_request(
+        1,
+        9001,
+        1_000_000,
+        AudioCapabilityStage::Inference,
+        AudioArtifactRole::DerivedAnomalyScore,
+        64,
+        MediaDegradationRung::Rung0Nominal,
+        false,
+    );
+    engine.evaluate_stage(&auth_a, &req, || Generation(1), || false)?;
+
+    // 1. Unauthorized video-only caller and different principal CANNOT hijack/replay cached key!
+    let video_only = authority_with(true, AudioStageCapabilities::all_off());
+    assert!(matches!(
+        engine.evaluate_stage(&video_only, &req, || Generation(1), || false),
+        Err(AudioGovernanceError::Unauthorized {
+            stage: AudioCapabilityStage::Inference,
+            ..
+        })
+    ));
+    let mut auth_b = auth_a.clone();
+    auth_b.principal = String::from("owner:other-operator");
+    assert!(matches!(
+        engine.evaluate_stage(&auth_b, &req, || Generation(1), || false),
+        Err(AudioGovernanceError::Unauthorized {
+            stage: AudioCapabilityStage::Inference,
+            ..
+        })
+    ));
+
+    // 2. Reusing idempotency key with different source_audio_root fails as conflict.
+    let mut root_conflict = req.clone();
+    root_conflict.source_audio_root = ContentDigest::sha256(b"other-source-root");
+    assert_eq!(
+        engine.evaluate_stage(&auth_a, &root_conflict, || Generation(1), || false),
+        Err(AudioGovernanceError::DuplicateIdempotencyConflict {
+            idempotency_key: 9001
+        })
+    );
+
+    // 3. Post-revocation replay MUST fail closed with HardOffProhibited!
+    engine.revoke_to_hard_off();
+    assert_eq!(
+        engine.evaluate_stage(&auth_a, &req, || Generation(1), || false),
+        Err(AudioGovernanceError::HardOffProhibited {
+            stage: AudioCapabilityStage::Inference
+        })
+    );
+
+    // 4. Crafted checkpoint cannot escalate a HardOff policy to ExplicitOptIn or carry audio bytes.
+    let hard_off =
+        AudioGovernancePolicy::default_hard_off(10, 0, true, basis_digest(), privacy_digest());
+    let hard_off_eng = AudioGovernanceEngine::new(hard_off.clone(), Generation(1))?;
+    let mut bad_mode_cp = hard_off_eng.checkpoint();
+    bad_mode_cp.mode = AudioMode::ExplicitOptIn;
+    assert!(matches!(
+        AudioGovernanceEngine::resume_from_checkpoint(hard_off.clone(), &bad_mode_cp),
+        Err(AudioGovernanceError::CorruptCheckpoint)
+    ));
+    let mut bad_bytes_cp = hard_off_eng.checkpoint();
+    bad_bytes_cp.total_audio_bytes_retained = 128;
+    assert!(matches!(
+        AudioGovernanceEngine::resume_from_checkpoint(hard_off, &bad_bytes_cp),
+        Err(AudioGovernanceError::CorruptCheckpoint)
+    ));
+
+    // 5. MP4 Opus / AC-3 / E-AC-3 sample entry boxes are caught by zero-artifact audit.
+    for (id, box_bytes) in [
+        (
+            "mp4_opus",
+            b"\x00\x00\x00\x10stsd\x00\x00\x00\x01Opus" as &[u8],
+        ),
+        ("mp4_ac3", b"\x00\x00\x00\x10stsd\x00\x00\x00\x01ac-3"),
+        ("mp4_ec3", b"\x00\x00\x00\x10stsd\x00\x00\x00\x01ec-3"),
+    ] {
+        let proof = verify_zero_audio_artifacts(&[ArtifactAuditEntry {
+            artifact_id: id,
+            declares_audio_track_or_feature: false,
+            derived_audio_feature_count: 0,
+            raw_bytes: box_bytes,
+        }])?;
+        assert_eq!(proof.violations_found, 1, "{id} leak must be detected");
+        assert_eq!(
+            proof.first_violation,
+            Some((id.to_owned(), Some(DetectedAudioSignature::IsoBmffAudioBox)))
+        );
+    }
+    Ok(())
+}

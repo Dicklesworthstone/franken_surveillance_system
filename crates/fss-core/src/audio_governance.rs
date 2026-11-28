@@ -558,10 +558,12 @@ impl AudioGovernancePolicy {
                         "section 12.8: audio alone cannot identify a person in reference profile",
                     ));
                 }
-                if self.stages.inference
-                    && (decl.model_purpose_declaration.trim().is_empty()
-                        || decl.model_purpose_declaration.len() > MAX_AUDIO_ID_BYTES)
-                {
+                if decl.model_purpose_declaration.len() > MAX_AUDIO_ID_BYTES {
+                    return Err(AudioGovernanceError::InvalidPolicy(
+                        "model_purpose_declaration exceeds MAX_AUDIO_ID_BYTES",
+                    ));
+                }
+                if self.stages.inference && decl.model_purpose_declaration.trim().is_empty() {
                     return Err(AudioGovernanceError::InvalidPolicy(
                         "inference stage requires non-empty bounded model_purpose_declaration",
                     ));
@@ -1081,9 +1083,11 @@ pub fn detect_audio_signature(bytes: &[u8]) -> Option<DetectedAudioSignature> {
     if bytes.windows(8).any(|w| w == b"OpusHead") {
         return Some(DetectedAudioSignature::OggOrOpus);
     }
-    // ISO-BMFF / MP4 audio handler/sample boxes: only match when preceded by valid 4-byte box size
-    // or inside an ftyp/moov/trak hierarchy.
-    if bytes.windows(4).any(|w| matches!(w, b"soun" | b"mp4a")) {
+    // ISO-BMFF / MP4 audio handler/sample boxes.
+    if bytes
+        .windows(4)
+        .any(|w| matches!(w, b"soun" | b"mp4a" | b"Opus" | b"ac-3" | b"ec-3"))
+    {
         return Some(DetectedAudioSignature::IsoBmffAudioBox);
     }
     if bytes.len() >= 7
@@ -1652,8 +1656,28 @@ impl AudioGovernanceEngine {
             || checkpoint.contract_basis_digest != policy.contract_basis_digest
             || checkpoint.sensor_id != policy.sensor_id
             || checkpoint.channel_id != policy.channel_id
+            || checkpoint.idempotency_entries.len() > MAX_AUDIO_IDEMPOTENCY_ENTRIES
         {
             return Err(AudioGovernanceError::CorruptCheckpoint);
+        }
+        if matches!(policy.mode, AudioMode::HardOff | AudioMode::RevokedHardOff)
+            && !matches!(
+                checkpoint.mode,
+                AudioMode::HardOff | AudioMode::RevokedHardOff
+            )
+        {
+            return Err(AudioGovernanceError::CorruptCheckpoint);
+        }
+        if checkpoint.mode == AudioMode::HardOff
+            && (checkpoint.total_audio_bytes_retained > 0
+                || checkpoint.total_derived_features_emitted > 0)
+        {
+            return Err(AudioGovernanceError::CorruptCheckpoint);
+        }
+        for &(_, stage_code, _, _) in &checkpoint.idempotency_entries {
+            if AudioCapabilityStage::from_code(stage_code).is_none() {
+                return Err(AudioGovernanceError::CorruptCheckpoint);
+            }
         }
         let mut engine = Self::new(policy, checkpoint.leased_generation)?;
         engine.mode = checkpoint.mode;
@@ -1844,11 +1868,55 @@ impl AudioGovernanceEngine {
             return Err(AudioGovernanceError::Cancelled);
         }
 
-        // Idempotency deduplication & conflict check before mutating state.
+        // 1. HARD-OFF GATE: refuses ALL 6 audio stages unconditionally (including replays!)
+        //    with ZERO bytes retained!
+        if matches!(self.mode, AudioMode::HardOff | AudioMode::RevokedHardOff) {
+            self.ops_refused = self.ops_refused.saturating_add(1);
+            return Err(AudioGovernanceError::HardOffProhibited {
+                stage: request.stage,
+            });
+        }
+
+        // 2. SEPARATE PER-STAGE POLICY & CAPABILITY SCOPING (enforced BEFORE idempotency replay
+        //    so unauthorized or expired callers cannot hijack/replay another principal's key!).
+        if self.mode == AudioMode::ExplicitOptIn {
+            if !self.policy.stages.allows(request.stage) {
+                self.ops_refused = self.ops_refused.saturating_add(1);
+                return Err(AudioGovernanceError::StageNotEnabledInPolicy {
+                    stage: request.stage,
+                });
+            }
+            if !authority.audio_stage_grants.allows(request.stage) {
+                self.ops_refused = self.ops_refused.saturating_add(1);
+                return Err(AudioGovernanceError::Unauthorized {
+                    stage: request.stage,
+                    reason: "caller lacks explicit capability grant for this exact audio stage",
+                });
+            }
+            if let Some(exp) = authority.grant_expires_at_ns
+                && request.observed_at_ns.0 > exp.0
+            {
+                self.ops_refused = self.ops_refused.saturating_add(1);
+                return Err(AudioGovernanceError::GrantExpired);
+            }
+        }
+
+        // Idempotency deduplication & conflict check before mutating sequence/counters.
         if let Some((stage_code, orig_payload, cached)) =
             self.idempotency_cache.get(&request.idempotency_key)
         {
-            if *stage_code != request.stage.code() || *orig_payload != request.payload_digest {
+            if cached.principal != authority.principal {
+                self.ops_refused = self.ops_refused.saturating_add(1);
+                return Err(AudioGovernanceError::Unauthorized {
+                    stage: request.stage,
+                    reason: "caller principal does not match original idempotent request",
+                });
+            }
+            if *stage_code != request.stage.code()
+                || *orig_payload != request.payload_digest
+                || cached.artifact_role != request.artifact_role
+                || cached.source_audio_root != request.source_audio_root
+            {
                 return Err(AudioGovernanceError::DuplicateIdempotencyConflict {
                     idempotency_key: request.idempotency_key,
                 });
@@ -1895,15 +1963,7 @@ impl AudioGovernanceEngine {
             return Err(AudioGovernanceError::ClockSkewExceeded);
         }
 
-        // 1. HARD-OFF GATE: refuses ALL 6 audio stages unconditionally with ZERO bytes retained!
-        if matches!(self.mode, AudioMode::HardOff | AudioMode::RevokedHardOff) {
-            self.ops_refused = self.ops_refused.saturating_add(1);
-            return Err(AudioGovernanceError::HardOffProhibited {
-                stage: request.stage,
-            });
-        }
-
-        // 2. HARDWARE FAULT ORTHOGONALITY: audio is NotObservable; video stays valid.
+        // 3. HARDWARE FAULT ORTHOGONALITY: audio is NotObservable; video stays valid.
         if self.mode == AudioMode::HardwareFaultNotObservable {
             self.last_sequence = request.sequence;
             self.last_observed_at_ns = Some(request.observed_at_ns);
@@ -1917,27 +1977,6 @@ impl AudioGovernanceEngine {
             );
             self.record_idempotency(request, receipt.clone());
             return Ok(receipt);
-        }
-
-        // 3. SEPARATE PER-STAGE POLICY & CAPABILITY SCOPING (video capability NEVER grants audio!).
-        if !self.policy.stages.allows(request.stage) {
-            self.ops_refused = self.ops_refused.saturating_add(1);
-            return Err(AudioGovernanceError::StageNotEnabledInPolicy {
-                stage: request.stage,
-            });
-        }
-        if !authority.audio_stage_grants.allows(request.stage) {
-            self.ops_refused = self.ops_refused.saturating_add(1);
-            return Err(AudioGovernanceError::Unauthorized {
-                stage: request.stage,
-                reason: "caller lacks explicit capability grant for this exact audio stage",
-            });
-        }
-        if let Some(exp) = authority.grant_expires_at_ns
-            && request.observed_at_ns.0 > exp.0
-        {
-            self.ops_refused = self.ops_refused.saturating_add(1);
-            return Err(AudioGovernanceError::GrantExpired);
         }
 
         // 4. SECTION 12.8 COGNITION & IDENTITY SEPARATION GATES.

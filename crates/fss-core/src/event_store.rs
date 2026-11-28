@@ -1072,6 +1072,14 @@ impl EventRevisionStore {
                     detail: other,
                 },
             })?;
+        // Refuse caller-supplied revisions that dropped sticky unretired tamper edges carried
+        // forward by `transition()`, preventing history/lineage divergence.
+        if updated_lineage.current() != &revision {
+            return Err(EventStoreError::IllegalStateTransition {
+                event_id: revision.event_id.clone(),
+                detail: EventTransitionError::SensorIntegrityRisk,
+            });
+        }
 
         let entry = EventStoreEntry::SupersedeRevision {
             revision: revision.clone(),
@@ -1709,13 +1717,10 @@ impl EventRevisionStore {
             reasons.push(NotObservableReason::CoverageRegistryCapacityExceeded);
         }
 
-        if refused_blocks {
-            reasons.push(NotObservableReason::CoverageWitnessGapped);
-        }
-
-        if matching
-            .iter()
-            .any(|w| w.continuity != CoverageContinuity::Continuous)
+        if refused_blocks
+            || matching
+                .iter()
+                .any(|w| w.continuity != CoverageContinuity::Continuous)
         {
             reasons.push(NotObservableReason::CoverageWitnessGapped);
         }
