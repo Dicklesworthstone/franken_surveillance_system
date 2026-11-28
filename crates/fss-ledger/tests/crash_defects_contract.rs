@@ -60,8 +60,8 @@ fn test_same_length_overwrite_detected_as_external_mutation() -> Result<(), Box<
     Ok(())
 }
 
-fn scratch_record_bytes() -> Result<Vec<u8>, Box<dyn Error>> {
-    let scratch_path = temp_journal("scratch-record");
+fn scratch_record_bytes(label: &str) -> Result<Vec<u8>, Box<dyn Error>> {
+    let scratch_path = temp_journal(label);
     let _ = fs::remove_file(&scratch_path);
     let mut journal = Journal::open(&scratch_path, IncompleteTailPolicy::Reject)?;
     journal.append(
@@ -78,7 +78,7 @@ fn scratch_record_bytes() -> Result<Vec<u8>, Box<dyn Error>> {
 #[test]
 fn test_reconcile_pending_with_trailing_tail_honors_tail_policy() -> Result<(), Box<dyn Error>> {
     const HEADER_LEN: usize = 8 + 2 + 8 + 2 + 4 + 32 + 32;
-    let real_bytes = scratch_record_bytes()?;
+    let real_bytes = scratch_record_bytes("reconcile-tail-scratch")?;
 
     for &k in &[1, 4, 8, HEADER_LEN - 1] {
         let path = temp_journal(&format!("reconcile-tail-policy-{k}"));
@@ -343,5 +343,85 @@ fn test_u64_length_overflow_reported_as_length_overflow() -> Result<(), Box<dyn 
     }
 
     let _ = fs::remove_file(path);
+    Ok(())
+}
+
+/// Corrupt payload, corrupt partial commit magic, or corrupt partial commit root in a truncated
+/// record cannot have been produced by this writer and must fail closed as `Corrupt`, never
+/// `IncompleteTail` (under both `Reject` and `Truncate`).
+#[test]
+fn test_corrupt_payload_or_partial_trailer_is_corrupt_not_incomplete_tail()
+-> Result<(), Box<dyn Error>> {
+    const HEADER_LEN: usize = 8 + 2 + 8 + 2 + 4 + 32 + 32;
+    let payload = b"scratch record payload that easily exceeds header length";
+    let full = scratch_record_bytes("corrupt-truncated-scratch")?;
+    assert_eq!(full.len(), HEADER_LEN + payload.len() + 8 + 32);
+
+    // 1. Corrupt payload with truncated trailer (4 bytes of commit magic present): PayloadDigest.
+    let mut corrupt_payload = full[..HEADER_LEN + payload.len() + 4].to_vec();
+    corrupt_payload[HEADER_LEN] ^= 0x55;
+    assert!(matches!(
+        recover_bytes(&corrupt_payload),
+        Err(JournalError::Corrupt {
+            offset: 0,
+            kind: CorruptionKind::PayloadDigest
+        })
+    ));
+
+    // 2. Valid payload with 3 bytes of corrupted commit magic: CommitMagic.
+    let mut corrupt_magic = full[..HEADER_LEN + payload.len() + 3].to_vec();
+    corrupt_magic[HEADER_LEN + payload.len() + 1] ^= 0xFF;
+    assert!(matches!(
+        recover_bytes(&corrupt_magic),
+        Err(JournalError::Corrupt {
+            offset: 0,
+            kind: CorruptionKind::CommitMagic
+        })
+    ));
+
+    // 3. Valid payload + full commit magic + 5 bytes of corrupted commit root: CommitRoot.
+    let mut corrupt_root = full[..HEADER_LEN + payload.len() + 8 + 5].to_vec();
+    corrupt_root[HEADER_LEN + payload.len() + 8 + 2] ^= 0x01;
+    assert!(matches!(
+        recover_bytes(&corrupt_root),
+        Err(JournalError::Corrupt {
+            offset: 0,
+            kind: CorruptionKind::CommitRoot
+        })
+    ));
+
+    // 4. Genuine truncated prefix of a real record still classifies as IncompleteTail.
+    let valid_torn = &full[..HEADER_LEN + payload.len() + 8 + 5];
+    let recovered = recover_bytes(valid_torn)?;
+    assert_eq!(recovered.committed_len(), 0);
+    assert_eq!(recovered.incomplete_tail(), Some(0));
+
+    // 5. Verify Journal::open under IncompleteTailPolicy::Truncate refuses all three corrupt tails.
+    for (label, bad_tail, expected_kind) in [
+        (
+            "payload",
+            corrupt_payload.as_slice(),
+            CorruptionKind::PayloadDigest,
+        ),
+        (
+            "magic",
+            corrupt_magic.as_slice(),
+            CorruptionKind::CommitMagic,
+        ),
+        ("root", corrupt_root.as_slice(), CorruptionKind::CommitRoot),
+    ] {
+        let path = temp_journal(&format!("corrupt-truncated-{label}"));
+        let _ = fs::remove_file(&path);
+        fs::write(&path, bad_tail)?;
+        let res = Journal::open(&path, IncompleteTailPolicy::Truncate);
+        assert!(
+            matches!(res, Err(JournalError::Corrupt { kind, .. }) if kind == expected_kind),
+            "Journal::open(Truncate) on `{label}` must refuse as {expected_kind:?}, got: {res:?}"
+        );
+        // File bytes must remain untouched on refusal.
+        assert_eq!(fs::read(&path)?, bad_tail);
+        let _ = fs::remove_file(&path);
+    }
+
     Ok(())
 }

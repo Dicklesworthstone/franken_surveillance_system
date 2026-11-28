@@ -141,7 +141,7 @@ pub fn decode_batch(bytes: &[u8]) -> Result<EvidenceDeltaBatch, BatchCodecError>
     let basis_anchor = reader.anchor()?;
     let new_anchor = reader.anchor()?;
     let delta_count = reader.count(MAX_DELTAS, "deltas")?;
-    let mut deltas = Vec::with_capacity(delta_count);
+    let mut deltas = Vec::with_capacity(delta_count.min(reader.remaining() / MIN_DELTA_WIRE_BYTES));
     for _ in 0..delta_count {
         let delta_id = reader.text()?;
         let family = reader.text()?;
@@ -176,7 +176,8 @@ pub fn decode_batch(bytes: &[u8]) -> Result<EvidenceDeltaBatch, BatchCodecError>
         });
     }
     let child_count = reader.count(MAX_CHILDREN, "children")?;
-    let mut children = Vec::with_capacity(child_count);
+    let mut children =
+        Vec::with_capacity(child_count.min(reader.remaining() / MIN_DIGEST_WIRE_BYTES));
     for _ in 0..child_count {
         children.push(reader.digest()?);
     }
@@ -261,6 +262,9 @@ fn u32_count(out: &mut Vec<u8>, value: usize, field: &'static str) -> Result<(),
     Ok(())
 }
 
+const MIN_DIGEST_WIRE_BYTES: usize = 33;
+const MIN_DELTA_WIRE_BYTES: usize = 4 + 4 + 4 + 1 + 8 + 32 + 1 + 33 + 1 + 1;
+
 struct Reader<'a> {
     bytes: &'a [u8],
     offset: usize,
@@ -269,6 +273,10 @@ struct Reader<'a> {
 impl<'a> Reader<'a> {
     const fn new(bytes: &'a [u8]) -> Self {
         Self { bytes, offset: 0 }
+    }
+
+    const fn remaining(&self) -> usize {
+        self.bytes.len().saturating_sub(self.offset)
     }
 
     fn array<const N: usize>(&mut self) -> Result<[u8; N], BatchCodecError> {

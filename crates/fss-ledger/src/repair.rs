@@ -16,8 +16,8 @@ use fss_core::{ContentDigest, DigestAlgorithm, sha256};
 use crate::MAX_RECORD_PAYLOAD_BYTES;
 use crate::error::JournalError;
 use crate::format::{
-    COMMIT_MAGIC, FORMAT_VERSION, HEADER_LEN, RECORD_MAGIC, TRAILER_LEN, read_u16, read_u32,
-    read_u64, record_root,
+    COMMIT_MAGIC, FORMAT_VERSION, HEADER_LEN, RECORD_MAGIC, read_u16, read_u32, read_u64,
+    record_root,
 };
 use crate::recovery::recover_bytes;
 
@@ -285,7 +285,8 @@ pub fn doctor(bytes: &[u8]) -> Result<RepairDoctorReport, RepairError> {
         named_payload_digest.copy_from_slice(&bytes[read_offset..read_offset + 32]);
         read_offset += 32;
 
-        if bytes.len() - read_offset < payload_len_usize.saturating_add(TRAILER_LEN) {
+        let remaining_after_header = bytes.len() - read_offset;
+        if remaining_after_header < payload_len_usize {
             return Ok(RepairDoctorReport {
                 committed_len: committed_len as u64,
                 last_root: ContentDigest::new(DigestAlgorithm::Sha256, previous_root),
@@ -314,7 +315,9 @@ pub fn doctor(bytes: &[u8]) -> Result<RepairDoctorReport, RepairError> {
             });
         }
 
-        if bytes[read_offset..read_offset + 8] != COMMIT_MAGIC {
+        let trailer_remaining = bytes.len() - read_offset;
+        let magic_check_len = trailer_remaining.min(COMMIT_MAGIC.len());
+        if bytes[read_offset..read_offset + magic_check_len] != COMMIT_MAGIC[..magic_check_len] {
             let foreign_len = (bytes.len() - committed_len) as u64;
             let foreign_digest =
                 ContentDigest::new(DigestAlgorithm::Sha256, sha256(&bytes[committed_len..]));
@@ -330,11 +333,16 @@ pub fn doctor(bytes: &[u8]) -> Result<RepairDoctorReport, RepairError> {
                 )),
             });
         }
-        read_offset += 8;
-
-        let mut committed_root = [0_u8; 32];
-        committed_root.copy_from_slice(&bytes[read_offset..read_offset + 32]);
-        read_offset += 32;
+        if trailer_remaining < COMMIT_MAGIC.len() {
+            return Ok(RepairDoctorReport {
+                committed_len: committed_len as u64,
+                last_root: ContentDigest::new(DigestAlgorithm::Sha256, previous_root),
+                records_count,
+                incomplete_tail: Some(start as u64),
+                foreign_range: None,
+            });
+        }
+        read_offset += COMMIT_MAGIC.len();
 
         let expected_root = record_root(
             sequence,
@@ -343,7 +351,9 @@ pub fn doctor(bytes: &[u8]) -> Result<RepairDoctorReport, RepairError> {
             previous_root,
             named_payload_digest,
         );
-        if committed_root != expected_root {
+        let root_remaining = bytes.len() - read_offset;
+        let root_check_len = root_remaining.min(32);
+        if bytes[read_offset..read_offset + root_check_len] != expected_root[..root_check_len] {
             let foreign_len = (bytes.len() - committed_len) as u64;
             let foreign_digest =
                 ContentDigest::new(DigestAlgorithm::Sha256, sha256(&bytes[committed_len..]));
@@ -359,6 +369,17 @@ pub fn doctor(bytes: &[u8]) -> Result<RepairDoctorReport, RepairError> {
                 )),
             });
         }
+        if root_remaining < 32 {
+            return Ok(RepairDoctorReport {
+                committed_len: committed_len as u64,
+                last_root: ContentDigest::new(DigestAlgorithm::Sha256, previous_root),
+                records_count,
+                incomplete_tail: Some(start as u64),
+                foreign_range: None,
+            });
+        }
+        read_offset += 32;
+        let committed_root = expected_root;
 
         offset = read_offset;
         committed_len = offset;
@@ -395,6 +416,19 @@ pub fn doctor_bounded_with_io(
 ) -> Result<RepairDoctorReport, RepairError> {
     let path = path.as_ref();
     let meta = io.symlink_metadata(path)?;
+    if meta.is_symlink || !meta.is_file {
+        return Err(RepairError::Io(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "journal path is not a regular file",
+        )));
+    }
+    let stat_len = crate::durable::observed_len(meta.len, 0);
+    if stat_len > max_bytes {
+        return Err(RepairError::OverBudget {
+            limit: max_bytes,
+            actual: stat_len,
+        });
+    }
     let cap = max_bytes.saturating_add(1);
     let buf = io.read_bounded(path, cap)?;
     if buf.len() > max_bytes {
@@ -911,43 +945,62 @@ pub fn apply(plan: &SealedRepairPlan) -> Result<RepairReceipt, RepairError> {
         parent
     };
 
-    if quarantine_path.exists() {
-        let existing_bytes = fs::read(&quarantine_path)?;
-        if existing_bytes == actual_foreign {
+    match fs::symlink_metadata(&quarantine_path) {
+        Ok(meta) => {
+            verify_existing_quarantine_file(
+                &quarantine_path,
+                &meta,
+                actual_foreign,
+                actual_digest,
+            )?;
             // Identical content already safely quarantined; reuse it.
             let parent_dir = fs::File::open(parent_to_open)?;
             parent_dir.sync_all()?;
-        } else {
-            return Err(RepairError::QuarantineFileConflict {
-                path: quarantine_path,
-                expected_digest: actual_digest,
-            });
         }
-    } else {
-        // Only a staging file this call created via `create_new` is written, renamed, or removed.
-        let (tmp_quarantine_path, mut qfile) =
-            create_quarantine_temp(&plan.journal_path, actual_digest)?;
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            // Only a staging file this call created via `create_new` is written, linked, or removed.
+            let (tmp_quarantine_path, mut qfile) =
+                create_quarantine_temp(&plan.journal_path, actual_digest)?;
 
-        let write_res = (|| -> io::Result<()> {
-            qfile.write_all(actual_foreign)?;
-            qfile.sync_all()?;
-            Ok(())
-        })();
-        drop(qfile);
+            let write_res = (|| -> io::Result<()> {
+                qfile.write_all(actual_foreign)?;
+                qfile.sync_all()?;
+                Ok(())
+            })();
+            drop(qfile);
 
-        if let Err(err) = write_res {
-            let _ = fs::remove_file(&tmp_quarantine_path);
-            return Err(RepairError::Io(err));
+            if let Err(err) = write_res {
+                let _ = fs::remove_file(&tmp_quarantine_path);
+                return Err(RepairError::Io(err));
+            }
+
+            // Use hard_link instead of rename so a concurrently created file or symlink at
+            // `quarantine_path` is never silently clobbered.
+            match fs::hard_link(&tmp_quarantine_path, &quarantine_path) {
+                Ok(()) => {
+                    let _ = fs::remove_file(&tmp_quarantine_path);
+                }
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                    let _ = fs::remove_file(&tmp_quarantine_path);
+                    let meta = fs::symlink_metadata(&quarantine_path)?;
+                    verify_existing_quarantine_file(
+                        &quarantine_path,
+                        &meta,
+                        actual_foreign,
+                        actual_digest,
+                    )?;
+                }
+                Err(err) => {
+                    let _ = fs::remove_file(&tmp_quarantine_path);
+                    return Err(RepairError::Io(err));
+                }
+            }
+
+            // F3: fsync parent directory after publication and BEFORE truncating journal
+            let parent_dir = fs::File::open(parent_to_open)?;
+            parent_dir.sync_all()?;
         }
-
-        if let Err(err) = fs::rename(&tmp_quarantine_path, &quarantine_path) {
-            let _ = fs::remove_file(&tmp_quarantine_path);
-            return Err(RepairError::Io(err));
-        }
-
-        // F3: fsync parent directory after rename and BEFORE truncating journal
-        let parent_dir = fs::File::open(parent_to_open)?;
-        parent_dir.sync_all()?;
+        Err(err) => return Err(RepairError::Io(err)),
     }
 
     // 8. Re-check file length and tail match plan immediately before set_len
@@ -987,6 +1040,41 @@ pub fn apply(plan: &SealedRepairPlan) -> Result<RepairReceipt, RepairError> {
         truncated_to: plan.cut_offset,
         plan_digest: plan.plan_digest,
     })
+}
+
+fn verify_existing_quarantine_file(
+    quarantine_path: &Path,
+    link_meta: &fs::Metadata,
+    expected_bytes: &[u8],
+    expected_digest: ContentDigest,
+) -> Result<(), RepairError> {
+    if link_meta.file_type().is_symlink()
+        || !link_meta.file_type().is_file()
+        || link_meta.len() != expected_bytes.len() as u64
+    {
+        return Err(RepairError::QuarantineFileConflict {
+            path: quarantine_path.to_path_buf(),
+            expected_digest,
+        });
+    }
+    let file = fs::File::open(quarantine_path)?;
+    let fd_meta = file.metadata()?;
+    if !fd_meta.file_type().is_file() || fd_meta.len() != expected_bytes.len() as u64 {
+        return Err(RepairError::QuarantineFileConflict {
+            path: quarantine_path.to_path_buf(),
+            expected_digest,
+        });
+    }
+    let mut existing_bytes = Vec::with_capacity(expected_bytes.len());
+    file.take((expected_bytes.len() as u64).saturating_add(1))
+        .read_to_end(&mut existing_bytes)?;
+    if existing_bytes != expected_bytes {
+        return Err(RepairError::QuarantineFileConflict {
+            path: quarantine_path.to_path_buf(),
+            expected_digest,
+        });
+    }
+    Ok(())
 }
 
 /// Errors occurring during doctor inspection, repair planning, or repair application.

@@ -920,3 +920,145 @@ fn test_plan_canonicalizes_path_and_binds_device_and_inode() -> Result<(), Box<d
     let _ = fs::remove_file(&expected_qpath);
     Ok(())
 }
+
+/// doctor() must classify corrupt payload, corrupt partial commit magic, or corrupt partial
+/// commit root in a truncated record as `foreign_range` (not `incomplete_tail`).
+#[test]
+fn test_doctor_classifies_corrupt_truncated_record_as_foreign_not_incomplete()
+-> Result<(), Box<dyn Error>> {
+    const HEADER_LEN: usize = 8 + 2 + 8 + 2 + 4 + 32 + 32;
+    let payload = b"doctor-truncated-corruption-payload";
+    let path = temp_path("doctor-corrupt-truncated-src");
+    let _ = fs::remove_file(&path);
+    {
+        let mut journal = Journal::open(&path, IncompleteTailPolicy::Reject)?;
+        journal.append(1, payload)?;
+    }
+    let full = fs::read(&path)?;
+    let _ = fs::remove_file(&path);
+
+    let mut bad_payload = full[..HEADER_LEN + payload.len() + 2].to_vec();
+    bad_payload[HEADER_LEN] ^= 0x80;
+    let mut bad_magic = full[..HEADER_LEN + payload.len() + 4].to_vec();
+    bad_magic[HEADER_LEN + payload.len() + 2] ^= 0x0F;
+    let mut bad_root = full[..HEADER_LEN + payload.len() + 8 + 6].to_vec();
+    bad_root[HEADER_LEN + payload.len() + 8 + 1] ^= 0x40;
+
+    for (label, bytes) in [
+        ("payload", bad_payload),
+        ("magic", bad_magic),
+        ("root", bad_root),
+    ] {
+        let rep = doctor(&bytes)?;
+        assert_eq!(
+            rep.incomplete_tail(),
+            None,
+            "{label}: corrupt truncated tail must not be reported as incomplete_tail"
+        );
+        let fr = rep
+            .foreign_range()
+            .ok_or_else(|| format!("{label}: expected foreign_range"))?;
+        assert_eq!(fr.offset, 0);
+        assert_eq!(fr.length, bytes.len() as u64);
+        assert_eq!(fr.digest, ContentDigest::sha256(&bytes));
+    }
+
+    // Valid truncated record prefix still reports incomplete_tail.
+    let valid_rep = doctor(&full[..HEADER_LEN + payload.len() + 8 + 6])?;
+    assert_eq!(valid_rep.incomplete_tail(), Some(0));
+    assert_eq!(valid_rep.foreign_range(), None);
+    Ok(())
+}
+
+/// doctor_bounded rejects over-budget stat without reading, and rejects symlinked journal paths;
+/// apply() refuses symlinked quarantine sidecar paths without modifying the symlink target.
+#[test]
+fn test_doctor_bounded_stat_preflight_and_symlink_quarantine_refusal() -> Result<(), Box<dyn Error>>
+{
+    use fss_ledger::{JournalFileMetadata, JournalReadIo, doctor_bounded, doctor_bounded_with_io};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountingIo {
+        meta: JournalFileMetadata,
+        reads: AtomicUsize,
+    }
+    impl JournalReadIo for CountingIo {
+        fn symlink_metadata(&self, _path: &Path) -> std::io::Result<JournalFileMetadata> {
+            Ok(self.meta)
+        }
+        fn read_bounded(&self, _path: &Path, _max_bytes: usize) -> std::io::Result<Vec<u8>> {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            Ok(Vec::new())
+        }
+    }
+
+    // Over-budget stat must fail with OverBudget before invoking read_bounded.
+    let over_io = CountingIo {
+        meta: JournalFileMetadata {
+            is_file: true,
+            is_symlink: false,
+            len: 1024,
+        },
+        reads: AtomicUsize::new(0),
+    };
+    let over = doctor_bounded_with_io(&over_io, Path::new("virtual.journal"), 128);
+    assert!(matches!(
+        over,
+        Err(RepairError::OverBudget {
+            limit: 128,
+            actual: 1024
+        })
+    ));
+    assert_eq!(over_io.reads.load(Ordering::SeqCst), 0);
+
+    // Symlink metadata must fail before invoking read_bounded.
+    let sym_io = CountingIo {
+        meta: JournalFileMetadata {
+            is_file: false,
+            is_symlink: true,
+            len: 16,
+        },
+        reads: AtomicUsize::new(0),
+    };
+    let sym = doctor_bounded_with_io(&sym_io, Path::new("symlink.journal"), 128);
+    assert!(
+        matches!(sym, Err(RepairError::Io(ref e)) if e.kind() == std::io::ErrorKind::InvalidInput)
+    );
+    assert_eq!(sym_io.reads.load(Ordering::SeqCst), 0);
+
+    #[cfg(unix)]
+    {
+        let dir = fresh_dir("symlink-refusal")?;
+        let journal_path = dir.join("j.journal");
+        let foreign = b"FOREIGN_TAIL_SYMLINK_TEST";
+        setup_journal_with_foreign_tail(&journal_path, foreign)?;
+
+        let journal_link = dir.join("j-link.journal");
+        std::os::unix::fs::symlink(&journal_path, &journal_link)?;
+        assert!(matches!(
+            doctor_bounded(&journal_link, 1024 * 1024),
+            Err(RepairError::Io(ref e)) if e.kind() == std::io::ErrorKind::InvalidInput
+        ));
+
+        // Pre-plant a symlink at the expected quarantine sidecar path pointing to a victim file.
+        let report = doctor_path(&journal_path)?;
+        let sealed = plan(&journal_path, &report)?;
+        let qpath = quarantine_path_for(
+            sealed.journal_path(),
+            report.foreign_digest().ok_or("foreign digest")?,
+        );
+        let victim = dir.join("victim.txt");
+        fs::write(&victim, b"DO_NOT_TOUCH_VICTIM")?;
+        std::os::unix::fs::symlink(&victim, &qpath)?;
+
+        let res = apply(&sealed);
+        assert!(
+            matches!(res, Err(RepairError::QuarantineFileConflict { .. })),
+            "apply() must refuse symlinked quarantine sidecar path, got: {res:?}"
+        );
+        assert_eq!(fs::read(&victim)?, b"DO_NOT_TOUCH_VICTIM");
+        fs::remove_dir_all(&dir)?;
+    }
+
+    Ok(())
+}

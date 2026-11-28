@@ -757,6 +757,12 @@ impl JournalReadIo for HostJournalReadIo {
     fn read_bounded(&self, path: &Path, max_bytes: usize) -> std::io::Result<Vec<u8>> {
         use std::io::Read;
         let mut file = std::fs::File::open(path)?;
+        if !file.metadata()?.file_type().is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "journal path is not a regular file",
+            ));
+        }
         let mut buf = Vec::new();
         std::io::Read::by_ref(&mut file)
             .take(max_bytes as u64)

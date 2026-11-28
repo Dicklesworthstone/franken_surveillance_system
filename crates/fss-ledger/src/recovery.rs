@@ -150,7 +150,8 @@ pub fn recover_bytes(bytes: &[u8]) -> Result<RecoveryReport, JournalError> {
         named_payload_digest.copy_from_slice(&bytes[offset..offset + 32]);
         offset += 32;
 
-        if bytes.len() - offset < payload_len_usize.saturating_add(TRAILER_LEN) {
+        let remaining_after_header = bytes.len() - offset;
+        if remaining_after_header < payload_len_usize {
             return Ok(report(records, start, Some(start), previous_root));
         }
         let payload = &bytes[offset..offset + payload_len_usize];
@@ -158,13 +159,15 @@ pub fn recover_bytes(bytes: &[u8]) -> Result<RecoveryReport, JournalError> {
         if sha256(payload) != named_payload_digest {
             return Err(corrupt(start, CorruptionKind::PayloadDigest));
         }
-        if bytes[offset..offset + 8] != COMMIT_MAGIC {
+        let trailer_remaining = bytes.len() - offset;
+        let magic_check_len = trailer_remaining.min(COMMIT_MAGIC.len());
+        if bytes[offset..offset + magic_check_len] != COMMIT_MAGIC[..magic_check_len] {
             return Err(corrupt(start, CorruptionKind::CommitMagic));
         }
-        offset += 8;
-        let mut committed_root = [0_u8; 32];
-        committed_root.copy_from_slice(&bytes[offset..offset + 32]);
-        offset += 32;
+        if trailer_remaining < COMMIT_MAGIC.len() {
+            return Ok(report(records, start, Some(start), previous_root));
+        }
+        offset += COMMIT_MAGIC.len();
         let expected_root = record_root(
             sequence,
             kind,
@@ -172,9 +175,16 @@ pub fn recover_bytes(bytes: &[u8]) -> Result<RecoveryReport, JournalError> {
             previous_root,
             named_payload_digest,
         );
-        if committed_root != expected_root {
+        let root_remaining = bytes.len() - offset;
+        let root_check_len = root_remaining.min(32);
+        if bytes[offset..offset + root_check_len] != expected_root[..root_check_len] {
             return Err(corrupt(start, CorruptionKind::CommitRoot));
         }
+        if root_remaining < 32 {
+            return Ok(report(records, start, Some(start), previous_root));
+        }
+        offset += 32;
+        let committed_root = expected_root;
 
         records.push(JournalRecord {
             sequence,
