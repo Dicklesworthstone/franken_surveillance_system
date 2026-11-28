@@ -828,14 +828,16 @@ impl MediaDerivativeReceipt {
                 detail: "missing_intermediate_parent_digest",
             });
         }
-        // Child cannot erase a parent privacy mask/redaction back into UnredactedOwnerLocal!
-        if !matches!(
-            parent.access_transform,
-            DerivativeAccessTransform::UnredactedOwnerLocal
-        ) && matches!(
-            self.access_transform,
-            DerivativeAccessTransform::UnredactedOwnerLocal
-        ) {
+        // Child cannot weaken a parent's privacy/redaction boundary (monotonic restriction order).
+        let access_rank = |transform: &DerivativeAccessTransform| -> u8 {
+            match transform {
+                DerivativeAccessTransform::UnredactedOwnerLocal => 0,
+                DerivativeAccessTransform::MaskedBeforeEgress { .. } => 1,
+                DerivativeAccessTransform::RedactedMetadataOnly => 2,
+                DerivativeAccessTransform::Withheld => 3,
+            }
+        };
+        if access_rank(&self.access_transform) < access_rank(&parent.access_transform) {
             return Err(DerivativeError::CompositionInvariantViolation {
                 detail: "redaction_boundary_erased",
             });
@@ -1165,16 +1167,22 @@ impl MediaDerivativeStore {
             }
         }
 
-        // Verify staged bytes exist AND match exact derivative_digest before making visible!
+        // Verify staged bytes exist AND match exact derivative_digest before removing custody!
+        {
+            let staged = self
+                .staged_bytes
+                .get(&receipt.derivative_digest)
+                .ok_or(DerivativeError::UnpublishedOrStagedOnly)?;
+            if ContentDigest::sha256(staged) != receipt.derivative_digest
+                || staged.len() as u64 != receipt.output_bytes
+            {
+                return Err(DerivativeError::ByteDigestMismatch);
+            }
+        }
         let staged = self
             .staged_bytes
             .remove(&receipt.derivative_digest)
             .ok_or(DerivativeError::UnpublishedOrStagedOnly)?;
-        if ContentDigest::sha256(&staged) != receipt.derivative_digest
-            || staged.len() as u64 != receipt.output_bytes
-        {
-            return Err(DerivativeError::ByteDigestMismatch);
-        }
 
         for &parent_digest in &receipt.retention_deletion.parent_receipt_digests {
             self.children_by_parent
@@ -1390,7 +1398,13 @@ fn validate_text(
     {
         return Err(DerivativeError::InvalidField { field });
     }
-    if forbid_latest && value.eq_ignore_ascii_case("latest") {
+    if forbid_latest
+        && value
+            .split(|c: char| {
+                matches!(c, ':' | '/' | '-' | '_' | '.' | '@' | '+') || c.is_whitespace()
+            })
+            .any(|token| token.eq_ignore_ascii_case("latest"))
+    {
         return Err(DerivativeError::InvalidField { field });
     }
     Ok(())

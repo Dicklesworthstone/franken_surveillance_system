@@ -1698,25 +1698,30 @@ impl BudgetVector {
         }
 
         let scale_u64 = |val: u64, dim: BudgetDimension| -> Result<u64, BudgetError> {
+            // `u64::MAX as f64` rounds up to 2^64 (18446744073709551616.0); any rounded value
+            // >= 2^64 overflows u64 and must fail closed instead of saturating to u64::MAX.
+            const TWO_POW_64: f64 = 18_446_744_073_709_551_616.0;
             let scaled = (val as f64) * factor;
-            if !scaled.is_finite() || scaled > u64::MAX as f64 {
+            let rounded = scaled.round();
+            if !rounded.is_finite() || rounded >= TWO_POW_64 {
                 return Err(BudgetError::Overflow {
                     dimension: dim,
                     operation: "scale",
                 });
             }
-            Ok(scaled.round() as u64)
+            Ok(rounded as u64)
         };
 
         let scale_u32 = |val: u32, dim: BudgetDimension| -> Result<u32, BudgetError> {
             let scaled = (val as f64) * factor;
-            if !scaled.is_finite() || scaled > u32::MAX as f64 {
+            let rounded = scaled.round();
+            if !rounded.is_finite() || rounded > u32::MAX as f64 {
                 return Err(BudgetError::Overflow {
                     dimension: dim,
                     operation: "scale",
                 });
             }
-            Ok(scaled.round() as u32)
+            Ok(rounded as u32)
         };
 
         let latency_ms = scale_u64(self.latency_ms, BudgetDimension::LatencyMs)?;
@@ -3183,3 +3188,32 @@ impl fmt::Display for ContractError {
 }
 
 impl std::error::Error for ContractError {}
+
+#[cfg(test)]
+mod scale_overflow_tests {
+    use super::*;
+
+    #[test]
+    fn checked_scale_rejects_exact_two_pow_64_overflow() -> Result<(), Box<dyn std::error::Error>> {
+        let budget = BudgetVector::builder()
+            .latency_ms(1_u64 << 63)
+            .model_calls(u32::MAX)
+            .build()?;
+        assert_eq!(
+            budget.checked_scale(2.0),
+            Err(BudgetError::Overflow {
+                dimension: BudgetDimension::LatencyMs,
+                operation: "scale",
+            })
+        );
+        let u32_budget = BudgetVector::builder().model_calls(u32::MAX).build()?;
+        assert_eq!(
+            u32_budget.checked_scale(1.000_001),
+            Err(BudgetError::Overflow {
+                dimension: BudgetDimension::ModelCalls,
+                operation: "scale",
+            })
+        );
+        Ok(())
+    }
+}

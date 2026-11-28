@@ -5174,11 +5174,15 @@ impl<'a> JsonParser<'a> {
                         actual: self.src.len() - self.pos,
                     });
                 }
+                let hex_bytes = &self.src[self.pos..self.pos + 4];
+                if !hex_bytes.iter().all(u8::is_ascii_hexdigit) {
+                    return Err(EventDecodeError::JsonError {
+                        detail: "invalid unicode hex digits".to_string(),
+                    });
+                }
                 let hex_str =
-                    core::str::from_utf8(&self.src[self.pos..self.pos + 4]).map_err(|_| {
-                        EventDecodeError::JsonError {
-                            detail: "invalid unicode escape".to_string(),
-                        }
+                    core::str::from_utf8(hex_bytes).map_err(|_| EventDecodeError::JsonError {
+                        detail: "invalid unicode escape".to_string(),
                     })?;
                 self.pos += 4;
                 let codepoint =
@@ -5188,9 +5192,16 @@ impl<'a> JsonParser<'a> {
                 if (0xD800..=0xDBFF).contains(&codepoint) {
                     if self.pos + 6 <= self.src.len() && &self.src[self.pos..self.pos + 2] == b"\\u"
                     {
-                        let low_hex = core::str::from_utf8(&self.src[self.pos + 2..self.pos + 6])
-                            .map_err(|_| EventDecodeError::JsonError {
-                            detail: "invalid unicode escape in low surrogate".to_string(),
+                        let low_bytes = &self.src[self.pos + 2..self.pos + 6];
+                        if !low_bytes.iter().all(u8::is_ascii_hexdigit) {
+                            return Err(EventDecodeError::JsonError {
+                                detail: "invalid unicode hex digits in low surrogate".to_string(),
+                            });
+                        }
+                        let low_hex = core::str::from_utf8(low_bytes).map_err(|_| {
+                            EventDecodeError::JsonError {
+                                detail: "invalid unicode escape in low surrogate".to_string(),
+                            }
                         })?;
                         let low_codepoint = u16::from_str_radix(low_hex, 16).map_err(|_| {
                             EventDecodeError::JsonError {

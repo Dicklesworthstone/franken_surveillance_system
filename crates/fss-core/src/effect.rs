@@ -1901,12 +1901,10 @@ impl OperationReceipt {
         let lease_fence = match auth_obj.get("leaseFence")? {
             JsonValue::Null => None,
             JsonValue::Number(n) => {
-                if *n < 0 {
-                    return Err(EffectSchemaError::JsonError {
-                        detail: "leaseFence must be non-negative".to_string(),
-                    });
-                }
-                Some(*n as u64)
+                let fence = u64::try_from(*n).map_err(|_| EffectSchemaError::JsonError {
+                    detail: "leaseFence must be a non-negative u64 integer".to_string(),
+                })?;
+                Some(fence)
             }
             _ => {
                 return Err(EffectSchemaError::JsonError {
@@ -3184,6 +3182,9 @@ impl EffectJournal {
         now: TimestampNs,
         reason: &str,
     ) -> Result<Option<&OperationReceipt>, ContractError> {
+        if reason.is_empty() {
+            return Err(ContractError::EvidenceRequired);
+        }
         let current = self
             .operations
             .get(operation_id)
@@ -3199,10 +3200,7 @@ impl EffectJournal {
         if now <= current.updated_at {
             return Err(ContractError::InvertedTimeInterval);
         }
-        if current.state != EffectState::Indeterminate
-            && current.state != EffectState::Committed
-            && current.state != EffectState::AdapterAccepted
-        {
+        if !current.state.can_transition_to(EffectState::Failed) {
             return Err(ContractError::InvalidEffectTransition);
         }
         Ok(None)
@@ -3657,11 +3655,11 @@ impl<'a> JsonParser<'a> {
     fn ensure_finished(&mut self) -> Result<(), EffectSchemaError> {
         self.skip_whitespace();
         if self.pos < self.input.len() {
+            let preview: String = self.input[self.pos..].chars().take(20).collect();
             Err(EffectSchemaError::JsonError {
                 detail: format!(
-                    "unexpected trailing data at byte offset {}: '{}'",
-                    self.pos,
-                    &self.input[self.pos..std::cmp::min(self.pos + 20, self.input.len())]
+                    "unexpected trailing data at byte offset {}: '{preview}'",
+                    self.pos
                 ),
             })
         } else {
@@ -3747,9 +3745,14 @@ impl<'a> JsonParser<'a> {
                         b'r' => result.push('\r'),
                         b't' => result.push('\t'),
                         b'u' => {
-                            if self.pos + 4 > bytes.len() {
+                            let Some(hex_bytes) = bytes.get(self.pos..self.pos + 4) else {
                                 return Err(EffectSchemaError::JsonError {
                                     detail: "truncated \\u escape".to_string(),
+                                });
+                            };
+                            if !hex_bytes.iter().all(u8::is_ascii_hexdigit) {
+                                return Err(EffectSchemaError::JsonError {
+                                    detail: "invalid \\u escape: non-hex digits".to_string(),
                                 });
                             }
                             let hex_str = &self.input[self.pos..self.pos + 4];
@@ -4887,6 +4890,65 @@ mod tests {
                 Some(EffectRecordVersion::V3)
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn validate_reconcile_failed_matches_reconcile_failed_and_json_parser_handles_utf8_and_overflow()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut journal = EffectJournal::new();
+        let operation_id = OperationId::parse("op:reconcile-align:1")?;
+        let idempotency_key = IdempotencyKey::parse("idem:reconcile-align:1")?;
+        let obligation_id = ObligationId::parse("obl:reconcile-align:1")?;
+        let intent = EffectIntent::new(
+            operation_id.clone(),
+            idempotency_key,
+            "external_notify",
+            ContentDigest::sha256(b"req"),
+            ContentDigest::sha256(b"pre"),
+        )?;
+        let authority = EffectAuthority::new("principal:owner", "capability:notify", Some(1))?;
+        journal.prepare_with_authority(
+            intent,
+            obligation_id,
+            "owner_notified",
+            authority,
+            TimestampNs(100),
+        )?;
+        let proof = ContentDigest::sha256(b"fail-proof");
+
+        // Empty reason must fail pre-validation just as reconcile_failed does.
+        assert_eq!(
+            journal.validate_reconcile_failed(&operation_id, proof, TimestampNs(200), ""),
+            Err(ContractError::EvidenceRequired)
+        );
+        // Prepared -> Failed is permitted by EffectState::can_transition_to and reconcile_failed.
+        assert_eq!(
+            journal.validate_reconcile_failed(&operation_id, proof, TimestampNs(200), "denied")?,
+            None
+        );
+        journal.reconcile_failed(&operation_id, proof, TimestampNs(200), "denied")?;
+
+        // Multi-byte UTF-8 trailing data and malformed \u escapes must error cleanly without panicking.
+        assert!(
+            OperationReceipt::from_json(
+                "{} \u{1F600}\u{1F600}\u{1F600}\u{1F600}\u{1F600}\u{1F600}"
+            )
+            .is_err()
+        );
+        assert!(OperationReceipt::from_json(r#"{"operationId":"\u+041"}"#).is_err());
+        assert!(OperationReceipt::from_json("{\"operationId\":\"\\u\u{00E9}\u{00E9}\"}").is_err());
+
+        // leaseFence > u64::MAX must be refused instead of truncating via `as u64`.
+        let receipt = journal
+            .operation(&operation_id)
+            .ok_or(ContractError::NotFound)?;
+        let valid_json = receipt.to_canonical_json();
+        assert!(OperationReceipt::from_json(&valid_json).is_ok());
+        let overflow_json =
+            valid_json.replace("\"leaseFence\":1", "\"leaseFence\":18446744073709551617");
+        assert_ne!(valid_json, overflow_json);
+        assert!(OperationReceipt::from_json(&overflow_json).is_err());
         Ok(())
     }
 }

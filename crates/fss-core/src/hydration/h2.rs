@@ -1724,16 +1724,14 @@ impl H2DecisionArtifact {
     /// Converts this typed decision artifact into the universal [`HydrationArtifact`] container, re-validating all invariants.
     pub fn to_hydration_artifact(&self) -> Result<HydrationArtifact, HydrationError> {
         self.validate()?;
-        Ok(HydrationArtifact {
-            level: HydrationLevel::H2,
-            content_type: self.content_type().to_string(),
-            payload: self.payload.clone(),
-            payload_digest: self.payload_digest,
-            proof_roots: self.proof_roots.clone(),
-            completeness: self.completeness,
-            applied_transform: Some(self.applied_redaction_transform.clone()),
-            artifact_digest: self.artifact_digest,
-        })
+        HydrationArtifact::publish(
+            HydrationLevel::H2,
+            self.content_type(),
+            self.payload.clone(),
+            self.proof_roots.iter().copied(),
+            self.completeness,
+            Some(self.applied_redaction_transform.clone()),
+        )
     }
 
     /// Encodes the canonical body of this artifact (excluding the self-referential digest).

@@ -697,10 +697,14 @@ impl ContextAuthority {
         {
             return Err(RegionError::AuthorityBroadened("cancellation_reason"));
         }
-        if parent.lease_fence.is_some() && self.lease_fence.is_none() {
-            return Err(RegionError::AuthorityBroadened("lease_fence"));
+        match (parent.lease_fence, self.lease_fence) {
+            (Some(_), None) => return Err(RegionError::AuthorityBroadened("lease_fence")),
+            (Some(parent_fence), Some(child_fence)) if child_fence < parent_fence => {
+                return Err(RegionError::AuthorityBroadened("lease_fence"));
+            }
+            _ => {}
         }
-        if parent.lab_controls.is_some() && self.lab_controls.is_none() {
+        if parent.lab_controls.is_some() && self.lab_controls != parent.lab_controls {
             return Err(RegionError::AuthorityBroadened("lab_controls"));
         }
         Ok(())
@@ -996,6 +1000,21 @@ impl CanonicalDecode for QuiescenceProof {
         let total_obligations = decoder.u64()?;
         let indeterminate_obligations = decoder.u64()?;
         let proof_digest = decoder.digest()?;
+        if indeterminate_obligations > total_obligations {
+            return Err(ContractError::EvidenceRequired);
+        }
+        let expected_digest = Self::compute_digest(
+            &region_id,
+            region_kind,
+            parent_id.as_ref(),
+            closed_at,
+            total_tasks,
+            total_obligations,
+            indeterminate_obligations,
+        );
+        if proof_digest != expected_digest {
+            return Err(ContractError::DigestMismatch);
+        }
         Ok(Self {
             region_id,
             region_kind,
@@ -2632,6 +2651,103 @@ mod tests {
                 parent_id: s2,
                 child_id: adapter,
             })
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn authority_narrowing_blocks_lease_fence_rollback_and_lab_controls_overwrite()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut parent = authority()?;
+        parent.lease_fence = Some(10);
+        parent.lab_controls = Some("lab:quarantined".to_owned());
+
+        let rollback_spec = ContextNarrowingSpec {
+            operation_id: OperationId::parse("op:narrow:rollback")?,
+            capabilities: parent.capabilities().to_vec(),
+            deadline: parent.deadline,
+            priority: parent.priority,
+            budgets: parent.budgets,
+            privacy_scope: parent.privacy_scope.clone(),
+            retention_scope: parent.retention_scope.clone(),
+            lease_fence: Some(9),
+            idempotency_key: None,
+            lab_controls: None,
+        };
+        assert_eq!(
+            parent.narrow(rollback_spec),
+            Err(RegionError::AuthorityBroadened("lease_fence"))
+        );
+
+        let overwrite_lab_spec = ContextNarrowingSpec {
+            operation_id: OperationId::parse("op:narrow:lab-overwrite")?,
+            capabilities: parent.capabilities().to_vec(),
+            deadline: parent.deadline,
+            priority: parent.priority,
+            budgets: parent.budgets,
+            privacy_scope: parent.privacy_scope.clone(),
+            retention_scope: parent.retention_scope.clone(),
+            lease_fence: Some(10),
+            idempotency_key: None,
+            lab_controls: Some("lab:bypassed".to_owned()),
+        };
+        assert_eq!(
+            parent.narrow(overwrite_lab_spec),
+            Err(RegionError::AuthorityBroadened("lab_controls"))
+        );
+
+        // QuiescenceProof::decode_canonical must reject forged digests and indeterminate > total.
+        let region_id = RegionId::new("region-q")?;
+        let good_digest = QuiescenceProof::compute_digest(
+            &region_id,
+            RegionKind::Sensor,
+            None,
+            TimestampNs(100),
+            1,
+            2,
+            1,
+        );
+        let mut forged = QuiescenceProof {
+            region_id: region_id.clone(),
+            region_kind: RegionKind::Sensor,
+            parent_id: None,
+            closed_at: TimestampNs(100),
+            total_tasks: 1,
+            total_obligations: 2,
+            indeterminate_obligations: 1,
+            proof_digest: ContentDigest::sha256(b"forged"),
+        };
+        assert_eq!(
+            QuiescenceProof::from_canonical_bytes(&forged.canonical_bytes()),
+            Err(ContractError::DigestMismatch)
+        );
+        forged.indeterminate_obligations = 3;
+        forged.proof_digest = QuiescenceProof::compute_digest(
+            &region_id,
+            RegionKind::Sensor,
+            None,
+            TimestampNs(100),
+            1,
+            2,
+            3,
+        );
+        assert_eq!(
+            QuiescenceProof::from_canonical_bytes(&forged.canonical_bytes()),
+            Err(ContractError::EvidenceRequired)
+        );
+        let valid = QuiescenceProof {
+            region_id,
+            region_kind: RegionKind::Sensor,
+            parent_id: None,
+            closed_at: TimestampNs(100),
+            total_tasks: 1,
+            total_obligations: 2,
+            indeterminate_obligations: 1,
+            proof_digest: good_digest,
+        };
+        assert_eq!(
+            QuiescenceProof::from_canonical_bytes(&valid.canonical_bytes())?,
+            valid
         );
         Ok(())
     }

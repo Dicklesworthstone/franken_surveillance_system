@@ -161,7 +161,10 @@ impl WorldFact {
         if self.generation.0 == 0 {
             return Err(ContractError::GenerationConflict);
         }
-        if self.evidence_digest.bytes().iter().all(|&b| b == 0) {
+        if self.evidence_digest.bytes().iter().all(|&b| b == 0)
+            || self.evidence_digest.is_laboratory()
+            || self.anchor.state_root.is_laboratory()
+        {
             return Err(ContractError::InvalidDigest);
         }
         // Prohibition: "Cannot include unqualified cognition as fact."

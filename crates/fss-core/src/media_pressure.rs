@@ -892,7 +892,13 @@ impl MediaPressureLadderPolicy {
             });
         }
         validate_identifier(&self.policy_generation_id, "policy_generation_id")?;
-        if self.policy_generation_id.eq_ignore_ascii_case("latest") {
+        if self
+            .policy_generation_id
+            .split(|c: char| {
+                matches!(c, ':' | '/' | '-' | '_' | '.' | '@' | '+') || c.is_whitespace()
+            })
+            .any(|token| token.eq_ignore_ascii_case("latest"))
+        {
             return Err(MediaPressureError::InvalidPolicy {
                 field: "policy_generation_id",
             });

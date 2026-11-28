@@ -234,6 +234,12 @@ impl MeaningfulDelta {
             || self.basis_anchor.site_lineage != self.result_anchor.site_lineage
             || self.basis_anchor.ledger_epoch != self.result_anchor.ledger_epoch
             || self.result_anchor.commit_sequence < self.basis_anchor.commit_sequence
+            || (self.result_anchor.commit_sequence == self.basis_anchor.commit_sequence
+                && self.result_anchor != self.basis_anchor)
+            || self.result_anchor.adapter_registry_epoch < self.basis_anchor.adapter_registry_epoch
+            || self.result_anchor.schema_epoch < self.basis_anchor.schema_epoch
+            || self.result_anchor.policy_epoch < self.basis_anchor.policy_epoch
+            || self.result_anchor.privacy_epoch < self.basis_anchor.privacy_epoch
         {
             return Err(ContractError::InvalidAnchorSuccessor);
         }

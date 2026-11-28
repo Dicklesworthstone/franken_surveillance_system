@@ -850,10 +850,9 @@ impl KnowledgeCell {
             // fss-gefi6: every supporting reference's origin must authorize. Predicted,
             // Remembered, VendorClaimed, and Laboratory origins never support an irreversible
             // effect however the citing cell labels itself.
-            && self
-                .evidence
-                .iter()
-                .all(|reference| reference.origin.authorizes_effect_premise())
+            && self.evidence.iter().all(|reference| {
+                reference.origin.authorizes_effect_premise() && !reference.digest.is_laboratory()
+            })
             && self.contradictions.is_empty()
             && self.valid_until.is_none_or(|limit| now <= limit)
     }
@@ -2693,6 +2692,31 @@ mod tests {
             KnowledgeCell::new(relabelled.to_params()),
             Err(ContractError::KnowledgeStateBasisMismatch)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn laboratory_evidence_digest_blocks_irreversible_effects_even_with_observed_origin()
+    -> Result<(), ContractError> {
+        let now = TimestampNs(2_000_000_000);
+        let lab_digest = ContentDigest::sha256(b"lab-derived").with_laboratory(true);
+        let cell = KnowledgeCell::new(KnowledgeCellParams {
+            claim_id: "claim:lab-digest:1".to_owned(),
+            statement: "Laboratory digest must not authorize effects.".to_owned(),
+            knowledge_state: KnowledgeState::Known,
+            provenance: ProvenanceClass::Observed,
+            hypothesis: None,
+            evidence: vec![lab_digest],
+            contradictions: Vec::new(),
+            valid_until: Some(TimestampNs(3_000_000_000)),
+            state_basis: None,
+        })?;
+        assert!(!cell.is_irreversible_effect_premise(now));
+
+        // Even after explicit origin re-stamping, a laboratory-marked digest stays refused.
+        let restamped =
+            cell.with_evidence_origins(&[EvidenceOrigin::Produced(ProvenanceClass::Observed)])?;
+        assert!(!restamped.is_irreversible_effect_premise(now));
         Ok(())
     }
 }

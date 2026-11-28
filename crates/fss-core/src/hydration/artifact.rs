@@ -119,7 +119,7 @@ impl HydrationArtifact {
     fn validate_body(&self) -> Result<(), HydrationError> {
         if !valid_text(&self.content_type)
             || self.payload.is_empty()
-            || self.payload.len() > MAX_ARTIFACT_BYTES
+            || self.payload.len() > crate::MAX_CANONICAL_BYTES_LEN
             || !self.proof_roots.contains(&self.payload_digest)
             || !self
                 .proof_roots
@@ -290,5 +290,14 @@ mod quarantine_tests {
         assert!(!artifact.is_production_safe());
         assert!(!artifact.may_authorize_effects());
         Ok(())
+    }
+
+    #[test]
+    fn payload_above_canonical_bytes_limit_is_refused() {
+        let oversized = vec![0x5a_u8; crate::MAX_CANONICAL_BYTES_LEN + 1];
+        assert_eq!(
+            publish(HydrationLevel::H2, "application/octet-stream", oversized),
+            Err(HydrationError::Contract(ContractError::EvidenceRequired))
+        );
     }
 }

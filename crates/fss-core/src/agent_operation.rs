@@ -1275,12 +1275,22 @@ pub fn classify_session_resume(
             invalidations.push(ResumeInvalidation::RegistryDrift { registry });
         }
     }
-    if recorded_anchor.site_lineage != current_anchor.site_lineage {
+    if recorded_anchor.site_lineage != current_anchor.site_lineage
+        || ((
+            recorded_anchor.ledger_epoch,
+            recorded_anchor.commit_sequence,
+        ) == (current_anchor.ledger_epoch, current_anchor.commit_sequence)
+            && recorded_anchor != current_anchor)
+    {
         invalidations.push(ResumeInvalidation::AnchorLineageDivergence);
     } else if (
         recorded_anchor.ledger_epoch,
         recorded_anchor.commit_sequence,
     ) > (current_anchor.ledger_epoch, current_anchor.commit_sequence)
+        || recorded_anchor.adapter_registry_epoch > current_anchor.adapter_registry_epoch
+        || recorded_anchor.schema_epoch > current_anchor.schema_epoch
+        || recorded_anchor.policy_epoch > current_anchor.policy_epoch
+        || recorded_anchor.privacy_epoch > current_anchor.privacy_epoch
     {
         invalidations.push(ResumeInvalidation::AnchorNotStrictlyOlder);
     }
@@ -2212,11 +2222,27 @@ pub fn admit_commit(
             ContractError::InvalidEffectTransition,
         ));
     }
+    if affordance.affordance_id.trim().is_empty() {
+        return Err(ContractBasisError::Contract(
+            ContractError::InvalidIdentifier,
+        ));
+    }
     let consumable = matches!(
         affordance.class,
         AffordanceClass::Robust | AffordanceClass::Conditional
     );
-    if !consumable || affordance.supported_worlds.is_empty() {
+    if !consumable
+        || affordance.supported_worlds.is_empty()
+        || !affordance
+            .supported_worlds
+            .is_disjoint(&affordance.unsafe_worlds)
+        || (affordance.class == AffordanceClass::Robust && !affordance.unsafe_worlds.is_empty())
+        || (affordance.class == AffordanceClass::Conditional
+            && affordance
+                .branch_predicate
+                .as_deref()
+                .is_none_or(|predicate| predicate.trim().is_empty()))
+    {
         return Err(ContractBasisError::Contract(
             ContractError::InvalidEffectTransition,
         ));
@@ -2285,8 +2311,11 @@ pub fn require_reconciliation_before_retry(
     outcome: RuntimeOutcome,
     reconciled: Option<&ReconciliationBasis>,
 ) -> Result<(), ContractError> {
-    if outcome == RuntimeOutcome::Indeterminate && reconciled.is_none() {
-        return Err(ContractError::InvalidEffectTransition);
+    if outcome == RuntimeOutcome::Indeterminate {
+        let basis = reconciled.ok_or(ContractError::InvalidEffectTransition)?;
+        basis.validate()?;
+    } else if let Some(basis) = reconciled {
+        basis.validate()?;
     }
     Ok(())
 }
@@ -2792,5 +2821,53 @@ impl CanonicalEncode for DoctorReport {
             encoder.text(&repair.repair_id);
             encoder.text(repair.domain.as_str());
         }
+    }
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+
+    #[test]
+    fn resume_detects_forked_state_root_and_retry_validates_reconciliation_basis()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let basis = ContractBasis {
+            semantic_protocol: "fss/1".to_owned(),
+            ontology_generation_id: "ont:v1".to_owned(),
+            producer_release_id: "rel:v1".to_owned(),
+            schema_catalog_digest: ContentDigest::sha256(b"s"),
+            operation_registry_digest: ContentDigest::sha256(b"o"),
+            view_registry_digest: ContentDigest::sha256(b"v"),
+            capability_registry_digest: ContentDigest::sha256(b"c"),
+            error_registry_digest: ContentDigest::sha256(b"e"),
+            cost_registry_digest: ContentDigest::sha256(b"k"),
+            accepted_nightly: None,
+        };
+        let mut recorded = LedgerAnchor::genesis("site:fork-test");
+        recorded.commit_sequence = 5;
+        recorded.state_root = ContentDigest::sha256(b"fork-a");
+        let mut current = recorded.clone();
+        current.state_root = ContentDigest::sha256(b"fork-b");
+        let assessment = classify_session_resume(&basis, &basis, &recorded, &current, &[]);
+        assert_eq!(
+            assessment.invalidations(),
+            &[ResumeInvalidation::AnchorLineageDivergence]
+        );
+
+        let incomplete_basis = ReconciliationBasis {
+            unresolved_outcome_root: ContentDigest::sha256(b"unresolved"),
+            branches: BTreeSet::from([crate::ReconciliationBranch::Occurred]),
+        };
+        assert_eq!(
+            require_reconciliation_before_retry(
+                RuntimeOutcome::Indeterminate,
+                Some(&incomplete_basis),
+            ),
+            Err(ContractError::ReconciliationBranchesIncomplete)
+        );
+        let complete_basis =
+            ReconciliationBasis::occurred_or_not(ContentDigest::sha256(b"unresolved"));
+        require_reconciliation_before_retry(RuntimeOutcome::Indeterminate, Some(&complete_basis))?;
+        Ok(())
     }
 }

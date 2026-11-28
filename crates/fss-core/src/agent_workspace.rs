@@ -542,13 +542,31 @@ impl ControlPlan {
             check_str(&step.verb, 4096)?;
             bounded_list(&step.supported_world_ids, 256, 256)?;
             bounded_list(&step.unsafe_world_ids, 256, 256)?;
+            if step.robustness_class == StepRobustness::RobustAcrossEnvelope
+                && !step.unsafe_world_ids.is_empty()
+            {
+                return Err(ContractError::EvidenceRequired);
+            }
+            if step
+                .supported_world_ids
+                .iter()
+                .any(|world| step.unsafe_world_ids.iter().any(|u| u == world))
+            {
+                return Err(ContractError::EvidenceRequired);
+            }
             bounded_list(&step.preconditions, 4096, 4096)?;
             bounded_list(&step.read_witnesses, 4096, 4096)?;
             bounded_list(&step.write_witnesses, 4096, 4096)?;
             bounded_list(&step.negative_witnesses, 4096, 4096)?;
             bounded_list(&step.required_capabilities, 4096, 4096)?;
             check_str(&step.budget_json, 65_536)?;
-            if step.privacy_exposure < 0.0 {
+            let is_noncanonical_f64 =
+                |v: f64| !v.is_finite() || v.to_bits() == (-0.0_f64).to_bits();
+            if is_noncanonical_f64(step.expected_information_gain)
+                || is_noncanonical_f64(step.expected_objective_gain)
+                || is_noncanonical_f64(step.privacy_exposure)
+                || step.privacy_exposure < 0.0
+            {
                 return Err(ContractError::InvalidIdentifier);
             }
             bounded_list(&step.success_transition, 4096, 4096)?;
@@ -906,5 +924,86 @@ impl CanonicalEncode for AgentFeedbackProposal {
         encoder.text(self.privacy_class.as_str());
         encoder.i128(self.created_at_ns);
         encoder.bool(Self::ACTIVE_POLICY_MUTATION);
+    }
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+
+    fn valid_step() -> ControlStep {
+        ControlStep {
+            step_id: "step:check".to_owned(),
+            kind: ControlStepKind::Decide,
+            owner: "agent:core".to_owned(),
+            verb: "evaluate".to_owned(),
+            robustness_class: StepRobustness::RobustAcrossEnvelope,
+            supported_world_ids: vec!["world:a".to_owned()],
+            unsafe_world_ids: vec![],
+            preconditions: vec![],
+            read_witnesses: vec![],
+            write_witnesses: vec![],
+            negative_witnesses: vec![],
+            required_capabilities: vec![],
+            budget_json: "{}".to_owned(),
+            expected_information_gain: 0.5,
+            expected_objective_gain: 0.5,
+            risk: StepRisk::Low,
+            privacy_exposure: 0.0,
+            reversibility: StepReversibility::ReadOnly,
+            success_transition: vec![],
+            failure_transition: vec![],
+            cancel_transition: vec![],
+            indeterminate_transition: vec![],
+            terminal_proof: vec![],
+        }
+    }
+
+    fn try_compile(step: ControlStep) -> Result<ControlPlan, ContractError> {
+        ControlPlan::compile(
+            "plan:reg",
+            "objective:reg",
+            LedgerAnchor::genesis("site:reg"),
+            "frame:reg:001",
+            ContentDigest::sha256(b"world-env"),
+            None,
+            vec!["cap:read".to_owned()],
+            BudgetVector::default(),
+            vec![step],
+            vec![],
+            vec!["step:check".to_owned()],
+            vec!["done".to_owned()],
+            "decision:reg:001",
+        )
+    }
+
+    #[test]
+    fn control_plan_rejects_noncanonical_floats_and_world_contradictions() {
+        let mut nan_step = valid_step();
+        nan_step.privacy_exposure = f64::NAN;
+        assert_eq!(try_compile(nan_step), Err(ContractError::InvalidIdentifier));
+
+        let mut neg_zero_step = valid_step();
+        neg_zero_step.expected_information_gain = -0.0;
+        assert_eq!(
+            try_compile(neg_zero_step),
+            Err(ContractError::InvalidIdentifier)
+        );
+
+        let mut inf_step = valid_step();
+        inf_step.expected_objective_gain = f64::INFINITY;
+        assert_eq!(try_compile(inf_step), Err(ContractError::InvalidIdentifier));
+
+        let mut robust_unsafe = valid_step();
+        robust_unsafe.unsafe_world_ids = vec!["world:bad".to_owned()];
+        assert_eq!(
+            try_compile(robust_unsafe),
+            Err(ContractError::EvidenceRequired)
+        );
+
+        let mut overlap = valid_step();
+        overlap.robustness_class = StepRobustness::ConditionalOnNamedWorlds;
+        overlap.unsafe_world_ids = vec!["world:a".to_owned()];
+        assert_eq!(try_compile(overlap), Err(ContractError::EvidenceRequired));
     }
 }

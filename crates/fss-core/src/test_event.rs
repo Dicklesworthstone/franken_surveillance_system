@@ -823,7 +823,13 @@ fn unescape_json_slice(bytes: &[u8]) -> Result<String, TestEventError> {
                 b'r' => out.push('\r'),
                 b't' => out.push('\t'),
                 b'u' if idx + 4 < bytes.len() => {
-                    let hex = std::str::from_utf8(&bytes[idx + 1..idx + 5]).map_err(|_| {
+                    let hex_bytes = &bytes[idx + 1..idx + 5];
+                    if !hex_bytes.iter().all(u8::is_ascii_hexdigit) {
+                        return Err(TestEventError::MalformedJson(
+                            "invalid hex in unicode escape".to_string(),
+                        ));
+                    }
+                    let hex = std::str::from_utf8(hex_bytes).map_err(|_| {
                         TestEventError::MalformedJson("invalid unicode escape".to_string())
                     })?;
                     let code = u32::from_str_radix(hex, 16).map_err(|_| {

@@ -854,6 +854,9 @@ impl TemporalVerifier for DurationVerifier {
                     },
                 });
             }
+            if let Some(mismatch) = check_witness_binding(window, witness) {
+                return Ok(mismatch);
+            }
             if witness.continuity == CoverageContinuity::Unknown {
                 return Ok(VerifierOutcome::Indeterminate {
                     reason: IndeterminateReason::Unobservable {
@@ -974,6 +977,8 @@ impl TemporalVerifier for GapVerifier {
                             gap_ns: window.window_interval.uncertainty_ns(),
                         },
                     })
+                } else if let Some(mismatch) = check_witness_binding(window, witness) {
+                    Ok(mismatch)
                 } else if witness.stop_reason != CoverageStopReason::Complete
                     || witness.completeness != Completeness::Complete
                 {
@@ -1030,10 +1035,12 @@ impl TemporalVerifier for StalenessVerifier {
         }
 
         if let Some(witness) = &window.coverage_witness
-            && witness.authorized_generation != witness.observed_generation
+            && (witness.authorized_generation != witness.observed_generation
+                || witness.authorized_generation != window.expected_generation
+                || witness.observed_generation != window.observed_generation)
         {
             return Ok(VerifierOutcome::StaleGeneration {
-                expected: witness.authorized_generation,
+                expected: window.expected_generation,
                 actual: witness.observed_generation,
             });
         }
@@ -1100,9 +1107,23 @@ impl TemporalVerifier for PredicateAbsenceVerifier {
 
         if witness.continuity != CoverageContinuity::Continuous
             || witness.stop_reason == CoverageStopReason::SourceGap
-            || !witness.certifies_absence()
         {
             // Under INV-001/INV-007, missing detection during a gap is NEVER evidence of absence
+            return Ok(VerifierOutcome::Indeterminate {
+                reason: IndeterminateReason::MissingDetectionDuringGap {
+                    predicate: self.target_kind.as_str().to_string(),
+                    gap_interval: window.window_interval,
+                },
+            });
+        }
+
+        if let Some(mismatch) = check_witness_binding(window, witness) {
+            return Ok(mismatch);
+        }
+
+        if !witness.certifies_absence()
+            || !predicate_matches_event_kind(&witness.negative_predicate, self.target_kind)
+        {
             return Ok(VerifierOutcome::Indeterminate {
                 reason: IndeterminateReason::MissingDetectionDuringGap {
                     predicate: self.target_kind.as_str().to_string(),
@@ -1118,6 +1139,52 @@ impl TemporalVerifier for PredicateAbsenceVerifier {
             ),
         })
     }
+}
+
+fn check_witness_binding(
+    window: &AnchorPinnedEventWindow,
+    witness: &CoverageWitness,
+) -> Option<VerifierOutcome> {
+    if witness.anchor != window.anchor {
+        return Some(VerifierOutcome::Indeterminate {
+            reason: IndeterminateReason::Unobservable {
+                domain: "coverage".to_string(),
+                detail: "coverage witness anchor does not match window anchor".to_string(),
+            },
+        });
+    }
+    if witness.authorized_generation == 0
+        || witness.authorized_generation != witness.observed_generation
+        || witness.authorized_generation != window.expected_generation
+        || witness.observed_generation != window.observed_generation
+    {
+        return Some(VerifierOutcome::StaleGeneration {
+            expected: window.expected_generation,
+            actual: witness.observed_generation,
+        });
+    }
+    if !witness.excluded_domain.is_empty()
+        || witness.authorized_domain.is_empty()
+        || witness.authorized_domain != witness.observed_domain
+    {
+        return Some(VerifierOutcome::Indeterminate {
+            reason: IndeterminateReason::Unobservable {
+                domain: "coverage".to_string(),
+                detail: "coverage witness domain is incomplete or has excluded domains".to_string(),
+            },
+        });
+    }
+    None
+}
+
+fn predicate_matches_event_kind(predicate: &str, kind: EventKind) -> bool {
+    let normalize = |text: &str| -> String {
+        text.chars()
+            .filter(|c| *c != '_')
+            .map(|c| c.to_ascii_lowercase())
+            .collect()
+    };
+    normalize(predicate) == normalize(kind.as_str())
 }
 
 /// A verifier configured to return an error for fault and quarantine testing.
@@ -1637,5 +1704,78 @@ impl From<ContractError> for TemporalVerifierError {
 impl From<BudgetExhaustedDetail> for TemporalVerifierError {
     fn from(detail: BudgetExhaustedDetail) -> Self {
         Self::BudgetExhausted(detail)
+    }
+}
+
+#[cfg(test)]
+mod witness_binding_tests {
+    use std::collections::BTreeSet;
+
+    use crate::TimestampNs;
+
+    use super::*;
+
+    #[test]
+    fn absence_and_gap_verifiers_require_matching_witness_anchor_and_predicate()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let anchor_a = LedgerAnchor::genesis("site:temporal:a");
+        let anchor_b = LedgerAnchor::genesis("site:temporal:b");
+        let domain = BTreeSet::from(["sensor.cam_01".to_owned()]);
+        let interval = CaptureInterval::new(TimestampNs(1_000), TimestampNs(2_000))?;
+
+        let wrong_anchor_witness = CoverageWitness {
+            anchor: anchor_b,
+            authorized_domain: domain.clone(),
+            observed_domain: domain.clone(),
+            excluded_domain: BTreeSet::new(),
+            continuity: CoverageContinuity::Continuous,
+            completeness: Completeness::Complete,
+            negative_predicate: "perimeter_breach".to_owned(),
+            stop_reason: CoverageStopReason::Complete,
+            authorized_generation: 1,
+            observed_generation: 1,
+        };
+        let window_wrong_anchor = AnchorPinnedEventWindow::new(
+            anchor_a.clone(),
+            interval,
+            Vec::new(),
+            Some(wrong_anchor_witness),
+            1,
+            1,
+        )?;
+        let mut tracker = RunBudgetTracker::new(VerificationBudget::default());
+        let gap_outcome = GapVerifier::new()?.verify(&window_wrong_anchor, &mut tracker)?;
+        assert!(matches!(gap_outcome, VerifierOutcome::Indeterminate { .. }));
+
+        let wrong_predicate_witness = CoverageWitness {
+            anchor: anchor_a.clone(),
+            authorized_domain: domain.clone(),
+            observed_domain: domain,
+            excluded_domain: BTreeSet::new(),
+            continuity: CoverageContinuity::Continuous,
+            completeness: Completeness::Complete,
+            negative_predicate: "benign_routine".to_owned(),
+            stop_reason: CoverageStopReason::Complete,
+            authorized_generation: 1,
+            observed_generation: 1,
+        };
+        let window_wrong_pred = AnchorPinnedEventWindow::new(
+            anchor_a,
+            interval,
+            Vec::new(),
+            Some(wrong_predicate_witness),
+            1,
+            1,
+        )?;
+        let mut tracker2 = RunBudgetTracker::new(VerificationBudget::default());
+        let absence_outcome = PredicateAbsenceVerifier::new(EventKind::PerimeterBreach)?
+            .verify(&window_wrong_pred, &mut tracker2)?;
+        assert!(matches!(
+            absence_outcome,
+            VerifierOutcome::Indeterminate {
+                reason: IndeterminateReason::MissingDetectionDuringGap { .. }
+            }
+        ));
+        Ok(())
     }
 }

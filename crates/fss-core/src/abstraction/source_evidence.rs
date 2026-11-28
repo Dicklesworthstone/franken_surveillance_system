@@ -365,7 +365,7 @@ impl SourceEvidenceRecord {
                 if *source_bytes == u64::MAX {
                     return Err(ContractError::ArithmeticOverflow);
                 }
-                if source_digest.bytes() == [0u8; 32] {
+                if source_digest.bytes() == [0u8; 32] || source_digest.is_laboratory() {
                     return Err(ContractError::InvalidDigest);
                 }
                 if self.omission.is_some() {
@@ -407,10 +407,11 @@ impl SourceEvidenceRecord {
             return Err(ContractError::InvertedTimeInterval);
         }
 
-        // Continuity witness non-zero check
-        if self
-            .continuity_witness
-            .is_some_and(|w| w.bytes() == [0u8; 32])
+        // Continuity witness and anchor root non-zero / non-laboratory checks
+        if self.anchor.state_root.is_laboratory()
+            || self
+                .continuity_witness
+                .is_some_and(|w| w.bytes() == [0u8; 32] || w.is_laboratory())
         {
             return Err(ContractError::InvalidDigest);
         }
