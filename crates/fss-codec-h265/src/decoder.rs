@@ -593,18 +593,18 @@ impl Decoder {
                 }
             }
         }
-        if nal.is_irap() {
-            self.irap_no_rasl_output = no_rasl_output;
-            self.first_after_eos = false;
-            self.need_irap = false;
-        }
+        let state = PicState::new(&sps, &pps)?;
         // A new coded video sequence releases (or, with
         // no_output_of_prior_pics_flag, discards) every earlier picture.
         if starts_cvs {
             self.flush_output(header.no_output_of_prior_pics)?;
         }
-        let lt_curr = self.mark_references(nal, header, poc, &sps)?;
-        let state = PicState::new(&sps, &pps)?;
+        let lt_curr = self.mark_references(header, poc, &sps, starts_cvs)?;
+        if nal.is_irap() {
+            self.irap_no_rasl_output = no_rasl_output;
+            self.first_after_eos = false;
+            self.need_irap = false;
+        }
         if starts_cvs || self.active_sps.is_none() {
             self.active_sps = Some(Arc::clone(&sps));
         }
@@ -764,12 +764,12 @@ impl Decoder {
     /// order counts of `RefPicSetLtCurr` in signalled order.
     fn mark_references(
         &mut self,
-        nal: NalHeader,
         header: &SliceHeader,
         poc: i32,
         sps: &Sps,
+        starts_cvs: bool,
     ) -> Result<Vec<i32>, DecodeError> {
-        if nal.is_irap() && self.irap_no_rasl_output {
+        if starts_cvs {
             for picture in &mut self.dpb {
                 picture.marking = Marking::Unused;
             }

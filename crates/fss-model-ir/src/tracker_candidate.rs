@@ -1012,8 +1012,23 @@ impl TrackerCandidateCheckpoint {
             return Err(TrackerError::CorruptCheckpoint);
         }
         let mut active_tracks = Vec::with_capacity(track_count);
+        let mut seen_track_ids = std::collections::BTreeSet::new();
         for _ in 0..track_count {
-            active_tracks.push(TrackStateRecord::decode_from(&mut dec)?);
+            let tr = TrackStateRecord::decode_from(&mut dec)?;
+            if tr.track_id == 0
+                || tr.track_id >= next_track_id
+                || tr.state == TrackLifecycleState::Retired
+                || tr.last_score_ppm > SCORE_PPM_SCALE
+                || tr.bbox.x1 >= tr.bbox.x2
+                || tr.bbox.y1 >= tr.bbox.y2
+                || tr
+                    .last_mask_digest
+                    .is_some_and(ContentDigest::is_laboratory)
+                || !seen_track_ids.insert(tr.track_id)
+            {
+                return Err(TrackerError::CorruptCheckpoint);
+            }
+            active_tracks.push(tr);
         }
         let frames_completed = dec.u64().map_err(|_| TrackerError::CorruptCheckpoint)?;
         let frames_primary_only = dec.u64().map_err(|_| TrackerError::CorruptCheckpoint)?;
@@ -1029,15 +1044,34 @@ impl TrackerCandidateCheckpoint {
             return Err(TrackerError::CorruptCheckpoint);
         }
         let mut idempotency_entries = Vec::with_capacity(idem_count);
+        let mut prev_key: Option<u64> = None;
         for _ in 0..idem_count {
             let k = dec.u64().map_err(|_| TrackerError::CorruptCheckpoint)?;
+            if prev_key.is_some_and(|p| p >= k) {
+                return Err(TrackerError::CorruptCheckpoint);
+            }
+            prev_key = Some(k);
             let up = dec.digest().map_err(|_| TrackerError::CorruptCheckpoint)?;
             let rcpt = dec.digest().map_err(|_| TrackerError::CorruptCheckpoint)?;
+            if up.is_laboratory() || rcpt.is_laboratory() {
+                return Err(TrackerError::CorruptCheckpoint);
+            }
             idempotency_entries.push((k, up, rcpt));
         }
         let expected_seal = dec.digest().map_err(|_| TrackerError::CorruptCheckpoint)?;
         dec.ensure_finished()
             .map_err(|_| TrackerError::CorruptCheckpoint)?;
+        if stream_id == 0
+            || leased_generation.get() == 0
+            || next_track_id == 0
+            || last_observed_at_ns.0 < 0
+            || policy_digest.is_laboratory()
+            || contract_basis_digest.is_laboratory()
+            || last_receipt_digest.is_laboratory()
+            || expected_seal.is_laboratory()
+        {
+            return Err(TrackerError::CorruptCheckpoint);
+        }
 
         let cp = Self {
             version,

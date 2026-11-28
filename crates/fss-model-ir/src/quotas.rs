@@ -133,6 +133,8 @@ struct LedgerRow {
     invocations_reserved: u64,
     nodes_used: u64,
     nodes_reserved: u64,
+    /// Exact per-prepared-invocation node reservations keyed by `(spec_digest, ir_digest)`.
+    pending: std::collections::BTreeMap<(ContentDigest, ContentDigest), Vec<u64>>,
 }
 
 /// The quota + pressure admission ledger, keyed by model identity.
@@ -255,10 +257,12 @@ impl InvocationQuotaLedger {
             ));
         }
         let prepared = crate::invocation::prepare(graph, spec)?;
+        let res_key = (prepared.spec().digest()?, prepared.ir_digest());
         // Reservation placed only after a successful prepare.
         let row = self.rows.entry(spec.model_root).or_default();
         row.invocations_reserved = row.invocations_reserved.saturating_add(1);
         row.nodes_reserved = row.nodes_reserved.saturating_add(reserve);
+        row.pending.entry(res_key).or_default().push(reserve);
         Ok(prepared)
     }
 
@@ -268,8 +272,9 @@ impl InvocationQuotaLedger {
     /// consumes budget).
     ///
     /// # Errors
-    /// Underlying execution errors pass through; the invocation's pending
-    /// reservation is still released cleanly on execution error.
+    /// Underlying execution errors pass through; if `graph` does not match
+    /// `prepared` (`StaleGeneration` or `Digest`), the pending reservation is
+    /// left intact; otherwise the exact stored reservation is released cleanly.
     pub fn execute_and_debit(
         &mut self,
         graph: &ModelIrGraph,
@@ -278,10 +283,10 @@ impl InvocationQuotaLedger {
     ) -> Result<ModelReceipt, crate::invocation::InvocationError> {
         let _ = now;
         let model_root = model_root_of(prepared);
-        let has_reservation = self
-            .rows
-            .get(&model_root)
-            .is_some_and(|row| row.invocations_reserved > 0);
+        let res_key = (prepared.spec().digest()?, prepared.ir_digest());
+        let has_reservation = self.rows.get(&model_root).is_some_and(|row| {
+            row.invocations_reserved > 0 && row.pending.get(&res_key).is_some_and(|v| !v.is_empty())
+        });
         if !has_reservation {
             let used = self
                 .rows
@@ -295,11 +300,25 @@ impl InvocationQuotaLedger {
                 },
             ));
         }
-        let graph_count = (graph.node_count() as u64).min(prepared.spec().max_nodes as u64);
         let outcome = execute(graph, prepared);
+        if matches!(
+            &outcome,
+            Err(crate::invocation::InvocationError::StaleGeneration { .. }
+                | crate::invocation::InvocationError::Digest(_))
+        ) {
+            return outcome;
+        }
         let row = self.rows.entry(model_root).or_default();
+        let reserved_nodes = row
+            .pending
+            .get_mut(&res_key)
+            .and_then(Vec::pop)
+            .unwrap_or(0);
+        if row.pending.get(&res_key).is_some_and(Vec::is_empty) {
+            row.pending.remove(&res_key);
+        }
         row.invocations_reserved = row.invocations_reserved.saturating_sub(1);
-        row.nodes_reserved = row.nodes_reserved.saturating_sub(graph_count);
+        row.nodes_reserved = row.nodes_reserved.saturating_sub(reserved_nodes);
         let receipt = outcome?;
         let nodes = match &receipt.outcome {
             crate::invocation::InvocationOutcome::Completed {
@@ -429,6 +448,27 @@ mod regression_tests {
             one.prepare(&g, &tiny_spec(root), ResourcePressure::Nominal)
                 .is_err()
         );
+        // Substituting a different graph must fail with Digest without leaking or stealing the hold.
+        let other_port =
+            |name: &str| TensorPort::new(name, DType::F32, Shape::new([1])?, Generation::GENESIS);
+        let other_graph = ModelIrGraph::builder("g:quota-other", Generation::GENESIS)
+            .add_input(other_port("x")?)
+            .add_output(other_port("y")?)
+            .add_node(GraphNode::new(
+                "n0",
+                OpCode::Relu,
+                "relu",
+                vec!["x".to_owned()],
+                vec!["y".to_owned()],
+                Default::default(),
+            )?)
+            .build()?;
+        assert!(matches!(
+            one.execute_and_debit(&other_graph, &prepared, TimestampNs(0)),
+            Err(crate::invocation::InvocationError::Digest(_))
+        ));
+        assert_eq!(one.reservations(root), 1);
+
         let _ = one.execute_and_debit(&g, &prepared, TimestampNs(1))?;
         assert!(
             one.execute_and_debit(&g, &prepared, TimestampNs(2))

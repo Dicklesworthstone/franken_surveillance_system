@@ -2019,11 +2019,11 @@ fn compose_instance_masks(
 }
 
 fn contains_latest_alias(value: &str) -> bool {
-    let lower = value.trim().to_ascii_lowercase();
-    lower == "latest"
-        || lower.ends_with(":latest")
-        || lower.ends_with("/latest")
-        || lower.ends_with("@latest")
+    value
+        .trim()
+        .to_ascii_lowercase()
+        .split(|c: char| matches!(c, ':' | '/' | '-' | '_' | '.' | '@' | '+') || c.is_whitespace())
+        .any(|tok| tok == "latest")
 }
 
 fn escape_json(input: &str) -> String {
