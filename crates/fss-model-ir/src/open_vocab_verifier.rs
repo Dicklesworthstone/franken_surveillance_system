@@ -43,7 +43,7 @@
 //!    And emits ZERO raw identity-bearing embeddings in receipts or structured logs.
 
 use core::fmt;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 
 use fss_core::media_pressure::{MediaDegradationRung, MediaSchedulingLane};
@@ -238,20 +238,21 @@ pub fn evaluate_verifier_independence(
 ) -> Result<(VerifierIndependenceClass, Vec<String>), OpenVocabError> {
     primary.validate()?;
     verifier.validate()?;
-    if primary.model_generation == verifier.model_generation {
+    let norm = |s: &str| s.trim().to_ascii_lowercase();
+    if norm(&primary.model_generation) == norm(&verifier.model_generation) {
         return Err(OpenVocabError::SameGenerationSelfCheckRefused);
     }
     let mut shared = Vec::new();
-    if primary.model_family == verifier.model_family {
+    if norm(&primary.model_family) == norm(&verifier.model_family) {
         shared.push(format!("shared_model_family:{}", verifier.model_family));
     }
-    if primary.backbone_family == verifier.backbone_family {
+    if norm(&primary.backbone_family) == norm(&verifier.backbone_family) {
         shared.push(format!(
             "shared_backbone_family:{}",
             verifier.backbone_family
         ));
     }
-    if primary.training_lineage == verifier.training_lineage {
+    if norm(&primary.training_lineage) == norm(&verifier.training_lineage) {
         shared.push(format!(
             "shared_training_lineage:{}",
             verifier.training_lineage
@@ -1385,9 +1386,11 @@ impl OpenVocabVerifierRunner {
         let expected_mask_len = (req.image_width as usize)
             .checked_mul(req.image_height as usize)
             .ok_or(OpenVocabError::MalformedQuery("image dimension overflow"))?;
-        if req.privacy_allowed_mask.len() != expected_mask_len {
+        if req.privacy_allowed_mask.len() != expected_mask_len
+            || req.privacy_allowed_mask.iter().any(|&b| b > 1)
+        {
             return Err(OpenVocabError::MalformedQuery(
-                "privacy_allowed_mask length does not match image dimensions",
+                "privacy_allowed_mask length or 0/1 byte invariant violated",
             ));
         }
         if req.roi.x1 >= req.roi.x2
@@ -1431,14 +1434,28 @@ impl OpenVocabVerifierRunner {
         fp_enc.text("request_fp");
         fp_enc.u64(req.idempotency_key);
         fp_enc.digest(req.source_custody_root);
+        fp_enc.u32(req.image_width);
+        fp_enc.u32(req.image_height);
+        fp_enc.digest(ContentDigest::sha256(req.privacy_allowed_mask));
         fp_enc.u32(req.roi.x1);
         fp_enc.u32(req.roi.y1);
         fp_enc.u32(req.roi.x2);
         fp_enc.u32(req.roi.y2);
         fp_enc.text(req.target_concept_id);
+        fp_enc.u64(req.competing_concept_ids.len() as u64);
         for c in req.competing_concept_ids {
             fp_enc.text(c);
         }
+        fp_enc.u64(req.roi_visual_embedding.len() as u64);
+        for &v in req.roi_visual_embedding {
+            fp_enc.i128(i128::from(v));
+        }
+        fp_enc.u32(req.observability_quality_ppm);
+        fp_enc.u32(req.ood_input_ppm);
+        fp_enc.text(&req.primary_model_lineage.model_generation);
+        fp_enc.text(&req.primary_model_lineage.model_family);
+        fp_enc.text(&req.primary_model_lineage.backbone_family);
+        fp_enc.text(&req.primary_model_lineage.training_lineage);
         let req_fp = ContentDigest::sha256(&fp_enc.finish());
         if let Some(cached) = self.idempotency_cache.get(&req.idempotency_key) {
             if cached.request_fingerprint != req_fp {
@@ -1446,7 +1463,7 @@ impl OpenVocabVerifierRunner {
                     idempotency_key: req.idempotency_key,
                 });
             }
-            self.replayed_count += 1;
+            self.replayed_count = self.replayed_count.saturating_add(1);
             let mut replay = cached.receipt.clone();
             replay.verdict = OpenVocabVerdict::IdempotentReplay;
             return Ok(replay);
@@ -1477,10 +1494,16 @@ impl OpenVocabVerifierRunner {
             .get(req.target_concept_id)
             .ok_or(OpenVocabError::MalformedQuery("unknown target_concept_id"))?;
         let mut comp_protos = Vec::with_capacity(req.competing_concept_ids.len());
+        let mut seen_comp = BTreeSet::new();
         for &cid in req.competing_concept_ids {
             if cid == req.target_concept_id {
                 return Err(OpenVocabError::MalformedQuery(
                     "competing_concept_ids cannot repeat target_concept_id",
+                ));
+            }
+            if !seen_comp.insert(cid) {
+                return Err(OpenVocabError::MalformedQuery(
+                    "competing_concept_ids cannot contain duplicates",
                 ));
             }
             let proto = self

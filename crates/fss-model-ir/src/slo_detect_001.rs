@@ -490,7 +490,7 @@ impl DetectSloStatistics {
 /// Compute exact Wilson 95% lower confidence bound for `successes / total`.
 #[must_use]
 pub fn wilson_lcb95(successes: u32, total: u32) -> f64 {
-    if total == 0 {
+    if total == 0 || successes > total {
         return 0.0;
     }
     let n = f64::from(total);
@@ -505,24 +505,32 @@ pub fn wilson_lcb95(successes: u32, total: u32) -> f64 {
 
 /// Compute exact 1-based order-statistic index `k` such that `P(Binomial(n, q) <= k - 1) >= 1 - alpha`,
 /// guaranteeing `X_(k)` is a valid distribution-free `100*(1 - alpha)%` upper confidence bound on
-/// quantile `q`. Sums the upper tail downwards from `i = n` to avoid f64 underflow at large `n`.
+/// quantile `q`. Sums the upper tail downwards in log-space from `i = n` to avoid f64 underflow at
+/// arbitrarily large `n`.
 /// Returns `None` if even `k = n` cannot achieve confidence `>= 1 - alpha`.
 #[must_use]
 pub fn exact_binomial_quantile_ucb_index(n: usize, q: f64, min_confidence: f64) -> Option<usize> {
-    if n == 0 || !(0.0..1.0).contains(&q) || !(0.0..1.0).contains(&min_confidence) {
+    if n == 0
+        || !q.is_finite()
+        || q <= 0.0
+        || q >= 1.0
+        || !min_confidence.is_finite()
+        || min_confidence <= 0.0
+        || min_confidence >= 1.0
+    {
         return None;
     }
     let alpha = 1.0 - min_confidence;
-    let mut pmf = q.powi(i32::try_from(n).ok()?);
-    let mut upper_tail = pmf;
+    let mut log_pmf = (n as f64) * q.ln();
+    let mut upper_tail = log_pmf.exp();
     if upper_tail > alpha {
         return None;
     }
     let mut best_k = n;
-    let inv_ratio = (1.0 - q) / q;
+    let log_inv_ratio = ((1.0 - q) / q).ln();
     for j in (1..n).rev() {
-        pmf *= ((j + 1) as f64 / ((n - j) as f64)) * inv_ratio;
-        upper_tail += pmf;
+        log_pmf += ((j + 1) as f64).ln() - ((n - j) as f64).ln() + log_inv_ratio;
+        upper_tail += log_pmf.exp();
         if upper_tail <= alpha {
             best_k = j;
         } else {
@@ -2772,10 +2780,19 @@ mod tests {
         assert_eq!(exact_binomial_quantile_ucb_index(59, 0.95, 0.95), Some(59));
         assert_eq!(exact_binomial_quantile_ucb_index(60, 0.95, 0.95), Some(60));
         assert_eq!(exact_binomial_quantile_ucb_index(0, 0.95, 0.95), None);
+        assert_eq!(exact_binomial_quantile_ucb_index(60, 0.0, 0.95), None);
+        assert_eq!(exact_binomial_quantile_ucb_index(60, 0.95, 0.0), None);
+        // Regression: large n where 0.95^n underflows f64 to 0.0 must still compute true UCB index.
+        let big_k = exact_binomial_quantile_ucb_index(15_000, 0.95, 0.95);
+        assert!(
+            matches!(big_k, Some(k) if (14_280..=14_310).contains(&k)),
+            "expected ~14295, got {big_k:?}"
+        );
 
         let lcb_60_60 = wilson_lcb95(60, 60);
         assert!(lcb_60_60 > 0.93 && lcb_60_60 < 0.95);
         assert_eq!(wilson_lcb95(0, 0), 0.0);
+        assert_eq!(wilson_lcb95(10, 5), 0.0);
         assert!(wilson_lcb95(12, 12) > 0.75);
     }
 

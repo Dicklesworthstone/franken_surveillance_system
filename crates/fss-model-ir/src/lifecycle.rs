@@ -1383,10 +1383,17 @@ impl CanonicalEncode for LifecycleJournalEntry {
 impl CanonicalDecode for LifecycleJournalEntry {
     fn decode_canonical(decoder: &mut CanonicalDecoder<'_>) -> Result<Self, ContractError> {
         let sequence = decoder.u64()?;
+        if sequence == 0 {
+            return Err(ContractError::InvalidIdentifier);
+        }
         let prev_digest = decoder.digest()?;
         let recorded_at = TimestampNs(decoder.i128()?);
         let event = LifecycleJournalEvent::decode_canonical(decoder)?;
         let entry_digest = decoder.digest()?;
+        let recomputed = Self::compute_digest(sequence, prev_digest, recorded_at, &event);
+        if recomputed != entry_digest {
+            return Err(ContractError::InvalidIdentifier);
+        }
         Ok(Self {
             sequence,
             prev_digest,
@@ -3113,6 +3120,21 @@ impl ModelLifecycleManager {
                 generation,
                 evidence,
             } => {
+                evidence
+                    .validate()
+                    .map_err(|e| LifecycleError::JournalCorrupt {
+                        detail: format!("invalid verification evidence in journal: {e}"),
+                    })?;
+                if !evidence.license_approved
+                    || !evidence.profile_approved
+                    || !evidence.offline_only_verified
+                {
+                    return Err(LifecycleError::JournalCorrupt {
+                        detail: format!(
+                            "unapproved verification evidence for generation '{generation}'"
+                        ),
+                    });
+                }
                 let rec = self.generations.get_mut(&generation).ok_or_else(|| {
                     LifecycleError::JournalCorrupt {
                         detail: format!("verified unknown generation '{generation}'"),
@@ -3131,6 +3153,22 @@ impl ModelLifecycleManager {
                 self.metrics.verified = self.metrics.verified.saturating_add(1);
             }
             LifecycleJournalEvent::Qualified { generation, report } => {
+                report
+                    .validate()
+                    .map_err(|e| LifecycleError::JournalCorrupt {
+                        detail: format!("invalid qualification report in journal: {e}"),
+                    })?;
+                if report.quarantined_cases > 0
+                    || report.passed_cases == 0
+                    || report.failed_cases > 0
+                    || report.abstained_cases > 0
+                {
+                    return Err(LifecycleError::JournalCorrupt {
+                        detail: format!(
+                            "failed or incomplete qualification report for generation '{generation}'"
+                        ),
+                    });
+                }
                 let rec = self.generations.get_mut(&generation).ok_or_else(|| {
                     LifecycleError::JournalCorrupt {
                         detail: format!("qualified unknown generation '{generation}'"),
@@ -3199,6 +3237,82 @@ impl ModelLifecycleManager {
                     return Err(LifecycleError::JournalCorrupt {
                         detail: "overlapping prepared transition in journal".to_owned(),
                     });
+                }
+                let required_cap = match kind {
+                    TransitionKind::Activate => &self.policy.required_activate_capability,
+                    TransitionKind::Rollback => &self.policy.required_rollback_capability,
+                };
+                self.check_authority(&authority, required_cap)
+                    .map_err(|e| LifecycleError::JournalCorrupt {
+                        detail: format!("prepared transition authority refused: {e}"),
+                    })?;
+                validate_digest("contract_basis_digest", contract_basis_digest).map_err(|e| {
+                    LifecycleError::JournalCorrupt {
+                        detail: format!("prepared transition contract basis invalid: {e}"),
+                    }
+                })?;
+                if expected_epoch != self.activation_epoch {
+                    return Err(LifecycleError::JournalCorrupt {
+                        detail: format!(
+                            "prepared transition expected_epoch {} != current {}",
+                            expected_epoch, self.activation_epoch
+                        ),
+                    });
+                }
+                let current_active = self
+                    .active_snapshot
+                    .as_ref()
+                    .map(|s| s.active.generation.clone());
+                if previous_active != current_active {
+                    return Err(LifecycleError::JournalCorrupt {
+                        detail:
+                            "prepared transition previous_active disagrees with active snapshot"
+                                .to_owned(),
+                    });
+                }
+                let target_rec = self.generations.get(&target_generation).ok_or_else(|| {
+                    LifecycleError::JournalCorrupt {
+                        detail: format!(
+                            "prepared transition references unknown generation '{target_generation}'"
+                        ),
+                    }
+                })?;
+                if self.policy.enforce_anti_rollback_floor
+                    && target_rec.descriptor.sequence_order < self.min_allowed_sequence_order
+                {
+                    return Err(LifecycleError::JournalCorrupt {
+                        detail: format!(
+                            "prepared transition violates anti-rollback floor for '{target_generation}'"
+                        ),
+                    });
+                }
+                match kind {
+                    TransitionKind::Activate => {
+                        let eligible = if self.policy.require_shadow_before_activate {
+                            target_rec.stage == ModelGenerationStage::Shadowing
+                        } else {
+                            matches!(
+                                target_rec.stage,
+                                ModelGenerationStage::Qualified | ModelGenerationStage::Shadowing
+                            )
+                        };
+                        if !eligible || !self.shadow_blocking_reasons(target_rec).is_empty() {
+                            return Err(LifecycleError::JournalCorrupt {
+                                detail: format!(
+                                    "prepared activation target '{target_generation}' not eligible"
+                                ),
+                            });
+                        }
+                    }
+                    TransitionKind::Rollback => {
+                        if target_rec.stage != ModelGenerationStage::RetainedRollback {
+                            return Err(LifecycleError::JournalCorrupt {
+                                detail: format!(
+                                    "prepared rollback target '{target_generation}' not RetainedRollback"
+                                ),
+                            });
+                        }
+                    }
                 }
                 let recomputed = PreparedTransition::compute_plan_digest(
                     &operation_id,
@@ -3299,7 +3413,12 @@ impl ModelLifecycleManager {
                         self.rollback_stack.retain(|g| g != &prev_id);
                         self.rollback_stack.push(prev_id);
                         while self.rollback_stack.len() > self.policy.max_rollback_depth {
-                            self.rollback_stack.remove(0);
+                            let evicted = self.rollback_stack.remove(0);
+                            if let Some(evicted_rec) = self.generations.get_mut(&evicted)
+                                && evicted_rec.stage == ModelGenerationStage::RetainedRollback
+                            {
+                                evicted_rec.stage = ModelGenerationStage::Retired;
+                            }
                         }
                     }
                 }
@@ -3368,6 +3487,11 @@ impl ModelLifecycleManager {
                         detail: format!("quarantined unknown generation '{generation}'"),
                     }
                 })?;
+                if rec.stage.is_terminal() {
+                    return Err(LifecycleError::JournalCorrupt {
+                        detail: format!("cannot quarantine terminal generation '{generation}'"),
+                    });
+                }
                 rec.stage = ModelGenerationStage::Quarantined;
                 rec.terminal_or_quarantine_reason = Some(reason);
                 self.rollback_stack.retain(|g| g != &generation);
@@ -3394,11 +3518,20 @@ impl ModelLifecycleManager {
                 reason,
                 new_min_sequence_order,
             } => {
+                self.check_authority(&authority, &self.policy.required_revoke_capability)
+                    .map_err(|e| LifecycleError::JournalCorrupt {
+                        detail: format!("revocation authority refused in journal: {e}"),
+                    })?;
                 let rec = self.generations.get_mut(&generation).ok_or_else(|| {
                     LifecycleError::JournalCorrupt {
                         detail: format!("revoked unknown generation '{generation}'"),
                     }
                 })?;
+                if rec.stage.is_terminal() {
+                    return Err(LifecycleError::JournalCorrupt {
+                        detail: format!("cannot revoke terminal generation '{generation}'"),
+                    });
+                }
                 rec.stage = ModelGenerationStage::Revoked;
                 rec.terminal_or_quarantine_reason = Some(reason);
                 if let Some(fence) = authority.lease_fence {
@@ -3426,11 +3559,22 @@ impl ModelLifecycleManager {
                 generation,
                 authority,
             } => {
+                self.check_authority(&authority, &self.policy.required_retire_capability)
+                    .map_err(|e| LifecycleError::JournalCorrupt {
+                        detail: format!("retirement authority refused in journal: {e}"),
+                    })?;
                 let rec = self.generations.get_mut(&generation).ok_or_else(|| {
                     LifecycleError::JournalCorrupt {
                         detail: format!("retired unknown generation '{generation}'"),
                     }
                 })?;
+                if rec.stage.is_terminal() || rec.stage == ModelGenerationStage::Active {
+                    return Err(LifecycleError::JournalCorrupt {
+                        detail: format!(
+                            "cannot retire active or terminal generation '{generation}'"
+                        ),
+                    });
+                }
                 rec.stage = ModelGenerationStage::Retired;
                 if let Some(fence) = authority.lease_fence {
                     self.highest_lease_fence = self.highest_lease_fence.max(fence);
@@ -3444,16 +3588,23 @@ impl ModelLifecycleManager {
 }
 
 fn validate_model_generation_id(generation: &ModelGeneration) -> Result<(), LifecycleError> {
-    let raw = generation.as_str();
-    if raw.trim().is_empty() || raw.len() > MAX_LABEL_BYTES || raw.chars().any(char::is_control) {
+    validate_model_generation_str(generation.as_str())
+}
+
+fn validate_model_generation_str(raw: &str) -> Result<(), LifecycleError> {
+    if raw.trim().is_empty()
+        || raw != raw.trim()
+        || raw.len() > MAX_LABEL_BYTES
+        || raw.chars().any(char::is_control)
+    {
         return Err(LifecycleError::InvalidInput {
             field: "generation",
-            detail: "must be non-empty printable ASCII/UTF-8 within bound".to_owned(),
+            detail: "must be non-empty trimmed printable ASCII/UTF-8 within bound".to_owned(),
         });
     }
     let lower = raw.to_ascii_lowercase();
     if lower
-        .split([':', '/', '-', '_', '.'])
+        .split(|c: char| matches!(c, ':' | '/' | '-' | '_' | '.' | '@' | '+') || c.is_whitespace())
         .any(|token| token == "latest")
     {
         return Err(LifecycleError::ForbiddenLatestAlias {
@@ -3617,5 +3768,40 @@ fn clamp_label(text: &str) -> String {
             end -= 1;
         }
         sanitized[..end].to_owned()
+    }
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+
+    #[test]
+    fn latest_alias_validator_blocks_delimiters_and_whitespace_bypasses()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for bad_raw in [
+            "detector:latest",
+            "detector+latest",
+            "detector.latest",
+            "detector-latest",
+            "detector_latest",
+            "latest-v1",
+            "model@latest",
+            "model latest",
+            " model-v1",
+            "model-v1 ",
+            "detector:LATEST",
+        ] {
+            assert!(
+                validate_model_generation_str(bad_raw).is_err(),
+                "expected refusal for '{bad_raw}'"
+            );
+            assert!(
+                ModelGeneration::parse(bad_raw).is_err(),
+                "expected parse refusal for '{bad_raw}'"
+            );
+        }
+        let valid = ModelGeneration::parse("det:v1.2.3")?;
+        assert!(validate_model_generation_id(&valid).is_ok());
+        Ok(())
     }
 }

@@ -580,6 +580,18 @@ impl AcceleratorIsolator {
                         cpu_oracle,
                     );
                 }
+                let shape_elems = output_shape
+                    .iter()
+                    .try_fold(1usize, |acc, &d| acc.checked_mul(d));
+                if output_shape.is_empty() || shape_elems != Some(output_values.len()) {
+                    self.quarantined = true;
+                    self.quarantine_reason = Some(AcceleratorFailureKind::NumericDivergence);
+                    return self.serve_cpu_fallback(
+                        spec,
+                        AcceleratorFailureKind::NumericDivergence,
+                        cpu_oracle,
+                    );
+                }
                 if output_values.iter().any(|v| !v.is_finite()) {
                     self.quarantined = true;
                     self.quarantine_reason = Some(AcceleratorFailureKind::NonFiniteOutput);

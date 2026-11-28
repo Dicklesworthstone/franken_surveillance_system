@@ -135,10 +135,16 @@ impl TaintedLaboratoryOutput {
                     .to_owned(),
             ));
         }
-        if oracle_tuple.engine_version.is_empty()
-            || oracle_tuple.engine_version.eq_ignore_ascii_case("latest")
-            || oracle_tuple.provider.is_empty()
-            || oracle_tuple.platform.is_empty()
+        let ver_trimmed = oracle_tuple.engine_version.trim();
+        let ver_has_latest = ver_trimmed
+            .to_ascii_lowercase()
+            .split(|c: char| matches!(c, ':' | '/' | '-' | '_' | '.' | '@') || c.is_whitespace())
+            .any(|tok| tok == "latest");
+        if ver_trimmed.is_empty()
+            || ver_trimmed != oracle_tuple.engine_version
+            || ver_has_latest
+            || oracle_tuple.provider.trim().is_empty()
+            || oracle_tuple.platform.trim().is_empty()
             || oracle_tuple.threads == 0
         {
             return Err(DifferentialError::UnpinnedOracleIdentity(

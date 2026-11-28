@@ -1084,6 +1084,18 @@ impl OpenSetNoveltyCheckpoint {
         dec.ensure_finished()
             .map_err(|_| NoveltyError::CorruptCheckpoint)?;
 
+        if stream_id == 0
+            || leased_generation.get() == 0
+            || last_observed_at_ns.0 < 0
+            || policy_digest.is_laboratory()
+            || contract_basis_digest.is_laboratory()
+            || last_receipt_digest.is_laboratory()
+            || drift_distance_sum_ppm
+                > drift_sample_count.saturating_mul(u64::from(MAX_COSINE_DISTANCE_PPM))
+        {
+            return Err(NoveltyError::CorruptCheckpoint);
+        }
+
         let cp = Self {
             version,
             stream_id,
@@ -1199,9 +1211,59 @@ fn isqrt_u128(n: u128) -> u128 {
     }
 }
 
+fn mul_u128_wide(a: u128, b: u128) -> (u128, u128) {
+    const LO_MASK: u128 = u64::MAX as u128;
+    let (ah, al) = (a >> 64, a & LO_MASK);
+    let (bh, bl) = (b >> 64, b & LO_MASK);
+    let p0 = al * bl;
+    let p1 = al * bh;
+    let p2 = ah * bl;
+    let p3 = ah * bh;
+    let mid = (p0 >> 64) + (p1 & LO_MASK) + (p2 & LO_MASK);
+    let lo = (p0 & LO_MASK) | (mid << 64);
+    let hi = p3 + (p1 >> 64) + (p2 >> 64) + (mid >> 64);
+    (hi, lo)
+}
+
+fn isqrt_u256(hi: u128, lo: u128) -> u128 {
+    if hi == 0 {
+        return isqrt_u128(lo);
+    }
+    let mut root = 0_u128;
+    for bit in (0..128).rev() {
+        let cand = root | (1_u128 << bit);
+        if mul_u128_wide(cand, cand) <= (hi, lo) {
+            root = cand;
+        }
+    }
+    root
+}
+
+fn mul_div_u128_clamped(a: u128, b: u128, d: u128, cap: u128) -> u128 {
+    if let Some(prod) = a.checked_mul(b) {
+        return (prod / d).min(cap);
+    }
+    let (hi, lo) = mul_u128_wide(a, b);
+    if hi >= d {
+        return cap;
+    }
+    let mut rem = hi;
+    let mut quot = 0_u128;
+    for bit in (0..128).rev() {
+        let top = rem >> 127;
+        rem = (rem << 1) | ((lo >> bit) & 1);
+        if top != 0 || rem >= d {
+            rem = rem.wrapping_sub(d);
+            quot |= 1_u128 << bit;
+        }
+    }
+    quot.min(cap)
+}
+
 /// Deterministic integer cosine distance (`(1 - cos_sim) * 1_000_000`) in `0..=2_000_000` ppm.
 ///
-/// Uses overflow-safe `i128` dot products and exact `isqrt_u128` — bit-identical across all CPUs!
+/// Uses exact 256-bit norm-product `isqrt_u256` and exact wide division — bit-identical across all
+/// CPUs with zero saturation distortion even for `i32::MIN`/`i32::MAX` embeddings!
 ///
 /// # Errors
 /// Returns [`NoveltyError::MalformedInput`] on length mismatch or zero-norm vectors.
@@ -1217,29 +1279,35 @@ pub fn exact_cosine_distance_ppm(a: &[i32], b: &[i32]) -> Result<u32, NoveltyErr
     for (&x, &y) in a.iter().zip(b.iter()) {
         let xi = i128::from(x);
         let yi = i128::from(y);
-        dot = dot.saturating_add(xi.saturating_mul(yi));
-        norm_a_sq = norm_a_sq.saturating_add(xi.unsigned_abs().saturating_mul(xi.unsigned_abs()));
-        norm_b_sq = norm_b_sq.saturating_add(yi.unsigned_abs().saturating_mul(yi.unsigned_abs()));
+        dot = dot
+            .checked_add(xi * yi)
+            .ok_or(NoveltyError::MalformedInput("dot product overflow"))?;
+        let ax = xi.unsigned_abs();
+        let ay = yi.unsigned_abs();
+        norm_a_sq = norm_a_sq
+            .checked_add(ax * ax)
+            .ok_or(NoveltyError::MalformedInput("norm_a_sq overflow"))?;
+        norm_b_sq = norm_b_sq
+            .checked_add(ay * ay)
+            .ok_or(NoveltyError::MalformedInput("norm_b_sq overflow"))?;
     }
     if norm_a_sq == 0 || norm_b_sq == 0 {
         return Err(NoveltyError::MalformedInput(
             "zero-norm embedding vector refused",
         ));
     }
-    // Scale norms by 10^6 before sqrt so integer cosine precision is <= 1 ppm!
     let scale: u128 = 1_000_000;
-    let denom = isqrt_u128(norm_a_sq.saturating_mul(norm_b_sq));
+    let (prod_hi, prod_lo) = mul_u128_wide(norm_a_sq, norm_b_sq);
+    let denom = isqrt_u256(prod_hi, prod_lo);
     if denom == 0 {
         return Err(NoveltyError::MalformedInput(
             "degenerate embedding norm denominator",
         ));
     }
     let cos_ppm: i128 = if dot >= 0 {
-        let num = (dot as u128).saturating_mul(scale);
-        (num / denom).min(scale) as i128
+        mul_div_u128_clamped(dot as u128, scale, denom, scale) as i128
     } else {
-        let num = dot.unsigned_abs().saturating_mul(scale);
-        -((num / denom).min(scale) as i128)
+        -(mul_div_u128_clamped(dot.unsigned_abs(), scale, denom, scale) as i128)
     };
     let dist = (1_000_000_i128 - cos_ppm).clamp(0, i128::from(MAX_COSINE_DISTANCE_PPM));
     Ok(dist as u32)
@@ -1574,7 +1642,9 @@ impl OpenSetNoveltyEngine {
                 .saturating_add(u64::from(nearest_baseline_dist));
             self.drift_sample_count = self.drift_sample_count.saturating_add(1);
             if self.drift_sample_count >= 5 {
-                let rolling_mean = (self.drift_distance_sum_ppm / self.drift_sample_count) as u32;
+                let rolling_mean =
+                    u32::try_from(self.drift_distance_sum_ppm / self.drift_sample_count)
+                        .unwrap_or(u32::MAX);
                 if rolling_mean >= self.policy.drift_invalidation_ppm {
                     self.drift_status = BaselineDriftStatus::DriftInvalidated;
                     self.state = NoveltyEngineState::BaselineInvalidated;
@@ -1930,10 +2000,17 @@ impl OpenSetNoveltyEngine {
         checkpoint: &OpenSetNoveltyCheckpoint,
     ) -> Result<Self, NoveltyError> {
         let mut engine = Self::new(stream_id, leased_generation, policy, exemplars, authority)?;
-        if checkpoint.stream_id != stream_id
+        if checkpoint.version != NOVELTY_CHECKPOINT_VERSION
+            || checkpoint.stream_id != stream_id
             || checkpoint.leased_generation != leased_generation
             || checkpoint.policy_digest != engine.policy_digest
             || checkpoint.contract_basis_digest != engine.policy.contract_basis_digest
+            || checkpoint.last_observed_at_ns.0 < 0
+            || checkpoint.last_receipt_digest.is_laboratory()
+            || checkpoint.drift_distance_sum_ppm
+                > checkpoint
+                    .drift_sample_count
+                    .saturating_mul(u64::from(MAX_COSINE_DISTANCE_PPM))
         {
             return Err(NoveltyError::CheckpointMismatch);
         }
@@ -1980,6 +2057,22 @@ mod tests {
         );
         assert_eq!(exact_cosine_distance_ppm(&a, &neg_a)?, 2_000_000);
         assert!(exact_cosine_distance_ppm(&[0, 0], &[1, 0]).is_err());
+
+        // Regression: large i32::MAX vectors whose norm_a_sq * norm_b_sq exceeds u128::MAX
+        // must compute exact cosine distance without saturation distortion.
+        let mut big_a = [i32::MAX; 16];
+        let mut big_b = [i32::MAX; 16];
+        for slot in &mut big_b[8..] {
+            *slot = 0;
+        }
+        // cos(theta) = 8 / sqrt(16 * 8) = 1 / sqrt(2) ~= 0.707107 -> dist ~= 292_893 ppm.
+        let dist = exact_cosine_distance_ppm(&big_a, &big_b)?;
+        assert!(
+            dist.abs_diff(292_893) <= 2,
+            "expected ~292_893 ppm, got {dist}"
+        );
+        big_a[0] = i32::MIN;
+        assert_eq!(exact_cosine_distance_ppm(&big_a, &big_a)?, 0);
         Ok(())
     }
 }

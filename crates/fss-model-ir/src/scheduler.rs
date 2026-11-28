@@ -1239,6 +1239,7 @@ impl ModelScheduler {
                     && peer.model_root == lead_spec.model_root
                     && peer.model_generation == lead_spec.model_generation
                     && peer.preprocess_generation == lead_spec.preprocess_generation
+                    && peer.calibration_generation == lead_spec.calibration_generation
                     && peer.privacy_class == lead_spec.privacy_class
                     && peer.batch_compatible_key == lead_spec.batch_compatible_key
                     && peer.priority == lead_spec.priority

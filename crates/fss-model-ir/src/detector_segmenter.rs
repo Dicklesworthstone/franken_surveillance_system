@@ -1384,6 +1384,28 @@ impl DetectorSegmenterRunner {
             return Err(DetectorError::Cancelled);
         }
 
+        // Validate frame dimensions and privacy mask bytes (0/1 only) BEFORE idempotent replay.
+        if request.image_width == 0
+            || request.image_height == 0
+            || request.image_width > 16_384
+            || request.image_height > 16_384
+        {
+            return Err(DetectorError::MalformedTensorOrMask(
+                "image dimensions out of 1..=16384 bounds",
+            ));
+        }
+        let expected_mask_len = (request.image_width as usize)
+            .checked_mul(request.image_height as usize)
+            .ok_or(DetectorError::MalformedTensorOrMask("image area overflow"))?;
+        if request.privacy_allowed_mask.len() != expected_mask_len
+            || request.privacy_allowed_mask.iter().any(|&b| b > 1)
+        {
+            return Err(DetectorError::MalformedTensorOrMask(
+                "privacy_allowed_mask length or 0/1 byte invariant violated",
+            ));
+        }
+        let privacy_mask_digest = ContentDigest::sha256(request.privacy_allowed_mask);
+
         // Idempotency replay & conflict check before sequence validation.
         if let Some((orig_inp, cached)) = self.idempotency_cache.get(&request.idempotency_key) {
             if *orig_inp != request.input_tensor_digest {
@@ -1408,14 +1430,14 @@ impl DetectorSegmenterRunner {
             let receipt = self.build_receipt(
                 authority,
                 request,
-                ContentDigest::sha256(request.privacy_allowed_mask),
+                privacy_mask_digest,
                 DetectorExecutionOutcome::IdempotentReplay,
                 Vec::new(),
                 0,
                 0,
                 0,
-                KnowledgeState::Known,
-                Completeness::Complete,
+                KnowledgeState::Estimated,
+                Completeness::Partial,
             );
             self.last_receipt_digest = receipt.receipt_digest();
             return Ok(receipt);
@@ -1435,28 +1457,6 @@ impl DetectorSegmenterRunner {
             return Err(DetectorError::ClockSkewExceeded);
         }
 
-        // Validate frame dimensions and privacy mask bytes (0/1 only).
-        if request.image_width == 0
-            || request.image_height == 0
-            || request.image_width > 16_384
-            || request.image_height > 16_384
-        {
-            return Err(DetectorError::MalformedTensorOrMask(
-                "image dimensions out of 1..=16384 bounds",
-            ));
-        }
-        let expected_mask_len = (request.image_width as usize)
-            .checked_mul(request.image_height as usize)
-            .ok_or(DetectorError::MalformedTensorOrMask("image area overflow"))?;
-        if request.privacy_allowed_mask.len() != expected_mask_len
-            || request.privacy_allowed_mask.iter().any(|&b| b > 1)
-        {
-            return Err(DetectorError::MalformedTensorOrMask(
-                "privacy_allowed_mask length or 0/1 byte invariant violated",
-            ));
-        }
-        let privacy_mask_digest = ContentDigest::sha256(request.privacy_allowed_mask);
-
         // FSS-121 critical pressure shedding: non-incident frames abstain explicitly at Rung5/Rung6
         // (`certifies_object_absence == false`); incident-critical frames continue executing!
         let shed_whole_frame = !request.is_incident_critical
@@ -1467,7 +1467,12 @@ impl DetectorSegmenterRunner {
             );
         if shed_whole_frame {
             self.last_sequence = request.sequence;
-            self.last_observed_at_ns = Some(request.observed_at_ns);
+            self.last_observed_at_ns = Some(
+                self.last_observed_at_ns
+                    .map_or(request.observed_at_ns, |prev| {
+                        prev.max(request.observed_at_ns)
+                    }),
+            );
             self.frames_pressure_abstained = self.frames_pressure_abstained.saturating_add(1);
             let receipt = self.build_receipt(
                 authority,
@@ -1569,10 +1574,17 @@ impl DetectorSegmenterRunner {
 
             let half_w = bw * 0.5;
             let half_h = bh * 0.5;
-            let x1 = (cx - half_w).floor().clamp(0.0, (iw - 1) as f32) as u32;
-            let y1 = (cy - half_h).floor().clamp(0.0, (ih - 1) as f32) as u32;
-            let x2 = (cx + half_w).ceil().clamp((x1 + 1) as f32, iw as f32) as u32;
-            let y2 = (cy + half_h).ceil().clamp((y1 + 1) as f32, ih as f32) as u32;
+            let raw_x1 = (cx - half_w).floor();
+            let raw_y1 = (cy - half_h).floor();
+            let raw_x2 = (cx + half_w).ceil();
+            let raw_y2 = (cy + half_h).ceil();
+            if raw_x2 <= 0.0 || raw_x1 >= iw as f32 || raw_y2 <= 0.0 || raw_y1 >= ih as f32 {
+                continue;
+            }
+            let x1 = raw_x1.clamp(0.0, (iw - 1) as f32) as u32;
+            let y1 = raw_y1.clamp(0.0, (ih - 1) as f32) as u32;
+            let x2 = raw_x2.clamp(0.0, iw as f32) as u32;
+            let y2 = raw_y2.clamp(0.0, ih as f32) as u32;
             if x2 <= x1 || y2 <= y1 {
                 continue;
             }
@@ -1654,7 +1666,12 @@ impl DetectorSegmenterRunner {
         }
 
         self.last_sequence = request.sequence;
-        self.last_observed_at_ns = Some(request.observed_at_ns);
+        self.last_observed_at_ns = Some(
+            self.last_observed_at_ns
+                .map_or(request.observed_at_ns, |prev| {
+                    prev.max(request.observed_at_ns)
+                }),
+        );
         self.total_detections_emitted = self
             .total_detections_emitted
             .saturating_add(kept.len() as u64);
@@ -1913,6 +1930,7 @@ fn compose_instance_masks(
         || p_dims[1] > MAX_MASK_DIM
         || p_dims[2] == 0
         || p_dims[2] > MAX_MASK_DIM
+        || c_dims[0] > MAX_HEAD_PROPOSALS
         || c_dims[1] != p_dims[0]
     {
         return Err(DetectorError::MalformedTensorOrMask(
@@ -1920,12 +1938,19 @@ fn compose_instance_masks(
         ));
     }
     let (p_cnt, mh, mw) = (p_dims[0], p_dims[1], p_dims[2]);
-    let work_needed = (kept.len() as u64)
+    let compose_work = (kept.len() as u64)
         .checked_mul((p_cnt * mh * mw) as u64)
         .ok_or(DetectorError::WorkBudgetExhausted {
             requested: u64::MAX,
             budget: remaining_budget,
         })?;
+    let load_work = ((p_cnt * mh * mw) as u64)
+        .checked_add((c_dims[0] * p_cnt) as u64)
+        .ok_or(DetectorError::WorkBudgetExhausted {
+            requested: u64::MAX,
+            budget: remaining_budget,
+        })?;
+    let work_needed = compose_work.max(load_work);
     if work_needed > remaining_budget {
         return Err(DetectorError::WorkBudgetExhausted {
             requested: work_needed,
@@ -1972,6 +1997,10 @@ fn compose_instance_masks(
                 for (p, &c) in coeff_row.iter().enumerate() {
                     acc += c * protos[p * mh * mw + my * mw + mx];
                 }
+                if !acc.is_finite() {
+                    *runner_state = DetectorRunnerState::Quarantined;
+                    return Err(DetectorError::NonFiniteModelOutputQuarantined);
+                }
                 let prob = 1.0f32 / (1.0f32 + (-acc).exp());
                 if prob >= thresh_f {
                     binary[my * mw + mx] = 1;
@@ -1990,7 +2019,7 @@ fn compose_instance_masks(
 }
 
 fn contains_latest_alias(value: &str) -> bool {
-    let lower = value.to_ascii_lowercase();
+    let lower = value.trim().to_ascii_lowercase();
     lower == "latest"
         || lower.ends_with(":latest")
         || lower.ends_with("/latest")

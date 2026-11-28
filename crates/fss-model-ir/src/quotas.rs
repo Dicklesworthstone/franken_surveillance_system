@@ -130,6 +130,7 @@ impl MemoryAdmission {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 struct LedgerRow {
     invocations_used: u64,
+    invocations_reserved: u64,
     nodes_used: u64,
     nodes_reserved: u64,
 }
@@ -179,13 +180,21 @@ impl InvocationQuotaLedger {
         if !self.policy.admits(pressure) {
             return false;
         }
-        match self.rows.get(&model_root) {
-            None => true,
-            Some(row) => {
-                row.invocations_used < self.quota.max_invocations
-                    && row.nodes_used + row.nodes_reserved < self.quota.max_total_nodes
-            }
-        }
+        let (inv_used, inv_reserved, nodes_used, nodes_reserved) =
+            self.rows.get(&model_root).map_or((0, 0, 0, 0), |row| {
+                (
+                    row.invocations_used,
+                    row.invocations_reserved,
+                    row.nodes_used,
+                    row.nodes_reserved,
+                )
+            });
+        inv_used
+            .checked_add(inv_reserved)
+            .is_some_and(|inv| inv < self.quota.max_invocations)
+            && nodes_used
+                .checked_add(nodes_reserved)
+                .is_some_and(|nodes| nodes < self.quota.max_total_nodes)
     }
 
     /// Admission-gated prepare: runs the FSS-072 [`prepare`] only if the
@@ -208,26 +217,39 @@ impl InvocationQuotaLedger {
                 },
             ));
         }
-        let row = self.rows.get(&spec.model_root);
-        if let Some(row) = row
-            && row.invocations_used >= self.quota.max_invocations
+        let (inv_used, inv_reserved, nodes_used, nodes_reserved) =
+            self.rows.get(&spec.model_root).map_or((0, 0, 0, 0), |row| {
+                (
+                    row.invocations_used,
+                    row.invocations_reserved,
+                    row.nodes_used,
+                    row.nodes_reserved,
+                )
+            });
+        let total_inv = inv_used.saturating_add(inv_reserved);
+        if inv_used
+            .checked_add(inv_reserved)
+            .is_none_or(|t| t >= self.quota.max_invocations)
         {
             return Err(crate::invocation::InvocationError::Quota(
                 QuotaError::InvocationsExhausted {
                     model_root: spec.model_root,
-                    used: row.invocations_used,
+                    used: total_inv,
                     maximum: self.quota.max_invocations,
                 },
             ));
         }
         let reserve = Self::reservation_for(graph, spec);
-        if let Some(row) = row
-            && row.nodes_used + row.nodes_reserved + reserve > self.quota.max_total_nodes
+        let committed_nodes = nodes_used.saturating_add(nodes_reserved);
+        if nodes_used
+            .checked_add(nodes_reserved)
+            .and_then(|t| t.checked_add(reserve))
+            .is_none_or(|t| t > self.quota.max_total_nodes)
         {
             return Err(crate::invocation::InvocationError::Quota(
                 QuotaError::NodeWorkExhausted {
                     model_root: spec.model_root,
-                    used: row.nodes_used + row.nodes_reserved,
+                    used: committed_nodes,
                     maximum: self.quota.max_total_nodes,
                 },
             ));
@@ -235,6 +257,7 @@ impl InvocationQuotaLedger {
         let prepared = crate::invocation::prepare(graph, spec)?;
         // Reservation placed only after a successful prepare.
         let row = self.rows.entry(spec.model_root).or_default();
+        row.invocations_reserved = row.invocations_reserved.saturating_add(1);
         row.nodes_reserved = row.nodes_reserved.saturating_add(reserve);
         Ok(prepared)
     }
@@ -245,8 +268,8 @@ impl InvocationQuotaLedger {
     /// consumes budget).
     ///
     /// # Errors
-    /// Underlying execution errors pass through; the ledger is unchanged
-    /// on error.
+    /// Underlying execution errors pass through; the invocation's pending
+    /// reservation is still released cleanly on execution error.
     pub fn execute_and_debit(
         &mut self,
         graph: &ModelIrGraph,
@@ -254,22 +277,40 @@ impl InvocationQuotaLedger {
         now: TimestampNs,
     ) -> Result<ModelReceipt, crate::invocation::InvocationError> {
         let _ = now;
-        let receipt = execute(graph, prepared)?;
+        let model_root = model_root_of(prepared);
+        let has_reservation = self
+            .rows
+            .get(&model_root)
+            .is_some_and(|row| row.invocations_reserved > 0);
+        if !has_reservation {
+            let used = self
+                .rows
+                .get(&model_root)
+                .map_or(0, |row| row.invocations_used);
+            return Err(crate::invocation::InvocationError::Quota(
+                QuotaError::InvocationsExhausted {
+                    model_root,
+                    used,
+                    maximum: self.quota.max_invocations,
+                },
+            ));
+        }
+        let graph_count = (graph.node_count() as u64).min(prepared.spec().max_nodes as u64);
+        let outcome = execute(graph, prepared);
+        let row = self.rows.entry(model_root).or_default();
+        row.invocations_reserved = row.invocations_reserved.saturating_sub(1);
+        row.nodes_reserved = row.nodes_reserved.saturating_sub(graph_count);
+        let receipt = outcome?;
         let nodes = match &receipt.outcome {
             crate::invocation::InvocationOutcome::Completed {
                 nodes_evaluated, ..
             } => *nodes_evaluated as u64,
             _ => 0,
         };
-        let graph_count = (graph.node_count() as u64).min(prepared.spec().max_nodes as u64);
-        let row = self.rows.entry(model_root_of(prepared)).or_default();
         row.invocations_used = row
             .invocations_used
             .saturating_add(u64::from(receipt.outcome_is_counted()));
         row.nodes_used = row.nodes_used.saturating_add(nodes);
-        // Release this invocation's reservation (actuals are now on the
-        // books; the worst-case hold goes away).
-        row.nodes_reserved = row.nodes_reserved.saturating_sub(graph_count);
         Ok(receipt)
     }
 
@@ -295,4 +336,105 @@ impl InvocationQuotaLedger {
 
 fn model_root_of(prepared: &PreparedInvocation) -> ContentDigest {
     prepared.spec().model_root
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+    use crate::invocation::{InputBinding, ModelInvocationSpec};
+    use crate::node::GraphNode;
+    use crate::op::OpCode;
+    use crate::port::TensorPort;
+    use fss_core::Generation;
+    use fss_tensor::{DType, Shape};
+
+    fn tiny_graph() -> Result<ModelIrGraph, Box<dyn std::error::Error>> {
+        let port =
+            |name: &str| TensorPort::new(name, DType::F32, Shape::new([1])?, Generation::GENESIS);
+        let n = GraphNode::new(
+            "n0",
+            OpCode::Relu,
+            "relu",
+            vec!["x".to_owned()],
+            vec!["y".to_owned()],
+            Default::default(),
+        )?;
+        Ok(ModelIrGraph::builder("g:quota-reg", Generation::GENESIS)
+            .add_input(port("x")?)
+            .add_output(port("y")?)
+            .add_node(n)
+            .build()?)
+    }
+
+    fn tiny_spec(root: ContentDigest) -> ModelInvocationSpec {
+        ModelInvocationSpec {
+            model_root: root,
+            preprocess_generation: Generation::GENESIS,
+            calibration_generation: None,
+            inputs: vec![InputBinding {
+                name: "x".to_owned(),
+                digest: ContentDigest::sha256(b"in-x"),
+                generation: Generation::GENESIS,
+                declared_bytes: Some(4),
+            }],
+            max_nodes: 8,
+        }
+    }
+
+    #[test]
+    fn first_call_and_double_execute_enforce_exact_quotas() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let g = tiny_graph()?;
+        let root = ContentDigest::sha256(b"quota-zero-root");
+
+        // Zero invocation or zero node budget must refuse even on the first call.
+        let mut zero_inv = InvocationQuotaLedger::new(
+            InvocationQuota {
+                max_invocations: 0,
+                max_total_nodes: 10,
+            },
+            MemoryAdmission::AdmitAlways,
+        );
+        assert!(!zero_inv.would_admit(root, ResourcePressure::Nominal));
+        assert!(
+            zero_inv
+                .prepare(&g, &tiny_spec(root), ResourcePressure::Nominal)
+                .is_err()
+        );
+
+        let mut zero_nodes = InvocationQuotaLedger::new(
+            InvocationQuota {
+                max_invocations: 10,
+                max_total_nodes: 0,
+            },
+            MemoryAdmission::AdmitAlways,
+        );
+        assert!(!zero_nodes.would_admit(root, ResourcePressure::Nominal));
+        assert!(
+            zero_nodes
+                .prepare(&g, &tiny_spec(root), ResourcePressure::Nominal)
+                .is_err()
+        );
+
+        // Single-invocation quota must refuse both concurrent second prepare and replayed execute.
+        let mut one = InvocationQuotaLedger::new(
+            InvocationQuota {
+                max_invocations: 1,
+                max_total_nodes: 10,
+            },
+            MemoryAdmission::AdmitAlways,
+        );
+        let prepared = one.prepare(&g, &tiny_spec(root), ResourcePressure::Nominal)?;
+        assert!(
+            one.prepare(&g, &tiny_spec(root), ResourcePressure::Nominal)
+                .is_err()
+        );
+        let _ = one.execute_and_debit(&g, &prepared, TimestampNs(1))?;
+        assert!(
+            one.execute_and_debit(&g, &prepared, TimestampNs(2))
+                .is_err()
+        );
+        assert_eq!(one.reservations(root), 0);
+        Ok(())
+    }
 }

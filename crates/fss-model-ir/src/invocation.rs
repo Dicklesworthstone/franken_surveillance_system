@@ -282,7 +282,11 @@ pub fn prepare(
     }
     let mut bound = BTreeMap::new();
     for input in &spec.inputs {
-        bound.insert(input.name.clone(), input);
+        if bound.insert(input.name.clone(), input).is_some() {
+            return Err(InvocationError::InputBinding {
+                name: input.name.clone(),
+            });
+        }
     }
     for port in graph.inputs() {
         match bound.get(port.name()) {
@@ -353,6 +357,20 @@ pub fn execute_with_admission(
                 reason: format!("{e}"),
             },
         });
+    }
+    if graph.generation() != prepared.ir_generation {
+        return Err(InvocationError::StaleGeneration {
+            name: graph.id().to_owned(),
+            bound: prepared.ir_generation,
+            required: graph.generation(),
+        });
+    }
+    let current_ir_digest =
+        compute_model_ir_digest(graph).map_err(|e| InvocationError::Digest(format!("{e}")))?;
+    if current_ir_digest != prepared.ir_digest {
+        return Err(InvocationError::Digest(
+            "supplied ModelIrGraph digest does not match prepared invocation".to_owned(),
+        ));
     }
     let mut values: BTreeMap<String, ContentDigest> = BTreeMap::new();
     let mut declared_total: Option<u64> = Some(0);
@@ -522,4 +540,83 @@ fn topological(graph: &ModelIrGraph) -> Vec<&GraphNode> {
         }
     }
     ordered
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+    use crate::node::GraphNode;
+    use crate::op::OpCode;
+    use crate::port::TensorPort;
+    use fss_tensor::{DType, Shape};
+
+    fn graph_with_id(
+        id: &str,
+        gen_id: Generation,
+    ) -> Result<ModelIrGraph, Box<dyn std::error::Error>> {
+        let port = |name: &str| TensorPort::new(name, DType::F32, Shape::new([1])?, gen_id);
+        let n = GraphNode::new(
+            "n0",
+            OpCode::Relu,
+            "relu",
+            vec!["x".to_owned()],
+            vec!["y".to_owned()],
+            Default::default(),
+        )?;
+        Ok(ModelIrGraph::builder(id, gen_id)
+            .add_input(port("x")?)
+            .add_output(port("y")?)
+            .add_node(n)
+            .build()?)
+    }
+
+    #[test]
+    fn prepare_rejects_duplicate_inputs_and_execute_rejects_graph_substitution()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let g1 = graph_with_id("g:a", Generation::GENESIS)?;
+        let g2 = graph_with_id("g:b", Generation::GENESIS)?;
+        let dup_spec = ModelInvocationSpec {
+            model_root: ContentDigest::sha256(b"m"),
+            preprocess_generation: Generation::GENESIS,
+            calibration_generation: None,
+            inputs: vec![
+                InputBinding {
+                    name: "x".to_owned(),
+                    digest: ContentDigest::sha256(b"in1"),
+                    generation: Generation::GENESIS,
+                    declared_bytes: Some(4),
+                },
+                InputBinding {
+                    name: "x".to_owned(),
+                    digest: ContentDigest::sha256(b"in2"),
+                    generation: Generation::GENESIS,
+                    declared_bytes: Some(4),
+                },
+            ],
+            max_nodes: 8,
+        };
+        assert!(matches!(
+            prepare(&g1, &dup_spec),
+            Err(InvocationError::InputBinding { .. })
+        ));
+
+        let valid_spec = ModelInvocationSpec {
+            model_root: ContentDigest::sha256(b"m"),
+            preprocess_generation: Generation::GENESIS,
+            calibration_generation: None,
+            inputs: vec![InputBinding {
+                name: "x".to_owned(),
+                digest: ContentDigest::sha256(b"in1"),
+                generation: Generation::GENESIS,
+                declared_bytes: Some(4),
+            }],
+            max_nodes: 8,
+        };
+        let prepared = prepare(&g1, &valid_spec)?;
+        assert!(matches!(
+            execute(&g2, &prepared),
+            Err(InvocationError::Digest(_))
+        ));
+        Ok(())
+    }
 }

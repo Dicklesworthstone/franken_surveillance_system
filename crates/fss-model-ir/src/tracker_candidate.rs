@@ -1149,7 +1149,7 @@ pub fn greedy_canonical_match(
     min_iou_ppm: u32,
 ) -> Vec<(usize, usize, u32)> {
     let mut candidates = Vec::new();
-    for (ti, row) in iou_matrix.iter().enumerate() {
+    for (ti, row) in iou_matrix.iter().enumerate().take(track_ids.len()) {
         for (di, &iou) in row.iter().enumerate() {
             if iou >= min_iou_ppm {
                 candidates.push((ti, di, iou));
@@ -1251,6 +1251,7 @@ pub struct TrackerCandidateRunner {
     total_work_units: u64,
     last_receipt_digest: ContentDigest,
     idempotency: BTreeMap<u64, (ContentDigest, TrackerCandidateReceipt)>,
+    resumed_idempotency: BTreeMap<u64, (ContentDigest, ContentDigest)>,
     idempotency_order: Vec<u64>,
 }
 
@@ -1287,6 +1288,7 @@ impl TrackerCandidateRunner {
             total_work_units: 0,
             last_receipt_digest: ContentDigest::sha256(b"fss.tracker_candidate.genesis.v1"),
             idempotency: BTreeMap::new(),
+            resumed_idempotency: BTreeMap::new(),
             idempotency_order: Vec::new(),
         })
     }
@@ -1363,6 +1365,31 @@ impl TrackerCandidateRunner {
                 self.frames_replayed = self.frames_replayed.saturating_add(1);
                 let mut replayed = prev_rcpt.clone();
                 replayed.outcome = TrackerStepOutcome::IdempotentReplay;
+                return Ok(replayed);
+            }
+            return Err(TrackerError::IdempotencyConflict {
+                idempotency_key: det_rcpt.idempotency_key,
+            });
+        }
+        if let Some(&(prev_up, _)) = self.resumed_idempotency.get(&det_rcpt.idempotency_key) {
+            if prev_up == upstream_digest {
+                self.frames_replayed = self.frames_replayed.saturating_add(1);
+                let replayed = self.build_receipt(
+                    det_rcpt,
+                    upstream_digest,
+                    authority,
+                    TrackerStepOutcome::IdempotentReplay,
+                    Vec::new(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    input.pressure_rung,
+                    input.resource_pressure,
+                    KnowledgeState::Estimated,
+                    Completeness::Partial,
+                );
                 return Ok(replayed);
             }
             return Err(TrackerError::IdempotencyConflict {
@@ -1966,15 +1993,19 @@ impl TrackerCandidateRunner {
     /// Export a sealed canonical crash/restart checkpoint.
     #[must_use]
     pub fn export_checkpoint(&self) -> TrackerCandidateCheckpoint {
-        let idempotency_entries = self
-            .idempotency_order
-            .iter()
-            .filter_map(|k| {
-                self.idempotency
-                    .get(k)
-                    .map(|(up, rcpt)| (*k, *up, rcpt.receipt_digest()))
-            })
+        let mut merged: BTreeMap<u64, (ContentDigest, ContentDigest)> =
+            self.resumed_idempotency.clone();
+        for (&k, (up, rcpt)) in &self.idempotency {
+            merged.insert(k, (*up, rcpt.receipt_digest()));
+        }
+        let mut idempotency_entries: Vec<(u64, ContentDigest, ContentDigest)> = merged
+            .into_iter()
+            .map(|(k, (up, rcpt))| (k, up, rcpt))
             .collect();
+        if idempotency_entries.len() > MAX_TRACKER_IDEMPOTENCY_ENTRIES {
+            let drain_count = idempotency_entries.len() - MAX_TRACKER_IDEMPOTENCY_ENTRIES;
+            idempotency_entries.drain(..drain_count);
+        }
         TrackerCandidateCheckpoint {
             version: TRACKER_CHECKPOINT_VERSION,
             stream_id: self.stream_id,
@@ -2009,10 +2040,16 @@ impl TrackerCandidateRunner {
         checkpoint: &TrackerCandidateCheckpoint,
     ) -> Result<Self, TrackerError> {
         let mut runner = Self::new(stream_id, leased_generation, policy, authority)?;
-        if checkpoint.stream_id != stream_id
+        if checkpoint.version != TRACKER_CHECKPOINT_VERSION
+            || checkpoint.stream_id != stream_id
             || checkpoint.leased_generation != leased_generation
             || checkpoint.policy_digest != runner.policy_digest
             || checkpoint.contract_basis_digest != runner.policy.contract_basis_digest
+            || checkpoint.last_observed_at_ns.0 < 0
+            || checkpoint.last_receipt_digest.is_laboratory()
+            || checkpoint.next_track_id == 0
+            || checkpoint.active_tracks.len() > runner.policy.max_active_tracks
+            || checkpoint.idempotency_entries.len() > MAX_TRACKER_IDEMPOTENCY_ENTRIES
         {
             return Err(TrackerError::CheckpointMismatch);
         }
@@ -2021,7 +2058,31 @@ impl TrackerCandidateRunner {
         runner.last_observed_at_ns = checkpoint.last_observed_at_ns;
         runner.active_tracks.clear();
         for tr in &checkpoint.active_tracks {
-            runner.active_tracks.insert(tr.track_id, tr.clone());
+            if tr.track_id == 0
+                || tr.track_id >= checkpoint.next_track_id
+                || tr.state == TrackLifecycleState::Retired
+                || tr.last_score_ppm > SCORE_PPM_SCALE
+                || tr.bbox.x1 >= tr.bbox.x2
+                || tr.bbox.y1 >= tr.bbox.y2
+                || tr
+                    .last_mask_digest
+                    .is_some_and(ContentDigest::is_laboratory)
+                || runner
+                    .active_tracks
+                    .insert(tr.track_id, tr.clone())
+                    .is_some()
+            {
+                return Err(TrackerError::CheckpointMismatch);
+            }
+        }
+        runner.resumed_idempotency.clear();
+        for &(key, up, rcpt) in &checkpoint.idempotency_entries {
+            if up.is_laboratory()
+                || rcpt.is_laboratory()
+                || runner.resumed_idempotency.insert(key, (up, rcpt)).is_some()
+            {
+                return Err(TrackerError::CheckpointMismatch);
+            }
         }
         runner.frames_completed = checkpoint.frames_completed;
         runner.frames_primary_only = checkpoint.frames_primary_only;
@@ -2079,5 +2140,9 @@ mod tests {
         let greedy_sum: u64 = greedy.iter().map(|&(_, _, iou)| u64::from(iou)).sum();
         assert_eq!(greedy_sum, oracle_sum);
         assert_eq!(greedy.len(), oracle_pairs.len());
+
+        // Regression: iou_matrix with more rows than track_ids must not panic OOB.
+        let truncated = greedy_canonical_match(&[10, 20], &iou_matrix, 200_000);
+        assert_eq!(truncated.len(), 2);
     }
 }

@@ -291,7 +291,7 @@ impl QuantizedWeightTensor {
         let scale = if max_abs == 0.0 {
             1.0_f32
         } else {
-            (max_abs / 127.0) as f32
+            ((max_abs / 127.0) as f32).max(f32::MIN_POSITIVE)
         };
         let mut packed = Vec::with_capacity(n);
         for &v in values {
@@ -350,7 +350,7 @@ impl QuantizedWeightTensor {
                 if m == 0.0 {
                     1.0_f32
                 } else {
-                    (m / 127.0) as f32
+                    ((m / 127.0) as f32).max(f32::MIN_POSITIVE)
                 }
             })
             .collect();
@@ -403,7 +403,7 @@ impl QuantizedWeightTensor {
         let (scale, zp) = if span == 0.0 {
             (1.0_f32, 0_i32)
         } else {
-            let s = (span / 255.0) as f32;
+            let s = ((span / 255.0) as f32).max(f32::MIN_POSITIVE);
             let z = round_tie_away_i32(-min_v / f64::from(s)).clamp(0, 255);
             (s, z)
         };
@@ -461,7 +461,7 @@ impl QuantizedWeightTensor {
             let scale = if max_abs == 0.0 {
                 1.0_f32
             } else {
-                (max_abs / 7.0) as f32
+                ((max_abs / 7.0) as f32).max(f32::MIN_POSITIVE)
             };
             scales.push(scale);
             for &v in chunk {
@@ -672,7 +672,9 @@ pub fn quantized_matmul_f32_weight_only(
     n: usize,
     accumulator: AccumulatorDType,
 ) -> Result<Vec<f32>, QuantError> {
-    if m == 0 || k == 0 || n == 0 || lhs_f32.len() != m * k {
+    let lhs_elems = checked_num_elements(&[m, k])?;
+    let out_elems = checked_num_elements(&[m, n])?;
+    if lhs_f32.len() != lhs_elems {
         return Err(QuantError::InvalidShape(
             "lhs dimensions mismatch for quantized_matmul_f32_weight_only".to_owned(),
         ));
@@ -685,7 +687,7 @@ pub fn quantized_matmul_f32_weight_only(
     }
     validate_finite_f32("lhs", lhs_f32)?;
     let rhs_f32 = rhs_quant.dequantize_to_f32()?;
-    let mut out = vec![0.0_f32; m * n];
+    let mut out = vec![0.0_f32; out_elems];
     for row in 0..m {
         for col in 0..n {
             match accumulator {
@@ -1153,4 +1155,30 @@ fn compute_calibration_receipt_digest(r: &QuantizationCalibrationReceipt) -> Con
     }
     e.digest(r.rollback_root);
     ContentDigest::sha256(&e.finish())
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+
+    #[test]
+    fn subnormal_calibration_preserves_positive_scale_and_matmul_checks_overflow()
+    -> Result<(), QuantError> {
+        let tiny = [f32::from_bits(1), -f32::from_bits(1), 0.0, 0.0];
+        let qt = QuantizedWeightTensor::calibrate_symmetric_i8_per_tensor("t", vec![2, 2], &tiny)?;
+        qt.verify_integrity()?;
+        let qc =
+            QuantizedWeightTensor::calibrate_symmetric_i8_per_channel("c", vec![2, 2], 0, &tiny)?;
+        qc.verify_integrity()?;
+        let qa = QuantizedWeightTensor::calibrate_asymmetric_u8_per_tensor("a", vec![2, 2], &tiny)?;
+        qa.verify_integrity()?;
+        let qg = QuantizedWeightTensor::calibrate_groupwise_i4("g", vec![2, 2], 32, &tiny)?;
+        qg.verify_integrity()?;
+
+        // Checked overflow on m * k must return Err(InvalidShape) rather than panicking/wrapping.
+        let ovf =
+            quantized_matmul_f32_weight_only(&[1.0], usize::MAX, 2, &qt, 2, AccumulatorDType::F32);
+        assert!(matches!(ovf, Err(QuantError::InvalidShape(_))));
+        Ok(())
+    }
 }

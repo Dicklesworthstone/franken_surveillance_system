@@ -1122,19 +1122,21 @@ impl PerceptionEvalHarness {
     ) -> Result<bool, EvalError> {
         authority.validate_against(&self.policy)?;
         if self.state != EvalHarnessState::Collecting {
-            self.rejections_count += 1;
+            self.rejections_count = self.rejections_count.saturating_add(1);
             return Err(EvalError::InvalidLifecycleState(self.state));
         }
         if obs.clip_id.trim().is_empty()
+            || obs.clip_id != obs.clip_id.trim()
             || obs.clip_id.len() > MAX_EVAL_ID_BYTES
             || obs.session_id.trim().is_empty()
+            || obs.session_id != obs.session_id.trim()
             || obs.session_id.len() > MAX_EVAL_ID_BYTES
             || obs.predicted_score_ppm > SCORE_PPM_SCALE
             || obs.evaluated_at_ns.0 < 0
         {
-            self.rejections_count += 1;
+            self.rejections_count = self.rejections_count.saturating_add(1);
             return Err(EvalError::MalformedObservation(
-                "clip_id/session_id empty or overlong, score > 1_000_000, or negative timestamp",
+                "clip_id/session_id empty, padded, or overlong, score > 1_000_000, or negative timestamp",
             ));
         }
         if obs.scene_signature_digest.is_laboratory()
@@ -1142,30 +1144,30 @@ impl PerceptionEvalHarness {
             || obs.source_custody_root.is_laboratory()
             || obs.cascade_receipt_digest.is_laboratory()
         {
-            self.rejections_count += 1;
+            self.rejections_count = self.rejections_count.saturating_add(1);
             return Err(EvalError::LabDigestRefused);
         }
         if obs.split != DatasetSplit::HeldOutSealed {
-            self.rejections_count += 1;
+            self.rejections_count = self.rejections_count.saturating_add(1);
             return Err(EvalError::NonHeldOutClipRefused(obs.split));
         }
         if self.non_held_out_clips.contains(&obs.clip_id) {
-            self.rejections_count += 1;
+            self.rejections_count = self.rejections_count.saturating_add(1);
             return Err(EvalError::SplitLeakageDetected("clip_id_overlap"));
         }
         if self.non_held_out_sessions.contains(&obs.session_id) {
-            self.rejections_count += 1;
+            self.rejections_count = self.rejections_count.saturating_add(1);
             return Err(EvalError::SplitLeakageDetected("session_id_overlap"));
         }
         if self
             .non_held_out_scenes
             .contains(&obs.scene_signature_digest)
         {
-            self.rejections_count += 1;
+            self.rejections_count = self.rejections_count.saturating_add(1);
             return Err(EvalError::SplitLeakageDetected("scene_signature_overlap"));
         }
         if obs.score_space_digest != self.policy.score_space_digest {
-            self.rejections_count += 1;
+            self.rejections_count = self.rejections_count.saturating_add(1);
             return Err(EvalError::ScoreSpaceMismatch);
         }
         if let Some(existing) = self.observations.get(&obs.clip_id) {
@@ -1173,11 +1175,11 @@ impl PerceptionEvalHarness {
                 // Exact idempotent replay!
                 return Ok(false);
             }
-            self.rejections_count += 1;
+            self.rejections_count = self.rejections_count.saturating_add(1);
             return Err(EvalError::DuplicateClipConflict(obs.clip_id));
         }
         if self.observations.len() >= MAX_EVAL_CLIPS {
-            self.rejections_count += 1;
+            self.rejections_count = self.rejections_count.saturating_add(1);
             return Err(EvalError::MalformedObservation(
                 "campaign exceeds MAX_EVAL_CLIPS hard ceiling",
             ));
