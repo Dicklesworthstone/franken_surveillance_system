@@ -195,9 +195,12 @@ ALLOWED_STATIC_BROWSER_UI_EXTENSIONS = frozenset({".html", ".css", ".js", ".json
 # Inert test/schema/weight fixture files strictly confined under a `fixtures/` directory segment.
 ALLOWED_FIXTURE_EXTENSIONS = frozenset({".http", ".json", ".toml", ".txt", ".safetensors", ".bin", ".h264", ".h265", ".jpg", ".mjpeg"})
 
+FORBIDDEN_FOREIGN_LANGUAGE_IDENTS: frozenset[str] = frozenset(
+    c.replace("-", "_") for c in FORBIDDEN_FOREIGN_LANGUAGE_CRATES
+)
 FOREIGN_BINDING_RE = re.compile(
-    r"\b(?:use|extern\s+crate)\s+(?:::)?(?:\w+::)*("
-    + "|".join(re.escape(c.replace("-", "_")) for c in sorted(FORBIDDEN_FOREIGN_LANGUAGE_CRATES))
+    r"\b(?:use|extern\s+crate)\s+(?:::\s*)?(?:(?:r#)?\w+\s*::\s*)*(?:r#)?("
+    + "|".join(re.escape(c) for c in sorted(FORBIDDEN_FOREIGN_LANGUAGE_IDENTS))
     + r")\b"
 )
 
@@ -205,14 +208,14 @@ EXTERN_C_FFI_RE = re.compile(r'\bextern\s+"(?:C|C-unwind|system|stdcall|cdecl|fa
 LINK_ATTR_RE = re.compile(r"#\s*\[\s*link\s*\(")
 DYNAMIC_LOAD_RE = re.compile(r"\b(?:libloading|dlopen|dlopen2|LoadLibrary[AW]?|GetProcAddress)\b")
 FOREIGN_INTERPRETER_CMD_RE = re.compile(
-    r'Command::new\s*\(\s*"(?:python|python3|py|pip|pip3|node|nodejs|npm|npx|yarn|pnpm|bun|deno|'
+    r'Command\s*::\s*new\s*\(\s*(?:&\s*)?(?:r#*)?"(?:python|python3|py|pip|pip3|node|nodejs|npm|npx|yarn|pnpm|bun|deno|'
     r'java|javac|go|gcc|g\+\+|clang|clang\+\+|cc|c\+\+|cmake|make|sh|bash|zsh|dash|powershell|pwsh|cmd|'
     r'ffmpeg|ffprobe|onnxruntime|ruby|perl|php|lua)"'
 )
 BUILD_SCRIPT_FOREIGN_RE = re.compile(
-    r'(?:println!\s*\(\s*"cargo:(?:rustc-link-lib|rustc-link-search)'
-    r'|\bcc::Build\b|\bcmake::|\bbindgen::|\bpkg_config::|\bcxx_build::|\bautocxx_build::'
-    r'|\bautotools::|\breqwest::|\bureq::|\bcurl\b|\bdownload\b)'
+    r'(?:println!\s*\(\s*(?:r#*)?"cargo::?(?:rustc-link-lib|rustc-link-search)'
+    r'|\bcc\s*::\s*Build\b|\bcmake\s*::|\bbindgen\s*::|\bpkg_config\s*::|\bcxx_build\s*::|\bautocxx_build\s*::'
+    r'|\bautotools\s*::|\breqwest\s*::|\bureq\s*::|\bcurl\b|\bdownload\b)'
 )
 
 PINNED_NIGHTLY_RE = re.compile(r"^nightly-\d{4}-\d{2}-\d{2}$")
@@ -862,7 +865,9 @@ def run_negative_controls(findings: list[dict[str, Any]]) -> dict[str, Any]:
     for name, sample in controls:
         masked = mask_string_literals(sample)
         hit = bool(
-            FOREIGN_BINDING_RE.search(masked)
+            foreign_model_runtime_absence.find_crate_bindings(
+                masked, FORBIDDEN_FOREIGN_LANGUAGE_IDENTS, pre_cleaned=True
+            )
             or EXTERN_C_FFI_RE.search(sample)
             or LINK_ATTR_RE.search(sample)
             or DYNAMIC_LOAD_RE.search(masked)
@@ -905,18 +910,23 @@ def verify_production_source_and_controls(repo_root: Path, findings: list[dict[s
                     raw_full = p.read_text(encoding="utf-8", errors="replace")
                     prod_only = strip_rust_comments(strip_cfg_test_sections(raw_full))
                     masked = mask_string_literals(prod_only)
+                    extern_masked = foreign_model_runtime_absence.lex_rust(
+                        prod_only, mask_strings=True, preserve_extern=True
+                    )
 
-                    for m in FOREIGN_BINDING_RE.finditer(masked):
+                    for crate_ident in foreign_model_runtime_absence.find_crate_bindings(
+                        masked, FORBIDDEN_FOREIGN_LANGUAGE_IDENTS, pre_cleaned=True
+                    ):
                         _add_finding(
                             findings,
                             "ERR-DEP-INV-002-SRC-FOREIGN-BINDING-001",
                             rel,
-                            f"Production Rust source imports foreign language/FFI crate '{m.group(1)}'.",
-                            f"Remove foreign crate binding '{m.group(1)}' from {rel}.",
+                            f"Production Rust source imports foreign language/FFI crate '{crate_ident}'.",
+                            f"Remove foreign crate binding '{crate_ident}' from {rel}.",
                             expected="pure_rust_imports",
-                            actual=m.group(1),
+                            actual=crate_ident,
                         )
-                    if EXTERN_C_FFI_RE.search(prod_only):
+                    if EXTERN_C_FFI_RE.search(extern_masked):
                         _add_finding(
                             findings,
                             "ERR-DEP-INV-002-SRC-EXTERN-FFI-001",

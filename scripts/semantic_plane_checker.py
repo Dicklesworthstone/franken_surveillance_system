@@ -1040,13 +1040,21 @@ def _item_prefix(masked: str, pos: int) -> str:
 
 
 def _strip_leading_attributes(prefix: str) -> str:
-    """Strips zero or more leading Rust #[...] or #![...] attributes from a declaration prefix."""
+    """Strips zero or more leading Rust #[...] or #![...] attributes (including spaced `# [ ... ]`)."""
     s = prefix.lstrip()
-    while s.startswith("#[") or s.startswith("#!["):
-        bracket_start = 1 if s.startswith("#[") else 2
+    while s.startswith("#"):
+        j = 1
+        while j < len(s) and s[j].isspace():
+            j += 1
+        if j < len(s) and s[j] == "!":
+            j += 1
+            while j < len(s) and s[j].isspace():
+                j += 1
+        if j >= len(s) or s[j] != "[":
+            break
         depth = 0
         end = -1
-        for idx in range(bracket_start, len(s)):
+        for idx in range(j, len(s)):
             if s[idx] == "[":
                 depth += 1
             elif s[idx] == "]":

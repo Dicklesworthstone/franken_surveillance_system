@@ -132,37 +132,56 @@ FORBIDDEN_FEATURE_TOKENS = frozenset({
     "compio",
 })
 
+FORBIDDEN_ASYNC_SOURCE_IDENTS: frozenset[str] = frozenset({
+    "tokio",
+    "tokio_util",
+    "tokio_stream",
+    "async_std",
+    "async_io",
+    "async_executor",
+    "async_global_executor",
+    "smol",
+    "glommio",
+    "monoio",
+    "rayon",
+    "actix_rt",
+    "futures_executor",
+    "pollster",
+    "compio",
+    "embassy_executor",
+})
+
 SOURCE_FORBIDDEN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "forbidden_async_macro_attr",
-        re.compile(r"#\s*\[\s*(?:tokio|async_std|actix_rt|smol_potat|monoio|compio)::(?:main|test)\b"),
+        re.compile(r"#\s*\[\s*(?:tokio|async_std|actix_rt|smol_potat|monoio|compio)\s*::\s*(?:main|test)\b"),
     ),
     (
         "forbidden_async_import",
         re.compile(
-            r"\b(?:use|extern\s+crate)\s+(?:::)?(?:\w+::)*"
-            r"(?:tokio|tokio_util|tokio_stream|async_std|async_io|async_executor|async_global_executor"
-            r"|smol|glommio|monoio|rayon|actix_rt|futures_executor|pollster|compio|embassy_executor)\b"
+            r"\b(?:use|extern\s+crate)\s+(?:::\s*)?(?:(?:r#)?\w+\s*::\s*)*(?:r#)?("
+            + "|".join(re.escape(c) for c in sorted(FORBIDDEN_ASYNC_SOURCE_IDENTS))
+            + r")\b"
         ),
     ),
     (
         "forbidden_async_call",
         re.compile(
-            r"\b(?:tokio::(?:runtime|spawn|task|select|time|net|fs|io|sync|signal)|"
-            r"async_std::(?:task|net|fs|io|sync|runtime)|"
-            r"smol::(?:block_on|spawn|Timer|net|fs|io)|"
-            r"glommio::(?:LocalExecutor|LocalExecutorBuilder|spawn_local)|"
-            r"monoio::(?:RuntimeBuilder|start|spawn)|"
-            r"rayon::(?:spawn|scope|join|ThreadPoolBuilder)|"
-            r"futures_executor::block_on|"
-            r"pollster::block_on|"
-            r"compio::runtime::Runtime)\b"
+            r"\b(?:tokio\s*::\s*(?:runtime|spawn|task|select|time|net|fs|io|sync|signal)|"
+            r"async_std\s*::\s*(?:task|net|fs|io|sync|runtime)|"
+            r"smol\s*::\s*(?:block_on|spawn|Timer|net|fs|io)|"
+            r"glommio\s*::\s*(?:LocalExecutor|LocalExecutorBuilder|spawn_local)|"
+            r"monoio\s*::\s*(?:RuntimeBuilder|start|spawn)|"
+            r"rayon\s*::\s*(?:spawn|scope|join|ThreadPoolBuilder)|"
+            r"futures_executor\s*::\s*block_on|"
+            r"pollster\s*::\s*block_on|"
+            r"compio\s*::\s*runtime\s*::\s*Runtime)\b"
         ),
     ),
     (
         "forbidden_hidden_executor_cfg",
         re.compile(
-            r'#\s*\[\s*cfg\s*\([^)]*feature\s*=\s*"(?:tokio|tokio-[a-z0-9_-]*|async-std|smol|glommio|monoio|rayon|actix-rt|compio)"'
+            r'#\s*\[\s*cfg(?:_attr)?\s*\([^)]*feature\s*=\s*"(?:tokio|tokio-[a-z0-9_-]*|async-std|smol|glommio|monoio|rayon|actix-rt|compio)"'
         ),
     ),
 )
@@ -717,17 +736,31 @@ def verify_production_rust_sources(
         scan["rustProdFilesScanned"] += 1
         rel = rs.relative_to(repo_root).as_posix()
         raw = rs.read_text(encoding="utf-8", errors="replace")
-        stripped = _strip_rust_comments(raw)
-        masked = _mask_string_literals_preserve_cfg(stripped)
+        masked = foreign_model_runtime_absence.lex_rust(
+            raw, mask_strings=True, preserve_cfg=True
+        )
 
         if rel.startswith("crates/fss-runtime/src/"):
             scan["fssRuntimeFilesScanned"] += 1
-            if "asupersync" in stripped:
+            if "asupersync" in masked:
                 scan["asupersyncIntegrationDetected"] = True
-            if re.search(r"\bCx\b", stripped):
+            if re.search(r"\bCx\b", masked):
                 scan["cxAuthorityDetected"] = True
 
+        for crate_ident in foreign_model_runtime_absence.find_crate_bindings(
+            masked, FORBIDDEN_ASYNC_SOURCE_IDENTS, pre_cleaned=True
+        ):
+            _add_finding(
+                findings,
+                "ERR-DEP-INV-001-SOURCE-LEAK-001",
+                rel,
+                f"production Rust source binds forbidden async runtime crate {crate_ident!r}",
+                "Remove non-Asupersync runtime import, macro, call, or hidden executor cfg gate from production source.",
+            )
+
         for kind, pat in SOURCE_FORBIDDEN_PATTERNS:
+            if kind == "forbidden_async_import":
+                continue
             m = pat.search(masked)
             if m is not None:
                 code = (

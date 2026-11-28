@@ -90,9 +90,10 @@ RIVAL_ASYNC_RUNTIMES: frozenset[str] = frozenset(
         "embassy-executor",
     }
 )
+RIVAL_ASYNC_IDENTS: frozenset[str] = frozenset(c.replace("-", "_") for c in RIVAL_ASYNC_RUNTIMES)
 RIVAL_BINDING_RE = re.compile(
     r"\b(?:use|extern\s+crate)\s+(?:::\s*)?(?:(?:r#)?\w+\s*::\s*)*(?:r#)?("
-    + "|".join(re.escape(c.replace("-", "_")) for c in sorted(RIVAL_ASYNC_RUNTIMES))
+    + "|".join(re.escape(c) for c in sorted(RIVAL_ASYNC_IDENTS))
     + r")\b"
 )
 AMBIENT_CX_RE = re.compile(r"\bCx\s*::\s*current\s*\(")
@@ -281,9 +282,11 @@ def audit_asupersync_runtime_and_rivals(
     census["bootstrapBlockOnCxLookups"] = []
     for rel, txt in src_files:
         cleaned = _strip_comments_and_strings(txt)
-        for m in RIVAL_BINDING_RE.finditer(cleaned):
-            census["rivalBindingsFound"].append({"file": rel, "crate": m.group(1)})
-            _add_finding(findings, "ERR-DEP-F1-RIVAL-BINDING-001", rel, f"rival async runtime binding {m.group(1)!r} in production source", "Remove rival runtime import; use fss-runtime/asupersync")
+        for crate_ident in foreign_model_runtime_absence.find_crate_bindings(
+            cleaned, RIVAL_ASYNC_IDENTS, pre_cleaned=True
+        ):
+            census["rivalBindingsFound"].append({"file": rel, "crate": crate_ident})
+            _add_finding(findings, "ERR-DEP-F1-RIVAL-BINDING-001", rel, f"rival async runtime binding {crate_ident!r} in production source", "Remove rival runtime import; use fss-runtime/asupersync")
         if AMBIENT_CX_RE.search(cleaned):
             # Root CLI/reference `RuntimeBuilder::block_on` bootstraps call asupersync::Cx::current()
             # once to pass an explicit &cx into `run_owned_async`; fss-runtime and every core domain

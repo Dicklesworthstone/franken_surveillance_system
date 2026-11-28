@@ -1415,6 +1415,8 @@ pub type CommentInnocent = /* ModelOutput */ u32;
 pub type ArrowGeneric <F = fn() -> u8> = ModelOutput;
 pub type PreWhere<T> where T: Copy = ModelOutput;
 pub type r#RawAlias = VlmOutput;
+# [ doc(hidden) ] pub type SpacedOuterAttr = ModelOutput;
+pub mod spaced_inner { # ! [ allow(dead_code) ] pub type SpacedInnerAttr = VlmOutput; }
 fn rpit_return() ->
 impl Copy {
     type LocalInsideRpit = ModelOutput;
@@ -1432,6 +1434,8 @@ impl Copy {
         self.assertEqual(pub_aliases.get("ArrowGeneric"), "ModelOutput")
         self.assertEqual(pub_aliases.get("PreWhere"), "ModelOutput")
         self.assertEqual(pub_aliases.get("RawAlias"), "VlmOutput")
+        self.assertEqual(pub_aliases.get("SpacedOuterAttr"), "ModelOutput")
+        self.assertEqual(pub_aliases.get("SpacedInnerAttr"), "VlmOutput")
 
         all_aliases = extract_type_aliases(src, pub_only=False)
         self.assertNotIn("Error", all_aliases)

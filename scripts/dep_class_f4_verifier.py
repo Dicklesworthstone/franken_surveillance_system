@@ -96,13 +96,14 @@ FORBIDDEN_F4_CRATES = frozenset({
     "ncnn",
 })
 
+FORBIDDEN_F4_IDENTS: frozenset[str] = frozenset(c.replace("-", "_") for c in FORBIDDEN_F4_CRATES)
 FOREIGN_BINDING_RE = re.compile(
-    r"\b(?:use|extern\s+crate)\s+(?:::)?(?:\w+::)*("
-    + "|".join(re.escape(c.replace("-", "_")) for c in sorted(FORBIDDEN_F4_CRATES))
+    r"\b(?:use|extern\s+crate)\s+(?:::\s*)?(?:(?:r#)?\w+\s*::\s*)*(?:r#)?("
+    + "|".join(re.escape(c) for c in sorted(FORBIDDEN_F4_IDENTS))
     + r")\b"
 )
 FOREIGN_PROCESS_RE = re.compile(
-    r'Command::new\s*\(\s*"(?:ffmpeg|ffprobe|python|python3|node|onnxruntime|java)"'
+    r'Command\s*::\s*new\s*\(\s*(?:&\s*)?(?:r#*)?"(?:ffmpeg|ffprobe|python|python3|node|onnxruntime|java)"'
 )
 DYNAMIC_LOAD_RE = re.compile(r"\b(?:libloading|dlopen|LoadLibrary)\b")
 LAB_SYMBOLS_RE = re.compile(
@@ -111,7 +112,7 @@ LAB_SYMBOLS_RE = re.compile(
 )
 LAB_GATE_LINE_RE = re.compile(r'#\[cfg\(any\(feature = "lab-oracle", test\)\)\]')
 BUILD_FOREIGN_RE = re.compile(
-    r'(?:println!\s*\(\s*"cargo:(?:rustc-link-lib|rustc-link-search)|bindgen|pkg_config|cmake|autotools|download|reqwest|ureq|curl)'
+    r'(?:println!\s*\(\s*(?:r#*)?"cargo::?(?:rustc-link-lib|rustc-link-search)|bindgen|pkg_config|cmake|autotools|download|reqwest|ureq|curl)'
 )
 
 SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
@@ -647,9 +648,11 @@ def verify_cargo_closure_and_sources(
             rel = rs.relative_to(repo_root).as_posix()
             raw = rs.read_text(encoding="utf-8", errors="replace")
             masked = _mask_string_literals(_strip_rust_comments(raw))
-            for m in FOREIGN_BINDING_RE.finditer(masked):
+            for crate_ident in foreign_model_runtime_absence.find_crate_bindings(
+                masked, FORBIDDEN_F4_IDENTS, pre_cleaned=True
+            ):
                 _add_finding(findings, "ERR-DEP-F4-SOURCE-LEAK-001", rel,
-                             f"production source binds forbidden F4 crate {m.group(1)!r}",
+                             f"production source binds forbidden F4 crate {crate_ident!r}",
                              "Remove foreign oracle crate binding from production source.")
             if FOREIGN_PROCESS_RE.search(_strip_rust_comments(raw)):
                 _add_finding(findings, "ERR-DEP-F4-SOURCE-LEAK-001", rel,

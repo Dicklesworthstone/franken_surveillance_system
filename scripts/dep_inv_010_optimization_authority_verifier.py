@@ -137,12 +137,14 @@ PROD_OPT_BYPASS_PATTERNS: tuple[tuple[str, str, re.Pattern[str]], ...] = (
     (
         "ERR-DEP-INV-010-FFI-ACCEL-001",
         "dynamic_loading_or_extern_c",
-        re.compile(r'\b(?:libloading|dlopen|dlsym|LoadLibrary)\b|\bextern\s+"C"\s*\{'),
+        re.compile(
+            r'\b(?:libloading|dlopen|dlsym|LoadLibrary)\b|\bextern\s+"(?:C|C-unwind|system|stdcall|cdecl|fastcall)"\s*\{'
+        ),
     ),
 )
 
 BUILD_NATIVE_OPT_RE = re.compile(
-    r'(?:println!\s*\(\s*"cargo:(?:rustc-link-lib|rustc-link-search)|cc::Build|bindgen|pkg_config|cmake|autotools)'
+    r'(?:println!\s*\(\s*(?:r#*)?"cargo::?(?:rustc-link-lib|rustc-link-search)|cc\s*::\s*Build|bindgen|pkg_config|cmake|autotools)'
 )
 
 REQUIRED_COST_VECTOR_KEYS = frozenset({"latency_ms", "cpu_millis", "bytes", "accelerator_millis"})

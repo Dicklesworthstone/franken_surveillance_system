@@ -65,17 +65,27 @@ class TestDepClassF1Asupersync(unittest.TestCase):
             ('let c = \'"\'; use tokio::runtime::Runtime;\n', "ERR-DEP-F1-RIVAL-BINDING-001"),
             ('let s = "hello \\\nworld"; use :: tokio :: runtime::Runtime;\n', "ERR-DEP-F1-RIVAL-BINDING-001"),
             ('let r = r#"\\"#; use r#rayon::prelude::*;\n', "ERR-DEP-F1-RIVAL-BINDING-001"),
+            ('use {std::io, tokio::runtime::Runtime};\n', "ERR-DEP-F1-RIVAL-BINDING-001"),
+            ('use {{rayon}};\n', "ERR-DEP-F1-RIVAL-BINDING-001"),
+            ('#[cfg(any(test, unix))] mod backdoor { use tokio::runtime::Runtime; }\n', "ERR-DEP-F1-RIVAL-BINDING-001"),
             ('let url = "http://"; pub fn bad() { let _ = Cx :: current(); }\n', "ERR-DEP-F1-AMBIENT-CX-001"),
         ]
-        for idx, (src, expected_code) in enumerate(samples):
-            with self.subTest(case=idx, expected=expected_code):
-                flist: list[dict] = []
-                f1.audit_asupersync_runtime_and_rivals(
-                    REPO_ROOT,
-                    flist,
-                    injected_rust_source=(f"crates/fss-runtime/src/bypass_{idx}.rs", src),
-                )
-                self.assertIn(expected_code, [item["code"] for item in flist], flist)
+        with tempfile.TemporaryDirectory(prefix="dep-class-f1-bypass-") as td:
+            tmp_root = Path(td)
+            (tmp_root / "crates").mkdir()
+            stub_meta = {"packages": [{"name": "asupersync", "version": "0.1.0"}]}
+            stub_cargo = '[dependencies.asupersync]\nversion = "=0.1.0"\ndefault-features = false\n'
+            for idx, (src, expected_code) in enumerate(samples):
+                with self.subTest(case=idx, expected=expected_code):
+                    flist: list[dict] = []
+                    f1.audit_asupersync_runtime_and_rivals(
+                        tmp_root,
+                        flist,
+                        metadata=stub_meta,
+                        injected_runtime_cargo=stub_cargo,
+                        injected_rust_source=(f"crates/fss-runtime/src/bypass_{idx}.rs", src),
+                    )
+                    self.assertIn(expected_code, [item["code"] for item in flist], flist)
 
 
 if __name__ == "__main__":

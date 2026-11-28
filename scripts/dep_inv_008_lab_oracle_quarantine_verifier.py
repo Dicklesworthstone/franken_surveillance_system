@@ -114,22 +114,23 @@ FORBIDDEN_ORACLE_CRATES = frozenset({
 })
 
 FORBIDDEN_ORACLE_IDENTIFIERS = sorted(c.replace("-", "_") for c in FORBIDDEN_ORACLE_CRATES)
+FORBIDDEN_ORACLE_IDENT_SET: frozenset[str] = frozenset(FORBIDDEN_ORACLE_IDENTIFIERS)
 
 FOREIGN_BINDING_RE = re.compile(
-    r"\b(?:use|extern\s+crate)\s+(?:::)?(?:\w+::)*("
+    r"\b(?:use|extern\s+crate)\s+(?:::\s*)?(?:(?:r#)?\w+\s*::\s*)*(?:r#)?("
     + "|".join(re.escape(ident) for ident in FORBIDDEN_ORACLE_IDENTIFIERS)
     + r")\b"
 )
 
 HIDDEN_FALLBACK_PROCESS_RE = re.compile(
-    r'Command::new\s*\(\s*"(?:'
+    r'Command\s*::\s*new\s*\(\s*(?:&\s*)?(?:r#*)?"(?:'
     r"ffmpeg|ffprobe|python|python3|pip|pip3|conda|uv|node|java|"
     r"onnxruntime|tritonserver|torchserve|gst-launch|gst-launch-1\.0|"
     r'vlc|adb|scrcpy|playwright|chromium|chrome|firefox)"'
 )
 
 DYNAMIC_LOAD_RE = re.compile(r"\b(?:libloading|dlopen|dlsym|LoadLibrary|LoadLibraryW|LoadLibraryA)\b")
-EXTERN_C_FFI_RE = re.compile(r'\bextern\s+"C"\s*\{')
+EXTERN_C_FFI_RE = re.compile(r'\bextern\s+"(?:C|C-unwind|system|stdcall|cdecl|fastcall)"\s*\{')
 
 LAB_SYMBOLS_RE = re.compile(
     r"fss_runtime::lab\b|runtime::lab\b|\blab::|\bmod lab\b|"
@@ -142,7 +143,7 @@ LAB_EFFECT_ESCALATION_RE = re.compile(
 )
 
 BUILD_FOREIGN_RE = re.compile(
-    r'(?:println!\s*\(\s*"cargo:(?:rustc-link-lib|rustc-link-search)|bindgen|pkg_config|cmake|autotools|download|reqwest|ureq|curl)'
+    r'(?:println!\s*\(\s*(?:r#*)?"cargo::?(?:rustc-link-lib|rustc-link-search)|bindgen|pkg_config|cmake|autotools|download|reqwest|ureq|curl)'
 )
 
 SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
@@ -627,12 +628,14 @@ def verify_production_fallback_and_release_closure(
             stripped = _strip_rust_comments(raw)
             masked = _mask_string_literals_preserve_extern(stripped)
 
-            for m in FOREIGN_BINDING_RE.finditer(masked):
+            for crate_ident in foreign_model_runtime_absence.find_crate_bindings(
+                masked, FORBIDDEN_ORACLE_IDENT_SET, pre_cleaned=True
+            ):
                 _add_finding(
                     findings,
                     "ERR-DEP-INV-008-HIDDEN-FALLBACK-001",
                     rel,
-                    f"production source binds forbidden oracle crate {m.group(1)!r}",
+                    f"production source binds forbidden oracle crate {crate_ident!r}",
                     "Remove foreign oracle crate binding from production source.",
                 )
             m_proc = HIDDEN_FALLBACK_PROCESS_RE.search(stripped)

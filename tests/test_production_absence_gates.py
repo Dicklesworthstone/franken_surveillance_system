@@ -382,6 +382,92 @@ class ForeignModelRuntimeAbsenceGateTests(unittest.TestCase):
         self.assertNotIn("mod one_line", stripped)
         self.assertEqual(stripped.count("\n"), cfg_test_src.count("\n"))
 
+    def test_round2_cfg_any_fail_closed_spaced_attrs_and_verifier_regexes(self) -> None:
+        # 1. #[cfg(any(test, ...))], #[cfg(all(not(test), ...))], and quoted "test" inside feature values
+        #    MUST NEVER match _CFG_TEST_ATTR_RE or be stripped (fail closed!).
+        for fail_closed_attr in (
+            "#[cfg(any(test, unix))]",
+            "#[cfg(any(unix, test))]",
+            "#[cfg(all(not(test), unix))]",
+            '#[cfg(all(feature = "foo, test, bar", unix))]',
+            "#[cfg(all(test_only, unix))]",
+        ):
+            self.assertIsNone(
+                fmra._CFG_TEST_ATTR_RE.fullmatch(fail_closed_attr),
+                f"{fail_closed_attr} must not match _CFG_TEST_ATTR_RE",
+            )
+
+        for test_only_attr in (
+            "#[cfg(test)]",
+            "# [ cfg ( test ) ]",
+            "#[cfg(all(test))]",
+            "#[cfg(all(unix, test))]",
+            '#[cfg(all(feature = "foo", test))]',
+        ):
+            self.assertIsNotNone(
+                fmra._CFG_TEST_ATTR_RE.fullmatch(test_only_attr),
+                f"{test_only_attr} should match _CFG_TEST_ATTR_RE",
+            )
+
+        mixed_src = (
+            "#[cfg(any(test, unix))]\n"
+            "mod backdoor { use tokio::runtime::Runtime; }\n"
+            "#[cfg(all(unix, test))]\n"
+            "# [ allow(dead_code) ]\n"
+            "mod real_tests { fn helper() {} }\n"
+            "pub fn live() {}\n"
+        )
+        stripped = fmra.strip_cfg_test_sections(mixed_src)
+        self.assertIn("mod backdoor", stripped)
+        self.assertIn("use tokio::runtime::Runtime;", stripped)
+        self.assertNotIn("mod real_tests", stripped)
+        self.assertIn("pub fn live()", stripped)
+        self.assertEqual(stripped.count("\n"), mixed_src.count("\n"))
+
+        # 2. Spaced `# [ cfg(...) ]` / `# ! [ cfg_attr(...) ]` preserve cfg strings.
+        spaced_cfg = (
+            '# [ cfg(feature = "tokio") ]\n'
+            '# ! [ cfg_attr(feature = "rayon", allow(dead_code)) ]\n'
+            'const NORMAL: &str = "tokio";\n'
+        )
+        lexed_cfg = fmra.lex_rust(spaced_cfg, mask_strings=True, preserve_cfg=True)
+        self.assertIn('feature = "tokio"', lexed_cfg)
+        self.assertIn('feature = "rayon"', lexed_cfg)
+        self.assertNotIn('NORMAL: &str = "tokio"', lexed_cfg)
+
+        # 3. Generalized find_crate_bindings + hardened verifier patterns across F4/INV-001/002/008/010.
+        import dep_class_f4_verifier as f4
+        import dep_inv_001_async_semantics_verifier as inv1
+        import dep_inv_002_one_shipping_language_verifier as inv2
+        import dep_inv_008_lab_oracle_quarantine_verifier as inv8
+        import dep_inv_010_optimization_authority_verifier as inv10
+
+        self.assertEqual(
+            fmra.find_crate_bindings("use {std::io, tokio::runtime::Runtime}; use {{rayon}};", inv1.FORBIDDEN_ASYNC_SOURCE_IDENTS),
+            ["tokio", "rayon"],
+        )
+        self.assertEqual(
+            fmra.find_crate_bindings("use {std::{fmt}, ::{r#ort}};", f4.FORBIDDEN_F4_IDENTS),
+            ["ort"],
+        )
+        self.assertIsNotNone(f4.FOREIGN_PROCESS_RE.search('Command :: new(&r#"ffmpeg"#)'))
+        self.assertIsNotNone(f4.BUILD_FOREIGN_RE.search('println!(r#"cargo::rustc-link-lib=onnxruntime"#);'))
+        self.assertIsNotNone(inv2.FOREIGN_INTERPRETER_CMD_RE.search('Command :: new(&"python3")'))
+        self.assertIsNotNone(inv2.BUILD_SCRIPT_FOREIGN_RE.search('println!("cargo::rustc-link-lib=avcodec");'))
+        self.assertIsNotNone(inv8.HIDDEN_FALLBACK_PROCESS_RE.search('Command :: new(&"ffprobe")'))
+        self.assertIsNotNone(inv8.EXTERN_C_FFI_RE.search('extern "C-unwind" { fn f(); }'))
+        self.assertIsNotNone(inv8.BUILD_FOREIGN_RE.search('println!("cargo::rustc-link-search=/tmp");'))
+        self.assertIsNotNone(inv10.BUILD_NATIVE_OPT_RE.search('println!(r#"cargo::rustc-link-lib=mkl"#);'))
+        self.assertTrue(
+            any(pat.search('extern "system" { fn x(); }') for _, _, pat in inv10.PROD_OPT_BYPASS_PATTERNS)
+        )
+        self.assertTrue(
+            any(pat.search("# [ tokio :: main ] fn main() {}") for _, pat in inv1.SOURCE_FORBIDDEN_PATTERNS)
+        )
+        self.assertTrue(
+            any(pat.search("tokio :: spawn(async {})") for _, pat in inv1.SOURCE_FORBIDDEN_PATTERNS)
+        )
+
     def test_live_repo_passes(self) -> None:
         fmra.REPO = REPO_ROOT
         fmra.VIOLATIONS.clear()

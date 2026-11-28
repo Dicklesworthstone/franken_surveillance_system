@@ -20,6 +20,7 @@ by construction: paths, crate names, and rule ids only.
 
 from __future__ import annotations
 
+import functools
 import json
 import re
 import sys
@@ -59,17 +60,18 @@ _LEADING_IDENT_RE = re.compile(r"^\s*(?:::\s*)?(?:r#)?([A-Za-z_][A-Za-z0-9_]*)\b
 _RUST_LEX_TOKEN_RE = re.compile(
     r"//[^\n]*"
     r"|/\*"
-    r"|(?<![A-Za-z0-9_])(?:[bc]?r)(#*)(?=\")"
-    r"|(?<![A-Za-z0-9_])[bc]\"(?:[^\"\\]|\\[\s\S])*\""
-    r"|\"(?:[^\"\\]|\\[\s\S])*\""
+    r"|\b[bc]?r(#*)(?=\")"
+    r"|\b[bc]\"[^\"\\]*(?:\\[\s\S][^\"\\]*)*\""
+    r"|\"[^\"\\]*(?:\\[\s\S][^\"\\]*)*\""
     r"|'(?:\\(?:u\{[^}\n]*\}|x[0-9A-Fa-f]{2}|[^\n])|[^'\\\n])'"
 )
 
 
 _ATTR_IDENT_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)")
 _EXTERN_TAIL_RE = re.compile(r"\bextern$")
+_CFG_NON_PAREN = r'(?:[^()"]|"(?:[^"\\]|\\.)*")*'
 _CFG_TEST_ATTR_RE = re.compile(
-    r"#\[\s*cfg\s*\(\s*(?:test|any\s*\(\s*test\b[^)]*)\s*\)\s*\]"
+    rf"#\s*\[\s*cfg\s*\(\s*(?:test|all\s*\(\s*(?:{_CFG_NON_PAREN},\s*)?test\s*(?:,{_CFG_NON_PAREN})?\))\s*\)\s*\]"
 )
 
 
@@ -84,17 +86,22 @@ def _advance_cfg_attr_state(
     n = len(chunk)
     while i < n:
         if attr_depth == 0:
-            if chunk[i : i + 2] == "#[":
+            nxt = chunk.find("#", i)
+            if nxt == -1:
+                return 0, False, False
+            i = nxt
+            j = i + 1
+            while j < n and chunk[j].isspace():
+                j += 1
+            if j < n and chunk[j] == "!":
+                j += 1
+                while j < n and chunk[j].isspace():
+                    j += 1
+            if j < n and chunk[j] == "[":
                 attr_depth = 1
                 awaiting_head = True
                 in_cfg_attr = False
-                i += 2
-                continue
-            if chunk[i : i + 3] == "#![":
-                attr_depth = 1
-                awaiting_head = True
-                in_cfg_attr = False
-                i += 3
+                i = j + 1
                 continue
             i += 1
             continue
@@ -221,14 +228,17 @@ def _lex_rust(text: str, *, mask_strings: bool) -> str:
 
 def _mask_rust_exact_offsets(text: str) -> str:
     """Replace Rust comments and string/char literals with spaces at exact offsets."""
-    chars = list(text)
+    out: list[str] = []
     n = len(text)
     pos = 0
     while pos < n:
         m = _RUST_LEX_TOKEN_RE.search(text, pos)
         if m is None:
+            out.append(text[pos:])
             break
         start, end = m.span()
+        if start > pos:
+            out.append(text[pos:start])
         tok = m.group(0)
         if tok.startswith("//"):
             span_end = end
@@ -254,18 +264,23 @@ def _mask_rust_exact_offsets(text: str) -> str:
             span_end = n if end_idx == -1 else end_idx + len(closer)
         else:
             span_end = end
-        for k in range(start, span_end):
-            if chars[k] != "\n":
-                chars[k] = " "
+        span = text[start:span_end]
+        if "\n" in span:
+            out.append("\n".join(" " * len(part) for part in span.split("\n")))
+        else:
+            out.append(" " * (span_end - start))
         pos = span_end
-    return "".join(chars)
+    return "".join(out)
 
 
 def strip_cfg_test_sections(text: str) -> str:
-    """Remove `#[cfg(test)]` / `#[cfg(any(test, ...))]` items using comment/string-masked brace matching.
+    """Remove strictly test-only `#[cfg(test)]` / `#[cfg(all(..., test, ...))]` items
+    using comment/string-masked brace matching.
 
-    Immune to `#[cfg(test)]` inside block comments/strings, unmatched `{`/`}` inside
-    strings/comments inside a test module, and single-line `#[cfg(test)] mod t {} pub fn bad()`.
+    Intentionally fails closed on `#[cfg(any(test, ...))]` (which compiles into production
+    binaries whenever another predicate holds), and resists `#[cfg(test)]` inside block
+    comments/strings, unmatched `{`/`}` inside strings/comments inside a test module,
+    spaced `# [ ... ]` attributes, and single-line `#[cfg(test)] mod t {} pub fn bad()`.
     """
     if "cfg" not in text:
         return text
@@ -284,17 +299,21 @@ def strip_cfg_test_sections(text: str) -> str:
         while j < n:
             while j < n and masked[j].isspace():
                 j += 1
-            if j + 1 < n and masked[j : j + 2] == "#[":
-                b_depth = 1
-                j += 2
-                while j < n and b_depth > 0:
-                    if masked[j] == "[":
-                        b_depth += 1
-                    elif masked[j] == "]":
-                        b_depth -= 1
-                    j += 1
-            else:
-                break
+            if j < n and masked[j] == "#":
+                k = j + 1
+                while k < n and masked[k].isspace():
+                    k += 1
+                if k < n and masked[k] == "[":
+                    b_depth = 1
+                    j = k + 1
+                    while j < n and b_depth > 0:
+                        if masked[j] == "[":
+                            b_depth += 1
+                        elif masked[j] == "]":
+                            b_depth -= 1
+                        j += 1
+                    continue
+            break
         depth = 0
         found_brace = False
         while j < n:
@@ -317,13 +336,30 @@ def strip_cfg_test_sections(text: str) -> str:
     return "".join(out)
 
 
-def find_foreign_bindings(text: str, *, pre_cleaned: bool = False) -> list[str]:
-    """Return every foreign runtime crate identifier bound via `use` or `extern crate`,
-    including raw identifiers (`r#ort`), spaced paths (`use :: ort::Session;`), and
-    arbitrarily nested root brace groups (`use {std::{io}, ort};`, `use {{ort}};`,
-    `use {::{tch}};`)."""
-    cleaned = text if pre_cleaned else _lex_rust(text, mask_strings=True)
-    hits: list[str] = [m.group(1) for m in FOREIGN_BINDING_CONSTRUCT.finditer(cleaned)]
+@functools.lru_cache(maxsize=64)
+def _compile_crate_binding_re(sorted_idents: tuple[str, ...]) -> re.Pattern[str]:
+    return re.compile(
+        r"\b(?:use|extern\s+crate)\s+(?:::\s*)?(?:(?:r#)?\w+\s*::\s*)*(?:r#)?("
+        + "|".join(re.escape(c) for c in sorted_idents)
+        + r")\b"
+    )
+
+
+def find_crate_bindings(
+    text: str,
+    crate_idents: set[str] | frozenset[str],
+    *,
+    pre_cleaned: bool = False,
+) -> list[str]:
+    """Return every crate identifier in `crate_idents` bound via `use` or `extern crate`,
+    including raw identifiers (`r#foo`), spaced paths (`use :: foo :: Bar;`), and
+    arbitrarily nested root brace groups (`use {std::{io}, foo};`, `use {{foo}};`,
+    `use {::{r#foo}};`)."""
+    if not crate_idents:
+        return []
+    cleaned = text if pre_cleaned else lex_rust(text, mask_strings=True)
+    binding_re = _compile_crate_binding_re(tuple(sorted(crate_idents)))
+    hits: list[str] = [m.group(1) for m in binding_re.finditer(cleaned)]
     n = len(cleaned)
     for m in _ROOT_GROUPED_USE_RE.finditer(cleaned):
         i = m.end()
@@ -339,7 +375,7 @@ def find_foreign_bindings(text: str, *, pre_cleaned: bool = False) -> list[str]:
                         seg_start = i + 1
                     else:
                         seg_match = _LEADING_IDENT_RE.match(seg)
-                        if seg_match and seg_match.group(1) in _FOREIGN_CRATE_SET:
+                        if seg_match and seg_match.group(1) in crate_idents:
                             hits.append(seg_match.group(1))
                         root_scope.append(False)
                 else:
@@ -347,18 +383,26 @@ def find_foreign_bindings(text: str, *, pre_cleaned: bool = False) -> list[str]:
             elif ch == "}":
                 if root_scope[-1]:
                     seg_match = _LEADING_IDENT_RE.match(cleaned[seg_start:i])
-                    if seg_match and seg_match.group(1) in _FOREIGN_CRATE_SET:
+                    if seg_match and seg_match.group(1) in crate_idents:
                         hits.append(seg_match.group(1))
                 root_scope.pop()
                 if root_scope and root_scope[-1]:
                     seg_start = i + 1
             elif ch == "," and root_scope[-1]:
                 seg_match = _LEADING_IDENT_RE.match(cleaned[seg_start:i])
-                if seg_match and seg_match.group(1) in _FOREIGN_CRATE_SET:
+                if seg_match and seg_match.group(1) in crate_idents:
                     hits.append(seg_match.group(1))
                 seg_start = i + 1
             i += 1
     return hits
+
+
+def find_foreign_bindings(text: str, *, pre_cleaned: bool = False) -> list[str]:
+    """Return every foreign runtime crate identifier bound via `use` or `extern crate`,
+    including raw identifiers (`r#ort`), spaced paths (`use :: ort::Session;`), and
+    arbitrarily nested root brace groups (`use {std::{io}, ort};`, `use {{ort}};`,
+    `use {::{tch}};`)."""
+    return find_crate_bindings(text, _FOREIGN_CRATE_SET, pre_cleaned=pre_cleaned)
 
 FOREIGN_PROCESS = re.compile(
     r"\bCommand\s*::\s*new\s*\(\s*(?:[&(]\s*)*(?:r#*)?\""

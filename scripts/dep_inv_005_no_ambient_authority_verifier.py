@@ -626,7 +626,7 @@ def _collect_cfg_test_only_module_files(src_dir: Path) -> set[Path]:
             if m:
                 mod_name = m.group(1)
                 is_cfg_test = any(
-                    a.startswith("#[cfg(test)]") or a.startswith("#[cfg(any(test,")
+                    bool(foreign_model_runtime_absence._CFG_TEST_ATTR_RE.fullmatch(a))
                     for a in attrs
                 )
                 if rs.name in {"lib.rs", "main.rs", "mod.rs"}:
