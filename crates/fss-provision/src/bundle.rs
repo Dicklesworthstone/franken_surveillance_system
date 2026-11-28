@@ -19,6 +19,13 @@ use fss_core::{
 
 use crate::family::CameraFamily;
 
+/// Maximum number of components admitted in one canonical [`AgentBundle`].
+pub const MAX_BUNDLE_COMPONENTS: usize = 256;
+
+fn is_latest_generation(generation: &str) -> bool {
+    generation.trim().eq_ignore_ascii_case("latest")
+}
+
 /// The kind of software a bundle component provides.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 #[repr(u8)]
@@ -275,8 +282,17 @@ impl CanonicalEncode for AgentBundle {
 impl CanonicalDecode for AgentBundle {
     fn decode_canonical(decoder: &mut CanonicalDecoder<'_>) -> Result<Self, ContractError> {
         let generation = decoder.text()?.to_owned();
-        let count = decoder.u32()?;
-        let mut components = Vec::with_capacity(count as usize);
+        if generation.trim().is_empty() || is_latest_generation(&generation) {
+            return Err(ContractError::InvalidIdentifier);
+        }
+        let count = decoder.u32()? as usize;
+        if count == 0 {
+            return Err(ContractError::InvalidIdentifier);
+        }
+        if count > MAX_BUNDLE_COMPONENTS {
+            return Err(ContractError::CountBoundExceeded);
+        }
+        let mut components: Vec<BundleComponent> = Vec::with_capacity(count);
         for _ in 0..count {
             let row = decoder.bytes()?;
             let mut row_decoder = CanonicalDecoder::new(row);
@@ -285,10 +301,15 @@ impl CanonicalDecode for AgentBundle {
             let content_digest = row_decoder.digest()?;
             let size_bytes = row_decoder.u64()?;
             row_decoder.ensure_finished()?;
-            components.push(
+            let component =
                 BundleComponent::new_with_digest(kind, name, content_digest, size_bytes)
-                    .map_err(|_| ContractError::InvalidIdentifier)?,
-            );
+                    .map_err(|_| ContractError::InvalidIdentifier)?;
+            if let Some(prev) = components.last()
+                && (prev.kind(), prev.name()) >= (component.kind(), component.name())
+            {
+                return Err(ContractError::NonCanonicalOrdering);
+            }
+            components.push(component);
         }
         let root = decoder.digest()?;
         decoder.ensure_finished()?;
@@ -315,10 +336,10 @@ impl AgentBundleBuilder {
     /// Starts a builder for one agent generation (never `latest`/empty).
     pub fn new(generation: impl Into<String>) -> Result<Self, BundleError> {
         let generation = generation.into();
-        if generation.is_empty() {
+        if generation.trim().is_empty() {
             return Err(BundleError::EmptyGeneration);
         }
-        if generation == "latest" {
+        if is_latest_generation(&generation) {
             return Err(BundleError::LatestGeneration);
         }
         Ok(Self {
@@ -539,5 +560,63 @@ mod tests {
                 ComponentKind::Tailscaled
             ]
         );
+    }
+
+    #[test]
+    fn decode_canonical_enforces_count_bound_generation_and_canonical_order() {
+        // 1. Crafted huge component count must fail with CountBoundExceeded, never OOM.
+        let mut huge = CanonicalEncoder::new();
+        huge.text("fss-agent/1");
+        huge.u32(u32::MAX);
+        assert_eq!(
+            AgentBundle::from_canonical_bytes(&huge.finish()),
+            Err(ContractError::CountBoundExceeded)
+        );
+
+        // 2. Crafted zero-component or "Latest" generation bundle with valid root is refused.
+        let mut zero_enc = CanonicalEncoder::new();
+        zero_enc.text("fss-agent/1");
+        zero_enc.u32(0);
+        let zero_root = ContentDigest::sha256(&zero_enc.finish());
+        let mut zero_wire = CanonicalEncoder::new();
+        zero_wire.text("fss-agent/1");
+        zero_wire.u32(0);
+        zero_wire.digest(zero_root);
+        assert_eq!(
+            AgentBundle::from_canonical_bytes(&zero_wire.finish()),
+            Err(ContractError::InvalidIdentifier)
+        );
+
+        assert!(matches!(
+            AgentBundleBuilder::new(" Latest "),
+            Err(BundleError::LatestGeneration)
+        ));
+
+        // 3. Duplicate or unsorted components with matching root are refused.
+        let Ok(comp_a) = BundleComponent::new(ComponentKind::RustAgent, "a", b"bytes-a") else {
+            return;
+        };
+        let Ok(comp_b) = BundleComponent::new(ComponentKind::BaseFirmware, "b", b"bytes-b") else {
+            return;
+        };
+        for pair in [(&comp_a, &comp_b), (&comp_a, &comp_a)] {
+            let mut body = CanonicalEncoder::new();
+            body.text("fss-agent/1");
+            body.u32(2);
+            body.bytes(&pair.0.manifest_row());
+            body.bytes(&pair.1.manifest_row());
+            let root = ContentDigest::sha256(&body.finish());
+
+            let mut wire = CanonicalEncoder::new();
+            wire.text("fss-agent/1");
+            wire.u32(2);
+            wire.bytes(&pair.0.manifest_row());
+            wire.bytes(&pair.1.manifest_row());
+            wire.digest(root);
+            assert_eq!(
+                AgentBundle::from_canonical_bytes(&wire.finish()),
+                Err(ContractError::NonCanonicalOrdering)
+            );
+        }
     }
 }

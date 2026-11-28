@@ -418,8 +418,12 @@ impl OnboardingPlanner {
 
         for prerequisite in recipe.prerequisites() {
             let satisfied = match prerequisite {
-                Prerequisite::SnPrefix => observation.sn_prefix().is_some(),
-                Prerequisite::FirmwareVersion => observation.firmware_version().is_some(),
+                Prerequisite::SnPrefix => observation
+                    .sn_prefix()
+                    .is_some_and(|s| !s.trim().is_empty()),
+                Prerequisite::FirmwareVersion => observation
+                    .firmware_version()
+                    .is_some_and(|s| !s.trim().is_empty()),
                 Prerequisite::WebUpdateEndpoint => observation.web_update_reachable(),
                 Prerequisite::LocalKey => observation.local_key_available(),
                 // Satisfied by the pairing step itself; the owner is present.
@@ -621,5 +625,25 @@ mod tests {
         };
         assert_eq!(plan_a.plan_digest(), plan_b.plan_digest());
         assert_ne!(plan_a.plan_digest(), plan_c.plan_digest());
+    }
+
+    #[test]
+    fn blank_sn_prefix_or_firmware_version_does_not_satisfy_prerequisites() {
+        let blank_sn = CameraObservation::for_family(CameraFamily::Yi)
+            .with_sn_prefix("   ")
+            .with_firmware_version("2.1.0");
+        assert_eq!(
+            planner().plan(&blank_sn),
+            Err(ProvisionError::MissingPrerequisite(Prerequisite::SnPrefix))
+        );
+        let blank_fw = CameraObservation::for_family(CameraFamily::Yi)
+            .with_sn_prefix("SN-1")
+            .with_firmware_version("");
+        assert_eq!(
+            planner().plan(&blank_fw),
+            Err(ProvisionError::MissingPrerequisite(
+                Prerequisite::FirmwareVersion
+            ))
+        );
     }
 }

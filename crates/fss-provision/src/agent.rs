@@ -30,6 +30,9 @@ use fss_core::{
 
 use crate::family::CameraFamily;
 
+/// Maximum number of endpoints admitted in one canonical [`CameraAgentReport`].
+pub const MAX_REPORT_ENDPOINTS: usize = 64;
+
 /// Health of the on-camera agent process.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 #[repr(u8)]
@@ -239,7 +242,7 @@ impl StandardsEndpoint {
         if !Self::PROTOCOLS.contains(&protocol) {
             return Err(AgentError::BadEndpointProtocol(protocol.to_owned()));
         }
-        if uri.is_empty() {
+        if uri.trim().is_empty() {
             return Err(AgentError::EmptyEndpointUri);
         }
         Ok(Self { protocol, uri })
@@ -298,10 +301,10 @@ impl CameraAgentReport {
         coverage: AgentCoverageState,
     ) -> Result<Self, AgentError> {
         let agent_generation = agent_generation.into();
-        if agent_generation.is_empty() {
+        if agent_generation.trim().is_empty() {
             return Err(AgentError::EmptyGeneration);
         }
-        if agent_generation == "latest" {
+        if agent_generation.trim().eq_ignore_ascii_case("latest") {
             return Err(AgentError::LatestGeneration);
         }
         if endpoints.is_empty() {
@@ -430,8 +433,14 @@ impl CanonicalDecode for CameraAgentReport {
         let agent_generation = decoder.text()?.to_owned();
         let health = AgentHealth::decode_canonical(decoder)?;
         let tailnet_status = TailnetStatus::decode_canonical(decoder)?;
-        let count = decoder.u32()?;
-        let mut endpoints = Vec::with_capacity(count as usize);
+        let count = decoder.u32()? as usize;
+        if count == 0 {
+            return Err(ContractError::InvalidIdentifier);
+        }
+        if count > MAX_REPORT_ENDPOINTS {
+            return Err(ContractError::CountBoundExceeded);
+        }
+        let mut endpoints = Vec::with_capacity(count);
         for _ in 0..count {
             let row = decoder.bytes()?;
             let mut row_decoder = CanonicalDecoder::new(row);
@@ -612,10 +621,12 @@ impl HeartbeatTracker {
     pub fn note_beat(&mut self, heartbeat: &AgentHeartbeat) -> LivenessTransition {
         let sequence = heartbeat.sequence();
         let prev = self.last_sequence;
+        let restored = self.liveness != Liveness::Live;
         self.last_sequence = Some(sequence);
         self.last_coverage = heartbeat.coverage();
-        self.seen += 1;
+        self.seen = self.seen.saturating_add(1);
         self.missed = 0;
+        self.liveness = Liveness::Live;
         match prev {
             Some(p) if p == sequence => LivenessTransition::DuplicateSequence { sequence },
             Some(p) if p > sequence => LivenessTransition::SequenceReset {
@@ -623,8 +634,6 @@ impl HeartbeatTracker {
                 to: sequence,
             },
             _ => {
-                let restored = self.liveness != Liveness::Live;
-                self.liveness = Liveness::Live;
                 if restored {
                     LivenessTransition::Restored
                 } else {
@@ -639,7 +648,7 @@ impl HeartbeatTracker {
         if self.liveness == Liveness::Dark {
             return LivenessTransition::Steady;
         }
-        self.missed += 1;
+        self.missed = self.missed.saturating_add(1);
         if self.missed >= self.grace {
             self.liveness = Liveness::Dark;
             LivenessTransition::WentDark
@@ -826,5 +835,59 @@ mod tests {
         );
         let reset = tracker.note_beat(&AgentHeartbeat::new(digest, 0, AgentCoverageState::Silent));
         assert_eq!(reset, LivenessTransition::SequenceReset { from: 1, to: 0 });
+    }
+
+    #[test]
+    fn tracker_reboot_from_dark_restores_live_state() {
+        let digest = ContentDigest::sha256(b"report");
+        let mut tracker = HeartbeatTracker::new(2);
+        let _ = tracker.note_beat(&AgentHeartbeat::new(
+            digest,
+            50,
+            AgentCoverageState::Observable,
+        ));
+        assert_eq!(
+            tracker.note_interval_elapsed(),
+            LivenessTransition::WentSilent
+        );
+        assert_eq!(
+            tracker.note_interval_elapsed(),
+            LivenessTransition::WentDark
+        );
+        assert_eq!(tracker.liveness(), Liveness::Dark);
+
+        // Camera reboots and sends sequence 0: transition reports SequenceReset AND liveness is Live.
+        let reboot = tracker.note_beat(&AgentHeartbeat::new(
+            digest,
+            0,
+            AgentCoverageState::Observable,
+        ));
+        assert_eq!(
+            reboot,
+            LivenessTransition::SequenceReset { from: 50, to: 0 }
+        );
+        assert_eq!(tracker.liveness(), Liveness::Live);
+        assert_eq!(tracker.missed(), 0);
+
+        // Subsequent silence transitions cleanly again instead of staying stuck in Dark.
+        assert_eq!(
+            tracker.note_interval_elapsed(),
+            LivenessTransition::WentSilent
+        );
+        assert_eq!(tracker.liveness(), Liveness::Silent);
+    }
+
+    #[test]
+    fn report_decode_rejects_unbounded_endpoint_count() {
+        let mut huge = CanonicalEncoder::new();
+        CameraFamily::Yi.encode_canonical(&mut huge);
+        huge.text("fss-agent/1");
+        AgentHealth::Nominal.encode_canonical(&mut huge);
+        TailnetStatus::Connected.encode_canonical(&mut huge);
+        huge.u32(u32::MAX);
+        assert_eq!(
+            CameraAgentReport::from_canonical_bytes(&huge.finish()),
+            Err(ContractError::CountBoundExceeded)
+        );
     }
 }
