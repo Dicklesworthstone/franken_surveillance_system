@@ -1446,14 +1446,15 @@ mod custody_tests {
         args
     }
 
-    fn approved_plan(campaign: bool) -> ReconnectPlan {
-        let mut plan =
-            ReconnectPlan::parse(&plan_arguments(campaign)).expect("valid pure reconnect plan");
-        plan.approve = Some(plan.digest().expect("outer approval"));
+    type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+    fn approved_plan(campaign: bool) -> Test<ReconnectPlan> {
+        let mut plan = ReconnectPlan::parse(&plan_arguments(campaign))?;
+        plan.approve = Some(plan.digest()?);
         for attempt in &mut plan.attempts {
-            attempt.approve = Some(attempt.digest().expect("child approval"));
+            attempt.approve = Some(attempt.digest()?);
         }
-        plan
+        Ok(plan)
     }
 
     struct SingleOutcome {
@@ -1471,11 +1472,11 @@ mod custody_tests {
             }
         }
 
-        fn row(&self, kind: &str) -> &str {
+        fn row(&self, kind: &str) -> Test<&str> {
             let mut rows = self.rows.iter().filter(|(actual, _)| actual == kind);
-            let (_, detail) = rows.next().expect("required control report");
+            let (_, detail) = rows.next().ok_or("required control report")?;
             assert!(rows.next().is_none(), "duplicate {kind}");
-            detail
+            Ok(detail)
         }
     }
 
@@ -1490,23 +1491,20 @@ mod custody_tests {
         }
 
         fn capture(&mut self, options: &Options) -> Result<AttemptOutcome, &'static str> {
-            assert_eq!(
-                options.approve,
-                Some(options.digest().expect("child approval"))
-            );
+            assert_eq!(options.approve, Some(options.digest()?));
             self.captures += 1;
-            Ok(self.outcome.take().expect("no successor capture may run"))
+            self.outcome.take().ok_or("no successor capture may run")
         }
 
         fn pause(&mut self, _milliseconds: u64) -> Result<(), &'static str> {
-            panic!("unsettled custody must not enter backoff")
+            Err("unsettled custody must not enter backoff")
         }
     }
 
     #[test]
-    fn reconnect_rejects_invalid_native_success_in_both_modes() {
+    fn reconnect_rejects_invalid_native_success_in_both_modes() -> Test {
         for campaign in [false, true] {
-            let plan = approved_plan(campaign);
+            let plan = approved_plan(campaign)?;
             for (recovery_required, durable_pictures) in [
                 (true, 2),
                 (false, 0),
@@ -1522,13 +1520,13 @@ mod custody_tests {
                 });
                 assert_eq!(run(&plan, &mut effects), Err("ERR-CAPTURE-RTSP-STATE-001"));
                 assert_eq!(effects.captures, 1);
-                let finished = effects.row("attempt_finished");
+                let finished = effects.row("attempt_finished")?;
                 assert!(finished.contains("\"complete\":false"));
                 assert!(finished.contains("\"native_complete\":true"));
                 assert!(finished.contains("\"native_error_id\":null"));
                 assert!(finished.contains("\"retrying\":false"));
                 assert!(finished.contains("\"error_id\":\"ERR-CAPTURE-RTSP-STATE-001\""));
-                let terminal = effects.row("reconnect_terminal");
+                let terminal = effects.row("reconnect_terminal")?;
                 assert!(terminal.contains("\"complete\":false"));
                 assert!(terminal.contains("\"error_id\":\"ERR-CAPTURE-RTSP-STATE-001\""));
                 assert!(terminal.contains(&format!("\"recovery_required\":{recovery_required}")));
@@ -1537,12 +1535,13 @@ mod custody_tests {
                 }
             }
         }
+        Ok(())
     }
 
     #[test]
-    fn native_storage_failure_is_not_replaced_by_a_controller_error() {
+    fn native_storage_failure_is_not_replaced_by_a_controller_error() -> Test {
         for campaign in [false, true] {
-            let plan = approved_plan(campaign);
+            let plan = approved_plan(campaign)?;
             let mut effects = SingleOutcome::new(AttemptOutcome {
                 result: Err("ERR-CAPTURE-RTSP-STORAGE-001"),
                 retry: Some(driver::RetryReason::SourceEnded),
@@ -1556,21 +1555,22 @@ mod custody_tests {
             assert_eq!(effects.captures, 1);
             assert!(
                 effects
-                    .row("attempt_finished")
+                    .row("attempt_finished")?
                     .contains("\"error_id\":\"ERR-CAPTURE-RTSP-STORAGE-001\"")
             );
             assert!(
                 effects
-                    .row("reconnect_terminal")
+                    .row("reconnect_terminal")?
                     .contains("\"error_id\":\"ERR-CAPTURE-RTSP-STORAGE-001\"")
             );
         }
+        Ok(())
     }
 
     #[test]
-    fn media_completion_does_not_imply_campaign_continuation_authority() {
+    fn media_completion_does_not_imply_campaign_continuation_authority() -> Test {
         for campaign in [false, true] {
-            let plan = approved_plan(campaign);
+            let plan = approved_plan(campaign)?;
             let mut effects = SingleOutcome::new(AttemptOutcome {
                 result: Ok(()),
                 retry: None,
@@ -1584,10 +1584,10 @@ mod custody_tests {
             };
             assert_eq!(run(&plan, &mut effects), expected);
             assert_eq!(effects.captures, 1);
-            let finished = effects.row("attempt_finished");
+            let finished = effects.row("attempt_finished")?;
             assert!(finished.contains("\"complete\":true"));
             assert!(finished.contains("\"error_id\":null"));
-            let terminal = effects.row("reconnect_terminal");
+            let terminal = effects.row("reconnect_terminal")?;
             assert!(terminal.contains(&format!("\"complete\":{}", !campaign)));
             if campaign {
                 assert!(finished.contains("\"continuation_blocked\":true"));
@@ -1596,39 +1596,30 @@ mod custody_tests {
                 assert!(terminal.contains("\"error_id\":null"));
             }
         }
+        Ok(())
     }
 
     #[test]
-    fn duration_is_bound_to_outer_approval_without_widening_native_attempts() {
+    fn duration_is_bound_to_outer_approval_without_widening_native_attempts() -> Test {
         let args = plan_arguments(false);
-        let legacy = ReconnectPlan::parse(&args).unwrap();
+        let legacy = ReconnectPlan::parse(&args)?;
         let mut timed_args = args.clone();
         timed_args.extend([
             OsString::from("--capture-duration-ms"),
             OsString::from("1000"),
         ]);
-        let timed = ReconnectPlan::parse(&timed_args).unwrap();
+        let timed = ReconnectPlan::parse(&timed_args)?;
         assert_eq!(timed.capture_duration_ns, Some(1_000_000_000));
-        assert_ne!(legacy.digest().unwrap(), timed.digest().unwrap());
-        assert!(
-            legacy
-                .supervision(legacy.digest().unwrap())
-                .unwrap()
-                .is_none()
-        );
-        assert!(
-            timed
-                .supervision(timed.digest().unwrap())
-                .unwrap()
-                .is_some()
-        );
+        assert_ne!(legacy.digest()?, timed.digest()?);
+        assert!(legacy.supervision(legacy.digest()?)?.is_none());
+        assert!(timed.supervision(timed.digest()?)?.is_some());
         assert_eq!(legacy.maximum_capture_ns, timed.maximum_capture_ns);
         assert_eq!(legacy.maximum_source_bytes, timed.maximum_source_bytes);
         assert_eq!(legacy.maximum_storage_bytes, timed.maximum_storage_bytes);
         for (before, after) in legacy.attempts.iter().zip(&timed.attempts) {
-            assert_eq!(before.digest().unwrap(), after.digest().unwrap());
+            assert_eq!(before.digest()?, after.digest()?);
         }
-        let preview = timed.preview().unwrap();
+        let preview = timed.preview()?;
         for expected in [
             "\"capture_duration_ns\":1000000000",
             "\"duration_includes_storage_pause\":true",
@@ -1638,28 +1629,23 @@ mod custody_tests {
         ] {
             assert!(preview.contains(expected), "missing {expected}");
         }
-        *timed_args.last_mut().unwrap() = OsString::from("1001");
+        *timed_args.last_mut().ok_or("duration value")? = OsString::from("1001");
         assert_ne!(
-            timed.digest().unwrap(),
-            ReconnectPlan::parse(&timed_args).unwrap().digest().unwrap()
+            timed.digest()?,
+            ReconnectPlan::parse(&timed_args)?.digest()?
         );
         timed_args.extend([
             OsString::from("--progress-timeout-ms"),
             OsString::from("100"),
         ]);
-        let combined = ReconnectPlan::parse(&timed_args).unwrap();
+        let combined = ReconnectPlan::parse(&timed_args)?;
+        assert!(combined.supervision(combined.digest()?)?.is_some());
         assert!(
             combined
-                .supervision(combined.digest().unwrap())
-                .unwrap()
-                .is_some()
-        );
-        assert!(
-            combined
-                .preview()
-                .unwrap()
+                .preview()?
                 .contains(driver::Supervision::TIMED_POLICY)
         );
+        Ok(())
     }
 
     #[test]
@@ -1693,8 +1679,8 @@ mod custody_tests {
     }
 
     #[test]
-    fn a_legacy_approval_cannot_authorize_an_early_duration_success() {
-        let mut plan = approved_plan(false);
+    fn a_legacy_approval_cannot_authorize_an_early_duration_success() -> Test {
+        let mut plan = approved_plan(false)?;
         plan.capture_duration_ns = Some(1_000_000_000);
         let mut effects = SingleOutcome::new(AttemptOutcome {
             result: Ok(()),
@@ -1708,22 +1694,23 @@ mod custody_tests {
         );
         assert_eq!(effects.captures, 0);
         assert!(effects.rows.is_empty());
-        plan.approve = Some(plan.digest().unwrap());
+        plan.approve = Some(plan.digest()?);
         assert_eq!(run(&plan, &mut effects), Ok(()));
         assert_eq!(effects.captures, 1);
         assert!(
             effects
-                .row("attempt_finished")
+                .row("attempt_finished")?
                 .contains("\"picture_ceiling_reached\":false")
         );
+        Ok(())
     }
 
     #[test]
-    fn timed_controller_refuses_empty_oversized_and_unsettled_successes() {
+    fn timed_controller_refuses_empty_oversized_and_unsettled_successes() -> Test {
         for campaign in [false, true] {
-            let mut plan = approved_plan(campaign);
+            let mut plan = approved_plan(campaign)?;
             plan.capture_duration_ns = Some(1_000_000_000);
-            plan.approve = Some(plan.digest().unwrap());
+            plan.approve = Some(plan.digest()?);
             for (pictures, recovery_required) in [(0, false), (3, false), (1, true)] {
                 let mut effects = SingleOutcome::new(AttemptOutcome {
                     result: Ok(()),
@@ -1746,28 +1733,30 @@ mod custody_tests {
             );
             assert_eq!(empty.captures, 1);
         }
+        Ok(())
     }
 
     #[test]
-    fn offline_recovery_retains_original_timed_capture_identity() {
+    fn offline_recovery_retains_original_timed_capture_identity() -> Test {
         let mut args = plan_arguments(true);
         args.extend([
             OsString::from("--capture-duration-ms"),
             OsString::from("1000"),
         ]);
-        let original = ReconnectPlan::parse(&args).unwrap();
+        let original = ReconnectPlan::parse(&args)?;
         for mode in ["yes", "index"] {
             let mut recovery_args = args.clone();
             recovery_args.extend([OsString::from("--recover"), OsString::from(mode)]);
-            let recovery = ReconnectPlan::parse(&recovery_args).unwrap();
-            assert_eq!(original.digest().unwrap(), recovery.digest().unwrap());
+            let recovery = ReconnectPlan::parse(&recovery_args)?;
+            assert_eq!(original.digest()?, recovery.digest()?);
             assert_eq!(recovery.capture_duration_ns, original.capture_duration_ns);
             for (before, after) in original.attempts.iter().zip(&recovery.attempts) {
                 assert_eq!(before.root, after.root);
                 assert_eq!(before.pins, after.pins);
-                assert_eq!(before.digest().unwrap(), after.digest().unwrap());
+                assert_eq!(before.digest()?, after.digest()?);
             }
         }
+        Ok(())
     }
 }
 

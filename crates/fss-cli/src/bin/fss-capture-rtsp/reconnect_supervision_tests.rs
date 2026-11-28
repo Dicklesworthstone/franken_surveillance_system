@@ -58,13 +58,15 @@ fn set(args: &mut Vec<OsString>, key: &str, value: &str) {
         args.extend([OsString::from(key), OsString::from(value)]);
     }
 }
-fn approved() -> ReconnectPlan {
-    let mut plan = ReconnectPlan::parse(&args()).expect("valid plan");
-    plan.approve = Some(plan.digest().expect("digest"));
+type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+fn approved() -> Test<ReconnectPlan> {
+    let mut plan = ReconnectPlan::parse(&args())?;
+    plan.approve = Some(plan.digest()?);
     for attempt in &mut plan.attempts {
-        attempt.approve = Some(attempt.digest().expect("child digest"));
+        attempt.approve = Some(attempt.digest()?);
     }
-    plan
+    Ok(plan)
 }
 fn outcome(result: Result<(), &'static str>, retry: Option<RetryReason>) -> AttemptOutcome {
     AttemptOutcome {
@@ -100,15 +102,12 @@ impl Effects for TestEffects {
         Ok(())
     }
     fn capture(&mut self, options: &Options) -> Result<AttemptOutcome, &'static str> {
-        assert_eq!(
-            options.approve,
-            Some(options.digest().expect("exact child approval"))
-        );
+        assert_eq!(options.approve, Some(options.digest()?));
         self.attempts.push((
             options.recording_config().scope.generation,
             options.pin_scope().journal_id,
         ));
-        self.outcomes.pop_front().expect("no unplanned attempt")
+        self.outcomes.pop_front().ok_or("no unplanned attempt")?
     }
     fn pause(&mut self, milliseconds: u64) -> Result<(), &'static str> {
         self.waits.push(milliseconds);
@@ -120,48 +119,30 @@ impl Effects for TestEffects {
 }
 
 #[test]
-fn progress_policy_is_opt_in_and_bound_only_by_the_exact_outer_approval() {
-    let original = approved();
+fn progress_policy_is_opt_in_and_bound_only_by_the_exact_outer_approval() -> Test {
+    let original = approved()?;
     assert_eq!(original.progress_timeout_ns, None);
     assert_eq!(original.policy(), POLICY);
-    assert!(
-        !original
-            .preview()
-            .expect("preview")
-            .contains("progress_timeout_ns")
-    );
+    assert!(!original.preview()?.contains("progress_timeout_ns"));
     for codec in ["avc", "hevc"] {
         let mut input = args();
         set(&mut input, "--codec", codec);
-        let plain = ReconnectPlan::parse(&input).expect("plain plan");
+        let plain = ReconnectPlan::parse(&input)?;
         set(&mut input, "--progress-timeout-ms", "5000");
-        let watched = ReconnectPlan::parse(&input).expect("supervised plan");
+        let watched = ReconnectPlan::parse(&input)?;
         assert_eq!(watched.progress_timeout_ns, Some(5_000_000_000));
         assert_eq!(watched.policy(), SUPERVISED_POLICY);
-        assert_ne!(
-            watched.digest().expect("watch approval"),
-            plain.digest().expect("plain approval")
-        );
+        assert_ne!(watched.digest()?, plain.digest()?);
         assert_eq!(watched.maximum_source_bytes, plain.maximum_source_bytes);
         assert_eq!(watched.maximum_capture_ns, plain.maximum_capture_ns);
         for (a, b) in watched.attempts.iter().zip(&plain.attempts) {
-            assert_eq!(
-                a.digest().expect("watch child"),
-                b.digest().expect("plain child")
-            );
+            assert_eq!(a.digest()?, b.digest()?);
         }
         set(&mut input, "--progress-timeout-ms", "5001");
-        let changed = ReconnectPlan::parse(&input).expect("changed timeout");
-        assert_ne!(
-            changed.digest().expect("changed approval"),
-            watched.digest().expect("approval")
-        );
-        set(
-            &mut input,
-            "--approve",
-            &watched.digest().expect("old approval").to_text(),
-        );
-        let stale = ReconnectPlan::parse(&input).expect("stale plan");
+        let changed = ReconnectPlan::parse(&input)?;
+        assert_ne!(changed.digest()?, watched.digest()?);
+        set(&mut input, "--approve", &watched.digest()?.to_text());
+        let stale = ReconnectPlan::parse(&input)?;
         let mut effects = TestEffects::default();
         assert_eq!(
             run(&stale, &mut effects),
@@ -170,6 +151,7 @@ fn progress_policy_is_opt_in_and_bound_only_by_the_exact_outer_approval() {
         assert!(effects.attempts.is_empty());
         assert!(effects.rows.is_empty());
     }
+    Ok(())
 }
 
 #[test]
@@ -187,8 +169,8 @@ fn invalid_progress_allowances_and_duplicates_are_pure_refusals() {
 }
 
 #[test]
-fn legacy_policy_cannot_retry_a_supervised_stall_observation() {
-    let plan = approved();
+fn legacy_policy_cannot_retry_a_supervised_stall_observation() -> Test {
+    let plan = approved()?;
     let mut effects = TestEffects {
         outcomes: [Ok(outcome(
             Err("stalled"),
@@ -205,20 +187,21 @@ fn legacy_policy_cannot_retry_a_supervised_stall_observation() {
         effects
             .rows
             .last()
-            .expect("terminal")
+            .ok_or("terminal")?
             .1
             .contains("\"attempt_limit_reached\":false")
     );
+    Ok(())
 }
 
 #[test]
-fn supervised_stalls_remain_finite_and_cannot_bypass_recovery_or_output_failures() {
+fn supervised_stalls_remain_finite_and_cannot_bypass_recovery_or_output_failures() -> Test {
     let mut input = args();
     set(&mut input, "--progress-timeout-ms", "500");
-    let mut plan = ReconnectPlan::parse(&input).expect("supervised plan");
-    plan.approve = Some(plan.digest().expect("approval"));
+    let mut plan = ReconnectPlan::parse(&input)?;
+    plan.approve = Some(plan.digest()?);
     for child in &mut plan.attempts {
-        child.approve = Some(child.digest().expect("child"));
+        child.approve = Some(child.digest()?);
     }
     let mut effects = TestEffects {
         outcomes: (0..3)
@@ -248,4 +231,5 @@ fn supervised_stalls_remain_finite_and_cannot_bypass_recovery_or_output_failures
         assert_eq!(effects.attempts.len(), 1);
         assert!(effects.waits.is_empty());
     }
+    Ok(())
 }

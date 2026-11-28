@@ -4,17 +4,19 @@ use super::*;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 
-fn test_parent() -> PathBuf {
-    std::fs::canonicalize(std::env::temp_dir()).expect("canonical temp dir")
+type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+fn test_parent() -> Test<PathBuf> {
+    Ok(std::fs::canonicalize(std::env::temp_dir())?)
 }
 
-fn test_path(name: &str) -> String {
-    test_parent().join(name).to_string_lossy().into_owned()
+fn test_path(name: &str) -> Test<String> {
+    Ok(test_parent()?.join(name).to_string_lossy().into_owned())
 }
 
-fn args() -> Vec<OsString> {
-    let root = test_path("fss-reconnect-test-archive");
-    let pins = test_path("fss-reconnect-test-pins");
+fn args() -> Test<Vec<OsString>> {
+    let root = test_path("fss-reconnect-test-archive")?;
+    let pins = test_path("fss-reconnect-test-pins")?;
     let mut input: Vec<_> = [
         ("--root", root.as_str()),
         ("--pins", pins.as_str()),
@@ -46,7 +48,7 @@ fn args() -> Vec<OsString> {
     ] {
         input.extend([key.into(), format!("sha256:{}", digit.repeat(64)).into()]);
     }
-    input
+    Ok(input)
 }
 
 fn set(input: &mut Vec<OsString>, key: &str, value: &str) {
@@ -57,48 +59,38 @@ fn set(input: &mut Vec<OsString>, key: &str, value: &str) {
     }
 }
 
-fn history_args() -> Vec<OsString> {
-    let mut input = args();
-    let history = test_path("fss-reconnect-test-history");
+fn history_args() -> Test<Vec<OsString>> {
+    let mut input = args()?;
+    let history = test_path("fss-reconnect-test-history")?;
     set(&mut input, "--history-root", &history);
-    input
+    Ok(input)
 }
 
-fn approved() -> ReconnectPlan {
-    let mut plan = ReconnectPlan::parse(&history_args()).expect("history plan");
-    plan.approve = Some(plan.digest().expect("outer digest"));
+fn approved() -> Test<ReconnectPlan> {
+    let mut plan = ReconnectPlan::parse(&history_args()?)?;
+    plan.approve = Some(plan.digest()?);
     for attempt in &mut plan.attempts {
-        attempt.approve = Some(attempt.digest().expect("child digest"));
+        attempt.approve = Some(attempt.digest()?);
     }
-    plan
+    Ok(plan)
 }
 
 #[test]
-fn history_grant_changes_outer_approval_without_rewriting_any_child() {
-    let legacy = ReconnectPlan::parse(&args()).expect("legacy plan");
-    let retained = ReconnectPlan::parse(&history_args()).expect("history plan");
-    assert!(
-        !legacy
-            .preview()
-            .expect("legacy preview")
-            .contains("campaign_history")
-    );
-    assert!(
-        retained
-            .preview()
-            .expect("history preview")
-            .contains("campaign_history")
-    );
-    assert_ne!(legacy.digest().unwrap(), retained.digest().unwrap());
+fn history_grant_changes_outer_approval_without_rewriting_any_child() -> Test {
+    let legacy = ReconnectPlan::parse(&args()?)?;
+    let retained = ReconnectPlan::parse(&history_args()?)?;
+    assert!(!legacy.preview()?.contains("campaign_history"));
+    assert!(retained.preview()?.contains("campaign_history"));
+    assert_ne!(legacy.digest()?, retained.digest()?);
     for (a, b) in legacy.attempts.iter().zip(&retained.attempts) {
-        assert_eq!(a.digest().unwrap(), b.digest().unwrap());
+        assert_eq!(a.digest()?, b.digest()?);
     }
-    let expected_history = test_parent().join("fss-reconnect-test-history");
+    let expected_history = test_parent()?.join("fss-reconnect-test-history");
     assert_eq!(
-        retained.output_paths().unwrap().last().unwrap(),
+        retained.output_paths()?.last().ok_or("history output")?,
         &expected_history
     );
-    let another_history = test_path("fss-reconnect-test-another-history");
+    let another_history = test_path("fss-reconnect-test-another-history")?;
     for (key, value) in [
         ("--history-root", another_history.as_str()),
         ("--history-max-records", "32"),
@@ -108,30 +100,24 @@ fn history_grant_changes_outer_approval_without_rewriting_any_child() {
         ("--history-storage-bytes", "16777216"),
         ("--history-work", "9999999999"),
     ] {
-        let mut input = history_args();
+        let mut input = history_args()?;
         set(&mut input, key, value);
-        let changed = ReconnectPlan::parse(&input).expect("narrowed history grant");
-        assert_ne!(
-            changed.digest().unwrap(),
-            retained.digest().unwrap(),
-            "{key}"
-        );
-        assert_eq!(
-            changed.child_approval(0).unwrap(),
-            retained.child_approval(0).unwrap()
-        );
+        let changed = ReconnectPlan::parse(&input)?;
+        assert_ne!(changed.digest()?, retained.digest()?, "{key}");
+        assert_eq!(changed.child_approval(0)?, retained.child_approval(0)?);
     }
+    Ok(())
 }
 
 #[test]
-fn history_parser_refuses_partial_overflow_duplicate_and_overlapping_grants() {
-    let mut input = args();
+fn history_parser_refuses_partial_overflow_duplicate_and_overlapping_grants() -> Test {
+    let mut input = args()?;
     set(&mut input, "--history-work", "10");
     assert!(ReconnectPlan::parse(&input).is_err());
-    let parent = test_parent();
+    let parent = test_parent()?;
     let traverse = format!("{}/../fss-reconnect-test-history", parent.display());
-    let overlap_archive = test_path("fss-reconnect-test-archive.attempt-0002");
-    let overlap_pins = test_path("fss-reconnect-test-pins.attempt-0001");
+    let overlap_archive = test_path("fss-reconnect-test-archive.attempt-0002")?;
+    let overlap_pins = test_path("fss-reconnect-test-pins.attempt-0001")?;
     let overlap_parent = parent.to_string_lossy().into_owned();
     let missing_parent = "/nonexistent-fss-history-parent-xyz/history";
     for (key, value) in [
@@ -150,17 +136,17 @@ fn history_parser_refuses_partial_overflow_duplicate_and_overlapping_grants() {
         ("--history-object-bytes", "262145"),
         ("--history-storage-bytes", "33554433"),
     ] {
-        let mut input = history_args();
+        let mut input = history_args()?;
         set(&mut input, key, value);
         assert!(ReconnectPlan::parse(&input).is_err(), "{key} {value}");
     }
-    let mut input = history_args();
+    let mut input = history_args()?;
     input.extend([
         "--history-root".into(),
-        test_path("fss-reconnect-test-other-history").into(),
+        test_path("fss-reconnect-test-other-history")?.into(),
     ]);
     assert!(ReconnectPlan::parse(&input).is_err());
-    let mut input = history_args();
+    let mut input = history_args()?;
     let secret_inside_history = parent
         .join("fss-reconnect-test-history")
         .join("secret")
@@ -169,9 +155,9 @@ fn history_parser_refuses_partial_overflow_duplicate_and_overlapping_grants() {
     set(&mut input, "--credential-file", &secret_inside_history);
     set(&mut input, "--auth-realm", "camera");
     assert!(ReconnectPlan::parse(&input).is_err());
-    let mut input = history_args();
-    let source_root = test_path("fss-reconnect-test-source");
-    let overlap_source = test_path("fss-reconnect-test-source.attempt-0002");
+    let mut input = history_args()?;
+    let source_root = test_path("fss-reconnect-test-source")?;
+    let overlap_source = test_path("fss-reconnect-test-source.attempt-0002")?;
     set(&mut input, "--source-root", &source_root);
     set(
         &mut input,
@@ -180,6 +166,7 @@ fn history_parser_refuses_partial_overflow_duplicate_and_overlapping_grants() {
     );
     set(&mut input, "--history-root", &overlap_source);
     assert!(ReconnectPlan::parse(&input).is_err());
+    Ok(())
 }
 
 #[derive(Default)]
@@ -250,9 +237,9 @@ impl Effects for Ordered {
 }
 
 #[test]
-fn history_barriers_precede_camera_successor_and_outer_terminal() {
+fn history_barriers_precede_camera_successor_and_outer_terminal() -> Test {
     let mut effects = Ordered::default();
-    assert_eq!(run(&approved(), &mut effects), Ok(()));
+    assert_eq!(run(&approved()?, &mut effects), Ok(()));
     assert_eq!(
         effects.events,
         [
@@ -276,10 +263,11 @@ fn history_barriers_precede_camera_successor_and_outer_terminal() {
         effects.finished,
         [(1, None, true, true), (2, None, true, false)]
     );
+    Ok(())
 }
 
 #[test]
-fn history_or_output_failure_never_authorizes_a_successor() {
+fn history_or_output_failure_never_authorizes_a_successor() -> Test {
     for (cut, cameras) in [
         ("durable_start", 0),
         ("attempt_started", 0),
@@ -292,7 +280,7 @@ fn history_or_output_failure_never_authorizes_a_successor() {
             ..Ordered::default()
         };
         assert_eq!(
-            run(&approved(), &mut effects),
+            run(&approved()?, &mut effects),
             Err("fixture:refused"),
             "{cut}"
         );
@@ -308,7 +296,7 @@ fn history_or_output_failure_never_authorizes_a_successor() {
         fail: Some("durable_terminal"),
         ..Ordered::default()
     };
-    assert_eq!(run(&approved(), &mut effects), Err("fixture:refused"));
+    assert_eq!(run(&approved()?, &mut effects), Err("fixture:refused"));
     assert_eq!(effects.captures, 2);
     assert!(
         !effects
@@ -316,16 +304,17 @@ fn history_or_output_failure_never_authorizes_a_successor() {
             .iter()
             .any(|event| event == "reconnect_terminal")
     );
+    Ok(())
 }
 
 #[test]
-fn native_boundary_failure_is_retained_as_controller_failure_without_retry() {
+fn native_boundary_failure_is_retained_as_controller_failure_without_retry() -> Test {
     let mut effects = Ordered::default();
     effects
         .outcomes
         .push_back(Err("ERR-CAPTURE-RTSP-OUTPUT-001"));
     assert_eq!(
-        run(&approved(), &mut effects),
+        run(&approved()?, &mut effects),
         Err("ERR-CAPTURE-RTSP-OUTPUT-001")
     );
     assert_eq!(
@@ -343,10 +332,11 @@ fn native_boundary_failure_is_retained_as_controller_failure_without_retry() {
         ]
     );
     assert_eq!(effects.captures, 1);
+    Ok(())
 }
 
 #[test]
-fn history_native_retry_failure_is_not_mislabeled_controller_failure() {
+fn history_native_retry_failure_is_not_mislabeled_controller_failure() -> Test {
     let mut effects = Ordered::default();
     effects.outcomes.push_back(Ok(AttemptOutcome {
         result: Err("ERR-CAPTURE-RTSP-SHORTFALL-001"),
@@ -355,34 +345,31 @@ fn history_native_retry_failure_is_not_mislabeled_controller_failure() {
         durable_pictures: 1,
     }));
     assert_eq!(
-        run(&approved(), &mut effects),
+        run(&approved()?, &mut effects),
         Err("ERR-CAPTURE-RTSP-SHORTFALL-001")
     );
     assert_eq!(
         effects.finished,
         [(1, None, false, true), (2, None, true, false)]
     );
+    Ok(())
 }
 
-fn continuation_args() -> Vec<OsString> {
-    continuation_args_from(history_args())
+fn continuation_args() -> Test<Vec<OsString>> {
+    continuation_args_from(history_args()?)
 }
 
-fn continuation_args_from(mut input: Vec<OsString>) -> Vec<OsString> {
-    let base = ReconnectPlan::parse(&input).expect("base history plan");
-    let capture = base.digest().expect("capture identity");
+fn continuation_args_from(mut input: Vec<OsString>) -> Test<Vec<OsString>> {
+    let base = ReconnectPlan::parse(&input)?;
+    let capture = base.digest()?;
     let campaign = base
         .history
         .as_ref()
-        .expect("history config")
-        .campaign(&base)
-        .expect("campaign plan");
+        .ok_or("history config")?
+        .campaign(&base)?;
     for (key, value) in [
         ("--continue-history-approval", capture.to_text()),
-        (
-            "--continue-history-plan",
-            campaign.digest().expect("campaign digest").to_text(),
-        ),
+        ("--continue-history-plan", campaign.digest()?.to_text()),
         (
             "--continue-history-root-digest",
             ContentDigest::sha256(b"independently saved finish root").to_text(),
@@ -391,31 +378,29 @@ fn continuation_args_from(mut input: Vec<OsString>) -> Vec<OsString> {
     ] {
         input.extend([key.into(), value.into()]);
     }
-    input
+    Ok(input)
 }
 
-fn continued() -> ReconnectPlan {
-    let mut plan = ReconnectPlan::parse(&continuation_args()).expect("continuation plan");
-    plan.approve = Some(plan.approval_digest().expect("fresh continuation approval"));
+fn continued() -> Test<ReconnectPlan> {
+    let mut plan = ReconnectPlan::parse(&continuation_args()?)?;
+    plan.approve = Some(plan.approval_digest()?);
     for attempt in &mut plan.attempts {
-        attempt.approve = Some(attempt.digest().expect("child digest"));
+        attempt.approve = Some(attempt.digest()?);
     }
-    plan
+    Ok(plan)
 }
 
 #[test]
-fn cold_continuation_preserves_original_campaign_identity_but_requires_a_fresh_outer_approval() {
-    let original = ReconnectPlan::parse(&history_args()).expect("original plan");
-    let continued = ReconnectPlan::parse(&continuation_args()).expect("continued plan");
-    assert_eq!(continued.digest().unwrap(), original.digest().unwrap());
-    assert_ne!(
-        continued.approval_digest().unwrap(),
-        original.approval_digest().unwrap()
-    );
+fn cold_continuation_preserves_original_campaign_identity_but_requires_a_fresh_outer_approval()
+-> Test {
+    let original = ReconnectPlan::parse(&history_args()?)?;
+    let continued = ReconnectPlan::parse(&continuation_args()?)?;
+    assert_eq!(continued.digest()?, original.digest()?);
+    assert_ne!(continued.approval_digest()?, original.approval_digest()?);
     for (before, after) in original.attempts.iter().zip(&continued.attempts) {
-        assert_eq!(before.digest().unwrap(), after.digest().unwrap());
+        assert_eq!(before.digest()?, after.digest()?);
     }
-    let preview = continued.preview().unwrap();
+    let preview = continued.preview()?;
     for expected in [
         "\"cold_continuation\"",
         "\"fresh_history_work\":true",
@@ -424,42 +409,47 @@ fn cold_continuation_preserves_original_campaign_identity_but_requires_a_fresh_o
     ] {
         assert!(preview.contains(expected), "missing {expected}");
     }
+    Ok(())
 }
 
 #[test]
-fn continuation_parser_refuses_partial_wrong_mode_and_impossible_finish_coordinates() {
+fn continuation_parser_refuses_partial_wrong_mode_and_impossible_finish_coordinates() -> Test {
     for key in [
         "--continue-history-approval",
         "--continue-history-plan",
         "--continue-history-root-digest",
         "--continue-history-records",
     ] {
-        let mut input = continuation_args();
-        let at = input.iter().position(|part| part == key).unwrap();
+        let mut input = continuation_args()?;
+        let at = input
+            .iter()
+            .position(|part| part == key)
+            .ok_or("missing continuation arg")?;
         input.drain(at..at + 2);
         assert!(ReconnectPlan::parse(&input).is_err(), "missing {key}");
     }
-    let mut odd = continuation_args();
+    let mut odd = continuation_args()?;
     set(&mut odd, "--continue-history-records", "1");
     assert!(ReconnectPlan::parse(&odd).is_err());
-    let mut terminal_sized = continuation_args();
+    let mut terminal_sized = continuation_args()?;
     set(&mut terminal_sized, "--continue-history-records", "4");
     assert!(ReconnectPlan::parse(&terminal_sized).is_err());
-    let mut recovery = continuation_args();
+    let mut recovery = continuation_args()?;
     recovery.extend(["--recover".into(), "yes".into()]);
     assert!(ReconnectPlan::parse(&recovery).is_err());
-    let mut no_campaign = continuation_args();
+    let mut no_campaign = continuation_args()?;
     let at = no_campaign
         .iter()
         .position(|part| part == "--continue-after-success")
-        .unwrap();
+        .ok_or("missing --continue-after-success")?;
     no_campaign.drain(at..at + 2);
     assert!(ReconnectPlan::parse(&no_campaign).is_err());
+    Ok(())
 }
 
 #[test]
-fn resumed_controller_skips_prior_capture_and_repeats_backoff_before_next_camera() {
-    let plan = continued();
+fn resumed_controller_skips_prior_capture_and_repeats_backoff_before_next_camera() -> Test {
+    let plan = continued()?;
     let mut effects = Ordered::default();
     effects.outcomes.push_back(Ok(Ordered::success()));
     assert_eq!(run_from(&plan, &mut effects, 1, 2, 1, None), Ok(()));
@@ -480,24 +470,22 @@ fn resumed_controller_skips_prior_capture_and_repeats_backoff_before_next_camera
         ]
     );
     assert_eq!(effects.finished, [(2, None, true, false)]);
+    Ok(())
 }
 
 #[test]
-fn retry_continuation_requires_its_own_approval_without_changing_original_attempts() {
-    let success_only = ReconnectPlan::parse(&continuation_args()).unwrap();
-    let mut input = continuation_args();
+fn retry_continuation_requires_its_own_approval_without_changing_original_attempts() -> Test {
+    let success_only = ReconnectPlan::parse(&continuation_args()?)?;
+    let mut input = continuation_args()?;
     set(&mut input, "--continue-retry-history", "yes");
-    let mut retry = ReconnectPlan::parse(&input).unwrap();
-    assert_eq!(retry.digest().unwrap(), success_only.digest().unwrap());
-    assert_ne!(
-        retry.approval_digest().unwrap(),
-        success_only.approval_digest().unwrap()
-    );
+    let mut retry = ReconnectPlan::parse(&input)?;
+    assert_eq!(retry.digest()?, success_only.digest()?);
+    assert_ne!(retry.approval_digest()?, success_only.approval_digest()?);
     for (original, continued) in success_only.attempts.iter().zip(&retry.attempts) {
-        assert_eq!(original.digest().unwrap(), continued.digest().unwrap());
+        assert_eq!(original.digest()?, continued.digest()?);
     }
-    assert!(retry.preview().unwrap().contains(RETRY_CONTINUATION_POLICY));
-    retry.approve = Some(success_only.approval_digest().unwrap());
+    assert!(retry.preview()?.contains(RETRY_CONTINUATION_POLICY));
+    retry.approve = Some(success_only.approval_digest()?);
     let mut effects = Ordered::default();
     assert_eq!(
         run_from(
@@ -516,17 +504,18 @@ fn retry_continuation_requires_its_own_approval_without_changing_original_attemp
         set(&mut input, "--continue-retry-history", value);
         assert!(ReconnectPlan::parse(&input).is_err());
     }
-    let mut no_pin = history_args();
+    let mut no_pin = history_args()?;
     set(&mut no_pin, "--continue-retry-history", "yes");
     assert!(ReconnectPlan::parse(&no_pin).is_err());
+    Ok(())
 }
 
 #[test]
-fn cold_retry_keeps_original_failure_and_partial_pictures_after_later_success() {
-    let mut input = continuation_args();
+fn cold_retry_keeps_original_failure_and_partial_pictures_after_later_success() -> Test {
+    let mut input = continuation_args()?;
     set(&mut input, "--continue-retry-history", "yes");
-    let mut plan = ReconnectPlan::parse(&input).unwrap();
-    plan.approve = Some(plan.approval_digest().unwrap());
+    let mut plan = ReconnectPlan::parse(&input)?;
+    plan.approve = Some(plan.approval_digest()?);
     let failure = "ERR-CAPTURE-RTSP-SHORTFALL-001";
     let mut effects = Ordered::default();
     assert_eq!(
@@ -540,7 +529,7 @@ fn cold_retry_keeps_original_failure_and_partial_pictures_after_later_success() 
         .reports
         .iter()
         .find(|(kind, _)| kind == "reconnect_terminal")
-        .unwrap()
+        .ok_or("reconnect_terminal report")?
         .1;
     for field in [
         "\"complete\":false",
@@ -557,14 +546,15 @@ fn cold_retry_keeps_original_failure_and_partial_pictures_after_later_success() 
     assert!(resumed.contains("\"remaining_original_attempts\":1"));
     assert!(resumed.contains("\"historical_budget_refunded\":false"));
     assert!(resumed.contains("\"first_error_id\":\"ERR-CAPTURE-RTSP-SHORTFALL-001\""));
+    Ok(())
 }
 
 #[test]
-fn cold_retry_cannot_extend_exhausted_schedule_or_authorize_an_unrecognized_failure() {
-    let mut input = continuation_args();
+fn cold_retry_cannot_extend_exhausted_schedule_or_authorize_an_unrecognized_failure() -> Test {
+    let mut input = continuation_args()?;
     set(&mut input, "--continue-retry-history", "yes");
-    let mut plan = ReconnectPlan::parse(&input).unwrap();
-    plan.approve = Some(plan.approval_digest().unwrap());
+    let mut plan = ReconnectPlan::parse(&input)?;
+    plan.approve = Some(plan.approval_digest()?);
     let mut effects = Ordered::default();
     assert_eq!(
         run_from(
@@ -593,33 +583,34 @@ fn cold_retry_cannot_extend_exhausted_schedule_or_authorize_an_unrecognized_fail
     ] {
         assert_eq!(driver::retained_retry_error(error), Some(error));
     }
+    Ok(())
 }
 
 #[test]
-fn ordinary_reconnect_cold_retry_stops_at_success_and_retains_original_failed_history() {
-    let mut original_args = history_args();
+fn ordinary_reconnect_cold_retry_stops_at_success_and_retains_original_failed_history() -> Test {
+    let mut original_args = history_args()?;
     let at = original_args
         .iter()
         .position(|part| part == "--continue-after-success")
-        .unwrap();
+        .ok_or("missing --continue-after-success")?;
     original_args.drain(at..at + 2);
     set(&mut original_args, "--max-attempts", "3");
-    let original = ReconnectPlan::parse(&original_args).unwrap();
-    let mut input = continuation_args_from(original_args);
+    let original = ReconnectPlan::parse(&original_args)?;
+    let mut input = continuation_args_from(original_args)?;
     assert!(
         ReconnectPlan::parse(&input).is_err(),
         "legacy settled-success continuation cannot admit ordinary reconnect"
     );
     set(&mut input, "--continue-retry-history", "yes");
-    let mut plan = ReconnectPlan::parse(&input).unwrap();
+    let mut plan = ReconnectPlan::parse(&input)?;
     assert!(!plan.continue_after_success);
-    assert_eq!(plan.digest().unwrap(), original.digest().unwrap());
-    assert_ne!(plan.approval_digest().unwrap(), original.digest().unwrap());
+    assert_eq!(plan.digest()?, original.digest()?);
+    assert_ne!(plan.approval_digest()?, original.digest()?);
     for (original, continued) in original.attempts.iter().zip(&plan.attempts) {
-        assert_eq!(original.digest().unwrap(), continued.digest().unwrap());
+        assert_eq!(original.digest()?, continued.digest()?);
     }
     let failure = "ERR-CAPTURE-RTSP-SHORTFALL-001";
-    plan.approve = Some(original.digest().unwrap());
+    plan.approve = Some(original.digest()?);
     let mut denied = Ordered::default();
     assert_eq!(
         run_from(&plan, &mut denied, 1, 1, 0, Some((1, failure))),
@@ -627,7 +618,7 @@ fn ordinary_reconnect_cold_retry_stops_at_success_and_retains_original_failed_hi
     );
     assert!(denied.events.is_empty());
 
-    plan.approve = Some(plan.approval_digest().unwrap());
+    plan.approve = Some(plan.approval_digest()?);
     let mut effects = Ordered::default();
     assert_eq!(
         run_from(&plan, &mut effects, 1, 1, 0, Some((1, failure))),
@@ -643,7 +634,7 @@ fn ordinary_reconnect_cold_retry_stops_at_success_and_retains_original_failed_hi
         .reports
         .iter()
         .find(|(kind, _)| kind == "reconnect_terminal")
-        .unwrap()
+        .ok_or("reconnect_terminal report")?
         .1;
     for field in [
         "\"complete\":true",
@@ -665,4 +656,5 @@ fn ordinary_reconnect_cold_retry_stops_at_success_and_retains_original_failed_hi
             .1
             .contains("\"remaining_original_attempts\":2")
     );
+    Ok(())
 }

@@ -58,13 +58,15 @@ fn set(args: &mut Vec<OsString>, key: &str, value: &str) {
         args.extend([OsString::from(key), OsString::from(value)]);
     }
 }
-fn approved() -> ReconnectPlan {
-    let mut plan = ReconnectPlan::parse(&args()).expect("valid plan");
-    plan.approve = Some(plan.digest().expect("digest"));
+type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+fn approved() -> Test<ReconnectPlan> {
+    let mut plan = ReconnectPlan::parse(&args())?;
+    plan.approve = Some(plan.digest()?);
     for attempt in &mut plan.attempts {
-        attempt.approve = Some(attempt.digest().expect("child digest"));
+        attempt.approve = Some(attempt.digest()?);
     }
-    plan
+    Ok(plan)
 }
 fn outcome(result: Result<(), &'static str>, retry: Option<RetryReason>) -> AttemptOutcome {
     AttemptOutcome {
@@ -100,15 +102,12 @@ impl Effects for TestEffects {
         Ok(())
     }
     fn capture(&mut self, options: &Options) -> Result<AttemptOutcome, &'static str> {
-        assert_eq!(
-            options.approve,
-            Some(options.digest().expect("exact child approval"))
-        );
+        assert_eq!(options.approve, Some(options.digest()?));
         self.attempts.push((
             options.recording_config().scope.generation,
             options.pin_scope().journal_id,
         ));
-        self.outcomes.pop_front().expect("no unplanned attempt")
+        self.outcomes.pop_front().ok_or("no unplanned attempt")?
     }
     fn pause(&mut self, milliseconds: u64) -> Result<(), &'static str> {
         self.waits.push(milliseconds);
@@ -120,12 +119,12 @@ impl Effects for TestEffects {
 }
 
 #[test]
-fn pure_plans_bind_all_attempts_and_never_merge_clock_or_custody_identity() {
+fn pure_plans_bind_all_attempts_and_never_merge_clock_or_custody_identity() -> Test {
     for codec in ["avc", "hevc"] {
         let mut input = args();
         set(&mut input, "--codec", codec);
-        let plan = ReconnectPlan::parse(&input).expect("pure plan");
-        let preview = plan.preview().expect("bounded preview");
+        let plan = ReconnectPlan::parse(&input)?;
+        let preview = plan.preview()?;
         assert_eq!(plan.attempts.len(), 3);
         assert!(preview.contains("none-until-exact-outer-approval"));
         assert!(preview.contains("\"continuity_across_attempts\":false"));
@@ -139,7 +138,7 @@ fn pure_plans_bind_all_attempts_and_never_merge_clock_or_custody_identity() {
                 index as u64 + 1
             );
             assert_eq!(
-                attempt.root.to_str().expect("root"),
+                attempt.root.to_str().ok_or("root")?,
                 format!("/owner/private/archive.attempt-{:04}", index + 1)
             );
             for previous in &plan.attempts[..index] {
@@ -172,26 +171,20 @@ fn pure_plans_bind_all_attempts_and_never_merge_clock_or_custody_identity() {
             plan.attempts[0].publication_limits().spool.max_total_bytes * 3
         );
     }
+    Ok(())
 }
 
 #[test]
-fn ordering_is_irrelevant_but_every_reconnect_input_changes_outer_approval() {
-    let original = ReconnectPlan::parse(&args())
-        .expect("plan")
-        .digest()
-        .expect("digest");
+fn ordering_is_irrelevant_but_every_reconnect_input_changes_outer_approval() -> Test {
+    let original = ReconnectPlan::parse(&args())?.digest()?;
     let reversed = args()
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .rev()
         .flat_map(|pair| pair.iter().cloned())
         .collect::<Vec<_>>();
-    assert_eq!(
-        ReconnectPlan::parse(&reversed)
-            .expect("reordered")
-            .digest()
-            .expect("digest"),
-        original
-    );
+    assert_eq!(ReconnectPlan::parse(&reversed)?.digest()?, original);
     for (key, value) in [
         ("--max-attempts", "4"),
         ("--retry-delay-ms", "500"),
@@ -205,24 +198,12 @@ fn ordering_is_irrelevant_but_every_reconnect_input_changes_outer_approval() {
     ] {
         let mut input = args();
         set(&mut input, key, value);
-        assert_ne!(
-            ReconnectPlan::parse(&input)
-                .expect(key)
-                .digest()
-                .expect("digest"),
-            original,
-            "{key}"
-        );
+        assert_ne!(ReconnectPlan::parse(&input)?.digest()?, original, "{key}");
     }
     let mut input = args();
     set(&mut input, "--approve", &original.to_text());
-    assert_eq!(
-        ReconnectPlan::parse(&input)
-            .expect("approval excluded")
-            .digest()
-            .expect("digest"),
-        original
-    );
+    assert_eq!(ReconnectPlan::parse(&input)?.digest()?, original);
+    Ok(())
 }
 
 #[test]
@@ -253,11 +234,11 @@ fn invalid_or_overflowing_attempts_are_refused_before_effects() {
 }
 
 #[test]
-fn no_approval_or_child_approval_can_start_a_reconnect_run() {
-    let mut plan = ReconnectPlan::parse(&args()).expect("plan");
+fn no_approval_or_child_approval_can_start_a_reconnect_run() -> Test {
+    let mut plan = ReconnectPlan::parse(&args())?;
     for approval in [
         None,
-        Some(plan.attempts[0].digest().expect("child")),
+        Some(plan.attempts[0].digest()?),
         Some(ContentDigest::sha256(b"wrong")),
     ] {
         plan.approve = approval;
@@ -267,11 +248,12 @@ fn no_approval_or_child_approval_can_start_a_reconnect_run() {
         assert!(effects.rows.is_empty());
         assert!(effects.waits.is_empty());
     }
+    Ok(())
 }
 
 #[test]
-fn a_retry_uses_a_new_epoch_and_success_stops_without_a_third_attempt() {
-    let plan = approved();
+fn a_retry_uses_a_new_epoch_and_success_stops_without_a_third_attempt() -> Test {
+    let plan = approved()?;
     let mut effects = TestEffects {
         outcomes: [
             Ok(AttemptOutcome {
@@ -293,20 +275,21 @@ fn a_retry_uses_a_new_epoch_and_success_stops_without_a_third_attempt() {
     assert_eq!(effects.attempts[1].0, 2);
     assert_ne!(effects.attempts[0].1, effects.attempts[1].1);
     assert_eq!(effects.waits, [250]);
-    let terminal = &effects.rows.last().expect("terminal").1;
+    let terminal = &effects.rows.last().ok_or("terminal")?.1;
     assert!(terminal.contains("\"durable_pictures_all_attempts\":3"));
     assert!(terminal.contains("\"continuity_across_attempts\":false"));
+    Ok(())
 }
 
 #[test]
-fn retries_remain_finite_and_backoff_is_exponential_then_capped() {
+fn retries_remain_finite_and_backoff_is_exponential_then_capped() -> Test {
     let mut input = args();
     set(&mut input, "--max-attempts", "8");
     set(&mut input, "--retry-max-delay-ms", "1000");
-    let mut plan = ReconnectPlan::parse(&input).expect("plan");
-    plan.approve = Some(plan.digest().expect("approval"));
+    let mut plan = ReconnectPlan::parse(&input)?;
+    plan.approve = Some(plan.digest()?);
     for attempt in &mut plan.attempts {
-        attempt.approve = Some(attempt.digest().expect("child"));
+        attempt.approve = Some(attempt.digest()?);
     }
     let mut effects = TestEffects {
         outcomes: (0..8)
@@ -327,15 +310,16 @@ fn retries_remain_finite_and_backoff_is_exponential_then_capped() {
         effects
             .rows
             .last()
-            .expect("terminal")
+            .ok_or("terminal")?
             .1
             .contains("\"attempt_limit_reached\":true")
     );
+    Ok(())
 }
 
 #[test]
-fn fatal_or_unreported_attempts_never_open_a_successor() {
-    let plan = approved();
+fn fatal_or_unreported_attempts_never_open_a_successor() -> Test {
+    let plan = approved()?;
     for result in [
         Ok(outcome(Err("auth_refused"), None)),
         Err("output_failure"),
@@ -348,11 +332,12 @@ fn fatal_or_unreported_attempts_never_open_a_successor() {
         assert_eq!(effects.attempts.len(), 1);
         assert!(effects.waits.is_empty());
     }
+    Ok(())
 }
 
 #[test]
-fn output_failure_and_cancelled_backoff_stop_before_next_capture() {
-    let plan = approved();
+fn output_failure_and_cancelled_backoff_stop_before_next_capture() -> Test {
+    let plan = approved()?;
     for row in ["attempt_started", "attempt_finished", "backoff"] {
         let mut effects = TestEffects {
             outcomes: [Ok(outcome(
@@ -383,11 +368,12 @@ fn output_failure_and_cancelled_backoff_stop_before_next_capture() {
     };
     assert_eq!(run(&plan, &mut effects), Err("cancelled"));
     assert_eq!(effects.attempts.len(), 1);
+    Ok(())
 }
 
 #[test]
-fn unsettled_recovery_vetoes_even_a_contradictory_retry_observation() {
-    let plan = approved();
+fn unsettled_recovery_vetoes_even_a_contradictory_retry_observation() -> Test {
+    let plan = approved()?;
     let mut effects = TestEffects {
         outcomes: [Ok(AttemptOutcome {
             recovery_required: true,
@@ -400,4 +386,5 @@ fn unsettled_recovery_vetoes_even_a_contradictory_retry_observation() {
     assert_eq!(run(&plan, &mut effects), Err("recovery_required"));
     assert_eq!(effects.attempts.len(), 1);
     assert!(effects.waits.is_empty());
+    Ok(())
 }

@@ -299,26 +299,25 @@ impl RecordingProgress {
 mod tests {
     use super::*;
 
-    fn watch() -> RecordingProgress {
-        RecordingProgress::new(Some(
-            Supervision::new(100, ContentDigest::sha256(b"approved supervision"))
-                .expect("valid policy"),
-        ))
+    type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+    fn watch() -> Test<RecordingProgress> {
+        Ok(RecordingProgress::new(Some(Supervision::new(
+            100,
+            ContentDigest::sha256(b"approved supervision"),
+        )?)))
     }
 
-    fn timed(progress: Option<u64>, duration: u64) -> RecordingProgress {
-        RecordingProgress::new(Some(
-            Supervision::with_limits(
-                progress,
-                Some(duration),
-                ContentDigest::sha256(b"approved timed capture"),
-            )
-            .expect("valid timed policy"),
-        ))
+    fn timed(progress: Option<u64>, duration: u64) -> Test<RecordingProgress> {
+        Ok(RecordingProgress::new(Some(Supervision::with_limits(
+            progress,
+            Some(duration),
+            ContentDigest::sha256(b"approved timed capture"),
+        )?)))
     }
 
     #[test]
-    fn invalid_policy_is_refused_before_any_owner_effect() {
+    fn invalid_policy_is_refused_before_any_owner_effect() -> Test {
         let approval = ContentDigest::sha256(b"approval");
         for limit in [0, 600_000_000_001, u64::MAX] {
             assert!(Supervision::new(limit, approval).is_err());
@@ -330,32 +329,33 @@ mod tests {
         assert!(Supervision::with_limits(None, Some(600_000_000_000), approval).is_ok());
         assert!(Supervision::new(1, approval).is_ok());
         assert!(Supervision::new(600_000_000_000, approval).is_ok());
-        let zero =
-            ContentDigest::parse(&format!("sha256:{}", "0".repeat(64))).expect("digest syntax");
+        let zero = ContentDigest::parse(format!("sha256:{}", "0".repeat(64)))?;
         assert!(Supervision::new(100, zero).is_err());
         assert!(Supervision::with_limits(None, Some(100), zero).is_err());
+        Ok(())
     }
 
     #[test]
-    fn connection_and_setup_time_do_not_consume_recording_startup_allowance() {
-        let mut w = watch();
+    fn connection_and_setup_time_do_not_consume_recording_startup_allowance() -> Test {
+        let mut w = watch()?;
         assert_eq!(w.observe(0, false, true, 0), Ok(None));
         assert_eq!(w.observe(10_000, false, true, 0), Ok(None));
         assert_eq!(w.observe(20_000, true, true, 0), Ok(None));
         assert_eq!(w.observe(20_099, true, true, 0), Ok(None));
         let r = w
             .observe(20_100, true, true, 0)
-            .expect("clock")
-            .expect("expiry");
+            .map_err(|e| format!("{e:?}"))?
+            .ok_or("expiry")?;
         assert_eq!(r.cause, StopCause::ProgressStalled);
         assert_eq!(r.active_wait_ns, 100);
         assert_eq!(r.last_progress_ns, None);
         assert_eq!(r.pictures_before_expiry, 0);
+        Ok(())
     }
 
     #[test]
-    fn increasing_collected_count_renews_but_noise_and_duplicates_do_not() {
-        let mut w = watch();
+    fn increasing_collected_count_renews_but_noise_and_duplicates_do_not() -> Test {
+        let mut w = watch()?;
         assert_eq!(w.observe(0, true, true, 0), Ok(None));
         assert_eq!(w.observe(90, true, true, 1), Ok(None));
         for now in 91..190 {
@@ -363,16 +363,17 @@ mod tests {
         }
         let r = w
             .observe(190, true, true, 1)
-            .expect("clock")
-            .expect("expiry");
+            .map_err(|e| format!("{e:?}"))?
+            .ok_or("expiry")?;
         assert_eq!(r.last_progress_ns, Some(90));
         assert_eq!(r.pictures_before_expiry, 1);
         assert_eq!(r.active_wait_ns, 100);
+        Ok(())
     }
 
     #[test]
-    fn storage_pause_preserves_remaining_allowance_without_refilling_it() {
-        let mut w = watch();
+    fn storage_pause_preserves_remaining_allowance_without_refilling_it() -> Test {
+        let mut w = watch()?;
         assert_eq!(w.observe(0, true, true, 0), Ok(None));
         assert_eq!(w.observe(40, true, false, 0), Ok(None));
         assert_eq!(w.observe(1000, true, false, 0), Ok(None));
@@ -380,31 +381,33 @@ mod tests {
         assert_eq!(w.observe(2059, true, true, 0), Ok(None));
         let r = w
             .observe(2060, true, true, 0)
-            .expect("clock")
-            .expect("expiry");
+            .map_err(|e| format!("{e:?}"))?
+            .ok_or("expiry")?;
         assert_eq!(r.active_wait_ns, 100);
         assert_eq!(r.paused_ns, 1960);
+        Ok(())
     }
 
     #[test]
-    fn exact_deadline_and_late_progress_cannot_resurrect_expired_attempt() {
+    fn exact_deadline_and_late_progress_cannot_resurrect_expired_attempt() -> Test {
         for arrival in [100, 101, u64::MAX] {
-            let mut w = watch();
+            let mut w = watch()?;
             assert_eq!(w.observe(0, true, true, 0), Ok(None));
             let receipt = w
                 .observe(arrival, true, true, 1)
-                .expect("clock")
-                .expect("late progress must not erase expiry");
+                .map_err(|e| format!("{e:?}"))?
+                .ok_or("late progress must not erase expiry")?;
             assert_eq!(receipt.pictures_before_expiry, 0);
             assert_eq!(receipt.last_progress_ns, None);
             assert_eq!(w.observe(arrival, true, false, 2), Ok(Some(receipt)));
             assert_eq!(w.observe(arrival, true, true, 3), Ok(Some(receipt)));
         }
+        Ok(())
     }
 
     #[test]
-    fn clock_and_counter_refusals_preserve_all_prior_timer_state() {
-        let mut w = watch();
+    fn clock_and_counter_refusals_preserve_all_prior_timer_state() -> Test {
+        let mut w = watch()?;
         assert_eq!(w.observe(10, true, true, 1), Ok(None));
         assert_eq!(w.observe(50, true, true, 1), Ok(None));
         let before = w.clone();
@@ -413,31 +416,46 @@ mod tests {
         assert_eq!(w.observe(80, true, true, 0), Err(WatchError::CountReversed));
         assert_eq!(w, before);
         assert_eq!(w.observe(109, true, true, 1), Ok(None));
-        assert!(w.observe(110, true, true, 1).expect("clock").is_some());
+        assert!(
+            w.observe(110, true, true, 1)
+                .map_err(|e| format!("{e:?}"))?
+                .is_some()
+        );
+        Ok(())
     }
 
     #[test]
-    fn maximum_owner_timestamp_never_wraps_a_deadline() {
-        let mut w = watch();
+    fn maximum_owner_timestamp_never_wraps_a_deadline() -> Test {
+        let mut w = watch()?;
         assert_eq!(w.observe(u64::MAX - 100, true, true, 0), Ok(None));
         assert_eq!(w.observe(u64::MAX - 1, true, true, 0), Ok(None));
         let r = w
             .observe(u64::MAX, true, true, 0)
-            .expect("clock")
-            .expect("expiry");
+            .map_err(|e| format!("{e:?}"))?
+            .ok_or("expiry")?;
         assert_eq!(r.active_wait_ns, 100);
+        Ok(())
     }
 
     #[test]
-    fn a_new_attempt_does_not_inherit_progress_or_expiry() {
-        let mut old = watch();
+    fn a_new_attempt_does_not_inherit_progress_or_expiry() -> Test {
+        let mut old = watch()?;
         assert_eq!(old.observe(0, true, true, 4), Ok(None));
-        assert!(old.observe(100, true, true, 4).expect("clock").is_some());
-        let mut new = watch();
+        assert!(
+            old.observe(100, true, true, 4)
+                .map_err(|e| format!("{e:?}"))?
+                .is_some()
+        );
+        let mut new = watch()?;
         assert_eq!(new.observe(500, true, true, 0), Ok(None));
         assert_eq!(new.observe(599, true, true, 1), Ok(None));
         assert_eq!(new.observe(698, true, true, 1), Ok(None));
-        assert!(new.observe(699, true, true, 1).expect("clock").is_some());
+        assert!(
+            new.observe(699, true, true, 1)
+                .map_err(|e| format!("{e:?}"))?
+                .is_some()
+        );
+        Ok(())
     }
 
     #[test]
@@ -450,73 +468,93 @@ mod tests {
     }
 
     #[test]
-    fn duration_arms_at_play_and_is_not_renewed_by_collected_pictures() {
-        let mut w = timed(None, 100);
+    fn duration_arms_at_play_and_is_not_renewed_by_collected_pictures() -> Test {
+        let mut w = timed(None, 100)?;
         assert_eq!(w.observe(0, false, true, 0), Ok(None));
         assert_eq!(w.observe(10_000, false, true, 0), Ok(None));
         assert_eq!(w.observe(20_000, true, true, 0), Ok(None));
         for i in 1..100 {
             assert_eq!(w.observe(20_000 + i, true, true, i), Ok(None));
         }
-        let r = w.observe(20_100, true, true, 100).unwrap().unwrap();
+        let r = w
+            .observe(20_100, true, true, 100)
+            .map_err(|e| format!("{e:?}"))?
+            .ok_or("expiry")?;
         assert_eq!(r.cause, StopCause::CaptureDuration);
         assert_eq!(r.capture_elapsed_ns, 100);
         assert_eq!(r.pictures_before_expiry, 99);
         assert_eq!(r.last_progress_ns, Some(20_099));
         assert_eq!(w.observe(30_000, true, false, 101), Ok(Some(r)));
+        Ok(())
     }
 
     #[test]
-    fn duration_includes_storage_pause_without_spending_progress_allowance() {
-        let mut w = timed(Some(100), 200);
+    fn duration_includes_storage_pause_without_spending_progress_allowance() -> Test {
+        let mut w = timed(Some(100), 200)?;
         assert_eq!(w.observe(0, true, true, 0), Ok(None));
         assert_eq!(w.observe(40, true, false, 1), Ok(None));
         assert_eq!(w.observe(199, true, false, 1), Ok(None));
-        let r = w.observe(200, true, false, 1).unwrap().unwrap();
+        let r = w
+            .observe(200, true, false, 1)
+            .map_err(|e| format!("{e:?}"))?
+            .ok_or("expiry")?;
         assert_eq!(r.cause, StopCause::CaptureDuration);
         assert_eq!(r.capture_elapsed_ns, 200);
         assert_eq!(r.active_wait_ns, 0);
         assert_eq!(r.paused_ns, 160);
+        Ok(())
     }
 
     #[test]
-    fn late_observation_chooses_the_first_boundary_and_progress_wins_ties() {
+    fn late_observation_chooses_the_first_boundary_and_progress_wins_ties() -> Test {
         for (progress, duration, cause) in [
             (50, 100, StopCause::ProgressStalled),
             (100, 50, StopCause::CaptureDuration),
             (100, 100, StopCause::ProgressStalled),
         ] {
-            let mut w = timed(Some(progress), duration);
+            let mut w = timed(Some(progress), duration)?;
             assert_eq!(w.observe(0, true, true, 1), Ok(None));
-            let r = w.observe(200, true, true, 2).unwrap().unwrap();
+            let r = w
+                .observe(200, true, true, 2)
+                .map_err(|e| format!("{e:?}"))?
+                .ok_or("expiry")?;
             assert_eq!(r.cause, cause);
             assert_eq!(r.pictures_before_expiry, 1);
         }
+        Ok(())
     }
 
     #[test]
-    fn picture_renewal_changes_progress_deadline_but_not_capture_boundary() {
-        let mut w = timed(Some(100), 150);
+    fn picture_renewal_changes_progress_deadline_but_not_capture_boundary() -> Test {
+        let mut w = timed(Some(100), 150)?;
         assert_eq!(w.observe(0, true, true, 0), Ok(None));
         assert_eq!(w.observe(90, true, true, 1), Ok(None));
-        let r = w.observe(200, true, true, 2).unwrap().unwrap();
+        let r = w
+            .observe(200, true, true, 2)
+            .map_err(|e| format!("{e:?}"))?
+            .ok_or("expiry")?;
         assert_eq!(r.cause, StopCause::CaptureDuration);
         assert_eq!(r.last_progress_ns, Some(90));
+        Ok(())
     }
 
     #[test]
-    fn paused_progress_is_not_misclassified_as_an_earlier_failure() {
-        let mut w = timed(Some(50), 100);
+    fn paused_progress_is_not_misclassified_as_an_earlier_failure() -> Test {
+        let mut w = timed(Some(50), 100)?;
         assert_eq!(w.observe(0, true, true, 0), Ok(None));
         assert_eq!(w.observe(40, true, false, 0), Ok(None));
-        let r = w.observe(200, true, true, 0).unwrap().unwrap();
+        let r = w
+            .observe(200, true, true, 0)
+            .map_err(|e| format!("{e:?}"))?
+            .ok_or("expiry")?;
         assert_eq!(r.cause, StopCause::CaptureDuration);
         assert_eq!(r.active_wait_ns, 40);
+        Ok(())
     }
 
     #[test]
-    fn timed_refusals_are_transactional_and_new_attempts_start_fresh() {
-        let mut w = timed(None, 100);
+    fn timed_refusals_are_transactional_and_new_attempts_start_fresh() -> Test {
+        let mut w = timed(None, 100)?;
         assert_eq!(w.observe(10, true, true, 1), Ok(None));
         assert_eq!(w.observe(50, true, false, 1), Ok(None));
         let before = w.clone();
@@ -525,30 +563,47 @@ mod tests {
         assert_eq!(w.observe(60, true, true, 0), Err(WatchError::CountReversed));
         assert_eq!(w, before);
         assert_eq!(w.observe(109, true, false, 1), Ok(None));
-        assert!(w.observe(110, true, false, 1).unwrap().is_some());
-        let mut fresh = timed(None, 100);
+        assert!(
+            w.observe(110, true, false, 1)
+                .map_err(|e| format!("{e:?}"))?
+                .is_some()
+        );
+        let mut fresh = timed(None, 100)?;
         assert_eq!(fresh.observe(110, true, true, 0), Ok(None));
         assert_eq!(fresh.observe(209, true, true, 0), Ok(None));
-        assert!(fresh.observe(210, true, true, 0).unwrap().is_some());
+        assert!(
+            fresh
+                .observe(210, true, true, 0)
+                .map_err(|e| format!("{e:?}"))?
+                .is_some()
+        );
+        Ok(())
     }
 
     #[test]
-    fn duration_expiry_at_maximum_timestamp_does_not_wrap() {
-        let mut w = timed(None, 100);
+    fn duration_expiry_at_maximum_timestamp_does_not_wrap() -> Test {
+        let mut w = timed(None, 100)?;
         assert_eq!(w.observe(u64::MAX - 100, true, true, 0), Ok(None));
         assert_eq!(w.observe(u64::MAX - 1, true, true, 0), Ok(None));
-        let r = w.observe(u64::MAX, true, true, 1).unwrap().unwrap();
+        let r = w
+            .observe(u64::MAX, true, true, 1)
+            .map_err(|e| format!("{e:?}"))?
+            .ok_or("expiry")?;
         assert_eq!(r.cause, StopCause::CaptureDuration);
         assert_eq!(r.capture_elapsed_ns, 100);
         assert_eq!(r.pictures_before_expiry, 0);
+        Ok(())
     }
 
     #[test]
-    fn timed_reports_do_not_turn_a_timer_observation_into_source_or_archive_proof() {
-        let mut w = timed(None, 100);
-        w.observe(0, true, true, 1).unwrap();
-        let stop = w.observe(100, true, true, 1).unwrap().unwrap();
-        let report = stop.report(w.policy.unwrap());
+    fn timed_reports_do_not_turn_a_timer_observation_into_source_or_archive_proof() -> Test {
+        let mut w = timed(None, 100)?;
+        w.observe(0, true, true, 1).map_err(|e| format!("{e:?}"))?;
+        let stop = w
+            .observe(100, true, true, 1)
+            .map_err(|e| format!("{e:?}"))?
+            .ok_or("expiry")?;
+        let report = stop.report(w.policy.ok_or("timed policy")?);
         for expected in [
             "\"stop_cause\":\"capture_duration_elapsed\"",
             "\"progress_timeout_ns\":null",
@@ -561,6 +616,7 @@ mod tests {
         ] {
             assert!(report.contains(expected), "missing {expected}: {report}");
         }
+        Ok(())
     }
 }
 
