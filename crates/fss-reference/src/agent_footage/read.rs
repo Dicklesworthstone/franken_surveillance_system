@@ -112,10 +112,12 @@ impl ReadAuthority<'_> {
             .history
             .wait_read_object(digest, max)
             .map_err(|error| {
-                if max < self.limits.snapshot.max_object_bytes {
+                self.budget.fail();
+                if max < self.limits.snapshot.max_object_bytes
+                    && crate::agent_orient::is_spool_size_limit(&error)
+                {
                     FootageQueryError::OverBudget
                 } else {
-                    let _ = error;
                     FootageQueryError::InvalidRecord
                 }
             })?;

@@ -651,3 +651,38 @@ fn final_admission_cancellation_discards_the_page_without_mutation() -> TestResu
     }
     Ok(())
 }
+
+#[test]
+fn corrupt_or_missing_metadata_under_tight_budget_reports_invalid_record_not_over_budget()
+-> TestResult {
+    let (root, _) = fixture("tight-corrupt-kind")?;
+    let req = request()?;
+    let measured = query(&root, &req)?;
+    let row = measured.rows[0].clone();
+
+    // Pick a byte budget that is ample for the query (< default 16 MiB max_object_bytes) so
+    // `allowance(max_object_bytes) < max_object_bytes` on every metadata object read.
+    let tight_sufficient = FootageQueryLimits {
+        max_metadata_bytes: (measured.metadata_bytes_read as usize)
+            .saturating_add(4096)
+            .min(OrientLimits::default().max_object_bytes - 1),
+        ..FootageQueryLimits::default()
+    };
+    assert!(query_footage(&root, &req, &tight_sufficient, &mut |_| true).is_ok());
+
+    // Tamper the capsule spool object: must be reported as InvalidRecord, NOT OverBudget.
+    let capsule_path = spool_path(&root, row.capsule_digest);
+    fs::write(&capsule_path, b"corrupted spool metadata bytes")?;
+    assert!(matches!(
+        query_footage(&root, &req, &tight_sufficient, &mut |_| true),
+        Err(FootageQueryError::InvalidRecord)
+    ));
+
+    // Delete the capsule spool object altogether: also InvalidRecord, NOT OverBudget.
+    fs::remove_file(&capsule_path)?;
+    assert!(matches!(
+        query_footage(&root, &req, &tight_sufficient, &mut |_| true),
+        Err(FootageQueryError::InvalidRecord)
+    ));
+    Ok(())
+}

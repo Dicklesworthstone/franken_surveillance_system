@@ -1236,3 +1236,90 @@ fn why_not_explanation_and_h2_graph_neighborhood_work_end_to_end() -> TestResult
     fs::remove_dir_all(&root)?;
     Ok(())
 }
+
+#[test]
+fn read_object_distinguishes_missing_and_corrupt_objects_from_budget_exhaustion() -> TestResult {
+    let root = fresh_root("read-object-errors")?;
+    let objects = root.join("objects");
+    let mut publisher = fss_publication::LocalRootPublisher::open(
+        &objects,
+        fss_publication::LocalPublicationLimits::new(
+            16,
+            16,
+            16,
+            64,
+            fss_object::SpoolLimits::default(),
+        ),
+    )?;
+
+    // Stage a real spool object, then close the publisher so read_verified runs read-only.
+    let payload = vec![b'x'; 256];
+    let digest = publisher.stage_object(&payload)?;
+    drop(publisher);
+
+    // 1. Missing object under a tightened budget (< 16 MiB) must NOT claim budget exhaustion.
+    let missing_digest = ContentDigest::sha256(b"absent-spool-object");
+    let mut missing_reader = Reader {
+        files_read: 0,
+        bytes_read: 0,
+        budget: Some(MetadataReadBudget::new(4096, 4)),
+        cancelled: None,
+    };
+    let missing_err = missing_reader
+        .read_object(&objects, missing_digest, 16 * 1024 * 1024)
+        .err()
+        .ok_or("missing object must fail")?;
+    assert!(
+        !missing_err.reason().contains("budget"),
+        "missing spool object must not be misclassified as over budget: {}",
+        missing_err.reason()
+    );
+
+    // 2. Genuinely over-budget object MUST preserve the metadata read budget error.
+    let mut over_budget_reader = Reader {
+        files_read: 0,
+        bytes_read: 0,
+        budget: Some(MetadataReadBudget::new(64, 4)),
+        cancelled: None,
+    };
+    let budget_err = over_budget_reader
+        .read_object(&objects, digest, 16 * 1024 * 1024)
+        .err()
+        .ok_or("oversized object under tight budget must fail")?;
+    assert!(
+        budget_err.reason().contains("metadata read budget"),
+        "genuinely over-budget object must preserve budget error: {}",
+        budget_err.reason()
+    );
+
+    // 3. Tampered object under a tightened budget (< 16 MiB) must NOT claim budget exhaustion.
+    let hex = digest
+        .to_text()
+        .strip_prefix("sha256:")
+        .ok_or("sha256 digest prefix")?
+        .to_owned();
+    let spool_file = objects.join("spool").join("objects").join(&hex);
+    assert!(
+        spool_file.exists(),
+        "expected staged spool file at {spool_file:?}"
+    );
+    fs::write(&spool_file, b"tampered spool object bytes")?;
+    let mut corrupt_reader = Reader {
+        files_read: 0,
+        bytes_read: 0,
+        budget: Some(MetadataReadBudget::new(4096, 4)),
+        cancelled: None,
+    };
+    let corrupt_err = corrupt_reader
+        .read_object(&objects, digest, 16 * 1024 * 1024)
+        .err()
+        .ok_or("tampered object must fail")?;
+    assert!(
+        !corrupt_err.reason().contains("budget"),
+        "tampered spool object must not be misclassified as over budget: {}",
+        corrupt_err.reason()
+    );
+
+    fs::remove_dir_all(&root)?;
+    Ok(())
+}

@@ -580,7 +580,7 @@ impl Reader<'_> {
             if let Some(budget) = &self.budget {
                 budget.fail();
             }
-            if max < requested_max {
+            if max < requested_max && is_spool_size_limit(&error) {
                 DeploymentReadError::Corrupt {
                     reason: format!(
                         "spool object {digest} exceeds metadata read budget ({max} bytes remaining): {error}"
@@ -607,6 +607,18 @@ fn corrupt(reason: impl Into<String>) -> DeploymentReadError {
     DeploymentReadError::Corrupt {
         reason: reason.into(),
     }
+}
+
+pub(crate) fn is_spool_size_limit(error: &fss_publication::LocalPublicationError) -> bool {
+    matches!(
+        error,
+        fss_publication::LocalPublicationError::Spool(
+            fss_object::SpoolError::Corrupt {
+                kind: fss_object::CorruptionKind::DeclaredLengthExceedsLimit { .. },
+                ..
+            } | fss_object::SpoolError::ObjectTooLarge { .. }
+        )
+    )
 }
 
 /// Every committed prefix of one deployment root, read once without writing anything under it.
