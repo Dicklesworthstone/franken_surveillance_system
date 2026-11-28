@@ -29,7 +29,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 use fss_core::{
     CanonicalEncoder, ContentDigest, IdempotencyKey, KnowledgeState, ProvenanceClass,
-    RecoveryClass, RegionId, RegionTree, ResourcePressure, RuntimeGrant, TimestampNs,
+    RecoveryClass, RegionId, RegionTree, ResourcePressure, RuntimeGrant, TimestampNs, validate_id,
 };
 use fss_runtime::authority::{AuthorityCx, AuthorityError};
 use fss_runtime::grant::GrantError;
@@ -642,6 +642,21 @@ impl<S: SecretStore> AuditedSecretProvider<S> {
         pressure: ResourcePressure,
     ) -> Result<SecretLifecycleReceipt, SecretLifecycleError> {
         let audit_handle = audit_handle_for_secret(secret_id, cx.scope());
+        // Always enforce runtime authority BEFORE probing the idempotency cache so
+        // unauthorized callers can neither replay receipts nor probe key existence.
+        if let Err(err) = self.verify_runtime_authority(authority, tree, cx, false) {
+            let _ = self.record_denial_best_effort(
+                authority,
+                tree,
+                &audit_handle,
+                cx.scope().scope_digest(),
+                correlation,
+                cx.now(),
+                "runtime_authority_denied_on_store",
+            );
+            return Err(err);
+        }
+
         let fingerprint = compute_op_fingerprint(
             SecretLifecycleOp::Store,
             &audit_handle,
@@ -668,21 +683,9 @@ impl<S: SecretStore> AuditedSecretProvider<S> {
             });
         }
 
-        if let Err(err) = self.verify_runtime_authority(authority, tree, cx, false) {
-            let _ = self.record_denial_best_effort(
-                authority,
-                tree,
-                &audit_handle,
-                cx.scope().scope_digest(),
-                correlation,
-                cx.now(),
-                "runtime_authority_denied_on_store",
-            );
-            return Err(err);
-        }
-
-        // Preflight audit availability BEFORE mutating vault state so fail-closed audit never leaves an unaudited write!
-        self.preflight_audit_writable()?;
+        // Full audit preflight (binding, correlation, region, clock, chain, sink, capacity)
+        // BEFORE mutating vault state so fail-closed audit never leaves an unaudited write!
+        self.preflight_audit(authority, tree, &correlation, cx.now())?;
 
         let handle = match self.store.store(cx, secret_id, value) {
             Ok(h) => h,
@@ -730,8 +733,8 @@ impl<S: SecretStore> AuditedSecretProvider<S> {
     }
 
     /// Borrows a secret under an exclusive finite fenced lease (`MIN_SECRET_LEASE_TTL_NS..=MAX_SECRET_LEASE_TTL_NS`)
-    /// after verifying runtime authority, optional pinned `expected_generation`, and committing a
-    /// fail-closed consequential audit entry BEFORE returning the borrowed secret.
+    /// after verifying runtime authority, full audit writability, optional pinned `expected_generation`,
+    /// and committing a fail-closed consequential audit entry BEFORE returning the borrowed secret.
     #[allow(clippy::too_many_arguments)]
     pub fn borrow_leased(
         &mut self,
@@ -759,6 +762,9 @@ impl<S: SecretStore> AuditedSecretProvider<S> {
             );
             return Err(err);
         }
+
+        // Preflight audit writability BEFORE decrypting plaintext secret bytes into RAM!
+        self.preflight_audit(authority, tree, &correlation, cx.now())?;
 
         let fetched = match self.store.fetch(cx, secret_id) {
             Ok(f) => f,
@@ -856,7 +862,7 @@ impl<S: SecretStore> AuditedSecretProvider<S> {
 
     /// Executes a scoped ephemeral closure `f(&SecretBytes)` ONLY after re-verifying:
     /// 1) bound non-cancelled `AuthorityCx` + `RegionTree` + adapter grant,
-    /// 2) exact lease holder region match,
+    /// 2) exact lease holder region and [`SecretScope`] match,
     /// 3) live unexpired fence in `LeaseRegistry`, and
     /// 4) underlying store handle is still active at `leased.borrowed_generation` (not rotated/revoked).
     pub fn use_leased_secret<T>(
@@ -874,37 +880,22 @@ impl<S: SecretStore> AuditedSecretProvider<S> {
                 presented_holder: authority.region().as_str().to_string(),
             });
         }
-        self.leases
-            .check_fence(&leased.lease_resource, leased.fence, cx.now())?;
-
-        // Re-check current handle metadata in store so rotation/revocation invalidates stale borrows immediately.
-        let handles = self.store.list_handles(cx)?;
-        let current = handles
-            .iter()
-            .find(|h| h.secret_id == leased.secret_id)
-            .ok_or_else(|| {
-                SecretLifecycleError::Vault(SecretError::NotFound {
-                    secret_id: leased.secret_id.as_str().to_string(),
-                })
-            })?;
-        if current.revoked {
-            return Err(SecretLifecycleError::Vault(SecretError::Revoked {
+        if cx.scope() != &leased.handle().scope {
+            return Err(SecretLifecycleError::Vault(SecretError::ScopeMismatch {
                 secret_id: leased.secret_id.as_str().to_string(),
-                generation: current.generation,
+                expected_scope_digest: leased.handle().scope.scope_digest(),
+                requested_scope_digest: cx.scope().scope_digest(),
             }));
         }
-        if current.generation != leased.borrowed_generation {
-            return Err(SecretLifecycleError::StaleGeneration {
-                audit_handle_id: leased.audit_handle_id.clone(),
-                expected: leased.borrowed_generation,
-                actual: current.generation,
-            });
-        }
+        self.leases
+            .check_fence(&leased.lease_resource, leased.fence, cx.now())?;
+        self.verify_leased_secret_active(leased, cx)?;
 
         Ok(f(leased.fetched.secret()))
     }
 
-    /// Extends an active finite lease within `MIN_SECRET_LEASE_TTL_NS..=MAX_SECRET_LEASE_TTL_NS`.
+    /// Extends an active finite lease within `MIN_SECRET_LEASE_TTL_NS..=MAX_SECRET_LEASE_TTL_NS`
+    /// only if scope, holder region, fence, underlying store generation, and audit preflight all pass.
     pub fn renew_lease(
         &mut self,
         leased: &mut LeasedSecret,
@@ -924,7 +915,17 @@ impl<S: SecretStore> AuditedSecretProvider<S> {
                 presented_holder: authority.region().as_str().to_string(),
             });
         }
-        self.preflight_audit_writable()?;
+        if cx.scope() != &leased.handle().scope {
+            return Err(SecretLifecycleError::Vault(SecretError::ScopeMismatch {
+                secret_id: leased.secret_id.as_str().to_string(),
+                expected_scope_digest: leased.handle().scope.scope_digest(),
+                requested_scope_digest: cx.scope().scope_digest(),
+            }));
+        }
+        self.leases
+            .check_fence(&leased.lease_resource, leased.fence, cx.now())?;
+        self.verify_leased_secret_active(leased, cx)?;
+        self.preflight_audit(authority, tree, &correlation, cx.now())?;
         self.leases.renew(&leased.lease_id, ttl_ns, cx.now())?;
         if let Some(updated) = self.leases.get(&leased.lease_id)
             && let Some(exp) = updated.expires_at
@@ -974,6 +975,8 @@ impl<S: SecretStore> AuditedSecretProvider<S> {
                 presented_holder: authority.region().as_str().to_string(),
             });
         }
+        // Full audit preflight BEFORE releasing lease so no unaudited release occurs!
+        self.preflight_audit(authority, tree, &correlation, now)?;
         self.leases.release(&leased.lease_id)?;
         if self
             .active_leases
@@ -1024,6 +1027,20 @@ impl<S: SecretStore> AuditedSecretProvider<S> {
         pressure: ResourcePressure,
     ) -> Result<SecretLifecycleReceipt, SecretLifecycleError> {
         let audit_handle = audit_handle_for_secret(secret_id, cx.scope());
+        // Always enforce runtime authority BEFORE probing the idempotency cache.
+        if let Err(err) = self.verify_runtime_authority(authority, tree, cx, false) {
+            let _ = self.record_denial_best_effort(
+                authority,
+                tree,
+                &audit_handle,
+                cx.scope().scope_digest(),
+                correlation,
+                cx.now(),
+                "runtime_authority_denied_on_rotate",
+            );
+            return Err(err);
+        }
+
         let fingerprint = compute_op_fingerprint(
             SecretLifecycleOp::Rotate,
             &audit_handle,
@@ -1035,13 +1052,21 @@ impl<S: SecretStore> AuditedSecretProvider<S> {
         }
 
         if pressure == ResourcePressure::Critical {
+            let _ = self.record_denial_best_effort(
+                authority,
+                tree,
+                &audit_handle,
+                cx.scope().scope_digest(),
+                correlation,
+                cx.now(),
+                "rotate_shed_under_critical_pressure",
+            );
             return Err(SecretLifecycleError::PressureShed {
                 pressure,
                 operation: SecretLifecycleOp::Rotate.as_str(),
             });
         }
-        self.verify_runtime_authority(authority, tree, cx, false)?;
-        self.preflight_audit_writable()?;
+        self.preflight_audit(authority, tree, &correlation, cx.now())?;
 
         // Check expected generation before rotating.
         if let Some(expected) = expected_current_generation {
@@ -1055,15 +1080,39 @@ impl<S: SecretStore> AuditedSecretProvider<S> {
                     })
                 })?;
             if current.generation != expected {
+                let actual = current.generation;
+                let _ = self.record_denial_best_effort(
+                    authority,
+                    tree,
+                    &audit_handle,
+                    cx.scope().scope_digest(),
+                    correlation,
+                    cx.now(),
+                    ERR_SECRET_STALE_GENERATION_001,
+                );
                 return Err(SecretLifecycleError::StaleGeneration {
                     audit_handle_id: audit_handle,
                     expected,
-                    actual: current.generation,
+                    actual,
                 });
             }
         }
 
-        let handle = self.store.rotate(cx, secret_id, new_value)?;
+        let handle = match self.store.rotate(cx, secret_id, new_value) {
+            Ok(h) => h,
+            Err(err) => {
+                let _ = self.record_denial_best_effort(
+                    authority,
+                    tree,
+                    &audit_handle,
+                    cx.scope().scope_digest(),
+                    correlation,
+                    cx.now(),
+                    err.error_id(),
+                );
+                return Err(SecretLifecycleError::Vault(err));
+            }
+        };
         self.revoke_active_lease_for_handle(&audit_handle);
 
         let (audit_seq, audit_digest) = self.commit_audit(
@@ -1098,7 +1147,7 @@ impl<S: SecretStore> AuditedSecretProvider<S> {
     /// Permanently revokes and tombstones a secret, forcibly revoking any active borrow lease.
     ///
     /// Security revocations remain permitted even under `ResourcePressure::Critical` and during
-    /// cancellation drain (using `allow_during_cancel = true`).
+    /// cooperative region cancellation drain (using `allow_during_cancel = true`).
     #[allow(clippy::too_many_arguments)]
     pub fn revoke_audited(
         &mut self,
@@ -1110,6 +1159,20 @@ impl<S: SecretStore> AuditedSecretProvider<S> {
         idempotency_key: Option<&IdempotencyKey>,
     ) -> Result<SecretLifecycleReceipt, SecretLifecycleError> {
         let audit_handle = audit_handle_for_secret(secret_id, cx.scope());
+        // Always enforce runtime authority BEFORE probing the idempotency cache.
+        if let Err(err) = self.verify_runtime_authority(authority, tree, cx, true) {
+            let _ = self.record_denial_best_effort(
+                authority,
+                tree,
+                &audit_handle,
+                cx.scope().scope_digest(),
+                correlation,
+                cx.now(),
+                "runtime_authority_denied_on_revoke",
+            );
+            return Err(err);
+        }
+
         let fingerprint = compute_op_fingerprint(
             SecretLifecycleOp::Revoke,
             &audit_handle,
@@ -1120,10 +1183,33 @@ impl<S: SecretStore> AuditedSecretProvider<S> {
             return Ok(existing);
         }
 
-        self.verify_runtime_authority(authority, tree, cx, true)?;
-        self.preflight_audit_writable()?;
+        self.preflight_audit(authority, tree, &correlation, cx.now())?;
 
-        let handle = self.store.revoke(cx, secret_id)?;
+        // When the bound region is in cooperative cancellation drain, permit emergency
+        // revocation through the underlying store while retaining exact capability,
+        // principal, scope, and deadline enforcement.
+        let region_cancelling = authority.is_cancel_requested(tree)?;
+        let handle = if region_cancelling {
+            let drain_cx = cx.for_cancellation_drain_revoke();
+            self.store.revoke(&drain_cx, secret_id)
+        } else {
+            self.store.revoke(cx, secret_id)
+        };
+        let handle = match handle {
+            Ok(h) => h,
+            Err(err) => {
+                let _ = self.record_denial_best_effort(
+                    authority,
+                    tree,
+                    &audit_handle,
+                    cx.scope().scope_digest(),
+                    correlation,
+                    cx.now(),
+                    err.error_id(),
+                );
+                return Err(SecretLifecycleError::Vault(err));
+            }
+        };
         self.revoke_active_lease_for_handle(&audit_handle);
 
         let (audit_seq, audit_digest) = self.commit_audit(
@@ -1177,8 +1263,28 @@ impl<S: SecretStore> AuditedSecretProvider<S> {
         }
         self.verify_runtime_authority(authority, tree, source_cx, false)?;
         destination.verify_runtime_authority(authority, tree, destination_cx, false)?;
-        self.preflight_audit_writable()?;
-        destination.preflight_audit_writable()?;
+        // Full preflight on BOTH source and destination audit logs BEFORE fetching plaintext
+        // or mutating destination store!
+        self.preflight_audit(authority, tree, &correlation, source_cx.now())?;
+        destination.preflight_audit(authority, tree, &correlation, destination_cx.now())?;
+
+        // Avoid decrypting plaintext from source if destination already holds `secret_id`.
+        if let Ok(dst_handles) = destination.store.list_handles(destination_cx)
+            && let Some(existing) = dst_handles.iter().find(|h| &h.secret_id == secret_id)
+        {
+            if existing.revoked {
+                return Err(SecretLifecycleError::Vault(SecretError::Revoked {
+                    secret_id: secret_id.as_str().to_string(),
+                    generation: existing.generation,
+                }));
+            }
+            return Err(SecretLifecycleError::Vault(SecretError::InvalidInput {
+                detail: format!(
+                    "destination store already holds secret '{}' at generation {}",
+                    secret_id, existing.generation
+                ),
+            }));
+        }
 
         let fetched = self.store.fetch(source_cx, secret_id)?;
         let (src_handle, secret_bytes) = fetched.into_parts();
@@ -1223,6 +1329,7 @@ impl<S: SecretStore> AuditedSecretProvider<S> {
         enc.u64(dst_handle.generation);
         enc.u64(src_seq);
         enc.u64(dst_seq);
+        enc.bool(false); // contains_secret_bytes == false
         let migration_digest = ContentDigest::sha256(&enc.finish());
 
         Ok(SecretMigrationReceipt {
@@ -1237,6 +1344,43 @@ impl<S: SecretStore> AuditedSecretProvider<S> {
             contains_secret_bytes: false,
             migration_digest,
         })
+    }
+
+    fn verify_leased_secret_active(
+        &self,
+        leased: &LeasedSecret,
+        cx: &SecretAccessCx,
+    ) -> Result<(), SecretLifecycleError> {
+        if cx.scope() != &leased.handle().scope {
+            return Err(SecretLifecycleError::Vault(SecretError::ScopeMismatch {
+                secret_id: leased.secret_id.as_str().to_string(),
+                expected_scope_digest: leased.handle().scope.scope_digest(),
+                requested_scope_digest: cx.scope().scope_digest(),
+            }));
+        }
+        let handles = self.store.list_handles(cx)?;
+        let current = handles
+            .iter()
+            .find(|h| h.secret_id == leased.secret_id)
+            .ok_or_else(|| {
+                SecretLifecycleError::Vault(SecretError::NotFound {
+                    secret_id: leased.secret_id.as_str().to_string(),
+                })
+            })?;
+        if current.revoked {
+            return Err(SecretLifecycleError::Vault(SecretError::Revoked {
+                secret_id: leased.secret_id.as_str().to_string(),
+                generation: current.generation,
+            }));
+        }
+        if current.generation != leased.borrowed_generation {
+            return Err(SecretLifecycleError::StaleGeneration {
+                audit_handle_id: leased.audit_handle_id.clone(),
+                expected: leased.borrowed_generation,
+                actual: current.generation,
+            });
+        }
+        Ok(())
     }
 
     fn verify_runtime_authority(
@@ -1268,9 +1412,17 @@ impl<S: SecretStore> AuditedSecretProvider<S> {
         Ok(())
     }
 
-    fn preflight_audit_writable(&self) -> Result<(), SecretLifecycleError> {
-        // Verify chain integrity, zero active sink faults, and available capacity BEFORE mutating vault state!
-        self.audit.can_append_consequential()?;
+    fn preflight_audit(
+        &self,
+        authority: &AuthorityCx,
+        tree: &RegionTree,
+        correlation: &CorrelationContext,
+        recorded_at: TimestampNs,
+    ) -> Result<(), SecretLifecycleError> {
+        // Verify authority binding, correlation/region alignment, monotone clock, chain integrity,
+        // zero active sink faults, and available capacity BEFORE mutating vault or lease state!
+        self.audit
+            .preflight_consequential(authority, tree, correlation, recorded_at)?;
         Ok(())
     }
 
@@ -1326,6 +1478,15 @@ impl<S: SecretStore> AuditedSecretProvider<S> {
         recorded_at: TimestampNs,
         note: &str,
     ) -> Result<(), SecretLifecycleError> {
+        // Avoid mutating fail-closed refusal counters when a denial itself cannot be logged
+        // due to a pre-existing fault, foreign region, or clock regression.
+        if self
+            .audit
+            .preflight_consequential(authority, tree, &correlation, recorded_at)
+            .is_err()
+        {
+            return Ok(());
+        }
         let _ = self.audit.append(
             authority,
             tree,
@@ -1427,6 +1588,11 @@ impl ZeroSecretFixture {
         gate: &PrivacyRedactionGate,
     ) -> Result<Self, SecretLifecycleError> {
         let fixture_id = fixture_id.into();
+        validate_id(&fixture_id).map_err(|err| {
+            SecretLifecycleError::Vault(SecretError::InvalidInput {
+                detail: format!("invalid fixture_id: {err}"),
+            })
+        })?;
         let pairs = [
             (
                 AdapterFamily::Rtsp,

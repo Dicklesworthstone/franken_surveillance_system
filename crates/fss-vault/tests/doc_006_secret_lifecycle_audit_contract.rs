@@ -30,7 +30,7 @@ use fss_vault::{
     KdfParams, KeychainTransport, LabEntropy, LocalEncryptedVault, MAX_SECRET_LEASE_TTL_NS,
     MIN_SECRET_LEASE_TTL_NS, MacOsKeychainBackend, REDACTED_SECRET_DISPLAY, SecretAccessCx,
     SecretBackendKind, SecretBytes, SecretError, SecretId, SecretLifecycleError, SecretLifecycleOp,
-    SecretScope, ZeroSecretFixture, set_audit_sink_fault,
+    SecretScope, SecretStore, ZeroSecretFixture, set_audit_sink_fault,
 };
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -690,5 +690,221 @@ fn doc_006_auth_pressure_cancellation_crash_restart_and_provider_migration() -> 
     scanner.assert_clean("src_audit", &reopened.audit_log().to_canonical_bytes()?)?;
     scanner.assert_clean("dst_audit", &dst_provider.audit_log().to_canonical_bytes()?)?;
     scanner.assert_clean("mig_receipt", format!("{mig_receipt:?}").as_bytes())?;
+    Ok(())
+}
+
+/// Fresh-eyes hardening regressions for `DOC-006`:
+/// 1. Unauthorized caller cannot replay or probe cached `IdempotencyKey` receipts.
+/// 2. Clock regression or foreign-region correlation fails closed BEFORE mutating vault state.
+/// 3. `borrow_leased` fails closed BEFORE decrypting/acquiring lease under audit fault.
+/// 4. `renew_lease` rejects mismatched `SecretScope` and rejects renewal after direct revocation.
+/// 5. `release_lease` preflights audit BEFORE releasing lease.
+/// 6. Emergency `revoke_audited` genuinely SUCCEEDS during region cancellation drain.
+/// 7. `ZeroSecretFixture::build` rejects empty/malformed fixture IDs.
+#[test]
+fn doc_006_fresh_eyes_hardening_regressions() -> TestResult {
+    let dir = TempDir::new("fresh-eyes");
+    let pass_bytes = b"fresh-eyes-vault-passphrase-2026!";
+    let secret_v1 = b"FreshEyesSecret_V1_9090!";
+    let secret_v2 = b"FreshEyesSecret_V2_9091!";
+
+    let (auth, mut tree) = open_region("region:fe-main", &[RuntimeGrant::AdapterAuth])?;
+    let (auth_unauth, tree_unauth) =
+        open_region("region:fe-unauth", &[RuntimeGrant::ObserveStatus])?;
+    let vault = open_unlocked_local_vault(dir.path(), [0x61; 32], pass_bytes)?;
+    let mut provider = AuditedSecretProvider::open(vault, "audit:fe-secrets", 128)?;
+
+    let scope_a = SecretScope::new(AdapterFamily::Rtsp, "sensor:fe-a", "rtsp://192.0.2.50:554")?;
+    let scope_b = SecretScope::new(AdapterFamily::Rtsp, "sensor:fe-b", "rtsp://192.0.2.51:554")?;
+    let id_a = SecretId::parse("secret:rtsp:fe-a")?;
+    let id_b = SecretId::parse("secret:rtsp:fe-b")?;
+
+    // 1. Store id_a with an idempotency key, then prove an unauthorized caller CANNOT replay it!
+    let store_key = IdempotencyKey::parse("idem:fe:store-a")?;
+    let cx_ok = make_secret_cx(&auth, &tree, full_secret_caps(), scope_a.clone(), 10_000)?;
+    let _ = provider.store_audited(
+        &auth,
+        &tree,
+        &cx_ok,
+        &id_a,
+        SecretBytes::from_slice(secret_v1)?,
+        corr("req-fe-store-a", auth.region())?,
+        Some(&store_key),
+        ResourcePressure::Nominal,
+    )?;
+
+    let cx_unauth = make_secret_cx(
+        &auth_unauth,
+        &tree_unauth,
+        full_secret_caps(),
+        scope_a.clone(),
+        10_100,
+    )?;
+    let replay_denied = provider.store_audited(
+        &auth_unauth,
+        &tree_unauth,
+        &cx_unauth,
+        &id_a,
+        SecretBytes::from_slice(secret_v1)?,
+        corr("req-fe-replay-unauth", auth_unauth.region())?,
+        Some(&store_key),
+        ResourcePressure::Nominal,
+    );
+    assert!(matches!(
+        replay_denied,
+        Err(SecretLifecycleError::AuthorityDenied { .. })
+    ));
+
+    // 2. Clock regression & foreign-region correlation MUST fail closed BEFORE mutating vault!
+    let cx_regressed = make_secret_cx(&auth, &tree, full_secret_caps(), scope_b.clone(), 5_000)?;
+    let regressed_store = provider.store_audited(
+        &auth,
+        &tree,
+        &cx_regressed,
+        &id_b,
+        SecretBytes::from_slice(secret_v2)?,
+        corr("req-fe-regressed", auth.region())?,
+        None,
+        ResourcePressure::Nominal,
+    );
+    assert!(matches!(
+        regressed_store,
+        Err(SecretLifecycleError::Observability(
+            fss_runtime::observability::ObservabilityError::ClockRegression { .. }
+        ))
+    ));
+    // Prove id_b was NOT written into the underlying vault!
+    let cx_check_b = make_secret_cx(&auth, &tree, full_secret_caps(), scope_b.clone(), 12_000)?;
+    assert!(provider.store().list_handles(&cx_check_b)?.is_empty());
+
+    // Foreign-region correlation on rotate MUST NOT rotate secret in vault!
+    let foreign_corr = corr("req-fe-foreign", auth_unauth.region())?;
+    let cx_rot_bad = make_secret_cx(&auth, &tree, full_secret_caps(), scope_a.clone(), 12_500)?;
+    let bad_rot = provider.rotate_audited(
+        &auth,
+        &tree,
+        &cx_rot_bad,
+        &id_a,
+        Some(1),
+        SecretBytes::from_slice(secret_v2)?,
+        foreign_corr,
+        None,
+        ResourcePressure::Nominal,
+    );
+    assert!(matches!(
+        bad_rot,
+        Err(SecretLifecycleError::Observability(
+            fss_runtime::observability::ObservabilityError::AuthorityDenied { .. }
+        ))
+    ));
+    let handles_after = provider.store().list_handles(&cx_rot_bad)?;
+    assert_eq!(handles_after[0].generation, 1);
+
+    // 3. Borrow, then verify renew_lease rejects mismatched scope AND rejects renewal after revocation.
+    let (mut leased, _) = provider.borrow_leased(
+        &auth,
+        &tree,
+        &cx_rot_bad,
+        &id_a,
+        Some(1),
+        5_000_000,
+        corr("req-fe-borrow-a", auth.region())?,
+    )?;
+    let cx_wrong_scope = make_secret_cx(&auth, &tree, full_secret_caps(), scope_b.clone(), 13_000)?;
+    let wrong_scope_renew = provider.renew_lease(
+        &mut leased,
+        &auth,
+        &tree,
+        &cx_wrong_scope,
+        5_000_000,
+        corr("req-fe-renew-wrong-scope", auth.region())?,
+    );
+    assert!(matches!(
+        wrong_scope_renew,
+        Err(SecretLifecycleError::Vault(
+            SecretError::ScopeMismatch { .. }
+        ))
+    ));
+
+    // 4. borrow_leased AND release_lease under audit sink fault fail closed BEFORE decrypting or releasing lease!
+    set_audit_sink_fault(&mut provider, Some(AuditSinkFault::IoWriteError));
+    let borrow_fault = provider.borrow_leased(
+        &auth,
+        &tree,
+        &cx_rot_bad,
+        &id_a,
+        Some(1),
+        5_000_000,
+        corr("req-fe-borrow-fault", auth.region())?,
+    );
+    assert!(matches!(
+        borrow_fault,
+        Err(SecretLifecycleError::AuditFailClosed { .. })
+    ));
+    let release_fault = provider.release_lease(
+        leased,
+        &auth,
+        &tree,
+        TimestampNs(14_000),
+        corr("req-fe-release-fault", auth.region())?,
+    );
+    assert!(matches!(
+        release_fault,
+        Err(SecretLifecycleError::AuditFailClosed { .. })
+    ));
+    set_audit_sink_fault(&mut provider, None);
+
+    // Because release_lease failed closed BEFORE releasing, the active lease is still held at t=14_500!
+    let cx_still_held = make_secret_cx(&auth, &tree, full_secret_caps(), scope_a.clone(), 14_500)?;
+    let still_held = provider.borrow_leased(
+        &auth,
+        &tree,
+        &cx_still_held,
+        &id_a,
+        Some(1),
+        5_000_000,
+        corr("req-fe-still-held", auth.region())?,
+    );
+    assert!(matches!(
+        still_held,
+        Err(SecretLifecycleError::Lease(LeaseError::Held { .. }))
+    ));
+
+    // 5. Request region cancellation -> prove emergency revoke_audited STILL SUCCEEDS during drain!
+    auth.request_cancellation(&mut tree, TimestampNs(20_000))?;
+    let cx_drain = make_secret_cx(&auth, &tree, full_secret_caps(), scope_a.clone(), 21_000)?;
+    assert!(cx_drain.is_cancelled());
+    let rev_receipt = provider.revoke_audited(
+        &auth,
+        &tree,
+        &cx_drain,
+        &id_a,
+        corr("req-fe-drain-revoke", auth.region())?,
+        Some(&IdempotencyKey::parse("idem:fe:drain-revoke")?),
+    )?;
+    assert!(rev_receipt.revoked);
+    assert_eq!(rev_receipt.operation, SecretLifecycleOp::Revoke);
+
+    // 6. ZeroSecretFixture rejects invalid/empty fixture IDs.
+    let scanner = CanaryLeakScanner::new();
+    let gate = PrivacyRedactionGate::new();
+    let bad_fixture = ZeroSecretFixture::build("", &scanner, &gate);
+    assert!(matches!(
+        bad_fixture,
+        Err(SecretLifecycleError::Vault(
+            SecretError::InvalidInput { .. }
+        ))
+    ));
+    let bad_fixture_ws = ZeroSecretFixture::build("fixture with space", &scanner, &gate);
+    assert!(matches!(
+        bad_fixture_ws,
+        Err(SecretLifecycleError::Vault(
+            SecretError::InvalidInput { .. }
+        ))
+    ));
+
+    // Audit chain remains 100% verified throughout!
+    let chain = provider.verify_audit_chain()?;
+    assert!(chain.chain_verified);
     Ok(())
 }

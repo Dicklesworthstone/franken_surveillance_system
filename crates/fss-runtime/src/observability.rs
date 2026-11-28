@@ -412,7 +412,7 @@ impl From<BudgetError> for ObservabilityError {
 
 /// Validates an immutable subsystem generation identifier (`^[a-z0-9][a-z0-9:+._-]{7,255}$`)
 /// and strictly refuses any mutable `"latest"` alias token (ADR-0004 / NEG-003).
-fn validate_subsystem_generation(value: &str) -> Result<(), ContractError> {
+pub(crate) fn validate_subsystem_generation(value: &str) -> Result<(), ContractError> {
     if value.len() < 8 || value.len() > 256 {
         return Err(ContractError::InvalidIdentifier);
     }
@@ -3368,6 +3368,38 @@ impl AppendOnlyAuditLog {
             });
         }
         Ok(())
+    }
+
+    /// Full preflight for a consequential audit append, checking authority binding, correlation
+    /// validity and region alignment, monotone clock discipline, chain integrity, sink faults,
+    /// and hot epoch capacity BEFORE mutating external state.
+    pub fn preflight_consequential(
+        &self,
+        authority: &AuthorityCx,
+        tree: &RegionTree,
+        correlation: &CorrelationContext,
+        recorded_at: TimestampNs,
+    ) -> Result<(), ObservabilityError> {
+        authority.require_bound(tree)?;
+        correlation.validate()?;
+        if correlation.region_id != *authority.region() {
+            return Err(ObservabilityError::AuthorityDenied {
+                detail: format!(
+                    "audit correlation region '{}' does not match bound authority region '{}'",
+                    correlation.region_id,
+                    authority.region()
+                ),
+            });
+        }
+        if let Some(prev_ts) = self.last_timestamp
+            && recorded_at < prev_ts
+        {
+            return Err(ObservabilityError::ClockRegression {
+                previous: prev_ts,
+                observed: recorded_at,
+            });
+        }
+        self.can_append_consequential()
     }
 
     /// Appends one sanitized, hash-chained audit entry bound to explicit `AuthorityCx` + `RegionTree`.

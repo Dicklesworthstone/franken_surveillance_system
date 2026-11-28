@@ -127,6 +127,17 @@ impl SecretAccessCx {
         self
     }
 
+    /// Produces a revocation-drain context preserving principal, capabilities, scope,
+    /// timestamp, and deadline while clearing region-cancellation refusal solely for
+    /// emergency secret revocation during cooperative cancellation drain.
+    #[must_use]
+    pub(crate) fn for_cancellation_drain_revoke(&self) -> Self {
+        let mut cloned = self.clone();
+        cloned.cancelled_reason = None;
+        cloned.authority.cancellation_reason = None;
+        cloned
+    }
+
     /// Returns the underlying validated [`ContextAuthority`].
     #[must_use]
     pub const fn authority(&self) -> &ContextAuthority {
