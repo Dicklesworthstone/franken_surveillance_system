@@ -3333,6 +3333,11 @@
       "file": "crates/fss-runtime/src/semantic_subject.rs",
       "plane": "authority",
       "description": "Canonical semantic subject fabric quiescence proof and plane-separated drain receipt (DOC-050 / IMP-AS-SUBJECT-001 / INT-AS-001); binds explicit AuthorityCx, RegionTree, LeaseRegistry fencing, and bounded queues."
+    },
+    "AuditChainReceipt": {
+      "file": "crates/fss-runtime/src/observability.rs",
+      "plane": "authority",
+      "description": "Canonical append-only hash-chained audit verification receipt (DOC-044); binds sealed epoch continuity, fail-closed consequential refusals, and strict non-evidence/non-authority invariants."
     }
   }
 }
