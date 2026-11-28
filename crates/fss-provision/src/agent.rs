@@ -723,24 +723,18 @@ mod tests {
     }
 
     #[test]
-    fn report_verifies_and_round_trips() {
-        let report = sample_report();
-        let report = match report {
-            Ok(r) => r,
-            Err(_) => return,
-        };
+    fn report_verifies_and_round_trips() -> Result<(), Box<dyn std::error::Error>> {
+        let report = sample_report()?;
         assert!(report.verify());
         let bytes = report.canonical_bytes();
         assert_eq!(Ok(report), CameraAgentReport::from_canonical_bytes(&bytes));
+        Ok(())
     }
 
     #[test]
-    fn report_rejects_latest_generation_and_no_endpoints() {
-        let onvif = StandardsEndpoint::new("onvif", "http://cam/onvif");
-        let onvif = match onvif {
-            Ok(e) => e,
-            Err(_) => return,
-        };
+    fn report_rejects_latest_generation_and_no_endpoints() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let onvif = StandardsEndpoint::new("onvif", "http://cam/onvif")?;
         let latest = CameraAgentReport::new(
             CameraFamily::Yi,
             "latest",
@@ -760,6 +754,7 @@ mod tests {
             AgentCoverageState::Observable,
         );
         assert!(matches!(no_endpoints, Err(AgentError::NoEndpoints)));
+        Ok(())
     }
 
     #[test]

@@ -529,6 +529,47 @@ fn fss_055_faults_audio_off_tamper_stale_budget_cancel_crash_restart_quarantine(
     assert!(replay.receipt.replayed_idempotent);
     assert_eq!(replay.jpeg_bytes, r1.jpeg_bytes);
 
+    // Replaying a cached sequence with tampered or truncated source_pixels while keeping the
+    // pinned source_pixel_sha256 header must still fail closed rather than returning cached output.
+    let mut tampered_pixels = pixels.clone();
+    tampered_pixels[0] ^= 0xFF;
+    let mut tampered_replay = base_req.clone();
+    tampered_replay.source_pixels = &tampered_pixels;
+    assert_eq!(
+        engine.render_jpeg(&enc_auth, &tampered_replay, &|| false),
+        Err(RenditionError::SourceDigestMismatch)
+    );
+    let mut empty_replay = base_req.clone();
+    empty_replay.source_pixels = &[];
+    assert_eq!(
+        engine.render_jpeg(&enc_auth, &empty_replay, &|| false),
+        Err(RenditionError::MalformedInput {
+            field: "source_pixels"
+        })
+    );
+
+    // Whitespace-padded "latest" and blank identifiers/principals must fail closed.
+    let mut padded_latest_pol = r_pol.clone();
+    padded_latest_pol.policy_generation_id = " latest ".to_owned();
+    assert_eq!(
+        padded_latest_pol.validate(&MJPEG_CONTRACT, &p_pol),
+        Err(RenditionError::InvalidPolicy {
+            field: "policy_generation_id"
+        })
+    );
+    let mut blank_principal_auth = enc_auth.clone();
+    blank_principal_auth.principal = "   \t  ".to_owned();
+    assert!(matches!(
+        RenditionEngine::new(
+            r_pol.clone(),
+            &MJPEG_CONTRACT,
+            p_pol.clone(),
+            5505,
+            &blank_principal_auth
+        ),
+        Err(RenditionError::Unauthorized)
+    ));
+
     let mut conflict = base_req.clone();
     conflict.quality = 60;
     assert_eq!(

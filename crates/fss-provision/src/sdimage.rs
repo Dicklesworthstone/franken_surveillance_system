@@ -238,7 +238,7 @@ impl SdImageBuilder {
         bundle: &AgentBundle,
     ) -> Result<SdImagePlan, SdImageError> {
         let release = release.into();
-        if release.is_empty() {
+        if release.trim().is_empty() {
             return Err(SdImageError::EmptyRelease);
         }
 
@@ -253,7 +253,8 @@ impl SdImageBuilder {
             if path.len() > MAX_PATH_BYTES {
                 return Err(SdImageError::PathTooLong(path));
             }
-            if entries.iter().any(|e| e.path() == path) {
+            // FAT32 is case-insensitive on ASCII filenames, so /agent/foo and /agent/FOO collide.
+            if entries.iter().any(|e| e.path().eq_ignore_ascii_case(&path)) {
                 return Err(SdImageError::DuplicatePath(path));
             }
             total_bytes = total_bytes.checked_add(component.size_bytes()).ok_or(
@@ -321,58 +322,39 @@ mod tests {
     }
 
     #[test]
-    fn image_is_deterministic_and_verifies() {
-        let builder = SdImageBuilder::new(CARD_8_GIB);
-        let builder = match builder {
-            Ok(b) => b,
-            Err(_) => return,
-        };
-        let plan_a = builder.build(CameraFamily::Yi, "yihack-2.0.1-armv7", &yi_bundle());
-        let plan_b = builder.build(CameraFamily::Yi, "yihack-2.0.1-armv7", &yi_bundle());
-        let (plan_a, plan_b) = match (plan_a, plan_b) {
-            (Ok(a), Ok(b)) => (a, b),
-            _ => return,
-        };
+    fn image_is_deterministic_and_verifies() -> Result<(), Box<dyn std::error::Error>> {
+        let builder = SdImageBuilder::new(CARD_8_GIB)?;
+        let plan_a = builder.build(CameraFamily::Yi, "yihack-2.0.1-armv7", &yi_bundle())?;
+        let plan_b = builder.build(CameraFamily::Yi, "yihack-2.0.1-armv7", &yi_bundle())?;
         assert_eq!(plan_a.image_digest(), plan_b.image_digest());
         assert!(plan_a.verify());
         assert_eq!(plan_a.entries().len(), 4);
         // Paths are canonically ordered and each lands in its kind directory.
         assert!(plan_a.entries()[0].path().starts_with('/'));
+        Ok(())
     }
 
     #[test]
-    fn different_release_or_family_changes_digest() {
-        let builder = SdImageBuilder::new(CARD_8_GIB);
-        let builder = match builder {
-            Ok(b) => b,
-            Err(_) => return,
-        };
-        let yi_a = builder.build(CameraFamily::Yi, "rel-a", &yi_bundle());
-        let yi_b = builder.build(CameraFamily::Yi, "rel-b", &yi_bundle());
-        let yi_openipc = builder.build(CameraFamily::OpenIPCClassA, "rel-a", &yi_bundle());
-        if let (Ok(a), Ok(b), Ok(c)) = (yi_a, yi_b, yi_openipc) {
-            assert_ne!(a.image_digest(), b.image_digest());
-            assert_ne!(a.image_digest(), c.image_digest());
-        }
+    fn different_release_or_family_changes_digest() -> Result<(), Box<dyn std::error::Error>> {
+        let builder = SdImageBuilder::new(CARD_8_GIB)?;
+        let a = builder.build(CameraFamily::Yi, "rel-a", &yi_bundle())?;
+        let b = builder.build(CameraFamily::Yi, "rel-b", &yi_bundle())?;
+        let c = builder.build(CameraFamily::OpenIPCClassA, "rel-a", &yi_bundle())?;
+        assert_ne!(a.image_digest(), b.image_digest());
+        assert_ne!(a.image_digest(), c.image_digest());
+        Ok(())
     }
 
     #[test]
-    fn total_bytes_sum_the_entries() {
-        let builder = SdImageBuilder::new(CARD_8_GIB);
-        let builder = match builder {
-            Ok(b) => b,
-            Err(_) => return,
-        };
-        let plan = builder.build(CameraFamily::Yi, "rel", &yi_bundle());
-        let plan = match plan {
-            Ok(p) => p,
-            Err(_) => return,
-        };
+    fn total_bytes_sum_the_entries() -> Result<(), Box<dyn std::error::Error>> {
+        let builder = SdImageBuilder::new(CARD_8_GIB)?;
+        let plan = builder.build(CameraFamily::Yi, "rel", &yi_bundle())?;
         let mut sum = 0u64;
         for entry in plan.entries() {
             sum = sum.saturating_add(entry.size_bytes());
         }
         assert_eq!(plan.total_bytes(), sum);
+        Ok(())
     }
 
     #[test]
@@ -389,13 +371,26 @@ mod tests {
     }
 
     #[test]
-    fn empty_release_is_rejected() {
-        let builder = SdImageBuilder::new(CARD_8_GIB);
-        let builder = match builder {
-            Ok(b) => b,
-            Err(_) => return,
-        };
-        let result = builder.build(CameraFamily::Yi, "", &yi_bundle());
-        assert!(matches!(result, Err(SdImageError::EmptyRelease)));
+    fn empty_and_whitespace_release_and_fat32_case_collisions_are_rejected()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let builder = SdImageBuilder::new(CARD_8_GIB)?;
+        assert!(matches!(
+            builder.build(CameraFamily::Yi, "", &yi_bundle()),
+            Err(SdImageError::EmptyRelease)
+        ));
+        assert!(matches!(
+            builder.build(CameraFamily::Yi, "   \t ", &yi_bundle()),
+            Err(SdImageError::EmptyRelease)
+        ));
+
+        let colliding_bundle = crate::bundle::AgentBundleBuilder::new("fss-agent/1")?
+            .add_component(ComponentKind::RustAgent, "agent.bin", b"lower")?
+            .add_component(ComponentKind::RustAgent, "AGENT.BIN", b"upper")?
+            .build()?;
+        assert!(matches!(
+            builder.build(CameraFamily::Yi, "rel-1", &colliding_bundle),
+            Err(SdImageError::DuplicatePath(_))
+        ));
+        Ok(())
     }
 }

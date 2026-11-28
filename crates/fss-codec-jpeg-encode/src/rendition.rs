@@ -515,13 +515,16 @@ impl RenditionPolicy {
                 field: "policy_version",
             });
         }
-        if self.policy_generation_id.is_empty()
+        if self.policy_generation_id.trim().is_empty()
             || self.policy_generation_id.len() > MAX_RENDITION_ID_BYTES
             || self
                 .policy_generation_id
                 .bytes()
                 .any(|b| b < 0x20 || b == 0x7f)
-            || self.policy_generation_id.eq_ignore_ascii_case("latest")
+            || self
+                .policy_generation_id
+                .trim()
+                .eq_ignore_ascii_case("latest")
         {
             return Err(RenditionError::InvalidPolicy {
                 field: "policy_generation_id",
@@ -597,7 +600,7 @@ impl RenditionAuthority {
             return Err(RenditionError::LaboratoryDigestRefused);
         }
         if !self.granted
-            || self.principal.is_empty()
+            || self.principal.trim().is_empty()
             || self.principal.len() > MAX_RENDITION_ID_BYTES
             || self.principal.bytes().any(|b| b < 0x20 || b == 0x7f)
             || self.contract_basis_digest.algorithm() != DigestAlgorithm::Sha256
@@ -1215,7 +1218,19 @@ impl RenditionEngine {
                 current: authority.current_generation,
             });
         }
-        if checkpoint.stream_id == 0 {
+        if checkpoint.stream_id == 0
+            || checkpoint.frames_encoded > policy.max_frames_per_lease
+            || checkpoint.total_work_units > policy.max_total_work_units
+            || checkpoint.frames_encoded != checkpoint.last_sequence
+            || (checkpoint.last_sequence > 0
+                && (checkpoint.last_evaluated_ns.is_none()
+                    || checkpoint.last_receipt_digest.is_none()))
+            || (checkpoint.last_sequence == 0
+                && (checkpoint.last_evaluated_ns.is_some()
+                    || checkpoint.last_receipt_digest.is_some()
+                    || checkpoint.total_output_bytes > 0
+                    || checkpoint.total_work_units > 0))
+        {
             return Err(RenditionError::CorruptCheckpoint);
         }
         Ok(Self {
@@ -1329,6 +1344,11 @@ impl RenditionEngine {
         if request.audio_attached {
             return Err(RenditionError::AudioProhibited);
         }
+        if request.source_custody_root.bytes() == [0u8; 32] {
+            return Err(RenditionError::MalformedInput {
+                field: "source_custody_root",
+            });
+        }
         if request.sequence == 0 {
             return Err(RenditionError::MalformedInput { field: "sequence" });
         }
@@ -1341,6 +1361,65 @@ impl RenditionEngine {
             return Err(RenditionError::MalformedInput {
                 field: "privacy_masks",
             });
+        }
+        if request.source_width == 0
+            || request.source_height == 0
+            || request.source_width > self.policy.encode_limits.maximum_dimension
+            || request.source_height > self.policy.encode_limits.maximum_dimension
+            || request.target_width == 0
+            || request.target_height == 0
+            || request.target_width > self.policy.encode_limits.maximum_dimension
+            || request.target_height > self.policy.encode_limits.maximum_dimension
+        {
+            return Err(RenditionError::MalformedInput {
+                field: "dimensions",
+            });
+        }
+        if request.source_format == PixelFormat::Grayscale
+            && request.output_format == PixelFormat::Rgb
+        {
+            return Err(RenditionError::MalformedInput {
+                field: "output_format",
+            });
+        }
+        if request.quality < self.policy.min_quality || request.quality > self.policy.max_quality {
+            return Err(RenditionError::MalformedInput { field: "quality" });
+        }
+
+        let src_w = request.source_width as usize;
+        let src_h = request.source_height as usize;
+        let src_channels: usize = match request.source_format {
+            PixelFormat::Grayscale => 1,
+            PixelFormat::Rgb => 3,
+        };
+        let src_pixels_count = src_w
+            .checked_mul(src_h)
+            .ok_or(RenditionError::MalformedInput {
+                field: "dimensions",
+            })?;
+        if src_pixels_count > self.policy.encode_limits.maximum_pixels {
+            return Err(RenditionError::BudgetOrLimitExhausted {
+                detail: "maximum_pixels",
+            });
+        }
+        let expected_src_bytes =
+            src_pixels_count
+                .checked_mul(src_channels)
+                .ok_or(RenditionError::MalformedInput {
+                    field: "source_pixels",
+                })?;
+        if request.source_pixels.len() != expected_src_bytes {
+            return Err(RenditionError::MalformedInput {
+                field: "source_pixels",
+            });
+        }
+        // Verify source pixels against the pinned digest BEFORE checking idempotent replay so
+        // tampered or empty source_pixels can never piggyback on a cached sequence digest.
+        if request.source_pixel_sha256.algorithm() != DigestAlgorithm::Sha256
+            || request.source_pixel_sha256.bytes() == [0u8; 32]
+            || ContentDigest::sha256(request.source_pixels) != request.source_pixel_sha256
+        {
+            return Err(RenditionError::SourceDigestMismatch);
         }
 
         let req_digest = request.request_digest();
@@ -1358,7 +1437,12 @@ impl RenditionEngine {
             });
         }
 
-        let expected_seq = self.last_sequence.saturating_add(1);
+        let expected_seq =
+            self.last_sequence
+                .checked_add(1)
+                .ok_or(RenditionError::BudgetOrLimitExhausted {
+                    detail: "sequence_exhausted",
+                })?;
         if request.sequence != expected_seq {
             return Err(RenditionError::OutOfOrderSequence {
                 expected: expected_seq,
@@ -1412,67 +1496,8 @@ impl RenditionEngine {
             | WorkAdmissionDecision::DeferPreservingLocalSpool { .. } => {}
         }
 
-        if request.source_width == 0
-            || request.source_height == 0
-            || request.source_width > self.policy.encode_limits.maximum_dimension
-            || request.source_height > self.policy.encode_limits.maximum_dimension
-            || request.target_width == 0
-            || request.target_height == 0
-            || request.target_width > self.policy.encode_limits.maximum_dimension
-            || request.target_height > self.policy.encode_limits.maximum_dimension
-        {
-            return Err(RenditionError::MalformedInput {
-                field: "dimensions",
-            });
-        }
-        if request.source_format == PixelFormat::Grayscale
-            && request.output_format == PixelFormat::Rgb
-        {
-            return Err(RenditionError::MalformedInput {
-                field: "output_format",
-            });
-        }
-        if request.quality < self.policy.min_quality || request.quality > self.policy.max_quality {
-            return Err(RenditionError::MalformedInput { field: "quality" });
-        }
-
-        let src_w = request.source_width as usize;
-        let src_h = request.source_height as usize;
-        let src_channels: usize = match request.source_format {
-            PixelFormat::Grayscale => 1,
-            PixelFormat::Rgb => 3,
-        };
-        let src_pixels_count = src_w
-            .checked_mul(src_h)
-            .ok_or(RenditionError::MalformedInput {
-                field: "dimensions",
-            })?;
-        if src_pixels_count > self.policy.encode_limits.maximum_pixels {
-            return Err(RenditionError::BudgetOrLimitExhausted {
-                detail: "maximum_pixels",
-            });
-        }
-        let expected_src_bytes =
-            src_pixels_count
-                .checked_mul(src_channels)
-                .ok_or(RenditionError::MalformedInput {
-                    field: "source_pixels",
-                })?;
-        if request.source_pixels.len() != expected_src_bytes {
-            return Err(RenditionError::MalformedInput {
-                field: "source_pixels",
-            });
-        }
-        if request.source_pixel_sha256.algorithm() != DigestAlgorithm::Sha256
-            || request.source_pixel_sha256.bytes() == [0u8; 32]
-            || ContentDigest::sha256(request.source_pixels) != request.source_pixel_sha256
-        {
-            return Err(RenditionError::SourceDigestMismatch);
-        }
-
-        // Stage 1: Apply INV-054 privacy masks in source coordinates BEFORE crop/resize/DCT.
-        let mut working = request.source_pixels.to_vec();
-        let mut masked_pixels_painted = 0u64;
+        // Pre-validate all privacy mask rectangles, optional crop, and effective output pixel
+        // budget BEFORE cloning source pixels so malformed geometry fails closed with zero waste.
         for rect in &request.privacy_masks {
             if rect.width == 0 || rect.height == 0 {
                 return Err(RenditionError::MalformedInput {
@@ -1496,19 +1521,8 @@ impl RenditionEngine {
                     field: "privacy_masks",
                 });
             }
-            for row in (rect.y as usize)..(y_end as usize) {
-                for col in (rect.x as usize)..(x_end as usize) {
-                    let base = (row * src_w + col) * src_channels;
-                    for ch in 0..src_channels {
-                        working[base + ch] = request.mask_fill_value;
-                    }
-                    masked_pixels_painted = masked_pixels_painted.saturating_add(1);
-                }
-            }
         }
-
-        // Stage 2: Checked integer ROI crop.
-        let (cropped, crop_w, crop_h) = if let Some(crop) = request.crop {
+        if let Some(crop) = request.crop {
             if crop.width == 0 || crop.height == 0 {
                 return Err(RenditionError::MalformedInput { field: "crop" });
             }
@@ -1523,20 +1537,7 @@ impl RenditionEngine {
             if x_end > request.source_width || y_end > request.source_height {
                 return Err(RenditionError::MalformedInput { field: "crop" });
             }
-            let cw = crop.width as usize;
-            let ch = crop.height as usize;
-            let mut out = Vec::with_capacity(cw * ch * src_channels);
-            for row in (crop.y as usize)..(y_end as usize) {
-                let start = (row * src_w + crop.x as usize) * src_channels;
-                let end = start + cw * src_channels;
-                out.extend_from_slice(&working[start..end]);
-            }
-            (out, cw, ch)
-        } else {
-            (working, src_w, src_h)
-        };
-
-        // Stage 3: Pressure-aware effective target dimensions within tier & policy floor.
+        }
         let (tier_max_w, tier_max_h, _) = request.tier.default_spec();
         let clamped_w = request.target_width.min(tier_max_w);
         let clamped_h = request.target_height.min(tier_max_h);
@@ -1550,7 +1551,40 @@ impl RenditionEngine {
             });
         }
 
-        // Stage 4: Deterministic Q16 bilinear resize & BT.601 integer RGB-to-luma conversion.
+        // Stage 1: Apply INV-054 privacy masks in source coordinates BEFORE crop/resize/DCT.
+        let mut working = request.source_pixels.to_vec();
+        let mut masked_pixels_painted = 0u64;
+        for rect in &request.privacy_masks {
+            let x_end = rect.x + rect.width;
+            let y_end = rect.y + rect.height;
+            for row in (rect.y as usize)..(y_end as usize) {
+                for col in (rect.x as usize)..(x_end as usize) {
+                    let base = (row * src_w + col) * src_channels;
+                    for ch in 0..src_channels {
+                        working[base + ch] = request.mask_fill_value;
+                    }
+                    masked_pixels_painted = masked_pixels_painted.saturating_add(1);
+                }
+            }
+        }
+
+        // Stage 2: Checked integer ROI crop.
+        let (cropped, crop_w, crop_h) = if let Some(crop) = request.crop {
+            let y_end = crop.y + crop.height;
+            let cw = crop.width as usize;
+            let ch = crop.height as usize;
+            let mut out = Vec::with_capacity(cw * ch * src_channels);
+            for row in (crop.y as usize)..(y_end as usize) {
+                let start = (row * src_w + crop.x as usize) * src_channels;
+                let end = start + cw * src_channels;
+                out.extend_from_slice(&working[start..end]);
+            }
+            (out, cw, ch)
+        } else {
+            (working, src_w, src_h)
+        };
+
+        // Stage 3: Deterministic Q16 bilinear resize & BT.601 integer RGB-to-luma conversion.
         let (prepared_pixels, pre_encode_luma) =
             match (request.source_format, request.output_format) {
                 (PixelFormat::Grayscale, PixelFormat::Grayscale) => {
@@ -1705,6 +1739,11 @@ impl RenditionEngine {
                 field: "contract_basis_digest",
             });
         }
+        if authority.privacy_policy_digest != self.policy.privacy_policy_digest {
+            return Err(RenditionError::IncompatibleContract {
+                field: "privacy_policy_digest",
+            });
+        }
         if authority.current_generation != self.leased_generation {
             return Err(RenditionError::StaleGeneration {
                 leased: self.leased_generation,
@@ -1727,6 +1766,11 @@ impl RenditionEngine {
         if authority.contract_basis_digest != self.contract_basis_digest {
             return Err(RenditionError::IncompatibleContract {
                 field: "contract_basis_digest",
+            });
+        }
+        if authority.privacy_policy_digest != self.policy.privacy_policy_digest {
+            return Err(RenditionError::IncompatibleContract {
+                field: "privacy_policy_digest",
             });
         }
         if authority.current_generation != self.leased_generation {
@@ -1881,4 +1925,172 @@ fn json_escape(input: &str) -> String {
     }
     out.push('"');
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fss_core::media_kernel::MJPEG_CONTRACT;
+
+    type UnitResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+    fn test_setup() -> UnitResult<(
+        RenditionPolicy,
+        MediaPressureLadderPolicy,
+        RenditionAuthority,
+    )> {
+        let p_pol = MediaPressureLadderPolicy::reference_for_contract("p-unit", &MJPEG_CONTRACT)?;
+        let privacy_digest = ContentDigest::sha256(b"rendition-unit-privacy");
+        let mut r_pol = RenditionPolicy::reference_for(
+            "rendition-unit-1",
+            &MJPEG_CONTRACT,
+            &p_pol,
+            privacy_digest,
+        )?;
+        r_pol.max_frames_per_lease = 2;
+        let auth = RenditionAuthority {
+            principal: "operator.unit".to_owned(),
+            capability: RenditionAuthority::CAP_ADMIN.to_owned(),
+            contract_basis_digest: ContentDigest::sha256(b"rendition-unit-contract"),
+            privacy_policy_digest: privacy_digest,
+            current_generation: Generation(7),
+            granted: true,
+        };
+        Ok((r_pol, p_pol, auth))
+    }
+
+    #[test]
+    fn restore_rejects_validly_sealed_semantically_corrupt_checkpoints() -> UnitResult {
+        let (r_pol, p_pol, auth) = test_setup()?;
+        let engine =
+            RenditionEngine::new(r_pol.clone(), &MJPEG_CONTRACT, p_pol.clone(), 99, &auth)?;
+        let base_cp = engine.export_checkpoint();
+
+        // 1. frames_encoded > max_frames_per_lease (even when re-sealed).
+        let mut over_frames = base_cp.clone();
+        over_frames.frames_encoded = 3;
+        over_frames.last_sequence = 3;
+        over_frames.last_evaluated_ns = Some(TimestampNs(10));
+        over_frames.last_receipt_digest = Some(ContentDigest::sha256(b"r"));
+        over_frames.integrity_digest = over_frames.compute_integrity_digest();
+        assert_eq!(
+            RenditionEngine::restore_from_checkpoint(
+                r_pol.clone(),
+                &MJPEG_CONTRACT,
+                p_pol.clone(),
+                &auth,
+                &over_frames,
+            )
+            .err(),
+            Some(RenditionError::CorruptCheckpoint)
+        );
+
+        // 2. frames_encoded != last_sequence (re-sealed).
+        let mut skew_seq = base_cp.clone();
+        skew_seq.frames_encoded = 1;
+        skew_seq.last_sequence = 2;
+        skew_seq.last_evaluated_ns = Some(TimestampNs(10));
+        skew_seq.last_receipt_digest = Some(ContentDigest::sha256(b"r"));
+        skew_seq.integrity_digest = skew_seq.compute_integrity_digest();
+        assert_eq!(
+            RenditionEngine::restore_from_checkpoint(
+                r_pol.clone(),
+                &MJPEG_CONTRACT,
+                p_pol.clone(),
+                &auth,
+                &skew_seq,
+            )
+            .err(),
+            Some(RenditionError::CorruptCheckpoint)
+        );
+
+        // 3. last_sequence > 0 without last_evaluated_ns (re-sealed).
+        let mut missing_ts = base_cp.clone();
+        missing_ts.frames_encoded = 1;
+        missing_ts.last_sequence = 1;
+        missing_ts.last_evaluated_ns = None;
+        missing_ts.last_receipt_digest = Some(ContentDigest::sha256(b"r"));
+        missing_ts.integrity_digest = missing_ts.compute_integrity_digest();
+        assert_eq!(
+            RenditionEngine::restore_from_checkpoint(
+                r_pol.clone(),
+                &MJPEG_CONTRACT,
+                p_pol.clone(),
+                &auth,
+                &missing_ts,
+            )
+            .err(),
+            Some(RenditionError::CorruptCheckpoint)
+        );
+
+        // 4. last_sequence == 0 with non-zero work units (re-sealed).
+        let mut phantom_work = base_cp;
+        phantom_work.total_work_units = 42;
+        phantom_work.integrity_digest = phantom_work.compute_integrity_digest();
+        assert_eq!(
+            RenditionEngine::restore_from_checkpoint(
+                r_pol,
+                &MJPEG_CONTRACT,
+                p_pol,
+                &auth,
+                &phantom_work,
+            )
+            .err(),
+            Some(RenditionError::CorruptCheckpoint)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn sequence_exhaustion_and_admin_privacy_policy_mismatch_fail_closed() -> UnitResult {
+        let (mut r_pol, p_pol, auth) = test_setup()?;
+        r_pol.max_frames_per_lease = u64::MAX;
+        let mut engine = RenditionEngine::new(r_pol, &MJPEG_CONTRACT, p_pol, 100, &auth)?;
+        engine.last_sequence = u64::MAX;
+        engine.frames_encoded = u64::MAX;
+        let pixels = vec![128_u8; 16 * 16];
+        let req = RenditionRequest {
+            sequence: u64::MAX,
+            evaluated_at_ns: TimestampNs(1_000),
+            source_custody_root: ContentDigest::sha256(b"custody"),
+            source_lineage_digest: None,
+            lane: MediaSchedulingLane::Interactive,
+            tier: RenditionTier::LiveProxyLow,
+            source_width: 16,
+            source_height: 16,
+            source_format: PixelFormat::Grayscale,
+            source_pixels: &pixels,
+            source_pixel_sha256: ContentDigest::sha256(&pixels),
+            privacy_masks: vec![],
+            mask_fill_value: 0,
+            crop: None,
+            target_width: 16,
+            target_height: 16,
+            output_format: PixelFormat::Grayscale,
+            quality: 75,
+            audio_attached: false,
+        };
+        assert_eq!(
+            engine.render_jpeg(&auth, &req, &|| false),
+            Err(RenditionError::BudgetOrLimitExhausted {
+                detail: "sequence_exhausted"
+            })
+        );
+
+        let mut wrong_privacy_admin = auth;
+        wrong_privacy_admin.privacy_policy_digest = ContentDigest::sha256(b"other-privacy");
+        assert_eq!(
+            engine.mark_indeterminate(&wrong_privacy_admin),
+            Err(RenditionError::IncompatibleContract {
+                field: "privacy_policy_digest"
+            })
+        );
+        assert_eq!(
+            engine.quarantine(&wrong_privacy_admin),
+            Err(RenditionError::IncompatibleContract {
+                field: "privacy_policy_digest"
+            })
+        );
+        Ok(())
+    }
 }

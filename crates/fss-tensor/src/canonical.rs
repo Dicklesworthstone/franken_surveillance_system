@@ -148,16 +148,22 @@ pub fn canonical_tensor_bytes(
 }
 
 /// Encodes a tensor's canonical form (contiguous row-major semantic
-/// content).
+/// content), materializing non-contiguous or offset views first so
+/// transposed and sliced tensors hash by logical element order.
 ///
 /// # Errors
-/// Typed refusal on shape/storage inconsistency.
+/// Typed refusal on shape/storage inconsistency or contiguous materialization failure.
 pub fn tensor_canonical_bytes(tensor: &Tensor) -> Result<Vec<u8>, CanonicalTensorError> {
+    let contiguous = tensor
+        .to_contiguous()
+        .map_err(|_| CanonicalTensorError::Inconsistent {
+            reason: "failed to materialize contiguous tensor",
+        })?;
     canonical_tensor_bytes(
-        tensor.dtype(),
-        tensor.shape(),
-        tensor.generation(),
-        tensor.view().storage().as_slice(),
+        contiguous.dtype(),
+        contiguous.shape(),
+        contiguous.generation(),
+        contiguous.view().storage().as_slice(),
     )
 }
 

@@ -301,3 +301,65 @@ fn p9_wide_wire_counts_cannot_alias_small_tensor() -> Result<(), Box<dyn std::er
     emit("wire-integers-do-not-truncate", 3);
     Ok(())
 }
+
+/// P10 VIEW INVARIANCE: transposed and sliced `Tensor` views canonicalize
+/// by their logical row-major elements (matching `to_contiguous()`), never
+/// by raw backing storage bytes.
+#[test]
+fn p10_transposed_and_sliced_tensors_canonicalize_logically()
+-> Result<(), Box<dyn std::error::Error>> {
+    // 2x3 matrix: [[1, 2, 3], [4, 5, 6]] -> transpose is 3x2: [[1, 4], [2, 5], [3, 6]].
+    let base = Tensor::from_values(
+        Shape::new(vec![2, 3])?,
+        &[1_u8, 2, 3, 4, 5, 6],
+        Generation::GENESIS,
+    )?;
+    let transposed = base.transpose(0, 1)?;
+    let materialized = transposed.to_contiguous()?;
+
+    let t_bytes = fss_tensor::canonical::tensor_canonical_bytes(&transposed)?;
+    let m_bytes = fss_tensor::canonical::tensor_canonical_bytes(&materialized)?;
+    assert_eq!(
+        t_bytes, m_bytes,
+        "transposed tensor must canonicalize identically to its materialized copy"
+    );
+    assert_eq!(
+        fss_tensor::canonical::tensor_canonical_digest(&transposed)?,
+        fss_tensor::canonical::tensor_canonical_digest(&materialized)?,
+    );
+    let decoded_t = decode_canonical_tensor(&t_bytes)?;
+    assert_eq!(decoded_t.shape, Shape::new(vec![3, 2])?);
+    assert_eq!(decoded_t.storage, vec![1_u8, 4, 2, 5, 3, 6]);
+
+    // Raw untransposed bytes with shape [3, 2] would represent [[1,2],[3,4],[5,6]] and must differ.
+    let wrong_order = Tensor::from_values(
+        Shape::new(vec![3, 2])?,
+        &[1_u8, 2, 3, 4, 5, 6],
+        Generation::GENESIS,
+    )?;
+    assert_ne!(
+        fss_tensor::canonical::tensor_canonical_digest(&transposed)?,
+        fss_tensor::canonical::tensor_canonical_digest(&wrong_order)?,
+    );
+
+    // Sliced view with non-zero byte offset and larger backing storage: row 1 -> [[4, 5, 6]].
+    let sliced = base.slice(0, 1, 2, 1)?;
+    let s_bytes = fss_tensor::canonical::tensor_canonical_bytes(&sliced)?;
+    let decoded_s = decode_canonical_tensor(&s_bytes)?;
+    assert_eq!(decoded_s.shape, Shape::new(vec![1, 3])?);
+    assert_eq!(decoded_s.storage, vec![4_u8, 5, 6]);
+    assert_eq!(
+        s_bytes,
+        fss_tensor::canonical::tensor_canonical_bytes(&sliced.to_contiguous()?)?,
+    );
+
+    // Strided slice along columns (step=2): [[1, 3], [4, 6]].
+    let strided = base.slice(1, 0, 3, 2)?;
+    let decoded_strided =
+        decode_canonical_tensor(&fss_tensor::canonical::tensor_canonical_bytes(&strided)?)?;
+    assert_eq!(decoded_strided.shape, Shape::new(vec![2, 2])?);
+    assert_eq!(decoded_strided.storage, vec![1_u8, 3, 4, 6]);
+
+    emit("view-invariance-transpose-and-slice", 3);
+    Ok(())
+}

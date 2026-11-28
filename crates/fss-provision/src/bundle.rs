@@ -26,6 +26,24 @@ fn is_latest_generation(generation: &str) -> bool {
     generation.trim().eq_ignore_ascii_case("latest")
 }
 
+fn validate_component_name(name: &str) -> Result<(), BundleError> {
+    if name.trim().is_empty() {
+        return Err(BundleError::EmptyName);
+    }
+    if name != name.trim()
+        || name == "."
+        || name == ".."
+        || name.ends_with('.')
+        || name.bytes().any(|b| b < 0x20 || b == 0x7f)
+        || name
+            .chars()
+            .any(|c| matches!(c, '/' | '\\' | '<' | '>' | ':' | '"' | '|' | '?' | '*'))
+    {
+        return Err(BundleError::Canonical(ContractError::InvalidIdentifier));
+    }
+    Ok(())
+}
+
 /// The kind of software a bundle component provides.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 #[repr(u8)]
@@ -94,9 +112,7 @@ impl BundleComponent {
         content: &[u8],
     ) -> Result<Self, BundleError> {
         let name = name.into();
-        if name.is_empty() {
-            return Err(BundleError::EmptyName);
-        }
+        validate_component_name(&name)?;
         if content.is_empty() {
             return Err(BundleError::EmptyContent);
         }
@@ -116,8 +132,9 @@ impl BundleComponent {
         size_bytes: u64,
     ) -> Result<Self, BundleError> {
         let name = name.into();
-        if name.is_empty() {
-            return Err(BundleError::EmptyName);
+        validate_component_name(&name)?;
+        if content_digest.is_laboratory() {
+            return Err(BundleError::Canonical(ContractError::InvalidDigest));
         }
         if size_bytes == 0 {
             return Err(BundleError::EmptyContent);
@@ -348,7 +365,7 @@ impl AgentBundleBuilder {
         })
     }
 
-    /// Adds a component built from its bytes. Fails on a duplicate `(kind, name)`.
+    /// Adds a component built from its bytes. Fails on a duplicate `(kind, name)` or count bound.
     pub fn add_component(
         mut self,
         kind: ComponentKind,
@@ -363,11 +380,14 @@ impl AgentBundleBuilder {
         {
             return Err(BundleError::DuplicateComponent);
         }
+        if self.components.len() >= MAX_BUNDLE_COMPONENTS {
+            return Err(BundleError::Canonical(ContractError::CountBoundExceeded));
+        }
         self.components.push(component);
         Ok(self)
     }
 
-    /// Adds a component from a known digest and size.
+    /// Adds a component from a known digest and size. Fails on duplicate or count bound.
     pub fn add_component_digest(
         mut self,
         kind: ComponentKind,
@@ -382,6 +402,9 @@ impl AgentBundleBuilder {
             .any(|c| c.kind() == component.kind() && c.name() == component.name())
         {
             return Err(BundleError::DuplicateComponent);
+        }
+        if self.components.len() >= MAX_BUNDLE_COMPONENTS {
+            return Err(BundleError::Canonical(ContractError::CountBoundExceeded));
         }
         self.components.push(component);
         Ok(self)
@@ -502,15 +525,12 @@ mod tests {
     }
 
     #[test]
-    fn bundle_canonical_round_trips() {
-        let bundle = fixture_bundle();
-        let bundle = match bundle {
-            Ok(b) => b,
-            Err(_) => return,
-        };
+    fn bundle_canonical_round_trips() -> Result<(), Box<dyn std::error::Error>> {
+        let bundle = fixture_bundle()?;
         let bytes = bundle.canonical_bytes();
         let decoded = AgentBundle::from_canonical_bytes(&bytes);
         assert_eq!(Ok(bundle), decoded);
+        Ok(())
     }
 
     #[test]
@@ -534,22 +554,16 @@ mod tests {
     }
 
     #[test]
-    fn build_requires_at_least_one_component() {
-        let builder = AgentBundleBuilder::new("fss-agent/1");
-        let built = match builder {
-            Ok(b) => b.build(),
-            Err(_) => return,
-        };
+    fn build_requires_at_least_one_component() -> Result<(), Box<dyn std::error::Error>> {
+        let builder = AgentBundleBuilder::new("fss-agent/1")?;
+        let built = builder.build();
         assert!(matches!(built, Err(BundleError::NoComponents)));
+        Ok(())
     }
 
     #[test]
-    fn components_are_canonically_ordered() {
-        let bundle = fixture_bundle();
-        let bundle = match bundle {
-            Ok(b) => b,
-            Err(_) => return,
-        };
+    fn components_are_canonically_ordered() -> Result<(), Box<dyn std::error::Error>> {
+        let bundle = fixture_bundle()?;
         // BaseFirmware(1) < RustAgent(2) < Tailscaled(3): already in order.
         let kinds: Vec<ComponentKind> = bundle.components().iter().map(|c| c.kind()).collect();
         assert_eq!(
@@ -560,10 +574,61 @@ mod tests {
                 ComponentKind::Tailscaled
             ]
         );
+        Ok(())
     }
 
     #[test]
-    fn decode_canonical_enforces_count_bound_generation_and_canonical_order() {
+    fn component_name_traversal_lab_digest_and_count_bound_rejected()
+    -> Result<(), Box<dyn std::error::Error>> {
+        assert!(matches!(
+            BundleComponent::new(ComponentKind::RustAgent, "   ", b"x"),
+            Err(BundleError::EmptyName)
+        ));
+        for bad_name in [
+            "../evil",
+            "sub/dir",
+            "back\\slash",
+            "..",
+            ".",
+            "bad:name",
+            "trail.",
+            "pad ",
+            "nul\0byte",
+        ] {
+            assert!(
+                matches!(
+                    BundleComponent::new(ComponentKind::RustAgent, bad_name, b"x"),
+                    Err(BundleError::Canonical(ContractError::InvalidIdentifier))
+                ),
+                "component name {bad_name:?} must be rejected"
+            );
+        }
+        let lab = ContentDigest::new_laboratory(fss_core::DigestAlgorithm::Sha256, [0x42; 32]);
+        assert_eq!(
+            BundleComponent::new_with_digest(ComponentKind::RustAgent, "agent", lab, 16),
+            Err(BundleError::Canonical(ContractError::InvalidDigest))
+        );
+
+        let mut builder = AgentBundleBuilder::new("fss-agent/1")?;
+        for idx in 0..MAX_BUNDLE_COMPONENTS {
+            builder = builder.add_component(
+                ComponentKind::SwapConfig,
+                format!("cfg-{idx:03}.conf"),
+                b"ok",
+            )?;
+        }
+        assert_eq!(
+            builder
+                .add_component(ComponentKind::SwapConfig, "cfg-overflow.conf", b"no")
+                .err(),
+            Some(BundleError::Canonical(ContractError::CountBoundExceeded))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn decode_canonical_enforces_count_bound_generation_and_canonical_order()
+    -> Result<(), Box<dyn std::error::Error>> {
         // 1. Crafted huge component count must fail with CountBoundExceeded, never OOM.
         let mut huge = CanonicalEncoder::new();
         huge.text("fss-agent/1");
@@ -593,12 +658,8 @@ mod tests {
         ));
 
         // 3. Duplicate or unsorted components with matching root are refused.
-        let Ok(comp_a) = BundleComponent::new(ComponentKind::RustAgent, "a", b"bytes-a") else {
-            return;
-        };
-        let Ok(comp_b) = BundleComponent::new(ComponentKind::BaseFirmware, "b", b"bytes-b") else {
-            return;
-        };
+        let comp_a = BundleComponent::new(ComponentKind::RustAgent, "a", b"bytes-a")?;
+        let comp_b = BundleComponent::new(ComponentKind::BaseFirmware, "b", b"bytes-b")?;
         for pair in [(&comp_a, &comp_b), (&comp_a, &comp_a)] {
             let mut body = CanonicalEncoder::new();
             body.text("fss-agent/1");
@@ -618,5 +679,6 @@ mod tests {
                 Err(ContractError::NonCanonicalOrdering)
             );
         }
+        Ok(())
     }
 }
