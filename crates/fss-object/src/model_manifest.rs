@@ -633,7 +633,7 @@ impl ModelLicenseRecord {
                 actual: r_count,
             });
         }
-        let mut restrictions = Vec::with_capacity(r_count);
+        let mut restrictions = Vec::with_capacity(r_count.min(decoder.remaining() / 8));
         for _ in 0..r_count {
             let r = decoder
                 .text()
@@ -653,7 +653,7 @@ impl ModelLicenseRecord {
                 actual: a_count,
             });
         }
-        let mut artifact_digests = Vec::with_capacity(a_count);
+        let mut artifact_digests = Vec::with_capacity(a_count.min(decoder.remaining() / 33));
         for _ in 0..a_count {
             let d = decoder.digest().map_err(ModelManifestError::Contract)?;
             artifact_digests.push(d);
@@ -1597,16 +1597,23 @@ impl<'a> JsonParser<'a> {
                         b'r' => out.push('\r'),
                         b't' => out.push('\t'),
                         b'u' => {
-                            if self.pos + 4 > self.input.len() {
+                            if self.input.len().saturating_sub(self.pos) < 4 {
                                 return Err(ModelManifestError::Truncated {
-                                    expected_min: self.pos + 4,
+                                    expected_min: self.pos.saturating_add(4),
                                     actual: self.input.len(),
                                 });
                             }
-                            let hex_str = std::str::from_utf8(&self.input[self.pos..self.pos + 4])
-                                .map_err(|_| ModelManifestError::JsonError {
+                            let hex_bytes = &self.input[self.pos..self.pos + 4];
+                            if !hex_bytes.iter().all(u8::is_ascii_hexdigit) {
+                                return Err(ModelManifestError::JsonError {
+                                    detail: "invalid hex digit in unicode escape".to_string(),
+                                });
+                            }
+                            let hex_str = std::str::from_utf8(hex_bytes).map_err(|_| {
+                                ModelManifestError::JsonError {
                                     detail: "invalid utf8 in hex escape".to_string(),
-                                })?;
+                                }
+                            })?;
                             self.pos += 4;
                             let codepoint = u32::from_str_radix(hex_str, 16).map_err(|_| {
                                 ModelManifestError::JsonError {

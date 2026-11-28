@@ -43,6 +43,16 @@ fn p1_validation() -> Result<(), Box<dyn std::error::Error>> {
         Some(EncryptionManifestError::InvalidKeyId)
     );
     assert_eq!(
+        EncryptionContextManifest::genesis(
+            CipherSuite::Aes256Gcm,
+            "key:with\0nul",
+            [0u8; 16],
+            objects(1)
+        )
+        .err(),
+        Some(EncryptionManifestError::InvalidKeyId)
+    );
+    assert_eq!(
         EncryptionContextManifest::genesis(CipherSuite::Aes256Gcm, "key:a", [0u8; 16], Vec::new())
             .err(),
         Some(EncryptionManifestError::InvalidObjectCount { count: 0 })
@@ -136,7 +146,17 @@ fn p3_digest_binding() -> Result<(), Box<dyn std::error::Error>> {
     let mut reordered = base.clone();
     reordered.protected_objects.reverse();
     assert_eq!(d0, reordered.digest(), "protected-set order is canonical");
-    emit("digest-binding", 5);
+    // Algorithm & laboratory provenance are bound into the digest (no raw-byte aliasing).
+    let raw_bytes = base.protected_objects[0].bytes();
+    let mut blake3_obj = base.clone();
+    blake3_obj.protected_objects[0] =
+        ContentDigest::new(fss_core::DigestAlgorithm::Blake3, raw_bytes);
+    assert_ne!(d0, blake3_obj.digest());
+    let mut lab_obj = base.clone();
+    lab_obj.protected_objects[0] =
+        ContentDigest::new_laboratory(fss_core::DigestAlgorithm::Sha256, raw_bytes);
+    assert_ne!(d0, lab_obj.digest());
+    emit("digest-binding", 7);
     Ok(())
 }
 

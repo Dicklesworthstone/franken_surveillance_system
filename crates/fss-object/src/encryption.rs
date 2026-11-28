@@ -13,7 +13,7 @@
 //! names the old digest — tombstones and rotations are chains, never
 //! in-place edits.
 
-use fss_core::{ContentDigest, Generation};
+use fss_core::{ContentDigest, DigestAlgorithm, Generation};
 
 /// Cipher suites admitted by the reference.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -128,7 +128,7 @@ impl EncryptionContextManifest {
         protected_objects: Vec<ContentDigest>,
     ) -> Result<Self, EncryptionManifestError> {
         let key_id = key_id.into();
-        Self::validate_common(key_id.clone(), &protected_objects)?;
+        Self::validate_common(&key_id, &protected_objects)?;
         Ok(Self {
             suite,
             key_id,
@@ -153,7 +153,7 @@ impl EncryptionContextManifest {
         new_generation: Generation,
     ) -> Result<Self, EncryptionManifestError> {
         let key_id = key_id.into();
-        Self::validate_common(key_id.clone(), &protected_objects)?;
+        Self::validate_common(&key_id, &protected_objects)?;
         if new_generation.get() <= self.generation.get() {
             return Err(EncryptionManifestError::GenerationMustAdvance {
                 predecessor: self.generation.get(),
@@ -197,10 +197,10 @@ impl EncryptionContextManifest {
     }
 
     fn validate_common(
-        key_id: String,
+        key_id: &str,
         objects: &[ContentDigest],
     ) -> Result<(), EncryptionManifestError> {
-        if key_id.is_empty() || key_id.len() > 128 {
+        if key_id.is_empty() || key_id.len() > 128 || key_id.bytes().any(|b| b == 0) {
             return Err(EncryptionManifestError::InvalidKeyId);
         }
         if objects.is_empty() || objects.len() > MAX_PROTECTED_OBJECTS {
@@ -211,26 +211,40 @@ impl EncryptionContextManifest {
         Ok(())
     }
 
-    /// Content digest binding every field (never any secret).
+    /// Content digest binding every field injectively (never any secret).
     #[must_use]
     pub fn digest(&self) -> ContentDigest {
+        fn push_len_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
+            out.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
+            out.extend_from_slice(bytes);
+        }
+        fn push_digest(out: &mut Vec<u8>, digest: ContentDigest) {
+            let alg_tag: u8 = match digest.algorithm() {
+                DigestAlgorithm::Sha256 => 1,
+                DigestAlgorithm::Blake3 => 2,
+            };
+            out.push(alg_tag);
+            out.push(u8::from(digest.is_laboratory()));
+            out.extend_from_slice(&digest.bytes());
+        }
+
         let mut material = Vec::new();
-        material.extend_from_slice(self.suite.as_str().as_bytes());
-        material.push(0);
-        material.extend_from_slice(self.key_id.as_bytes());
-        material.push(0);
+        push_len_bytes(&mut material, b"fss.encryption_context_manifest.v1");
+        push_len_bytes(&mut material, self.suite.as_str().as_bytes());
+        push_len_bytes(&mut material, self.key_id.as_bytes());
         material.extend_from_slice(&self.salt);
         material.extend_from_slice(&self.generation.get().to_be_bytes());
-        if let Some(pred) = &self.predecessor {
+        if let Some(pred) = self.predecessor {
             material.push(1);
-            material.extend_from_slice(&pred.bytes());
+            push_digest(&mut material, pred);
         } else {
             material.push(0);
         }
-        let mut sorted: Vec<&ContentDigest> = self.protected_objects.iter().collect();
-        sorted.sort_by_key(|d| d.bytes());
+        let mut sorted: Vec<ContentDigest> = self.protected_objects.clone();
+        sorted.sort_unstable();
+        material.extend_from_slice(&(sorted.len() as u64).to_be_bytes());
         for digest in sorted {
-            material.extend_from_slice(&digest.bytes());
+            push_digest(&mut material, digest);
         }
         ContentDigest::sha256(&material)
     }

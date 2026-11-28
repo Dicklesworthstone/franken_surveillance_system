@@ -780,7 +780,7 @@ impl ModelPackageArchive {
             });
         }
 
-        let mut artifacts = Vec::with_capacity(art_count);
+        let mut artifacts = Vec::with_capacity(art_count.min(reader.remaining() / 42));
         for _ in 0..art_count {
             let n_len = usize::from(reader.u16("artifact name length")?);
             let name = std::str::from_utf8(reader.take(n_len, "artifact name")?)

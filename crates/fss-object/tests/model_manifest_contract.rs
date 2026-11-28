@@ -845,3 +845,21 @@ fn test_license_encoding_counts_bounded_and_typed() -> TestResult {
     assert!(encoder.finish_checked()?.is_empty(), "bytes written");
     Ok(())
 }
+
+/// Signed `+` inside a `\uXXXX` JSON escape must be rejected as `JsonError` rather than accepted
+/// by `u32::from_str_radix`.
+#[test]
+fn test_json_unicode_escape_rejects_plus_sign() -> TestResult {
+    let manifest = sample_parts()?.build()?;
+    let bad_json = manifest
+        .to_canonical_json()
+        .replacen("\"MOD-", "\"\\u+04dOD-", 1);
+    assert!(
+        matches!(
+            ModelManifestV1::from_canonical_json(&bad_json),
+            Err(ModelManifestError::JsonError { .. })
+        ),
+        "signed \\u+04d escape must fail as JsonError"
+    );
+    Ok(())
+}

@@ -266,7 +266,7 @@ fn decode_bounded_text_list(
     if count > max_items {
         return Err(ContractError::InvalidIdentifier);
     }
-    let mut out = Vec::with_capacity(count);
+    let mut out = Vec::with_capacity(count.min(decoder.remaining() / 8));
     for _ in 0..count {
         let s = decoder.text()?;
         if s.len() > MAX_LABEL_BYTES {
@@ -520,7 +520,7 @@ impl CanonicalDecode for LifecycleEvent {
                 if count > 4_096 {
                     return Err(ContractError::InvalidIdentifier);
                 }
-                let mut affected_children = Vec::with_capacity(count);
+                let mut affected_children = Vec::with_capacity(count.min(decoder.remaining() / 33));
                 for _ in 0..count {
                     affected_children.push(decoder.digest()?);
                 }
@@ -538,7 +538,8 @@ impl CanonicalDecode for LifecycleEvent {
                 if count > 4_096 {
                     return Err(ContractError::InvalidIdentifier);
                 }
-                let mut child_dispositions = Vec::with_capacity(count);
+                let mut child_dispositions =
+                    Vec::with_capacity(count.min(decoder.remaining() / 34));
                 for _ in 0..count {
                     let digest = decoder.digest()?;
                     let disp = StagedChildDisposition::decode_canonical(decoder)?;
