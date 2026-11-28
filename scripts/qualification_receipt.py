@@ -55,6 +55,7 @@ RECEIPT_SCHEMA = "fss.release_qualification_receipt.v1"
 COMMAND_STATUSES = frozenset({"passed", "failed", "skipped"})
 # Mirrors schemas/release_qualification_receipt.v1.json commands[].outputDigest.
 OUTPUT_DIGEST_RE = re.compile(r"^[a-z0-9][a-z0-9:+._-]{7,255}$")
+SHA256_DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 ARGV_ITEM_MAX = 4096
 UNIQUE_DIR_ATTEMPTS = 1000
 EXIT_RUN_DIR_IN_USE = 4
@@ -82,13 +83,26 @@ def is_atomic_temp_name(name: str) -> bool:
 def safe_bundle_path(bundle_dir: Path | str, rel: Any) -> Path | None:
     """Resolve a bundle-relative path strictly inside ``bundle_dir``.
 
-    Refuses non-strings, empty paths, absolute paths, backslash separators,
-    and any ``..`` or symlink resolution that escapes ``bundle_dir``.
+    Refuses non-strings, empty paths, NUL bytes, absolute paths, backslash separators,
+    self-directory aliases (``.``), ``..`` traversal, and any symlink component.
     """
-    if not isinstance(rel, str) or not rel or rel.startswith("/") or "\\" in rel:
+    if not isinstance(rel, str) or not rel or "\x00" in rel or rel.startswith("/") or "\\" in rel:
         return None
-    base = Path(bundle_dir).resolve()
-    cand = (base / rel).resolve()
+    rel_parts = Path(rel).parts
+    if not rel_parts or ".." in rel_parts:
+        return None
+    bundle_path = Path(bundle_dir)
+    if bundle_path.is_symlink():
+        return None
+    base = bundle_path.resolve()
+    walk = base
+    for part in rel_parts:
+        walk = walk / part
+        if walk.is_symlink():
+            return None
+    cand = walk.resolve()
+    if cand == base:
+        return None
     try:
         cand.relative_to(base)
     except ValueError:
@@ -224,10 +238,21 @@ def _valid_command(row: Any) -> dict[str, Any] | None:
     return {"argv": argv, "status": status, "outputDigest": digest}
 
 
+def _no_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, val in pairs:
+        if key in out:
+            raise ValueError(f"duplicate JSON key: {key!r}")
+        out[key] = val
+    return out
+
+
 def load_command_records(records_path: Path | str) -> tuple[list[dict[str, Any]], bool]:
     """Reads ``commands.jsonl``. Returns (commands, any_malformed); every line that is not a
     well-formed command object becomes a failed ``corrupt_record`` command."""
     path = Path(records_path)
+    if path.is_symlink():
+        return [_corrupt_command(f"symlinked {RECORDS_FILENAME}".encode("utf-8"))], True
     try:
         raw_bytes = path.read_bytes()
     except FileNotFoundError:
@@ -241,7 +266,7 @@ def load_command_records(records_path: Path | str) -> tuple[list[dict[str, Any]]
         if not raw:
             continue
         try:
-            command = _valid_command(json.loads(raw.decode("utf-8")))
+            command = _valid_command(json.loads(raw.decode("utf-8"), object_pairs_hook=_no_duplicate_keys))
         except (UnicodeDecodeError, ValueError, RecursionError):
             command = None
         if command is None:
@@ -278,8 +303,17 @@ def build_receipt(
             "outputDigest": "sha256:" + hashlib.sha256(b"no-command-record").hexdigest(),
         }]
         status = "failed"
-    if status == "passed" and any(command["status"] == "failed" for command in commands):
+    if status == "passed" and (
+        any(not isinstance(command, dict) or command.get("status") not in COMMAND_STATUSES or command.get("status") == "failed" for command in commands)
+        or not any(isinstance(command, dict) and command.get("status") == "passed" for command in commands)
+    ):
         status = "failed"
+    cargo_lock_digest: str | None = None
+    if not cargo_lock.is_symlink() and cargo_lock.is_file():
+        try:
+            cargo_lock_digest = "sha256:" + hashlib.sha256(cargo_lock.read_bytes()).hexdigest()
+        except OSError:
+            cargo_lock_digest = None
     return {
         "schema": RECEIPT_SCHEMA,
         "receiptId": f"local:{lane}:{source_commit.split(':', 1)[-1][:16]}",
@@ -287,13 +321,17 @@ def build_receipt(
         "sourceCommit": source_commit,
         "sourceTree": source_tree,
         "siblingClosureDigest": sibling_digest,
-        "cargoLockDigest": "sha256:" + hashlib.sha256(cargo_lock.read_bytes()).hexdigest() if cargo_lock.is_file() else None,
+        "cargoLockDigest": cargo_lock_digest,
         "toolchain": toolchain[:256],
         "hostIdentity": host_digest,
         "target": target[:256],
         "features": [],
         "commands": commands,
-        "artifactManifestDigest": manifest_root if manifest_root.startswith("sha256:") else None,
+        "artifactManifestDigest": (
+            manifest_root
+            if isinstance(manifest_root, str) and SHA256_DIGEST_RE.fullmatch(manifest_root)
+            else None
+        ),
         "startedAt": {"earliestNs": started_ns, "latestNs": started_ns, "clockBasis": "host-realtime"},
         "finishedAt": {"earliestNs": finished_ns, "latestNs": finished_ns, "clockBasis": "host-realtime"},
         "status": status,

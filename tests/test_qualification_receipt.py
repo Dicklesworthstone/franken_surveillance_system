@@ -98,6 +98,48 @@ class TestHonestyDowngrades(unittest.TestCase):
             receipt = qr.build_receipt(**_receipt_kwargs(Path(td), [GOOD_COMMAND], malformed=True))
         self.assertEqual(receipt["status"], "failed")
 
+    def test_all_skipped_commands_and_malformed_manifest_root_fail_closed(self):
+        skipped = {**GOOD_COMMAND, "status": "skipped"}
+        with tempfile.TemporaryDirectory() as td:
+            kwargs = _receipt_kwargs(Path(td), [skipped])
+            kwargs["manifest_root"] = "sha256:not-a-valid-64-hex-digest"
+            receipt = qr.build_receipt(**kwargs)
+        self.assertEqual(receipt["status"], "failed", "all-skipped commands must not produce a passed receipt")
+        self.assertIsNone(receipt["artifactManifestDigest"])
+
+    def test_duplicate_json_key_and_symlink_records_fail_closed(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "commands.jsonl"
+            p.write_text(
+                '{"argv":["check"],"status":"failed","status":"passed","outputDigest":"sha256:' + "0" * 64 + '"}\n',
+                encoding="utf-8",
+            )
+            commands, malformed = qr.load_command_records(p)
+            self.assertTrue(malformed)
+            self.assertEqual(commands[0]["argv"], ["corrupt_record"])
+            self.assertEqual(commands[0]["status"], "failed")
+
+            real = Path(td) / "real.jsonl"
+            real.write_text(json.dumps(GOOD_COMMAND) + "\n", encoding="utf-8")
+            sym = Path(td) / "sym.jsonl"
+            sym.symlink_to(real)
+            sym_cmds, sym_malformed = qr.load_command_records(sym)
+            self.assertTrue(sym_malformed)
+            self.assertEqual(sym_cmds[0]["status"], "failed")
+
+    def test_safe_bundle_path_rejects_nul_dot_and_internal_symlink(self):
+        with tempfile.TemporaryDirectory() as td:
+            bdir = Path(td) / "bundle"
+            bdir.mkdir()
+            inside = bdir / "real.json"
+            inside.write_text("{}", encoding="utf-8")
+            internal_sym = bdir / "alias.json"
+            internal_sym.symlink_to(inside)
+            self.assertIsNone(qr.safe_bundle_path(bdir, "."))
+            self.assertIsNone(qr.safe_bundle_path(bdir, "bad\x00name.json"))
+            self.assertIsNone(qr.safe_bundle_path(bdir, "alias.json"))
+            self.assertEqual(qr.safe_bundle_path(bdir, "real.json"), inside.resolve())
+
 
 class TestRecordLoading(unittest.TestCase):
     """commands.jsonl loading: valid rows pass; anything else becomes a failed corrupt record."""
