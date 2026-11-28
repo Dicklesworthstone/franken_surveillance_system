@@ -143,13 +143,15 @@ class ImportAdmissionLedger:
         )
 
     def _check_authority(self, auth: AdmissionAuthority) -> None:
-        if not auth.principal.strip():
+        if not isinstance(auth.principal, str) or not auth.principal.strip():
             raise AdmissionError("invalid_principal", "principal must be non-empty")
         if auth.capability != self.REQUIRED_CAPABILITY:
             raise AdmissionError(
                 "unauthorized_capability",
                 f"requires capability {self.REQUIRED_CAPABILITY!r}, got {auth.capability!r}",
             )
+        if isinstance(auth.lease_fence, bool) or not isinstance(auth.lease_fence, int) or auth.lease_fence < 0:
+            raise AdmissionError("invalid_lease_fence", f"lease_fence must be a non-negative integer, got {auth.lease_fence!r}")
         if auth.lease_fence < self.highest_lease_fence:
             raise AdmissionError(
                 "stale_lease_fence",
@@ -179,8 +181,10 @@ class ImportAdmissionLedger:
         auth: AdmissionAuthority,
     ) -> dict[str, Any]:
         self._check_authority(auth)
-        if not op_id.strip() or not generation.strip():
+        if not isinstance(op_id, str) or not op_id.strip() or not isinstance(generation, str) or not generation.strip():
             raise AdmissionError("invalid_input", "op_id and generation must be non-empty")
+        if not isinstance(gate_receipt, dict):
+            raise AdmissionError("invalid_proof_receipt", "gate_receipt must be a JSON object")
         proof_digest = str(gate_receipt.get("proofDigest") or "")
         if not proof_digest.startswith("sha256:"):
             raise AdmissionError("invalid_proof_receipt", "gate_receipt missing sha256 proofDigest")
@@ -339,54 +343,68 @@ class ImportAdmissionLedger:
         contract_basis_digest: str,
         entries: list[dict[str, Any]],
     ) -> ImportAdmissionLedger:
+        if not isinstance(entries, list):
+            raise AdmissionError("journal_corrupt", "journal entries must be a list")
         ledger = cls(import_id, contract_basis_digest)
         for idx, entry in enumerate(entries):
+            if not isinstance(entry, dict):
+                raise AdmissionError("journal_corrupt", f"entry {idx} must be a JSON object")
             expected_seq = idx + 1
             if entry.get("seq") != expected_seq:
                 raise AdmissionError("journal_corrupt", f"entry {idx} expected seq {expected_seq}, got {entry.get('seq')}")
+            if entry.get("importId") != import_id:
+                raise AdmissionError("journal_corrupt", f"entry {idx} importId {entry.get('importId')!r} != {import_id!r}")
             if entry.get("prevDigest") != ledger.head_digest:
                 raise AdmissionError("journal_corrupt", f"entry {idx} prevDigest mismatch")
+            ev = entry.get("eventType")
+            pl = entry.get("payload")
+            if not isinstance(ev, str) or not isinstance(pl, dict):
+                raise AdmissionError("journal_corrupt", f"entry {idx} missing typed eventType/payload")
             body = {
                 "seq": entry["seq"],
                 "prevDigest": entry["prevDigest"],
                 "importId": entry["importId"],
-                "eventType": entry["eventType"],
-                "payload": entry["payload"],
+                "eventType": ev,
+                "payload": pl,
             }
             if sha256_bytes(canonical_json_bytes(body)) != entry.get("entryDigest"):
                 raise AdmissionError("journal_corrupt", f"entry {idx} entryDigest verification failed")
-            ev = entry["eventType"]
-            pl = entry["payload"]
-            ledger.highest_lease_fence = max(ledger.highest_lease_fence, int(pl.get("leaseFence", 0)))
-            if ev == "prepared":
-                ledger.pending = dict(pl)
-                ledger.state = "staged"
-            elif ev == "cancelled":
-                ledger.pending = None
-                ledger.state = "active" if ledger.active_generation is not None else "censused"
-                ledger.completed_ops[pl["opId"]] = (pl["requestDigest"], "cancelled")
-            elif ev == "blocked_incompatible":
-                ledger.state = "blocked_incompatible"
-                ledger.completed_ops[pl["opId"]] = (pl["requestDigest"], "blocked_incompatible")
-            elif ev == "activated":
-                ledger.pending = None
-                if ledger.active_generation is not None and ledger.active_proof_digest is not None:
-                    ledger.previous_active = (ledger.active_generation, ledger.active_proof_digest)
-                ledger.active_generation = pl["generation"]
-                ledger.active_proof_digest = pl["proofDigest"]
-                ledger.state = "active"
-                ledger.completed_ops[pl["opId"]] = (pl["requestDigest"], "active")
-            elif ev == "rolled_back":
-                ledger.active_generation = pl["restoredGeneration"]
-                ledger.active_proof_digest = pl["restoredProofDigest"]
-                ledger.previous_active = None
-                ledger.state = "rolled_back"
-            elif ev == "deactivated":
-                ledger.active_generation = None
-                ledger.active_proof_digest = None
-                ledger.state = "deactivated"
-            else:
-                raise AdmissionError("journal_corrupt", f"unknown eventType {ev!r}")
+            raw_fence = pl.get("leaseFence", 0)
+            if isinstance(raw_fence, bool) or not isinstance(raw_fence, int) or raw_fence < 0:
+                raise AdmissionError("journal_corrupt", f"entry {idx} invalid leaseFence {raw_fence!r}")
+            ledger.highest_lease_fence = max(ledger.highest_lease_fence, raw_fence)
+            try:
+                if ev == "prepared":
+                    ledger.pending = dict(pl)
+                    ledger.state = "staged"
+                elif ev == "cancelled":
+                    ledger.pending = None
+                    ledger.state = "active" if ledger.active_generation is not None else "censused"
+                    ledger.completed_ops[pl["opId"]] = (pl["requestDigest"], "cancelled")
+                elif ev == "blocked_incompatible":
+                    ledger.state = "blocked_incompatible"
+                    ledger.completed_ops[pl["opId"]] = (pl["requestDigest"], "blocked_incompatible")
+                elif ev == "activated":
+                    ledger.pending = None
+                    if ledger.active_generation is not None and ledger.active_proof_digest is not None:
+                        ledger.previous_active = (ledger.active_generation, ledger.active_proof_digest)
+                    ledger.active_generation = pl["generation"]
+                    ledger.active_proof_digest = pl["proofDigest"]
+                    ledger.state = "active"
+                    ledger.completed_ops[pl["opId"]] = (pl["requestDigest"], "active")
+                elif ev == "rolled_back":
+                    ledger.active_generation = pl["restoredGeneration"]
+                    ledger.active_proof_digest = pl["restoredProofDigest"]
+                    ledger.previous_active = None
+                    ledger.state = "rolled_back"
+                elif ev == "deactivated":
+                    ledger.active_generation = None
+                    ledger.active_proof_digest = None
+                    ledger.state = "deactivated"
+                else:
+                    raise AdmissionError("journal_corrupt", f"unknown eventType {ev!r}")
+            except (KeyError, TypeError) as exc:
+                raise AdmissionError("journal_corrupt", f"entry {idx} missing required payload field: {exc}") from exc
             ledger.head_digest = entry["entryDigest"]
             ledger.journal.append(dict(entry))
         return ledger
@@ -412,9 +430,15 @@ def verify_registry_row(repo_root: Path, expected: dict[str, str]) -> dict[str, 
     try:
         raw = path.read_bytes()
         doc = json.loads(raw.decode("utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         return {"ok": False, "errorCode": "corrupt_franken_imports", "findings": [str(exc)]}
-    matches = [row for row in doc.get("imports", []) if isinstance(row, dict) and row.get("id") == expected["id"]]
+    if not isinstance(doc, dict) or not isinstance(doc.get("imports"), list):
+        return {
+            "ok": False,
+            "errorCode": "corrupt_franken_imports",
+            "findings": ["franken_imports.json must be an object with an 'imports' array"],
+        }
+    matches = [row for row in doc["imports"] if isinstance(row, dict) and row.get("id") == expected["id"]]
     if len(matches) != 1:
         return {
             "ok": False,
@@ -535,22 +559,34 @@ def verify_production_absence(repo_root: Path) -> dict[str, Any]:
     """Proves `doodlestein_self_releaser` / `dsr` never enters the production Rust
     workspace (`Cargo.toml`, `Cargo.lock`, or `crates/` manifests)."""
     leaks: list[str] = []
+    missing: list[str] = []
     for rel in ("Cargo.toml", "Cargo.lock"):
         p = repo_root / rel
-        if p.is_file():
+        if not p.is_file():
+            missing.append(rel)
+            continue
+        try:
             text = p.read_text(encoding="utf-8", errors="replace")
-            if "doodlestein_self_releaser" in text or "doodlestein-self-releaser" in text:
-                leaks.append(rel)
+        except OSError:
+            missing.append(rel)
+            continue
+        if "doodlestein_self_releaser" in text or "doodlestein-self-releaser" in text:
+            leaks.append(rel)
     crates_dir = repo_root / "crates"
     if crates_dir.is_dir():
         for manifest in sorted(crates_dir.glob("*/Cargo.toml")):
-            text = manifest.read_text(encoding="utf-8", errors="replace")
+            try:
+                text = manifest.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                missing.append(manifest.relative_to(repo_root).as_posix())
+                continue
             if "doodlestein_self_releaser" in text or "doodlestein-self-releaser" in text:
                 leaks.append(manifest.relative_to(repo_root).as_posix())
     return {
-        "ok": not leaks,
-        "productionAbsenceProven": not leaks,
+        "ok": (not leaks) and (not missing),
+        "productionAbsenceProven": (not leaks) and (not missing),
         "leaks": leaks,
+        "missing": missing,
     }
 
 

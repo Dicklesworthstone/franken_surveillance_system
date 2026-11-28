@@ -87,6 +87,49 @@ class TestIntDsr001Qualification(unittest.TestCase):
             self.assertEqual(doc["publicationState"], "root_published_last")
             self.assertTrue(Path(doc["aggregateRootPath"]).is_file())
 
+    def test_journal_cross_import_splice_bad_fence_corrupt_registry_and_missing_cargo_fail_closed(self) -> None:
+        basis = dsr_admission_gate.sha256_bytes(b"basis:test")
+        # Cross-import journal entry spliced into IMP-DSR-001 replay MUST fail closed.
+        other_ledger = dsr_admission_gate.ImportAdmissionLedger("IMP-OTHER-999", basis)
+        auth = dsr_admission_gate.AdmissionAuthority("op:1", "import:admit", 1)
+        other_ledger.prepare_activation(
+            "op:1", "gen:1", {"importId": "IMP-OTHER-999", "ok": True, "proofDigest": basis}, auth
+        )
+        # Re-chain head so prevDigest matches IMP-DSR-001 genesis while importId stays foreign.
+        foreign_entry = dict(other_ledger.journal[0])
+        foreign_entry["prevDigest"] = dsr_admission_gate.ImportAdmissionLedger("IMP-DSR-001", basis).head_digest
+        body = {k: foreign_entry[k] for k in ("seq", "prevDigest", "importId", "eventType", "payload")}
+        foreign_entry["entryDigest"] = dsr_admission_gate.sha256_bytes(dsr_admission_gate.canonical_json_bytes(body))
+        with self.assertRaises(dsr_admission_gate.AdmissionError) as ctx:
+            dsr_admission_gate.ImportAdmissionLedger.replay_journal("IMP-DSR-001", basis, [foreign_entry])
+        self.assertEqual(ctx.exception.code, "journal_corrupt")
+
+        # Non-dict journal entry & negative/bool lease_fence MUST raise AdmissionError cleanly.
+        with self.assertRaises(dsr_admission_gate.AdmissionError):
+            dsr_admission_gate.ImportAdmissionLedger.replay_journal("IMP-DSR-001", basis, [["not-dict"]])  # type: ignore[list-item]
+        ledger = dsr_admission_gate.ImportAdmissionLedger("IMP-DSR-001", basis)
+        for bad_fence in (-1, True):
+            with self.assertRaises(dsr_admission_gate.AdmissionError) as ctx_f:
+                ledger.prepare_activation(
+                    "op:bad-fence",
+                    "gen:1",
+                    {"importId": "IMP-DSR-001", "ok": True, "proofDigest": basis},
+                    dsr_admission_gate.AdmissionAuthority("op:1", "import:admit", bad_fence),  # type: ignore[arg-type]
+                )
+            self.assertEqual(ctx_f.exception.code, "invalid_lease_fence")
+
+        # Corrupt non-dict franken_imports.json & empty dir missing Cargo.toml/Cargo.lock MUST fail closed.
+        with tempfile.TemporaryDirectory(prefix="test-dsr-failclosed-") as td:
+            empty = Path(td)
+            (empty / "architecture").mkdir()
+            (empty / "architecture" / "franken_imports.json").write_text("[]\n", encoding="utf-8")
+            reg = dsr_admission_gate.verify_registry_row(empty, dsr_admission_gate.EXPECTED_IMP_DSR_001)
+            self.assertFalse(reg["ok"])
+            self.assertEqual(reg["errorCode"], "corrupt_franken_imports")
+            prod = dsr_admission_gate.verify_production_absence(empty)
+            self.assertFalse(prod["ok"])
+            self.assertEqual(sorted(prod["missing"]), ["Cargo.lock", "Cargo.toml"])
+
 
 if __name__ == "__main__":
     unittest.main()

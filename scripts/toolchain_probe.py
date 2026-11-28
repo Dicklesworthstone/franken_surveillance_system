@@ -21,10 +21,12 @@ unavailable, 3 error.
 """
 
 import argparse
+import datetime as dt
 import json
 import re
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 SCHEMA = "fss.toolchain_promotion.v1"
@@ -41,11 +43,25 @@ INSTALLED_NIGHTLY_RE = re.compile(
 
 def read_accepted_pin(root: Path) -> str | None:
     try:
-        text = (root / PIN_FILE).read_text(encoding="utf-8")
-    except OSError:
+        doc = tomllib.loads((root / PIN_FILE).read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError):
         return None
-    match = re.search(r'channel\s*=\s*"([^"]+)"', text)
-    return match.group(1) if match else None
+    if not isinstance(doc, dict):
+        return None
+    tc = doc.get("toolchain")
+    if isinstance(tc, dict) and "channel" in tc:
+        channel = tc.get("channel")
+    else:
+        channel = doc.get("channel")
+    return channel.strip() if isinstance(channel, str) and channel.strip() else None
+
+
+def _valid_date_key(y: int, m: int, d: int) -> tuple[int, int, int] | None:
+    try:
+        dt.date(y, m, d)
+    except ValueError:
+        return None
+    return (y, m, d)
 
 
 def _nightly_key(name: str) -> tuple[int, int, int] | None:
@@ -53,7 +69,7 @@ def _nightly_key(name: str) -> tuple[int, int, int] | None:
     if not match:
         return None
     y, m, d = (int(g) for g in match.groups())
-    return (y, m, d)
+    return _valid_date_key(y, m, d)
 
 
 def _installed_nightly(name: str) -> tuple[tuple[int, int, int], str] | None:
@@ -61,7 +77,10 @@ def _installed_nightly(name: str) -> tuple[tuple[int, int, int], str] | None:
     if not match:
         return None
     channel, y, m, d = match.group(1), int(match.group(2)), int(match.group(3)), int(match.group(4))
-    return (y, m, d), channel
+    key = _valid_date_key(y, m, d)
+    if key is None:
+        return None
+    return key, channel
 
 
 def list_installed_toolchains() -> list[str] | None:
@@ -89,27 +108,36 @@ def probe(root: Path) -> dict:
     accepted = read_accepted_pin(root)
     if accepted is None:
         return {
+            "schema": SCHEMA,
             "state": "error",
             "evidence": f"accepted pin unreadable from {PIN_FILE}",
+        }
+    accepted_key = _nightly_key(accepted)
+    if accepted_key is None:
+        return {
+            "schema": SCHEMA,
+            "state": "error",
+            "acceptedPin": accepted,
+            "pinFile": PIN_FILE,
+            "evidence": f"accepted pin {accepted!r} is not an exact dated nightly-YYYY-MM-DD pin",
         }
     installed = list_installed_toolchains()
     if installed is None:
         return {
+            "schema": SCHEMA,
             "state": "unavailable",
             "evidence": "rustup unavailable; nightly candidacy unproven",
             "acceptedPin": accepted,
         }
-    accepted_key = _nightly_key(accepted)
     candidate: str | None = None
     candidate_key: tuple[int, int, int] | None = None
-    if accepted_key is not None:
-        for name in installed:
-            parsed = _installed_nightly(name)
-            if parsed is not None:
-                key, channel = parsed
-                if key > accepted_key and (candidate_key is None or key > candidate_key):
-                    candidate = channel
-                    candidate_key = key
+    for name in installed:
+        parsed = _installed_nightly(name)
+        if parsed is not None:
+            key, channel = parsed
+            if key > accepted_key and (candidate_key is None or key > candidate_key):
+                candidate = channel
+                candidate_key = key
     report: dict = {
         "schema": SCHEMA,
         "acceptedPin": accepted,

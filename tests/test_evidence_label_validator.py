@@ -35,11 +35,38 @@ class TestEvidenceLabelValidator(unittest.TestCase):
             ("TARGET presented as achieved", {"id": "S7", "label": "TARGET", "scope": "x", "acceptanceCriterion": "<10ms", "presentedAsAchieved": True}, "ERR-EVIDENCE-TARGET-OVERCLAIM-001"),
             ("OPEN missing owner/gate", {"id": "S8", "label": "OPEN", "scope": "x", "owner": "alice"}, "ERR-EVIDENCE-OPEN-NO-OWNER-OR-GATE-001"),
             ("Unlabeled prose claiming shipped", {"id": "S9", "label": None, "scope": "x", "claimsCurrentImplementation": True}, "ERR-EVIDENCE-UNLABELED-CLAIM-001"),
+            ("FACT impossible calendar date", {"id": "S10", "label": "FACT", "scope": "x", "checkedSource": "proof.json", "asOfDate": "2026-02-31"}, "ERR-EVIDENCE-FACT-NO-ASOF-001"),
+            ("FACT timezone-naive expiresAtUtc", {"id": "S11", "label": "FACT", "scope": "x", "checkedSource": "proof.json", "asOfDate": "2026-08-31", "expiresAtUtc": "2026-09-01T00:00:00"}, "ERR-EVIDENCE-INVALID-EXPIRY-001"),
         ]
         for desc, stmt, expected_code in cases:
             errs = elv.validate_statement(stmt, now_utc=now)
             codes = {e["code"] for e in errs}
             self.assertIn(expected_code, codes, f"{desc}: got {errs}")
+
+        # Non-dict statement, missing/empty id, self-supersession, and corrupt/non-dict bundle fail closed.
+        self.assertEqual(elv.validate_statement([], now_utc=now)[0]["code"], "ERR-EVIDENCE-INVALID-STATEMENT-001")  # type: ignore[arg-type]
+        ledger = elv.EvidenceLabelLedger(now_utc=now)
+        ok_noid, errs_noid = ledger.register({"label": "DESIGN", "scope": "x"})
+        self.assertFalse(ok_noid)
+        self.assertEqual(errs_noid[0]["code"], "ERR-EVIDENCE-MISSING-ID-001")
+        ok_reg, _ = ledger.register({"id": "D1", "label": "DESIGN", "scope": "x"})
+        self.assertTrue(ok_reg)
+        ok_self, errs_self = ledger.supersede_tombstone("D1", successor_id="D1", reason="loop")
+        self.assertFalse(ok_self)
+        self.assertEqual(errs_self[0]["code"], "ERR-EVIDENCE-SUPERSEDE-SELF-001")
+
+        with tempfile.TemporaryDirectory(prefix="test-elv-corrupt-") as td:
+            bdir = Path(td)
+            (bdir / "evidence_label_receipt.json").write_text("[]\n", encoding="utf-8")
+            v_arr = elv.verify_bundle(bdir)
+            self.assertFalse(v_arr["ok"])
+            self.assertEqual(v_arr["state"], "corrupt_receipt")
+            bad_doc = {"schema": "wrong.schema", "ok": True, "state": "passed", "experimentProof": [], "eventsLog": []}
+            bad_doc["bundleDigest"] = elv.sha256_bytes(elv.canonical_json_bytes(bad_doc))
+            (bdir / "evidence_label_receipt.json").write_text(json.dumps(bad_doc), encoding="utf-8")
+            v_bad = elv.verify_bundle(bdir)
+            self.assertFalse(v_bad["ok"])
+            self.assertTrue(any("unexpected receipt schema" in f for f in v_bad["findings"]), v_bad)
 
     def test_e2e_scoped_promotion_demotion_tombstone_and_standalone_verify(self) -> None:
         with tempfile.TemporaryDirectory(prefix="test-elv-e2e-") as td:

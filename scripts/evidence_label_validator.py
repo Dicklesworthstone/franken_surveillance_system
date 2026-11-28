@@ -91,6 +91,13 @@ def canonical_json_bytes(obj: Any) -> bytes:
 def validate_statement(stmt: dict[str, Any], *, now_utc: dt.datetime | None = None) -> list[dict[str, str]]:
     """Validates a single evidence-labeled statement, returning all diagnostic errors."""
     errors: list[dict[str, str]] = []
+    if not isinstance(stmt, dict):
+        return [{
+            "id": "<non-dict>",
+            "code": "ERR-EVIDENCE-INVALID-STATEMENT-001",
+            "detail": "statement must be a JSON object",
+            "repair": "supply a structured evidence statement object",
+        }]
     sid = str(stmt.get("id", "<missing-id>"))
     label = stmt.get("label")
     check_now = (now_utc or dt.datetime.now(dt.timezone.utc)).replace(microsecond=0)
@@ -120,7 +127,14 @@ def validate_statement(stmt: dict[str, Any], *, now_utc: dt.datetime | None = No
         basis = str(stmt.get("evidenceBasis", "")).strip()
         if not src:
             _err("ERR-EVIDENCE-FACT-NO-SOURCE-001", "FACT lacks checkedSource", "record checked source path/URI and digest")
-        if not ISO_DATE_RE.fullmatch(as_of):
+        valid_as_of = False
+        if ISO_DATE_RE.fullmatch(as_of):
+            try:
+                dt.date.fromisoformat(as_of)
+                valid_as_of = True
+            except ValueError:
+                valid_as_of = False
+        if not valid_as_of:
             _err("ERR-EVIDENCE-FACT-NO-ASOF-001", f"FACT lacks valid YYYY-MM-DD asOfDate (got {as_of!r})", "supply ISO asOfDate")
         if basis in FORBIDDEN_PROMOTION_BASES or (basis and basis not in ADMISSIBLE_PROMOTION_BASES):
             _err(
@@ -132,6 +146,8 @@ def validate_statement(stmt: dict[str, Any], *, now_utc: dt.datetime | None = No
         if exp_raw:
             try:
                 exp_dt = dt.datetime.fromisoformat(str(exp_raw).replace("Z", "+00:00"))
+                if exp_dt.tzinfo is None:
+                    raise ValueError("timezone-naive timestamp")
                 if check_now > exp_dt and stmt.get("status", "active") == "active":
                     _err(
                         "ERR-EVIDENCE-FACT-EXPIRED-001",
@@ -210,7 +226,10 @@ class EvidenceLabelLedger:
         errs = validate_statement(stmt, now_utc=self._now)
         if errs:
             return False, errs
-        sid = str(stmt["id"])
+        raw_id = stmt.get("id")
+        if not isinstance(raw_id, str) or not raw_id.strip():
+            return False, [{"id": "<missing-id>", "code": "ERR-EVIDENCE-MISSING-ID-001", "detail": "statement requires non-empty string id", "repair": "assign a stable non-empty statement id"}]
+        sid = raw_id.strip()
         if sid in self._records:
             return False, [{"id": sid, "code": "ERR-EVIDENCE-DUPLICATE-ID-001", "detail": f"id {sid} already registered", "repair": "use promote/demote/supersede transition instead of overwriting"}]
         rec = {
@@ -251,7 +270,7 @@ class EvidenceLabelLedger:
             }]
         if not proof_bundle_digest or not SHA256_RE.fullmatch(proof_bundle_digest):
             return False, [{"id": stmt_id, "code": "ERR-EVIDENCE-MISSING-PROOF-DIGEST-001", "detail": "promotion requires sha256 proof bundle digest", "repair": "supply retained proof bundle digest"}]
-        if not reviewer.strip():
+        if not isinstance(reviewer, str) or not reviewer.strip():
             return False, [{"id": stmt_id, "code": "ERR-EVIDENCE-NO-REVIEWER-001", "detail": "promotion requires explicit reviewer authority", "repair": "record reviewer principal"}]
         if supported_scope != rec.get("scope"):
             return False, [{
@@ -318,6 +337,8 @@ class EvidenceLabelLedger:
 
     def supersede_tombstone(self, stmt_id: str, *, successor_id: str, reason: str) -> tuple[bool, list[dict[str, str]]]:
         """Tombstones a superseded statement without renumbering or erasing history."""
+        if stmt_id == successor_id:
+            return False, [{"id": stmt_id, "code": "ERR-EVIDENCE-SUPERSEDE-SELF-001", "detail": "statement cannot supersede itself", "repair": "register a distinct successor statement"}]
         rec = self._records.get(stmt_id)
         if rec is None or successor_id not in self._records:
             return False, [{"id": stmt_id, "code": "ERR-EVIDENCE-SUPERSEDE-MISSING-001", "detail": "statement or successor missing", "repair": "register successor before tombstoning"}]
@@ -547,22 +568,31 @@ def run_evidence_label_e2e(
 def verify_bundle(bundle_dir: Path) -> dict[str, Any]:
     findings: list[str] = []
     rpath = bundle_dir / "evidence_label_receipt.json"
+    if rpath.is_symlink():
+        return {"ok": False, "state": "corrupt_receipt", "findings": [f"symlink refused: {rpath}"]}
     if not rpath.is_file():
         return {"ok": False, "state": "missing_receipt", "findings": [f"missing {rpath}"]}
     try:
         doc = json.loads(rpath.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         return {"ok": False, "state": "corrupt_receipt", "findings": [str(exc)]}
+    if not isinstance(doc, dict):
+        return {"ok": False, "state": "corrupt_receipt", "findings": ["receipt must be a JSON object"]}
+    if doc.get("schema") != PROOF_SCHEMA:
+        findings.append(f"unexpected receipt schema {doc.get('schema')!r}")
     recorded = doc.get("bundleDigest")
     body = {k: v for k, v in doc.items() if k != "bundleDigest"}
-    if recorded != sha256_bytes(canonical_json_bytes(body)):
+    if not isinstance(recorded, str) or recorded != sha256_bytes(canonical_json_bytes(body)):
         findings.append("bundleDigest tamper mismatch")
     if doc.get("ok") is not True or doc.get("state") != "passed":
         findings.append("receipt is non-pass")
     for key in ("experimentProof", "eventsLog"):
-        meta = doc.get(key) or {}
+        meta = doc.get(key)
+        if not isinstance(meta, dict):
+            findings.append(f"malformed {key} descriptor")
+            continue
         target_path = qualification_receipt.safe_bundle_path(bundle_dir, meta.get("relativePath"))
-        if target_path is None or not target_path.is_file():
+        if target_path is None or target_path.is_symlink() or not target_path.is_file():
             findings.append(f"missing or out-of-bundle {key}")
         elif sha256_bytes(target_path.read_bytes()) != meta.get("sha256"):
             findings.append(f"{key} sha256 mismatch")

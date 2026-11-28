@@ -82,6 +82,36 @@ class TestStates(unittest.TestCase):
                 report = toolchain_probe.probe(root)
         self.assertEqual(report["state"], "current")
 
+    def test_commented_channel_moving_pin_and_invalid_dates_fail_closed(self):
+        with tempfile.TemporaryDirectory() as t:
+            td = Path(t)
+            # Commented-out channel line MUST NOT spoof real [toolchain] channel.
+            comment_root = td / "comment"
+            comment_root.mkdir()
+            (comment_root / "rust-toolchain.toml").write_text(
+                '# channel = "nightly-2099-01-01"\n[toolchain]\nchannel = "nightly-2026-08-31"\n',
+                encoding="utf-8",
+            )
+            with mock.patch(
+                "subprocess.run",
+                return_value=_Proc(0, "nightly-2026-08-31-x86_64-unknown-linux-gnu\nnightly-2026-10-05-x86_64-unknown-linux-gnu\nnightly-2026-99-99-x86_64-unknown-linux-gnu\n"),
+            ):
+                rep = toolchain_probe.probe(comment_root)
+            self.assertEqual(rep["state"], "candidate-available")
+            self.assertEqual(rep["acceptedPin"], "nightly-2026-08-31")
+            self.assertEqual(rep["candidate"], "nightly-2026-10-05")
+
+            # Floating/unpinned channel (nightly / latest) MUST return state=error, never silently current!
+            for bad_pin in ("nightly", "latest", "nightly-2026-02-30"):
+                bad_root = td / f"bad-{bad_pin}"
+                bad_root.mkdir()
+                (bad_root / "rust-toolchain.toml").write_text(
+                    f'[toolchain]\nchannel = "{bad_pin}"\n', encoding="utf-8"
+                )
+                with mock.patch("subprocess.run", return_value=_Proc(0, "nightly-2026-08-31\n")):
+                    rep_bad = toolchain_probe.probe(bad_root)
+                self.assertEqual(rep_bad["state"], "error", f"bad_pin={bad_pin}: {rep_bad}")
+
 
 class TestCli(unittest.TestCase):
     def test_cli_emits_schema_and_stable_exit(self):
