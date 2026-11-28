@@ -81,6 +81,35 @@ class TestDepInv006ExactSiblingClosure(unittest.TestCase):
         self.assertNotIn("supersecrettoken12345", red)
         self.assertNotIn("sk_live_abc123456", red)
 
+    def test_replace_table_string_patch_and_cargo_config_overrides_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="dep-inv-006-cfg-") as td:
+            root = Path(td)
+            (root / ".cargo").mkdir()
+            (root / "Cargo.toml").write_text(
+                '[workspace]\nmembers = []\n'
+                '[patch.crates-io]\nasupersync = "0.1.0"\n'
+                '[replace]\n"asupersync:0.1.0" = { path = "../other" }\n',
+                encoding="utf-8",
+            )
+            (root / "Cargo.lock").write_text("version = 3\n", encoding="utf-8")
+            (root / ".cargo" / "config.toml").write_text(
+                'paths = ["../external-sibling"]\n'
+                '[patch.crates-io]\nfss_rogue = { path = "../rogue" }\n',
+                encoding="utf-8",
+            )
+            findings: list[dict] = []
+            v006.audit_manifests_lock_and_metadata(
+                root, findings, skip_live_cargo_metadata=True
+            )
+            locs = [f["location"] for f in findings]
+            codes = {f["code"] for f in findings}
+            self.assertIn("ERR-DEP-INV-006-MUTABLE-PATH-001", codes)
+            self.assertIn("ERR-DEP-INV-006-PATCH-ESCAPE-001", codes)
+            self.assertTrue(any("[patch.crates-io].asupersync" in loc for loc in locs), locs)
+            self.assertTrue(any("[replace]" in loc for loc in locs), locs)
+            self.assertTrue(any(".cargo/config.toml:paths[0]" in loc for loc in locs), locs)
+            self.assertTrue(any(".cargo/config.toml:[patch.crates-io].fss_rogue" in loc for loc in locs), locs)
+
 
 if __name__ == "__main__":
     unittest.main()

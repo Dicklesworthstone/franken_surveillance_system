@@ -73,6 +73,33 @@ class TestDepInv007TransitiveGraph(unittest.TestCase):
         self.assertFalse(r2["ok"])
         self.assertEqual(r2["state"], "stale_generation")
 
+    def test_commented_or_string_spoofed_forbid_unsafe_and_main_rs_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="dep-inv-007-unsafe-") as td:
+            root = Path(td)
+            for name, fname, body in (
+                ("c-comment", "lib.rs", "// #![forbid(unsafe_code)]\npub fn bad() {}\n"),
+                ("c-string", "lib.rs", 'const S: &str = "#![forbid(unsafe_code)]";\npub fn bad() {}\n'),
+                ("c-main", "main.rs", "fn main() {}\n"),
+                ("c-good", "lib.rs", "# ! [ forbid(unsafe_code) ]\npub fn ok() {}\n"),
+            ):
+                d = root / "crates" / name / "src"
+                d.mkdir(parents=True)
+                (d / fname).write_text(body, encoding="utf-8")
+            findings: list[dict] = []
+            res = v007.audit_workspace_unsafe_surface(root, findings)
+            self.assertFalse(res["ok"])
+            self.assertEqual(
+                sorted(res["missingForbidUnsafe"]),
+                [
+                    "crates/c-comment/src/lib.rs",
+                    "crates/c-main/src/main.rs",
+                    "crates/c-string/src/lib.rs",
+                ],
+            )
+            self.assertTrue(
+                all(f["code"] == "ERR-DEP-INV-007-WORKSPACE-UNSAFE-SURFACE-001" for f in findings)
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

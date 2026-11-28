@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import fnmatch
 import hashlib
 import json
 import re
@@ -50,6 +51,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+import foreign_model_runtime_absence  # noqa: E402
 import qualification_receipt  # noqa: E402
 import sbom_crosscheck  # noqa: E402
 
@@ -327,7 +329,7 @@ def _is_allowlisted_external(name: str, exact: set[str], patterns: list[str]) ->
     if name in exact:
         return True
     for pat in patterns:
-        if pat.endswith("*") and name.startswith(pat[:-1]):
+        if fnmatch.fnmatchcase(name, pat):
             return True
     return False
 
@@ -517,21 +519,30 @@ def build_and_audit_canonical_closure(
     return closure
 
 
+_FORBID_UNSAFE_ATTR_RE = re.compile(r"#\s*!\s*\[\s*forbid\s*\(\s*unsafe_code\s*\)\s*\]")
+
+
 def audit_workspace_unsafe_surface(
     repo_root: Path, findings: list[dict[str, Any]]
 ) -> dict[str, Any]:
     checked: list[str] = []
     missing_forbid: list[str] = []
-    for lib_rs in sorted(repo_root.glob("crates/*/src/lib.rs")):
-        rel = str(lib_rs.relative_to(repo_root))
+    crate_roots = sorted(
+        list(repo_root.glob("crates/*/src/lib.rs"))
+        + list(repo_root.glob("crates/*/src/main.rs"))
+    )
+    for root_rs in crate_roots:
+        rel = str(root_rs.relative_to(repo_root))
         checked.append(rel)
-        if "#![forbid(unsafe_code)]" not in lib_rs.read_text(encoding="utf-8", errors="replace"):
+        raw = root_rs.read_text(encoding="utf-8", errors="replace")
+        lexed = foreign_model_runtime_absence.lex_rust(raw, mask_strings=True)
+        if _FORBID_UNSAFE_ATTR_RE.search(lexed) is None:
             missing_forbid.append(rel)
             _add_finding(
                 findings,
                 "ERR-DEP-INV-007-WORKSPACE-UNSAFE-SURFACE-001",
                 rel,
-                f"{rel} missing crate-wide #![forbid(unsafe_code)]",
+                f"{rel} missing active crate-wide #![forbid(unsafe_code)]",
                 "Add #![forbid(unsafe_code)] at crate root",
             )
     return {

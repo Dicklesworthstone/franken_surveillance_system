@@ -482,23 +482,136 @@ def audit_manifests_lock_and_metadata(
                     for k, v in tbl.items():
                         _inspect_dep_spec(rel, mdir, f"target.{tgt_name}.{sec}", k, v)
 
-        # Check [patch.*] tables — any local path or floating git override is an exact-closure escape!
-        patches = doc.get("patch", {})
-        if isinstance(patches, dict):
-            for source_key, patch_tbl in patches.items():
-                if not isinstance(patch_tbl, dict):
-                    continue
-                for dep_name, spec in patch_tbl.items():
-                    if isinstance(spec, dict) and ("path" in spec or "branch" in spec or not HEX40_RE.match(str(spec.get("rev", "")))):
-                        entry = {"manifest": rel, "patchSource": source_key, "dep": dep_name, "spec": spec}
-                        scan["patchEscapes"].append(entry)
-                        _add_finding(
-                            findings,
-                            "ERR-DEP-INV-006-PATCH-ESCAPE-001",
-                            f"{rel}:[patch.{source_key}].{dep_name}",
-                            "forbidden [patch.*] local path or unpinned git override breaks exact sibling closure",
-                            "Remove [patch.*] escape; pin exact sibling revisions through clean snapshot closure",
-                        )
+        # Check [patch.*] and legacy [replace] tables — any local path, string override, or unpinned git override breaks exact sibling closure!
+        def _audit_patch_and_replace(cfg_rel: str, cfg_doc: dict[str, Any]) -> None:
+            patches = cfg_doc.get("patch", {})
+            if isinstance(patches, dict):
+                for source_key, patch_tbl in patches.items():
+                    if not isinstance(patch_tbl, dict):
+                        continue
+                    for dep_name, spec in patch_tbl.items():
+                        if (
+                            not isinstance(spec, dict)
+                            or "path" in spec
+                            or "branch" in spec
+                            or "tag" in spec
+                            or not HEX40_RE.match(str(spec.get("rev", "")))
+                        ):
+                            entry = {"manifest": cfg_rel, "patchSource": source_key, "dep": dep_name, "spec": spec}
+                            scan["patchEscapes"].append(entry)
+                            _add_finding(
+                                findings,
+                                "ERR-DEP-INV-006-PATCH-ESCAPE-001",
+                                f"{cfg_rel}:[patch.{source_key}].{dep_name}",
+                                "forbidden [patch.*] local path, version override, or unpinned git override breaks exact sibling closure",
+                                "Remove [patch.*] escape; pin exact sibling revisions through clean snapshot closure",
+                            )
+            replaces = cfg_doc.get("replace", {})
+            if isinstance(replaces, dict):
+                for dep_spec, target_spec in replaces.items():
+                    entry = {"manifest": cfg_rel, "patchSource": "replace", "dep": dep_spec, "spec": target_spec}
+                    scan["patchEscapes"].append(entry)
+                    _add_finding(
+                        findings,
+                        "ERR-DEP-INV-006-PATCH-ESCAPE-001",
+                        f"{cfg_rel}:[replace].{dep_spec}",
+                        "forbidden Cargo [replace] override breaks exact sibling closure",
+                        "Remove [replace] table; pin exact sibling revisions through clean snapshot closure",
+                    )
+
+        _audit_patch_and_replace(rel, doc)
+
+    # Also audit .cargo/config.toml / .cargo/config (root and crate-local) for `paths = [...]` and `[patch.*]` / `[replace]`.
+    cargo_cfg_candidates: list[Path] = [
+        repo_root / ".cargo" / "config.toml",
+        repo_root / ".cargo" / "config",
+        *sorted(repo_root.glob("crates/*/.cargo/config.toml")),
+        *sorted(repo_root.glob("crates/*/.cargo/config")),
+    ]
+    for cfg_path in cargo_cfg_candidates:
+        if not cfg_path.is_file():
+            continue
+        cfg_rel = cfg_path.relative_to(repo_root).as_posix()
+        try:
+            cfg_doc = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
+        except (OSError, tomllib.TOMLDecodeError) as exc:
+            _add_finding(
+                findings,
+                "ERR-DEP-INV-006-MANIFEST-CORRUPT-001",
+                cfg_rel,
+                f"failed to parse Cargo config TOML: {exc}",
+                "Repair or remove malformed .cargo/config TOML",
+            )
+            continue
+        if isinstance(cfg_doc, dict):
+            raw_paths = cfg_doc.get("paths")
+            if raw_paths is not None:
+                if not isinstance(raw_paths, list):
+                    _add_finding(
+                        findings,
+                        "ERR-DEP-INV-006-MUTABLE-PATH-001",
+                        f"{cfg_rel}:paths",
+                        f"malformed non-list Cargo config paths={raw_paths!r}",
+                        "Remove mutable Cargo config path overrides",
+                    )
+                else:
+                    for idx, item in enumerate(raw_paths):
+                        if not isinstance(item, str) or not item.strip():
+                            _add_finding(
+                                findings,
+                                "ERR-DEP-INV-006-MUTABLE-PATH-001",
+                                f"{cfg_rel}:paths[{idx}]",
+                                f"invalid Cargo config path override {item!r}",
+                                "Remove mutable Cargo config path overrides",
+                            )
+                            continue
+                        target = (cfg_path.parent.parent / item).resolve()
+                        try:
+                            target.relative_to(resolved_root)
+                        except ValueError:
+                            entry = {"manifest": cfg_rel, "section": "paths", "dep": f"paths[{idx}]", "path": item}
+                            scan["escapingPathDeps"].append(entry)
+                            _add_finding(
+                                findings,
+                                "ERR-DEP-INV-006-MUTABLE-PATH-001",
+                                f"{cfg_rel}:paths[{idx}]",
+                                f"Cargo config path override {item!r} resolves outside repository root",
+                                "Remove mutable .cargo/config paths override; use exact sibling closure",
+                            )
+            patches = cfg_doc.get("patch", {})
+            if isinstance(patches, dict):
+                for source_key, patch_tbl in patches.items():
+                    if not isinstance(patch_tbl, dict):
+                        continue
+                    for dep_name, spec in patch_tbl.items():
+                        if (
+                            not isinstance(spec, dict)
+                            or "path" in spec
+                            or "branch" in spec
+                            or "tag" in spec
+                            or not HEX40_RE.match(str(spec.get("rev", "")))
+                        ):
+                            entry = {"manifest": cfg_rel, "patchSource": source_key, "dep": dep_name, "spec": spec}
+                            scan["patchEscapes"].append(entry)
+                            _add_finding(
+                                findings,
+                                "ERR-DEP-INV-006-PATCH-ESCAPE-001",
+                                f"{cfg_rel}:[patch.{source_key}].{dep_name}",
+                                "forbidden .cargo/config [patch.*] override breaks exact sibling closure",
+                                "Remove .cargo/config [patch.*] override",
+                            )
+            replaces = cfg_doc.get("replace", {})
+            if isinstance(replaces, dict):
+                for dep_spec, target_spec in replaces.items():
+                    entry = {"manifest": cfg_rel, "patchSource": "replace", "dep": dep_spec, "spec": target_spec}
+                    scan["patchEscapes"].append(entry)
+                    _add_finding(
+                        findings,
+                        "ERR-DEP-INV-006-PATCH-ESCAPE-001",
+                        f"{cfg_rel}:[replace].{dep_spec}",
+                        "forbidden .cargo/config [replace] override breaks exact sibling closure",
+                        "Remove .cargo/config [replace] override",
+                    )
 
     # Audit Cargo.lock
     lock_path = repo_root / "Cargo.lock"
@@ -565,22 +678,13 @@ def audit_manifests_lock_and_metadata(
             pkgs = meta.get("packages", [])
             scan["metadataPackagesAudited"] = len(pkgs)
             canon_pkgs = sorted(
-                {
-                    "id": pkg.get("id"),
-                    "name": pkg.get("name"),
-                    "version": pkg.get("version"),
-                    "source": pkg.get("source"),
-                    "manifestPath": pkg.get("manifest_path"),
-                }
-                for pkg in pkgs
-                if isinstance(pkg, dict)
-            ) if False else sorted(
                 (
                     str(pkg.get("name", "")),
                     str(pkg.get("version", "")),
                     str(pkg.get("source", "")),
                 )
                 for pkg in pkgs
+                if isinstance(pkg, dict)
             )
             scan["cargoMetadataDigest"] = sha256_bytes(canonical_json_bytes(canon_pkgs))
             for pkg in pkgs:
