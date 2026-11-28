@@ -92,8 +92,16 @@ the parsed candidate when available and a closed reason. It does not claim succe
 
 A snapshot with no available camera, no buffered frame or blocked retention records
 `snapshot_unavailable`. A frame digest or a successful flush of some buffered GOP is
-insufficient to certify custody of that exact requested snapshot. Such positive
-snapshot verification remains absent. Other control families continue to expose
+insufficient to certify custody of that exact requested snapshot. The executing owner
+now drains the selected camera's bounded pending ring through its existing ingestion
+cursor, flushes its GOP, and verifies the exact selected frame against the visible
+canonical import, live pack root, retained metadata and encoded source bytes. Only a
+complete match produces `snapshot_retained`, including generation, sequence, frame
+index, source length and digests, original import sequence, and the exact observation
+anchor. Repeated identical frame bytes cannot substitute another sequence. This is
+historical encoded-source custody, without a future retention hold, image rendering,
+or new physical camera capture claim. See [snapshot custody](DAEMON_SNAPSHOT_CUSTODY.md)
+for verification bounds and refusal cases. Other control families continue to expose
 dispatch progress until their own postconditions are implemented.
 
 The operational result includes `semanticOutcomeKnown`, `semanticCompletionProved`,
@@ -306,8 +314,8 @@ cargo +nightly-2026-08-31 test --locked -p fss-cli --test operational_mcp_target
 ```
 
 Run the repository's pinned formatting and relevant qualification lanes before making a
-release claim. Historical reload outcomes and explicit snapshot unavailability are now
-implemented as described above. The highest-impact remaining control work includes
-verified snapshot custody, postconditions for the other control families and an explicit
+release claim. Historical reload outcomes, exact encoded-source snapshot custody and
+explicit snapshot unavailability are now implemented as described above. The
+highest-impact remaining control work includes postconditions for the other control families and an explicit
 operator resumption policy. Broader qualified retention/archive custody contracts remain
 separate work.

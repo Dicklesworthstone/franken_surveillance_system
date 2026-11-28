@@ -4,6 +4,9 @@
 
 mod codec;
 
+#[cfg(test)]
+mod recent_footage_tests;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 
@@ -437,6 +440,69 @@ impl ProjectionSnapshot {
             has_more,
             next_cursor,
         }
+    }
+
+    /// Selects recent import candidates for one exact stream with bounded index work.
+    ///
+    /// Returns at most `max_examined` rows, newest capture start first, whose starts are
+    /// no later than `through_ns`. Every visited tuple consumes the scan budget before
+    /// callers apply overlap, adapter, completion, or other predicates. One additional
+    /// tuple peek determines whether older candidates remain. An absent or mismatched
+    /// indexed row is an error, never a silently skipped or misattributed source.
+    ///
+    /// The boolean reports truncation, not additional matching footage. A caller may
+    /// prove an exact source among these candidates; an exhausted search cannot prove
+    /// that an omitted source is absent. This method does not replace the ascending,
+    /// cursor-based [`Self::query_footage`] interface.
+    pub fn recent_footage_candidates(
+        &self,
+        sensor: &SensorId,
+        stream: &fss_core::StreamId,
+        through_ns: i128,
+        max_examined: usize,
+    ) -> Result<(Vec<ProjectedFootageImport>, bool), ProjectionError> {
+        if max_examined == 0 {
+            return Err(ProjectionError::InvalidRequest(
+                "recent footage lookup requires a nonzero scan budget",
+            ));
+        }
+        let Some(tuples) = self
+            .tables
+            .footage_by_range
+            .get(sensor)
+            .and_then(|streams| streams.get(stream))
+        else {
+            return Ok((Vec::new(), false));
+        };
+        let upper = (
+            through_ns,
+            i128::MAX,
+            ContentDigest::new(DigestAlgorithm::Blake3, [0xFF; 32]),
+        );
+        let mut candidates = tuples.range(..=upper).rev();
+        let mut entries = Vec::with_capacity(max_examined.min(256));
+        for _ in 0..max_examined {
+            let Some((start_ns, end_ns, import_id)) = candidates.next() else {
+                return Ok((entries, false));
+            };
+            let import =
+                self.get_footage_import(import_id)
+                    .ok_or(ProjectionError::InvalidRequest(
+                        "footage index references an absent import",
+                    ))?;
+            if import.sensor_id != *sensor
+                || import.stream_id != *stream
+                || import.import_id != *import_id
+                || import.capture_interval.earliest.0 != *start_ns
+                || import.capture_interval.latest.0 != *end_ns
+            {
+                return Err(ProjectionError::InvalidRequest(
+                    "footage index differs from its import identity",
+                ));
+            }
+            entries.push(import.clone());
+        }
+        Ok((entries, candidates.next().is_some()))
     }
 
     /// Queries coverage state with `O(log N)` direct lookup for `(Some(sensor), Some(zone))`

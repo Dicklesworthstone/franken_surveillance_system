@@ -5,6 +5,48 @@
 **Current change qualification:** each dated section below states its exact verification boundary. Native passes for one component do not qualify other changes, and prior receipts do not qualify new bytes.
 **Release authority:** repository-owned local qualification (`scripts/qualify.sh`) and retained DSR receipts, not hosted CI
 
+## Snapshot controls verify exact retained source — 2026-11-28
+
+The original `snapshot_camera` executor now carries its selected immutable buffered
+frame through the normal ingestion cursor, GOP publication, canonical import proof
+and verified disk readback. A complete match produces the existing typed
+`snapshot_retained` outcome with the source generation/sequence, exact encoded
+length/digest, chunk and metadata digests, frame index, original import sequence and
+canonical observation anchor. This connects the previously landed IPC receipt to
+its live producer. It proves historical encoded-source custody, not a new device
+exposure or a future retention hold.
+
+Readback checks the current canonical object revision, live GOP descriptor, retained
+metadata, complete media chunk and the selected frame's actual bytes, flags and
+timestamp. Repeated identical images cannot substitute another sequence. The catalog
+fence prevents retirement/replacement during verification, while the daemon retention
+gate excludes competing publication and hold changes. Outcomes retain the verified
+read cut; exact keyed retries and restart recovery replay the original receipt without
+recapturing, flushing or replacing its observation context.
+
+Source lookup now uses the existing per-stream index backwards, inspecting at most
+64 candidates plus one truncation peek. Every candidate consumes the allowance;
+missing or misbound index rows refuse. An exact positive proof may succeed within
+that allowance, while an exhausted search without proof cannot claim absence.
+Verified pack reads and canonical history proofs have cumulative byte/work budgets.
+See [snapshot custody](docs/DAEMON_SNAPSHOT_CUSTODY.md) for exact bounds and failures.
+
+**Verification boundary:** four exact-source lookup tests passed against the native
+core types and production query/index bodies, including scope, ordering, truncation,
+nonmatching-row accounting and corrupt-index identity. Seven storage regressions,
+an expanded original-owner retry/restart regression and the concurrent pack-retirement
+test are authored but unexecuted. Full daemon/storage/pack integration remains blocked
+by both pinned builds being SIGKILLed in unchanged `asupersync 0.5.0`. Independent
+source/API/lock-order review, new-source formatting and changed-range checks passed.
+This advances `fss-x4a.30.1.7` / INV-007; other control postconditions, broader bead
+closure, physical-camera validation and release qualification remain open.
+
+Changed paths pass staged integrity coverage. The whole-tree manifest audit still
+reports pre-existing drift: 13 unchanged proof-file digest mismatches, obsolete or
+excluded manifest paths, and four already-tracked unmanifested standalone graph
+files. These were checked against the session's initial main commit; this work does
+not regenerate historical proof inventory or claim a clean whole-tree audit.
+
 ## Live perception preserves source identity and clock evidence — 2026-11-28
 
 The live cascade-to-fusion bridge now observes each incoming frame's clock sample
@@ -109,9 +151,10 @@ Exact keyed retries now expose a retained owner observation independently of dis
 progress. Manifest reload records the exact approved applied/unchanged transition or a
 closed refusal reason with its retained active generation and parsed candidate when
 available. Snapshot requests explicitly record unavailable-camera, missing-frame and
-retention-blocked outcomes. A frame digest or GOP flush alone still cannot certify
-custody of the exact requested snapshot; other controls retain their existing
-unverified progress until their own postconditions are implemented.
+retention-blocked outcomes. A frame digest or GOP flush alone cannot certify custody
+of the exact requested snapshot; the subsequent exact-source producer described above
+adds verified readback. Other controls retain their existing unverified progress until
+their own postconditions are implemented.
 
 The immutable receipt binds original operation, approval, camera scope and the canonical
 head observed with the postcondition. Its anchor describes observation context rather
@@ -138,7 +181,8 @@ six existing wire contracts). Source/API review, pinned formatting and the
 the live server, durable journal/supervisor or CLI integration; those tests remain
 unexecuted after repeated shared-host resource failures. The exact checks and
 focused continuation are recorded in `docs/daemon_control_retries.md`. This advances
-`fss-x4a.30.1.7` / INV-007; verified snapshot custody, the remaining control families
+`fss-x4a.30.1.7` / INV-007. The subsequent exact-source snapshot section states its
+separate implementation and verification boundary; the remaining control families
 and explicit operator resumption remain open. No broad bead closure or release
 qualification is claimed.
 

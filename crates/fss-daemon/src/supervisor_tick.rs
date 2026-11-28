@@ -5,12 +5,16 @@
 
 use std::sync::Arc;
 
-use fss_core::{CaptureInterval, DeltaPriority, MeaningfulDeltaClass, ResourcePressure, SensorId, TimestampNs};
+use fss_core::{
+    CaptureInterval, DeltaPriority, MeaningfulDeltaClass, ResourcePressure, SensorId, TimestampNs,
+};
 use fss_ipc::{
     BoundedControlOp, ControlOutcomeReceipt, ControlPostcondition, ManifestReloadRefusal,
     SnapshotUnavailableReason,
 };
-use fss_projection_store::{CoverageStatus, SensorLivenessStatus};
+use fss_projection_store::{
+    CoverageStatus, ProjectionAnchor, ProjectionStore, SensorLivenessStatus,
+};
 use fss_reference::ingest::live_corroborate::{CorroborationOutcome, LiveCorroborationDecision};
 
 use crate::control::PendingControlCommand;
@@ -37,6 +41,11 @@ pub(crate) struct CameraPollCounters {
     pub(crate) reconnects_completed: u64,
 }
 
+struct ObservedControlOutcome {
+    postcondition: ControlPostcondition,
+    anchor: ProjectionAnchor,
+}
+
 impl DaemonSupervisor {
     pub(crate) fn process_control_commands_step(
         &mut self,
@@ -57,16 +66,15 @@ impl DaemonSupervisor {
             let result = self
                 .execute_control_command_step(&cmd, now_ns, now)
                 .and_then(|(gaps, postcondition)| {
-                    if let Some(postcondition) = postcondition {
-                        let head = self.storage.head_snapshot()?;
+                    if let Some(observed) = postcondition {
                         shared.record_control_outcome(ControlOutcomeReceipt {
                             operation_id: cmd.operation_id.clone(),
                             approval_digest: cmd.approval_digest,
                             target_camera_id: cmd.target_camera_id.clone(),
-                            observed_commit_sequence: head.commit_sequence,
-                            observed_history_root: head.history_root,
-                            observed_state_root: head.state_root,
-                            postcondition,
+                            observed_commit_sequence: observed.anchor.commit_sequence,
+                            observed_history_root: observed.anchor.history_root,
+                            observed_state_root: observed.anchor.authority_root,
+                            postcondition: observed.postcondition,
                         })?;
                     }
                     if cmd.op != BoundedControlOp::TriggerScrub {
@@ -100,7 +108,7 @@ impl DaemonSupervisor {
         cmd: &PendingControlCommand,
         now_ns: i128,
         now: TimestampNs,
-    ) -> Result<(u64, Option<ControlPostcondition>), DaemonError> {
+    ) -> Result<(u64, Option<ObservedControlOutcome>), DaemonError> {
         let mut coverage_gaps = 0_u64;
         let mut postcondition = None;
         match cmd.op {
@@ -164,7 +172,8 @@ impl DaemonSupervisor {
                 postcondition = self.handle_snapshot_camera(cmd.target_camera_id.as_deref())?;
             }
             BoundedControlOp::ReloadManifest => {
-                postcondition = Some(self.handle_reload_manifest(&cmd.operation_id, cmd.approval_digest)?);
+                let result = self.handle_reload_manifest(&cmd.operation_id, cmd.approval_digest)?;
+                postcondition = Some(self.observe_control_outcome(result)?);
             }
             BoundedControlOp::ProbeDetect => {
                 self.handle_probe_detect(cmd.target_camera_id.as_deref())?;
@@ -176,84 +185,129 @@ impl DaemonSupervisor {
     fn handle_snapshot_camera(
         &mut self,
         target_camera_id: Option<&str>,
-    ) -> Result<Option<ControlPostcondition>, DaemonError> {
-        let mut postcondition = None;
-        let targets: Vec<SensorId> = match target_camera_id {
-            Some(raw) => match SensorId::parse(raw) {
-                Ok(sid) if self.sensors.contains_key(&sid) => vec![sid],
-                _ => return Ok(Some(ControlPostcondition::SnapshotUnavailable {
+    ) -> Result<Option<ObservedControlOutcome>, DaemonError> {
+        let Some(sid) = target_camera_id
+            .and_then(|raw| SensorId::parse(raw).ok())
+            .filter(|sid| self.sensors.contains_key(sid))
+        else {
+            return Ok(Some(self.observe_control_outcome(
+                ControlPostcondition::SnapshotUnavailable {
                     reason: SnapshotUnavailableReason::CameraUnavailable,
-                })),
-            },
-            None => self.sensors.keys().cloned().collect(),
+                },
+            )?));
         };
-        for sid in targets {
-            let (latest_frame, adapter) = match self.sensors.get(&sid) {
-                Some(slot) => (slot.ring.latest(), slot.entry.adapter),
-                None => continue,
-            };
-            if let Some(frame) = latest_frame {
-                if self.storage.is_quota_pinned()
-                    || self.storage.is_camera_quota_pinned(&sid)
-                    || self.sensors.get(&sid).is_some_and(|slot| slot.retention_blocked)
-                {
-                    let head = self.storage.head_snapshot()?;
-                    self.broadcast_delta(
-                        head.commit_sequence, head.history_root,
-                        MeaningfulDeltaClass::SensorHealth, DeltaPriority::Normal,
-                        format!("camera_snapshot_unavailable sensor={} reason=retention_blocked", sid.as_str()),
-                    );
-                    return Ok(Some(ControlPostcondition::SnapshotUnavailable {
-                        reason: SnapshotUnavailableReason::RetentionBlocked,
-                    }));
-                }
-                let commit_seq = {
-                    if let Some(receipt) = self.storage.flush_camera_gop(
-                        &sid,
-                        adapter,
-                        self.regions.storage_ledger_cx(),
-                        self.regions.region_tree(),
-                    )? {
-                        receipt.commit_sequence
-                    } else {
-                        self.storage.head_snapshot()?.commit_sequence
-                    }
-                };
-                self.broadcast_delta(
-                    commit_seq,
-                    frame.source_digest,
-                    MeaningfulDeltaClass::MaterialState,
-                    DeltaPriority::Normal,
-                    format!(
-                        "camera_snapshot sensor={} gen={} seq={} dims={}x{} digest={}",
-                        sid.as_str(),
-                        frame.stream_generation,
-                        frame.sequence,
-                        frame.dimensions[0],
-                        frame.dimensions[1],
-                        frame.source_digest.to_text(),
-                    ),
-                );
-            } else {
-                postcondition = Some(ControlPostcondition::SnapshotUnavailable {
-                    reason: SnapshotUnavailableReason::NoBufferedFrame,
-                });
-                let head = self.storage.head_snapshot()?;
-                self.broadcast_delta(
-                    head.commit_sequence,
-                    head.history_root,
-                    MeaningfulDeltaClass::SensorHealth,
-                    DeltaPriority::Normal,
-                    format!(
-                        "camera_snapshot_unavailable sensor={} reason=no_buffered_frame",
-                        sid.as_str()
-                    ),
-                );
-            }
+        let (latest_frame, adapter, max_frames) = self
+            .sensors
+            .get(&sid)
+            .map(|slot| {
+                (
+                    slot.ring.latest(),
+                    slot.entry.adapter,
+                    slot.entry.ring_max_frames,
+                )
+            })
+            .ok_or_else(|| DaemonError::InvalidConfig {
+                detail: "snapshot camera disappeared".to_owned(),
+            })?;
+        let Some(frame) = latest_frame else {
+            return self.snapshot_unavailable(&sid, SnapshotUnavailableReason::NoBufferedFrame);
+        };
+        if self.storage.is_quota_pinned()
+            || self.storage.is_camera_quota_pinned(&sid)
+            || self
+                .sensors
+                .get(&sid)
+                .is_some_and(|slot| slot.retention_blocked)
+        {
+            return self.snapshot_unavailable(&sid, SnapshotUnavailableReason::RetentionBlocked);
         }
-        // A frame digest or a flush of some buffered GOP is insufficient proof that
-        // this exact snapshot has retained custody. Preserve missing verification.
-        Ok(postcondition)
+        // Snapshot the chosen Arc before draining. The regular ingestion cursor owns
+        // handoff, so this cannot enqueue the same frame twice or substitute a newer one.
+        let (_, failure) = self.ingest_camera_ring_step(&sid, max_frames);
+        match failure {
+            Some(DaemonError::StorageQuotaPinned { .. }) => {
+                return self
+                    .snapshot_unavailable(&sid, SnapshotUnavailableReason::RetentionBlocked);
+            }
+            Some(error) => return Err(error),
+            None => {}
+        }
+        self.storage.flush_camera_gop(
+            &sid,
+            adapter,
+            self.regions.storage_ledger_cx(),
+            self.regions.region_tree(),
+        )?;
+        let Some(observed) = self.storage.verify_snapshot_source(
+            &frame,
+            adapter,
+            self.regions.storage_ledger_cx(),
+            self.regions.region_tree(),
+        )?
+        else {
+            let head = self.storage.projection().head_anchor();
+            self.broadcast_delta(
+                head.commit_sequence,
+                head.history_root,
+                MeaningfulDeltaClass::SensorHealth,
+                DeltaPriority::Normal,
+                format!("camera_snapshot_unverified sensor={}", sid.as_str()),
+            );
+            // Missing proof is neither successful custody nor proof of failed capture.
+            return Ok(None);
+        };
+        self.broadcast_delta(
+            observed.anchor.commit_sequence,
+            observed.source.media_chunk_digest,
+            MeaningfulDeltaClass::MaterialState,
+            DeltaPriority::Normal,
+            format!(
+                "camera_snapshot sensor={} gen={} seq={} dims={}x{} digest={}",
+                sid.as_str(),
+                frame.stream_generation,
+                frame.sequence,
+                frame.dimensions[0],
+                frame.dimensions[1],
+                frame.source_digest.to_text()
+            ),
+        );
+        Ok(Some(ObservedControlOutcome {
+            postcondition: ControlPostcondition::SnapshotRetained {
+                source: observed.source,
+            },
+            anchor: observed.anchor,
+        }))
+    }
+
+    fn observe_control_outcome(
+        &self,
+        postcondition: ControlPostcondition,
+    ) -> Result<ObservedControlOutcome, DaemonError> {
+        Ok(ObservedControlOutcome {
+            postcondition,
+            anchor: self.storage.projection().try_snapshot_latest()?.anchor(),
+        })
+    }
+
+    fn snapshot_unavailable(
+        &mut self,
+        sid: &SensorId,
+        reason: SnapshotUnavailableReason,
+    ) -> Result<Option<ObservedControlOutcome>, DaemonError> {
+        let observed =
+            self.observe_control_outcome(ControlPostcondition::SnapshotUnavailable { reason })?;
+        self.broadcast_delta(
+            observed.anchor.commit_sequence,
+            observed.anchor.history_root,
+            MeaningfulDeltaClass::SensorHealth,
+            DeltaPriority::Normal,
+            format!(
+                "camera_snapshot_unavailable sensor={} reason={}",
+                sid.as_str(),
+                reason.as_str()
+            ),
+        );
+        Ok(Some(observed))
     }
 
     fn handle_reload_manifest(

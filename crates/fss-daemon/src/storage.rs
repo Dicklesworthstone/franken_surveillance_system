@@ -8,6 +8,7 @@
 pub(crate) mod forward_requests;
 mod gop;
 mod retention;
+mod snapshot;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};

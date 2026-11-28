@@ -1096,9 +1096,9 @@ fn reload_applies_one_owned_snapshot_even_if_source_changes_during_driver_update
 }
 
 #[test]
-fn snapshot_retries_distinguish_unavailable_observation_from_unverified_frame_flush() -> TestResult {
+fn snapshot_retries_retain_exact_source_or_unavailability_without_redispatch() -> TestResult {
     let dir = TempDir::new()?;
-    let (mut supervisor, _, _) = start_supervisor(&dir, true)?;
+    let (mut supervisor, _, text) = start_supervisor(&dir, true)?;
     let front = SensorId::parse("sensor:cam-a")?;
     let empty = SensorId::parse("sensor:cam-b")?;
     supervisor.sensors.get_mut(&front).ok_or("missing front camera")?.retention_blocked = true;
@@ -1129,20 +1129,175 @@ fn snapshot_retries_distinguish_unavailable_observation_from_unverified_frame_fl
     }
 
     supervisor.sensors.get_mut(&front).ok_or("missing front camera")?.retention_blocked = false;
-    let key = ContentDigest::sha256(b"snapshot flush without exact custody readback");
+    let empty_slot = supervisor
+        .sensors
+        .get_mut(&empty)
+        .ok_or("missing empty camera")?;
+    empty_slot
+        .ring
+        .start_generation(empty_slot.stream_generation);
+    let ingested_before = supervisor
+        .sensors
+        .get(&front)
+        .ok_or("missing front camera")?
+        .frames_ingested;
+    let polled = supervisor.poll_all_cameras_step(
+        std::slice::from_ref(&front),
+        START_NS + 250_000_000,
+        fss_core::TimestampNs(START_NS + 250_000_000),
+    )?;
+    assert!(polled.frames_received > 0);
+    assert_eq!(
+        supervisor
+            .sensors
+            .get(&front)
+            .ok_or("missing front camera")?
+            .frames_ingested,
+        ingested_before
+    );
+    let expected = supervisor
+        .sensors
+        .get(&front)
+        .ok_or("missing front camera")?
+        .ring
+        .latest()
+        .ok_or("missing original source frame")?;
+    let key = ContentDigest::sha256(b"snapshot exact custody readback");
     let approval = crate::control::control_op_approval_digest(
         &supervisor.manifest.site_id, BoundedControlOp::SnapshotCamera, Some(front.as_str()),
     );
     let request = client.next_request_id();
-    assert!(matches!(client.submit_idempotent_control(request, key, BoundedControlOp::SnapshotCamera,
-        Some(front.as_str().to_owned()), approval)?, IpcResponse::ControlAccepted { .. }));
+    let IpcResponse::ControlAccepted { operation_id, .. } = client.submit_idempotent_control(
+        request,
+        key,
+        BoundedControlOp::SnapshotCamera,
+        Some(front.as_str().to_owned()),
+        approval,
+    )?
+    else {
+        return Err("exact snapshot was not admitted".into());
+    };
     supervisor.process_control_commands_step(START_NS + 300_000_000,
         fss_core::TimestampNs(START_NS + 300_000_000))?;
     let request = client.next_request_id();
-    assert!(matches!(client.submit_idempotent_control(request, key, BoundedControlOp::SnapshotCamera,
-        Some(front.as_str().to_owned()), approval)?, IpcResponse::ControlReplayed {
-            progress: RetainedControlProgress::SubsystemReturned, ..
-        }));
+    let IpcResponse::ControlReplayedWithOutcome {
+        outcome: original_outcome,
+        progress: RetainedControlProgress::SubsystemReturned,
+        recovered: false,
+        ..
+    } = client.submit_idempotent_control(
+        request,
+        key,
+        BoundedControlOp::SnapshotCamera,
+        Some(front.as_str().to_owned()),
+        approval,
+    )?
+    else {
+        return Err("exact snapshot source receipt missing".into());
+    };
+    original_outcome.validate_for(
+        &operation_id,
+        BoundedControlOp::SnapshotCamera,
+        Some(front.as_str()),
+        approval,
+    )?;
+    assert!(original_outcome.is_verified_success());
+    let ControlPostcondition::SnapshotRetained { source } = &original_outcome.postcondition else {
+        return Err("snapshot did not retain original source custody".into());
+    };
+    assert_eq!(source.sensor_id, expected.sensor_id);
+    assert_eq!(source.stream_id, expected.stream_id);
+    assert_eq!(source.stream_generation, expected.stream_generation);
+    assert_eq!(source.sequence, expected.sequence);
+    assert_eq!(source.host_receive_ns, expected.host_receive_ns);
+    assert_eq!(source.source_digest, expected.source_digest);
+    assert_eq!(source.source_bytes, expected.encoded_payload.len() as u64);
+    assert!(
+        supervisor
+            .sensors
+            .get(&front)
+            .ok_or("missing front camera")?
+            .frames_ingested
+            > ingested_before
+    );
+    let observed_head = supervisor.storage.head_snapshot()?;
+    assert_eq!(
+        original_outcome.observed_commit_sequence,
+        observed_head.commit_sequence
+    );
+    assert_eq!(
+        original_outcome.observed_history_root,
+        observed_head.history_root
+    );
+    assert_eq!(
+        original_outcome.observed_state_root,
+        observed_head.state_root
+    );
+    let _ = supervisor.step_tick(START_NS + 400_000_000)?;
+    let _ = supervisor.storage.flush_camera_gop(
+        &front,
+        CameraAdapterKind::Synthetic,
+        supervisor.regions.storage_ledger_cx(),
+        supervisor.regions.region_tree(),
+    )?;
+    let before_retry = supervisor.storage.head_snapshot()?;
+    assert!(before_retry.commit_sequence > observed_head.commit_sequence);
+    let request = client.next_request_id();
+    assert!(
+        matches!(client.submit_idempotent_control(request, key, BoundedControlOp::SnapshotCamera,
+        Some(front.as_str().to_owned()), approval)?, IpcResponse::ControlReplayedWithOutcome { outcome, .. }
+            if outcome == original_outcome)
+    );
+    assert_eq!(
+        supervisor.storage.head_snapshot()?.commit_sequence,
+        before_retry.commit_sequence
+    );
+    assert_eq!(
+        supervisor
+            .control_shared
+            .as_ref()
+            .ok_or("missing control owner")?
+            .queued_control_command_count()?,
+        0
+    );
     drop(client);
-    finish(supervisor)
+    finish(supervisor)?;
+
+    let mut config = DaemonStartConfig::new(SiteManifest::parse_json(&text)?);
+    config.manifest_path = Some(dir.manifest_path());
+    config.started_at_ns = START_NS + 1_000_000_000;
+    config.enable_ipc = true;
+    let restarted = DaemonSupervisor::start(config)?;
+    assert!(
+        restarted
+            .sensors
+            .get(&front)
+            .ok_or("missing restarted camera")?
+            .ring
+            .latest()
+            .is_none()
+    );
+    let restart_head = restarted.storage.head_snapshot()?;
+    let mut client = reload_client(&dir)?;
+    let request = client.next_request_id();
+    assert!(
+        matches!(client.submit_idempotent_control(request, key, BoundedControlOp::SnapshotCamera,
+        Some(front.as_str().to_owned()), approval)?, IpcResponse::ControlReplayedWithOutcome {
+            operation_id: replayed, outcome, recovered: true, ..
+        } if replayed == operation_id && outcome == original_outcome)
+    );
+    assert_eq!(
+        restarted.storage.head_snapshot()?.commit_sequence,
+        restart_head.commit_sequence
+    );
+    assert_eq!(
+        restarted
+            .control_shared
+            .as_ref()
+            .ok_or("missing restarted owner")?
+            .queued_control_command_count()?,
+        0
+    );
+    drop(client);
+    finish(restarted)
 }

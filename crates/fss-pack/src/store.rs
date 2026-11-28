@@ -17,7 +17,7 @@ use fss_runtime::authority::AuthorityCx;
 
 use crate::catalog::{
     CatalogRecoveryReport, CatalogRootEntry, CompactionReceipt, QuotaStatus, RootPage,
-    RootPublishReceipt, VirtualRootCatalog, VirtualRootRecord,
+    RootPublishReceipt, RootStatus, VirtualRootCatalog, VirtualRootRecord,
 };
 use crate::compaction::ReaderEpochTracker;
 use crate::error::{PackCutPoint, PackError, PackIoOperation};
@@ -435,6 +435,34 @@ impl PackStore {
     pub fn get_root(&self, root_id: &str) -> Result<Option<CatalogRootEntry>, PackError> {
         let catalog_guard = self.catalog.read().map_err(|_| PackError::LockPoisoned)?;
         Ok(catalog_guard.get_root(root_id).cloned())
+    }
+
+    /// Inspects a live root while fencing catalog retirement and replacement.
+    ///
+    /// The callback may perform bounded verified object reads. It must not publish,
+    /// supersede, tombstone, compact, or otherwise mutate this store's catalog, because
+    /// those operations acquire the same fence. Object appends remain available.
+    /// Missing and retired roots return `None` without invoking the callback. The fence
+    /// lasts only for this observation; this operation creates no future retention hold.
+    pub fn inspect_live_root<T, E>(
+        &self,
+        root_id: &str,
+        inspect: impl FnOnce(&VirtualRootRecord) -> Result<T, E>,
+    ) -> Result<Option<T>, E>
+    where
+        E: From<PackError>,
+    {
+        let _mutation = self
+            .catalog_mutation
+            .lock()
+            .map_err(|_| E::from(PackError::LockPoisoned))?;
+        let entry = self.get_root(root_id).map_err(E::from)?;
+        match entry {
+            Some(entry) if matches!(entry.status, RootStatus::Live) => {
+                inspect(&entry.record).map(Some)
+            }
+            _ => Ok(None),
+        }
     }
 
     /// Lists roots deterministically in ascending `root_id` order starting strictly after `cursor`.

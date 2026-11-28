@@ -15,6 +15,70 @@ use fss_pack::{
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
 
+#[test]
+fn live_root_readback_fences_retirement_and_never_reopens_retired_roots() -> TestResult {
+    let dir = TestDirectory::new()?;
+    let store = PackStore::open(&dir.0, PackConfig::default())?;
+    let bytes = b"source kept live throughout readback";
+    let digest = ContentDigest::sha256(bytes);
+    let _ = store.append_batch(&[PackObjectInput::new(PACK_KIND_RAW_PAYLOAD, 0, bytes)])?;
+    let _ = store.publish_root(root("observed", digest, None)?)?;
+    let before = store.telemetry_snapshot()?.catalog_fsync_count;
+    assert_eq!(
+        store.inspect_live_root("observed", |record| {
+            store.read_verified(&record.root_digest)
+        })?,
+        Some(bytes.to_vec())
+    );
+    assert_eq!(store.telemetry_snapshot()?.catalog_fsync_count, before);
+    let (started, entered) = std::sync::mpsc::sync_channel(0);
+    let (finished, completed) = std::sync::mpsc::sync_channel(1);
+    std::thread::scope(|scope| -> TestResult {
+        let (observed, worker) = store
+            .inspect_live_root(
+                "observed",
+                |record| -> Result<_, Box<dyn std::error::Error>> {
+                    let retire = &store;
+                    let worker = scope.spawn(move || -> Result<(), String> {
+                        started.send(()).map_err(|error| error.to_string())?;
+                        let result = retire
+                            .tombstone_root("observed", ContentDigest::sha256(b"retire"))
+                            .map_err(|error| error.to_string())?;
+                        finished.send(result).map_err(|error| error.to_string())
+                    });
+                    entered.recv()?;
+                    assert!(matches!(
+                        completed.try_recv(),
+                        Err(std::sync::mpsc::TryRecvError::Empty)
+                    ));
+                    assert!(matches!(
+                        store
+                            .get_root("observed")?
+                            .ok_or(PackError::MissingObject(digest))?
+                            .status,
+                        RootStatus::Live
+                    ));
+                    Ok((store.read_verified(&record.root_digest)?, worker))
+                },
+            )?
+            .ok_or("live root disappeared")?;
+        assert_eq!(observed, bytes.to_vec());
+        worker.join().map_err(|_| "retirement worker panicked")??;
+        assert!(matches!(
+            completed.recv()?.status,
+            RootStatus::Tombstoned { .. }
+        ));
+        Ok(())
+    })?;
+    for id in ["observed", "absent"] {
+        let inspected = store.inspect_live_root(id, |_| -> Result<(), PackError> {
+            Err(PackError::MissingObject(digest))
+        })?;
+        assert_eq!(inspected, None);
+    }
+    Ok(())
+}
+
 struct TestDirectory(PathBuf);
 
 impl TestDirectory {

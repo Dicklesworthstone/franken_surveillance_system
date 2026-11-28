@@ -284,7 +284,10 @@ impl MvccProjectionStore {
     }
 
     /// Reads the current publication for an authority-bearing check without recovering poison.
-    pub(crate) fn try_snapshot_latest(&self) -> Result<Arc<ProjectionSnapshot>, ProjectionError> {
+    ///
+    /// Callers that certify source custody or another postcondition must refuse poisoned
+    /// publication state instead of using the best-effort query accessor.
+    pub fn try_snapshot_latest(&self) -> Result<Arc<ProjectionSnapshot>, ProjectionError> {
         let guard = self
             .read_state
             .read()
