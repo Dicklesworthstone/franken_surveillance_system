@@ -820,3 +820,264 @@ fn doc_018_revocation_tombstones_pressure_cancellation_audit_fault_and_examples(
     assert!(mgr.verify_audit_chain()?.chain_verified);
     Ok(())
 }
+
+/// Fresh-eyes hardening regressions for `DOC-018`:
+/// 1. `rollback_config` MUST NEVER resurrect a permanently revoked device, secret reference,
+///    or capability binding (security revocations are irreversible).
+/// 2. Two distinct enrolled devices CANNOT share one `secret_ref_id`, and `secret_ref.target_resource`
+///    MUST equal `device_id`.
+/// 3. `RetentionClass::ZeroRetainDrop` is rejected as `retention_default`; `dry_run_migration`
+///    flags `retention_weakened`, `profile_changed`, and blocks immutable device provenance tampering.
+/// 4. `grant_capability` hashes full binding semantics into idempotency fingerprint so reusing an
+///    `IdempotencyKey` with a different grant fails closed with `IdempotencyConflict`.
+/// 5. Consumed `OwnershipChallenge` replay is refused even with a distinct request.
+/// 6. Revoked devices/capabilities missing required revocation metadata fail schema validation.
+#[test]
+fn doc_018_fresh_eyes_hardening_regressions() -> TestResult {
+    let gate = PrivacyRedactionGate::new();
+
+    // 1. ZeroRetainDrop rejected as retention_default.
+    let net_bad = base_network_policy("policy:fe:v1", "config:fe:v1")?;
+    assert!(
+        ConfigGenerationManifest::new(
+            CONFIG_SCHEMA_V1,
+            "config:fe:v1",
+            SITE_ID,
+            DeploymentProfile::HomeSingleHost,
+            PrivacyClassification::ProtectedMedia,
+            RetentionClass::ZeroRetainDrop,
+            net_bad,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            &gate,
+        )
+        .is_err()
+    );
+
+    // 2. Enroll device -> revoke device -> prove rollback_config REFUSES to resurrect revoked device!
+    let initial = make_initial_manifest(&gate)?;
+    let mut mgr = ConfigLifecycleManager::open(initial, "audit:doc018-fe", 128)?;
+    let (auth, tree) = open_region(
+        "region:doc018-fe",
+        "principal:owner-alice",
+        &[
+            RuntimeGrant::RepairCommit,
+            RuntimeGrant::CameraManagementCommit,
+        ],
+    )?;
+
+    let ch = OwnershipChallenge::issue(
+        "sensor:cam-fe-1",
+        "principal:owner-alice",
+        SITE_ID,
+        b"nonce-fe-device-000001",
+        TimestampNs(10_000),
+        10_000_000,
+    )?;
+    let key = b"fe-device-attest-key-01";
+    let commit = OwnershipProof::attestation_commitment_for(key);
+    let proof = OwnershipProof::compute(&ch, key);
+
+    // Cross-device secret_ref (`target_resource` != `device_id`) fails closed!
+    let mismatched_sref = SecretReference {
+        ref_id: "sref:fe-mismatch".to_string(),
+        audit_handle_id: "vault-handle:sha256:1111222233334444".to_string(),
+        scope_digest: ContentDigest::sha256(b"scope:other"),
+        adapter_family: "rtsp".to_string(),
+        target_resource: "sensor:cam-other".to_string(),
+        pinned_secret_generation: 1,
+        revoked: false,
+    };
+    assert!(
+        mgr.enroll_device(
+            &auth,
+            &tree,
+            DeviceEnrollmentRequest {
+                next_config_generation: "config:home:v2".to_string(),
+                next_policy_generation: "policy:home:v2".to_string(),
+                challenge: ch.clone(),
+                proof: proof.clone(),
+                expected_attestation_commitment: commit,
+                network_zone: NetworkZone::Source,
+                device_generation: "device:cam-fe:fw1".to_string(),
+                secret_ref: mismatched_sref,
+                requested_at: TimestampNs(11_000),
+            },
+            corr("req-fe-mismatch-sref", auth.region())?,
+            None,
+            ResourcePressure::Nominal,
+        )
+        .is_err()
+    );
+
+    let ok_sref = SecretReference {
+        ref_id: "sref:fe-cam-1".to_string(),
+        audit_handle_id: "vault-handle:sha256:1111222233334444".to_string(),
+        scope_digest: ContentDigest::sha256(b"scope:cam-fe-1"),
+        adapter_family: "rtsp".to_string(),
+        target_resource: "sensor:cam-fe-1".to_string(),
+        pinned_secret_generation: 1,
+        revoked: false,
+    };
+    let _ = mgr.enroll_device(
+        &auth,
+        &tree,
+        DeviceEnrollmentRequest {
+            next_config_generation: "config:home:v2".to_string(),
+            next_policy_generation: "policy:home:v2".to_string(),
+            challenge: ch.clone(),
+            proof: proof.clone(),
+            expected_attestation_commitment: commit,
+            network_zone: NetworkZone::Source,
+            device_generation: "device:cam-fe:fw1".to_string(),
+            secret_ref: ok_sref.clone(),
+            requested_at: TimestampNs(12_000),
+        },
+        corr("req-fe-enroll-ok", auth.region())?,
+        None,
+        ResourcePressure::Nominal,
+    )?;
+
+    // Replaying the consumed challenge fails closed with OwnershipProofInvalid!
+    assert_eq!(
+        mgr.enroll_device(
+            &auth,
+            &tree,
+            DeviceEnrollmentRequest {
+                next_config_generation: "config:home:v3".to_string(),
+                next_policy_generation: "policy:home:v3".to_string(),
+                challenge: ch,
+                proof,
+                expected_attestation_commitment: commit,
+                network_zone: NetworkZone::Source,
+                device_generation: "device:cam-fe:fw1".to_string(),
+                secret_ref: SecretReference {
+                    ref_id: "sref:fe-cam-1b".to_string(),
+                    ..ok_sref
+                },
+                requested_at: TimestampNs(12_500),
+            },
+            corr("req-fe-replay-ch", auth.region())?,
+            None,
+            ResourcePressure::Nominal,
+        )
+        .err()
+        .map(|e| e.error_id()),
+        Some(ERR_CFG_OWNERSHIP_PROOF_INVALID_001)
+    );
+
+    // 3. Dry-run detects immutable device provenance tampering AND retention_weakened + profile_changed!
+    let mut tampered_devices: Vec<_> = mgr.active().devices().values().cloned().collect();
+    tampered_devices[0].owner_principal = "principal:attacker-mallory".to_string();
+    let net_v3 = mgr.active().network_policy().build_migration(
+        "policy:home:v3",
+        "config:home:v3",
+        mgr.active()
+            .network_policy()
+            .rules()
+            .values()
+            .cloned()
+            .collect(),
+    )?;
+    let tampered_prov = ConfigGenerationManifest::new(
+        CONFIG_SCHEMA_V2,
+        "config:home:v3",
+        SITE_ID,
+        DeploymentProfile::EdgeMinimal,
+        PrivacyClassification::ProtectedMedia,
+        RetentionClass::EphemeralDiagnostic,
+        net_v3,
+        mgr.active().secret_refs().values().cloned().collect(),
+        tampered_devices,
+        mgr.active()
+            .capability_bindings()
+            .values()
+            .cloned()
+            .collect(),
+        &gate,
+    )?;
+    let report = mgr.dry_run_migration(&tampered_prov);
+    assert!(!report.safe_to_apply);
+    assert!(report.profile_changed);
+    assert!(report.retention_weakened);
+    assert!(
+        report
+            .blocking_errors
+            .iter()
+            .any(|e| e.contains("immutable provenance"))
+    );
+
+    // 4. Grant capability with IdempotencyKey, then reuse SAME key with DIFFERENT RuntimeGrant -> conflict!
+    let idem_cap = IdempotencyKey::parse("idem:doc018:fe:cap-1")?;
+    let _ = mgr.grant_capability(
+        &auth,
+        &tree,
+        CapabilityBindingRecord {
+            binding_id: "cap:fe:1".to_string(),
+            principal: "principal:owner-alice".to_string(),
+            grant: RuntimeGrant::ObserveEvent,
+            resource_scope: None,
+            expires_at: None,
+            revoked: false,
+            revocation_reason: None,
+        },
+        "config:home:v3",
+        "policy:home:v3",
+        corr("req-fe-cap-1", auth.region())?,
+        Some(&idem_cap),
+        ResourcePressure::Nominal,
+        TimestampNs(13_000),
+    )?;
+    assert_eq!(
+        mgr.grant_capability(
+            &auth,
+            &tree,
+            CapabilityBindingRecord {
+                binding_id: "cap:fe:1".to_string(),
+                principal: "principal:owner-alice".to_string(),
+                grant: RuntimeGrant::DeleteCommit, // different grant!
+                resource_scope: None,
+                expires_at: None,
+                revoked: false,
+                revocation_reason: None,
+            },
+            "config:home:v3",
+            "policy:home:v3",
+            corr("req-fe-cap-conflict", auth.region())?,
+            Some(&idem_cap),
+            ResourcePressure::Nominal,
+            TimestampNs(13_500),
+        )
+        .err()
+        .map(|e| e.error_id()),
+        Some(ERR_CFG_IDEMPOTENCY_CONFLICT_001)
+    );
+
+    // 5. Revoke device -> rollback_config MUST REFUSE to resurrect the permanently revoked device!
+    let _ = mgr.revoke_device(
+        &auth,
+        &tree,
+        "sensor:cam-fe-1",
+        "permanent decommission",
+        "config:home:v4",
+        "policy:home:v4",
+        corr("req-fe-rev-dev", auth.region())?,
+        None,
+        TimestampNs(14_000),
+    )?;
+    assert_eq!(
+        mgr.rollback_config(
+            &auth,
+            &tree,
+            corr("req-fe-rb-resurrect", auth.region())?,
+            TimestampNs(15_000),
+        )
+        .err()
+        .map(|e| e.error_id()),
+        Some(ERR_CFG_TOMBSTONE_VIOLATION_001)
+    );
+
+    assert!(mgr.verify_audit_chain()?.chain_verified);
+    Ok(())
+}

@@ -517,6 +517,14 @@ impl EnrolledDeviceRecord {
                 ),
             });
         };
+        if sref.target_resource != self.device_id {
+            return Err(ConfigLifecycleError::InvalidSchema {
+                detail: format!(
+                    "device '{}' secret_ref '{}' targets '{}' instead of '{}'",
+                    self.device_id, self.secret_ref_id, sref.target_resource, self.device_id
+                ),
+            });
+        }
         if self.state == DeviceLifecycleState::Active && sref.revoked {
             return Err(ConfigLifecycleError::TombstoneViolation {
                 detail: format!(
@@ -525,9 +533,29 @@ impl EnrolledDeviceRecord {
                 ),
             });
         }
-        if self.state != DeviceLifecycleState::Revoked
-            && (self.revoked_at.is_some() || self.revocation_reason.is_some())
-        {
+        if self.state == DeviceLifecycleState::Revoked {
+            let Some(rev_ts) = self.revoked_at else {
+                return Err(ConfigLifecycleError::InvalidSchema {
+                    detail: format!("revoked device '{}' must record revoked_at", self.device_id),
+                });
+            };
+            if rev_ts < self.enrolled_at {
+                return Err(ConfigLifecycleError::InvalidSchema {
+                    detail: format!(
+                        "revoked device '{}' revoked_at precedes enrolled_at",
+                        self.device_id
+                    ),
+                });
+            }
+            if self.revocation_reason.is_none() {
+                return Err(ConfigLifecycleError::InvalidSchema {
+                    detail: format!(
+                        "revoked device '{}' must record revocation_reason",
+                        self.device_id
+                    ),
+                });
+            }
+        } else if self.revoked_at.is_some() || self.revocation_reason.is_some() {
             return Err(ConfigLifecycleError::InvalidSchema {
                 detail: format!(
                     "non-revoked device '{}' must not carry revocation metadata",
@@ -638,6 +666,11 @@ impl CapabilityBindingRecord {
             validate_id(scope).map_err(|e| ConfigLifecycleError::InvalidSchema {
                 detail: format!("invalid resource_scope: {e}"),
             })?;
+        }
+        if self.revoked && self.revocation_reason.is_none() {
+            return Err(ConfigLifecycleError::InvalidSchema {
+                detail: "revoked capability binding must carry revocation_reason".to_string(),
+            });
         }
         if !self.revoked && self.revocation_reason.is_some() {
             return Err(ConfigLifecycleError::InvalidSchema {
@@ -772,6 +805,11 @@ impl ConfigGenerationManifest {
                         .to_string(),
             });
         }
+        if retention_default == RetentionClass::ZeroRetainDrop {
+            return Err(ConfigLifecycleError::InvalidSchema {
+                detail: "retention_default may not be ZeroRetainDrop".to_string(),
+            });
+        }
         if secret_refs.len() > MAX_SECRET_REFS {
             return Err(ConfigLifecycleError::ProfileBoundExceeded {
                 detail: format!("secret_refs {} exceeds MAX_SECRET_REFS", secret_refs.len()),
@@ -804,12 +842,21 @@ impl ConfigGenerationManifest {
 
         let posture = ProfilePosture::for_profile(profile);
         let mut dev_map = BTreeMap::new();
+        let mut claimed_srefs = BTreeSet::new();
         let mut active_devices = 0usize;
         for dev in devices {
             dev.validate(&sref_map, gate)?;
             if dev_map.contains_key(&dev.device_id) {
                 return Err(ConfigLifecycleError::InvalidSchema {
                     detail: format!("duplicate device_id '{}'", dev.device_id),
+                });
+            }
+            if !claimed_srefs.insert(dev.secret_ref_id.clone()) {
+                return Err(ConfigLifecycleError::InvalidSchema {
+                    detail: format!(
+                        "secret_ref_id '{}' is shared across multiple devices (per-device credential isolation violated)",
+                        dev.secret_ref_id
+                    ),
                 });
             }
             if dev.state == DeviceLifecycleState::Active {
@@ -1095,6 +1142,10 @@ pub struct MigrationDryRunReport {
     pub privacy_weakened: bool,
     /// Whether default retention posture changed.
     pub retention_impact_changed: bool,
+    /// Whether default retention posture became weaker (e.g., AuditImmutable -> EphemeralDiagnostic).
+    pub retention_weakened: bool,
+    /// Whether deployment profile changed.
+    pub profile_changed: bool,
     /// Whether embedded network zone policy rules changed.
     pub network_zone_impact_changed: bool,
     /// Newly added device IDs.
@@ -1526,6 +1577,7 @@ pub struct ConfigLifecycleManager {
     active: ConfigGenerationManifest,
     previous: Option<ConfigGenerationManifest>,
     seen_generations: BTreeSet<String>,
+    consumed_challenges: BTreeSet<ContentDigest>,
     audit: AppendOnlyAuditLog,
     gate: PrivacyRedactionGate,
     idempotency: BTreeMap<String, RetainedConfigReceipt>,
@@ -1546,6 +1598,7 @@ impl ConfigLifecycleManager {
             active: initial,
             previous: None,
             seen_generations: seen,
+            consumed_challenges: BTreeSet::new(),
             audit,
             gate: PrivacyRedactionGate::new(),
             idempotency: BTreeMap::new(),
@@ -1665,6 +1718,19 @@ impl ConfigLifecycleManager {
             }
         }
 
+        // Enforce immutable provenance on all previously enrolled devices!
+        for (id, prev) in self.active.devices() {
+            if let Some(next) = candidate.devices().get(id)
+                && (next.owner_principal != prev.owner_principal
+                    || next.ownership_proof_digest != prev.ownership_proof_digest
+                    || next.enrolled_at != prev.enrolled_at)
+            {
+                blocking_errors.push(format!(
+                    "migration illegally mutated immutable provenance of enrolled device '{id}'"
+                ));
+            }
+        }
+
         let added_devices: Vec<String> = candidate
             .devices()
             .keys()
@@ -1712,6 +1778,9 @@ impl ConfigLifecycleManager {
             < privacy_strictness(self.active.privacy_default());
         let retention_impact_changed =
             self.active.retention_default() != candidate.retention_default();
+        let retention_weakened = retention_strictness(candidate.retention_default())
+            < retention_strictness(self.active.retention_default());
+        let profile_changed = self.active.profile() != candidate.profile();
         let network_zone_impact_changed =
             self.active.network_policy().rules() != candidate.network_policy().rules();
         let schema_upgraded = candidate.schema_version() > self.active.schema_version();
@@ -1719,6 +1788,7 @@ impl ConfigLifecycleManager {
         let requires_explicit_posture_acknowledgment = authority_impact_changed
             || privacy_impact_changed
             || retention_impact_changed
+            || profile_changed
             || network_zone_impact_changed;
 
         let mut enc = CanonicalEncoder::new();
@@ -1731,6 +1801,8 @@ impl ConfigLifecycleManager {
         enc.bool(privacy_impact_changed);
         enc.bool(privacy_weakened);
         enc.bool(retention_impact_changed);
+        enc.bool(retention_weakened);
+        enc.bool(profile_changed);
         enc.bool(network_zone_impact_changed);
         enc.bool(safe_to_apply);
         enc.u64(blocking_errors.len() as u64);
@@ -1748,6 +1820,8 @@ impl ConfigLifecycleManager {
             privacy_impact_changed,
             privacy_weakened,
             retention_impact_changed,
+            retention_weakened,
+            profile_changed,
             network_zone_impact_changed,
             added_devices,
             revoked_devices,
@@ -1880,7 +1954,9 @@ impl ConfigLifecycleManager {
 
     /// Atomically rolls back to the immediately preceding retained [`ConfigGenerationManifest`].
     ///
-    /// Rollback remains permitted even under `ResourcePressure::Critical` for rapid recovery!
+    /// Rollback remains permitted even under `ResourcePressure::Critical` for rapid recovery,
+    /// EXCEPT that permanent security revocations (tombstoned devices, secret references,
+    /// capability bindings, or network rules) can NEVER be resurrected via rollback!
     pub fn rollback_config(
         &mut self,
         authority: &AuthorityCx,
@@ -1895,6 +1971,10 @@ impl ConfigLifecycleManager {
                 detail: "no prior config generation snapshot available for rollback".to_string(),
             });
         };
+        // Security invariant: rollback must NEVER resurrect any permanently tombstoned entity!
+        if let Some(violation) = find_rollback_tombstone_resurrection(&self.active, &prev) {
+            return Err(ConfigLifecycleError::TombstoneViolation { detail: violation });
+        }
         self.audit
             .preflight_consequential(authority, tree, &correlation, recorded_at)?;
 
@@ -1951,11 +2031,21 @@ impl ConfigLifecycleManager {
         }
         authority.require_grant(RuntimeGrant::CameraManagementCommit)?;
 
+        let payload_digest = {
+            let mut enc = CanonicalEncoder::new();
+            enc.text(&request.next_policy_generation);
+            enc.digest(request.challenge.challenge_digest);
+            enc.digest(request.proof.response_digest);
+            enc.tag(request.network_zone.tag());
+            enc.text(&request.device_generation);
+            request.secret_ref.encode_canonical(&mut enc);
+            ContentDigest::sha256(&enc.finish())
+        };
         let fingerprint = compute_config_op_fingerprint(
             authority.region().as_str(),
             ConfigLifecycleOp::EnrollDevice,
             &request.next_config_generation,
-            request.proof.response_digest,
+            payload_digest,
         );
         if let Some(existing) = self.check_idempotency(idempotency_key, fingerprint)? {
             return Ok(existing);
@@ -1965,6 +2055,14 @@ impl ConfigLifecycleManager {
             return Err(ConfigLifecycleError::PressureShed {
                 pressure,
                 operation: ConfigLifecycleOp::EnrollDevice.as_str(),
+            });
+        }
+        if self
+            .consumed_challenges
+            .contains(&request.challenge.challenge_digest)
+        {
+            return Err(ConfigLifecycleError::OwnershipProofInvalid {
+                detail: "ownership challenge was already consumed (replay prohibited)".to_string(),
             });
         }
         if request.challenge.site_id != self.active.site_id() {
@@ -2096,6 +2194,8 @@ impl ConfigLifecycleManager {
             format!("enrolled_owner_authorized_device {dev_id}"),
         )?;
 
+        self.consumed_challenges
+            .insert(request.challenge.challenge_digest);
         self.seen_generations.insert(next_gen);
         let old = std::mem::replace(&mut self.active, candidate);
         self.previous = Some(old);
@@ -2137,11 +2237,18 @@ impl ConfigLifecycleManager {
         let next_cgen = next_config_generation.into();
         let next_pgen = next_policy_generation.into();
         let reason = reason.into();
+        let payload_digest = {
+            let mut enc = CanonicalEncoder::new();
+            enc.text(device_id);
+            enc.text(&next_pgen);
+            enc.text(&reason);
+            ContentDigest::sha256(&enc.finish())
+        };
         let fingerprint = compute_config_op_fingerprint(
             authority.region().as_str(),
             ConfigLifecycleOp::RevokeDevice,
             &next_cgen,
-            ContentDigest::sha256(device_id.as_bytes()),
+            payload_digest,
         );
         if let Some(existing) = self.check_idempotency(idempotency_key, fingerprint)? {
             return Ok(existing);
@@ -2277,11 +2384,17 @@ impl ConfigLifecycleManager {
 
         let next_cgen = next_config_generation.into();
         let next_pgen = next_policy_generation.into();
+        let payload_digest = {
+            let mut enc = CanonicalEncoder::new();
+            enc.text(&next_pgen);
+            binding.encode_canonical(&mut enc);
+            ContentDigest::sha256(&enc.finish())
+        };
         let fingerprint = compute_config_op_fingerprint(
             authority.region().as_str(),
             ConfigLifecycleOp::GrantCapability,
             &next_cgen,
-            ContentDigest::sha256(binding.binding_id.as_bytes()),
+            payload_digest,
         );
         if let Some(existing) = self.check_idempotency(idempotency_key, fingerprint)? {
             return Ok(existing);
@@ -2409,11 +2522,18 @@ impl ConfigLifecycleManager {
         let next_cgen = next_config_generation.into();
         let next_pgen = next_policy_generation.into();
         let reason = reason.into();
+        let payload_digest = {
+            let mut enc = CanonicalEncoder::new();
+            enc.text(binding_id);
+            enc.text(&next_pgen);
+            enc.text(&reason);
+            ContentDigest::sha256(&enc.finish())
+        };
         let fingerprint = compute_config_op_fingerprint(
             authority.region().as_str(),
             ConfigLifecycleOp::RevokeCapability,
             &next_cgen,
-            ContentDigest::sha256(binding_id.as_bytes()),
+            payload_digest,
         );
         if let Some(existing) = self.check_idempotency(idempotency_key, fingerprint)? {
             return Ok(existing);
@@ -2828,6 +2948,67 @@ const fn privacy_strictness(class: PrivacyClassification) -> u8 {
         PrivacyClassification::SecretMaterial => 4,
         PrivacyClassification::RawPromptInput => 4,
     }
+}
+
+const fn retention_strictness(class: RetentionClass) -> u8 {
+    match class {
+        RetentionClass::ZeroRetainDrop => 0,
+        RetentionClass::EphemeralDiagnostic => 1,
+        RetentionClass::OperationalRing => 2,
+        RetentionClass::AuditImmutable => 3,
+        RetentionClass::LegalHoldPinned => 4,
+    }
+}
+
+fn find_rollback_tombstone_resurrection(
+    active: &ConfigGenerationManifest,
+    previous: &ConfigGenerationManifest,
+) -> Option<String> {
+    for (id, dev) in active.devices() {
+        if dev.state == DeviceLifecycleState::Revoked
+            && previous
+                .devices()
+                .get(id)
+                .is_none_or(|p| p.state != DeviceLifecycleState::Revoked)
+        {
+            return Some(format!(
+                "rollback cannot resurrect permanently revoked device_id '{id}'"
+            ));
+        }
+    }
+    for (id, sref) in active.secret_refs() {
+        if sref.revoked && previous.secret_refs().get(id).is_none_or(|p| !p.revoked) {
+            return Some(format!(
+                "rollback cannot resurrect permanently revoked secret_ref_id '{id}'"
+            ));
+        }
+    }
+    for (id, cap) in active.capability_bindings() {
+        if cap.revoked
+            && previous
+                .capability_bindings()
+                .get(id)
+                .is_none_or(|p| !p.revoked)
+        {
+            return Some(format!(
+                "rollback cannot resurrect permanently revoked binding_id '{id}'"
+            ));
+        }
+    }
+    for (id, rule) in active.network_policy().rules() {
+        if rule.tombstoned
+            && previous
+                .network_policy()
+                .rules()
+                .get(id)
+                .is_none_or(|p| !p.tombstoned)
+        {
+            return Some(format!(
+                "rollback cannot resurrect permanently tombstoned network rule_id '{id}'"
+            ));
+        }
+    }
+    None
 }
 
 const fn profile_tag(p: DeploymentProfile) -> u8 {
