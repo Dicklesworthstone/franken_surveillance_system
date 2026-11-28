@@ -43,8 +43,14 @@ class TestEvidenceLabelValidator(unittest.TestCase):
             codes = {e["code"] for e in errs}
             self.assertIn(expected_code, codes, f"{desc}: got {errs}")
 
-        # Non-dict statement, missing/empty id, self-supersession, and corrupt/non-dict bundle fail closed.
+        # Non-dict statement, naive now_utc, missing/empty id, self-supersession, and corrupt/non-dict bundle fail closed.
         self.assertEqual(elv.validate_statement([], now_utc=now)[0]["code"], "ERR-EVIDENCE-INVALID-STATEMENT-001")  # type: ignore[arg-type]
+        naive_now = dt.datetime(2026, 9, 15, 12, 0, 0)
+        exp_errs = elv.validate_statement(
+            {"id": "S-NAIVE-NOW", "label": "FACT", "scope": "x", "checkedSource": "proof.json", "asOfDate": "2026-08-31", "expiresAtUtc": "2026-09-01T00:00:00Z"},
+            now_utc=naive_now,
+        )
+        self.assertIn("ERR-EVIDENCE-FACT-EXPIRED-001", {e["code"] for e in exp_errs})
         ledger = elv.EvidenceLabelLedger(now_utc=now)
         ok_noid, errs_noid = ledger.register({"label": "DESIGN", "scope": "x"})
         self.assertFalse(ok_noid)

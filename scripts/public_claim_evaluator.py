@@ -499,7 +499,8 @@ def load_registry_context(repo_root: Path) -> tuple[RegistryContext | None, list
         elif isinstance(row, str) and row.strip():
             tombstoned.add(row.strip().lower())
     # Also consult live stable_id_audit tombstone index when full registries/ is present (fail-closed).
-    if (repo_root / "registries").is_dir():
+    reg_dir = repo_root / "registries"
+    if not reg_dir.is_symlink() and reg_dir.is_dir():
         idx_tomb, tomb_findings = cpb.load_tombstone_index(repo_root)
         if any(f.severity == "error" for f in tomb_findings):
             findings.append(
@@ -741,6 +742,7 @@ def evaluate_single_claim(
         _add("evidence", ERR_EVIDENCE_MISSING, "proof bundle declares no digest-bound artifacts", "requalify", "attach at least one digest-bound retained artifact")
     else:
         retained_artifact_count = 0
+        omitted_artifact_count = 0
         for idx, art in enumerate(artifacts):
             if not _charge(1):
                 _add("budget", ERR_BUDGET_EXHAUSTED, "work-unit budget exhausted while verifying bundle artifacts", "retry_with_budget", "increase work-unit budget")
@@ -749,6 +751,7 @@ def evaluate_single_claim(
                 _add("evidence", ERR_INPUT_INVALID, f"artifacts[{idx}] must be an object", "fix_input", "declare {path, digest} for each artifact")
                 continue
             if art.get("retentionState") == "intentionally_omitted":
+                omitted_artifact_count += 1
                 continue
             retained_artifact_count += 1
             art_path = art.get("path")
@@ -761,7 +764,12 @@ def evaluate_single_claim(
             if not isinstance(art_digest, str) or art_digest != actual_art_digest:
                 _add("evidence", ERR_EVIDENCE_DIGEST_MISMATCH, f"artifact {art_path!r} digest mismatch (declared={art_digest!r}, actual={actual_art_digest!r})", "requalify", "repair corrupted artifact or regenerate proof bundle")
         if retained_artifact_count == 0:
-            _add("evidence", ERR_EVIDENCE_MISSING, "proof bundle declares no retained digest-bound artifact (all artifacts marked intentionally_omitted)", "requalify", "attach at least one digest-bound retained artifact")
+            reason = (
+                "proof bundle declares no retained digest-bound artifact (all artifacts marked intentionally_omitted)"
+                if omitted_artifact_count > 0
+                else "proof bundle declares no valid retained digest-bound artifact"
+            )
+            _add("evidence", ERR_EVIDENCE_MISSING, reason, "requalify", "attach at least one digest-bound retained artifact")
 
     # Optional cited qualification receipt check (must be schema-valid and status == 'passed').
     receipt_rel = bundle.get("qualificationReceiptPath")
@@ -1119,13 +1127,18 @@ def evaluate_manifest(
         raw_cid = item.get("claimId")
         cid = raw_cid.strip() if isinstance(raw_cid, str) and raw_cid.strip() else str(raw_cid or f"<missing-{idx}>")
         if cid in seen_ids:
+            safe_cid = (
+                "<redacted:secret_rejected>"
+                if _contains_secret_or_credential_leak({"id": cid})
+                else cid
+            )
             top_findings.append(
                 EvaluationFinding(
-                    cid,
+                    safe_cid,
                     "input",
                     ERR_DUPLICATE_CLAIM_ID,
                     "error",
-                    f"duplicate claimId {cid!r} in manifest",
+                    f"duplicate claimId {safe_cid!r} in manifest",
                     "fix_input",
                     "give every claim in the manifest a unique stable claimId",
                 )

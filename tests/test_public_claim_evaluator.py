@@ -540,13 +540,20 @@ class TestPublicClaimEvaluator(unittest.TestCase):
             self.assertFalse(r_bad_sig["ok"])
             self.assertIn(pce.ERR_INPUT_INVALID, {f["error_id"] for f in r_bad_sig["findings"]})
 
-            # 4. Secret embedded in expiresAtUtc / claimClass is redacted from returned JSON.
+            # 4. Secret embedded in expiresAtUtc / claimClass / duplicate claimId is redacted from returned JSON.
             m_sec_exp = copy.deepcopy(manifest)
             m_sec_exp["claims"][0]["expiresAtUtc"] = "rtsp://admin:HiddenPass99@10.0.0.9/live"
             r_sec_exp = pce.evaluate_manifest(m_sec_exp, root=root, authority=auth)
             self.assertFalse(r_sec_exp["ok"])
             self.assertIn(pce.ERR_SECRET_LEAK, {f["error_id"] for f in r_sec_exp["findings"]})
             self.assertNotIn("HiddenPass99", json.dumps(r_sec_exp))
+
+            m_sec_dup = copy.deepcopy(manifest)
+            m_sec_dup["claims"][0]["claimId"] = "rtsp://admin:DupSecret77@10.0.0.8/live"
+            m_sec_dup["claims"].append(copy.deepcopy(m_sec_dup["claims"][0]))
+            r_sec_dup = pce.evaluate_manifest(m_sec_dup, root=root, authority=auth)
+            self.assertFalse(r_sec_dup["ok"])
+            self.assertNotIn("DupSecret77", json.dumps(r_sec_dup))
 
             # 5. All-intentionally_omitted artifacts must NOT qualify a promoted claim.
             dig_omit = _rewrite_bundle(

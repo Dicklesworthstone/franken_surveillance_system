@@ -350,8 +350,9 @@ class ImportAdmissionLedger:
             if not isinstance(entry, dict):
                 raise AdmissionError("journal_corrupt", f"entry {idx} must be a JSON object")
             expected_seq = idx + 1
-            if entry.get("seq") != expected_seq:
-                raise AdmissionError("journal_corrupt", f"entry {idx} expected seq {expected_seq}, got {entry.get('seq')}")
+            raw_seq = entry.get("seq")
+            if isinstance(raw_seq, bool) or raw_seq != expected_seq:
+                raise AdmissionError("journal_corrupt", f"entry {idx} expected seq {expected_seq}, got {raw_seq!r}")
             if entry.get("importId") != import_id:
                 raise AdmissionError("journal_corrupt", f"entry {idx} importId {entry.get('importId')!r} != {import_id!r}")
             if entry.get("prevDigest") != ledger.head_digest:
@@ -562,7 +563,7 @@ def verify_production_absence(repo_root: Path) -> dict[str, Any]:
     missing: list[str] = []
     for rel in ("Cargo.toml", "Cargo.lock"):
         p = repo_root / rel
-        if not p.is_file():
+        if p.is_symlink() or not p.is_file():
             missing.append(rel)
             continue
         try:
@@ -573,8 +574,11 @@ def verify_production_absence(repo_root: Path) -> dict[str, Any]:
         if "doodlestein_self_releaser" in text or "doodlestein-self-releaser" in text:
             leaks.append(rel)
     crates_dir = repo_root / "crates"
-    if crates_dir.is_dir():
+    if not crates_dir.is_symlink() and crates_dir.is_dir():
         for manifest in sorted(crates_dir.glob("*/Cargo.toml")):
+            if manifest.is_symlink():
+                missing.append(manifest.relative_to(repo_root).as_posix())
+                continue
             try:
                 text = manifest.read_text(encoding="utf-8", errors="replace")
             except OSError:

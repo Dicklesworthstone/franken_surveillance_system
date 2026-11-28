@@ -164,13 +164,16 @@ class TestSeparation(unittest.TestCase):
                 self.assertEqual(rc, 1)
                 self.assertEqual(out["state"], "same_authority_refused")
 
-                # Conflicting builder / builtBy aliases MUST fail closed.
+                # Conflicting builder / builtBy aliases and duplicate JSON keys MUST fail closed.
                 conflict_m = td / "conflict.json"
                 conflict_m.write_text(
                     json.dumps({"builder": "builder:a", "builtBy": "builder:b"}),
                     encoding="utf-8",
                 )
                 self.assertIsNone(sa._builder_identity(conflict_m))
+                dup_key_m = td / "dupkey.json"
+                dup_key_m.write_text('{"builder": "same:id", "builder": "builder:other"}\n', encoding="utf-8")
+                self.assertIsNone(sa._builder_identity(dup_key_m))
                 rc, out = _run(["verify", "--manifest", str(conflict_m), "--signer", "signer:2",
                                 "--public-key", "RWQ", "--signature", str(sig)])
                 self.assertEqual(rc, 1)

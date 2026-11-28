@@ -44,6 +44,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -52,6 +53,7 @@ from typing import Any
 
 RECORDS_FILENAME = "commands.jsonl"
 RECEIPT_SCHEMA = "fss.release_qualification_receipt.v1"
+RECEIPT_STATUSES = frozenset({"passed", "failed", "partial", "interrupted"})
 COMMAND_STATUSES = frozenset({"passed", "failed", "skipped"})
 # Mirrors schemas/release_qualification_receipt.v1.json commands[].outputDigest.
 OUTPUT_DIGEST_RE = re.compile(r"^[a-z0-9][a-z0-9:+._-]{7,255}$")
@@ -180,8 +182,13 @@ def _discard_temp(temp_path: Path) -> None:
 
 def atomic_write_bytes(output_path: Path | str, data: bytes, mode: int = 0o644) -> Path:
     """Durably and atomically replaces ``output_path`` with ``data`` (see module docstring)."""
-    target = Path(output_path).resolve()
-    make_durable_dirs(target.parent)
+    raw_target = Path(output_path)
+    if raw_target.is_symlink():
+        raise OSError(errno.ELOOP, "refusing atomic write through symlink", os.fspath(raw_target))
+    parent = make_durable_dirs(raw_target.parent)
+    target = parent / raw_target.name
+    if target.is_symlink():
+        raise OSError(errno.ELOOP, "refusing atomic write through symlink", os.fspath(target))
     descriptor, temp_name = tempfile.mkstemp(prefix=atomic_temp_prefix(target.name), dir=target.parent)
     temp_path = Path(temp_name)
     replaced = False
@@ -253,12 +260,26 @@ def load_command_records(records_path: Path | str) -> tuple[list[dict[str, Any]]
     path = Path(records_path)
     if path.is_symlink():
         return [_corrupt_command(f"symlinked {RECORDS_FILENAME}".encode("utf-8"))], True
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
-        raw_bytes = path.read_bytes()
+        fd = os.open(path, flags)
     except FileNotFoundError:
         return [], False
     except OSError as exc:
+        if exc.errno == getattr(os, "ELOOP", errno.ELOOP):
+            return [_corrupt_command(f"symlinked {RECORDS_FILENAME}".encode("utf-8"))], True
         return [_corrupt_command(f"unreadable {RECORDS_FILENAME}: {exc.strerror or exc}".encode("utf-8"))], True
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return [_corrupt_command(f"non-regular {RECORDS_FILENAME}".encode("utf-8"))], True
+        with os.fdopen(fd, "rb") as handle:
+            fd = -1
+            raw_bytes = handle.read()
+    except OSError as exc:
+        return [_corrupt_command(f"unreadable {RECORDS_FILENAME}: {exc.strerror or exc}".encode("utf-8"))], True
+    finally:
+        if fd >= 0:
+            os.close(fd)
     commands: list[dict[str, Any]] = []
     malformed = False
     for raw in raw_bytes.split(b"\n"):
@@ -294,7 +315,7 @@ def build_receipt(
     manifest_root: str,
     cargo_lock: Path,
 ) -> dict[str, Any]:
-    if malformed:
+    if malformed or status not in RECEIPT_STATUSES:
         status = "failed"
     if not commands:
         commands = [{

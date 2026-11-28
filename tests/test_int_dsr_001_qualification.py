@@ -104,9 +104,18 @@ class TestIntDsr001Qualification(unittest.TestCase):
             dsr_admission_gate.ImportAdmissionLedger.replay_journal("IMP-DSR-001", basis, [foreign_entry])
         self.assertEqual(ctx.exception.code, "journal_corrupt")
 
-        # Non-dict journal entry & negative/bool lease_fence MUST raise AdmissionError cleanly.
+        # Non-dict journal entry, bool seq (True == 1), & negative/bool lease_fence MUST fail closed.
         with self.assertRaises(dsr_admission_gate.AdmissionError):
             dsr_admission_gate.ImportAdmissionLedger.replay_journal("IMP-DSR-001", basis, [["not-dict"]])  # type: ignore[list-item]
+        bool_seq_entry = dict(other_ledger.journal[0])
+        bool_seq_entry["importId"] = "IMP-DSR-001"
+        bool_seq_entry["prevDigest"] = dsr_admission_gate.ImportAdmissionLedger("IMP-DSR-001", basis).head_digest
+        bool_seq_entry["seq"] = True
+        bool_body = {k: bool_seq_entry[k] for k in ("seq", "prevDigest", "importId", "eventType", "payload")}
+        bool_seq_entry["entryDigest"] = dsr_admission_gate.sha256_bytes(dsr_admission_gate.canonical_json_bytes(bool_body))
+        with self.assertRaises(dsr_admission_gate.AdmissionError) as ctx_b:
+            dsr_admission_gate.ImportAdmissionLedger.replay_journal("IMP-DSR-001", basis, [bool_seq_entry])
+        self.assertEqual(ctx_b.exception.code, "journal_corrupt")
         ledger = dsr_admission_gate.ImportAdmissionLedger("IMP-DSR-001", basis)
         for bad_fence in (-1, True):
             with self.assertRaises(dsr_admission_gate.AdmissionError) as ctx_f:

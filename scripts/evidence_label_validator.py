@@ -100,7 +100,10 @@ def validate_statement(stmt: dict[str, Any], *, now_utc: dt.datetime | None = No
         }]
     sid = str(stmt.get("id", "<missing-id>"))
     label = stmt.get("label")
-    check_now = (now_utc or dt.datetime.now(dt.timezone.utc)).replace(microsecond=0)
+    raw_now = now_utc or dt.datetime.now(dt.timezone.utc)
+    if raw_now.tzinfo is None:
+        raw_now = raw_now.replace(tzinfo=dt.timezone.utc)
+    check_now = raw_now.astimezone(dt.timezone.utc).replace(microsecond=0)
 
     def _err(code: str, detail: str, repair: str) -> None:
         errors.append({"id": sid, "code": code, "detail": detail, "repair": repair})
@@ -594,8 +597,14 @@ def verify_bundle(bundle_dir: Path) -> dict[str, Any]:
         target_path = qualification_receipt.safe_bundle_path(bundle_dir, meta.get("relativePath"))
         if target_path is None or target_path.is_symlink() or not target_path.is_file():
             findings.append(f"missing or out-of-bundle {key}")
-        elif sha256_bytes(target_path.read_bytes()) != meta.get("sha256"):
-            findings.append(f"{key} sha256 mismatch")
+        else:
+            try:
+                actual_sha = sha256_bytes(target_path.read_bytes())
+            except OSError as exc:
+                findings.append(f"unreadable {key}: {exc}")
+            else:
+                if actual_sha != meta.get("sha256"):
+                    findings.append(f"{key} sha256 mismatch")
     return {"ok": not findings, "state": "verified" if not findings else "verification_failed", "findings": findings}
 
 

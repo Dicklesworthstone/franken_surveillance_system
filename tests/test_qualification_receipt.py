@@ -140,6 +140,19 @@ class TestHonestyDowngrades(unittest.TestCase):
             self.assertIsNone(qr.safe_bundle_path(bdir, "alias.json"))
             self.assertEqual(qr.safe_bundle_path(bdir, "real.json"), inside.resolve())
 
+    def test_atomic_write_refuses_symlink_target_and_unknown_status_fails_closed(self):
+        with tempfile.TemporaryDirectory() as td:
+            outside = Path(td) / "outside.txt"
+            outside.write_text("keep-me", encoding="utf-8")
+            sym = Path(td) / "receipt.json"
+            sym.symlink_to(outside)
+            with self.assertRaises(OSError):
+                qr.atomic_write_bytes(sym, b"overwrite")
+            self.assertEqual(outside.read_text(encoding="utf-8"), "keep-me")
+
+            receipt = qr.build_receipt(**_receipt_kwargs(Path(td), [GOOD_COMMAND], status="bogus"))
+            self.assertEqual(receipt["status"], "failed")
+
 
 class TestRecordLoading(unittest.TestCase):
     """commands.jsonl loading: valid rows pass; anything else becomes a failed corrupt record."""
