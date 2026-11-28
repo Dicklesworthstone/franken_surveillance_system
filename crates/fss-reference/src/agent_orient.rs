@@ -569,6 +569,7 @@ impl Reader<'_> {
     ) -> Result<Vec<u8>, DeploymentReadError> {
         self.admit()
             .map_err(|_| corrupt("retained read authority cancelled"))?;
+        let requested_max = max;
         let max = match &self.budget {
             Some(budget) => budget
                 .allowance(max)
@@ -579,8 +580,16 @@ impl Reader<'_> {
             if let Some(budget) = &self.budget {
                 budget.fail();
             }
-            DeploymentReadError::Corrupt {
-                reason: format!("spool object {digest} is unavailable or corrupt: {error}"),
+            if max < requested_max {
+                DeploymentReadError::Corrupt {
+                    reason: format!(
+                        "spool object {digest} exceeds metadata read budget ({max} bytes remaining): {error}"
+                    ),
+                }
+            } else {
+                DeploymentReadError::Corrupt {
+                    reason: format!("spool object {digest} is unavailable or corrupt: {error}"),
+                }
             }
         })?;
         if let Some(budget) = &self.budget {
@@ -1008,7 +1017,14 @@ impl DeploymentHistory {
             cancelled: Some(cancelled),
         }
         .read_file(&directory.join(name), maximum)
-        .map_err(|_| corrupt(format!("source custody publication {slot} cannot be read")))?
+        .map_err(|error| {
+            if let Some(budget) = &self.metadata_budget {
+                budget.fail();
+            }
+            corrupt(format!(
+                "source custody publication {slot} cannot be read: {error}"
+            ))
+        })?
         .ok_or_else(|| corrupt(format!("source custody publication {slot} is missing")))
     }
 
@@ -2566,7 +2582,7 @@ fn compile_capsule(
     let mut alternatives = Vec::new();
     let mut residuals = vec![PossibleWorld {
         world_id: WORLD_UNOBSERVED_ACTIVITY.to_owned(),
-        description: "Activity outside retained evidence remains possible.".to_owned(),
+        description: "Unobserved activity.".to_owned(),
         claim_ids: BTreeSet::from([CLAIM_COVERAGE.to_owned()]),
         evidence: vec![residual_evidence],
         consequence_severity: 4,
@@ -2807,7 +2823,7 @@ fn compile_capsule(
             affordance_id: AFFORDANCE_REORIENT.to_owned(),
             operation: "session.orient",
             target: deployment_handle.clone(),
-            rationale: "Re-orient after the next ledger commit.".to_owned(),
+            rationale: "Re-orient.".to_owned(),
             class: AffordanceClass::Wait,
             supported_worlds: all_worlds.clone(),
             required_capability: CAPABILITY_SITUATION_READ,
@@ -3192,9 +3208,7 @@ fn site_coverage_cell(
     let Some(assessment) = coverage else {
         return cell(KnowledgeCellParams {
             claim_id: CLAIM_COVERAGE.to_owned(),
-            statement: "No CoverageWitness is retained: site activity is not observable, and a \
-                        missing event is not absence."
-                .to_owned(),
+            statement: "No CoverageWitness; not absence.".to_owned(),
             knowledge_state: KnowledgeState::NotObservable,
             provenance: ProvenanceClass::Derived,
             hypothesis: None,

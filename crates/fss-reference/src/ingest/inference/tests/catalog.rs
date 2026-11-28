@@ -190,8 +190,15 @@ fn committed_import_deletion_refuses_metadata_before_any_bytes_are_unlinked() ->
     );
     // The metadata bytes still exist: refusal follows committed deletion authority, not a
     // missing-file accident or opportunistic repair/recovery during the read.
+    assert!(
+        f.deployment
+            .publisher()
+            .spool()
+            .object_path(record_digest)
+            .exists()
+    );
     assert_eq!(
-        fs::read(f.deployment.publisher().spool().object_path(record_digest))?,
+        f.deployment.publisher().spool().read(record_digest)?,
         encoded
     );
     let before = snapshot(f.deployment.root())?;
