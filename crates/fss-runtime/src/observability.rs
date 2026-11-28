@@ -1091,7 +1091,10 @@ fn detect_built_in_sensitive_text(text: &str) -> Option<&'static str> {
         "authorization:",
         "bearer ",
         "basic ",
+        "digest username=",
+        "digest realm=",
         "x-api-key:",
+        "x-auth-token:",
         "set-cookie:",
         "cookie:",
     ] {
@@ -1147,10 +1150,13 @@ fn detect_built_in_sensitive_text(text: &str) -> Option<&'static str> {
 
     // 7. Raw prompt envelope markers.
     if lower.contains("raw_prompt:")
+        || lower.contains("raw_prompt=")
         || lower.contains("\"raw_prompt\"")
         || lower.contains("user_prompt:")
+        || lower.contains("user_prompt=")
         || lower.contains("\"user_prompt\"")
         || lower.contains("system_prompt:")
+        || lower.contains("system_prompt=")
     {
         return Some("raw_prompt_marker");
     }
@@ -1441,6 +1447,25 @@ impl ObservabilityIdRegistry {
         replaced_by: Option<String>,
         reason: impl Into<String>,
     ) -> Result<(), ObservabilityError> {
+        let reason = reason.into();
+        if reason.is_empty()
+            || reason.len() > MAX_OBSERVABILITY_TEXT_BYTES
+            || reason.chars().any(char::is_control)
+        {
+            return Err(ObservabilityError::IdentityInvalid {
+                id: span_id.to_string(),
+                detail: "tombstone reason must be 1..=256 control-free bytes".to_string(),
+            });
+        }
+        if let Some(ref next) = replaced_by {
+            if next == span_id {
+                return Err(ObservabilityError::IdentityInvalid {
+                    id: span_id.to_string(),
+                    detail: "tombstone replaced_by cannot point to itself".to_string(),
+                });
+            }
+            validate_registered_prefix(next, "SPAN-")?;
+        }
         let entry =
             self.spans
                 .get_mut(span_id)
@@ -1450,7 +1475,7 @@ impl ObservabilityIdRegistry {
                 })?;
         entry.state = RegisteredIdentityState::Tombstoned {
             replaced_by,
-            reason: reason.into(),
+            reason,
         };
         Ok(())
     }
@@ -1549,6 +1574,25 @@ impl ObservabilityIdRegistry {
         replaced_by: Option<String>,
         reason: impl Into<String>,
     ) -> Result<(), ObservabilityError> {
+        let reason = reason.into();
+        if reason.is_empty()
+            || reason.len() > MAX_OBSERVABILITY_TEXT_BYTES
+            || reason.chars().any(char::is_control)
+        {
+            return Err(ObservabilityError::IdentityInvalid {
+                id: metric_id.to_string(),
+                detail: "tombstone reason must be 1..=256 control-free bytes".to_string(),
+            });
+        }
+        if let Some(ref next) = replaced_by {
+            if next == metric_id {
+                return Err(ObservabilityError::IdentityInvalid {
+                    id: metric_id.to_string(),
+                    detail: "tombstone replaced_by cannot point to itself".to_string(),
+                });
+            }
+            validate_registered_prefix(next, "METRIC-")?;
+        }
         let entry =
             self.metrics
                 .get_mut(metric_id)
@@ -1558,7 +1602,7 @@ impl ObservabilityIdRegistry {
                 })?;
         entry.state = RegisteredIdentityState::Tombstoned {
             replaced_by,
-            reason: reason.into(),
+            reason,
         };
         Ok(())
     }
@@ -2162,7 +2206,10 @@ impl TraceRecorder {
             submission.started_at,
             submission.ended_at,
             submission.outcome,
+            submission.error_id.as_ref(),
+            submission.retention,
             &sanitized_attrs,
+            &submission.protected_handles,
         );
 
         if !retain {
@@ -2310,7 +2357,10 @@ fn compute_span_digest(
     started_at: TimestampNs,
     ended_at: TimestampNs,
     outcome: OperationOutcomeClass,
+    error_id: Option<&ErrorId>,
+    retention: RetentionClass,
     attributes: &BTreeMap<String, SanitizedText>,
+    protected_handles: &[ProtectedHandle],
 ) -> ContentDigest {
     let mut enc = CanonicalEncoder::new();
     enc.text(TRACE_SPAN_TAG);
@@ -2323,11 +2373,17 @@ fn compute_span_digest(
     enc.i128(started_at.0);
     enc.i128(ended_at.0);
     enc.text(outcome.as_str());
+    encode_opt_text(&mut enc, error_id.map(ErrorId::as_str));
+    enc.text(retention.as_str());
     enc.u64(attributes.len() as u64);
     for (k, v) in attributes {
         enc.text(k);
         enc.text(&v.text);
         enc.text(v.transform.as_str());
+    }
+    enc.u64(protected_handles.len() as u64);
+    for h in protected_handles {
+        h.encode_canonical(&mut enc);
     }
     ContentDigest::sha256(&enc.finish())
 }
@@ -2877,6 +2933,7 @@ impl AuditActionKind {
             1 => {
                 let required_grant = RuntimeGrant::from_id(dec.text()?)?;
                 let resource = dec.text()?.to_string();
+                verify_decoded_safe_text("audit_wire_resource_prohibited_or_oversize", &resource)?;
                 let granted = dec.bool()?;
                 Ok(Self::AuthorityCapabilityCheck {
                     required_grant,
@@ -2887,6 +2944,7 @@ impl AuditActionKind {
             2 => {
                 let secret_handle_id = dec.text()?.to_string();
                 validate_id(&secret_handle_id)?;
+                verify_decoded_safe_text("audit_wire_secret_handle_prohibited", &secret_handle_id)?;
                 let scope_digest = dec.digest()?;
                 let operation = SecretAccessOp::parse(dec.text()?)?;
                 let granted = dec.bool()?;
@@ -2929,6 +2987,10 @@ impl AuditActionKind {
                     .transpose()?;
                 let error_id = ErrorId::parse(dec.text()?)?;
                 let reason_code = dec.text()?.to_string();
+                verify_decoded_safe_text(
+                    "audit_wire_reason_code_prohibited_or_oversize",
+                    &reason_code,
+                )?;
                 Ok(Self::Denial {
                     denied_grant,
                     error_id,
@@ -3473,6 +3535,7 @@ impl AppendOnlyAuditLog {
         let mut expected_prev = self.genesis_digest;
         let mut expected_seq = 0u64;
         let mut expected_epoch = 1u64;
+        let mut prev_ts: Option<TimestampNs> = None;
 
         for sealed in &self.sealed_epochs {
             if sealed.epoch_id != expected_epoch {
@@ -3498,6 +3561,14 @@ impl AppendOnlyAuditLog {
                     detail: "sealed epoch sequence range non-contiguous".to_string(),
                 });
             }
+            if let Some(prev) = prev_ts
+                && sealed.sealed_at < prev
+            {
+                return Err(ObservabilityError::AuditTamperDetected {
+                    at_sequence: sealed.last_sequence,
+                    detail: "timestamp regression across sealed audit epochs".to_string(),
+                });
+            }
             if sealed.compute_digest() != sealed.epoch_digest {
                 return Err(ObservabilityError::AuditTamperDetected {
                     at_sequence: sealed.last_sequence,
@@ -3507,6 +3578,7 @@ impl AppendOnlyAuditLog {
             expected_prev = sealed.head_digest;
             expected_seq = sealed.last_sequence;
             expected_epoch = expected_epoch.saturating_add(1);
+            prev_ts = Some(sealed.sealed_at);
         }
 
         if self.active_epoch != expected_epoch || self.epoch_base_digest != expected_prev {
@@ -3516,7 +3588,6 @@ impl AppendOnlyAuditLog {
             });
         }
 
-        let mut prev_ts: Option<TimestampNs> = self.sealed_epochs.last().map(|e| e.sealed_at);
         for entry in &self.entries {
             expected_seq = expected_seq.saturating_add(1);
             if entry.sequence != expected_seq {
@@ -3568,6 +3639,12 @@ impl AppendOnlyAuditLog {
             return Err(ObservabilityError::AuditTamperDetected {
                 at_sequence: self.head_sequence,
                 detail: "audit head metadata disagrees with verified chain".to_string(),
+            });
+        }
+        if self.last_timestamp != prev_ts {
+            return Err(ObservabilityError::AuditTamperDetected {
+                at_sequence: self.head_sequence,
+                detail: "audit last_timestamp header disagrees with verified chain tip".to_string(),
             });
         }
 
@@ -4117,21 +4194,34 @@ impl HealthTelemetrySnapshot {
         let mut security_useful = true;
 
         for (kind, rep) in &self.dimensions {
-            let effective_state = if evaluated_at >= rep.valid_until {
+            let effective_state = if evaluated_at >= rep.valid_until
+                || rep.knowledge_state == KnowledgeState::Stale
+            {
                 stale_dimensions.push(*kind);
                 DimensionState::Stale
             } else {
                 rep.state
             };
+            let knowledge_admissible = matches!(
+                rep.knowledge_state,
+                KnowledgeState::Known | KnowledgeState::Estimated
+            );
 
             if *kind == HealthDimensionKind::DeviceReachabilityAndAuth
                 && effective_state == DimensionState::Healthy
+                && knowledge_admissible
             {
                 reachable_healthy = true;
             }
-            if kind.required_for_security_usefulness() && effective_state != DimensionState::Healthy
+            if kind.required_for_security_usefulness()
+                && (effective_state != DimensionState::Healthy || !knowledge_admissible)
             {
                 security_useful = false;
+                if effective_state == DimensionState::Healthy
+                    && state_rank(DimensionState::Unknown) > state_rank(worst_state)
+                {
+                    worst_state = DimensionState::Unknown;
+                }
             }
             if matches!(
                 effective_state,
@@ -4206,24 +4296,50 @@ impl HealthTelemetrySnapshot {
                 );
             }
         }
+        let projected_queue_depths =
+            if allowed.contains(&HealthDimensionKind::QueuePressureAndDegradedMode) {
+                self.queue_depths.clone()
+            } else {
+                BTreeMap::new()
+            };
+        let projected_packet_gaps =
+            if allowed.contains(&HealthDimensionKind::PacketContinuityAndKeyframeCadence) {
+                self.packet_gaps_observed
+            } else {
+                0
+            };
+        let projected_archive_obligations =
+            if allowed.contains(&HealthDimensionKind::RemoteArchiveObligations) {
+                self.pending_archive_obligations
+            } else {
+                0
+            };
+        let projected_open_obligations = if allowed
+            .contains(&HealthDimensionKind::PrivacyAndDeletionObligations)
+            || allowed.contains(&HealthDimensionKind::RemoteArchiveObligations)
+        {
+            self.open_obligations
+        } else {
+            0
+        };
         let snapshot_digest = compute_health_digest(
             &self.snapshot_id,
             self.assembled_at,
             self.resource_pressure,
-            &self.queue_depths,
-            self.packet_gaps_observed,
-            self.pending_archive_obligations,
-            self.open_obligations,
+            &projected_queue_depths,
+            projected_packet_gaps,
+            projected_archive_obligations,
+            projected_open_obligations,
             &projected,
         );
         Self {
             snapshot_id: self.snapshot_id.clone(),
             assembled_at: self.assembled_at,
             resource_pressure: self.resource_pressure,
-            queue_depths: self.queue_depths.clone(),
-            packet_gaps_observed: self.packet_gaps_observed,
-            pending_archive_obligations: self.pending_archive_obligations,
-            open_obligations: self.open_obligations,
+            queue_depths: projected_queue_depths,
+            packet_gaps_observed: projected_packet_gaps,
+            pending_archive_obligations: projected_archive_obligations,
+            open_obligations: projected_open_obligations,
             dimensions: projected,
             is_evidence_claim: false,
             snapshot_digest,
@@ -4277,7 +4393,15 @@ fn compute_health_digest(
         enc.text(rep.clock_basis.as_str());
         enc.u64(rep.clock_uncertainty_ns);
         enc.i128(rep.valid_until.0);
+        match &rep.evidence_handle {
+            Some(handle) => {
+                enc.bool(true);
+                handle.encode_canonical(&mut enc);
+            }
+            None => enc.bool(false),
+        }
         enc.text(&rep.detail);
+        encode_opt_text(&mut enc, rep.degradation_reason.as_deref());
     }
     ContentDigest::sha256(&enc.finish())
 }
@@ -4519,8 +4643,14 @@ impl MetricsRegistry {
                     }
                     MetricValue::Histogram(h) => {
                         enc.tag(3);
+                        enc.u64(h.bounds.len() as u64);
+                        for &b in &h.bounds {
+                            enc.u64(b);
+                        }
                         enc.u64(h.sample_count);
                         enc.u64(h.sample_sum);
+                        encode_opt_u64(&mut enc, h.min_value);
+                        encode_opt_u64(&mut enc, h.max_value);
                         enc.u64(h.bucket_counts.len() as u64);
                         for &c in &h.bucket_counts {
                             enc.u64(c);
@@ -4663,8 +4793,24 @@ pub fn reconstruct_incident(
     evidence_handles: Vec<ProtectedHandle>,
 ) -> Result<IncidentReconstruction, ObservabilityError> {
     validate_id(request_id)?;
+    if evidence_handles.len() > MAX_PROTECTED_HANDLES {
+        return Err(ObservabilityError::BoundExceeded {
+            bound: "evidence_handles",
+            max: MAX_PROTECTED_HANDLES,
+            observed: evidence_handles.len(),
+        });
+    }
     for handle in &evidence_handles {
         handle.validate()?;
+        if matches!(
+            handle.classification,
+            PrivacyClassification::SecretMaterial | PrivacyClassification::RawPromptInput
+        ) {
+            return Err(ObservabilityError::ProhibitedContentBlocked {
+                reason: "secret_or_prompt_handle_as_evidence_proof",
+                blocked_handle: handle.handle_id.clone(),
+            });
+        }
     }
     let audit_receipt = audit.verify_chain()?;
     let matched_spans = traces.spans_for_request(request_id);
@@ -4946,6 +5092,23 @@ impl SupportBundleManifest {
 // ---------------------------------------------------------------------------
 // Internal Encoding & Scanning Helpers
 // ---------------------------------------------------------------------------
+
+fn verify_decoded_safe_text(reason: &'static str, text: &str) -> Result<(), ObservabilityError> {
+    if text.len() > MAX_OBSERVABILITY_TEXT_BYTES
+        || detect_built_in_sensitive_bytes(text.as_bytes()).is_some()
+    {
+        return Err(ObservabilityError::ProhibitedContentBlocked {
+            reason,
+            blocked_handle: ProtectedHandle::from_raw_bytes(
+                PrivacyClassification::SecretMaterial,
+                RetentionClass::ZeroRetainDrop,
+                text.as_bytes(),
+            )
+            .handle_id,
+        });
+    }
+    Ok(())
+}
 
 fn encode_opt_text(enc: &mut CanonicalEncoder, val: Option<&str>) {
     match val {

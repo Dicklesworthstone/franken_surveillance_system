@@ -750,6 +750,7 @@
     "crates/fss-cli/src/query_cmd/ops_targets/holds_masks.rs": "cognition",
     "crates/fss-cli/src/query_cmd/ops_targets/intents.rs": "authority",
     "crates/fss-cli/src/query_cmd/ops_targets/intents_control_tests.rs": "support",
+    "crates/fss-cli/src/query_cmd/ops_targets/intents_outcome_tests.rs": "support",
     "crates/fss-cli/src/query_cmd/ops_targets/mod.rs": "cognition",
     "crates/fss-cli/src/query_cmd/ops_targets/probes.rs": "cognition",
     "crates/fss-cli/src/query_cmd/ops_targets/tests.rs": "support",

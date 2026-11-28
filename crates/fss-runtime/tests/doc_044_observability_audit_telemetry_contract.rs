@@ -1207,3 +1207,206 @@ fn doc_044_e2e_six_fault_scenarios_reconstruction_and_doc_050_integration() -> T
     assert_eq!(q.remaining_queued, 0);
     Ok(())
 }
+
+/// Regression contract proving all Cycle 27 fresh-eyes security & integrity fixes in
+/// `observability.rs`: self/invalid tombstone refusal, complete span/health/histogram
+/// digest binding, scoped health counter redaction, `KnowledgeState`-gated security
+/// usefulness, `reconstruct_incident` secret-handle refusal, expanded header/prompt
+/// redaction, and `last_timestamp` wire-header tamper detection.
+#[test]
+fn doc_044_fresh_eyes_hardening_regression_contract() -> TestResult {
+    let (cx, tree) = make_authority("region:c27-hardening", &[RuntimeGrant::ObserveStatus])?;
+    let mut registry = ObservabilityIdRegistry::canonical()?;
+    let mut gate = PrivacyRedactionGate::new();
+
+    // 1. Self-tombstoning, empty reason, and invalid replacement IDs fail closed.
+    assert!(matches!(
+        registry.tombstone_span(
+            SPAN_MODEL_PLAN_001,
+            Some(SPAN_MODEL_PLAN_001.to_string()),
+            "invalid self pointer"
+        ),
+        Err(ObservabilityError::IdentityInvalid { .. })
+    ));
+    assert!(matches!(
+        registry.tombstone_span(SPAN_MODEL_PLAN_001, None, ""),
+        Err(ObservabilityError::IdentityInvalid { .. })
+    ));
+    assert!(matches!(
+        registry.tombstone_metric(
+            METRIC_QUEUE_DEPTH_001,
+            Some("not-a-metric-id".to_string()),
+            "bad target"
+        ),
+        Err(ObservabilityError::IdentityInvalid { .. })
+    ));
+
+    // 2. Span digest commits to `error_id`, `retention`, and `protected_handles`.
+    let mut t1 = TraceRecorder::new(SamplingPolicy::new(1_000_000, 16)?);
+    let mut t2 = TraceRecorder::new(SamplingPolicy::new(1_000_000, 16)?);
+    let corr = full_correlation("req-digest-diff", cx.region().clone())?;
+    let s1 = t1.record_span(
+        &registry,
+        &mut gate,
+        SpanSubmission {
+            registered_span_id: SPAN_POLICY_DECIDE_001.to_string(),
+            parent: None,
+            correlation: corr.clone(),
+            criticality: SpanCriticality::SecurityDecision,
+            started_at: TimestampNs(1_000),
+            ended_at: TimestampNs(2_000),
+            outcome: OperationOutcomeClass::Denied,
+            error_id: Some(ErrorId::parse("ERR-AUTH-DENIED-001")?),
+            retention: RetentionClass::OperationalRing,
+            attributes: vec![],
+            protected_handles: vec![],
+        },
+    )?;
+    let s2 = t2.record_span(
+        &registry,
+        &mut gate,
+        SpanSubmission {
+            registered_span_id: SPAN_POLICY_DECIDE_001.to_string(),
+            parent: None,
+            correlation: corr.clone(),
+            criticality: SpanCriticality::SecurityDecision,
+            started_at: TimestampNs(1_000),
+            ended_at: TimestampNs(2_000),
+            outcome: OperationOutcomeClass::Denied,
+            error_id: Some(ErrorId::parse("ERR-COVERAGE-UNKNOWN-001")?),
+            retention: RetentionClass::OperationalRing,
+            attributes: vec![],
+            protected_handles: vec![],
+        },
+    )?;
+    if let (SpanEmitOutcome::Recorded(r1), SpanEmitOutcome::Recorded(r2)) = (s1, s2) {
+        assert_ne!(
+            r1.span_digest, r2.span_digest,
+            "different error_id must yield distinct span_digest"
+        );
+    } else {
+        return Err("expected recorded spans".into());
+    }
+
+    // 3. Expanded pre-emission redaction covers Digest auth, X-Auth-Token, and raw_prompt=.
+    for payload in [
+        "Digest username=\"admin\", realm=\"cam\", response=\"abcd\"",
+        "X-Auth-Token: ultra-secret-session-value",
+        "raw_prompt=identify every guest in the hallway",
+    ] {
+        let out = gate.sanitize_text(
+            PrivacyClassification::OperationalInterior,
+            RetentionClass::OperationalRing,
+            payload,
+        );
+        assert!(out.was_redacted, "expected redaction for: {payload}");
+        assert_eq!(out.transform, AccessTransform::Redacted);
+    }
+
+    // 4. Health `evaluate` refuses `security_useful` if a required dimension is `Healthy` yet `KnowledgeState::Unknown`!
+    let mut dims = healthy_dimensions(TimestampNs(1_000), TimestampNs(50_000));
+    for d in &mut dims {
+        if d.dimension == HealthDimensionKind::CalibrationFreshnessAndMaskValidity {
+            d.state = DimensionState::Healthy;
+            d.knowledge_state = KnowledgeState::Unknown;
+        }
+    }
+    let health = HealthTelemetrySnapshot::build(
+        "health:knowledge-gate",
+        TimestampNs(1_000),
+        ResourcePressure::Nominal,
+        BTreeMap::from([("q_packet".to_string(), 9)]),
+        42,
+        7,
+        3,
+        dims,
+        &mut gate,
+    )?;
+    let eval = health.evaluate(TimestampNs(2_000));
+    assert!(!eval.security_useful);
+    assert!(eval.reachable_but_security_useless);
+
+    // 5. `project_for_scope` strips unauthorized top-level counters (`queue_depths`, `packet_gaps_observed`,
+    //    `pending_archive_obligations`, `open_obligations`) instead of leaking them!
+    let narrow = health.project_for_scope(&BTreeSet::from([
+        HealthDimensionKind::DeviceReachabilityAndAuth,
+    ]));
+    assert!(narrow.queue_depths.is_empty());
+    assert_eq!(narrow.packet_gaps_observed, 0);
+    assert_eq!(narrow.pending_archive_obligations, 0);
+    assert_eq!(narrow.open_obligations, 0);
+
+    // 6. Histogram digest commits to min/max bounds (same bucket & sum, different min/max -> different digest!).
+    let mut m1 = MetricsRegistry::new();
+    let mut m2 = MetricsRegistry::new();
+    let lbl = BTreeMap::from([
+        ("family".to_string(), "detector".to_string()),
+        ("pressure".to_string(), "nominal".to_string()),
+    ]);
+    m1.observe_histogram(&registry, &gate, METRIC_MODEL_LATENCY_US_001, &lbl, 200)?;
+    m1.observe_histogram(&registry, &gate, METRIC_MODEL_LATENCY_US_001, &lbl, 800)?;
+    m2.observe_histogram(&registry, &gate, METRIC_MODEL_LATENCY_US_001, &lbl, 400)?;
+    m2.observe_histogram(&registry, &gate, METRIC_MODEL_LATENCY_US_001, &lbl, 600)?;
+    assert_ne!(
+        m1.snapshot_digest(),
+        m2.snapshot_digest(),
+        "histogram min/max differences must change snapshot_digest"
+    );
+
+    // 7. `reconstruct_incident` refuses SecretMaterial handles as evidence proof.
+    let audit = AppendOnlyAuditLog::open("audit:c27-reg", 16)?;
+    let sec_proof = reconstruct_incident(
+        "req-digest-diff",
+        IncidentScenarioKind::DeniedEffect,
+        &t1,
+        &audit,
+        &health,
+        TimestampNs(2_000),
+        vec![ProtectedHandle::from_raw_bytes(
+            PrivacyClassification::SecretMaterial,
+            RetentionClass::ZeroRetainDrop,
+            b"secret-not-evidence",
+        )],
+    );
+    assert!(matches!(
+        sec_proof,
+        Err(ObservabilityError::ProhibitedContentBlocked {
+            reason: "secret_or_prompt_handle_as_evidence_proof",
+            ..
+        })
+    ));
+
+    // 8. Tampering the `last_timestamp` header on serialized empty/non-empty audit bytes fails closed!
+    let mut log = AppendOnlyAuditLog::open("audit:c27-ts-check", 16)?;
+    let _ = log.append(
+        &cx,
+        &tree,
+        &mut gate,
+        AuditAppendRequest {
+            correlation: corr,
+            action: AuditActionKind::AuthorityCapabilityCheck {
+                required_grant: RuntimeGrant::ObserveStatus,
+                resource: "site:alpha".to_string(),
+                granted: true,
+            },
+            consequence: AuditConsequence::Consequential,
+            retention: RetentionClass::AuditImmutable,
+            recorded_at: TimestampNs(5_000),
+            raw_note: "ok".to_string(),
+        },
+    )?;
+    let mut wire = log.to_canonical_bytes()?;
+    // Locate the `last_timestamp` i128 (5000_i128.to_be_bytes()) in the header and mutate it!
+    let needle = 5_000_i128.to_be_bytes();
+    if let Some(pos) = wire.windows(16).position(|w| w == needle) {
+        wire[pos + 15] ^= 0x01; // changes 5000 -> 5001 in header while entry still says 5000!
+        let err = AppendOnlyAuditLog::from_canonical_bytes(&wire);
+        assert!(
+            matches!(err, Err(ObservabilityError::AuditTamperDetected { .. })),
+            "forged last_timestamp header MUST fail closed with AuditTamperDetected, got: {err:?}"
+        );
+    } else {
+        return Err("could not locate last_timestamp in canonical audit header".into());
+    }
+    Ok(())
+}
