@@ -45,6 +45,10 @@ def unique_keys(pairs):
         fields[key] = value
     return fields
 
+if os.path.islink(rtsp_dir) or not os.path.isdir(rtsp_dir):
+    sys.stderr.write(f"missing or symlinked RTSP fixture directory: {rtsp_dir}\n")
+    sys.exit(1)
+
 if os.path.islink(man_path) or not os.path.isfile(man_path):
     sys.stderr.write(f"missing or symlinked RTSP fixture manifest: {man_path}\n")
     sys.exit(1)
@@ -133,12 +137,15 @@ def is_ipv6_token(candidate: str) -> bool:
     cand = candidate.split("%", 1)[0].strip(".")
     if cand.count(":") < 2:
         return False
-    candidates = [cand]
+    bases = [cand]
     if cand.endswith(":") and not cand.endswith("::"):
-        candidates.append(cand[:-1])
-    last_colon = cand.rfind(":")
-    if last_colon > 0 and cand.count(":") == 8 and cand[last_colon + 1 :].isdigit():
-        candidates.append(cand[:last_colon])
+        bases.append(cand[:-1])
+    candidates = []
+    for base in bases:
+        candidates.append(base)
+        last_colon = base.rfind(":")
+        if last_colon > 0 and base.count(":") == 8 and base[last_colon + 1 :].isdigit():
+            candidates.append(base[:last_colon])
     for item in candidates:
         if item.count(":") < 2:
             continue
@@ -177,7 +184,7 @@ def contains_ipv6_literal(text: str) -> bool:
 
 pos = len(magic)
 rec_count = 0
-ipv4_re = re.compile(r"(?<![A-Za-z0-9.])(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}(?![A-Za-z0-9]|\.[A-Za-z0-9])")
+ipv4_re = re.compile(r"(?<![A-Za-z0-9])(?<![A-Za-z0-9]\.)(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}(?![A-Za-z0-9]|\.[A-Za-z0-9])")
 while pos < len(data):
     if pos + 9 > len(data):
         sys.stderr.write(f"truncated record header in {fname} at {pos}\n")

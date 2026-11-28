@@ -74,6 +74,9 @@ def parse_pnm(raw: bytes, exp_w: int, exp_h: int, exp_ch: int) -> bytes:
 
 BROWN_LUMA_SHA256 = "5843ec0250942b9ca4ec0fe68ce80289aa60eaa5d796c6c388a71a59f0438538"
 
+if os.path.islink(jpeg_dir):
+    sys.stderr.write(f"symlinked JPEG fixture directory: {jpeg_dir}\n")
+    sys.exit(1)
 if os.path.islink(man_path):
     sys.stderr.write(f"symlinked JPEG fixture manifest: {man_path}\n")
     sys.exit(1)

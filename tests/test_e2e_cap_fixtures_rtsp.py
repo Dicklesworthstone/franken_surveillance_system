@@ -241,6 +241,11 @@ esac
                 "IPv4 literal found",
             ),
             (
+                "ipv4_leading_dot",
+                b"Server: ..192.168.1.10\r\n",
+                "IPv4 literal found",
+            ),
+            (
                 "ipv6_multi_colon_prefix",
                 b"a=sdp:host:2001:db8::1\r\n",
                 "IPv6 literal found",
@@ -253,6 +258,11 @@ esac
             (
                 "ipv6_eight_group_port",
                 b"a=addr:2001:db8:0:0:0:0:0:1:554\r\n",
+                "IPv6 literal found",
+            ),
+            (
+                "ipv6_eight_group_port_trailing_colon",
+                b"a=addr:2001:db8:0:0:0:0:0:1:554:\r\n",
                 "IPv6 literal found",
             ),
             (

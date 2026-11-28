@@ -404,7 +404,7 @@ class TestE2eCapInspect(unittest.TestCase):
             rs_lines = rs_path.read_text(encoding="utf-8").splitlines()
             ignored: set[str] = set()
             for idx, line in enumerate(rs_lines):
-                if "#[ignore" in line:
+                if line.lstrip().startswith("#[ignore"):
                     block = "\n".join(rs_lines[idx : idx + 20])
                     for hit in re.finditer(r'CapStep::new\("([^"]+)"\)', block):
                         ignored.add(hit.group(1))

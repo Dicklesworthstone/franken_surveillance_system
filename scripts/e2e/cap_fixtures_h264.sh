@@ -84,6 +84,11 @@ if step not in step_map:
 rel_man, rel_path, fname = step_map[step]
 man_path = os.path.join(media_dir, rel_man)
 fix_path = os.path.join(media_dir, rel_path)
+man_dir = os.path.dirname(man_path)
+
+if os.path.islink(man_dir) or not os.path.isdir(man_dir):
+    sys.stderr.write(f"Error: fixture directory missing or symlinked: {os.path.dirname(rel_man)}\n")
+    sys.exit(1)
 
 if os.path.islink(man_path) or not os.path.isfile(man_path):
     sys.stderr.write(f"Error: manifest file missing or symlinked: {rel_man}\n")
