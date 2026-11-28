@@ -488,6 +488,126 @@ class TestPublicClaimEvaluator(unittest.TestCase):
         self.assertTrue(doc["ok"], doc)
         self.assertEqual(doc["state"], "qualified")
 
+    def test_fresh_eyes_hardening_regressions(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root, manifest, auth = _make_fixture_env(Path(td))
+            rel = manifest["claims"][0]["proofBundlePath"]
+
+            # 1. Unpromoted-only manifest must NOT claim overall state="qualified".
+            m_unp = {
+                "schema": pce.CLAIM_MANIFEST_SCHEMA,
+                "claims": [
+                    {
+                        "claimId": "CLAIM-ONLY-TARGET-001",
+                        "claimClass": "compatibility",
+                        "claimLevel": "target",
+                        "statement": "Planned target only",
+                        "scope": {"targets": ["aarch64-apple-darwin"]},
+                    }
+                ],
+            }
+            r_unp = pce.evaluate_manifest(m_unp, root=root, authority=auth)
+            self.assertTrue(r_unp["ok"], r_unp["findings"])
+            self.assertEqual(r_unp["state"], "unpromoted_admissible")
+
+            # 2. Whitespace-padded claimId cannot bypass revocation or duplicate detection.
+            m_pad = copy.deepcopy(manifest)
+            m_pad["claims"][0]["claimId"] = " CLAIM-SLO-UNIT-001 "
+            auth_rev = pce.EvaluationAuthority(
+                principal=auth.principal,
+                capability=auth.capability,
+                as_of_utc=NOW,
+                expected_contract_basis_digest=BASIS,
+                active_generations=auth.active_generations,
+                revoked_claim_ids=frozenset({"CLAIM-SLO-UNIT-001"}),
+            )
+            r_rev_pad = pce.evaluate_manifest(m_pad, root=root, authority=auth_rev)
+            self.assertFalse(r_rev_pad["ok"])
+            self.assertEqual(r_rev_pad["claims"][0]["state"], "revoked")
+
+            m_dup_pad = copy.deepcopy(manifest)
+            dup_item = copy.deepcopy(manifest["claims"][0])
+            dup_item["claimId"] = " CLAIM-SLO-UNIT-001 "
+            m_dup_pad["claims"].append(dup_item)
+            r_dup_pad = pce.evaluate_manifest(m_dup_pad, root=root, authority=auth)
+            self.assertFalse(r_dup_pad["ok"])
+            self.assertIn(pce.ERR_DUPLICATE_CLAIM_ID, {f["error_id"] for f in r_dup_pad["findings"]})
+
+            # 3. Non-list prohibitedSignals & non-dict bundle.generations fail closed without crashing.
+            m_bad_sig = copy.deepcopy(manifest)
+            m_bad_sig["claims"][0]["prohibitedSignals"] = 12345
+            r_bad_sig = pce.evaluate_manifest(m_bad_sig, root=root, authority=auth)
+            self.assertFalse(r_bad_sig["ok"])
+            self.assertIn(pce.ERR_INPUT_INVALID, {f["error_id"] for f in r_bad_sig["findings"]})
+
+            # 4. Secret embedded in expiresAtUtc / claimClass is redacted from returned JSON.
+            m_sec_exp = copy.deepcopy(manifest)
+            m_sec_exp["claims"][0]["expiresAtUtc"] = "rtsp://admin:HiddenPass99@10.0.0.9/live"
+            r_sec_exp = pce.evaluate_manifest(m_sec_exp, root=root, authority=auth)
+            self.assertFalse(r_sec_exp["ok"])
+            self.assertIn(pce.ERR_SECRET_LEAK, {f["error_id"] for f in r_sec_exp["findings"]})
+            self.assertNotIn("HiddenPass99", json.dumps(r_sec_exp))
+
+            # 5. All-intentionally_omitted artifacts must NOT qualify a promoted claim.
+            dig_omit = _rewrite_bundle(
+                root, rel, lambda d: d.update({"artifacts": [{"retentionState": "intentionally_omitted"}]})
+            )
+            m_omit = copy.deepcopy(manifest)
+            m_omit["claims"][0]["proofBundleDigest"] = dig_omit
+            r_omit = pce.evaluate_manifest(m_omit, root=root, authority=auth)
+            self.assertFalse(r_omit["ok"])
+            self.assertIn(pce.ERR_EVIDENCE_MISSING, {f["error_id"] for f in r_omit["findings"]})
+
+            # 6. Cited receipt with status=passed but a failed command fails closed.
+            rec_path = root / "qualification-artifacts" / "unit" / "qualification-receipt.json"
+            rec_doc = json.loads(rec_path.read_text(encoding="utf-8"))
+            rec_doc["commands"] = [{"argv": ["scripts/qualify.sh"], "status": "failed"}]
+            qualification_receipt.write_json_atomic(rec_path, rec_doc, sort_keys=True)
+            dig_bad_gen = _rewrite_bundle(
+                root,
+                rel,
+                lambda d: d.update(
+                    {
+                        "artifacts": [
+                            {
+                                "path": "qualification-artifacts/unit/meas.json",
+                                "digest": pce.sha256_bytes(
+                                    (root / "qualification-artifacts" / "unit" / "meas.json").read_bytes()
+                                ),
+                            }
+                        ],
+                        "generations": "not-a-dict",
+                    }
+                ),
+            )
+            m_bad_rec = copy.deepcopy(manifest)
+            m_bad_rec["claims"][0]["proofBundleDigest"] = dig_bad_gen
+            r_bad_rec = pce.evaluate_manifest(m_bad_rec, root=root, authority=auth)
+            self.assertFalse(r_bad_rec["ok"])
+            err_ids = {f["error_id"] for f in r_bad_rec["findings"]}
+            self.assertIn(pce.ERR_RECEIPT_NONPASSING, err_ids)
+            self.assertIn(pce.ERR_INPUT_INVALID, err_ids)
+
+            # 7. Non-dict registry JSON must emit explicit ERR_REGISTRY_UNAVAILABLE finding (never empty findings).
+            bad_reg_root = Path(td) / "bad_reg"
+            (bad_reg_root / "architecture").mkdir(parents=True)
+            for name in ("claims.json", "readiness_dimensions.json", "stable_id_resolution.json"):
+                (bad_reg_root / "architecture" / name).write_text("[]\n", encoding="utf-8")
+            r_bad_reg = pce.evaluate_manifest(manifest, root=bad_reg_root, authority=auth)
+            self.assertFalse(r_bad_reg["ok"])
+            self.assertGreaterEqual(len(r_bad_reg["findings"]), 3)
+            self.assertIn(pce.ERR_REGISTRY_UNAVAILABLE, {f["error_id"] for f in r_bad_reg["findings"]})
+
+            # 8. Symlinked evaluation bundle file refused by verify_evaluation_bundle.
+            real_bdir = Path(td) / "real_b"
+            sym_bdir = Path(td) / "sym_b"
+            sym_bdir.mkdir()
+            pce.write_evaluation_bundle(real_bdir, r_unp)
+            (sym_bdir / "public_claim_evaluation.json").symlink_to(real_bdir / "public_claim_evaluation.json")
+            ver_sym = pce.verify_evaluation_bundle(sym_bdir)
+            self.assertFalse(ver_sym["ok"])
+            self.assertEqual(ver_sym["state"], "verification_failed")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -243,6 +243,41 @@ def _strict_loads_json(raw: bytes, *, max_bytes: int, max_depth: int = MAX_JSON_
     return parsed, None
 
 
+def _read_regular_file_bounded(path: Path, *, max_bytes: int) -> tuple[bytes | None, str | None, str | None]:
+    """Safely opens and reads a non-symlink regular file up to `max_bytes` without TOCTOU follow."""
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return None, "missing", f"missing {path}"
+    except OSError as exc:
+        return None, "io_error", f"cannot stat {path}: {exc}"
+    if stat.S_ISLNK(st.st_mode):
+        return None, "symlink", f"symlink refused at {path}"
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        kind = "symlink" if exc.errno == getattr(os, "ELOOP", 40) else "io_error"
+        return None, kind, f"cannot safely open {path}: {exc}"
+    try:
+        fst = os.fstat(fd)
+        if not stat.S_ISREG(fst.st_mode):
+            return None, "not_regular", f"path is not a regular file: {path}"
+        if fst.st_size > max_bytes:
+            return None, "too_large", f"file {path} exceeds {max_bytes} byte limit ({fst.st_size} bytes)"
+        with os.fdopen(fd, "rb") as handle:
+            fd = -1
+            data = handle.read(max_bytes + 1)
+    except OSError as exc:
+        return None, "io_error", f"failed reading {path}: {exc}"
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    if len(data) > max_bytes:
+        return None, "too_large", f"file {path} exceeded {max_bytes} byte limit while reading"
+    return data, None, None
+
+
 def _safe_contained_file(root: Path, rel: Any, *, max_bytes: int) -> tuple[Path | None, bytes | None, str | None, str | None]:
     """Resolves a strictly repo-relative regular file inside `root` without symlink escape."""
     if not isinstance(rel, str) or not rel or "\x00" in rel:
@@ -354,16 +389,22 @@ class EvaluationAuthority:
 
     def validate(self) -> list[str]:
         errs: list[str] = []
-        if not self.principal.strip():
+        if not isinstance(self.principal, str) or not self.principal.strip():
             errs.append("principal must be non-empty")
-        if self.capability not in ("CAP-CLAIM-EVAL-001", "claim:evaluate", "release:qualify"):
+        if not isinstance(self.capability, str) or self.capability not in ("CAP-CLAIM-EVAL-001", "claim:evaluate", "release:qualify"):
             errs.append(f"unauthorized capability {self.capability!r}")
-        if self.as_of_utc.tzinfo is None:
+        if not isinstance(self.as_of_utc, dt.datetime) or self.as_of_utc.tzinfo is None:
             errs.append("as_of_utc must be timezone-aware UTC")
-        if not SHA256_RE.fullmatch(self.expected_contract_basis_digest):
+        if not isinstance(self.expected_contract_basis_digest, str) or not SHA256_RE.fullmatch(self.expected_contract_basis_digest):
             errs.append("expected_contract_basis_digest must be canonical sha256:<64hex>")
-        if self.budget.max_claims <= 0 or self.budget.max_bytes <= 0 or self.budget.max_work_units <= 0:
-            errs.append("budget limits must be strictly positive")
+        for lim_name, lim_val in (
+            ("max_claims", self.budget.max_claims),
+            ("max_bytes", self.budget.max_bytes),
+            ("max_work_units", self.budget.max_work_units),
+            ("max_depth", self.budget.max_depth),
+        ):
+            if isinstance(lim_val, bool) or not isinstance(lim_val, int) or lim_val <= 0:
+                errs.append(f"budget.{lim_name} must be a strictly positive integer")
         return errs
 
 
@@ -392,46 +433,48 @@ class RegistryContext:
 
 def load_registry_context(repo_root: Path) -> tuple[RegistryContext | None, list[EvaluationFinding]]:
     findings: list[EvaluationFinding] = []
-    claims_path = repo_root / "architecture" / "claims.json"
-    readiness_path = repo_root / "architecture" / "readiness_dimensions.json"
-    stable_path = repo_root / "architecture" / "stable_id_resolution.json"
-
-    for label, path in (
-        ("claims.json", claims_path),
-        ("readiness_dimensions.json", readiness_path),
-        ("stable_id_resolution.json", stable_path),
-    ):
-        if not path.is_file():
+    loaded_raw: dict[str, bytes] = {}
+    for label in ("claims.json", "readiness_dimensions.json", "stable_id_resolution.json"):
+        _, raw_bytes, err_code, err_msg = _safe_contained_file(
+            repo_root, f"architecture/{label}", max_bytes=MAX_MANIFEST_BYTES
+        )
+        if err_code is not None or raw_bytes is None:
             findings.append(
                 EvaluationFinding(
                     claim_id="<registry>",
                     axis="registry",
                     error_id=ERR_REGISTRY_UNAVAILABLE,
                     severity="error",
-                    message=f"authoritative registry missing: architecture/{label}",
+                    message=f"authoritative registry unavailable architecture/{label}: {err_msg}",
                     recovery_class="operator_action_required",
-                    safe_recovery_guidance=f"restore authoritative architecture/{label} before evaluating claims",
+                    safe_recovery_guidance=f"restore authoritative regular file architecture/{label} before evaluating claims",
                 )
             )
+            continue
+        loaded_raw[label] = raw_bytes
     if findings:
         return None, findings
 
-    claims_raw = claims_path.read_bytes()
-    readiness_raw = readiness_path.read_bytes()
-    stable_raw = stable_path.read_bytes()
+    claims_raw = loaded_raw["claims.json"]
+    readiness_raw = loaded_raw["readiness_dimensions.json"]
+    stable_raw = loaded_raw["stable_id_resolution.json"]
 
     claims_doc, err_c = _strict_loads_json(claims_raw, max_bytes=MAX_MANIFEST_BYTES)
     readiness_doc, err_r = _strict_loads_json(readiness_raw, max_bytes=MAX_MANIFEST_BYTES)
     stable_doc, err_s = _strict_loads_json(stable_raw, max_bytes=MAX_MANIFEST_BYTES)
-    for label, err in (("claims.json", err_c), ("readiness_dimensions.json", err_r), ("stable_id_resolution.json", err_s)):
-        if err is not None:
+    for label, doc, err in (
+        ("claims.json", claims_doc, err_c),
+        ("readiness_dimensions.json", readiness_doc, err_r),
+        ("stable_id_resolution.json", stable_doc, err_s),
+    ):
+        if err is not None or not isinstance(doc, dict):
             findings.append(
                 EvaluationFinding(
                     claim_id="<registry>",
                     axis="registry",
                     error_id=ERR_REGISTRY_UNAVAILABLE,
                     severity="error",
-                    message=f"invalid registry architecture/{label}: {err}",
+                    message=f"invalid registry architecture/{label}: {err or 'root must be a JSON object'}",
                     recovery_class="operator_action_required",
                     safe_recovery_guidance=f"repair JSON syntax/schema in architecture/{label}",
                 )
@@ -451,10 +494,10 @@ def load_registry_context(repo_root: Path) -> tuple[RegistryContext | None, list
 
     tombstoned: set[str] = set()
     for row in stable_doc.get("tombstones") or []:
-        if isinstance(row, dict) and isinstance(row.get("id"), str):
-            tombstoned.add(row["id"].lower())
-        elif isinstance(row, str):
-            tombstoned.add(row.lower())
+        if isinstance(row, dict) and isinstance(row.get("id"), str) and row["id"].strip():
+            tombstoned.add(row["id"].strip().lower())
+        elif isinstance(row, str) and row.strip():
+            tombstoned.add(row.strip().lower())
     # Also consult live stable_id_audit tombstone index when full registries/ is present (fail-closed).
     if (repo_root / "registries").is_dir():
         idx_tomb, tomb_findings = cpb.load_tombstone_index(repo_root)
@@ -471,7 +514,7 @@ def load_registry_context(repo_root: Path) -> tuple[RegistryContext | None, list
                 )
             )
             return None, findings
-        tombstoned.update(t.lower() for t in idx_tomb)
+        tombstoned.update(t.strip().lower() for t in idx_tomb if isinstance(t, str) and t.strip())
 
     return (
         RegistryContext(
@@ -530,7 +573,9 @@ def evaluate_single_claim(
         return _claim_result(claim_id, "refused", claim, None, [], findings, transitions)
 
     # 1. Basic shape & tombstone/revocation check.
-    if not isinstance(claim.get("claimId"), str) or not claim["claimId"].strip():
+    raw_cid = claim.get("claimId")
+    norm_claim_id = raw_cid.strip() if isinstance(raw_cid, str) else claim_id.strip()
+    if not isinstance(raw_cid, str) or not raw_cid.strip():
         _add("input", ERR_INPUT_INVALID, "claim missing non-empty string claimId", "fix_input", "assign a stable registered claimId")
     if not isinstance(claim.get("statement"), str) or not claim["statement"].strip():
         _add("input", ERR_INPUT_INVALID, "claim missing non-empty wording/statement", "fix_input", "declare exact claim wording")
@@ -542,21 +587,32 @@ def evaluate_single_claim(
     if not isinstance(claim_level, str) or claim_level not in all_valid_levels:
         _add("scope", ERR_UNKNOWN_STATE, f"unrecognized claimLevel {claim_level!r}", "fix_input", f"use a registered readiness state from architecture/readiness_dimensions.json")
 
-    if claim_id.lower() in registries.tombstoned_ids:
+    if norm_claim_id.lower() in registries.tombstoned_ids:
         _add("expiry", ERR_TOMBSTONED, f"claimId {claim_id!r} is tombstoned and cannot be promoted", "operator_action_required", "reference the non-tombstoned successor claim ID")
         return _claim_result(claim_id, "tombstoned", claim, None, [], findings, transitions)
 
-    if claim_id in authority.revoked_claim_ids:
+    revoked_norm = {r.strip() for r in authority.revoked_claim_ids if isinstance(r, str) and r.strip()}
+    if norm_claim_id in revoked_norm:
         _add("expiry", ERR_REVOKED, f"claimId {claim_id!r} is explicitly revoked by authority", "operator_action_required", "re-qualify after remediation and lift revocation via signed governance record")
         return _claim_result(claim_id, "revoked", claim, None, [], findings, transitions)
+
+    if isinstance(raw_cid, str) and raw_cid != raw_cid.strip():
+        _add("input", ERR_INPUT_INVALID, f"claimId {raw_cid!r} must not have leading or trailing whitespace", "fix_input", "remove surrounding whitespace from claimId")
 
     # Prohibited promotion basis check (even before loading bundle).
     basis = claim.get("promotionBasis")
     if isinstance(basis, str) and basis in registries.prohibited_promotions:
         _add("evidence", ERR_PROHIBITED_PROMOTION, f"prohibited claim promotion basis: {basis!r}", "demote_or_requalify", "back the claim with a retained proof bundle rather than a prohibited shortcut")
-    for tag in claim.get("prohibitedSignals") or []:
-        if isinstance(tag, str) and tag in registries.prohibited_promotions:
-            _add("evidence", ERR_PROHIBITED_PROMOTION, f"prohibited claim signal present: {tag!r}", "demote_or_requalify", "remove prohibited inference and supply retained proof")
+    raw_signals = claim.get("prohibitedSignals")
+    if raw_signals is not None:
+        if not isinstance(raw_signals, list):
+            _add("input", ERR_INPUT_INVALID, "claim.prohibitedSignals must be a JSON array of strings", "fix_input", "declare prohibitedSignals as an array of strings or omit it")
+        else:
+            for tag in raw_signals:
+                if not isinstance(tag, str):
+                    _add("input", ERR_INPUT_INVALID, f"claim.prohibitedSignals entry must be a string, got {type(tag).__name__}", "fix_input", "use string tokens in prohibitedSignals")
+                elif tag in registries.prohibited_promotions:
+                    _add("evidence", ERR_PROHIBITED_PROMOTION, f"prohibited claim signal present: {tag!r}", "demote_or_requalify", "remove prohibited inference and supply retained proof")
 
     # Validate asserted scope structure & reject wildcards.
     scope = claim.get("scope")
@@ -684,6 +740,7 @@ def evaluate_single_claim(
     if not isinstance(artifacts, list) or not artifacts:
         _add("evidence", ERR_EVIDENCE_MISSING, "proof bundle declares no digest-bound artifacts", "requalify", "attach at least one digest-bound retained artifact")
     else:
+        retained_artifact_count = 0
         for idx, art in enumerate(artifacts):
             if not _charge(1):
                 _add("budget", ERR_BUDGET_EXHAUSTED, "work-unit budget exhausted while verifying bundle artifacts", "retry_with_budget", "increase work-unit budget")
@@ -693,6 +750,7 @@ def evaluate_single_claim(
                 continue
             if art.get("retentionState") == "intentionally_omitted":
                 continue
+            retained_artifact_count += 1
             art_path = art.get("path")
             art_digest = art.get("digest")
             _, art_bytes, a_err_code, a_err_msg = _safe_contained_file(root, art_path, max_bytes=MAX_BUNDLE_BYTES)
@@ -702,6 +760,8 @@ def evaluate_single_claim(
             actual_art_digest = sha256_bytes(art_bytes)
             if not isinstance(art_digest, str) or art_digest != actual_art_digest:
                 _add("evidence", ERR_EVIDENCE_DIGEST_MISMATCH, f"artifact {art_path!r} digest mismatch (declared={art_digest!r}, actual={actual_art_digest!r})", "requalify", "repair corrupted artifact or regenerate proof bundle")
+        if retained_artifact_count == 0:
+            _add("evidence", ERR_EVIDENCE_MISSING, "proof bundle declares no retained digest-bound artifact (all artifacts marked intentionally_omitted)", "requalify", "attach at least one digest-bound retained artifact")
 
     # Optional cited qualification receipt check (must be schema-valid and status == 'passed').
     receipt_rel = bundle.get("qualificationReceiptPath")
@@ -715,6 +775,12 @@ def evaluate_single_claim(
                 _add("evidence", ERR_RECEIPT_NONPASSING, f"qualification receipt {receipt_rel!r} malformed: {rec_parse_err}", "requalify", "regenerate valid fss.release_qualification_receipt.v1")
             elif rec_doc.get("schema") != qualification_receipt.RECEIPT_SCHEMA or rec_doc.get("status") != "passed":
                 _add("evidence", ERR_RECEIPT_NONPASSING, f"qualification receipt {receipt_rel!r} has status={rec_doc.get('status')!r} (required 'passed')", "requalify", "re-run qualification lane until status is 'passed'")
+            else:
+                rec_cmds = rec_doc.get("commands")
+                if not isinstance(rec_cmds, list) or not rec_cmds or not all(
+                    isinstance(c, dict) and c.get("status") == "passed" for c in rec_cmds
+                ):
+                    _add("evidence", ERR_RECEIPT_NONPASSING, f"qualification receipt {receipt_rel!r} commands must be non-empty and all 'passed'", "requalify", "re-run qualification lane so every recorded command passes")
 
     # 3. Scope Containment Check (asserted scope MUST be a strict subset of bundle.measuredScope).
     transitions.append("checking_scope")
@@ -806,7 +872,9 @@ def evaluate_single_claim(
 
     # Active generation pinning (if authority declares expected active generations for keys present).
     bundle_gens = bundle.get("generations")
-    if isinstance(bundle_gens, dict):
+    if bundle_gens is not None and not isinstance(bundle_gens, dict):
+        _add("expiry", ERR_INPUT_INVALID, "bundle.generations must be a JSON object", "fix_input", "declare bundle.generations as a mapping of generation keys to pinned IDs")
+    elif isinstance(bundle_gens, dict):
         for gen_key, gen_val in sorted(bundle_gens.items()):
             alias_hit = _contains_moving_alias(gen_val)
             if alias_hit is not None:
@@ -897,11 +965,12 @@ def _claim_result(
 ) -> dict[str, Any]:
     assert state in VALID_OUTCOME_STATES, f"unregistered state {state!r}"
     admissible = state in ("qualified", "qualified_with_exclusions", "unpromoted_admissible")
-    safe_claim_id = (
-        "<redacted:secret_rejected>"
-        if _contains_secret_or_credential_leak({"id": claim_id})
-        else claim_id
-    )
+    def _redact_if_secret(val: Any) -> Any:
+        if val is not None and _contains_secret_or_credential_leak({"v": val}):
+            return "<redacted:secret_rejected>"
+        return val
+
+    safe_claim_id = _redact_if_secret(claim_id)
     sanitized_findings = []
     for f in findings:
         d = asdict(f)
@@ -910,13 +979,13 @@ def _claim_result(
         sanitized_findings.append(d)
     return {
         "claimId": safe_claim_id,
-        "claimClass": claim.get("claimClass"),
-        "claimLevel": claim.get("claimLevel"),
+        "claimClass": _redact_if_secret(claim.get("claimClass")),
+        "claimLevel": _redact_if_secret(claim.get("claimLevel")),
         "state": state,
         "admissible": admissible,
         "proofBundleDigest": bundle_digest,
         "effectiveExclusions": effective_exclusions,
-        "expiresAtUtc": claim.get("expiresAtUtc"),
+        "expiresAtUtc": _redact_if_secret(claim.get("expiresAtUtc")),
         "transitions": transitions,
         "findings": sanitized_findings,
     }
@@ -1047,7 +1116,8 @@ def evaluate_manifest(
                 )
             )
             continue
-        cid = str(item.get("claimId") or f"<missing-{idx}>")
+        raw_cid = item.get("claimId")
+        cid = raw_cid.strip() if isinstance(raw_cid, str) and raw_cid.strip() else str(raw_cid or f"<missing-{idx}>")
         if cid in seen_ids:
             top_findings.append(
                 EvaluationFinding(
@@ -1086,6 +1156,8 @@ def evaluate_manifest(
         overall_state = "refused"
     elif any(r["state"] == "qualified_with_exclusions" for r in results):
         overall_state = "qualified_with_exclusions"
+    elif results and all(r["state"] == "unpromoted_admissible" for r in results):
+        overall_state = "unpromoted_admissible"
     else:
         overall_state = "qualified"
 
@@ -1102,7 +1174,7 @@ def _finalize_evaluation(
     work_used: int,
     overall_state: str,
 ) -> dict[str, Any]:
-    ok = overall_state in ("qualified", "qualified_with_exclusions") and not all_findings
+    ok = overall_state in ("qualified", "qualified_with_exclusions", "unpromoted_admissible") and not all_findings
     # Canonicalize manifest claims order for input digest so reordered manifests map cleanly.
     manifest_digest = sha256_bytes(canonical_json_bytes(manifest))
     doc: dict[str, Any] = {
@@ -1224,15 +1296,24 @@ def write_evaluation_bundle(bundle_dir: Path, report: dict[str, Any]) -> Path:
 
 def verify_evaluation_bundle(bundle_dir: Path) -> dict[str, Any]:
     """Standalone fail-closed verifier for a persisted `public_claim_evaluation.json` bundle."""
+    if bundle_dir.is_symlink():
+        return {"ok": False, "state": "verification_failed", "findings": [f"symlinked bundle directory refused: {bundle_dir}"]}
     path = bundle_dir / "public_claim_evaluation.json"
-    if not path.is_file():
-        return {"ok": False, "state": "missing_bundle", "findings": [f"missing {path}"]}
-    doc, err = _strict_loads_json(path.read_bytes(), max_bytes=MAX_BUNDLE_BYTES)
+    raw_bytes, read_kind, read_err = _read_regular_file_bounded(path, max_bytes=MAX_BUNDLE_BYTES)
+    if read_kind == "missing":
+        return {"ok": False, "state": "missing_bundle", "findings": [read_err or f"missing {path}"]}
+    if read_kind is not None or raw_bytes is None:
+        return {"ok": False, "state": "verification_failed", "findings": [read_err or f"unreadable {path}"]}
+    doc, err = _strict_loads_json(raw_bytes, max_bytes=MAX_BUNDLE_BYTES)
     if err is not None or not isinstance(doc, dict):
         return {"ok": False, "state": "corrupt_bundle", "findings": [err or "not an object"]}
     findings: list[str] = []
     if doc.get("schema") != EVALUATION_SCHEMA:
         findings.append(f"unexpected schema {doc.get('schema')!r}")
+    if not isinstance(doc.get("ok"), bool):
+        findings.append(f"ok must be boolean, got {type(doc.get('ok')).__name__}")
+    if doc.get("state") not in VALID_OUTCOME_STATES:
+        findings.append(f"unrecognized evaluation state {doc.get('state')!r}")
     recorded = doc.get("evaluationDigest")
     body = {k: v for k, v in doc.items() if k != "evaluationDigest"}
     computed = sha256_bytes(canonical_json_bytes(body))
@@ -1491,10 +1572,11 @@ def main(argv: list[str] | None = None) -> int:
         if as_of is None:
             print(json.dumps({"ok": False, "errorId": ERR_EXPIRY_INVALID, "message": f"invalid --as-of {args.as_of!r}"}))
             return 2
-        if not args.manifest.is_file():
-            print(json.dumps({"ok": False, "errorId": ERR_INPUT_INVALID, "message": "manifest file missing"}))
+        raw_manifest, read_kind, read_err = _read_regular_file_bounded(args.manifest, max_bytes=MAX_MANIFEST_BYTES)
+        if read_kind is not None or raw_manifest is None:
+            print(json.dumps({"ok": False, "errorId": ERR_PATH_ESCAPE if read_kind == "symlink" else ERR_INPUT_INVALID, "message": read_err or "manifest file unreadable"}))
             return 2
-        manifest, err = _strict_loads_json(args.manifest.read_bytes(), max_bytes=MAX_MANIFEST_BYTES)
+        manifest, err = _strict_loads_json(raw_manifest, max_bytes=MAX_MANIFEST_BYTES)
         if err is not None or not isinstance(manifest, dict):
             print(json.dumps({"ok": False, "errorId": ERR_INPUT_INVALID, "message": err or "not an object"}))
             return 2
