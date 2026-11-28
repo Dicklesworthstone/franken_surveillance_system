@@ -93,3 +93,25 @@ using the exact production lookup/index methods, snapshot/schema structures, ind
 types and native test file against the real `fss-core` library. The harness omitted
 unrelated projection table fields and error variants; it does not validate native
 projection, storage, supervisor, catalog concurrency or control-journal integration.
+
+## Retention pressure and identical reimports (2026-11-28 follow-up)
+
+A live catalog publication must carry the same generation as the current canonical
+import revision. Publishing identical metadata/media as a newer revision does not
+upgrade the older catalog root's custody. A generation mismatch refuses verification
+inside the catalog observation fence.
+
+Retention pressure prevents new recording, but the executor can still verify the
+already-retained selected frame through read-only source custody. That branch does
+not advance ring consumers or flush another GOP. Normal unblocked execution keeps
+drain, publication and bounded reverse lookup in that order. Known quota refusal
+during flush returns the existing retention-blocked outcome; uncertain proof errors
+remain errors. Exact keyed retries continue to replay the original observation.
+
+Two additional regressions cover a byte-identical revision-2 reimport against a
+generation-1 live root and keyed snapshot readback under pressure with unchanged
+pack/catalog write counters, canonical head and all consumer cursors. They are
+authored but unexecuted. The pinned native Cargo build was killed in unchanged
+asupersync before this code could be checked. After the executor became unavailable,
+these reviewed changes were recovered through GitHub with whitespace-only formatting
+differences; final native formatting and integration gates remain outstanding.

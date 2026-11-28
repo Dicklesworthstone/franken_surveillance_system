@@ -122,6 +122,11 @@ impl StorageEngine {
                     continue;
                 }
                 let observed = self.pack_store.inspect_live_root(root_id, |root| {
+                    if root.generation != delta.new_generation {
+                        return Err(invalid(
+                            "snapshot GOP catalog generation differs from canonical import",
+                        ));
+                    }
                     let source = self.read_snapshot_root(
                         root,
                         delta.payload_digest,

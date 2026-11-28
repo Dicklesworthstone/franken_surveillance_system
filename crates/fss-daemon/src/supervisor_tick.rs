@@ -212,32 +212,43 @@ impl DaemonSupervisor {
         let Some(frame) = latest_frame else {
             return self.snapshot_unavailable(&sid, SnapshotUnavailableReason::NoBufferedFrame);
         };
-        if self.storage.is_quota_pinned()
+        let blocked = self.storage.is_quota_pinned()
             || self.storage.is_camera_quota_pinned(&sid)
             || self
                 .sensors
                 .get(&sid)
-                .is_some_and(|slot| slot.retention_blocked)
-        {
-            return self.snapshot_unavailable(&sid, SnapshotUnavailableReason::RetentionBlocked);
-        }
-        // Snapshot the chosen Arc before draining. The regular ingestion cursor owns
-        // handoff, so this cannot enqueue the same frame twice or substitute a newer one.
-        let (_, failure) = self.ingest_camera_ring_step(&sid, max_frames);
-        match failure {
-            Some(DaemonError::StorageQuotaPinned { .. }) => {
-                return self
-                    .snapshot_unavailable(&sid, SnapshotUnavailableReason::RetentionBlocked);
+                .is_some_and(|slot| slot.retention_blocked);
+        if !blocked {
+            // Snapshot the chosen Arc before draining. The regular ingestion cursor owns
+            // handoff, so this cannot enqueue the same frame twice or substitute a newer one.
+            // Publish before the bounded reverse lookup: a new pending frame need not scan
+            // older unrelated imports before it can become a recent canonical candidate.
+            let (_, failure) = self.ingest_camera_ring_step(&sid, max_frames);
+            match failure {
+                Some(DaemonError::StorageQuotaPinned { .. }) => {
+                    return self
+                        .snapshot_unavailable(&sid, SnapshotUnavailableReason::RetentionBlocked);
+                }
+                Some(error) => return Err(error),
+                None => {}
             }
-            Some(error) => return Err(error),
-            None => {}
+            match self.storage.flush_camera_gop(
+                &sid,
+                adapter,
+                self.regions.storage_ledger_cx(),
+                self.regions.region_tree(),
+            ) {
+                Err(DaemonError::StorageQuotaPinned { .. }) => {
+                    return self
+                        .snapshot_unavailable(&sid, SnapshotUnavailableReason::RetentionBlocked);
+                }
+                result => {
+                    result?;
+                }
+            }
         }
-        self.storage.flush_camera_gop(
-            &sid,
-            adapter,
-            self.regions.storage_ledger_cx(),
-            self.regions.region_tree(),
-        )?;
+        // Pressure prevents new recording, but an already-retained selected frame can
+        // still prove exact custody through this read-only path without advancing cursors.
         let Some(observed) = self.storage.verify_snapshot_source(
             &frame,
             adapter,
@@ -245,6 +256,9 @@ impl DaemonSupervisor {
             self.regions.region_tree(),
         )?
         else {
+            if blocked {
+                return self.snapshot_unavailable(&sid, SnapshotUnavailableReason::RetentionBlocked);
+            }
             let head = self.storage.projection().head_anchor();
             self.broadcast_delta(
                 head.commit_sequence,

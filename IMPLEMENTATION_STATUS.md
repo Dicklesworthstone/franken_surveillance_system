@@ -29,13 +29,17 @@ Source lookup now uses the existing per-stream index backwards, inspecting at mo
 missing or misbound index rows refuse. An exact positive proof may succeed within
 that allowance, while an exhausted search without proof cannot claim absence.
 Verified pack reads and canonical history proofs have cumulative byte/work budgets.
+The fenced live root must match the current canonical import generation, preventing
+an identical newer reimport from inheriting an older publication. Retention pressure
+still permits read-only proof of already-retained selected footage without changing
+ring cursors or writing a GOP; normal recording retains publish-before-lookup order.
 See [snapshot custody](docs/DAEMON_SNAPSHOT_CUSTODY.md) for exact bounds and failures.
 
 **Verification boundary:** four exact-source lookup tests passed against the native
 core types and production query/index bodies, including scope, ordering, truncation,
-nonmatching-row accounting and corrupt-index identity. Seven storage regressions,
-an expanded original-owner retry/restart regression and the concurrent pack-retirement
-test are authored but unexecuted. Full daemon/storage/pack integration remains blocked
+nonmatching-row accounting and corrupt-index identity. Eight storage regressions,
+expanded original-owner retry/restart and pressure/no-write regressions, and the
+concurrent pack-retirement test are authored but unexecuted. Full daemon/storage/pack integration remains blocked
 by both pinned builds being SIGKILLed in unchanged `asupersync 0.5.0`. Independent
 source/API/lock-order review, new-source formatting and changed-range checks passed.
 This advances `fss-x4a.30.1.7` / INV-007; other control postconditions, broader bead

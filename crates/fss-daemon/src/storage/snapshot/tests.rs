@@ -351,3 +351,75 @@ fn cancellation_and_foreign_region_tree_refuse_readback() -> TestResult {
     ));
     Ok(())
 }
+
+#[test]
+fn newer_identical_import_cannot_reuse_an_older_catalog_generation() -> TestResult {
+    let dir = TestDirectory::new()?;
+    let config = manifest()?;
+    let regions = DaemonRegionTree::initialize(&config, "principal:snapshot-test", TimestampNs(0))?;
+    let mut storage = StorageEngine::open(&config, Some(&dir.0))?;
+    let requested = frame(1)?;
+    ingest(&mut storage, &regions, &requested)?;
+    flush(&mut storage, &regions, &requested)?;
+    let original = verify(&storage, &regions, &requested)?.ok_or("source not published")?;
+    let root = storage
+        .pack_store
+        .get_root(&original.source.root_id)?
+        .ok_or("missing live root")?;
+    assert_eq!(root.record.generation, 1);
+    let budget = PackReadBudget::new(MAX_SNAPSHOT_PACK_READ_BYTES);
+    let metadata = storage
+        .pack_store
+        .read_verified_with_budget(&original.source.import_metadata_digest, &budget)?;
+    let media = storage
+        .pack_store
+        .read_verified_with_budget(&original.source.media_chunk_digest, &budget)?;
+    storage.combiner.submit(CommitProposal {
+        request_digest: ContentDigest::sha256(b"new canonical revision of identical snapshot bytes"),
+        sensor_scope: requested.sensor_id.as_str().to_owned(),
+        batch_id_prefix: "snapshot-identical-reimport".to_owned(),
+        objects: vec![
+            OwnedPackObject::with_digest(
+                PACK_KIND_METADATA,
+                0,
+                metadata,
+                original.source.import_metadata_digest,
+            ),
+            OwnedPackObject::with_digest(
+                PACK_KIND_MEDIA_CHUNK,
+                0,
+                media,
+                original.source.media_chunk_digest,
+            ),
+        ],
+        deltas: vec![EvidenceDelta {
+            delta_id: "delta:snapshot-identical-reimport".to_owned(),
+            family: FAMILY_FOOTAGE_IMPORT.to_owned(),
+            object_id: ObjectId::parse(format!("obj:footage:{}", original.source.root_id))?,
+            prior_generation: Some(1),
+            new_generation: 2,
+            validity: CaptureInterval::new(
+                TimestampNs(requested.host_receive_ns),
+                TimestampNs(requested.host_receive_ns),
+            )?,
+            plane: Plane::Authority,
+            payload_digest: original.source.import_metadata_digest,
+            witness_digest: Some(original.source.media_chunk_digest),
+            operation_id: None,
+        }],
+    })?;
+    let before = storage.projection.head_anchor();
+    assert!(before.commit_sequence > original.source.import_commit_sequence);
+    assert_eq!(
+        storage.pack_store.get_root(&original.source.root_id)?,
+        Some(root)
+    );
+    assert!(matches!(
+        verify(&storage, &regions, &requested),
+        Err(DaemonError::Combiner(CombinerError::InvalidProposal(
+            "snapshot GOP catalog generation differs from canonical import"
+        )))
+    ));
+    assert_eq!(storage.projection.head_anchor(), before);
+    Ok(())
+}

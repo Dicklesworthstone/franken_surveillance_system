@@ -1301,3 +1301,103 @@ fn snapshot_retries_retain_exact_source_or_unavailability_without_redispatch() -
     drop(client);
     finish(restarted)
 }
+
+#[test]
+fn snapshot_under_retention_pressure_proves_existing_source_without_writes_or_cursor_changes() -> TestResult {
+    let dir = TempDir::new()?;
+    let (mut supervisor, _, _) = start_supervisor(&dir, true)?;
+    let front = SensorId::parse("sensor:cam-a")?;
+    supervisor.storage.flush_camera_gop(
+        &front,
+        CameraAdapterKind::Synthetic,
+        supervisor.regions.storage_ledger_cx(),
+        supervisor.regions.region_tree(),
+    )?;
+    let slot = supervisor
+        .sensors
+        .get_mut(&front)
+        .ok_or("missing front camera")?;
+    slot.retention_blocked = true;
+    let expected = slot.ring.latest().ok_or("missing retained source frame")?;
+    let cursors = (slot.ingest_cursor, slot.perception_cursor, slot.preview_cursor);
+    let ingested = slot.frames_ingested;
+    let head = supervisor.storage.head_snapshot()?;
+    let telemetry = supervisor.storage.pack_store().telemetry_snapshot()?;
+    let approval = crate::control::control_op_approval_digest(
+        &supervisor.manifest.site_id,
+        BoundedControlOp::SnapshotCamera,
+        Some(front.as_str()),
+    );
+    let key = ContentDigest::sha256(b"verify existing snapshot during retention pressure");
+    let mut client = reload_client(&dir)?;
+    let request = client.next_request_id();
+    let IpcResponse::ControlAccepted { operation_id, .. } = client.submit_idempotent_control(
+        request,
+        key,
+        BoundedControlOp::SnapshotCamera,
+        Some(front.as_str().to_owned()),
+        approval,
+    )?
+    else {
+        return Err("read-only snapshot was not admitted".into());
+    };
+    supervisor.process_control_commands_step(
+        START_NS + 200_000_000,
+        fss_core::TimestampNs(START_NS + 200_000_000),
+    )?;
+    let request = client.next_request_id();
+    let IpcResponse::ControlReplayedWithOutcome { outcome, .. } = client.submit_idempotent_control(
+        request,
+        key,
+        BoundedControlOp::SnapshotCamera,
+        Some(front.as_str().to_owned()),
+        approval,
+    )?
+    else {
+        return Err("retained snapshot under pressure lacks an outcome".into());
+    };
+    outcome.validate_for(
+        &operation_id,
+        BoundedControlOp::SnapshotCamera,
+        Some(front.as_str()),
+        approval,
+    )?;
+    assert!(outcome.is_verified_success());
+    let ControlPostcondition::SnapshotRetained { source } = &outcome.postcondition else {
+        return Err("existing custody was refused under pressure".into());
+    };
+    assert_eq!(source.sequence, expected.sequence);
+    assert_eq!(source.host_receive_ns, expected.host_receive_ns);
+    assert_eq!(source.source_digest, expected.source_digest);
+    assert_eq!(outcome.observed_commit_sequence, head.commit_sequence);
+    assert_eq!(
+        supervisor.storage.head_snapshot()?.commit_sequence,
+        head.commit_sequence
+    );
+    let after = supervisor.storage.pack_store().telemetry_snapshot()?;
+    assert_eq!(after.pack_fsync_count, telemetry.pack_fsync_count);
+    assert_eq!(after.catalog_fsync_count, telemetry.catalog_fsync_count);
+    let slot = supervisor
+        .sensors
+        .get(&front)
+        .ok_or("missing camera after snapshot")?;
+    assert_eq!(
+        (slot.ingest_cursor, slot.perception_cursor, slot.preview_cursor),
+        cursors
+    );
+    assert_eq!(slot.frames_ingested, ingested);
+    let request = client.next_request_id();
+    assert!(matches!(client.submit_idempotent_control(
+        request, key, BoundedControlOp::SnapshotCamera, Some(front.as_str().to_owned()), approval,
+    )?, IpcResponse::ControlReplayedWithOutcome { outcome: replayed, .. } if replayed == outcome));
+    assert_eq!(
+        supervisor
+            .control_shared
+            .as_ref()
+            .ok_or("missing owner")?
+            .queued_control_command_count()?,
+        0
+    );
+    drop(client);
+    finish(supervisor)
+}
