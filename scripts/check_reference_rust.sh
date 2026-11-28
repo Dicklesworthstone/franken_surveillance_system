@@ -830,9 +830,13 @@ run_cli_custody_rtp_contracts() {
 run_loopback_cli_contracts() {
   cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-cli \
     --test capture_rtsp_reset_cli \
+    --test capture_rtsp_source_cli \
     --test fss_235_transcript_equivalence \
     --test lab_pipeline \
     --test mcp_full_rehearsal_contract \
+    --test native_clock_contract \
+    --test site_cli_contract \
+    --test site_probe_cli_contract \
     --test site_probe_file \
     --test vit_002_site_plan_e2e_contract \
     --test vit_004_unifi_site_e2e_contract
