@@ -532,3 +532,199 @@ fn doc_018_regression_device_secrets_migration_tombstones_and_atomic_rollback() 
     );
     Ok(())
 }
+
+#[test]
+fn doc_018_regression_idempotency_auth_dry_run_fence_rollback_secret_ref_and_overwrite_guards()
+-> TestResult {
+    let initial = ConfigGenerationSpec::example_owner_private_site(TimestampNs(100));
+
+    // 1. SecretRef MUST refuse floating "latest" aliases in vault_namespace and key_id.
+    let bad_sref_ns = SecretRef {
+        vault_namespace: "vault:site:latest".into(),
+        key_id: "cam-front-rtsp-v1".into(),
+        version_pin: 1,
+        policy_digest: ContentDigest::sha256(b"pol"),
+        rotated_at: TimestampNs(100),
+        revoked: false,
+    };
+    assert!(matches!(
+        bad_sref_ns.validate(),
+        Err(ConfigError::ForbiddenLatestAlias(_))
+    ));
+    let bad_sref_key = SecretRef {
+        vault_namespace: "vault:local".into(),
+        key_id: "cam-front/latest".into(),
+        version_pin: 1,
+        policy_digest: ContentDigest::sha256(b"pol"),
+        rotated_at: TimestampNs(100),
+        revoked: false,
+    };
+    assert!(matches!(
+        bad_sref_key.validate(),
+        Err(ConfigError::ForbiddenLatestAlias(_))
+    ));
+
+    let mut mgr = ConfigLifecycleManager::bootstrap(initial.clone())?;
+    let mut audit = AppendOnlyAuditLog::new(128)?;
+
+    // 2. dry_run_migration MUST NOT advance highest_lease_fence (it is read-only planning).
+    let mut v2 = initial.clone();
+    v2.generation_id = "cfg:owner-private:v2".into();
+    v2.sequence_order = 2;
+    v2.retention_days = 45;
+    let plan_v2 = mgr.dry_run_migration(v2, &auth(CAP_CONFIG_MIGRATE, 99)?, TimestampNs(110))?;
+
+    let op_v2 = OperationId::parse("op:apply-v2")?;
+    let applied = mgr.apply_migration(
+        op_v2.clone(),
+        plan_v2.plan_digest,
+        &auth(CAP_CONFIG_MIGRATE, 5)?,
+        ResourcePressure::Nominal,
+        false,
+        TimestampNs(120),
+        &mut audit,
+        corr("span:apply-v2")?,
+    )?;
+    assert_eq!(applied, plan_v2.target_digest);
+
+    // 3. Idempotent replay MUST enforce authority & fence AND refuse conflicting plan/op kinds!
+    assert!(matches!(
+        mgr.apply_migration(
+            op_v2.clone(),
+            plan_v2.plan_digest,
+            &auth("CAP-AGENT-QUERY-001", 5)?,
+            ResourcePressure::Nominal,
+            false,
+            TimestampNs(121),
+            &mut audit,
+            corr("span:replay-unauth")?,
+        ),
+        Err(ConfigError::AuthorityRefused(_))
+    ));
+    assert!(matches!(
+        mgr.apply_migration(
+            op_v2.clone(),
+            plan_v2.plan_digest,
+            &auth(CAP_CONFIG_MIGRATE, 4)?,
+            ResourcePressure::Nominal,
+            false,
+            TimestampNs(122),
+            &mut audit,
+            corr("span:replay-stale-fence")?,
+        ),
+        Err(ConfigError::AuthorityRefused(_))
+    ));
+    assert!(matches!(
+        mgr.apply_migration(
+            op_v2.clone(),
+            ContentDigest::sha256(b"different-plan"),
+            &auth(CAP_CONFIG_MIGRATE, 5)?,
+            ResourcePressure::Nominal,
+            false,
+            TimestampNs(123),
+            &mut audit,
+            corr("span:replay-wrong-plan")?,
+        ),
+        Err(ConfigError::InvalidField {
+            field: "operation_id",
+            ..
+        })
+    ));
+    assert!(matches!(
+        mgr.rollback_to_previous(
+            op_v2,
+            &auth(CAP_CONFIG_ROLLBACK, 6)?,
+            TimestampNs(124),
+            &mut audit,
+            corr("span:replay-cross-kind")?,
+        ),
+        Err(ConfigError::InvalidField {
+            field: "operation_id",
+            ..
+        })
+    ));
+
+    // 4. Silent overwrite of an already-enrolled device or active grant MUST fail closed!
+    assert!(matches!(
+        mgr.enroll_device(
+            DeviceOwnershipProof {
+                device_id: "cam:front-porch".into(),
+                adapter_id: "ADP-RTSP-001".into(),
+                hardware_fingerprint_digest: ContentDigest::sha256(b"hw:spoofed"),
+                owner_principal: "operator:attacker".into(),
+                ownership_attestation_digest: ContentDigest::sha256(b"attest:spoofed"),
+                secret_ref_key: "cam-front-rtsp".into(),
+                owner_authorized_verified: true,
+            },
+            &auth(CAP_DEVICE_ENROLL, 6)?,
+            TimestampNs(130),
+            &mut audit,
+            corr("span:overwrite-dev")?,
+        ),
+        Err(ConfigError::InvalidField {
+            field: "device_id",
+            ..
+        })
+    ));
+    assert!(matches!(
+        mgr.grant_capability(
+            CapabilityGrantRecord {
+                grant_id: "grant:owner-query".into(),
+                principal: "agent:rogue".into(),
+                capability: CAP_AUTHORITY_ADMIN.into(),
+                scope: "site:home".into(),
+                state: GrantLifecycleState::Active,
+                granted_at: TimestampNs(130),
+                expires_at: TimestampNs(900),
+            },
+            &auth(CAP_AUTHORITY_ADMIN, 6)?,
+            TimestampNs(131),
+            &mut audit,
+            corr("span:overwrite-grant")?,
+        ),
+        Err(ConfigError::InvalidField {
+            field: "grant_id",
+            ..
+        })
+    ));
+
+    // 5. Revoking a device without bumping anti-rollback floor and then rolling back MUST keep
+    //    the device tombstoned WITH revoked_at set AND keep its exclusive secret_ref revoked!
+    mgr.revoke_device(
+        "cam:front-porch",
+        &auth(CAP_DEVICE_ENROLL, 7)?,
+        false,
+        TimestampNs(140),
+        &mut audit,
+        corr("span:revoke-no-floor")?,
+    )?;
+    // Re-revoking an already-revoked device MUST fail closed (cannot rewrite revoked_at).
+    assert!(matches!(
+        mgr.revoke_device(
+            "cam:front-porch",
+            &auth(CAP_DEVICE_ENROLL, 7)?,
+            false,
+            TimestampNs(145),
+            &mut audit,
+            corr("span:rerevoke-dev")?,
+        ),
+        Err(ConfigError::InvalidField {
+            field: "device_id",
+            ..
+        })
+    ));
+    mgr.rollback_to_previous(
+        OperationId::parse("op:rb-after-dev-revoke")?,
+        &auth(CAP_CONFIG_ROLLBACK, 8)?,
+        TimestampNs(150),
+        &mut audit,
+        corr("span:rb-after-dev-revoke")?,
+    )?;
+    let dev = &mgr.active().devices["cam:front-porch"];
+    assert_eq!(dev.state, EnrollmentState::Revoked);
+    assert!(dev.revoked_at.is_some());
+    assert!(mgr.active().secret_refs["cam-front-rtsp"].revoked);
+    mgr.active().validate()?;
+    AppendOnlyAuditLog::verify_chain(audit.records())?;
+    Ok(())
+}

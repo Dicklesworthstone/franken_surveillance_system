@@ -55,6 +55,10 @@ pub const MAX_SECRET_REFS: usize = 512;
 pub const MAX_CAPABILITY_GRANTS: usize = 512;
 /// Hard upper bound on retained rollback generations.
 pub const MAX_CONFIG_ROLLBACK_DEPTH: usize = 32;
+/// Hard upper bound on concurrently retained dry-run migration plans.
+pub const MAX_PREPARED_MIGRATION_PLANS: usize = 64;
+/// Hard upper bound on retained applied operation idempotency records.
+pub const MAX_APPLIED_OPERATIONS: usize = 4096;
 /// Hard upper bound on label byte length.
 pub const MAX_CONFIG_LABEL_BYTES: usize = 128;
 
@@ -153,10 +157,19 @@ pub struct SecretRef {
 }
 
 impl SecretRef {
-    /// Validates bounds and ensures ZERO plaintext credentials appear in any field.
+    /// Validates bounds, forbids `"latest"` aliases, and ensures ZERO plaintext credentials appear
+    /// in any field.
     pub fn validate(&self) -> Result<(), ConfigError> {
         validate_safe_label("secret_ref.vault_namespace", &self.vault_namespace)?;
+        if contains_latest_alias(&self.vault_namespace) {
+            return Err(ConfigError::ForbiddenLatestAlias(
+                self.vault_namespace.clone(),
+            ));
+        }
         validate_safe_label("secret_ref.key_id", &self.key_id)?;
+        if contains_latest_alias(&self.key_id) {
+            return Err(ConfigError::ForbiddenLatestAlias(self.key_id.clone()));
+        }
         if self.version_pin == 0 {
             return Err(ConfigError::InvalidField {
                 field: "secret_ref.version_pin",
@@ -457,12 +470,7 @@ impl ConfigGenerationSpec {
             ));
         }
         validate_safe_label("generation_id", &self.generation_id)?;
-        if self
-            .generation_id
-            .to_ascii_lowercase()
-            .split([':', '/', '-', '_', '.'])
-            .any(|tok| tok == "latest")
-        {
+        if contains_latest_alias(&self.generation_id) {
             return Err(ConfigError::ForbiddenLatestAlias(
                 self.generation_id.clone(),
             ));
@@ -718,6 +726,12 @@ impl fmt::Display for ConfigError {
 
 impl std::error::Error for ConfigError {}
 
+fn contains_latest_alias(val: &str) -> bool {
+    val.to_ascii_lowercase()
+        .split([':', '/', '-', '_', '.'])
+        .any(|tok| tok == "latest")
+}
+
 fn validate_safe_label(field: &'static str, val: &str) -> Result<(), ConfigError> {
     if val.trim().is_empty() {
         return Err(ConfigError::InvalidField {
@@ -810,6 +824,12 @@ impl MigrationPlan {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum AppliedOperationKind {
+    ApplyMigration(ContentDigest),
+    Rollback,
+}
+
 /// Deterministic manager governing versioned config generations, dry-run migrations,
 /// atomic rollback, device enrollment/revocation, capability grant/revocation, and
 /// fail-closed audit logging.
@@ -820,7 +840,7 @@ pub struct ConfigLifecycleManager {
     activation_epoch: u64,
     rollback_stack: Vec<ConfigGenerationSpec>,
     prepared_plans: BTreeMap<ContentDigest, MigrationPlan>,
-    applied_operations: BTreeMap<OperationId, ContentDigest>,
+    applied_operations: BTreeMap<OperationId, (AppliedOperationKind, ContentDigest)>,
     min_allowed_sequence_order: u64,
     highest_lease_fence: u64,
     revoked_device_tombstones: BTreeSet<String>,
@@ -1031,13 +1051,21 @@ impl ConfigLifecycleManager {
             planned_at: now,
             plan_digest,
         };
-        self.record_lease_fence(authority);
+        if !self.prepared_plans.contains_key(&plan_digest)
+            && self.prepared_plans.len() >= MAX_PREPARED_MIGRATION_PLANS
+        {
+            return Err(ConfigError::CapacityExceeded {
+                bound: "MAX_PREPARED_MIGRATION_PLANS",
+                limit: MAX_PREPARED_MIGRATION_PLANS,
+            });
+        }
         self.prepared_plans.insert(plan_digest, plan.clone());
         Ok(plan)
     }
 
     /// Phase 2 (witnessed commit): idempotently applies a prepared [`MigrationPlan`] after
-    /// checking cancellation, resource pressure, exact source anchor, and fail-closed audit logging.
+    /// checking authority, cancellation, resource pressure, exact source anchor, and fail-closed
+    /// audit logging.
     #[allow(clippy::too_many_arguments)]
     pub fn apply_migration(
         &mut self,
@@ -1050,15 +1078,28 @@ impl ConfigLifecycleManager {
         audit: &mut AppendOnlyAuditLog,
         correlation: CorrelationContext,
     ) -> Result<ContentDigest, ConfigError> {
-        if let Some(&already) = self.applied_operations.get(&operation_id) {
+        self.check_authority(authority, CAP_CONFIG_MIGRATE)?;
+        if let Some(&(kind, already)) = self.applied_operations.get(&operation_id) {
+            if kind != AppliedOperationKind::ApplyMigration(plan_digest) {
+                return Err(ConfigError::InvalidField {
+                    field: "operation_id",
+                    detail: "operation_id already committed for a different migration or operation"
+                        .to_owned(),
+                });
+            }
             return Ok(already);
         }
-        self.check_authority(authority, CAP_CONFIG_MIGRATE)?;
         if cancelled {
             return Err(ConfigError::Cancelled("apply_migration"));
         }
         if matches!(pressure, ResourcePressure::Critical) {
             return Err(ConfigError::PressureRefused(pressure));
+        }
+        if self.applied_operations.len() >= MAX_APPLIED_OPERATIONS {
+            return Err(ConfigError::CapacityExceeded {
+                bound: "MAX_APPLIED_OPERATIONS",
+                limit: MAX_APPLIED_OPERATIONS,
+            });
         }
         let Some(plan) = self.prepared_plans.get(&plan_digest).cloned() else {
             return Err(ConfigError::UnknownMigrationPlan(plan_digest));
@@ -1097,15 +1138,21 @@ impl ConfigLifecycleManager {
 
         self.record_lease_fence(authority);
         self.commit_active(plan.target_spec, plan.target_digest);
-        self.applied_operations
-            .insert(operation_id, plan.target_digest);
+        self.applied_operations.insert(
+            operation_id,
+            (
+                AppliedOperationKind::ApplyMigration(plan_digest),
+                plan.target_digest,
+            ),
+        );
         self.prepared_plans.remove(&plan_digest);
         Ok(plan.target_digest)
     }
 
     /// Rolls back atomically to the most recently displaced healthy config generation.
     /// Remains admissible even under `ResourcePressure::Critical` (emergency recovery),
-    /// while still enforcing anti-rollback floor, tombstone preservation, and audit logging.
+    /// while still enforcing authority, anti-rollback floor, tombstone preservation, and audit
+    /// logging.
     pub fn rollback_to_previous(
         &mut self,
         operation_id: OperationId,
@@ -1114,10 +1161,23 @@ impl ConfigLifecycleManager {
         audit: &mut AppendOnlyAuditLog,
         correlation: CorrelationContext,
     ) -> Result<ContentDigest, ConfigError> {
-        if let Some(&already) = self.applied_operations.get(&operation_id) {
+        self.check_authority(authority, CAP_CONFIG_ROLLBACK)?;
+        if let Some(&(kind, already)) = self.applied_operations.get(&operation_id) {
+            if kind != AppliedOperationKind::Rollback {
+                return Err(ConfigError::InvalidField {
+                    field: "operation_id",
+                    detail: "operation_id already committed for a non-rollback operation"
+                        .to_owned(),
+                });
+            }
             return Ok(already);
         }
-        self.check_authority(authority, CAP_CONFIG_ROLLBACK)?;
+        if self.applied_operations.len() >= MAX_APPLIED_OPERATIONS {
+            return Err(ConfigError::CapacityExceeded {
+                bound: "MAX_APPLIED_OPERATIONS",
+                limit: MAX_APPLIED_OPERATIONS,
+            });
+        }
         let Some(mut prev) = self.rollback_stack.last().cloned() else {
             return Err(ConfigError::NoRollbackTarget);
         };
@@ -1131,6 +1191,24 @@ impl ConfigLifecycleManager {
         for id in &self.revoked_device_tombstones {
             if let Some(dev) = prev.devices.get_mut(id) {
                 dev.state = EnrollmentState::Revoked;
+                if dev.revoked_at.is_none() {
+                    dev.revoked_at = Some(TimestampNs(now.0.max(dev.enrolled_at.0)));
+                }
+            }
+        }
+        // Keep secret_refs exclusively owned by revoked devices tombstoned across rollback.
+        let active_secret_keys: BTreeSet<String> = prev
+            .devices
+            .values()
+            .filter(|d| d.state == EnrollmentState::Enrolled)
+            .map(|d| d.secret_ref_key.clone())
+            .collect();
+        for id in &self.revoked_device_tombstones {
+            if let Some(dev) = prev.devices.get(id)
+                && !active_secret_keys.contains(&dev.secret_ref_key)
+                && let Some(sref) = prev.secret_refs.get_mut(&dev.secret_ref_key)
+            {
+                sref.revoked = true;
             }
         }
         for id in &self.revoked_grant_tombstones {
@@ -1138,6 +1216,7 @@ impl ConfigLifecycleManager {
                 grant.state = GrantLifecycleState::Revoked;
             }
         }
+        prev.validate()?;
         let target_digest = prev.generation_digest();
         audit
             .append_consequential(AuditAppendParams {
@@ -1159,7 +1238,10 @@ impl ConfigLifecycleManager {
         self.active = prev;
         self.active_digest = target_digest;
         self.activation_epoch = self.activation_epoch.saturating_add(1);
-        self.applied_operations.insert(operation_id, target_digest);
+        self.applied_operations.insert(
+            operation_id,
+            (AppliedOperationKind::Rollback, target_digest),
+        );
         Ok(target_digest)
     }
 
@@ -1180,8 +1262,20 @@ impl ConfigLifecycleManager {
                 id: proof.device_id,
             });
         }
+        if self.active.devices.contains_key(&proof.device_id) {
+            return Err(ConfigError::InvalidField {
+                field: "device_id",
+                detail: format!("device '{}' is already enrolled", proof.device_id),
+            });
+        }
         let mut next = self.active.clone();
-        next.sequence_order = next.sequence_order.saturating_add(1);
+        next.sequence_order =
+            next.sequence_order
+                .checked_add(1)
+                .ok_or(ConfigError::CapacityExceeded {
+                    bound: "sequence_order_u64",
+                    limit: usize::MAX,
+                })?;
         next.generation_id = format!("cfg:gen-{}", next.sequence_order);
         next.devices.insert(
             proof.device_id.clone(),
@@ -1237,13 +1331,25 @@ impl ConfigLifecycleManager {
                 detail: format!("unknown device '{device_id}'"),
             });
         };
+        if dev.state == EnrollmentState::Revoked {
+            return Err(ConfigError::InvalidField {
+                field: "device_id",
+                detail: format!("device '{device_id}' is already revoked"),
+            });
+        }
         dev.state = EnrollmentState::Revoked;
         dev.revoked_at = Some(now);
         let secret_key = dev.secret_ref_key.clone();
         if let Some(sref) = next.secret_refs.get_mut(&secret_key) {
             sref.revoked = true;
         }
-        next.sequence_order = next.sequence_order.saturating_add(1);
+        next.sequence_order =
+            next.sequence_order
+                .checked_add(1)
+                .ok_or(ConfigError::CapacityExceeded {
+                    bound: "sequence_order_u64",
+                    limit: usize::MAX,
+                })?;
         next.generation_id = format!("cfg:gen-{}", next.sequence_order);
         next.validate()?;
         let digest = next.generation_digest();
@@ -1279,14 +1385,32 @@ impl ConfigLifecycleManager {
     ) -> Result<ContentDigest, ConfigError> {
         self.check_authority(authority, CAP_AUTHORITY_ADMIN)?;
         grant.validate()?;
+        if grant.state != GrantLifecycleState::Active {
+            return Err(ConfigError::InvalidField {
+                field: "grant.state",
+                detail: "new capability grant must start in Active state".to_owned(),
+            });
+        }
         if self.revoked_grant_tombstones.contains(&grant.grant_id) {
             return Err(ConfigError::TombstoneResurrectionRefused {
                 kind: "grant",
                 id: grant.grant_id,
             });
         }
+        if self.active.capability_grants.contains_key(&grant.grant_id) {
+            return Err(ConfigError::InvalidField {
+                field: "grant_id",
+                detail: format!("grant '{}' already exists", grant.grant_id),
+            });
+        }
         let mut next = self.active.clone();
-        next.sequence_order = next.sequence_order.saturating_add(1);
+        next.sequence_order =
+            next.sequence_order
+                .checked_add(1)
+                .ok_or(ConfigError::CapacityExceeded {
+                    bound: "sequence_order_u64",
+                    limit: usize::MAX,
+                })?;
         next.generation_id = format!("cfg:gen-{}", next.sequence_order);
         let gid = grant.grant_id.clone();
         next.capability_grants.insert(gid.clone(), grant);
@@ -1327,8 +1451,20 @@ impl ConfigLifecycleManager {
                 detail: format!("unknown grant '{grant_id}'"),
             });
         };
+        if grant.state == GrantLifecycleState::Revoked {
+            return Err(ConfigError::InvalidField {
+                field: "grant_id",
+                detail: format!("grant '{grant_id}' is already revoked"),
+            });
+        }
         grant.state = GrantLifecycleState::Revoked;
-        next.sequence_order = next.sequence_order.saturating_add(1);
+        next.sequence_order =
+            next.sequence_order
+                .checked_add(1)
+                .ok_or(ConfigError::CapacityExceeded {
+                    bound: "sequence_order_u64",
+                    limit: usize::MAX,
+                })?;
         next.generation_id = format!("cfg:gen-{}", next.sequence_order);
         next.validate()?;
         let digest = next.generation_digest();

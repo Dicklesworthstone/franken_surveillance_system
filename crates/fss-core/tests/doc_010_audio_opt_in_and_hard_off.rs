@@ -980,5 +980,76 @@ fn doc_010_regression_replay_authority_hard_off_checkpoint_and_mp4_audio_boxes()
             Some((id.to_owned(), Some(DetectedAudioSignature::IsoBmffAudioBox)))
         );
     }
+
+    // 6. HardwareFaultNotObservable MUST still enforce stage policy, capability grants, and grant
+    //    expiry so unauthorized callers cannot advance sequence state during a mic fault.
+    let fault_policy = opt_in_policy(AudioStageCapabilities {
+        acquisition: true,
+        ..AudioStageCapabilities::all_off()
+    });
+    let mut fault_eng = AudioGovernanceEngine::new(fault_policy.clone(), Generation(1))?;
+    let _ = fault_eng.record_hardware_fault();
+    assert_eq!(fault_eng.mode(), AudioMode::HardwareFaultNotObservable);
+
+    let acq_req = stage_request(
+        1,
+        9101,
+        1_000_000,
+        AudioCapabilityStage::Acquisition,
+        AudioArtifactRole::SourceAudioCustody,
+        0,
+        MediaDegradationRung::Rung0Nominal,
+        false,
+    );
+    assert!(matches!(
+        fault_eng.evaluate_stage(&video_only, &acq_req, || Generation(1), || false),
+        Err(AudioGovernanceError::Unauthorized {
+            stage: AudioCapabilityStage::Acquisition,
+            ..
+        })
+    ));
+    let export_req = stage_request(
+        1,
+        9102,
+        1_000_000,
+        AudioCapabilityStage::Export,
+        AudioArtifactRole::RedactedExportAudio,
+        0,
+        MediaDegradationRung::Rung0Nominal,
+        false,
+    );
+    assert_eq!(
+        fault_eng.evaluate_stage(&auth_a, &export_req, || Generation(1), || false),
+        Err(AudioGovernanceError::StageNotEnabledInPolicy {
+            stage: AudioCapabilityStage::Export
+        })
+    );
+    let mut expired_acq = acq_req.clone();
+    expired_acq.observed_at_ns = TimestampNs(20_000_000_000);
+    assert_eq!(
+        fault_eng.evaluate_stage(&auth_a, &expired_acq, || Generation(1), || false),
+        Err(AudioGovernanceError::GrantExpired)
+    );
+    // Authorized unexpired caller still receives HardwareFaultVideoPreserved at seq=1 (proving
+    // unauthorized calls above did not advance last_sequence).
+    let fault_ok = fault_eng.evaluate_stage(&auth_a, &acq_req, || Generation(1), || false)?;
+    assert_eq!(
+        fault_ok.outcome,
+        AudioStageOutcome::HardwareFaultVideoPreserved
+    );
+
+    // 7. Crafted checkpoint with duplicate idempotency keys fails closed on both decode and resume.
+    let mut dup_cp = fault_eng.checkpoint();
+    if let Some(first) = dup_cp.idempotency_entries.first().copied() {
+        dup_cp.idempotency_entries.push(first);
+    }
+    assert_eq!(
+        AudioGovernanceCheckpoint::decode_canonical(&dup_cp.encode_canonical()),
+        Err(AudioGovernanceError::CorruptCheckpoint)
+    );
+    assert!(matches!(
+        AudioGovernanceEngine::resume_from_checkpoint(fault_policy, &dup_cp),
+        Err(AudioGovernanceError::CorruptCheckpoint)
+    ));
     Ok(())
 }

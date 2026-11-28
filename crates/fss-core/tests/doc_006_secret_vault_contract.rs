@@ -536,3 +536,192 @@ fn doc_006_cross_vault_lease_replay_and_backdated_clock_fail_closed() -> TestRes
     ));
     Ok(())
 }
+
+#[test]
+fn doc_006_same_namespace_cross_vault_replay_fail_closed_denial_audit_and_expiry_pruning()
+-> TestResult {
+    // 1. Two distinct vaults with the EXACT same namespace, slot, and lease_id=1 MUST NOT accept
+    //    each other's leases even if vault_a revoked its own lease while vault_b's lease is live.
+    let mut vault_a = SecretProviderVault::new(
+        "vault:shared-ns",
+        SecretProviderKind::HardwareSecurityModule,
+        DeploymentProfile::HardenedAirGapped,
+    )?;
+    let mut vault_b = SecretProviderVault::new(
+        "vault:shared-ns",
+        SecretProviderKind::HardwareSecurityModule,
+        DeploymentProfile::HardenedAirGapped,
+    )?;
+    let mut audit = AppendOnlyAuditLog::new(64)?;
+    let rot_auth = EffectAuthority::new("operator:owner", CAP_SECRET_ROTATE, Some(1))?;
+    let rev_auth = EffectAuthority::new("operator:owner", CAP_SECRET_REVOKE, Some(1))?;
+    let cam_auth = EffectAuthority::new("svc:rtsp", "CAP-ADAPTER-RTSP-CRED-001", Some(1))?;
+    let bad_auth = EffectAuthority::new("agent:reader", "CAP-AGENT-QUERY-001", Some(1))?;
+
+    for (vault, mat) in [
+        (&mut vault_a, b"secret-vault-a-only".to_vec()),
+        (&mut vault_b, b"secret-vault-b-only".to_vec()),
+    ] {
+        vault.register_secret(
+            RegisterSecretParams {
+                key_id: "cam-shared".to_owned(),
+                required_capability: "CAP-ADAPTER-RTSP-CRED-001".to_owned(),
+                allowed_adapter_id: "adapter:rtsp-shared".to_owned(),
+                policy_digest: ContentDigest::sha256(b"pol:shared"),
+                material: ZeroizingSecretMaterial::new(mat)?,
+            },
+            &rot_auth,
+            &corr("reg-same-ns")?,
+            &mut audit,
+            TimestampNs(10),
+        )?;
+    }
+
+    let lease_a = vault_a.borrow_for_capability(
+        &BorrowSecretParams {
+            key_id: "cam-shared".to_owned(),
+            version_pin: 1,
+            adapter_id: "adapter:rtsp-shared".to_owned(),
+            lease_ttl_ns: 1_000,
+            now: TimestampNs(100),
+            pressure: ResourcePressure::Nominal,
+            cancelled: false,
+        },
+        &cam_auth,
+        &corr("borrow-same-a")?,
+        &mut audit,
+    )?;
+    let _lease_b = vault_b.borrow_for_capability(
+        &BorrowSecretParams {
+            key_id: "cam-shared".to_owned(),
+            version_pin: 1,
+            adapter_id: "adapter:rtsp-shared".to_owned(),
+            lease_ttl_ns: 1_000,
+            now: TimestampNs(100),
+            pressure: ResourcePressure::Nominal,
+            cancelled: false,
+        },
+        &cam_auth,
+        &corr("borrow-same-b")?,
+        &mut audit,
+    )?;
+
+    vault_a.revoke_secret(
+        "cam-shared",
+        1,
+        &rev_auth,
+        &corr("rev-same-a")?,
+        &mut audit,
+        TimestampNs(150),
+    )?;
+    assert_eq!(
+        lease_a.use_material(&vault_b, TimestampNs(200), |b| b.len()),
+        Err(SecretVaultError::LeaseInvalidated { lease_id: 1 })
+    );
+
+    // 2. Unauthorized rotate_secret and revoke_secret MUST append denial audit records, and all
+    //    denial paths MUST fail closed with AuditFailClosed when the audit sink is unavailable.
+    let before_denials = audit.records().len();
+    assert!(matches!(
+        vault_b.rotate_secret(
+            "cam-shared",
+            ZeroizingSecretMaterial::new(b"unauth-rot-mat".to_vec())?,
+            &bad_auth,
+            &corr("unauth-rot")?,
+            &mut audit,
+            TimestampNs(210),
+        ),
+        Err(SecretVaultError::Unauthorized { .. })
+    ));
+    assert!(matches!(
+        vault_b.revoke_secret(
+            "cam-shared",
+            1,
+            &bad_auth,
+            &corr("unauth-rev")?,
+            &mut audit,
+            TimestampNs(220),
+        ),
+        Err(SecretVaultError::Unauthorized { .. })
+    ));
+    assert_eq!(audit.records().len(), before_denials + 2);
+
+    audit.set_sink_state(AuditSinkState::Unavailable {
+        reason: "audit storage offline".to_owned(),
+    });
+    assert!(matches!(
+        vault_b.borrow_for_capability(
+            &BorrowSecretParams {
+                key_id: "cam-shared".to_owned(),
+                version_pin: 1,
+                adapter_id: "adapter:wrong".to_owned(),
+                lease_ttl_ns: 1_000,
+                now: TimestampNs(230),
+                pressure: ResourcePressure::Nominal,
+                cancelled: false,
+            },
+            &cam_auth,
+            &corr("audit-fail-deny-borrow")?,
+            &mut audit,
+        ),
+        Err(SecretVaultError::AuditFailClosed(_))
+    ));
+    assert!(matches!(
+        vault_b.rotate_secret(
+            "cam-shared",
+            ZeroizingSecretMaterial::new(b"unauth-rot-mat-2".to_vec())?,
+            &bad_auth,
+            &corr("audit-fail-deny-rot")?,
+            &mut audit,
+            TimestampNs(231),
+        ),
+        Err(SecretVaultError::AuditFailClosed(_))
+    ));
+    assert!(matches!(
+        vault_b.revoke_secret(
+            "cam-shared",
+            1,
+            &bad_auth,
+            &corr("audit-fail-deny-rev")?,
+            &mut audit,
+            TimestampNs(232),
+        ),
+        Err(SecretVaultError::AuditFailClosed(_))
+    ));
+    audit.set_sink_state(AuditSinkState::Healthy);
+
+    // 3. Timestamp overflow on now + lease_ttl_ns MUST fail with InvalidLeaseTtl BEFORE auditing.
+    let before_overflow = audit.records().len();
+    assert!(matches!(
+        vault_b.borrow_for_capability(
+            &BorrowSecretParams {
+                key_id: "cam-shared".to_owned(),
+                version_pin: 1,
+                adapter_id: "adapter:rtsp-shared".to_owned(),
+                lease_ttl_ns: 100,
+                now: TimestampNs(i128::MAX - 10),
+                pressure: ResourcePressure::Nominal,
+                cancelled: false,
+            },
+            &cam_auth,
+            &corr("ttl-ts-overflow")?,
+            &mut audit,
+        ),
+        Err(SecretVaultError::InvalidLeaseTtl)
+    ));
+    assert_eq!(audit.records().len(), before_overflow);
+
+    // 4. Expired leases (vault_b's lease_id=1 expired at TimestampNs(1_100)) MUST be pruned
+    //    and NOT counted as active invalidated leases on a later rotation.
+    let (_, rot_rec) = vault_b.rotate_secret(
+        "cam-shared",
+        ZeroizingSecretMaterial::new(b"secret-vault-b-v2".to_vec())?,
+        &rot_auth,
+        &corr("rot-after-expiry")?,
+        &mut audit,
+        TimestampNs(2_000),
+    )?;
+    assert_eq!(rot_rec.invalidated_lease_count, 0);
+    assert!(AppendOnlyAuditLog::verify_chain(audit.records()).is_ok());
+    Ok(())
+}

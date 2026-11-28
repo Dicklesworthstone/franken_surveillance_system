@@ -24,6 +24,7 @@
 use core::sync::atomic::{Ordering, compiler_fence};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::Arc;
 
 use crate::config_lifecycle::{DeploymentProfile, SecretRef};
 use crate::effect::EffectAuthority;
@@ -51,6 +52,9 @@ pub const MAX_VAULT_SLOTS: usize = 512;
 
 /// Hard upper bound on retained versions (including tombstones) per slot.
 pub const MAX_VERSIONS_PER_SLOT: usize = 64;
+
+/// Hard upper bound on concurrently tracked live leases per vault instance.
+pub const MAX_LIVE_LEASES: usize = 4096;
 
 /// Hard upper bound on a single secret payload size in bytes (16 KiB).
 pub const MAX_SECRET_MATERIAL_BYTES: usize = 16 * 1024;
@@ -240,12 +244,14 @@ pub struct SecretLease {
     pub principal: String,
     /// Audit receipt sealing this borrow event.
     pub access_receipt: SecretAccessReceipt,
+    vault_binding: Arc<()>,
     material: ZeroizingSecretMaterial,
 }
 
 impl SecretLease {
     /// Borrows the secret bytes ONLY if `issued_at <= now < expires_at` and the exact owning vault
-    /// confirms the lease ID, handle digest, and active slot version remain live.
+    /// confirms the lease ID, vault instance binding, handle digest, and active slot version
+    /// remain live.
     pub fn use_material<R>(
         &self,
         vault: &SecretProviderVault,
@@ -259,7 +265,7 @@ impl SecretLease {
                 observed_at: now,
             });
         }
-        vault.verify_lease_live(self.lease_id, &self.handle)?;
+        vault.verify_lease_live(self.lease_id, &self.vault_binding, &self.handle)?;
         Ok(self.material.with_bytes(f))
     }
 }
@@ -571,12 +577,13 @@ pub struct BorrowSecretParams {
 
 /// Deterministic, fail-closed, audit-enforcing secret provider vault (`DOC-006`).
 pub struct SecretProviderVault {
+    vault_binding: Arc<()>,
     vault_namespace: String,
     provider_kind: SecretProviderKind,
     profile: DeploymentProfile,
     slots: BTreeMap<String, SecretSlot>,
     next_lease_id: u64,
-    live_leases: BTreeMap<u64, (String, u64)>,
+    live_leases: BTreeMap<u64, (String, u64, TimestampNs)>,
 }
 
 impl SecretProviderVault {
@@ -595,6 +602,7 @@ impl SecretProviderVault {
             });
         }
         Ok(Self {
+            vault_binding: Arc::new(()),
             vault_namespace,
             provider_kind,
             profile,
@@ -629,7 +637,7 @@ impl SecretProviderVault {
         validate_vault_label("required_capability", &params.required_capability)?;
         validate_vault_label("allowed_adapter_id", &params.allowed_adapter_id)?;
         if authority.capability != CAP_SECRET_ROTATE {
-            let _ = self.record_audit(
+            self.record_audit(
                 audit,
                 AuditEvent {
                     now,
@@ -640,7 +648,7 @@ impl SecretProviderVault {
                     target_digest: ContentDigest::sha256(params.key_id.as_bytes()),
                     detail: "secret registration refused: missing CAP-SECRET-ROTATE-001",
                 },
-            );
+            )?;
             return Err(SecretVaultError::Unauthorized {
                 reason: "requires CAP-SECRET-ROTATE-001",
             });
@@ -730,6 +738,12 @@ impl SecretProviderVault {
         if params.lease_ttl_ns <= 0 || params.lease_ttl_ns > MAX_SECRET_LEASE_TTL_NS {
             return Err(SecretVaultError::InvalidLeaseTtl);
         }
+        let expires_at = params
+            .now
+            .0
+            .checked_add(params.lease_ttl_ns)
+            .map(TimestampNs)
+            .ok_or(SecretVaultError::InvalidLeaseTtl)?;
         let slot = self
             .slots
             .get(&params.key_id)
@@ -742,7 +756,7 @@ impl SecretProviderVault {
         let handle_digest = handle.handle_digest();
 
         if handle.state == SecretVersionState::RevokedTombstone {
-            let _ = self.record_audit(
+            self.record_audit(
                 audit,
                 AuditEvent {
                     now: params.now,
@@ -756,13 +770,13 @@ impl SecretProviderVault {
                         params.key_id, params.version_pin
                     ),
                 },
-            );
+            )?;
             return Err(SecretVaultError::Revoked {
                 version: params.version_pin,
             });
         }
         if params.version_pin != slot.active_version || handle.state != SecretVersionState::Active {
-            let _ = self.record_audit(
+            self.record_audit(
                 audit,
                 AuditEvent {
                     now: params.now,
@@ -776,14 +790,14 @@ impl SecretProviderVault {
                         params.key_id, params.version_pin
                     ),
                 },
-            );
+            )?;
             return Err(SecretVaultError::StaleVersion {
                 requested: params.version_pin,
                 active: slot.active_version,
             });
         }
         if authority.capability != handle.required_capability {
-            let _ = self.record_audit(
+            self.record_audit(
                 audit,
                 AuditEvent {
                     now: params.now,
@@ -794,13 +808,13 @@ impl SecretProviderVault {
                     target_digest: handle_digest,
                     detail: &format!("borrow refused: capability mismatch for {}", params.key_id),
                 },
-            );
+            )?;
             return Err(SecretVaultError::Unauthorized {
                 reason: "capability does not match secret slot scope",
             });
         }
         if params.adapter_id != handle.allowed_adapter_id {
-            let _ = self.record_audit(
+            self.record_audit(
                 audit,
                 AuditEvent {
                     now: params.now,
@@ -814,7 +828,7 @@ impl SecretProviderVault {
                         params.key_id
                     ),
                 },
-            );
+            )?;
             return Err(SecretVaultError::Unauthorized {
                 reason: "adapter_id does not match secret slot binding",
             });
@@ -823,6 +837,11 @@ impl SecretProviderVault {
         let material = stored.material.clone().ok_or(SecretVaultError::Revoked {
             version: params.version_pin,
         })?;
+
+        self.prune_expired_leases(params.now);
+        if self.live_leases.len() >= MAX_LIVE_LEASES {
+            return Err(SecretVaultError::CapacityExceeded("live_leases"));
+        }
 
         let lease_id = self.next_lease_id;
         let next_lease_id = lease_id
@@ -846,8 +865,10 @@ impl SecretProviderVault {
         )?;
 
         self.next_lease_id = next_lease_id;
-        self.live_leases
-            .insert(lease_id, (params.key_id.clone(), params.version_pin));
+        self.live_leases.insert(
+            lease_id,
+            (params.key_id.clone(), params.version_pin, expires_at),
+        );
 
         let access_receipt = seal_access_receipt(SecretAccessReceipt {
             handle_digest,
@@ -867,9 +888,10 @@ impl SecretProviderVault {
             handle,
             lease_id,
             issued_at: params.now,
-            expires_at: TimestampNs(params.now.0.saturating_add(params.lease_ttl_ns)),
+            expires_at,
             principal: authority.principal.clone(),
             access_receipt,
+            vault_binding: Arc::clone(&self.vault_binding),
             material,
         })
     }
@@ -886,6 +908,18 @@ impl SecretProviderVault {
         now: TimestampNs,
     ) -> Result<(SecretHandle, SecretRotationReceipt), SecretVaultError> {
         if authority.capability != CAP_SECRET_ROTATE {
+            self.record_audit(
+                audit,
+                AuditEvent {
+                    now,
+                    correlation,
+                    authority,
+                    action: AuditActionKind::AccessDenial,
+                    outcome: AuditOutcome::Denied,
+                    target_digest: ContentDigest::sha256(key_id.as_bytes()),
+                    detail: "secret rotation refused: missing CAP-SECRET-ROTATE-001",
+                },
+            )?;
             return Err(SecretVaultError::Unauthorized {
                 reason: "requires CAP-SECRET-ROTATE-001",
             });
@@ -954,7 +988,7 @@ impl SecretProviderVault {
         );
         slot_mut.active_version = next_ver;
 
-        let invalidated = self.invalidate_leases_for(key_id, prior_ver);
+        let invalidated = self.invalidate_leases_for(key_id, prior_ver, now);
         let receipt = seal_rotation_receipt(SecretRotationReceipt {
             vault_namespace: self.vault_namespace.clone(),
             key_id: key_id.to_owned(),
@@ -981,6 +1015,18 @@ impl SecretProviderVault {
         now: TimestampNs,
     ) -> Result<SecretRotationReceipt, SecretVaultError> {
         if authority.capability != CAP_SECRET_REVOKE {
+            self.record_audit(
+                audit,
+                AuditEvent {
+                    now,
+                    correlation,
+                    authority,
+                    action: AuditActionKind::AccessDenial,
+                    outcome: AuditOutcome::Denied,
+                    target_digest: ContentDigest::sha256(key_id.as_bytes()),
+                    detail: "secret revocation refused: missing CAP-SECRET-REVOKE-001",
+                },
+            )?;
             return Err(SecretVaultError::Unauthorized {
                 reason: "requires CAP-SECRET-REVOKE-001",
             });
@@ -1015,7 +1061,7 @@ impl SecretProviderVault {
             ver.handle.state = SecretVersionState::RevokedTombstone;
             ver.material = None; // Zeroizes bytes immediately on Drop.
         }
-        let invalidated = self.invalidate_leases_for(key_id, version);
+        let invalidated = self.invalidate_leases_for(key_id, version, now);
         let receipt = seal_rotation_receipt(SecretRotationReceipt {
             vault_namespace: self.vault_namespace.clone(),
             key_id: key_id.to_owned(),
@@ -1054,12 +1100,15 @@ impl SecretProviderVault {
     fn verify_lease_live(
         &self,
         lease_id: u64,
+        vault_binding: &Arc<()>,
         handle: &SecretHandle,
     ) -> Result<(), SecretVaultError> {
-        if self.vault_namespace != handle.vault_namespace {
+        if !Arc::ptr_eq(&self.vault_binding, vault_binding)
+            || self.vault_namespace != handle.vault_namespace
+        {
             return Err(SecretVaultError::LeaseInvalidated { lease_id });
         }
-        let Some((leased_key, leased_version)) = self.live_leases.get(&lease_id) else {
+        let Some((leased_key, leased_version, _)) = self.live_leases.get(&lease_id) else {
             return Err(SecretVaultError::LeaseInvalidated { lease_id });
         };
         if leased_key != &handle.key_id || *leased_version != handle.version {
@@ -1082,11 +1131,17 @@ impl SecretProviderVault {
         Ok(())
     }
 
-    fn invalidate_leases_for(&mut self, key_id: &str, version: u64) -> usize {
+    fn prune_expired_leases(&mut self, now: TimestampNs) {
+        self.live_leases
+            .retain(|_, (_, _, expires_at)| *expires_at > now);
+    }
+
+    fn invalidate_leases_for(&mut self, key_id: &str, version: u64, now: TimestampNs) -> usize {
+        self.prune_expired_leases(now);
         let to_remove: Vec<u64> = self
             .live_leases
             .iter()
-            .filter(|(_, (k, v))| k == key_id && *v == version)
+            .filter(|(_, (k, v, _))| k == key_id && *v == version)
             .map(|(id, _)| *id)
             .collect();
         let count = to_remove.len();

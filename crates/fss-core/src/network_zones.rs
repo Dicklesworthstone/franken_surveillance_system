@@ -426,7 +426,17 @@ impl NetworkZonePolicy {
             return Err(NetworkZoneError::MetadataOrBlockedIpDenied);
         }
 
-        // 3. Quarantined zone denial.
+        // 3. Quarantined zone denial (blocks both quarantined callers and quarantined targets).
+        if self.quarantined_zones.contains(&req.caller_zone) {
+            self.record_decision_audit(
+                audit,
+                req,
+                authority,
+                AuditOutcome::Denied,
+                "denied: caller network zone is quarantined",
+            )?;
+            return Err(NetworkZoneError::ZoneQuarantined(req.caller_zone));
+        }
         if self.quarantined_zones.contains(&req.target_zone) {
             self.record_decision_audit(
                 audit,
@@ -438,8 +448,11 @@ impl NetworkZonePolicy {
             return Err(NetworkZoneError::ZoneQuarantined(req.target_zone));
         }
 
-        // 4. Anti-exfiltration hard clamp on Model zone (`RISK-026`).
-        if req.target_zone == NetworkZone::Model && !req.resolved_ip.is_loopback() {
+        // 4. Anti-exfiltration hard clamp on Model zone (`RISK-026`): neither Model callers nor
+        //    Model targets may ever egress beyond local loopback.
+        if (req.caller_zone == NetworkZone::Model || req.target_zone == NetworkZone::Model)
+            && !req.resolved_ip.is_loopback()
+        {
             self.record_decision_audit(
                 audit,
                 req,
@@ -450,11 +463,11 @@ impl NetworkZonePolicy {
             return Err(NetworkZoneError::ModelZoneRemoteEgressForbidden);
         }
 
-        // 5. Compromise containment (`RISK-030`): `VendorLab` or `Source` callers can NEVER
-        //    traverse into core zones (`Operator`, `Archive`, `Notification`, `Model`, `Update`).
+        // 5. Compromise containment (`RISK-030`): `VendorLab`, `Source`, and `Model` callers can
+        //    NEVER traverse laterally into another zone.
         if matches!(
             req.caller_zone,
-            NetworkZone::VendorLab | NetworkZone::Source
+            NetworkZone::VendorLab | NetworkZone::Source | NetworkZone::Model
         ) && req.target_zone != req.caller_zone
         {
             self.record_decision_audit(
@@ -485,6 +498,25 @@ impl NetworkZonePolicy {
             return Err(NetworkZoneError::PlaintextPublicEgressForbidden);
         }
 
+        // 6b. Defense-in-depth air-gap enforcement at evaluation time.
+        if self.profile == DeploymentProfile::HardenedAirGapped
+            && matches!(
+                req.target_zone,
+                NetworkZone::Update | NetworkZone::Notification | NetworkZone::Archive
+            )
+            && !req.resolved_ip.is_loopback()
+            && !req.resolved_ip.is_rfc1918_private()
+        {
+            self.record_decision_audit(
+                audit,
+                req,
+                authority,
+                AuditOutcome::Denied,
+                "denied: HardenedAirGapped forbids non-local egress",
+            )?;
+            return Err(NetworkZoneError::AirGapEgressForbidden);
+        }
+
         // 7. Match an explicit allowlist rule on ALL dimensions simultaneously:
         //    zone, capability, adapter, protocol, port range, exact hostname, and resolved CIDR.
         let matched = self.rules.iter().find(|rule| {
@@ -492,6 +524,7 @@ impl NetworkZonePolicy {
                 && rule.required_capability == authority.capability
                 && rule.allowed_adapter_id == req.caller_adapter_id
                 && rule.protocol == req.protocol
+                && req.port > 0
                 && req.port >= rule.min_port
                 && req.port <= rule.max_port
                 && rule.allowed_cidr.contains(req.resolved_ip)
@@ -503,16 +536,24 @@ impl NetworkZonePolicy {
         });
 
         let Some(rule) = matched else {
-            // Distinguish DNS-rebinding (hostname matched a rule, but resolved IP escaped its CIDR!).
-            let hostname_matched_elsewhere = req.destination_hostname.as_ref().is_some_and(|h| {
+            // Distinguish DNS-rebinding (all non-IP rule dimensions matched an explicit hostname
+            // rule, and ONLY the resolved IP escaped its allowed CIDR!).
+            let hostname_ip_mismatch = req.destination_hostname.as_ref().is_some_and(|h| {
                 self.rules.iter().any(|r| {
                     r.zone == req.target_zone
+                        && r.required_capability == authority.capability
+                        && r.allowed_adapter_id == req.caller_adapter_id
+                        && r.protocol == req.protocol
+                        && req.port > 0
+                        && req.port >= r.min_port
+                        && req.port <= r.max_port
                         && r.exact_hostname
                             .as_ref()
                             .is_some_and(|rh| rh.eq_ignore_ascii_case(h))
+                        && !r.allowed_cidr.contains(req.resolved_ip)
                 })
             });
-            let err = if hostname_matched_elsewhere {
+            let err = if hostname_ip_mismatch {
                 NetworkZoneError::UndeclaredResolvedIp
             } else {
                 NetworkZoneError::DestinationNotAllowlisted

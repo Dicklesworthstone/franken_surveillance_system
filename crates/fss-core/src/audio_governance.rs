@@ -1533,11 +1533,15 @@ impl AudioGovernanceCheckpoint {
         if count > MAX_AUDIO_IDEMPOTENCY_ENTRIES {
             return Err(AudioGovernanceError::CorruptCheckpoint);
         }
+        let mut seen_keys = std::collections::BTreeSet::new();
         let mut idempotency_entries = Vec::with_capacity(count);
         for _ in 0..count {
             let key = dec
                 .u64()
                 .map_err(|_| AudioGovernanceError::CorruptCheckpoint)?;
+            if !seen_keys.insert(key) {
+                return Err(AudioGovernanceError::CorruptCheckpoint);
+            }
             let stage_code = dec
                 .u8()
                 .map_err(|_| AudioGovernanceError::CorruptCheckpoint)?;
@@ -1674,8 +1678,9 @@ impl AudioGovernanceEngine {
         {
             return Err(AudioGovernanceError::CorruptCheckpoint);
         }
-        for &(_, stage_code, _, _) in &checkpoint.idempotency_entries {
-            if AudioCapabilityStage::from_code(stage_code).is_none() {
+        let mut seen_keys = std::collections::BTreeSet::new();
+        for &(key, stage_code, _, _) in &checkpoint.idempotency_entries {
+            if !seen_keys.insert(key) || AudioCapabilityStage::from_code(stage_code).is_none() {
                 return Err(AudioGovernanceError::CorruptCheckpoint);
             }
         }
@@ -1878,8 +1883,12 @@ impl AudioGovernanceEngine {
         }
 
         // 2. SEPARATE PER-STAGE POLICY & CAPABILITY SCOPING (enforced BEFORE idempotency replay
-        //    so unauthorized or expired callers cannot hijack/replay another principal's key!).
-        if self.mode == AudioMode::ExplicitOptIn {
+        //    and also during HardwareFaultNotObservable so unauthorized or expired callers cannot
+        //    bypass authority, hijack cached keys, or advance sequence state during a mic fault!).
+        if matches!(
+            self.mode,
+            AudioMode::ExplicitOptIn | AudioMode::HardwareFaultNotObservable
+        ) {
             if !self.policy.stages.allows(request.stage) {
                 self.ops_refused = self.ops_refused.saturating_add(1);
                 return Err(AudioGovernanceError::StageNotEnabledInPolicy {

@@ -626,3 +626,163 @@ fn doc_007_cidr_supernet_struct_literal_airgap_and_hostname_bypasses_fail_closed
     }
     Ok(())
 }
+
+#[test]
+fn doc_007_model_caller_exfiltration_caller_quarantine_airgap_and_error_classification()
+-> TestResult {
+    let policy = sample_policy(DeploymentProfile::OwnerPrivateSite, 7)?;
+    let mut audit = AppendOnlyAuditLog::new(128)?;
+    let notify_auth = EffectAuthority::new("svc:alert", "CAP-NET-NOTIFY-WEBHOOK-001", Some(1))?;
+    let archive_auth = EffectAuthority::new("svc:archive", "CAP-NET-ARCHIVE-ATP-001", Some(1))?;
+
+    // 1. RISK-026: Model caller targeting an otherwise allowlisted Notification remote endpoint
+    //    MUST still be blocked with ModelZoneRemoteEgressForbidden (never bypass via target_zone).
+    assert_eq!(
+        policy.evaluate_outbound(
+            &OutboundAccessRequest {
+                expected_policy_generation: 7,
+                caller_zone: NetworkZone::Model,
+                target_zone: NetworkZone::Notification,
+                caller_adapter_id: "service:alert-relay".to_owned(),
+                protocol: TransportProtocol::HttpsTls,
+                destination_hostname: Some("alerts.owner.example".to_owned()),
+                resolved_ip: Ipv4AddrPure::new(203, 0, 113, 19),
+                port: 443,
+                correlation: corr("model-caller-exfil")?,
+                now: TimestampNs(10),
+                pressure: ResourcePressure::Nominal,
+                cancelled: false,
+            },
+            &notify_auth,
+            &mut audit,
+        ),
+        Err(NetworkZoneError::ModelZoneRemoteEgressForbidden)
+    );
+
+    // 2. RISK-030: Model caller attempting loopback lateral pivot into Operator MUST be blocked.
+    assert_eq!(
+        policy.evaluate_outbound(
+            &OutboundAccessRequest {
+                expected_policy_generation: 7,
+                caller_zone: NetworkZone::Model,
+                target_zone: NetworkZone::Operator,
+                caller_adapter_id: "service:model-runner".to_owned(),
+                protocol: TransportProtocol::HttpLocalOnly,
+                destination_hostname: Some("localhost".to_owned()),
+                resolved_ip: Ipv4AddrPure::new(127, 0, 0, 1),
+                port: 9000,
+                correlation: corr("model-pivot-op")?,
+                now: TimestampNs(11),
+                pressure: ResourcePressure::Nominal,
+                cancelled: false,
+            },
+            &notify_auth,
+            &mut audit,
+        ),
+        Err(NetworkZoneError::CrossZoneCompromiseDenied {
+            from: NetworkZone::Model,
+            to: NetworkZone::Operator,
+        })
+    );
+
+    // 3. Quarantined caller_zone MUST be blocked even when targeting an unquarantined zone.
+    let quarantined_caller = NetworkZonePolicy::seal(
+        8,
+        DeploymentProfile::OwnerPrivateSite,
+        policy.rules.clone(),
+        BTreeSet::from([NetworkZone::Notification]),
+    )?;
+    assert_eq!(
+        quarantined_caller.evaluate_outbound(
+            &OutboundAccessRequest {
+                expected_policy_generation: 8,
+                caller_zone: NetworkZone::Notification,
+                target_zone: NetworkZone::Archive,
+                caller_adapter_id: "service:atp-replicator".to_owned(),
+                protocol: TransportProtocol::AtpQuic,
+                destination_hostname: Some("vault-replica.owner.example".to_owned()),
+                resolved_ip: Ipv4AddrPure::new(198, 51, 100, 10),
+                port: 8443,
+                correlation: corr("quarantined-caller")?,
+                now: TimestampNs(12),
+                pressure: ResourcePressure::Nominal,
+                cancelled: false,
+            },
+            &archive_auth,
+            &mut audit,
+        ),
+        Err(NetworkZoneError::ZoneQuarantined(NetworkZone::Notification))
+    );
+
+    // 4. HardenedAirGapped defense-in-depth at evaluation time (even if policy fields are mutated).
+    let mut airgap_mutated = policy.clone();
+    airgap_mutated.profile = DeploymentProfile::HardenedAirGapped;
+    assert_eq!(
+        airgap_mutated.evaluate_outbound(
+            &OutboundAccessRequest {
+                expected_policy_generation: 7,
+                caller_zone: NetworkZone::Notification,
+                target_zone: NetworkZone::Notification,
+                caller_adapter_id: "service:alert-relay".to_owned(),
+                protocol: TransportProtocol::HttpsTls,
+                destination_hostname: Some("alerts.owner.example".to_owned()),
+                resolved_ip: Ipv4AddrPure::new(203, 0, 113, 19),
+                port: 443,
+                correlation: corr("airgap-runtime")?,
+                now: TimestampNs(13),
+                pressure: ResourcePressure::Nominal,
+                cancelled: false,
+            },
+            &notify_auth,
+            &mut audit,
+        ),
+        Err(NetworkZoneError::AirGapEgressForbidden)
+    );
+
+    // 5. Valid hostname + valid CIDR IP with wrong adapter or wrong port MUST classify as
+    //    DestinationNotAllowlisted rather than falsely blaming DNS rebinding (UndeclaredResolvedIp).
+    assert_eq!(
+        policy.evaluate_outbound(
+            &OutboundAccessRequest {
+                expected_policy_generation: 7,
+                caller_zone: NetworkZone::Notification,
+                target_zone: NetworkZone::Notification,
+                caller_adapter_id: "service:wrong-adapter".to_owned(),
+                protocol: TransportProtocol::HttpsTls,
+                destination_hostname: Some("alerts.owner.example".to_owned()),
+                resolved_ip: Ipv4AddrPure::new(203, 0, 113, 19),
+                port: 443,
+                correlation: corr("wrong-adapter-valid-ip")?,
+                now: TimestampNs(14),
+                pressure: ResourcePressure::Nominal,
+                cancelled: false,
+            },
+            &notify_auth,
+            &mut audit,
+        ),
+        Err(NetworkZoneError::DestinationNotAllowlisted)
+    );
+    assert_eq!(
+        policy.evaluate_outbound(
+            &OutboundAccessRequest {
+                expected_policy_generation: 7,
+                caller_zone: NetworkZone::Notification,
+                target_zone: NetworkZone::Notification,
+                caller_adapter_id: "service:alert-relay".to_owned(),
+                protocol: TransportProtocol::HttpsTls,
+                destination_hostname: Some("alerts.owner.example".to_owned()),
+                resolved_ip: Ipv4AddrPure::new(203, 0, 113, 19),
+                port: 8443,
+                correlation: corr("wrong-port-valid-ip")?,
+                now: TimestampNs(15),
+                pressure: ResourcePressure::Nominal,
+                cancelled: false,
+            },
+            &notify_auth,
+            &mut audit,
+        ),
+        Err(NetworkZoneError::DestinationNotAllowlisted)
+    );
+    assert!(AppendOnlyAuditLog::verify_chain(audit.records()).is_ok());
+    Ok(())
+}
