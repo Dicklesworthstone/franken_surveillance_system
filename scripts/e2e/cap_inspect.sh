@@ -20,6 +20,10 @@ source "${SCRIPT_DIR}/lib.sh"
 
 e2e_init "cap_inspect" "fss-2h5zq.67" "$@"
 
+# Pinned default-run rosters for each inspect contract target. Each target also contains one
+# `#[ignore]`d unprivileged-uid 0o555 filesystem test (`*_read_only_filesystem_copy`) that
+# default `cargo test` skips (0o555 does not block CAP_DAC_OVERRIDE under root); excluding those
+# four ignored tests keeps the pinned rosters aligned with live `e2e_cargo_test` execution.
 _SPOOL_ROSTER=(
     spool_differential_clean
     spool_differential_orphaned_staging
@@ -34,7 +38,6 @@ _SPOOL_ROSTER=(
     spool_read_only_no_lock_created
     spool_read_only_recording_io_proof
     spool_read_only_copy_unprivileged
-    spool_read_only_filesystem_copy
     spool_read_verified_payload_lock_free
 )
 _LOCAL_ROSTER=(
@@ -56,7 +59,6 @@ _LOCAL_ROSTER=(
     local_read_only_no_lock_created
     local_read_only_recording_io_proof
     local_read_only_copy_unprivileged
-    local_read_only_filesystem_copy
     local_writer_detection_proc_locks_real_publisher
     local_writer_detection_held_and_released
     local_writer_detection_probe_race
@@ -88,7 +90,6 @@ _DURABLE_ROSTER=(
     durable_read_only_tree_digest_proof
     durable_read_only_recording_io_proof
     durable_read_only_copy_unprivileged
-    durable_read_only_filesystem_copy
 )
 _EFFECT_JOURNAL_ROSTER=(
     effect_journal_differential_clean
@@ -104,7 +105,6 @@ _EFFECT_JOURNAL_ROSTER=(
     effect_journal_read_only_tree_digest_proof
     effect_journal_read_only_recording_io_proof
     effect_journal_read_only_copy_unprivileged
-    effect_journal_read_only_filesystem_copy
 )
 
 FSS_EXPECTED_ROSTER="$(IFS=,; printf '%s' "${_SPOOL_ROSTER[*]}")" \

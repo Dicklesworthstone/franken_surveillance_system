@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import stat
 import subprocess
 import tempfile
@@ -43,7 +44,6 @@ ROSTERS: dict[str, tuple[str, ...]] = {
         "spool_read_only_no_lock_created",
         "spool_read_only_recording_io_proof",
         "spool_read_only_copy_unprivileged",
-        "spool_read_only_filesystem_copy",
         "spool_read_verified_payload_lock_free",
     ),
     "local_inspect_contract": (
@@ -65,7 +65,6 @@ ROSTERS: dict[str, tuple[str, ...]] = {
         "local_read_only_no_lock_created",
         "local_read_only_recording_io_proof",
         "local_read_only_copy_unprivileged",
-        "local_read_only_filesystem_copy",
         "local_writer_detection_proc_locks_real_publisher",
         "local_writer_detection_held_and_released",
         "local_writer_detection_probe_race",
@@ -97,7 +96,6 @@ ROSTERS: dict[str, tuple[str, ...]] = {
         "durable_read_only_tree_digest_proof",
         "durable_read_only_recording_io_proof",
         "durable_read_only_copy_unprivileged",
-        "durable_read_only_filesystem_copy",
     ),
     "effect_journal_inspect_contract": (
         "effect_journal_differential_clean",
@@ -113,7 +111,6 @@ ROSTERS: dict[str, tuple[str, ...]] = {
         "effect_journal_read_only_tree_digest_proof",
         "effect_journal_read_only_recording_io_proof",
         "effect_journal_read_only_copy_unprivileged",
-        "effect_journal_read_only_filesystem_copy",
     ),
 }
 TOTAL_STEPS = sum(len(v) for v in ROSTERS.values())
@@ -383,6 +380,43 @@ class TestE2eCapInspect(unittest.TestCase):
         self.assertEqual(records[-1]["steps"], expected_step_count)
         self.assertEqual(len(records), 1 + expected_step_count + 1)
         self.assertIn((ROSTERS["local_inspect_contract"][0], "pass"), self.step_records(records))
+
+    def test_rosters_exclude_ignored_rust_tests_and_match_script(self) -> None:
+        script_src = SCRIPT.read_text(encoding="utf-8")
+        var_map = {
+            "spool_inspect_contract": "_SPOOL_ROSTER",
+            "local_inspect_contract": "_LOCAL_ROSTER",
+            "durable_inspect_contract": "_DURABLE_ROSTER",
+            "effect_journal_inspect_contract": "_EFFECT_JOURNAL_ROSTER",
+        }
+        for crate, target in TARGETS:
+            var = var_map[target]
+            m = re.search(rf"^{re.escape(var)}=\((.*?)\)", script_src, flags=re.M | re.S)
+            self.assertIsNotNone(m, f"missing {var} in {SCRIPT}")
+            script_steps = tuple(
+                tok
+                for line in m.group(1).splitlines()
+                for tok in line.split("#", 1)[0].split()
+            )
+            self.assertEqual(script_steps, ROSTERS[target])
+
+            rs_path = ROOT / "crates" / crate / "tests" / f"{target}.rs"
+            rs_lines = rs_path.read_text(encoding="utf-8").splitlines()
+            ignored: set[str] = set()
+            for idx, line in enumerate(rs_lines):
+                if "#[ignore" in line:
+                    block = "\n".join(rs_lines[idx : idx + 20])
+                    for hit in re.finditer(r'CapStep::new\("([^"]+)"\)', block):
+                        ignored.add(hit.group(1))
+            self.assertTrue(ignored, f"expected ignored unprivileged test in {rs_path}")
+            self.assertEqual(
+                set(script_steps) & ignored,
+                set(),
+                f"{SCRIPT} must not pin #[ignore]d steps {ignored} for default cargo test",
+            )
+            literal_steps = set(re.findall(r'CapStep::new\("([^"]+)"\)', "\n".join(rs_lines)))
+            missing = (literal_steps - ignored) - set(script_steps)
+            self.assertEqual(missing, set(), f"unpinned non-ignored steps in {rs_path}: {missing}")
 
 
 if __name__ == "__main__":
