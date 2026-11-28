@@ -23,7 +23,7 @@ fn emit_caplog(step: &str, duration_ms: u128, summary_json: &str) {
     );
 }
 
-fn completed_manifest() -> CaptureMissionManifest {
+fn completed_manifest() -> Result<CaptureMissionManifest, Box<dyn std::error::Error>> {
     let draft = CaptureMissionManifest::draft(DraftCaptureManifestParams {
         manifest_id: "mission:property-sfm-001".to_owned(),
         manifest_generation: 1,
@@ -60,22 +60,19 @@ fn completed_manifest() -> CaptureMissionManifest {
             camera_profile: "wide-24mm-manual-exposure".to_owned(),
         }],
         created_at: TimestampNs(1_000),
-    })
-    .expect("new draft");
-    let sealed = draft.seal_for_acquisition(TimestampNs(2_000)).unwrap();
-    sealed
-        .record_completion(
-            vec![CapturedMediaBinding {
-                segment_id: "seg:front-orbit".to_owned(),
-                media_root_digest: ContentDigest::sha256(b"retained-orbit-media"),
-                frame_count: 120,
-                captured_start_ns: TimestampNs(2_100),
-                captured_end_ns: TimestampNs(2_900),
-                privacy_masks_applied: true,
-            }],
-            TimestampNs(3_000),
-        )
-        .unwrap()
+    })?;
+    let sealed = draft.seal_for_acquisition(TimestampNs(2_000))?;
+    Ok(sealed.record_completion(
+        vec![CapturedMediaBinding {
+            segment_id: "seg:front-orbit".to_owned(),
+            media_root_digest: ContentDigest::sha256(b"retained-orbit-media"),
+            frame_count: 120,
+            captured_start_ns: TimestampNs(2_100),
+            captured_end_ns: TimestampNs(2_900),
+            privacy_masks_applied: true,
+        }],
+        TimestampNs(3_000),
+    )?)
 }
 
 fn sample_cameras_txt() -> &'static [u8] {
@@ -133,15 +130,15 @@ fn default_gate() -> LabReconstructionGatePolicy {
 }
 
 #[test]
-fn fss_096_metric_scaled_privacy_filtered_unactivated_reconstruction_e2e() {
+fn fss_096_metric_scaled_privacy_filtered_unactivated_reconstruction_e2e()
+-> Result<(), Box<dyn std::error::Error>> {
     let start = Instant::now();
-    let manifest = completed_manifest();
+    let manifest = completed_manifest()?;
     let model = parse_sparse_neutral_interchange(
         sample_cameras_txt(),
         sample_images_txt(),
         &sample_points3d_txt(false),
-    )
-    .expect("parse neutral sparse SfM interchange");
+    )?;
     assert_eq!(model.cameras.len(), 1);
     assert_eq!(model.images.len(), 3);
     assert_eq!(model.points.len(), 6);
@@ -175,9 +172,8 @@ fn fss_096_metric_scaled_privacy_filtered_unactivated_reconstruction_e2e() {
         TimestampNs(10_000),
         ResourcePressure::Nominal,
         false,
-    )
-    .expect("admit metric-verified unactivated reconstruction");
-    receipt.verify().expect("receipt verifies");
+    )?;
+    receipt.verify()?;
 
     assert_eq!(
         receipt.outcome,
@@ -215,9 +211,8 @@ fn fss_096_metric_scaled_privacy_filtered_unactivated_reconstruction_e2e() {
         TimestampNs(12_000),
         ResourcePressure::Nominal,
         false,
-    )
-    .unwrap();
-    rel_receipt.verify().unwrap();
+    )?;
+    rel_receipt.verify()?;
     assert_eq!(
         rel_receipt.outcome,
         LabReconstructionOutcome::UnscaledRelativeOnly
@@ -229,20 +224,21 @@ fn fss_096_metric_scaled_privacy_filtered_unactivated_reconstruction_e2e() {
         start.elapsed().as_millis(),
         "{\"admitted_landmarks\":4,\"privacy_excluded_points\":1,\"quality_filtered_points\":1,\"scale_discrepancy_ppm\":0,\"unactivated_verified\":true}",
     );
+    Ok(())
 }
 
 #[test]
-fn fss_096_warped_metric_scale_hostile_interchange_unsealed_manifest_and_cancel_fail_closed() {
+fn fss_096_warped_metric_scale_hostile_interchange_unsealed_manifest_and_cancel_fail_closed()
+-> Result<(), Box<dyn std::error::Error>> {
     let start = Instant::now();
-    let manifest = completed_manifest();
+    let manifest = completed_manifest()?;
 
     // 1. RISK-006: Visually plausible but metrically warped reconstruction (anchor 1 = 2.0 m/u, anchor 2 = 1.14 m/u) -> REJECTED!
     let warped_model = parse_sparse_neutral_interchange(
         sample_cameras_txt(),
         sample_images_txt(),
         &sample_points3d_txt(true),
-    )
-    .unwrap();
+    )?;
     let scale_obs = vec![
         ScaleAnchorObservation {
             anchor_id: "anchor:driveway-width".to_owned(),
@@ -266,15 +262,17 @@ fn fss_096_warped_metric_scale_hostile_interchange_unsealed_manifest_and_cancel_
         TimestampNs(20_000),
         ResourcePressure::Nominal,
         false,
-    )
-    .unwrap();
-    warped_receipt.verify().unwrap();
+    )?;
+    warped_receipt.verify()?;
     assert_eq!(
         warped_receipt.outcome,
         LabReconstructionOutcome::RejectedMetricScaleInconsistent
     );
     assert!(warped_receipt.admitted_landmarks.is_empty());
-    assert!(warped_receipt.observed_scale_discrepancy_ppm.unwrap() > 400_000);
+    let discrepancy = warped_receipt
+        .observed_scale_discrepancy_ppm
+        .ok_or("missing observed_scale_discrepancy_ppm")?;
+    assert!(discrepancy > 400_000);
 
     // 2. Hostile interchange: non-unit quaternion, NaN coordinate, unknown camera_id refused!
     let bad_quat = b"1 5.0 0.0 0.0 0.0 0.0 0.0 0.0 1 bad.jpg\n0.0 0.0 1\n";
@@ -323,9 +321,8 @@ fn fss_096_warped_metric_scale_hostile_interchange_unsealed_manifest_and_cancel_
         TimestampNs(22_000),
         ResourcePressure::Nominal,
         true,
-    )
-    .unwrap();
-    cancel_receipt.verify().unwrap();
+    )?;
+    cancel_receipt.verify()?;
     assert_eq!(cancel_receipt.outcome, LabReconstructionOutcome::Cancelled);
     assert!(cancel_receipt.admitted_landmarks.is_empty());
 
@@ -351,4 +348,140 @@ fn fss_096_warped_metric_scale_hostile_interchange_unsealed_manifest_and_cancel_
         start.elapsed().as_millis(),
         "{\"warped_scale_rejected\":true,\"hostile_interchange_rejected\":true,\"latest_version_rejected\":true,\"cancel_and_pressure_verified\":true}",
     );
+    Ok(())
+}
+
+#[test]
+fn fss_096_non_finite_or_negative_reproj_and_xyz_fail_closed()
+-> Result<(), Box<dyn std::error::Error>> {
+    let manifest = completed_manifest()?;
+    let base_model = parse_sparse_neutral_interchange(
+        sample_cameras_txt(),
+        sample_images_txt(),
+        &sample_points3d_txt(false),
+    )?;
+
+    // 1. A NaN reprojection error must fail closed (`u32::MAX` mean error -> RejectedQualityFloor),
+    // never casting `NaN as u32 == 0` into a false-zero quality score.
+    let mut nan_reproj = base_model.clone();
+    if let Some(pt) = nan_reproj.points.get_mut(&1) {
+        pt.reproj_error_px = f64::NAN;
+    }
+    let receipt = verify_and_admit_lab_reconstruction(
+        &manifest,
+        backend_tuple(),
+        &nan_reproj,
+        &[],
+        &[],
+        default_gate(),
+        "operator:owner",
+        TimestampNs(24_000),
+        ResourcePressure::Nominal,
+        false,
+    )?;
+    assert_eq!(
+        receipt.outcome,
+        LabReconstructionOutcome::RejectedQualityFloor
+    );
+    assert_eq!(receipt.mean_reproj_millipx, u32::MAX);
+    assert!(receipt.admitted_landmarks.is_empty());
+
+    // 2. A negative reprojection error must also fail closed, never clamping to 0.
+    let mut neg_reproj = base_model.clone();
+    if let Some(pt) = neg_reproj.points.get_mut(&1) {
+        pt.reproj_error_px = -2.0;
+    }
+    let neg_receipt = verify_and_admit_lab_reconstruction(
+        &manifest,
+        backend_tuple(),
+        &neg_reproj,
+        &[],
+        &[],
+        default_gate(),
+        "operator:owner",
+        TimestampNs(25_000),
+        ResourcePressure::Nominal,
+        false,
+    )?;
+    assert_eq!(
+        neg_receipt.outcome,
+        LabReconstructionOutcome::RejectedQualityFloor
+    );
+    assert_eq!(neg_receipt.mean_reproj_millipx, u32::MAX);
+
+    // 3. A point with non-finite XYZ coordinates must be filtered out and never admitted.
+    let mut nan_xyz = base_model.clone();
+    if let Some(pt) = nan_xyz.points.get_mut(&1) {
+        pt.xyz = [f64::NAN, 0.0, 1.0];
+    }
+    let xyz_receipt = verify_and_admit_lab_reconstruction(
+        &manifest,
+        backend_tuple(),
+        &nan_xyz,
+        &[],
+        &[],
+        default_gate(),
+        "operator:owner",
+        TimestampNs(26_000),
+        ResourcePressure::Nominal,
+        false,
+    )?;
+    assert!(
+        xyz_receipt
+            .admitted_landmarks
+            .iter()
+            .all(|lm| lm.point_id != 1 && lm.xyz.iter().all(|c| c.is_finite()))
+    );
+
+    // 4. A tampered zero-distance scale anchor fails manifest verification closed, and degenerate
+    // huge-coordinate scale anchor points fail with InvalidScaleAnchorObservation.
+    let mut zero_anchor_manifest = manifest.clone();
+    if let Some(anchor) = zero_anchor_manifest.scale_anchors.first_mut() {
+        anchor.distance_mm = 0;
+        anchor.uncertainty_mm = 0;
+    }
+    let zero_obs = vec![ScaleAnchorObservation {
+        anchor_id: "anchor:driveway-width".to_owned(),
+        point_a_id: 1,
+        point_b_id: 2,
+    }];
+    assert!(matches!(
+        verify_and_admit_lab_reconstruction(
+            &zero_anchor_manifest,
+            backend_tuple(),
+            &base_model,
+            &zero_obs,
+            &[],
+            default_gate(),
+            "operator:owner",
+            TimestampNs(27_000),
+            ResourcePressure::Nominal,
+            false,
+        ),
+        Err(LabReconError::ManifestNotCompleted(_))
+    ));
+
+    let mut huge_anchor_model = base_model;
+    if let Some(pt) = huge_anchor_model.points.get_mut(&1) {
+        pt.xyz = [1e308, 0.0, 0.0];
+    }
+    if let Some(pt) = huge_anchor_model.points.get_mut(&2) {
+        pt.xyz = [-1e308, 0.0, 0.0];
+    }
+    assert!(matches!(
+        verify_and_admit_lab_reconstruction(
+            &manifest,
+            backend_tuple(),
+            &huge_anchor_model,
+            &zero_obs,
+            &[],
+            default_gate(),
+            "operator:owner",
+            TimestampNs(28_000),
+            ResourcePressure::Nominal,
+            false,
+        ),
+        Err(LabReconError::InvalidScaleAnchorObservation(_))
+    ));
+    Ok(())
 }

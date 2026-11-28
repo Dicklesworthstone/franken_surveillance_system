@@ -648,7 +648,7 @@ impl CaptureMissionManifest {
         let owner_authorization_digest = cursor.read_digest()?;
 
         let excl_len = cursor.read_len(MAX_MANIFEST_PRIVACY_ZONES)?;
-        let mut privacy_exclusions = Vec::with_capacity(excl_len);
+        let mut privacy_exclusions = Vec::with_capacity(excl_len.min(cursor.remaining() / 9));
         for _ in 0..excl_len {
             privacy_exclusions.push(PrivacyExclusionZone {
                 zone_id: cursor.read_str(MAX_MANIFEST_LABEL_BYTES)?,
@@ -657,7 +657,7 @@ impl CaptureMissionManifest {
             });
         }
         let anchor_len = cursor.read_len(MAX_MANIFEST_SCALE_ANCHORS)?;
-        let mut scale_anchors = Vec::with_capacity(anchor_len);
+        let mut scale_anchors = Vec::with_capacity(anchor_len.min(cursor.remaining() / 16));
         for _ in 0..anchor_len {
             scale_anchors.push(ScaleAnchorSpec {
                 anchor_id: cursor.read_str(MAX_MANIFEST_LABEL_BYTES)?,
@@ -667,7 +667,7 @@ impl CaptureMissionManifest {
             });
         }
         let seg_len = cursor.read_len(MAX_MANIFEST_SEGMENTS)?;
-        let mut segments = Vec::with_capacity(seg_len);
+        let mut segments = Vec::with_capacity(seg_len.min(cursor.remaining() / 28));
         for _ in 0..seg_len {
             segments.push(CaptureSegmentPlan {
                 segment_id: cursor.read_str(MAX_MANIFEST_LABEL_BYTES)?,
@@ -680,7 +680,7 @@ impl CaptureMissionManifest {
             });
         }
         let bind_len = cursor.read_len(MAX_MANIFEST_MEDIA_BINDINGS)?;
-        let mut captured_bindings = Vec::with_capacity(bind_len);
+        let mut captured_bindings = Vec::with_capacity(bind_len.min(cursor.remaining() / 73));
         for _ in 0..bind_len {
             captured_bindings.push(CapturedMediaBinding {
                 segment_id: cursor.read_str(MAX_MANIFEST_LABEL_BYTES)?,
@@ -890,6 +890,10 @@ struct WireCursor<'a> {
 }
 
 impl<'a> WireCursor<'a> {
+    const fn remaining(&self) -> usize {
+        self.bytes.len().saturating_sub(self.pos)
+    }
+
     fn take(&mut self, n: usize) -> Result<&'a [u8], CaptureManifestError> {
         let end = self
             .pos

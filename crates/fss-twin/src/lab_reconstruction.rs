@@ -756,9 +756,24 @@ pub fn verify_and_admit_lab_reconstruction(
                 "coincident or degenerate anchor points in reconstruction",
             ));
         }
+        if anchor.distance_mm == 0 {
+            return Err(LabReconError::InvalidScaleAnchorObservation(
+                "scale anchor distance_mm must be non-zero",
+            ));
+        }
         let physical_m = f64::from(anchor.distance_mm) / 1000.0;
+        let implied_scale = physical_m / recon_dist;
         let rel_unc = f64::from(anchor.uncertainty_mm) / f64::from(anchor.distance_mm);
-        implied_scales.push((physical_m / recon_dist, rel_unc));
+        if !implied_scale.is_finite()
+            || implied_scale <= 0.0
+            || !rel_unc.is_finite()
+            || rel_unc < 0.0
+        {
+            return Err(LabReconError::InvalidScaleAnchorObservation(
+                "non-finite or non-positive implied scale from anchor observation",
+            ));
+        }
+        implied_scales.push((implied_scale, rel_unc));
     }
 
     let (scale_evidence, observed_discrepancy_ppm, metres_per_unit) = if implied_scales.is_empty() {
@@ -780,12 +795,29 @@ pub fn verify_and_admit_lab_reconstruction(
             .fold(0.0_f64, f64::max);
 
         let discrepancy_ppm = if implied_scales.len() >= 2 {
-            let rel_spread = (max_s - min_s) / mean_s;
-            let ppm = (rel_spread * 1_000_000.0).round().clamp(0.0, 1_000_000.0) as u32;
-            let allowed_ppm = gate
-                .max_scale_disagreement_ppm
-                .saturating_add((max_rel_unc * 2.0 * 1_000_000.0).round() as u32);
-            if ppm > allowed_ppm {
+            let rel_spread = if mean_s.is_finite() && mean_s > 0.0 {
+                (max_s - min_s) / mean_s
+            } else {
+                f64::INFINITY
+            };
+            let invalid_scale = !rel_spread.is_finite()
+                || rel_spread < 0.0
+                || !max_rel_unc.is_finite()
+                || max_rel_unc < 0.0;
+            let ppm = if invalid_scale {
+                1_000_000
+            } else {
+                (rel_spread * 1_000_000.0).round().clamp(0.0, 1_000_000.0) as u32
+            };
+            let unc_margin = if max_rel_unc.is_finite() && max_rel_unc >= 0.0 {
+                (max_rel_unc * 2.0 * 1_000_000.0)
+                    .round()
+                    .clamp(0.0, f64::from(u32::MAX)) as u32
+            } else {
+                0
+            };
+            let allowed_ppm = gate.max_scale_disagreement_ppm.saturating_add(unc_margin);
+            if invalid_scale || ppm > allowed_ppm {
                 return Ok(seal_lab_recon_receipt(
                     backend,
                     manifest.manifest_digest,
@@ -824,7 +856,16 @@ pub fn verify_and_admit_lab_reconstruction(
     let is_metric = matches!(scale_evidence, ScaleEvidence::MeasuredAnchor { .. });
 
     for pt in model.points.values() {
-        let reproj_milli = (pt.reproj_error_px * 1000.0).round() as u32;
+        if !pt.reproj_error_px.is_finite()
+            || pt.reproj_error_px < 0.0
+            || !pt.xyz.iter().all(|c| c.is_finite())
+        {
+            quality_filtered += 1;
+            continue;
+        }
+        let reproj_milli = (pt.reproj_error_px * 1000.0)
+            .round()
+            .clamp(0.0, f64::from(u32::MAX)) as u32;
         if pt.track_observations < gate.min_track_observations
             || reproj_milli > gate.max_mean_reproj_millipx.saturating_mul(2)
         {
@@ -836,6 +877,10 @@ pub fn verify_and_admit_lab_reconstruction(
             pt.xyz[1] * metres_per_unit,
             pt.xyz[2] * metres_per_unit,
         ];
+        if !scaled.iter().all(|c| c.is_finite()) {
+            quality_filtered += 1;
+            continue;
+        }
         if is_metric && privacy_volumes.iter().any(|v| v.contains_metres(scaled)) {
             privacy_excluded += 1;
             continue;
@@ -893,8 +938,17 @@ fn compute_mean_reproj_millipx(points: &BTreeMap<u64, SparsePoint3D>) -> u32 {
     if points.is_empty() {
         return 0;
     }
-    let sum: f64 = points.values().map(|p| p.reproj_error_px).sum();
+    let mut sum = 0.0_f64;
+    for pt in points.values() {
+        if !pt.reproj_error_px.is_finite() || pt.reproj_error_px < 0.0 {
+            return u32::MAX;
+        }
+        sum += pt.reproj_error_px;
+    }
     let mean = sum / (points.len() as f64);
+    if !mean.is_finite() || mean < 0.0 {
+        return u32::MAX;
+    }
     (mean * 1000.0).round().clamp(0.0, f64::from(u32::MAX)) as u32
 }
 
