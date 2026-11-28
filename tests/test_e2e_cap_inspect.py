@@ -28,7 +28,97 @@ TARGETS = [
 ]
 TARGET_NAMES = [target for _, target in TARGETS]
 
-# The stub prints CAPLOG records named after the --test target it was asked to run.
+ROSTERS: dict[str, tuple[str, ...]] = {
+    "spool_inspect_contract": (
+        "spool_differential_clean",
+        "spool_differential_orphaned_staging",
+        "spool_differential_corrupt_object",
+        "spool_differential_foreign_entries",
+        "spool_differential_symlink_entry",
+        "spool_differential_legacy_spool",
+        "spool_differential_missing_layout",
+        "spool_limits_n_and_n_plus_one",
+        "spool_limit_10k_orphaned_entries",
+        "spool_read_only_tree_digest_proof",
+        "spool_read_only_no_lock_created",
+        "spool_read_only_recording_io_proof",
+        "spool_read_only_copy_unprivileged",
+        "spool_read_only_filesystem_copy",
+        "spool_read_verified_payload_lock_free",
+    ),
+    "local_inspect_contract": (
+        "local_cut_point_enumeration",
+        "local_differential_clean",
+        "local_cut_after_children_verified",
+        "local_cut_after_manifest_body",
+        "local_cut_after_root_temp_write",
+        "local_cut_after_root_rename",
+        "local_differential_corrupt_root_record",
+        "local_differential_foreign_entries_and_symlinks",
+        "local_differential_redundant_temp",
+        "local_differential_legacy_spool",
+        "local_differential_interrupted_migration",
+        "local_differential_missing_layout",
+        "local_limits_n_and_n_plus_one",
+        "local_limit_10k_orphaned_entries",
+        "local_read_only_tree_digest_proof",
+        "local_read_only_no_lock_created",
+        "local_read_only_recording_io_proof",
+        "local_read_only_copy_unprivileged",
+        "local_read_only_filesystem_copy",
+        "local_writer_detection_proc_locks_real_publisher",
+        "local_writer_detection_held_and_released",
+        "local_writer_detection_probe_race",
+        "local_writer_detection_lock_table_cases",
+        "local_writer_detection_lock_symlink_or_dir",
+        "local_writer_detection_round3_cases",
+        "local_read_verified",
+        "linkage_after_root_durable_differential",
+        "linkage_unbacked_claim_differential",
+        "local_inspect_linkage",
+        "linkage_read_only_recording_io_proof",
+    ),
+    "durable_inspect_contract": (
+        "durable_append_phase_enumeration",
+        "durable_differential_clean",
+        "durable_phase_BodyWrite",
+        "durable_phase_BodySync",
+        "durable_phase_CommitWrite",
+        "durable_phase_CommitSync",
+        "durable_phase_ReconcileRead",
+        "durable_phase_ReconcileTruncate",
+        "durable_phase_ReconcileSync",
+        "durable_phase_ReconcileSeek",
+        "durable_differential_foreign_trailing_bytes",
+        "durable_limits_n_and_n_plus_one",
+        "durable_oversize_journal_rejected_before_read",
+        "durable_missing_journal",
+        "durable_invalid_layout",
+        "durable_read_only_tree_digest_proof",
+        "durable_read_only_recording_io_proof",
+        "durable_read_only_copy_unprivileged",
+        "durable_read_only_filesystem_copy",
+    ),
+    "effect_journal_inspect_contract": (
+        "effect_journal_differential_clean",
+        "effect_journal_differential_indeterminate_lost_ack",
+        "effect_journal_differential_failed",
+        "effect_journal_differential_cancelled",
+        "effect_journal_differential_all_obligation_states",
+        "effect_journal_differential_foreign_trailing_bytes",
+        "effect_journal_limits_n_and_n_plus_one",
+        "effect_journal_oversize_journal_rejected_before_read",
+        "effect_journal_missing_journal",
+        "effect_journal_invalid_layout",
+        "effect_journal_read_only_tree_digest_proof",
+        "effect_journal_read_only_recording_io_proof",
+        "effect_journal_read_only_copy_unprivileged",
+        "effect_journal_read_only_filesystem_copy",
+    ),
+}
+TOTAL_STEPS = sum(len(v) for v in ROSTERS.values())
+
+# The stub emits exact roster CAPLOG records for the --test target it was asked to run.
 STUB = r"""#!/usr/bin/env bash
 echo "$@" >> "@CALLS@"
 T=unknown; prev=""
@@ -36,29 +126,53 @@ for arg in "$@"; do
   if [[ "$prev" == "--test" ]]; then T="$arg"; fi
   prev="$arg"
 done
+IFS=',' read -r -a STEPS <<< "${FSS_EXPECTED_ROSTER:-}"
 pass_line() {
-  printf 'CAPLOG {"step":"%s_%s","verdict":"pass","exit":0,"duration_ms":1,"expected":{"count":%s},"observed":{"count":%s}}\n' "$T" "$1" "$2" "$2"
+  printf 'CAPLOG {"step":"%s","verdict":"pass","exit":0,"duration_ms":1,"expected":{"count":%s},"observed":{"count":%s}}\n' "$1" "$2" "$2"
 }
 skip_line() {
-  printf 'CAPLOG {"step":"%s_%s","verdict":"skip","exit":1,"duration_ms":1,"expected":{},"observed":{"skip_reason":"privileged: create_new succeeded"}}\n' "$T" "$1"
+  printf 'CAPLOG {"step":"%s","verdict":"skip","exit":1,"duration_ms":1,"expected":{},"observed":{"skip_reason":"privileged: create_new succeeded"}}\n' "$1"
+}
+emit_all_pass() {
+  local idx=1
+  for s in "${STEPS[@]}"; do
+    pass_line "$s" "$idx"
+    idx=$((idx + 1))
+  done
 }
 case "${STUB_MODE:-pass}" in
   pass)
-    pass_line a 1; pass_line b 2
-    echo "test result: ok. 2 passed; 0 failed"
+    emit_all_pass
+    echo "test result: ok. ${#STEPS[@]} passed; 0 failed"
     exit 0 ;;
   pass_with_skip)
-    pass_line a 1; skip_line s
-    echo "test result: ok. 2 passed; 0 failed"
+    local_n=${#STEPS[@]}
+    for ((i = 0; i < local_n - 1; i++)); do
+      pass_line "${STEPS[$i]}" "$((i + 1))"
+    done
+    skip_line "${STEPS[$((local_n - 1))]}"
+    echo "test result: ok. ${#STEPS[@]} passed; 0 failed"
+    exit 0 ;;
+  partialroster)
+    local_n=${#STEPS[@]}
+    for ((i = 0; i < local_n - 1; i++)); do
+      pass_line "${STEPS[$i]}" "$((i + 1))"
+    done
+    echo "test result: ok. $((local_n - 1)) passed; 0 failed"
     exit 0 ;;
   all_skip)
-    skip_line s
+    for s in "${STEPS[@]}"; do
+      skip_line "$s"
+    done
     exit 0 ;;
   failverdict)
-    printf 'CAPLOG {"step":"%s_f","verdict":"fail","exit":1,"duration_ms":1,"expected":{"count":1},"observed":{"count":2}}\n' "$T"
+    printf 'CAPLOG {"step":"%s","verdict":"fail","exit":1,"duration_ms":1,"expected":{"count":1},"observed":{"count":2}}\n' "${STEPS[0]}"
+    for ((i = 1; i < ${#STEPS[@]}; i++)); do
+      pass_line "${STEPS[$i]}" "$((i + 1))"
+    done
     exit 0 ;;
   e101)
-    pass_line a 1
+    emit_all_pass
     exit 101 ;;
   nocaplog)
     echo "test result: ok. 0 passed; 0 failed"
@@ -69,7 +183,7 @@ case "${STUB_MODE:-pass}" in
     count=$((count + 1))
     echo "$count" > "@COUNTER@"
     if (( count == 1 )); then exit 103; fi
-    pass_line a 1
+    emit_all_pass
     exit 0 ;;
 esac
 """
@@ -136,9 +250,6 @@ class TestE2eCapInspect(unittest.TestCase):
     def step_records(self, records: list[dict]) -> list[tuple[str, str]]:
         return [(r["step"], r["verdict"]) for r in records[1:-1]]
 
-
-
-
     def test_list_flag(self) -> None:
         proc = self.run_harness(args=["--list"])
         self.assertEqual(proc.returncode, 0, proc.stderr)
@@ -151,48 +262,50 @@ class TestE2eCapInspect(unittest.TestCase):
         self.assertEqual(self.calls(), self.expected_calls())
 
         records = self.records()
-        self.assertEqual(len(records), 1 + 2 * len(TARGETS) + 1)
+        self.assertEqual(len(records), 1 + TOTAL_STEPS + 1)
         self.assertEqual(records[0]["step"], "env")
-        self.assertEqual(
-            self.step_records(records),
-            [(f"{target}_{suffix}", "pass") for target in TARGET_NAMES for suffix in ("a", "b")],
-        )
-        # Expected and observed are carried through from the CAPLOG record, not rewritten.
+        expected_pairs = [(step, "pass") for target in TARGET_NAMES for step in ROSTERS[target]]
+        self.assertEqual(self.step_records(records), expected_pairs)
         self.assertEqual(records[1]["expected"], {"count": 1})
         self.assertEqual(records[2]["observed"], {"count": 2})
         summary = records[-1]
         self.assertEqual(summary["step"], "summary")
         self.assertEqual(summary["verdict"], "pass")
-        # lib.sh counts one step per CAPLOG record.
-        self.assertEqual(summary["steps"], 2 * len(TARGETS))
+        self.assertEqual(summary["steps"], TOTAL_STEPS)
         self.assertEqual(summary["failures"], [])
-        # lib.sh records the script path exactly as it was invoked.
         self.assertEqual(summary["repro"], str(SCRIPT))
         self.assertIn(f"E2E Log: {self.log_dir / 'cap_inspect' / 'run_0001.log'}", proc.stdout)
 
     def test_skip_never_passes_and_keeps_its_reason(self) -> None:
-        # Mixed success and skip retains the skip reason without claiming a pass for it.
         proc = self.run_harness(mode="pass_with_skip")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         records = self.records()
-        self.assertEqual(len(records), 1 + 2 * len(TARGETS) + 1)
-        self.assertEqual(
-            self.step_records(records),
-            [(f"{target}_{suffix}", verdict) for target in TARGET_NAMES for suffix, verdict in (("a", "pass"), ("s", "skip"))],
-        )
+        self.assertEqual(len(records), 1 + TOTAL_STEPS + 1)
         for record in records[1:-1]:
             if record["verdict"] == "skip":
                 self.assertEqual(record["observed"], {"skip_reason": "privileged: create_new succeeded"})
         self.assertEqual(records[-1]["verdict"], "pass")
-        self.assertEqual([item["step"] for item in records[-1]["skipped"]],
-                         [f"{target}_s" for target in TARGET_NAMES])
+        self.assertEqual(
+            [item["step"] for item in records[-1]["skipped"]],
+            [ROSTERS[target][-1] for target in TARGET_NAMES],
+        )
+
+    def test_partial_roster_fails_closed(self) -> None:
+        proc = self.run_harness(mode="partialroster")
+        self.assertEqual(proc.returncode, 1)
+        records = self.records()
+        summary = records[-1]
+        self.assertEqual(summary["verdict"], "fail")
+        self.assertEqual(
+            summary["failures"],
+            [f"{ROSTERS[target][-1]}:missing_from_roster" for target in TARGET_NAMES],
+        )
 
     def test_all_skip_fails_closed(self) -> None:
         proc = self.run_harness(mode="all_skip")
         self.assertEqual(proc.returncode, 1)
         records = self.records()
-        self.assertEqual(len(records), 1 + len(TARGETS) + 1)
-        self.assertEqual(self.step_records(records), [(f"{target}_s", "skip") for target in TARGET_NAMES])
+        self.assertEqual(len(records), 1 + TOTAL_STEPS + 1)
         summary = records[-1]
         self.assertEqual(summary["verdict"], "fail")
         self.assertEqual(summary["failures"], [])
@@ -202,21 +315,16 @@ class TestE2eCapInspect(unittest.TestCase):
         proc = self.run_harness(mode="failverdict")
         self.assertEqual(proc.returncode, 1)
         records = self.records()
-        self.assertEqual(len(records), 1 + len(TARGETS) + 1)
-        self.assertEqual(self.step_records(records), [(f"{target}_f", "fail") for target in TARGET_NAMES])
+        self.assertEqual(len(records), 1 + TOTAL_STEPS + 1)
         summary = records[-1]
         self.assertEqual(summary["verdict"], "fail")
-        self.assertEqual(summary["failures"], [f"{target}_f" for target in TARGET_NAMES])
+        self.assertEqual(summary["failures"], [ROSTERS[target][0] for target in TARGET_NAMES])
 
     def test_cargo_exit_nonzero_fails(self) -> None:
         proc = self.run_harness(mode="e101")
         self.assertEqual(proc.returncode, 1)
         records = self.records()
-        self.assertEqual(len(records), 1 + len(TARGETS) + 1)
-        self.assertEqual(self.step_records(records), [(f"{target}_a", "pass") for target in TARGET_NAMES])
-        for record in records[1:-1]:
-            self.assertEqual(record["exit"], 0)
-            self.assertEqual(record["observed"], {"count": 1})
+        self.assertEqual(len(records), 1 + TOTAL_STEPS + 1)
         self.assertEqual(records[-1]["failures"], [])
         self.assertEqual(records[-1]["run_failures"], ["cargo_test_failed"])
 
@@ -224,10 +332,9 @@ class TestE2eCapInspect(unittest.TestCase):
         proc = self.run_harness(mode="nocaplog")
         self.assertEqual(proc.returncode, 1)
         records = self.records()
-        self.assertEqual(len(records), 2)
-        self.assertEqual(self.step_records(records), [])
         self.assertEqual(records[-1]["run_failures"], ["no_caplog_emitted"])
         self.assertEqual(records[-1]["verdict"], "fail")
+        self.assertEqual(len(records[-1]["failures"]), TOTAL_STEPS)
 
     def test_e103_retry_success(self) -> None:
         proc = self.run_harness(mode="retry103")
@@ -235,8 +342,7 @@ class TestE2eCapInspect(unittest.TestCase):
         expected = self.expected_calls()
         self.assertEqual(self.calls(), [expected[0], *expected])
         records = self.records()
-        self.assertEqual(len(records), 1 + len(TARGETS) + 1)
-        self.assertEqual(self.step_records(records), [(f"{target}_a", "pass") for target in TARGET_NAMES])
+        self.assertEqual(len(records), 1 + TOTAL_STEPS + 1)
 
     def test_only_flag_runs_the_named_target(self) -> None:
         proc = self.run_harness(args=["--only", "local_inspect_contract"], mode="pass")
@@ -245,10 +351,15 @@ class TestE2eCapInspect(unittest.TestCase):
         self.assertIn(self.expected_calls()[1], calls)
         records = self.records()
         # lib.sh decides which targets an --only pattern selects; the summary counts exactly the
-        # CAPLOG records (two per stubbed target) of those targets.
-        self.assertEqual(records[-1]["steps"], 2 * len(calls))
-        self.assertEqual(len(records), 1 + 2 * len(calls) + 1)
-        self.assertIn(("local_inspect_contract_a", "pass"), self.step_records(records))
+        # CAPLOG records emitted by those targets.
+        selected_targets = [
+            target for target in TARGET_NAMES
+            if any(f"--test {target} " in call for call in calls)
+        ]
+        expected_step_count = sum(len(ROSTERS[target]) for target in selected_targets)
+        self.assertEqual(records[-1]["steps"], expected_step_count)
+        self.assertEqual(len(records), 1 + expected_step_count + 1)
+        self.assertIn((ROSTERS["local_inspect_contract"][0], "pass"), self.step_records(records))
 
 
 if __name__ == "__main__":

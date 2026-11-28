@@ -13,6 +13,59 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/e2e/cap_exec_scalar.sh"
 
+SCALAR_ROSTER = (
+    "conv2d_relu_add_3op",
+    "conv2d_asymmetric_padding",
+    "conv2d_grouped_bias",
+    "conv2d_metamorphic_delta",
+    "relu_idempotent",
+    "sigmoid_golden",
+    "broadcast_add_sub",
+    "maxpool2d_ceil_mode_true_false",
+    "maxpool2d_ceil_mode_equality_boundary",
+    "matmul_golden",
+    "reshape_round3_contract",
+    "softmax_metamorphic_invariance",
+    "exp_vector_pinned_bits",
+    "formerly_unsupported_opcodes_execute",
+    "dtype_refusal_before_execution",
+    "version_helper_contract",
+    "weight_input_binding_missing_port",
+    "shape_mismatch_refusal",
+    "budget_exceeded_refusal",
+    "cancellation_cooperative",
+    "preprocess_program",
+)
+
+
+def cap(payload: dict) -> str:
+    return "'" + json.dumps(payload, separators=(",", ":")) + "'"
+
+
+def pass_lines(steps: tuple[str, ...]) -> str:
+    return "\n".join(
+        "    echo CAPLOG "
+        + cap({"step": s, "verdict": "pass", "exit": 0, "duration_ms": 1, "expected": {}, "observed": {}})
+        for s in steps
+    )
+
+
+def skip_lines(steps: tuple[str, ...]) -> str:
+    return "\n".join(
+        "    echo CAPLOG "
+        + cap(
+            {
+                "step": s,
+                "verdict": "skip",
+                "exit": 0,
+                "duration_ms": 1,
+                "expected": {"m": 1},
+                "observed": {"r": "skip"},
+            }
+        )
+        for s in steps
+    )
+
 
 class TestE2eCapExecScalar(unittest.TestCase):
     def setUp(self) -> None:
@@ -24,35 +77,54 @@ class TestE2eCapExecScalar(unittest.TestCase):
         self.log_dir.mkdir()
         self.calls_file = self.tmp_path / "stub_calls.txt"
 
+        first = SCALAR_ROSTER[0]
+        last = SCALAR_ROSTER[-1]
+        all_pass = pass_lines(SCALAR_ROSTER)
+        rest_pass = pass_lines(SCALAR_ROSTER[1:])
+        init_pass = pass_lines(SCALAR_ROSTER[:-1])
+        all_skip = skip_lines(SCALAR_ROSTER)
+        cap_first = cap({"step": first, "verdict": "pass", "exit": 0, "duration_ms": 1, "expected": {}, "observed": {}})
+        cap_last_skip = cap(
+            {
+                "step": last,
+                "verdict": "skip",
+                "exit": 0,
+                "duration_ms": 1,
+                "expected": {"m": 1},
+                "observed": {"r": "skip"},
+            }
+        )
+        cap_fail = cap({"step": first, "verdict": "fail"})
+        cap_bad = "'" + f'{{"step":"{first}", broken json' + "'"
+        cap_noverdict = cap({"step": first})
+        cap_nostep = cap({"verdict": "pass"})
+
         stub_rch = self.bin_dir / "rch"
-        cap_a = chr(39) + chr(123) + chr(34) + "step" + chr(34) + ":" + chr(34) + "a" + chr(34) + "," + chr(34) + "verdict" + chr(34) + ":" + chr(34) + "pass" + chr(34) + "," + chr(34) + "exit" + chr(34) + ":0," + chr(34) + "duration_ms" + chr(34) + ":1," + chr(34) + "expected" + chr(34) + ":{}," + chr(34) + "observed" + chr(34) + ":{}" + chr(125) + chr(39)
-        cap_b = chr(39) + chr(123) + chr(34) + "step" + chr(34) + ":" + chr(34) + "b" + chr(34) + "," + chr(34) + "verdict" + chr(34) + ":" + chr(34) + "pass" + chr(34) + "," + chr(34) + "exit" + chr(34) + ":0," + chr(34) + "duration_ms" + chr(34) + ":2," + chr(34) + "expected" + chr(34) + ":{}," + chr(34) + "observed" + chr(34) + ":{}" + chr(125) + chr(39)
-        cap_skip = chr(39) + chr(123) + chr(34) + "step" + chr(34) + ":" + chr(34) + "b" + chr(34) + "," + chr(34) + "verdict" + chr(34) + ":" + chr(34) + "skip" + chr(34) + "," + chr(34) + "exit" + chr(34) + ":0," + chr(34) + "duration_ms" + chr(34) + ":1," + chr(34) + "expected" + chr(34) + ":{" + chr(34) + "m" + chr(34) + ":1}," + chr(34) + "observed" + chr(34) + ":{" + chr(34) + "r" + chr(34) + ":" + chr(34) + "skip" + chr(34) + "}" + chr(125) + chr(39)
-        cap_fail = chr(39) + chr(123) + chr(34) + "step" + chr(34) + ":" + chr(34) + "a" + chr(34) + "," + chr(34) + "verdict" + chr(34) + ":" + chr(34) + "fail" + chr(34) + chr(125) + chr(39)
-        cap_bad = chr(39) + chr(123) + chr(34) + "step" + chr(34) + ":" + chr(34) + "a" + chr(34) + ", broken json" + chr(39)
-        cap_noverdict = chr(39) + chr(123) + chr(34) + "step" + chr(34) + ":" + chr(34) + "a" + chr(34) + chr(125) + chr(39)
-        cap_nostep = chr(39) + chr(123) + chr(34) + "verdict" + chr(34) + ":" + chr(34) + "pass" + chr(34) + chr(125) + chr(39)
         stub_content = f"""#!/usr/bin/env bash
 echo "$@" >> "{self.calls_file}"
 case "${{STUB_MODE:-pass}}" in
   pass)
-    printf "\\033[32mrunning 2 tests\\033[0m\\n"
-    echo CAPLOG {cap_a}
-    echo CAPLOG {cap_b}
-    printf "test result: ok. 2 passed\\n"
+    printf "\\033[32mrunning {len(SCALAR_ROSTER)} tests\\033[0m\\n"
+{all_pass}
+    printf "test result: ok. {len(SCALAR_ROSTER)} passed\\n"
     exit 0
     ;;
   pass_with_skip)
-    printf "\\033[32mrunning 2 tests\\033[0m\\n"
-    echo CAPLOG {cap_a}
-    echo CAPLOG {cap_skip}
-    printf "test result: ok. 2 passed\\n"
+    printf "\\033[32mrunning {len(SCALAR_ROSTER)} tests\\033[0m\\n"
+{init_pass}
+    echo CAPLOG {cap_last_skip}
+    printf "test result: ok. {len(SCALAR_ROSTER)} passed\\n"
     exit 0
     ;;
   all_skip)
-    printf "\\033[32mrunning 1 tests\\033[0m\\n"
-    echo CAPLOG {cap_skip}
-    printf "test result: ok. 1 passed\\n"
+    printf "\\033[32mrunning {len(SCALAR_ROSTER)} tests\\033[0m\\n"
+{all_skip}
+    printf "test result: ok. {len(SCALAR_ROSTER)} passed\\n"
+    exit 0
+    ;;
+  partialroster)
+{init_pass}
+    printf "test result: ok. {len(SCALAR_ROSTER) - 1} passed\\n"
     exit 0
     ;;
   nocaplog)
@@ -61,28 +133,32 @@ case "${{STUB_MODE:-pass}}" in
     ;;
   failverdict)
     echo CAPLOG {cap_fail}
+{rest_pass}
     exit 0
     ;;
   noverdict)
     echo CAPLOG {cap_noverdict}
+{rest_pass}
     exit 0
     ;;
   nostep)
     echo CAPLOG {cap_nostep}
+{all_pass}
     exit 0
     ;;
   duplicate_step)
-    echo CAPLOG {cap_a}
-    echo CAPLOG {cap_a}
+    echo CAPLOG {cap_first}
+    echo CAPLOG {cap_first}
+{rest_pass}
     exit 0
     ;;
   badjson)
     echo CAPLOG {cap_bad}
-    echo CAPLOG {cap_b}
+{all_pass}
     exit 0
     ;;
   e101)
-    echo CAPLOG {cap_a}
+{all_pass}
     exit 101
     ;;
   e103)
@@ -136,20 +212,19 @@ esac
     def test_pass_summary_and_locked_offline(self) -> None:
         proc = self.run_harness(extra_env={"STUB_MODE": "pass"})
         self.assertEqual(proc.returncode, 0, f"Expected exit 0, got {proc.returncode}: {proc.stderr}")
-        
 
         records = self.read_latest_log_records()
-        self.assertEqual(len(records), 4)
+        self.assertEqual(len(records), len(SCALAR_ROSTER) + 2)
         self.assertEqual(records[0]["step"], "env")
-        self.assertEqual(records[1]["step"], "a")
+        self.assertEqual(records[1]["step"], SCALAR_ROSTER[0])
         self.assertEqual(records[1]["verdict"], "pass")
-        self.assertEqual(records[2]["step"], "b")
-        self.assertEqual(records[2]["verdict"], "pass")
+        self.assertEqual(records[-2]["step"], SCALAR_ROSTER[-1])
+        self.assertEqual(records[-2]["verdict"], "pass")
 
-        summary = records[3]
+        summary = records[-1]
         self.assertEqual(summary["step"], "summary")
         self.assertEqual(summary["verdict"], "pass")
-        self.assertEqual(summary["steps"], 2)
+        self.assertEqual(summary["steps"], len(SCALAR_ROSTER))
         self.assertEqual(summary["failures"], [])
         self.assertEqual(summary["skipped"], [])
 
@@ -161,15 +236,23 @@ esac
     def test_pass_with_skip(self) -> None:
         proc = self.run_harness(extra_env={"STUB_MODE": "pass_with_skip"})
         self.assertEqual(proc.returncode, 0, f"Expected exit 0: {proc.stderr}")
-        
 
         records = self.read_latest_log_records()
         summary = records[-1]
         self.assertEqual(summary["verdict"], "pass")
-        self.assertEqual(summary["steps"], 2)
+        self.assertEqual(summary["steps"], len(SCALAR_ROSTER))
         self.assertEqual(summary["failures"], [])
-        self.assertEqual([item["step"] for item in summary["skipped"]], ["b"])
+        self.assertEqual([item["step"] for item in summary["skipped"]], [SCALAR_ROSTER[-1]])
         self.assertEqual(json.loads(summary["skipped"][0]["reason"]), {"r": "skip"})
+
+    def test_partial_roster_fails_closed(self) -> None:
+        proc = self.run_harness(extra_env={"STUB_MODE": "partialroster"})
+        self.assertEqual(proc.returncode, 1, "Expected exit 1 on missing roster step")
+
+        records = self.read_latest_log_records()
+        summary = records[-1]
+        self.assertEqual(summary["verdict"], "fail")
+        self.assertIn(f"{SCALAR_ROSTER[-1]}:missing_from_roster", summary["failures"])
 
     def test_only_filter_args(self) -> None:
         proc = self.run_harness(args=["--only", "step_custom"], extra_env={"STUB_MODE": "pass"})
@@ -196,7 +279,6 @@ esac
     def test_badjson_fails_and_populates_failures(self) -> None:
         proc = self.run_harness(extra_env={"STUB_MODE": "badjson"})
         self.assertEqual(proc.returncode, 1, "Expected exit 1 on malformed JSON")
-        
 
         records = self.read_latest_log_records()
         summary = records[-1]
@@ -219,7 +301,7 @@ esac
         records = self.read_latest_log_records()
         summary = records[-1]
         self.assertEqual(summary["verdict"], "fail")
-        self.assertIn("a:missing_verdict", summary["failures"])
+        self.assertIn(f"{SCALAR_ROSTER[0]}:missing_verdict", summary["failures"])
 
     def test_duplicate_step_fails(self) -> None:
         proc = self.run_harness(extra_env={"STUB_MODE": "duplicate_step"})
@@ -228,7 +310,7 @@ esac
         records = self.read_latest_log_records()
         summary = records[-1]
         self.assertEqual(summary["verdict"], "fail")
-        self.assertIn("a:duplicate_step", summary["failures"])
+        self.assertIn(f"{SCALAR_ROSTER[0]}:duplicate_step", summary["failures"])
 
     def test_all_skip_fails(self) -> None:
         proc = self.run_harness(extra_env={"STUB_MODE": "all_skip"})
@@ -255,7 +337,7 @@ esac
         records = self.read_latest_log_records()
         summary = records[-1]
         self.assertEqual(summary["verdict"], "fail")
-        self.assertIn("a", summary["failures"])
+        self.assertIn(SCALAR_ROSTER[0], summary["failures"])
 
     def test_cargo_exit_nonzero_fails(self) -> None:
         proc = self.run_harness(extra_env={"STUB_MODE": "e101"})

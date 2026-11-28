@@ -20,9 +20,100 @@ source "${SCRIPT_DIR}/lib.sh"
 
 e2e_init "cap_inspect" "fss-2h5zq.67" "$@"
 
-e2e_cargo_test "fss-object" "spool_inspect_contract"
-e2e_cargo_test "fss-publication" "local_inspect_contract"
-e2e_cargo_test "fss-ledger" "durable_inspect_contract"
-e2e_cargo_test "fss-reference" "effect_journal_inspect_contract"
+_SPOOL_ROSTER=(
+    spool_differential_clean
+    spool_differential_orphaned_staging
+    spool_differential_corrupt_object
+    spool_differential_foreign_entries
+    spool_differential_symlink_entry
+    spool_differential_legacy_spool
+    spool_differential_missing_layout
+    spool_limits_n_and_n_plus_one
+    spool_limit_10k_orphaned_entries
+    spool_read_only_tree_digest_proof
+    spool_read_only_no_lock_created
+    spool_read_only_recording_io_proof
+    spool_read_only_copy_unprivileged
+    spool_read_only_filesystem_copy
+    spool_read_verified_payload_lock_free
+)
+_LOCAL_ROSTER=(
+    local_cut_point_enumeration
+    local_differential_clean
+    local_cut_after_children_verified
+    local_cut_after_manifest_body
+    local_cut_after_root_temp_write
+    local_cut_after_root_rename
+    local_differential_corrupt_root_record
+    local_differential_foreign_entries_and_symlinks
+    local_differential_redundant_temp
+    local_differential_legacy_spool
+    local_differential_interrupted_migration
+    local_differential_missing_layout
+    local_limits_n_and_n_plus_one
+    local_limit_10k_orphaned_entries
+    local_read_only_tree_digest_proof
+    local_read_only_no_lock_created
+    local_read_only_recording_io_proof
+    local_read_only_copy_unprivileged
+    local_read_only_filesystem_copy
+    local_writer_detection_proc_locks_real_publisher
+    local_writer_detection_held_and_released
+    local_writer_detection_probe_race
+    local_writer_detection_lock_table_cases
+    local_writer_detection_lock_symlink_or_dir
+    local_writer_detection_round3_cases
+    local_read_verified
+    linkage_after_root_durable_differential
+    linkage_unbacked_claim_differential
+    local_inspect_linkage
+    linkage_read_only_recording_io_proof
+)
+_DURABLE_ROSTER=(
+    durable_append_phase_enumeration
+    durable_differential_clean
+    durable_phase_BodyWrite
+    durable_phase_BodySync
+    durable_phase_CommitWrite
+    durable_phase_CommitSync
+    durable_phase_ReconcileRead
+    durable_phase_ReconcileTruncate
+    durable_phase_ReconcileSync
+    durable_phase_ReconcileSeek
+    durable_differential_foreign_trailing_bytes
+    durable_limits_n_and_n_plus_one
+    durable_oversize_journal_rejected_before_read
+    durable_missing_journal
+    durable_invalid_layout
+    durable_read_only_tree_digest_proof
+    durable_read_only_recording_io_proof
+    durable_read_only_copy_unprivileged
+    durable_read_only_filesystem_copy
+)
+_EFFECT_JOURNAL_ROSTER=(
+    effect_journal_differential_clean
+    effect_journal_differential_indeterminate_lost_ack
+    effect_journal_differential_failed
+    effect_journal_differential_cancelled
+    effect_journal_differential_all_obligation_states
+    effect_journal_differential_foreign_trailing_bytes
+    effect_journal_limits_n_and_n_plus_one
+    effect_journal_oversize_journal_rejected_before_read
+    effect_journal_missing_journal
+    effect_journal_invalid_layout
+    effect_journal_read_only_tree_digest_proof
+    effect_journal_read_only_recording_io_proof
+    effect_journal_read_only_copy_unprivileged
+    effect_journal_read_only_filesystem_copy
+)
+
+FSS_EXPECTED_ROSTER="$(IFS=,; printf '%s' "${_SPOOL_ROSTER[*]}")" \
+    e2e_cargo_test "fss-object" "spool_inspect_contract"
+FSS_EXPECTED_ROSTER="$(IFS=,; printf '%s' "${_LOCAL_ROSTER[*]}")" \
+    e2e_cargo_test "fss-publication" "local_inspect_contract"
+FSS_EXPECTED_ROSTER="$(IFS=,; printf '%s' "${_DURABLE_ROSTER[*]}")" \
+    e2e_cargo_test "fss-ledger" "durable_inspect_contract"
+FSS_EXPECTED_ROSTER="$(IFS=,; printf '%s' "${_EFFECT_JOURNAL_ROSTER[*]}")" \
+    e2e_cargo_test "fss-reference" "effect_journal_inspect_contract"
 
 e2e_summary

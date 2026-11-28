@@ -17,10 +17,74 @@ SCRIPT = ROOT / "scripts/e2e/cap_ingest_mjpeg.sh"
 # under the ambient TMPDIR or /tmp.
 SCRATCH_BASE = ROOT / "target" / "test-e2e-cap-ingest-mjpeg"
 
+MJPEG_ROSTER = (
+    "cancellation_checkpoints",
+    "marker_search_across_blocks",
+    "edge_case_appn_com_ffd9_shielding",
+    "edge_case_byte_stuffing",
+    "edge_case_restart_markers",
+    "edge_case_zero_length_segment",
+    "edge_case_fill_bytes_runs",
+    "edge_case_zero_components",
+    "synthetic_stream_variants",
+    "fixture_gray_16x16_flat.jpg",
+    "fixture_gray_16x16_gradient.jpg",
+    "fixture_gray_33x17_checkerboard.jpg",
+    "fixture_brown_luma_q100.jpg",
+    "fixture_brown_luma_qfix.jpg",
+    "fixture_rgb_16x16_flat_444.jpg",
+    "fixture_rgb_16x16_gradient_420.jpg",
+    "fixture_rgb_33x17_checkerboard_420.jpg",
+    "fixture_rgb_64x48_colorbars_420.jpg",
+    "fixture_rgb_64x48_colorbars_444.jpg",
+    "fixture_rgb_64x48_colorbars_422.jpg",
+    "fixture_rgb_64x48_restart_ri5.jpg",
+    "fixture_rgb_64x48_app_com_ffd9.jpg",
+    "fixture_mjpeg_clean_3frames.mjpeg",
+    "fixture_mjpeg_truncated_last.mjpeg",
+    "fixture_mjpeg_garbage_between_frames.mjpeg",
+    "fixture_mjpeg_zero_length.mjpeg",
+    "fixture_mjpeg_dimension_change.mjpeg",
+    "delegated_jpeg_fixtures",
+    "gauntlet_omissions_and_garbage",
+    "gauntlet_in_frame_anomalies",
+    "limits_enforcement_boundaries",
+    "gauntlet_middle_frame_resync",
+    "gauntlet_flood_limits",
+    "mutation_gauntlet_10k",
+    "gauntlet_cut_headers",
+    "gauntlet_nested_soi",
+)
+
 
 def cap(payload: dict) -> str:
     """One shell-quoted CAPLOG JSON payload (compact, no single quotes inside)."""
     return "'" + json.dumps(payload, separators=(",", ":")) + "'"
+
+
+def pass_lines(steps: tuple[str, ...]) -> str:
+    return "\n".join(
+        "    echo CAPLOG "
+        + cap({"step": s, "verdict": "pass", "exit": 0, "duration_ms": 1, "expected": {}, "observed": {}})
+        for s in steps
+    )
+
+
+def skip_lines(steps: tuple[str, ...]) -> str:
+    return "\n".join(
+        "    echo CAPLOG "
+        + cap(
+            {
+                "step": s,
+                "verdict": "skip",
+                "exit": 0,
+                "duration_ms": 1,
+                "expected": {"m": 1},
+                "observed": {"r": "skip"},
+            }
+        )
+        for s in steps
+    )
 
 
 class TestE2eCapIngestMjpeg(unittest.TestCase):
@@ -38,42 +102,48 @@ class TestE2eCapIngestMjpeg(unittest.TestCase):
         self.calls_file = self.tmp_path / "stub_calls.txt"
         self.fd_file = self.tmp_path / "stub_stdout_path.txt"
 
-        stub_rch = self.bin_dir / "rch"
-        cap_a = cap({"step": "a", "verdict": "pass", "exit": 0, "duration_ms": 1, "expected": {}, "observed": {}})
-        cap_b = cap({"step": "b", "verdict": "pass", "exit": 0, "duration_ms": 2, "expected": {}, "observed": {}})
-        cap_skip = cap({"step": "b", "verdict": "skip", "exit": 0, "duration_ms": 1, "expected": {"m": 1}, "observed": {"r": "skip"}})
-        cap_skip_c = cap({"step": "c", "verdict": "skip", "exit": 0, "duration_ms": 1, "expected": {"m": 1}, "observed": {"r": "skip"}})
-        cap_fail = cap({"step": "a", "verdict": "fail"})
-        cap_bad = "'" + '{"step":"a", broken json' + "'"
-        cap_noverdict = cap({"step": "a"})
+        first = MJPEG_ROSTER[0]
+        last = MJPEG_ROSTER[-1]
+        all_pass = pass_lines(MJPEG_ROSTER)
+        rest_pass = pass_lines(MJPEG_ROSTER[1:])
+        init_pass = pass_lines(MJPEG_ROSTER[:-1])
+        all_skip = skip_lines(MJPEG_ROSTER)
+        cap_first = cap({"step": first, "verdict": "pass", "exit": 0, "duration_ms": 1, "expected": {}, "observed": {}})
+        cap_last_skip = cap(
+            {"step": last, "verdict": "skip", "exit": 0, "duration_ms": 1, "expected": {"m": 1}, "observed": {"r": "skip"}}
+        )
+        cap_fail = cap({"step": first, "verdict": "fail"})
+        cap_bad = "'" + f'{{"step":"{first}", broken json' + "'"
+        cap_noverdict = cap({"step": first})
         cap_nostep = cap({"verdict": "pass"})
+
+        stub_rch = self.bin_dir / "rch"
         stub_content = f"""#!/usr/bin/env bash
 echo \"$@\" >> \"{self.calls_file}\"
 echo \"$(readlink /proc/$$/fd/1)\" >> \"{self.fd_file}\"
 case \"${{STUB_MODE:-pass}}\" in
   pass)
-    printf \"\\033[32mrunning 2 tests\\033[0m\\n\"
-    echo CAPLOG {cap_a}
-    echo CAPLOG {cap_b}
-    printf \"test result: ok. 2 passed\\n\"
+    printf \"\\033[32mrunning {len(MJPEG_ROSTER)} tests\\033[0m\\n\"
+{all_pass}
+    printf \"test result: ok. {len(MJPEG_ROSTER)} passed\\n\"
     exit 0
     ;;
   pass_with_skip)
-    printf \"\\033[32mrunning 2 tests\\033[0m\\n\"
-    echo CAPLOG {cap_a}
-    echo CAPLOG {cap_skip}
-    printf \"test result: ok. 2 passed\\n\"
+    printf \"\\033[32mrunning {len(MJPEG_ROSTER)} tests\\033[0m\\n\"
+{init_pass}
+    echo CAPLOG {cap_last_skip}
+    printf \"test result: ok. {len(MJPEG_ROSTER)} passed\\n\"
+    exit 0
+    ;;
+  partialroster)
+{init_pass}
+    printf \"test result: ok. {len(MJPEG_ROSTER) - 1} passed\\n\"
     exit 0
     ;;
   all_skip)
-    printf \"\\033[32mrunning 1 tests\\033[0m\\n\"
-    echo CAPLOG {cap_skip}
-    printf \"test result: ok. 1 passed\\n\"
-    exit 0
-    ;;
-  all_skip2)
-    echo CAPLOG {cap_skip}
-    echo CAPLOG {cap_skip_c}
+    printf \"\\033[32mrunning {len(MJPEG_ROSTER)} tests\\033[0m\\n\"
+{all_skip}
+    printf \"test result: ok. {len(MJPEG_ROSTER)} passed\\n\"
     exit 0
     ;;
   nocaplog)
@@ -82,32 +152,37 @@ case \"${{STUB_MODE:-pass}}\" in
     ;;
   failverdict)
     echo CAPLOG {cap_fail}
+{rest_pass}
     exit 0
     ;;
   noverdict)
     echo CAPLOG {cap_noverdict}
+{rest_pass}
     exit 0
     ;;
   nostep)
     echo CAPLOG {cap_nostep}
+{all_pass}
     exit 0
     ;;
   duplicate_step)
-    echo CAPLOG {cap_a}
-    echo CAPLOG {cap_a}
+    echo CAPLOG {cap_first}
+    echo CAPLOG {cap_first}
+{rest_pass}
     exit 0
     ;;
   badjson)
     echo CAPLOG {cap_bad}
-    echo CAPLOG {cap_b}
+{all_pass}
     exit 0
     ;;
   e101)
-    echo CAPLOG {cap_a}
+{all_pass}
     exit 101
     ;;
   e101_fail)
     echo CAPLOG {cap_fail}
+{rest_pass}
     exit 101
     ;;
   e103)
@@ -149,11 +224,6 @@ esac
                     records.append(json.loads(line))
         return records
 
-    def summary_line(self, proc: subprocess.CompletedProcess) -> str:
-        lines = [line for line in proc.stdout.splitlines() if line.strip()]
-        self.assertTrue(lines, f"harness printed nothing: {proc.stderr}")
-        return lines[-1]
-
     def assert_summary(self, summary: dict, *, verdict: str, steps: int, passed: int,
                        step_failures: int, failures: list[str], skipped: list[str],
                        run_failures: tuple[str, ...] = ()) -> None:
@@ -170,24 +240,18 @@ esac
     def test_pass_summary_and_locked_offline(self) -> None:
         proc = self.run_harness(extra_env={"STUB_MODE": "pass"})
         self.assertEqual(proc.returncode, 0, f"Expected exit 0, got {proc.returncode}: {proc.stderr}")
-        
-        
 
+        n = len(MJPEG_ROSTER)
         records = self.read_latest_log_records()
-        self.assertEqual(len(records), 4)
+        self.assertEqual(len(records), n + 2)
         self.assertEqual(records[0]["step"], "env")
-        self.assertEqual(records[1]["step"], "a")
+        self.assertEqual(records[1]["step"], MJPEG_ROSTER[0])
         self.assertEqual(records[1]["verdict"], "pass")
-        self.assertEqual(records[2]["step"], "b")
-        self.assertEqual(records[2]["verdict"], "pass")
+        self.assertEqual(records[-2]["step"], MJPEG_ROSTER[-1])
+        self.assertEqual(records[-2]["verdict"], "pass")
 
-        summary = records[3]
-        self.assertEqual(summary["step"], "summary")
-        self.assertEqual(summary["verdict"], "pass")
-        self.assertEqual(summary["steps"], 2)
-        self.assertEqual(summary["failures"], [])
-        self.assertEqual(summary["skipped"], [])
-        self.assert_summary(summary, verdict="pass", steps=2, passed=2, step_failures=0, failures=[], skipped=[])
+        summary = records[-1]
+        self.assert_summary(summary, verdict="pass", steps=n, passed=n, step_failures=0, failures=[], skipped=[])
 
         calls = self.calls_file.read_text(encoding="utf-8")
         self.assertIn("--locked", calls)
@@ -196,17 +260,28 @@ esac
     def test_pass_with_skip(self) -> None:
         proc = self.run_harness(extra_env={"STUB_MODE": "pass_with_skip"})
         self.assertEqual(proc.returncode, 0, f"Expected exit 0: {proc.stderr}")
-        
-        
 
+        n = len(MJPEG_ROSTER)
         records = self.read_latest_log_records()
         summary = records[-1]
-        self.assertEqual(summary["verdict"], "pass")
-        self.assertEqual(summary["steps"], 2)
-        self.assertEqual(summary["failures"], [])
-        self.assertEqual([item["step"] for item in summary["skipped"]], ["b"])
         self.assertEqual(json.loads(summary["skipped"][0]["reason"]), {"r": "skip"})
-        self.assert_summary(summary, verdict="pass", steps=2, passed=1, step_failures=0, failures=[], skipped=["b"])
+        self.assert_summary(summary, verdict="pass", steps=n, passed=n - 1, step_failures=0, failures=[], skipped=[MJPEG_ROSTER[-1]])
+
+    def test_partial_roster_fails_closed(self) -> None:
+        proc = self.run_harness(extra_env={"STUB_MODE": "partialroster"})
+        self.assertEqual(proc.returncode, 1, "Expected exit 1 on missing roster step")
+
+        n = len(MJPEG_ROSTER)
+        summary = self.read_latest_log_records()[-1]
+        self.assert_summary(
+            summary,
+            verdict="fail",
+            steps=n,
+            passed=n - 1,
+            step_failures=1,
+            failures=[f"{MJPEG_ROSTER[-1]}:missing_from_roster"],
+            skipped=[],
+        )
 
     def test_only_filter_args(self) -> None:
         proc = self.run_harness(args=["--only", "step_custom"], extra_env={"STUB_MODE": "pass"})
@@ -233,133 +308,96 @@ esac
     def test_badjson_fails_and_populates_failures(self) -> None:
         proc = self.run_harness(extra_env={"STUB_MODE": "badjson"})
         self.assertEqual(proc.returncode, 1, "Expected exit 1 on malformed JSON")
-        
-        
 
-        records = self.read_latest_log_records()
-        summary = records[-1]
-        self.assertEqual(summary["verdict"], "fail")
-        self.assertIn("malformed_caplog", summary["failures"])
-        self.assert_summary(summary, verdict="fail", steps=2, passed=1, step_failures=1,
+        n = len(MJPEG_ROSTER)
+        summary = self.read_latest_log_records()[-1]
+        self.assert_summary(summary, verdict="fail", steps=n + 1, passed=n, step_failures=1,
                             failures=["malformed_caplog"], skipped=[])
 
     def test_failverdict_populates_failures(self) -> None:
         proc = self.run_harness(extra_env={"STUB_MODE": "failverdict"})
         self.assertEqual(proc.returncode, 1, "Expected exit 1 on failed step")
-        
 
-        records = self.read_latest_log_records()
-        summary = records[-1]
-        self.assertEqual(summary["verdict"], "fail")
-        self.assertIn("a", summary["failures"])
-        self.assert_summary(summary, verdict="fail", steps=1, passed=0, step_failures=1,
-                            failures=["a"], skipped=[])
+        n = len(MJPEG_ROSTER)
+        summary = self.read_latest_log_records()[-1]
+        self.assert_summary(summary, verdict="fail", steps=n, passed=n - 1, step_failures=1,
+                            failures=[MJPEG_ROSTER[0]], skipped=[])
 
     def test_missing_verdict_fails(self) -> None:
         proc = self.run_harness(extra_env={"STUB_MODE": "noverdict"})
         self.assertEqual(proc.returncode, 1, "Expected exit 1 on missing verdict key")
-        
-        
 
-        records = self.read_latest_log_records()
-        summary = records[-1]
-        self.assertEqual(summary["verdict"], "fail")
-        self.assertIn("a:missing_verdict", summary["failures"])
-        self.assert_summary(summary, verdict="fail", steps=1, passed=0, step_failures=1,
-                            failures=["a:missing_verdict"], skipped=[])
+        n = len(MJPEG_ROSTER)
+        summary = self.read_latest_log_records()[-1]
+        self.assert_summary(summary, verdict="fail", steps=n, passed=n - 1, step_failures=1,
+                            failures=[f"{MJPEG_ROSTER[0]}:missing_verdict"], skipped=[])
 
     def test_missing_step_fails(self) -> None:
         proc = self.run_harness(extra_env={"STUB_MODE": "nostep"})
         self.assertEqual(proc.returncode, 1, "Expected exit 1 on missing step key")
-        
-        
 
-        records = self.read_latest_log_records()
-        summary = records[-1]
-        self.assertEqual(summary["verdict"], "fail")
-        self.assertIn("missing_step", summary["failures"])
-        self.assert_summary(summary, verdict="fail", steps=1, passed=0, step_failures=1,
+        n = len(MJPEG_ROSTER)
+        summary = self.read_latest_log_records()[-1]
+        self.assert_summary(summary, verdict="fail", steps=n + 1, passed=n, step_failures=1,
                             failures=["missing_step"], skipped=[])
 
     def test_all_steps_skipped_fails(self) -> None:
         proc = self.run_harness(extra_env={"STUB_MODE": "all_skip"})
         self.assertEqual(proc.returncode, 1, "Expected exit 1 when all steps are skipped")
-        
-        
 
-        records = self.read_latest_log_records()
-        summary = records[-1]
-        self.assertEqual(summary["verdict"], "fail")
-        self.assertIn("all_steps_skipped", summary["run_failures"])
-        self.assert_summary(summary, verdict="fail", steps=1, passed=0, step_failures=0,
-                            failures=[], run_failures=("all_steps_skipped",), skipped=["b"])
-
-    def test_all_two_steps_skipped_fails(self) -> None:
-        proc = self.run_harness(extra_env={"STUB_MODE": "all_skip2"})
-        self.assertEqual(proc.returncode, 1, "Expected exit 1 when all steps are skipped")
-        
-
+        n = len(MJPEG_ROSTER)
         summary = self.read_latest_log_records()[-1]
-        self.assert_summary(summary, verdict="fail", steps=2, passed=0, step_failures=0,
-                            failures=[], run_failures=("all_steps_skipped",), skipped=["b", "c"])
+        self.assert_summary(summary, verdict="fail", steps=n, passed=0, step_failures=0,
+                            failures=[], run_failures=("all_steps_skipped",), skipped=list(MJPEG_ROSTER))
 
     def test_duplicate_step_fails(self) -> None:
         proc = self.run_harness(extra_env={"STUB_MODE": "duplicate_step"})
         self.assertEqual(proc.returncode, 1, "Expected exit 1 on duplicate step names")
-        
-        
 
-        records = self.read_latest_log_records()
-        summary = records[-1]
-        self.assertEqual(summary["verdict"], "fail")
-        self.assertIn("a:duplicate_step", summary["failures"])
-        self.assert_summary(summary, verdict="fail", steps=2, passed=1, step_failures=1,
-                            failures=["a:duplicate_step"], skipped=[])
+        n = len(MJPEG_ROSTER)
+        summary = self.read_latest_log_records()[-1]
+        self.assert_summary(summary, verdict="fail", steps=n + 1, passed=n, step_failures=1,
+                            failures=[f"{MJPEG_ROSTER[0]}:duplicate_step"], skipped=[])
 
     def test_nocaplog_fails(self) -> None:
         proc = self.run_harness(extra_env={"STUB_MODE": "nocaplog"})
         self.assertEqual(proc.returncode, 1, "Expected exit 1 when 0 CAPLOG records emitted")
-        
 
-        records = self.read_latest_log_records()
-        summary = records[-1]
+        summary = self.read_latest_log_records()[-1]
         self.assertEqual(summary["verdict"], "fail")
         self.assertIn("no_caplog_emitted", summary["run_failures"])
-        self.assert_summary(summary, verdict="fail", steps=0, passed=0, step_failures=0,
-                            failures=[], run_failures=("no_caplog_emitted",), skipped=[])
+        self.assertEqual(summary["passed"], 0)
+        self.assertEqual(len(summary["failures"]), len(MJPEG_ROSTER))
 
     def test_cargo_exit_nonzero_fails(self) -> None:
         proc = self.run_harness(extra_env={"STUB_MODE": "e101"})
         self.assertEqual(proc.returncode, 1, "Expected exit 1 when cargo fails")
-        
 
-        records = self.read_latest_log_records()
-        summary = records[-1]
-        self.assertEqual(summary["verdict"], "fail")
-        self.assertIn("cargo_test_failed", summary["run_failures"])
-        self.assert_summary(summary, verdict="fail", steps=1, passed=1, step_failures=0,
+        n = len(MJPEG_ROSTER)
+        summary = self.read_latest_log_records()[-1]
+        self.assert_summary(summary, verdict="fail", steps=n, passed=n, step_failures=0,
                             failures=[], run_failures=("cargo_test_failed",), skipped=[])
 
     def test_cargo_exit_nonzero_with_failed_step(self) -> None:
         proc = self.run_harness(extra_env={"STUB_MODE": "e101_fail"})
         self.assertEqual(proc.returncode, 1)
-        
 
+        n = len(MJPEG_ROSTER)
         summary = self.read_latest_log_records()[-1]
-        self.assert_summary(summary, verdict="fail", steps=1, passed=0, step_failures=1,
-                            failures=["a"], run_failures=("cargo_test_failed",), skipped=[])
+        self.assert_summary(summary, verdict="fail", steps=n, passed=n - 1, step_failures=1,
+                            failures=[MJPEG_ROSTER[0]], run_failures=("cargo_test_failed",), skipped=[])
 
     def test_e103_retries(self) -> None:
         proc = self.run_harness(extra_env={"STUB_MODE": "e103"})
         self.assertEqual(proc.returncode, 1, "Expected exit 1 when rch retries exhaust")
-        
 
         calls = [c for c in self.calls_file.read_text(encoding="utf-8").splitlines() if c.strip()]
         self.assertEqual(len(calls), 4, f"Expected 4 attempts (1 initial + 3 retries), got {len(calls)}")
 
         summary = self.read_latest_log_records()[-1]
-        self.assert_summary(summary, verdict="fail", steps=0, passed=0, step_failures=0,
-                            failures=[], run_failures=("cargo_test_failed", "no_caplog_emitted"), skipped=[])
+        self.assertEqual(summary["verdict"], "fail")
+        self.assertEqual(summary["run_failures"], ["cargo_test_failed", "no_caplog_emitted"])
+        self.assertEqual(summary["passed"], 0)
 
     def test_stdout_capture_lives_under_log_dir(self) -> None:
         proc = self.run_harness(extra_env={"STUB_MODE": "pass"})

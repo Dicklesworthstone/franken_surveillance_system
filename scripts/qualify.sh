@@ -401,6 +401,17 @@ policy_lane() {
   run roadmap-contract-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_roadmap_contract.py
   run target-matrix-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_target_matrix.py
   run tracker-ignore-policy-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_tracker_ignore_policy.py
+  # Core offline contract, policy, schema, and bridge suites (zero-cargo, zero-network):
+  run beads-mark-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_beads_mark.py
+  run dep-aud-errors-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_dep_aud_errors.py
+  run fss-mcp-bridge-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_fss_mcp_bridge.py
+  run generate-manifest-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_generate_manifest.py
+  run hydration-transcript-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_hydration_transcript.py
+  run owner-session-preflight-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_owner_session_preflight.py
+  run perf-ledger-contract-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_perf_ledger_contract.py
+  run pricing-reference-contract-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_pricing_reference_contract.py
+  run site-unifi-schema-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_site_unifi_schema.py
+  run toolchain-probe-tests env PYTHONPYCACHEPREFIX="$RECEIPT_DIR/pycache" python3 tests/test_toolchain_probe.py
   # CAP- e2e harness (fss-2h5zq.1/.2): planted negatives for lib.sh and the parent runner (stub
   # rch only, no cargo or network), the cap-script trap-bypass lint, the validator tests, and the
   # harness self-test judged by scripts/e2e/run.sh from its log rather than its exit status.
@@ -471,6 +482,11 @@ policy_lane() {
     tests/test_qualification_receipt.py tests/test_references_doc_contract.py \
     tests/test_roadmap_contract.py tests/test_target_matrix.py \
     tests/test_tracker_ignore_policy.py \
+    tests/test_beads_mark.py tests/test_dep_aud_errors.py \
+    tests/test_fss_mcp_bridge.py tests/test_generate_manifest.py \
+    tests/test_hydration_transcript.py tests/test_owner_session_preflight.py \
+    tests/test_perf_ledger_contract.py tests/test_pricing_reference_contract.py \
+    tests/test_site_unifi_schema.py tests/test_toolchain_probe.py \
     tests/test_production_absence_gates.py tests/test_workflow_action_pins.py \
     tests/test_workflow_yaml_portable.py tests/test_capacity_check.py tests/test_netseal_selftest.py \
     tests/test_manifest_audit.py tests/test_stable_id_audit.py tests/test_release_artifacts.py \
