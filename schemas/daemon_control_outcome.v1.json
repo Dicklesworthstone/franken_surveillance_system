@@ -2,67 +2,330 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://franken-surveillance-system.invalid/schemas/daemon_control_outcome.v1.json",
   "title": "Original daemon control outcome receipt",
-  "description": "Immutable observation by the original executor, bound to its admitted operation and approval. The anchor identifies the canonical head observed with the postcondition; it does not claim that the effect committed into that head. Native validation also enforces operation/target agreement, exact original approval and manifest generation binding. Recovered owners cannot manufacture these receipts from present state.",
+  "description": "Immutable observation by the original executor, bound to its admitted operation and approval. The anchor identifies the canonical head observed with the postcondition; it does not claim that the effect committed into that head. Native validation also enforces operation/target agreement, exact original approval and manifest generation binding. Recovered owners cannot manufacture these receipts from present state. Snapshot retention additionally binds the source sensor to the original target and requires its canonical import to precede or equal the observation anchor; native validation enforces these cross-field relations.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema", "operation_id", "approval_digest", "target_camera_id", "observed_commit_sequence", "observed_history_root", "observed_state_root", "postcondition"],
+  "required": [
+    "schema",
+    "operation_id",
+    "approval_digest",
+    "target_camera_id",
+    "observed_commit_sequence",
+    "observed_history_root",
+    "observed_state_root",
+    "postcondition"
+  ],
   "properties": {
-    "schema": {"const": "fss.daemon_control_outcome.v1"},
-    "operation_id": {"type": "string", "minLength": 1, "maxLength": 256},
-    "approval_digest": {"$ref": "#/$defs/digest"},
-    "target_camera_id": {"oneOf": [{"type": "null"}, {"type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[^\\u0000-\\u001f\\u007f]+$"}]},
-    "observed_commit_sequence": {"type": "integer", "minimum": 0, "maximum": 18446744073709551615},
-    "observed_history_root": {"$ref": "#/$defs/digest"},
-    "observed_state_root": {"$ref": "#/$defs/digest"},
-    "postcondition": {"oneOf": [
-      {"$ref": "#/$defs/manifest_applied"},
-      {"$ref": "#/$defs/manifest_unchanged"},
-      {"$ref": "#/$defs/manifest_refused"},
-      {"$ref": "#/$defs/snapshot_unavailable"}
-    ]}
+    "schema": {
+      "const": "fss.daemon_control_outcome.v1"
+    },
+    "operation_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "approval_digest": {
+      "$ref": "#/$defs/digest"
+    },
+    "target_camera_id": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+        }
+      ]
+    },
+    "observed_commit_sequence": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 18446744073709551615
+    },
+    "observed_history_root": {
+      "$ref": "#/$defs/digest"
+    },
+    "observed_state_root": {
+      "$ref": "#/$defs/digest"
+    },
+    "postcondition": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/manifest_applied"
+        },
+        {
+          "$ref": "#/$defs/manifest_unchanged"
+        },
+        {
+          "$ref": "#/$defs/manifest_refused"
+        },
+        {
+          "$ref": "#/$defs/snapshot_unavailable"
+        },
+        {
+          "$ref": "#/$defs/snapshot_retained"
+        }
+      ]
+    }
   },
-  "allOf": [{
-    "if": {"properties": {"postcondition": {"properties": {"kind": {"const": "snapshot_unavailable"}}}}},
-    "then": {"properties": {"target_camera_id": {"type": "string"}}},
-    "else": {"properties": {"target_camera_id": {"type": "null"}}}
-  }],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "postcondition": {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "snapshot_unavailable",
+                  "snapshot_retained"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "target_camera_id": {
+            "type": "string"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "target_camera_id": {
+            "type": "null"
+          }
+        }
+      }
+    }
+  ],
   "$defs": {
-    "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$", "not": {"const": "sha256:0000000000000000000000000000000000000000000000000000000000000000"}},
+    "digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "not": {
+        "const": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    },
     "manifest_applied": {
-      "type": "object", "additionalProperties": false,
-      "required": ["kind", "previous", "active"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "previous",
+        "active"
+      ],
       "properties": {
-        "kind": {"const": "manifest_applied"},
-        "previous": {"$ref": "#/$defs/digest"},
-        "active": {"$ref": "#/$defs/digest"}
+        "kind": {
+          "const": "manifest_applied"
+        },
+        "previous": {
+          "$ref": "#/$defs/digest"
+        },
+        "active": {
+          "$ref": "#/$defs/digest"
+        }
       }
     },
     "manifest_unchanged": {
-      "type": "object", "additionalProperties": false,
-      "required": ["kind", "active"],
-      "properties": {"kind": {"const": "manifest_unchanged"}, "active": {"$ref": "#/$defs/digest"}}
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "active"
+      ],
+      "properties": {
+        "kind": {
+          "const": "manifest_unchanged"
+        },
+        "active": {
+          "$ref": "#/$defs/digest"
+        }
+      }
     },
     "manifest_refused": {
-      "type": "object", "additionalProperties": false,
-      "required": ["kind", "active", "candidate", "reason"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "active",
+        "candidate",
+        "reason"
+      ],
       "properties": {
-        "kind": {"const": "manifest_refused"},
-        "active": {"$ref": "#/$defs/digest"},
-        "candidate": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/digest"}]},
-        "reason": {"enum": ["owner_unavailable", "source_unavailable", "invalid_source", "generation_changed", "restart_required", "perception_failed"]}
+        "kind": {
+          "const": "manifest_refused"
+        },
+        "active": {
+          "$ref": "#/$defs/digest"
+        },
+        "candidate": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/digest"
+            }
+          ]
+        },
+        "reason": {
+          "enum": [
+            "owner_unavailable",
+            "source_unavailable",
+            "invalid_source",
+            "generation_changed",
+            "restart_required",
+            "perception_failed"
+          ]
+        }
       },
-      "allOf": [{
-        "if": {"properties": {"reason": {"enum": ["generation_changed", "restart_required", "perception_failed"]}}},
-        "then": {"properties": {"candidate": {"$ref": "#/$defs/digest"}}},
-        "else": {"properties": {"candidate": {"type": "null"}}}
-      }]
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "reason": {
+                "enum": [
+                  "generation_changed",
+                  "restart_required",
+                  "perception_failed"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "candidate": {
+                "$ref": "#/$defs/digest"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "candidate": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ]
     },
     "snapshot_unavailable": {
-      "type": "object", "additionalProperties": false,
-      "required": ["kind", "reason"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "reason"
+      ],
       "properties": {
-        "kind": {"const": "snapshot_unavailable"},
-        "reason": {"enum": ["camera_unavailable", "no_buffered_frame", "retention_blocked"]}
+        "kind": {
+          "const": "snapshot_unavailable"
+        },
+        "reason": {
+          "enum": [
+            "camera_unavailable",
+            "no_buffered_frame",
+            "retention_blocked"
+          ]
+        }
+      }
+    },
+    "snapshot_retained": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "source"
+      ],
+      "properties": {
+        "kind": {
+          "const": "snapshot_retained"
+        },
+        "source": {
+          "$ref": "#/$defs/snapshot_source"
+        }
+      }
+    },
+    "snapshot_source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "root_id",
+        "media_chunk_digest",
+        "import_metadata_digest",
+        "frame_index",
+        "sensor_id",
+        "stream_id",
+        "stream_generation",
+        "sequence",
+        "host_receive_ns",
+        "source_digest",
+        "source_bytes",
+        "import_commit_sequence"
+      ],
+      "properties": {
+        "root_id": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 128,
+          "pattern": "^gop:[a-zA-Z0-9._:-]+$"
+        },
+        "media_chunk_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "import_metadata_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "frame_index": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "sensor_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+        },
+        "stream_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+        },
+        "stream_generation": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 18446744073709551615
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 18446744073709551615
+        },
+        "host_receive_ns": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "pattern": "^-?(0|[1-9][0-9]{0,38})$"
+        },
+        "source_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "source_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 18446744073709551615
+        },
+        "import_commit_sequence": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 18446744073709551615
+        }
       }
     }
   }

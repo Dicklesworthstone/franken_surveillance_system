@@ -1146,6 +1146,13 @@ fn camera_control_response(
             receipt.observed_history_root.to_text(),
             receipt.observed_state_root.to_text(),
         ]);
+        if let ControlPostcondition::SnapshotRetained { source } = &receipt.postcondition {
+            proof_pointers.extend([
+                source.source_digest.to_text(),
+                source.media_chunk_digest.to_text(),
+                source.import_metadata_digest.to_text(),
+            ]);
+        }
     }
     let mut warnings = vec![if recovered {
         "This retained command belongs to an earlier daemon owner and remains inert. Replaying its receipt does not authorize resumption."

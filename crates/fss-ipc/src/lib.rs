@@ -44,11 +44,12 @@ pub mod trace;
 pub mod transport;
 
 pub use cancel::{CancelReason, RequestCancelToken};
+pub use client::{DeltaSubscription, DeltaSubscriptionItem, IpcClient, IpcClientConfig};
 pub use control_outcome::{
     CONTROL_OUTCOME_DIGEST_DOMAIN, ControlOutcomeReceipt, ControlPostcondition,
-    ManifestReloadRefusal, SnapshotUnavailableReason,
+    MAX_SNAPSHOT_ROOT_ID_BYTES, ManifestReloadRefusal, SnapshotSourceReceipt,
+    SnapshotUnavailableReason,
 };
-pub use client::{DeltaSubscription, DeltaSubscriptionItem, IpcClient, IpcClientConfig};
 pub use deployment::{DeploymentChannel, DeploymentClient};
 pub use error::{
     ERR_DAEMON_OFFLINE_001, ERR_IPC_CANCELLED_001, ERR_IPC_CAPABILITY_DENIED_001,

@@ -331,3 +331,125 @@ fn new_outcome_changes_observation_fingerprint_without_changing_intent() -> Test
     assert_eq!(fields.get("outcomeReceipt"), Some(&Value::Null));
     Ok(())
 }
+
+fn retained_snapshot() -> Result<ControlOutcomeReceipt, fss_core::ContractError> {
+    receipt(ControlPostcondition::SnapshotRetained {
+        source: fss_ipc::SnapshotSourceReceipt {
+            root_id: "gop:sensor_front:2:9".to_owned(),
+            media_chunk_digest: ContentDigest::sha256(b"source media chunk"),
+            import_metadata_digest: ContentDigest::sha256(b"source canonical import"),
+            frame_index: 3,
+            sensor_id: fss_core::SensorId::parse("sensor:front")?,
+            stream_id: fss_core::StreamId::parse("stream:front:2")?,
+            stream_generation: 2,
+            sequence: 41,
+            host_receive_ns: i128::MAX,
+            source_digest: ContentDigest::sha256(b"exact original encoded source"),
+            source_bytes: 29,
+            import_commit_sequence: 12,
+        },
+    })
+}
+
+#[test]
+fn retained_snapshot_projects_exact_source_evidence_and_historical_success() -> TestResult {
+    let anchor = LedgerAnchor::genesis(SITE);
+    let principal = PrincipalId::parse("principal:owner")?;
+    let original = retained_snapshot()?;
+    let ctx = context(&anchor, &principal, original.approval_digest);
+    let ControlPostcondition::SnapshotRetained { source } = &original.postcondition else {
+        return Err("missing source fixture".into());
+    };
+    for recovered in [false, true] {
+        let projected = project(&ctx, original.clone(), recovered)?;
+        let json = parse_mcp_reply(&projected.payload_json)?;
+        let fields = json.object().ok_or("snapshot result is not an object")?;
+        assert_eq!(
+            fields
+                .get("semanticCompletionProved")
+                .and_then(Value::boolean),
+            Some(true)
+        );
+        assert_eq!(
+            fields.get("semanticOutcomeKnown").and_then(Value::boolean),
+            Some(true)
+        );
+        assert_eq!(
+            fields.get("authorityChanged").and_then(Value::boolean),
+            Some(false)
+        );
+        assert_eq!(
+            fields.get("outcomeReceipt"),
+            Some(&parse_mcp_reply(&original.to_json())?)
+        );
+        assert_eq!(projected.anchor, anchor);
+        assert!(projected.possibly_occurred.is_empty());
+        for digest in [
+            source.source_digest,
+            source.media_chunk_digest,
+            source.import_metadata_digest,
+        ] {
+            assert!(projected.proof_pointers.contains(&digest.to_text()));
+        }
+        assert!(projected.warnings.iter().any(|warning| {
+            warning.contains("does not certify that the same state still holds now")
+        }));
+    }
+    Ok(())
+}
+
+#[test]
+fn source_identity_changes_observation_fingerprint_without_changing_the_original_key() -> TestResult
+{
+    let anchor = LedgerAnchor::genesis(SITE);
+    let principal = PrincipalId::parse("principal:owner")?;
+    let original = retained_snapshot()?;
+    let ctx = context(&anchor, &principal, original.approval_digest);
+    let mut other = original.clone();
+    let ControlPostcondition::SnapshotRetained { source } = &mut other.postcondition else {
+        return Err("missing source fixture".into());
+    };
+    source.sequence += 1;
+    source.source_digest = ContentDigest::sha256(b"different source under same intent");
+    let original_result = project(&ctx, original.clone(), false)?;
+    let other_result = project(&ctx, other, false)?;
+    assert_ne!(original_result.fingerprint, other_result.fingerprint);
+    assert_eq!(
+        original_result.idempotency_key,
+        other_result.idempotency_key
+    );
+    assert_eq!(
+        original_result.fingerprint,
+        project(&ctx, original, false)?.fingerprint
+    );
+    Ok(())
+}
+
+#[test]
+fn snapshot_wrong_camera_or_future_import_keeps_original_submission_uncertain() -> TestResult {
+    let anchor = LedgerAnchor::genesis(SITE);
+    let principal = PrincipalId::parse("principal:owner")?;
+    let original = retained_snapshot()?;
+    let ctx = context(&anchor, &principal, original.approval_digest);
+    let key = ContentDigest::sha256(b"unchanged request key");
+    for mutation in 0..2 {
+        let mut foreign = original.clone();
+        let ControlPostcondition::SnapshotRetained { source } = &mut foreign.postcondition else {
+            return Err("missing source fixture".into());
+        };
+        if mutation == 0 {
+            source.sensor_id = fss_core::SensorId::parse("sensor:foreign")?;
+        } else {
+            source.import_commit_sequence = foreign.observed_commit_sequence + 1;
+        }
+        let result = project(&ctx, foreign, true);
+        let Err(OpsError::ControlOutcomeUncertain {
+            idempotency_key, ..
+        }) = result
+        else {
+            return Err("foreign snapshot evidence was accepted".into());
+        };
+        assert_eq!(idempotency_key, key);
+    }
+    Ok(())
+}
