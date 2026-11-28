@@ -775,3 +775,80 @@ fn mjpeg_fault_authority_stale_budget_lab_digest_quarantine_and_indeterminate() 
     );
     Ok(())
 }
+
+#[test]
+fn mjpeg_stream_framing_work_is_charged_against_engine_budget() -> TestResult {
+    // Truncated JPEG fragment produces 0 decoded frames, yet its framing work must still be
+    // strictly accounted against the engine's work budget across both luma and RGB stream APIs.
+    let truncated = &BASELINE_444[..BASELINE_444.len() / 2];
+    let digest = ContentDigest::sha256(truncated);
+
+    // 1. Luma stream charges framing work and exhausts a tight budget on repeated 0-frame pushes.
+    let mut luma_eng = BoundedMjpegEngine::new(
+        true,
+        RgbDecodeLimits::default(),
+        default_lease(401, 2, 16, 10_000, 16)?,
+        MjpegGenerationPolicy::Auto,
+    )?;
+    let first = luma_eng.decode_mjpeg_stream_luma_bounded(
+        true,
+        truncated,
+        digest,
+        Color::YCbCr,
+        || Generation(2),
+        || false,
+    );
+    assert_eq!(first.frames.len(), 0);
+    assert_eq!(first.stopped_by, Some(DecodeEngineError::IncompletePicture));
+    let charged_after_one = luma_eng.budget().used_work_units();
+    assert!(
+        charged_after_one > 0,
+        "stream framing must charge work units even when 0 frames emit"
+    );
+
+    let mut exhausted = false;
+    for _ in 0..64 {
+        let out = luma_eng.decode_mjpeg_stream_luma_bounded(
+            true,
+            truncated,
+            digest,
+            Color::YCbCr,
+            || Generation(2),
+            || false,
+        );
+        if matches!(
+            out.stopped_by,
+            Some(DecodeEngineError::BudgetExhausted { .. })
+        ) {
+            exhausted = true;
+            break;
+        }
+    }
+    assert!(
+        exhausted,
+        "repeated stream framing must exhaust bounded engine work budget"
+    );
+
+    // 2. RGB stream also strictly charges framing work even on 0-frame truncated streams.
+    let mut rgb_eng = BoundedMjpegEngine::new(
+        true,
+        RgbDecodeLimits::default(),
+        default_lease(402, 2, 16, 10_000, 16)?,
+        MjpegGenerationPolicy::Auto,
+    )?;
+    let rgb_first = rgb_eng.decode_mjpeg_stream_rgb_bounded(
+        true,
+        truncated,
+        digest,
+        Color::YCbCr,
+        || Generation(2),
+        || false,
+    );
+    assert_eq!(rgb_first.frames.len(), 0);
+    assert_eq!(
+        rgb_first.stopped_by,
+        Some(DecodeEngineError::IncompletePicture)
+    );
+    assert_eq!(rgb_eng.budget().used_work_units(), charged_after_one);
+    Ok(())
+}

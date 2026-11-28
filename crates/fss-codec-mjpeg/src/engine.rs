@@ -511,6 +511,20 @@ impl BoundedMjpegEngine {
             let mut frame_budget = DecodeBudget::new(remaining_work);
             match framer.push(cursor as u64, &stream_bytes[cursor..], &mut frame_budget) {
                 Ok(step) => {
+                    let framing_work = frame_budget.used();
+                    if framing_work > 0
+                        && let Err(err) = self.budget.charge_work(framing_work, || false)
+                    {
+                        let frag = framer.abort();
+                        self.incomplete_discarded |= !frag.bytes().is_empty();
+                        return BoundedMjpegStreamLumaOutcome {
+                            frames,
+                            stopped_by: Some(err),
+                            units_processed,
+                            bytes_consumed: cursor as u64,
+                            discarded_fragment_bytes: frag.bytes().len(),
+                        };
+                    }
                     cursor = cursor.saturating_add(step.consumed);
                     if let Some(framed) = step.frame {
                         let [byte_start, byte_end] = framed.byte_range();
@@ -546,18 +560,26 @@ impl BoundedMjpegEngine {
                             }
                         }
                     } else if step.consumed == 0 {
-                        break;
+                        let frag = framer.abort();
+                        self.incomplete_discarded |= !frag.bytes().is_empty();
+                        return BoundedMjpegStreamLumaOutcome {
+                            frames,
+                            stopped_by: Some(DecodeEngineError::MalformedInput),
+                            units_processed,
+                            bytes_consumed: cursor as u64,
+                            discarded_fragment_bytes: frag.bytes().len(),
+                        };
                     }
                 }
                 Err(failure) => {
+                    let framing_work = frame_budget.used();
+                    if framing_work > 0 {
+                        let _ = self.budget.charge_work(framing_work, || false);
+                    }
                     cursor = cursor.saturating_add(failure.consumed);
                     let frag = framer.abort();
                     self.incomplete_discarded |= !frag.bytes().is_empty();
-                    let mapped = map_framing_error(
-                        failure.error,
-                        frame_budget.used(),
-                        remaining_work,
-                    );
+                    let mapped = map_framing_error(failure.error, framing_work, remaining_work);
                     if mapped == DecodeEngineError::Cancelled {
                         self.state = DecodeEngineState::Cancelled;
                     }
@@ -572,16 +594,22 @@ impl BoundedMjpegEngine {
             }
         }
 
-        let mut end_budget = DecodeBudget::new(self.budget.remaining_work_units());
-        if let Err(failure) = framer.finish(&mut end_budget) {
+        let remaining_end_work = self.budget.remaining_work_units();
+        let mut end_budget = DecodeBudget::new(remaining_end_work);
+        let finish_res = framer.finish(&mut end_budget);
+        let end_work = end_budget.used();
+        if end_work > 0 {
+            let _ = self.budget.charge_work(end_work, || false);
+        }
+        if let Err(failure) = finish_res {
             let frag = framer.abort();
             self.incomplete_discarded |= !frag.bytes().is_empty();
             return BoundedMjpegStreamLumaOutcome {
                 frames,
                 stopped_by: Some(map_framing_error(
                     failure.error,
-                    end_budget.used(),
-                    self.budget.remaining_work_units(),
+                    end_work,
+                    remaining_end_work,
                 )),
                 units_processed,
                 bytes_consumed: cursor as u64,
@@ -658,6 +686,20 @@ impl BoundedMjpegEngine {
             let mut frame_budget = DecodeBudget::new(remaining_work);
             match framer.push(cursor as u64, &stream_bytes[cursor..], &mut frame_budget) {
                 Ok(step) => {
+                    let framing_work = frame_budget.used();
+                    if framing_work > 0
+                        && let Err(err) = self.budget.charge_work(framing_work, || false)
+                    {
+                        let frag = framer.abort();
+                        self.incomplete_discarded |= !frag.bytes().is_empty();
+                        return BoundedMjpegStreamRgbOutcome {
+                            frames,
+                            stopped_by: Some(err),
+                            units_processed,
+                            bytes_consumed: cursor as u64,
+                            discarded_fragment_bytes: frag.bytes().len(),
+                        };
+                    }
                     cursor = cursor.saturating_add(step.consumed);
                     if let Some(framed) = step.frame {
                         let [byte_start, byte_end] = framed.byte_range();
@@ -693,18 +735,26 @@ impl BoundedMjpegEngine {
                             }
                         }
                     } else if step.consumed == 0 {
-                        break;
+                        let frag = framer.abort();
+                        self.incomplete_discarded |= !frag.bytes().is_empty();
+                        return BoundedMjpegStreamRgbOutcome {
+                            frames,
+                            stopped_by: Some(DecodeEngineError::MalformedInput),
+                            units_processed,
+                            bytes_consumed: cursor as u64,
+                            discarded_fragment_bytes: frag.bytes().len(),
+                        };
                     }
                 }
                 Err(failure) => {
+                    let framing_work = frame_budget.used();
+                    if framing_work > 0 {
+                        let _ = self.budget.charge_work(framing_work, || false);
+                    }
                     cursor = cursor.saturating_add(failure.consumed);
                     let frag = framer.abort();
                     self.incomplete_discarded |= !frag.bytes().is_empty();
-                    let mapped = map_framing_error(
-                        failure.error,
-                        frame_budget.used(),
-                        remaining_work,
-                    );
+                    let mapped = map_framing_error(failure.error, framing_work, remaining_work);
                     if mapped == DecodeEngineError::Cancelled {
                         self.state = DecodeEngineState::Cancelled;
                     }
@@ -719,16 +769,22 @@ impl BoundedMjpegEngine {
             }
         }
 
-        let mut end_budget = DecodeBudget::new(self.budget.remaining_work_units());
-        if let Err(failure) = framer.finish(&mut end_budget) {
+        let remaining_end_work = self.budget.remaining_work_units();
+        let mut end_budget = DecodeBudget::new(remaining_end_work);
+        let finish_res = framer.finish(&mut end_budget);
+        let end_work = end_budget.used();
+        if end_work > 0 {
+            let _ = self.budget.charge_work(end_work, || false);
+        }
+        if let Err(failure) = finish_res {
             let frag = framer.abort();
             self.incomplete_discarded |= !frag.bytes().is_empty();
             return BoundedMjpegStreamRgbOutcome {
                 frames,
                 stopped_by: Some(map_framing_error(
                     failure.error,
-                    end_budget.used(),
-                    self.budget.remaining_work_units(),
+                    end_work,
+                    remaining_end_work,
                 )),
                 units_processed,
                 bytes_consumed: cursor as u64,

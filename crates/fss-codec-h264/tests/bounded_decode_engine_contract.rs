@@ -373,3 +373,69 @@ fn h264_stale_generation_authority_budget_span_quarantine_and_indeterminate_fail
     );
     Ok(())
 }
+
+#[test]
+fn h264_decode_annex_b_bounded_preflights_empty_and_start_code_free_inputs() -> TestResult {
+    let limits = DecoderLimits::default();
+    let lease = DecodeGenerationLease::for_contract(
+        &H264_CONTRACT,
+        77,
+        Generation(5),
+        100,
+        500_000_000,
+        32,
+    )?;
+    let valid_digest = ContentDigest::sha256(b"empty-or-no-start-codes");
+    let lab_digest = ContentDigest::new_laboratory(DigestAlgorithm::Sha256, [0xCC; 32]);
+    let zero_digest = ContentDigest::new(DigestAlgorithm::Sha256, [0u8; 32]);
+
+    for input in [b"".as_slice(), b"no annex-b start codes here".as_slice()] {
+        let mut eng = BoundedH264Engine::new(true, limits, lease)?;
+        assert_eq!(
+            eng.decode_annex_b_bounded(false, input, valid_digest, || Generation(5), || false)
+                .stopped_by,
+            Some(DecodeEngineError::Unauthorized)
+        );
+        assert_eq!(
+            eng.decode_annex_b_bounded(true, input, lab_digest, || Generation(5), || false)
+                .stopped_by,
+            Some(DecodeEngineError::LaboratoryDigestRefused)
+        );
+        assert_eq!(
+            eng.decode_annex_b_bounded(true, input, zero_digest, || Generation(5), || false)
+                .stopped_by,
+            Some(DecodeEngineError::InvalidSourceSpan)
+        );
+        assert_eq!(
+            eng.decode_annex_b_bounded(true, input, valid_digest, || Generation(6), || false)
+                .stopped_by,
+            Some(DecodeEngineError::StaleGeneration {
+                leased: Generation(5),
+                current: Generation(6),
+            })
+        );
+        let cancelled =
+            eng.decode_annex_b_bounded(true, input, valid_digest, || Generation(5), || true);
+        assert_eq!(cancelled.stopped_by, Some(DecodeEngineError::Cancelled));
+        assert_eq!(eng.state(), DecodeEngineState::Cancelled);
+
+        let mut indet = BoundedH264Engine::new(true, limits, lease)?;
+        indet.mark_indeterminate();
+        assert_eq!(
+            indet
+                .decode_annex_b_bounded(true, input, valid_digest, || Generation(5), || false)
+                .stopped_by,
+            Some(DecodeEngineError::Indeterminate)
+        );
+
+        indet.quarantine();
+        assert_eq!(
+            indet
+                .decode_annex_b_bounded(true, input, valid_digest, || Generation(5), || false)
+                .stopped_by,
+            Some(DecodeEngineError::Quarantined)
+        );
+    }
+
+    Ok(())
+}

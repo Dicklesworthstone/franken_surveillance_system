@@ -246,10 +246,30 @@ impl BoundedH264Engine {
         mut current_generation: impl FnMut() -> Generation,
         mut is_cancelled: impl FnMut() -> bool,
     ) -> BoundedH264AnnexBOutcome {
-        let base_ptr = annex_b.as_ptr() as usize;
         let mut pictures = Vec::new();
         let mut units_processed = 0u64;
-        for (ordinal, nal) in annex_b_nal_units(annex_b).enumerate() {
+        let mut nals = annex_b_nal_units(annex_b).peekable();
+        if nals.peek().is_none() {
+            if let Err(err) = self.preflight_stream(
+                authorized,
+                source_digest,
+                &mut current_generation,
+                &mut is_cancelled,
+            ) {
+                return BoundedH264AnnexBOutcome {
+                    pictures,
+                    stopped_by: Some(err),
+                    units_processed,
+                };
+            }
+            return BoundedH264AnnexBOutcome {
+                pictures,
+                stopped_by: None,
+                units_processed,
+            };
+        }
+        let base_ptr = annex_b.as_ptr() as usize;
+        for (ordinal, nal) in nals.enumerate() {
             let start = (nal.as_ptr() as usize).saturating_sub(base_ptr);
             let end = start.saturating_add(nal.len());
             let span = DecodeSourceSpan {
@@ -386,6 +406,33 @@ impl BoundedH264Engine {
             DecodeEngineState::Quarantined => Err(DecodeEngineError::Quarantined),
             DecodeEngineState::Indeterminate => Err(DecodeEngineError::Indeterminate),
         }
+    }
+
+    fn preflight_stream(
+        &mut self,
+        authorized: bool,
+        source_digest: ContentDigest,
+        current_generation: &mut impl FnMut() -> Generation,
+        is_cancelled: &mut impl FnMut() -> bool,
+    ) -> Result<(), DecodeEngineError> {
+        self.ensure_active()?;
+        if !authorized {
+            return Err(DecodeEngineError::Unauthorized);
+        }
+        if source_digest.is_laboratory() {
+            return Err(DecodeEngineError::LaboratoryDigestRefused);
+        }
+        if source_digest.algorithm() != DigestAlgorithm::Sha256
+            || source_digest.bytes() == [0u8; 32]
+        {
+            return Err(DecodeEngineError::InvalidSourceSpan);
+        }
+        self.lease.revalidate(current_generation())?;
+        if is_cancelled() {
+            self.state = DecodeEngineState::Cancelled;
+            return Err(DecodeEngineError::Cancelled);
+        }
+        Ok(())
     }
 
     fn wrap_picture(

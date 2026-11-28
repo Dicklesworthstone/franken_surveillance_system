@@ -745,6 +745,32 @@ impl DecodeWorkBudget {
         Ok(())
     }
 
+    /// Atomically checks cancellation and work-unit allowance before charging work units without
+    /// incrementing the input-unit counter (for framing or overhead work preceding unit decode).
+    ///
+    /// # Errors
+    /// Returns [`DecodeEngineError::Cancelled`] or [`DecodeEngineError::BudgetExhausted`] without
+    /// mutating counters on refusal.
+    pub fn charge_work(
+        &mut self,
+        work_units: u64,
+        is_cancelled: impl FnOnce() -> bool,
+    ) -> Result<(), DecodeEngineError> {
+        if is_cancelled() {
+            return Err(DecodeEngineError::Cancelled);
+        }
+        let next_work = self
+            .used_work_units
+            .checked_add(work_units)
+            .filter(|&w| w <= self.max_work_units)
+            .ok_or(DecodeEngineError::BudgetExhausted {
+                requested: work_units,
+                remaining: self.remaining_work_units(),
+            })?;
+        self.used_work_units = next_work;
+        Ok(())
+    }
+
     /// Reserves the next zero-based display-order output index within `max_output_pictures`.
     ///
     /// # Errors
@@ -1014,6 +1040,22 @@ mod tests {
         );
         assert_eq!(budget.used_units(), 1);
         assert_eq!(budget.used_work_units(), 600);
+        assert_eq!(
+            budget.charge_work(50, || true),
+            Err(DecodeEngineError::Cancelled)
+        );
+        assert_eq!(budget.used_work_units(), 600);
+        budget.charge_work(150, || false)?;
+        assert_eq!(budget.used_units(), 1);
+        assert_eq!(budget.used_work_units(), 750);
+        assert_eq!(
+            budget.charge_work(300, || false),
+            Err(DecodeEngineError::BudgetExhausted {
+                requested: 300,
+                remaining: 250,
+            })
+        );
+        assert_eq!(budget.used_work_units(), 750);
         assert_eq!(budget.reserve_output_picture()?, 0);
 
         let lineage = DecodedFrameLineage {
