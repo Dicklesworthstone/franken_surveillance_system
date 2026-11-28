@@ -1058,3 +1058,301 @@ fn doc_007_compromise_containment_remote_model_pressure_cancel_crash_and_migrati
     assert!(chain.chain_verified);
     Ok(())
 }
+
+/// Fresh-eyes hardening regressions for `DOC-007`:
+/// 1. Overlapping CIDR rules with distinct `required_resource_scope` do not shadow each other.
+/// 2. Cloud metadata endpoints (`169.254.169.254`, `fd00:ec2::254`, and overlapping CIDRs)
+///    are unconditionally rejected across ALL zones (even `Source` with `allow_private_ip=true`).
+/// 3. NAT64 (`64:ff9b::a9fe:a9fe`), 6to4 (`2002::`), Teredo (`2001::`), and IPv4-compatible IPv6
+///    are rejected as non-public SSRF targets, and public rules with `allow_private_ip=false`
+///    reject non-public `pinned_ips` at policy construction time.
+/// 4. Transient `ResourcePressure::Critical` (`Backoff`) denials do NOT poison the idempotency
+///    cache: backing off and retrying under `Nominal` with the same `IdempotencyKey` succeeds!
+/// 5. Historical retired policy generations cannot be re-activated via `migrate_policy`.
+/// 6. Active rules carrying stale `tombstone_reason` and non-normalized UDS paths (`//` or trailing `/`)
+///    are refused at rule construction time.
+#[test]
+fn doc_007_fresh_eyes_hardening_regressions() -> TestResult {
+    // 1. Overlapping CIDR rules with distinct scopes: cam-02 MUST NOT be shadowed by cam-01!
+    let r_cam1 = AllowedDestinationRule {
+        rule_id: "rule:source:cam-01".to_string(),
+        zone: NetworkZone::Source,
+        protocol: NetworkProtocol::Rtsp,
+        target: DestinationTarget::Ipv4Cidr {
+            network: [192, 168, 30, 0],
+            prefix_len: 24,
+        },
+        port_start: 554,
+        port_end: 554,
+        required_grant: RuntimeGrant::AdapterNet,
+        required_resource_scope: Some("sensor:cam-01".to_string()),
+        required_adapter_generation: None,
+        pinned_ips: BTreeSet::new(),
+        allow_private_ip: true,
+        remote_model_egress_approved: false,
+        tombstoned: false,
+        tombstone_reason: None,
+    };
+    let mut r_cam2 = r_cam1.clone();
+    r_cam2.rule_id = "rule:source:cam-02".to_string();
+    r_cam2.required_resource_scope = Some("sensor:cam-02".to_string());
+
+    let r_update = AllowedDestinationRule {
+        rule_id: "rule:update:mirror".to_string(),
+        zone: NetworkZone::Update,
+        protocol: NetworkProtocol::HttpsTls13,
+        target: DestinationTarget::ExactFqdn("updates.example.invalid".to_string()),
+        port_start: 443,
+        port_end: 443,
+        required_grant: RuntimeGrant::RepairCommit,
+        required_resource_scope: None,
+        required_adapter_generation: None,
+        pinned_ips: BTreeSet::new(),
+        allow_private_ip: false,
+        remote_model_egress_approved: false,
+        tombstoned: false,
+        tombstone_reason: None,
+    };
+
+    let policy =
+        NetworkZonePolicy::new(POLICY_GEN_V1, CONFIG_GEN_V1, vec![r_cam1, r_cam2, r_update])?;
+    let mut enforcer = NetworkZoneEnforcer::open(policy, "audit:doc007-fe", 128)?;
+    let (auth, tree) = open_region(
+        "region:doc007-fe",
+        &[RuntimeGrant::AdapterNet, RuntimeGrant::RepairCommit],
+    )?;
+
+    let cam2_req = EgressRequest {
+        origin_zone: NetworkZone::Source,
+        target_zone: NetworkZone::Source,
+        protocol: NetworkProtocol::Rtsp,
+        target_host_or_ip: "192.168.30.22".to_string(),
+        resolved_ip: Some(IpAddr::V4(Ipv4Addr::new(192, 168, 30, 22))),
+        port: 554,
+        redirect_hop_count: 0,
+        expected_policy_generation: POLICY_GEN_V1.to_string(),
+        adapter_generation: None,
+        resource_scope: Some("sensor:cam-02".to_string()),
+        privacy_minimized_projection: false,
+        contains_raw_media: true,
+        requested_at: TimestampNs(10_000),
+    };
+    let cam2_receipt = enforcer.evaluate_egress(
+        &auth,
+        &tree,
+        &cam2_req,
+        corr("req-fe-cam2", auth.region())?,
+        None,
+        ResourcePressure::Nominal,
+        None,
+    )?;
+    assert!(cam2_receipt.allowed);
+    assert_eq!(
+        cam2_receipt.matched_rule_id.as_deref(),
+        Some("rule:source:cam-02")
+    );
+
+    // 2. Cloud IMDS CIDR (169.254.0.0/16) and ExactIp(169.254.169.254 / fd00:ec2::254) rejected even in Source!
+    let imds_cidr = AllowedDestinationRule {
+        rule_id: "rule:source:imds-cidr".to_string(),
+        zone: NetworkZone::Source,
+        protocol: NetworkProtocol::Rtsp,
+        target: DestinationTarget::Ipv4Cidr {
+            network: [169, 254, 0, 0],
+            prefix_len: 16,
+        },
+        port_start: 554,
+        port_end: 554,
+        required_grant: RuntimeGrant::AdapterNet,
+        required_resource_scope: None,
+        required_adapter_generation: None,
+        pinned_ips: BTreeSet::new(),
+        allow_private_ip: true,
+        remote_model_egress_approved: false,
+        tombstoned: false,
+        tombstone_reason: None,
+    };
+    assert!(matches!(
+        NetworkZonePolicy::new(POLICY_GEN_V1, CONFIG_GEN_V1, vec![imds_cidr]),
+        Err(NetworkZoneError::InvalidInput { .. })
+    ));
+
+    // 3. NAT64 (64:ff9b::a9fe:a9fe) blocked on public Update zone, and non-public pinned IP blocked at construction!
+    let nat64_req = EgressRequest {
+        origin_zone: NetworkZone::Update,
+        target_zone: NetworkZone::Update,
+        protocol: NetworkProtocol::HttpsTls13,
+        target_host_or_ip: "updates.example.invalid".to_string(),
+        resolved_ip: Some(IpAddr::V6(Ipv6Addr::new(
+            0x0064, 0xff9b, 0, 0, 0, 0, 0xa9fe, 0xa9fe,
+        ))),
+        port: 443,
+        redirect_hop_count: 0,
+        expected_policy_generation: POLICY_GEN_V1.to_string(),
+        adapter_generation: None,
+        resource_scope: None,
+        privacy_minimized_projection: true,
+        contains_raw_media: false,
+        requested_at: TimestampNs(11_000),
+    };
+    assert_eq!(
+        enforcer
+            .evaluate_egress(
+                &auth,
+                &tree,
+                &nat64_req,
+                corr("req-fe-nat64", auth.region())?,
+                None,
+                ResourcePressure::Nominal,
+                None,
+            )
+            .err()
+            .map(|e| e.error_id()),
+        Some(ERR_NET_SSRF_OR_DNS_PIN_001)
+    );
+
+    let bad_public_pin = AllowedDestinationRule {
+        rule_id: "rule:archive:private-pin".to_string(),
+        zone: NetworkZone::Archive,
+        protocol: NetworkProtocol::S3Tls13,
+        target: DestinationTarget::ExactFqdn("s3.public.example.invalid".to_string()),
+        port_start: 443,
+        port_end: 443,
+        required_grant: RuntimeGrant::ObjectPublish,
+        required_resource_scope: None,
+        required_adapter_generation: None,
+        pinned_ips: BTreeSet::from([IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5))]),
+        allow_private_ip: false,
+        remote_model_egress_approved: false,
+        tombstoned: false,
+        tombstone_reason: None,
+    };
+    assert!(matches!(
+        NetworkZonePolicy::new(POLICY_GEN_V1, CONFIG_GEN_V1, vec![bad_public_pin]),
+        Err(NetworkZoneError::InvalidInput { .. })
+    ));
+
+    // 4. Transient Critical pressure shed (`Backoff`) MUST NOT poison IdempotencyKey on retry under Nominal!
+    let idem_upd = IdempotencyKey::parse("idem:doc007:fe:update-retry")?;
+    let upd_req = EgressRequest {
+        origin_zone: NetworkZone::Update,
+        target_zone: NetworkZone::Update,
+        protocol: NetworkProtocol::HttpsTls13,
+        target_host_or_ip: "updates.example.invalid".to_string(),
+        resolved_ip: Some(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 30))),
+        port: 443,
+        redirect_hop_count: 0,
+        expected_policy_generation: POLICY_GEN_V1.to_string(),
+        adapter_generation: None,
+        resource_scope: None,
+        privacy_minimized_projection: true,
+        contains_raw_media: false,
+        requested_at: TimestampNs(12_000),
+    };
+    assert_eq!(
+        enforcer
+            .evaluate_egress(
+                &auth,
+                &tree,
+                &upd_req,
+                corr("req-fe-upd-crit", auth.region())?,
+                Some(&idem_upd),
+                ResourcePressure::Critical,
+                None,
+            )
+            .err()
+            .map(|e| e.error_id()),
+        Some(ERR_NET_PRESSURE_SHED_001)
+    );
+    let mut upd_retry = upd_req;
+    upd_retry.requested_at = TimestampNs(13_000);
+    let upd_ok = enforcer.evaluate_egress(
+        &auth,
+        &tree,
+        &upd_retry,
+        corr("req-fe-upd-nom", auth.region())?,
+        Some(&idem_upd),
+        ResourcePressure::Nominal,
+        None,
+    )?;
+    assert!(upd_ok.allowed);
+    assert!(!upd_ok.deduplicated);
+
+    // 5. Historical policy generation v1 cannot be silently re-activated via migrate_policy after v2!
+    let p_v2 = enforcer.policy().build_migration(
+        POLICY_GEN_V2,
+        CONFIG_GEN_V2,
+        enforcer.policy().rules().values().cloned().collect(),
+    )?;
+    let _ = enforcer.migrate_policy(
+        &auth,
+        &tree,
+        p_v2,
+        corr("req-fe-mig-v2", auth.region())?,
+        TimestampNs(14_000),
+    )?;
+    let replay_v1 = NetworkZonePolicy::new(
+        POLICY_GEN_V1,
+        CONFIG_GEN_V1,
+        enforcer.policy().rules().values().cloned().collect(),
+    )?;
+    assert_eq!(
+        enforcer
+            .migrate_policy(
+                &auth,
+                &tree,
+                replay_v1,
+                corr("req-fe-replay-v1", auth.region())?,
+                TimestampNs(15_000),
+            )
+            .err()
+            .map(|e| e.error_id()),
+        Some(ERR_NET_STALE_GENERATION_001)
+    );
+
+    // 6. Active rule with stale tombstone_reason AND non-normalized UDS paths fail closed!
+    let bad_uds = AllowedDestinationRule {
+        rule_id: "rule:operator:bad-uds".to_string(),
+        zone: NetworkZone::Operator,
+        protocol: NetworkProtocol::LocalUnixSocket,
+        target: DestinationTarget::UnixSocketPath("/run//fss/operator.sock".to_string()),
+        port_start: 0,
+        port_end: 0,
+        required_grant: RuntimeGrant::ObserveStatus,
+        required_resource_scope: None,
+        required_adapter_generation: None,
+        pinned_ips: BTreeSet::new(),
+        allow_private_ip: true,
+        remote_model_egress_approved: false,
+        tombstoned: false,
+        tombstone_reason: None,
+    };
+    assert!(matches!(
+        NetworkZonePolicy::new(POLICY_GEN_V1, CONFIG_GEN_V1, vec![bad_uds]),
+        Err(NetworkZoneError::InvalidInput { .. })
+    ));
+
+    let bad_tomb_reason = AllowedDestinationRule {
+        rule_id: "rule:operator:stale-tomb".to_string(),
+        zone: NetworkZone::Operator,
+        protocol: NetworkProtocol::LocalUnixSocket,
+        target: DestinationTarget::UnixSocketPath("/run/fss/op.sock".to_string()),
+        port_start: 0,
+        port_end: 0,
+        required_grant: RuntimeGrant::ObserveStatus,
+        required_resource_scope: None,
+        required_adapter_generation: None,
+        pinned_ips: BTreeSet::new(),
+        allow_private_ip: true,
+        remote_model_egress_approved: false,
+        tombstoned: false,
+        tombstone_reason: Some("should not exist on active rule".to_string()),
+    };
+    assert!(matches!(
+        NetworkZonePolicy::new(POLICY_GEN_V1, CONFIG_GEN_V1, vec![bad_tomb_reason]),
+        Err(NetworkZoneError::InvalidInput { .. })
+    ));
+
+    assert!(enforcer.verify_audit_chain()?.chain_verified);
+    Ok(())
+}

@@ -686,6 +686,67 @@ impl AllowedDestinationRule {
         }
         for &ip in &self.pinned_ips {
             validate_ip_address(ip)?;
+            if is_cloud_metadata_ip(ip) {
+                return Err(NetworkZoneError::InvalidInput {
+                    detail:
+                        "cloud metadata link-local IP is unconditionally prohibited in pinned_ips"
+                            .to_string(),
+                });
+            }
+            if !self.zone.private_addresses_default_allowed()
+                && !self.allow_private_ip
+                && !self.target.is_strictly_local()
+                && is_non_public_ip(ip)
+            {
+                return Err(NetworkZoneError::InvalidInput {
+                    detail: format!(
+                        "non-public pinned IP prohibited on zone '{}' when allow_private_ip=false",
+                        self.zone
+                    ),
+                });
+            }
+        }
+        match &self.target {
+            DestinationTarget::ExactIp(ip) => {
+                if is_cloud_metadata_ip(*ip) {
+                    return Err(NetworkZoneError::InvalidInput {
+                        detail: "cloud metadata link-local IP is unconditionally prohibited"
+                            .to_string(),
+                    });
+                }
+                if !self.zone.private_addresses_default_allowed()
+                    && !self.allow_private_ip
+                    && !self.target.is_strictly_local()
+                    && is_non_public_ip(*ip)
+                {
+                    return Err(NetworkZoneError::InvalidInput {
+                        detail: format!(
+                            "non-public ExactIp prohibited on zone '{}' when allow_private_ip=false",
+                            self.zone
+                        ),
+                    });
+                }
+            }
+            DestinationTarget::Ipv4Cidr {
+                network,
+                prefix_len,
+            } => {
+                if cidr_contains_ipv4(*network, *prefix_len, Ipv4Addr::new(169, 254, 169, 254))
+                    || cidr_contains_ipv4(*network, *prefix_len, Ipv4Addr::new(169, 254, 170, 2))
+                    || cidr_contains_ipv4(*network, *prefix_len, Ipv4Addr::new(100, 100, 100, 200))
+                {
+                    return Err(NetworkZoneError::InvalidInput {
+                        detail: "Ipv4Cidr must not cover cloud metadata endpoints (169.254.169.254 / 169.254.170.2 / 100.100.100.200)"
+                            .to_string(),
+                    });
+                }
+            }
+            DestinationTarget::ExactFqdn(_) | DestinationTarget::UnixSocketPath(_) => {}
+        }
+        if !self.tombstoned && self.tombstone_reason.is_some() {
+            return Err(NetworkZoneError::InvalidInput {
+                detail: "active (non-tombstoned) rule must not carry tombstone_reason".to_string(),
+            });
         }
         if let Some(reason) = &self.tombstone_reason
             && (reason.is_empty() || reason.len() > 256)
@@ -1400,6 +1461,7 @@ pub struct EgressTraceSink<'a> {
 pub struct NetworkZoneEnforcer {
     policy: NetworkZonePolicy,
     previous_policy: Option<NetworkZonePolicy>,
+    seen_policy_generations: BTreeSet<String>,
     audit: AppendOnlyAuditLog,
     gate: PrivacyRedactionGate,
     idempotency: BTreeMap<String, RetainedDecision>,
@@ -1415,9 +1477,12 @@ impl NetworkZoneEnforcer {
         max_audit_entries: usize,
     ) -> Result<Self, NetworkZoneError> {
         let audit = AppendOnlyAuditLog::open(audit_log_id, max_audit_entries)?;
+        let mut seen = BTreeSet::new();
+        seen.insert(policy.policy_generation().to_string());
         Ok(Self {
             policy,
             previous_policy: None,
+            seen_policy_generations: seen,
             audit,
             gate: PrivacyRedactionGate::new(),
             idempotency: BTreeMap::new(),
@@ -1515,9 +1580,12 @@ impl NetworkZoneEnforcer {
             };
         }
 
-        // 2. Preflight fail-closed audit log BEFORE producing any allow/deny decision!
+        // 2. Preflight fail-closed audit log AND optional trace registry BEFORE producing any decision!
         self.audit
             .preflight_consequential(authority, tree, &correlation, request.requested_at)?;
+        if let Some(sink) = trace_sink.as_ref() {
+            let _ = sink.registry.resolve_active_span(SPAN_POLICY_DECIDE_001)?;
+        }
 
         // 3. Evaluate deterministic decision chain.
         let decision = self.decide_core(authority, request, pressure);
@@ -1642,12 +1710,16 @@ impl NetworkZoneEnforcer {
                     audit_digest,
                     false,
                 );
-                self.record_idempotency(
-                    idempotency_key,
-                    fingerprint,
-                    receipt.clone(),
-                    Some((error_id, sanitized_detail.clone())),
-                );
+                // Only cache terminal non-retryable (`NeverUnchanged`) denials; never poison
+                // idempotency cache with transient `Backoff`, `RefreshAndRetry`, or operator-action denials!
+                if recovery_class == RecoveryClass::NeverUnchanged {
+                    self.record_idempotency(
+                        idempotency_key,
+                        fingerprint,
+                        receipt.clone(),
+                        Some((error_id, sanitized_detail.clone())),
+                    );
+                }
                 Err(NetworkZoneError::EgressDenied {
                     receipt: Box::new(receipt),
                     error_id,
@@ -1658,7 +1730,8 @@ impl NetworkZoneEnforcer {
     }
 
     /// Migrates the active [`NetworkZonePolicy`] to a new validated immutable generation,
-    /// enforcing `RuntimeGrant::RepairCommit`, tombstone monotonicity, fail-closed
+    /// enforcing `RuntimeGrant::RepairCommit`, strictly unseen generation ID (preventing
+    /// silent replay of retired generations), tombstone monotonicity, fail-closed
     /// `AuditActionKind::GenerationActivation`, and retaining the prior policy for rollback.
     pub fn migrate_policy(
         &mut self,
@@ -1675,6 +1748,16 @@ impl NetworkZoneEnforcer {
             });
         }
         authority.require_grant(RuntimeGrant::RepairCommit)?;
+
+        if self
+            .seen_policy_generations
+            .contains(next_policy.policy_generation())
+        {
+            return Err(NetworkZoneError::StaleGeneration {
+                expected: "strictly_new_unseen_policy_generation".to_string(),
+                observed: next_policy.policy_generation().to_string(),
+            });
+        }
 
         // Enforce generation advance and tombstone preservation relative to active policy.
         let validated = self.policy.build_migration(
@@ -1704,6 +1787,7 @@ impl NetworkZoneEnforcer {
             format!("migrated_network_zone_policy {prev_gen} -> {next_gen}"),
         )?;
 
+        self.seen_policy_generations.insert(next_gen.clone());
         let old = std::mem::replace(&mut self.policy, validated);
         self.previous_policy = Some(old);
         // Clear retained idempotency cache across policy generation boundaries so stale
@@ -1874,10 +1958,12 @@ impl NetworkZoneEnforcer {
             };
         }
 
-        // Check 7: Find matching allowlist rule (deterministic canonical `rule_id` order).
-        // Prefer active match; if only a tombstoned rule matches, report tombstone denial explicitly!
+        // Check 7: Collect ALL candidate rules matching (zone, protocol, port, target) in
+        // deterministic canonical specificity order (exact targets before CIDR, then rule_id).
+        // Evaluating every active candidate ensures overlapping CIDR/scope/generation rules
+        // do not shadow a legitimate authorized rule.
         let mut tombstoned_match: Option<&AllowedDestinationRule> = None;
-        let mut active_match: Option<&AllowedDestinationRule> = None;
+        let mut active_candidates: Vec<&AllowedDestinationRule> = Vec::new();
 
         for rule in self.policy.rules().values() {
             if rule.zone != request.target_zone || rule.protocol != request.protocol {
@@ -1894,145 +1980,66 @@ impl NetworkZoneEnforcer {
                     tombstoned_match = Some(rule);
                 }
             } else {
-                active_match = Some(rule);
-                break;
+                active_candidates.push(rule);
             }
         }
 
-        let rule = match active_match {
-            Some(r) => r,
-            None => {
-                if let Some(tomb) = tombstoned_match {
-                    return CoreDecision::Deny {
-                        matched_rule_id: Some(tomb.rule_id.clone()),
-                        checked_grant: Some(tomb.required_grant),
-                        error_id: ERR_NET_RULE_TOMBSTONED_001,
-                        recovery_class: RecoveryClass::RefreshAndRetry,
-                        reason_code: "allowlist_rule_tombstoned",
-                        detail: format!(
-                            "destination rule '{}' is tombstoned: {}",
-                            tomb.rule_id,
-                            tomb.tombstone_reason
-                                .as_deref()
-                                .unwrap_or("superseded by policy migration")
-                        ),
-                    };
-                }
+        if active_candidates.is_empty() {
+            if let Some(tomb) = tombstoned_match {
                 return CoreDecision::Deny {
-                    matched_rule_id: None,
-                    checked_grant: None,
-                    error_id: ERR_NET_DESTINATION_UNDECLARED_001,
-                    recovery_class: RecoveryClass::NeverUnchanged,
-                    reason_code: "undeclared_destination",
-                    detail: format!(
-                        "undeclared destination for zone '{}' protocol '{}' port {}",
-                        request.target_zone, request.protocol, request.port
-                    ),
-                };
-            }
-        };
-
-        // Check 8: Explicit resolved IP validation, DNS pinning, and anti-SSRF guard!
-        if let Err(detail) = verify_resolved_ip_and_ssrf(rule, request) {
-            return CoreDecision::Deny {
-                matched_rule_id: Some(rule.rule_id.clone()),
-                checked_grant: Some(rule.required_grant),
-                error_id: ERR_NET_SSRF_OR_DNS_PIN_001,
-                recovery_class: RecoveryClass::NeverUnchanged,
-                reason_code: "ssrf_or_dns_pin_blocked",
-                detail,
-            };
-        }
-
-        // Check 9: Remote model privacy & approval gate (`RISK-026`)!
-        if request.target_zone == NetworkZone::Model && !rule.target.is_strictly_local() {
-            if !rule.remote_model_egress_approved {
-                return CoreDecision::Deny {
-                    matched_rule_id: Some(rule.rule_id.clone()),
-                    checked_grant: Some(rule.required_grant),
-                    error_id: ERR_NET_REMOTE_MODEL_PRIVACY_001,
-                    recovery_class: RecoveryClass::OperatorActionRequired,
-                    reason_code: "remote_model_egress_unapproved",
-                    detail: format!(
-                        "remote model destination '{}' lacks explicit remote_model_egress_approved (RISK-026)",
-                        rule.rule_id
-                    ),
-                };
-            }
-            if !request.privacy_minimized_projection || request.contains_raw_media {
-                return CoreDecision::Deny {
-                    matched_rule_id: Some(rule.rule_id.clone()),
-                    checked_grant: Some(rule.required_grant),
-                    error_id: ERR_NET_REMOTE_MODEL_PRIVACY_001,
-                    recovery_class: RecoveryClass::NeverUnchanged,
-                    reason_code: "remote_model_raw_or_unprojected_payload",
-                    detail: "remote model egress requires privacy_minimized_projection=true and contains_raw_media=false (RISK-026)".to_string(),
-                };
-            }
-        }
-
-        // Check 10: Pinned immutable adapter/model generation match!
-        if let Some(expected_adapter_gen) = &rule.required_adapter_generation {
-            let matches = request
-                .adapter_generation
-                .as_deref()
-                .is_some_and(|presented| {
-                    validate_subsystem_generation(presented).is_ok()
-                        && presented == expected_adapter_gen
-                });
-            if !matches {
-                return CoreDecision::Deny {
-                    matched_rule_id: Some(rule.rule_id.clone()),
-                    checked_grant: Some(rule.required_grant),
-                    error_id: ERR_NET_STALE_GENERATION_001,
+                    matched_rule_id: Some(tomb.rule_id.clone()),
+                    checked_grant: Some(tomb.required_grant),
+                    error_id: ERR_NET_RULE_TOMBSTONED_001,
                     recovery_class: RecoveryClass::RefreshAndRetry,
-                    reason_code: "stale_adapter_generation",
+                    reason_code: "allowlist_rule_tombstoned",
                     detail: format!(
-                        "rule '{}' requires adapter generation '{}'",
-                        rule.rule_id, expected_adapter_gen
+                        "destination rule '{}' is tombstoned: {}",
+                        tomb.rule_id,
+                        tomb.tombstone_reason
+                            .as_deref()
+                            .unwrap_or("superseded by policy migration")
                     ),
                 };
             }
-        }
-
-        // Check 11: Exact capability grant and optional resource scope on `AuthorityCx`!
-        let grant_result = match (&rule.required_resource_scope, &request.resource_scope) {
-            (Some(required_scope), Some(presented_scope)) if presented_scope == required_scope => {
-                authority.require_grant_for(rule.required_grant, required_scope)
-            }
-            (Some(required_scope), _) => {
-                return CoreDecision::Deny {
-                    matched_rule_id: Some(rule.rule_id.clone()),
-                    checked_grant: Some(rule.required_grant),
-                    error_id: ERR_NET_UNAUTHORIZED_001,
-                    recovery_class: RecoveryClass::NeverUnchanged,
-                    reason_code: "resource_scope_mismatch",
-                    detail: format!(
-                        "rule '{}' requires exact resource scope '{}'",
-                        rule.rule_id, required_scope
-                    ),
-                };
-            }
-            (None, Some(presented_scope)) => {
-                authority.require_grant_for(rule.required_grant, presented_scope)
-            }
-            (None, None) => authority.require_grant(rule.required_grant),
-        };
-        if let Err(err) = grant_result {
             return CoreDecision::Deny {
-                matched_rule_id: Some(rule.rule_id.clone()),
-                checked_grant: Some(rule.required_grant),
-                error_id: ERR_NET_UNAUTHORIZED_001,
+                matched_rule_id: None,
+                checked_grant: None,
+                error_id: ERR_NET_DESTINATION_UNDECLARED_001,
                 recovery_class: RecoveryClass::NeverUnchanged,
-                reason_code: "missing_capability_grant",
-                detail: err.to_string(),
+                reason_code: "undeclared_destination",
+                detail: format!(
+                    "undeclared destination for zone '{}' protocol '{}' port {}",
+                    request.target_zone, request.protocol, request.port
+                ),
             };
         }
 
-        CoreDecision::Allow {
-            rule_id: rule.rule_id.clone(),
-            checked_grant: rule.required_grant,
+        // Sort exact targets ahead of CIDR rules (tie-break by canonical `rule_id`).
+        active_candidates.sort_by(|a, b| {
+            let a_cidr = matches!(a.target, DestinationTarget::Ipv4Cidr { .. });
+            let b_cidr = matches!(b.target, DestinationTarget::Ipv4Cidr { .. });
+            a_cidr.cmp(&b_cidr).then_with(|| a.rule_id.cmp(&b.rule_id))
+        });
+
+        let mut first_denial: Option<CoreDecision> = None;
+        for rule in active_candidates {
+            match evaluate_single_rule(authority, rule, request) {
+                allow @ CoreDecision::Allow { .. } => return allow,
+                deny @ CoreDecision::Deny { .. } => {
+                    if first_denial.is_none() {
+                        first_denial = Some(deny);
+                    }
+                }
+            }
         }
+        first_denial.unwrap_or(CoreDecision::Deny {
+            matched_rule_id: None,
+            checked_grant: None,
+            error_id: ERR_NET_DESTINATION_UNDECLARED_001,
+            recovery_class: RecoveryClass::NeverUnchanged,
+            reason_code: "undeclared_destination",
+            detail: "no matching active allowlist rule satisfied authorization".to_string(),
+        })
     }
 
     fn commit_audit_entry(
@@ -2183,6 +2190,155 @@ enum CoreDecision {
     },
 }
 
+fn evaluate_single_rule(
+    authority: &AuthorityCx,
+    rule: &AllowedDestinationRule,
+    request: &EgressRequest,
+) -> CoreDecision {
+    // Check 8: Explicit resolved IP validation, DNS pinning, cloud IMDS block, and anti-SSRF guard!
+    if let Err(detail) = verify_resolved_ip_and_ssrf(rule, request) {
+        return CoreDecision::Deny {
+            matched_rule_id: Some(rule.rule_id.clone()),
+            checked_grant: Some(rule.required_grant),
+            error_id: ERR_NET_SSRF_OR_DNS_PIN_001,
+            recovery_class: RecoveryClass::NeverUnchanged,
+            reason_code: "ssrf_or_dns_pin_blocked",
+            detail,
+        };
+    }
+
+    // Check 9: Remote model privacy & approval gate (`RISK-026`)!
+    if request.target_zone == NetworkZone::Model && !rule.target.is_strictly_local() {
+        if !rule.remote_model_egress_approved {
+            return CoreDecision::Deny {
+                matched_rule_id: Some(rule.rule_id.clone()),
+                checked_grant: Some(rule.required_grant),
+                error_id: ERR_NET_REMOTE_MODEL_PRIVACY_001,
+                recovery_class: RecoveryClass::OperatorActionRequired,
+                reason_code: "remote_model_egress_unapproved",
+                detail: format!(
+                    "remote model destination '{}' lacks explicit remote_model_egress_approved (RISK-026)",
+                    rule.rule_id
+                ),
+            };
+        }
+        if !request.privacy_minimized_projection || request.contains_raw_media {
+            return CoreDecision::Deny {
+                matched_rule_id: Some(rule.rule_id.clone()),
+                checked_grant: Some(rule.required_grant),
+                error_id: ERR_NET_REMOTE_MODEL_PRIVACY_001,
+                recovery_class: RecoveryClass::NeverUnchanged,
+                reason_code: "remote_model_raw_or_unprojected_payload",
+                detail: "remote model egress requires privacy_minimized_projection=true and contains_raw_media=false (RISK-026)".to_string(),
+            };
+        }
+    }
+
+    // Check 10: Pinned immutable adapter/model generation match!
+    if let Some(expected_adapter_gen) = &rule.required_adapter_generation {
+        let matches = request
+            .adapter_generation
+            .as_deref()
+            .is_some_and(|presented| {
+                validate_subsystem_generation(presented).is_ok()
+                    && presented == expected_adapter_gen
+            });
+        if !matches {
+            return CoreDecision::Deny {
+                matched_rule_id: Some(rule.rule_id.clone()),
+                checked_grant: Some(rule.required_grant),
+                error_id: ERR_NET_STALE_GENERATION_001,
+                recovery_class: RecoveryClass::RefreshAndRetry,
+                reason_code: "stale_adapter_generation",
+                detail: format!(
+                    "rule '{}' requires adapter generation '{}'",
+                    rule.rule_id, expected_adapter_gen
+                ),
+            };
+        }
+    }
+
+    // Check 11: Exact capability grant and optional resource scope on `AuthorityCx`!
+    let grant_result = match (&rule.required_resource_scope, &request.resource_scope) {
+        (Some(required_scope), Some(presented_scope)) if presented_scope == required_scope => {
+            authority.require_grant_for(rule.required_grant, required_scope)
+        }
+        (Some(required_scope), _) => {
+            return CoreDecision::Deny {
+                matched_rule_id: Some(rule.rule_id.clone()),
+                checked_grant: Some(rule.required_grant),
+                error_id: ERR_NET_UNAUTHORIZED_001,
+                recovery_class: RecoveryClass::NeverUnchanged,
+                reason_code: "resource_scope_mismatch",
+                detail: format!(
+                    "rule '{}' requires exact resource scope '{}'",
+                    rule.rule_id, required_scope
+                ),
+            };
+        }
+        (None, Some(presented_scope)) => {
+            authority.require_grant_for(rule.required_grant, presented_scope)
+        }
+        (None, None) => authority.require_grant(rule.required_grant),
+    };
+    if let Err(err) = grant_result {
+        return CoreDecision::Deny {
+            matched_rule_id: Some(rule.rule_id.clone()),
+            checked_grant: Some(rule.required_grant),
+            error_id: ERR_NET_UNAUTHORIZED_001,
+            recovery_class: RecoveryClass::NeverUnchanged,
+            reason_code: "missing_capability_grant",
+            detail: err.to_string(),
+        };
+    }
+
+    CoreDecision::Allow {
+        rule_id: rule.rule_id.clone(),
+        checked_grant: rule.required_grant,
+    }
+}
+
+/// Returns true if `ip` is a well-known cloud instance metadata endpoint (`169.254.169.254`,
+/// `169.254.170.2`, `100.100.100.200`, or AWS IPv6 IMDS `fd00:ec2::254`). Blocked across ALL zones!
+#[must_use]
+pub const fn is_cloud_metadata_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            (o[0] == 169 && o[1] == 254 && o[2] == 169 && o[3] == 254)
+                || (o[0] == 169 && o[1] == 254 && o[2] == 170 && o[3] == 2)
+                || (o[0] == 100 && o[1] == 100 && o[2] == 100 && o[3] == 200)
+        }
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            s[0] == 0xfd00
+                && s[1] == 0x0ec2
+                && s[2] == 0
+                && s[3] == 0
+                && s[4] == 0
+                && s[5] == 0
+                && s[6] == 0
+                && s[7] == 0x0254
+        }
+    }
+}
+
+const fn cidr_contains_ipv4(network: [u8; 4], prefix_len: u8, target: Ipv4Addr) -> bool {
+    if prefix_len > 32 {
+        return false;
+    }
+    let mask = if prefix_len == 32 {
+        u32::MAX
+    } else if prefix_len == 0 {
+        0
+    } else {
+        !((1_u32 << (32 - prefix_len)) - 1)
+    };
+    let net = u32::from_be_bytes(network) & mask;
+    let tgt = u32::from_be_bytes(target.octets()) & mask;
+    net == tgt
+}
+
 /// Validates an IP address against unspecified, multicast, broadcast, and IPv4-mapped IPv6 bypasses.
 fn validate_ip_address(ip: IpAddr) -> Result<(), NetworkZoneError> {
     if is_ipv4_mapped_v6(ip) {
@@ -2223,10 +2379,11 @@ pub const fn is_ipv4_mapped_v6(ip: IpAddr) -> bool {
 }
 
 /// Returns true if `ip` is private, loopback, link-local (including cloud metadata `169.254.169.254`),
-/// CGNAT (`100.64.0.0/10`), ULA (`fc00::/7`), or unspecified/multicast/broadcast.
+/// CGNAT (`100.64.0.0/10`), ULA (`fc00::/7`), NAT64 (`64:ff9b::/96`), IPv4-compatible IPv6,
+/// 6to4 (`2002::/16`), Teredo (`2001::/32`), reserved/benchmarking, or unspecified/multicast/broadcast.
 #[must_use]
 pub const fn is_non_public_ip(ip: IpAddr) -> bool {
-    if is_ipv4_mapped_v6(ip) {
+    if is_ipv4_mapped_v6(ip) || is_cloud_metadata_ip(ip) {
         return true;
     }
     match ip {
@@ -2240,6 +2397,9 @@ pub const fn is_non_public_ip(ip: IpAddr) -> bool {
                 || v4.is_multicast()
                 || (o[0] == 100 && (o[1] & 0xc0) == 64) // RFC 6598 CGNAT 100.64.0.0/10
                 || o[0] == 0 // "this network" 0.0.0.0/8
+                || (o[0] == 192 && o[1] == 0 && o[2] == 0) // RFC 6890 IETF protocol 192.0.0.0/24
+                || (o[0] == 198 && (o[1] == 18 || o[1] == 19)) // RFC 2544 benchmarking 198.18.0.0/15
+                || o[0] >= 240 // Class E reserved 240.0.0.0/4
         }
         IpAddr::V6(v6) => {
             let s = v6.segments();
@@ -2248,6 +2408,10 @@ pub const fn is_non_public_ip(ip: IpAddr) -> bool {
                 || v6.is_multicast()
                 || (s[0] & 0xfe00) == 0xfc00 // RFC 4193 ULA fc00::/7
                 || (s[0] & 0xffc0) == 0xfe80 // RFC 4291 link-local fe80::/10
+                || (s[0] == 0x0064 && s[1] == 0xff9b && s[2] == 0 && s[3] == 0 && s[4] == 0 && s[5] == 0) // RFC 6052 NAT64 64:ff9b::/96
+                || (s[0] == 0 && s[1] == 0 && s[2] == 0 && s[3] == 0 && s[4] == 0 && s[5] == 0) // IPv4-compatible ::a.b.c.d
+                || s[0] == 0x2002 // RFC 3056 6to4 2002::/16
+                || (s[0] == 0x2001 && s[1] == 0x0000) // RFC 4380 Teredo 2001::/32
         }
     }
 }
@@ -2312,14 +2476,15 @@ fn validate_exact_fqdn(host: &str) -> Result<(), NetworkZoneError> {
 }
 
 fn validate_unix_socket_path(path: &str) -> Result<(), NetworkZoneError> {
-    if !path.starts_with('/') || path.len() < 2 || path.len() > 256 {
+    if !path.starts_with('/') || path.ends_with('/') || path.len() < 2 || path.len() > 256 {
         return Err(NetworkZoneError::InvalidInput {
-            detail: "Unix socket path must be absolute with length 2..=256".to_string(),
+            detail: "Unix socket path must be normalized absolute file path with length 2..=256"
+                .to_string(),
         });
     }
-    if path.contains("..") || path.contains('\0') || path.contains('@') {
+    if path.contains("..") || path.contains("//") || path.contains('\0') || path.contains('@') {
         return Err(NetworkZoneError::InvalidInput {
-            detail: "Unix socket path must not contain traversal, NUL, or '@' characters"
+            detail: "Unix socket path must not contain traversal, '//', NUL, or '@' characters"
                 .to_string(),
         });
     }
@@ -2392,6 +2557,12 @@ fn verify_resolved_ip_and_ssrf(
     };
 
     validate_ip_address(effective_ip).map_err(|e| e.to_string())?;
+
+    if is_cloud_metadata_ip(effective_ip) {
+        return Err(
+            "cloud metadata endpoint is unconditionally prohibited across all zones".to_string(),
+        );
+    }
 
     if !rule.pinned_ips.is_empty() && !rule.pinned_ips.contains(&effective_ip) {
         return Err(format!(
