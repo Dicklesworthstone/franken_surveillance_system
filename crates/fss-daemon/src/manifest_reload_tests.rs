@@ -10,8 +10,9 @@ use std::time::Duration;
 
 use fss_core::{CanonicalDecode, ContentDigest, OperationId, PrincipalId, SensorId};
 use fss_ipc::{
-    BoundedControlOp, DeltaEventSummary, DeltaSubscriptionItem, IpcClient, IpcClientConfig,
-    IpcResponse,
+    BoundedControlOp, ControlPostcondition, DeltaEventSummary, DeltaSubscriptionItem, IpcClient,
+    IpcClientConfig, IpcResponse, ManifestReloadRefusal, RetainedControlProgress,
+    SnapshotUnavailableReason,
 };
 
 use crate::{
@@ -853,14 +854,16 @@ fn queued_reload_refuses_candidate_drift_and_exact_retry_survives_missing_source
 
     fs::remove_file(dir.manifest_path())?;
     let request = client.next_request_id();
-    assert!(matches!(
-        client.submit_idempotent_control(request, key, BoundedControlOp::ReloadManifest, None, approval)?,
-        IpcResponse::ControlReplayed {
-            operation_id: ref replayed,
-            progress: fss_ipc::RetainedControlProgress::SubsystemReturned,
-            recovered: false, ..
-        } if replayed == &operation_id
-    ));
+    let IpcResponse::ControlReplayedWithOutcome {
+        operation_id: replayed, progress: RetainedControlProgress::SubsystemReturned,
+        recovered: false, outcome: original_outcome, ..
+    } = client.submit_idempotent_control(request, key, BoundedControlOp::ReloadManifest, None, approval)?
+    else { return Err("original refusal was not retained".into()); };
+    assert_eq!(replayed, operation_id);
+    assert!(!original_outcome.is_verified_success());
+    assert!(matches!(original_outcome.postcondition, ControlPostcondition::ManifestRefused {
+        active, candidate: Some(_), reason: ManifestReloadRefusal::GenerationChanged,
+    } if active == original.digest()));
     let request = client.next_request_id();
     assert!(matches!(
         client.submit_idempotent_control(
@@ -894,11 +897,11 @@ fn queued_reload_refuses_candidate_drift_and_exact_retry_survives_missing_source
     let request = client.next_request_id();
     assert!(matches!(
         client.submit_idempotent_control(request, key, BoundedControlOp::ReloadManifest, None, approval)?,
-        IpcResponse::ControlReplayed {
+        IpcResponse::ControlReplayedWithOutcome {
             operation_id: ref replayed,
-            progress: fss_ipc::RetainedControlProgress::SubsystemReturned,
-            recovered: true, ..
-        } if replayed == &operation_id
+            progress: RetainedControlProgress::SubsystemReturned,
+            recovered: true, outcome, ..
+        } if replayed == &operation_id && outcome == original_outcome
     ));
     assert_eq!(
         restarted
@@ -966,6 +969,41 @@ fn queued_reload_revalidates_active_generation_and_publishes_the_applied_candida
     assert_eq!(same_candidate, candidate_digest);
     assert_ne!(approval, new_approval);
 
+    // Both commands reached the subsystem. Their historical semantic results differ.
+    for (index, operation_id) in operations.iter().enumerate() {
+        let request = client.next_request_id();
+        let IpcResponse::ControlReplayedWithOutcome {
+            operation_id: replayed, progress: RetainedControlProgress::SubsystemReturned,
+            recovered: false, outcome, ..
+        } = client.submit_idempotent_control(
+            request, ContentDigest::sha256(format!("reload-generation-fence-{index}").as_bytes()),
+            BoundedControlOp::ReloadManifest, None, approval,
+        )? else { return Err("executed generation observation missing".into()); };
+        assert_eq!(&replayed, operation_id);
+        outcome.validate_for(operation_id, BoundedControlOp::ReloadManifest, None, approval)?;
+        assert_eq!(outcome.is_verified_success(), index == 0);
+        assert_eq!(outcome.postcondition, if index == 0 {
+            ControlPostcondition::ManifestApplied { previous: old_active, active: candidate_digest }
+        } else {
+            ControlPostcondition::ManifestRefused { active: candidate_digest,
+                candidate: Some(candidate_digest), reason: ManifestReloadRefusal::GenerationChanged }
+        });
+    }
+
+    // An explicitly approved no-change request has its own precise postcondition.
+    let unchanged_key = ContentDigest::sha256(b"approved unchanged generation");
+    let request = client.next_request_id();
+    assert!(matches!(client.submit_idempotent_control(request, unchanged_key,
+        BoundedControlOp::ReloadManifest, None, new_approval)?, IpcResponse::ControlAccepted { .. }));
+    supervisor.process_control_commands_step(START_NS + 300_000_000,
+        fss_core::TimestampNs(START_NS + 300_000_000))?;
+    let request = client.next_request_id();
+    assert!(matches!(client.submit_idempotent_control(request, unchanged_key,
+        BoundedControlOp::ReloadManifest, None, new_approval)?,
+        IpcResponse::ControlReplayedWithOutcome { outcome, .. }
+            if outcome.postcondition == (ControlPostcondition::ManifestUnchanged { active: candidate_digest })
+                && outcome.is_verified_success()));
+
     let request = client.next_request_id();
     assert!(matches!(
         client.submit_idempotent_control(
@@ -993,17 +1031,11 @@ fn reload_applies_one_owned_snapshot_even_if_source_changes_during_driver_update
     let mut client = reload_client(&dir)?;
     let (_, candidate_digest, approval) = preview_reload(&mut client)?;
     assert_eq!(candidate_digest, approved.digest());
+    let key = ContentDigest::sha256(b"reload-owned-snapshot");
     let request = client.next_request_id();
-    assert!(matches!(
-        client.submit_idempotent_control(
-            request,
-            ContentDigest::sha256(b"reload-owned-snapshot"),
-            BoundedControlOp::ReloadManifest,
-            None,
-            approval,
-        )?,
-        IpcResponse::ControlAccepted { .. }
-    ));
+    let IpcResponse::ControlAccepted { operation_id, .. } = client.submit_idempotent_control(
+        request, key, BoundedControlOp::ReloadManifest, None, approval,
+    )? else { return Err("approved snapshot was not admitted".into()); };
     assert!(
         supervisor
             .step_tick(START_NS + 200_000_000)?
@@ -1027,6 +1059,90 @@ fn reload_applies_one_owned_snapshot_even_if_source_changes_during_driver_update
     assert_eq!(active, approved.digest());
     assert_eq!(pending, replacement_digest);
     assert_ne!(active, pending);
+    let request = client.next_request_id();
+    let IpcResponse::ControlReplayedWithOutcome {
+        operation_id: replayed, progress: RetainedControlProgress::SubsystemReturned,
+        recovered: false, outcome: original_outcome, ..
+    } = client.submit_idempotent_control(request, key, BoundedControlOp::ReloadManifest, None, approval)?
+    else { return Err("applied owned generation receipt missing".into()); };
+    assert_eq!(replayed, operation_id);
+    assert_eq!(original_outcome.postcondition, ControlPostcondition::ManifestApplied {
+        previous: SiteManifest::parse_json(&text)?.digest(), active: approved.digest(),
+    });
+    assert!(original_outcome.is_verified_success());
+    drop(client);
+    finish(supervisor)?;
+
+    // Startup state and the reload source have changed. Historical success still means
+    // the original approved generation was applied then, not that it is active now.
+    fs::remove_file(dir.manifest_path())?;
+    let original_manifest = SiteManifest::parse_json(&text)?;
+    let mut config = DaemonStartConfig::new(original_manifest.clone());
+    config.manifest_path = Some(dir.manifest_path());
+    config.started_at_ns = START_NS + 1_000_000_000;
+    config.enable_ipc = true;
+    let restarted = DaemonSupervisor::start(config)?;
+    assert_eq!(restarted.manifest, original_manifest);
+    let mut client = reload_client(&dir)?;
+    let request = client.next_request_id();
+    assert!(matches!(client.submit_idempotent_control(request, key, BoundedControlOp::ReloadManifest, None, approval)?,
+        IpcResponse::ControlReplayedWithOutcome { operation_id: replayed,
+            progress: RetainedControlProgress::SubsystemReturned, recovered: true, outcome, .. }
+            if replayed == operation_id && outcome == original_outcome));
+    assert_eq!(restarted.control_shared.as_ref().ok_or("missing restarted owner")?
+        .queued_control_command_count()?, 0);
+    drop(client);
+    finish(restarted)
+}
+
+#[test]
+fn snapshot_retries_distinguish_unavailable_observation_from_unverified_frame_flush() -> TestResult {
+    let dir = TempDir::new()?;
+    let (mut supervisor, _, _) = start_supervisor(&dir, true)?;
+    let front = SensorId::parse("sensor:cam-a")?;
+    let empty = SensorId::parse("sensor:cam-b")?;
+    supervisor.sensors.get_mut(&front).ok_or("missing front camera")?.retention_blocked = true;
+    supervisor.sensors.get_mut(&empty).ok_or("missing empty camera")?.ring.start_generation(2);
+    let mut client = reload_client(&dir)?;
+    for (index, target, reason) in [
+        (0_u8, front.as_str(), SnapshotUnavailableReason::RetentionBlocked),
+        (1_u8, empty.as_str(), SnapshotUnavailableReason::NoBufferedFrame),
+    ] {
+        let key = ContentDigest::sha256(&[index, 91]);
+        let approval = crate::control::control_op_approval_digest(
+            &supervisor.manifest.site_id, BoundedControlOp::SnapshotCamera, Some(target),
+        );
+        let request = client.next_request_id();
+        let IpcResponse::ControlAccepted { operation_id, .. } = client.submit_idempotent_control(
+            request, key, BoundedControlOp::SnapshotCamera, Some(target.to_owned()), approval,
+        )? else { return Err("snapshot was not admitted".into()); };
+        supervisor.process_control_commands_step(START_NS + 200_000_000,
+            fss_core::TimestampNs(START_NS + 200_000_000))?;
+        let request = client.next_request_id();
+        let IpcResponse::ControlReplayedWithOutcome { outcome,
+            progress: RetainedControlProgress::SubsystemReturned, ..
+        } = client.submit_idempotent_control(request, key, BoundedControlOp::SnapshotCamera,
+            Some(target.to_owned()), approval)? else { return Err("snapshot unavailability missing".into()); };
+        outcome.validate_for(&operation_id, BoundedControlOp::SnapshotCamera, Some(target), approval)?;
+        assert_eq!(outcome.postcondition, ControlPostcondition::SnapshotUnavailable { reason });
+        assert!(!outcome.is_verified_success());
+    }
+
+    supervisor.sensors.get_mut(&front).ok_or("missing front camera")?.retention_blocked = false;
+    let key = ContentDigest::sha256(b"snapshot flush without exact custody readback");
+    let approval = crate::control::control_op_approval_digest(
+        &supervisor.manifest.site_id, BoundedControlOp::SnapshotCamera, Some(front.as_str()),
+    );
+    let request = client.next_request_id();
+    assert!(matches!(client.submit_idempotent_control(request, key, BoundedControlOp::SnapshotCamera,
+        Some(front.as_str().to_owned()), approval)?, IpcResponse::ControlAccepted { .. }));
+    supervisor.process_control_commands_step(START_NS + 300_000_000,
+        fss_core::TimestampNs(START_NS + 300_000_000))?;
+    let request = client.next_request_id();
+    assert!(matches!(client.submit_idempotent_control(request, key, BoundedControlOp::SnapshotCamera,
+        Some(front.as_str().to_owned()), approval)?, IpcResponse::ControlReplayed {
+            progress: RetainedControlProgress::SubsystemReturned, ..
+        }));
     drop(client);
     finish(supervisor)
 }

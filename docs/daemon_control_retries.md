@@ -58,6 +58,7 @@ operation; changing retained authority or intent under the same key refuses.
 | `replayed`, `dispatch_started` | A durable fence preceded possible subsystem execution. | Reconcile the original operation; its result can be unknown. |
 | `replayed`, `subsystem_returned` | The subsystem returned to its caller. | Verify the subsystem's own postcondition and evidence. |
 | `replayed`, `cancelled_before_execution` | The owner retained cancellation before subsystem execution. | A distinct future operation requires a distinct explicit intent and key. |
+| `replayed` with `outcomeReceipt` | The original executing owner retained a specific historical postcondition. | Inspect `semanticOutcomeKnown`, `semanticCompletionProved` and the receipt; a refusal is a known result, not a successful effect. |
 | `indeterminate` | Submission or its acknowledgement crossed an uncertain boundary. | Preserve the original key, approval and scope; repeat only that exact keyed request or inspect retained history. |
 
 A successful replay returns the original `operationId`, retained `progress` and
@@ -74,12 +75,55 @@ The operational response retains its key, approval and original input anchor, us
 recovery class is `reconciliation_required`; same-request retry means the exact keyed
 lookup/admission protocol, with no unkeyed fallback.
 
+### Historical owner outcomes
+
+An exact keyed retry can return an immutable `fss.daemon_control_outcome.v1` receipt.
+The receipt binds the original operation ID, approval, exact camera scope and the
+canonical head observed alongside the owner's postcondition. That head identifies
+the observation context; it does not turn the separate control journal into evidence
+ledger history or prove physical device state.
+
+Manifest reload records one of `manifest_applied`, `manifest_unchanged` or
+`manifest_refused`. An applied or unchanged result proves only the exact approved
+configuration transition in that executing supervisor. Both the durable owner and
+the operational client recompute the successful transition's approval from its
+deployment, root and manifest pair. A refusal retains the previous active digest,
+the parsed candidate when available and a closed reason. It does not claim success.
+
+A snapshot with no available camera, no buffered frame or blocked retention records
+`snapshot_unavailable`. A frame digest or a successful flush of some buffered GOP is
+insufficient to certify custody of that exact requested snapshot. Such positive
+snapshot verification remains absent. Other control families continue to expose
+dispatch progress until their own postconditions are implemented.
+
+The operational result includes `semanticOutcomeKnown`, `semanticCompletionProved`,
+`outcomeReceipt` and `outcomeReceiptDigest`. A known refusal sets the first flag true
+and the second false. Missing receipts set both false. The original input anchor and
+retry key remain unchanged; proof pointers include the receipt and its observation
+roots. The decision fingerprint changes with the observed progress or outcome while
+the idempotency key continues to identify the original intent.
+
+Only the live original executor may append a receipt after its durable dispatch
+boundary and before recording subsystem return. Admission reserves bounded capacity
+for that additional record. Duplicate, mismatched and out-of-order receipts refuse;
+an uncertain append fences the owner. A crash can leave a valid receipt with progress
+still at `dispatch_started`, because the later return record is a separate boundary.
+Recovered receipts are replayed exactly and never authorize execution. Recovery does
+not fill missing outcomes from current state, and a retained successful reload does
+not certify that its configuration is still active now.
+
 ### Compatibility and custody
 
 The IPC addition uses request tag 7 and replay-response tag 9. Existing unkeyed control
 request tag 4 remains byte-compatible. Keyed journal admissions use tag 5; legacy
 unkeyed admission tag 1 bytes remain unchanged and readable. Unsupported handlers and
 process-local owners refuse keyed operations.
+
+Outcome-bearing replay responses use additive response tag 11; the original
+tag-9 replay bytes remain unchanged. Durable outcome records use additive journal
+tag 6. History inspection adds an optional nullable `outcome`, preserving older
+diagnostic objects that omit it. Use a matching binary to read new outcome records;
+older readers must refuse unsupported records instead of discarding them.
 
 An older binary cannot decode new keyed history records. Treat rollback and journal
 migration as explicit custody work; do not delete the journal, discard its pin, or
@@ -120,7 +164,9 @@ three digests, and the client verifies correlation and recomputes the approval f
 deployment and root. Fresh reloads require durable keyed intake; legacy unkeyed reloads
 and generic operation-only approvals refuse. Retained historical keys remain inspectable
 and inert after restart. A reload admission or subsystem-return receipt still does not
-prove semantic completion; inspect the correlated owner outcome and active generation.
+prove semantic completion; only a matching historical owner outcome establishes the
+recorded transition. Inspect current status separately when the present active
+generation matters.
 
 The operational payload names `fss.agent_ops_intent_plan.v1` and
 `fss.agent_ops_intent_commit.v1` predate this change. Their complete published payload
@@ -182,6 +228,37 @@ additive; the canonical `FSPP` deletion payload and existing catalog encodings a
 unchanged. Older binaries do not implement this exact-intent recovery contract. Use a
 matching recovery implementation; do not discard pending intent metadata to downgrade.
 
+## Outcome verification and development handoff — 2026-11-28
+
+This increment adds four wire-contract tests, four durable-journal tests, one runtime
+snapshot-outcome test and four operational-client regression functions. Three existing
+reload tests now assert exact applied/refused/unchanged outcomes, survival across
+restart with a different active manifest, and inert replay after source removal.
+The malformed client cases preserve the original retry key and input anchor.
+
+**Executed:** pinned `nightly-2026-08-31` formatting parsed the changed Rust sources;
+independent reviews checked owner identity, approval binding, capacity, append
+uncertainty, historical versus current state and snapshot refusal. The schema
+validator passed with 210 schemas, 3,524 resolved references and zero errors.
+Changed-path manifests accompany the commits.
+
+**Blocked:** native compilation/test execution has not completed. Two integrated
+checks were killed while compiling unchanged `asupersync`; a later IPC test build was
+cancelled during severe shared-host memory/disk contention and repeated executor loss.
+No production features, dependency versions or qualification gates were weakened.
+Source review and authored regressions do not qualify daemon/client integration,
+physical device behavior or a release.
+
+On a responsive pinned-toolchain host, run these focused checks before making a
+native validation claim:
+
+```sh
+cargo +nightly-2026-08-31 test --locked -p fss-ipc --test ipc_wire_protocol --test control_outcome_contract
+cargo +nightly-2026-08-31 test --locked -p fss-daemon --lib control::journal::tests
+cargo +nightly-2026-08-31 test --locked -p fss-daemon --lib supervisor_tick::manifest_reload_tests
+cargo +nightly-2026-08-31 test --locked -p fss-cli --lib query_cmd::ops_targets
+```
+
 ## Qualification and development handoff — 2026-11-27
 
 The implementation addresses concrete gaps in `fss-x4a.30.1.7` / INV-007 and
@@ -219,6 +296,8 @@ cargo +nightly-2026-08-31 test --locked -p fss-cli --test operational_mcp_target
 ```
 
 Run the repository's pinned formatting and relevant qualification lanes before making a
-release claim. The highest-impact remaining implementation work includes evidence-backed control
-outcome reconciliation with an explicit operator resumption policy and the repository's
-broader qualified retention/archive custody contracts.
+release claim. Historical reload outcomes and explicit snapshot unavailability are now
+implemented as described above. The highest-impact remaining control work includes
+verified snapshot custody, postconditions for the other control families and an explicit
+operator resumption policy. Broader qualified retention/archive custody contracts remain
+separate work.

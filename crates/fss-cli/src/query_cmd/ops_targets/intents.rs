@@ -23,8 +23,8 @@ use fss_daemon::control::{
     daemon_stop_approval_digest, manifest_reload_approval_digest,
 };
 use fss_ipc::{
-    BoundedControlOp, ControlOperationState, IpcClient, IpcClientConfig, IpcResponse,
-    RetainedControlProgress, deployment_root_digest,
+    BoundedControlOp, ControlOperationState, ControlPostcondition, IpcClient, IpcClientConfig,
+    IpcResponse, RetainedControlProgress, deployment_root_digest,
 };
 use fss_reference::agent_orient::{OrientLimits, read_deployment_cancellable};
 use fss_reference::deletion::holds::{
@@ -50,6 +50,10 @@ use crate::json_output::{object, string};
 #[cfg(test)]
 #[path = "intents_control_tests.rs"]
 mod control_tests;
+
+#[cfg(test)]
+#[path = "intents_outcome_tests.rs"]
+mod outcome_tests;
 
 /// Registered payload schema for operational `plan` previews.
 pub const OPS_PLAN_PAYLOAD_SCHEMA: &str = "fss.agent_ops_intent_plan.v1";
@@ -1042,7 +1046,7 @@ fn camera_control_response(
             ),
         ));
     }
-    let (operation_id, status, progress, recovered) = match response {
+    let (operation_id, status, progress, recovered, outcome) = match response {
         IpcResponse::ControlAccepted { operation_id, state, .. } => {
             let status = match state {
                 ControlOperationState::Queued => "queued",
@@ -1050,10 +1054,48 @@ fn camera_control_response(
                 ControlOperationState::Executing => "executing",
                 ControlOperationState::Completed => "completed",
             };
-            (operation_id, status, None, false)
+            (operation_id, status, None, false, None)
         }
         IpcResponse::ControlReplayed { operation_id, progress, recovered, .. } => {
-            (operation_id, "replayed", Some(progress), recovered)
+            (operation_id, "replayed", Some(progress), recovered, None)
+        }
+        IpcResponse::ControlReplayedWithOutcome {
+            operation_id, progress, recovered, outcome, ..
+        } => {
+            if !matches!(
+                progress,
+                RetainedControlProgress::DispatchStarted
+                    | RetainedControlProgress::SubsystemReturned
+            ) {
+                return Err(control_outcome_uncertain(
+                    ctx, approval, key,
+                    "The retained outcome has no compatible original dispatch boundary; its semantic result is unknown.".to_owned(),
+                ));
+            }
+            outcome
+                .validate_for(&operation_id, op, camera_id, approval)
+                .map_err(|_| control_outcome_uncertain(
+                    ctx, approval, key,
+                    "The retained outcome does not bind the original operation, target and approval; its semantic result is unknown.".to_owned(),
+                ))?;
+            // A successful reload must attest exactly the approved transition. An unrelated
+            // active manifest or present-day readback cannot complete this earlier request.
+            let approved_pair = match &outcome.postcondition {
+                ControlPostcondition::ManifestApplied { previous, active } => Some((*previous, *active)),
+                ControlPostcondition::ManifestUnchanged { active } => Some((*active, *active)),
+                _ => None,
+            };
+            if approved_pair.is_some_and(|(previous, active)| {
+                manifest_reload_approval_digest(
+                    deployment_id, deployment_root_digest(ctx.root), previous, active,
+                ) != approval
+            }) {
+                return Err(control_outcome_uncertain(
+                    ctx, approval, key,
+                    "The retained reload outcome does not prove the exact approved manifest transition.".to_owned(),
+                ));
+            }
+            (operation_id, "replayed", Some(progress), recovered, Some(outcome))
         }
         IpcResponse::Refused { error_id, reason, .. } => {
             let detail = format!("daemon refused bounded control ({error_id}): {reason}");
@@ -1076,14 +1118,84 @@ fn camera_control_response(
         )),
     };
     let replayed = progress.is_some();
-    let possibly_occurred = if matches!(
-        progress,
-        Some(RetainedControlProgress::DispatchStarted | RetainedControlProgress::SubsystemReturned)
-    ) {
+    let outcome_known = outcome.is_some();
+    let semantic_completion_proved = outcome
+        .as_ref()
+        .is_some_and(|receipt| receipt.is_verified_success());
+    let possibly_occurred = if !outcome_known
+        && matches!(
+            progress,
+            Some(
+                RetainedControlProgress::DispatchStarted
+                    | RetainedControlProgress::SubsystemReturned
+            )
+        ) {
         vec!["The original command crossed its dispatch boundary; inspect subsystem evidence to establish its semantic outcome.".to_owned()]
     } else {
         Vec::new()
     };
+    let mut proof_pointers = vec![
+        ctx.anchor.state_root.to_text(),
+        descriptor_digest.to_text(),
+        approval.to_text(),
+        key.to_text(),
+    ];
+    if let Some(receipt) = &outcome {
+        proof_pointers.extend([
+            receipt.digest().to_text(),
+            receipt.observed_history_root.to_text(),
+            receipt.observed_state_root.to_text(),
+        ]);
+    }
+    let mut warnings = vec![if recovered {
+        "This retained command belongs to an earlier daemon owner and remains inert. Replaying its receipt does not authorize resumption."
+    } else {
+        "Admission and retained progress record control ownership; only a matching owner outcome receipt establishes the recorded postcondition."
+    }.to_owned()];
+    if outcome_known {
+        warnings.push(
+            "The outcome receipt describes the original operation at its recorded evidence anchor. It does not certify that the same state still holds now.".to_owned(),
+        );
+    }
+    let completed_note = if let Some(receipt) = &outcome {
+        format!(
+            "Returned retained control outcome {} for {} (semantic completion proved={semantic_completion_proved}).",
+            receipt.as_str(),
+            operation_id.as_str(),
+        )
+    } else {
+        format!(
+            "{} bounded control admission {} (state={status}).",
+            if replayed {
+                "Returned retained"
+            } else {
+                "Durably accepted"
+            },
+            operation_id.as_str(),
+        )
+    };
+    // The retry key identifies intent; the decision fingerprint identifies the observed
+    // response. Recording an outcome must change the latter without creating another intent.
+    let mut fingerprint = CanonicalEncoder::new();
+    fingerprint.text("fss.ops_targets.camera_control_observation.v1");
+    fingerprint.digest(key);
+    fingerprint.text(operation_id.as_str());
+    fingerprint.text(status);
+    match progress {
+        Some(value) => {
+            fingerprint.tag(1);
+            value.encode_canonical(&mut fingerprint);
+        }
+        None => fingerprint.tag(0),
+    }
+    fingerprint.bool(recovered);
+    match &outcome {
+        Some(receipt) => {
+            fingerprint.tag(1);
+            fingerprint.digest(receipt.digest());
+        }
+        None => fingerprint.tag(0),
+    }
     Ok(IntentOutcome {
         anchor: ctx.anchor.clone(),
         payload_json: object(&[
@@ -1092,37 +1204,52 @@ fn camera_control_response(
             ("authorityChanged", (!replayed).to_string()),
             ("deploymentId", string(deployment_id)),
             ("op", string(op.as_str())),
-            ("cameraId", camera_id.map_or_else(|| "null".to_owned(), string)),
+            (
+                "cameraId",
+                camera_id.map_or_else(|| "null".to_owned(), string),
+            ),
             ("operationId", string(operation_id.as_str())),
             ("daemonLive", "true".to_owned()),
             ("approvalDigest", string(&approval.to_text())),
             ("idempotencyKey", string(&key.to_text())),
             ("replayed", replayed.to_string()),
-            ("progress", progress.map_or_else(|| "null".to_owned(), |p| string(p.as_str()))),
+            (
+                "progress",
+                progress.map_or_else(|| "null".to_owned(), |p| string(p.as_str())),
+            ),
             ("recovered", recovered.to_string()),
-            ("semanticCompletionProved", "false".to_owned()),
+            ("semanticOutcomeKnown", outcome_known.to_string()),
+            (
+                "semanticCompletionProved",
+                semantic_completion_proved.to_string(),
+            ),
+            (
+                "outcomeReceipt",
+                outcome
+                    .as_ref()
+                    .map_or_else(|| "null".to_owned(), |receipt| receipt.to_json()),
+            ),
+            (
+                "outcomeReceiptDigest",
+                outcome.as_ref().map_or_else(
+                    || "null".to_owned(),
+                    |receipt| string(&receipt.digest().to_text()),
+                ),
+            ),
         ]),
-        proof_pointers: vec![
-            ctx.anchor.state_root.to_text(), descriptor_digest.to_text(),
-            approval.to_text(), key.to_text(),
-        ],
-        warnings: vec![if recovered {
-            "This retained command belongs to an earlier daemon owner and remains inert. Replaying its receipt does not authorize resumption or prove completion."
-        } else {
-            "Admission and retained progress record control ownership; the subsystem must separately prove its semantic outcome."
-        }.to_owned()],
-        fingerprint: key,
+        proof_pointers,
+        warnings,
+        fingerprint: ContentDigest::sha256(&fingerprint.finish()),
         idempotency_key: key.to_text(),
-        completed_note: format!(
-            "{} bounded control admission {} (state={status}).",
-            if replayed { "Returned retained" } else { "Durably accepted" },
-            operation_id.as_str(),
-        ),
-        not_started: vec![if replayed {
-            "This retry did not enqueue or dispatch another control command."
-        } else {
-            "No semantic effect completion was inferred from admission."
-        }.to_owned()],
+        completed_note,
+        not_started: vec![
+            if replayed {
+                "This retry did not enqueue or dispatch another control command."
+            } else {
+                "No semantic effect completion was inferred from admission."
+            }
+            .to_owned(),
+        ],
         possibly_occurred,
     })
 }

@@ -17,7 +17,7 @@ use fss_core::{
 };
 use fss_ipc::{
     ActiveScrubStatus, BoundedControlOp, CameraLiveStatus, CameraRetentionForecast,
-    ControlOperationState, DaemonIpcHandler, DeltaEventSummary, DeltaStreamSink,
+    ControlOperationState, ControlOutcomeReceipt, DaemonIpcHandler, DeltaEventSummary, DeltaStreamSink,
     ERR_IPC_SERVER_SHUTDOWN_001, ERR_IPC_WIRE_CORRUPT_001, IpcResponse, IpcServer, IpcServerConfig,
     LiveDaemonStatus, RequestContext, RingWatermarkStatus, StreamEndReason, parse_error_id,
 };
@@ -413,6 +413,24 @@ impl ControlPlaneShared {
         result
     }
 
+    /// Retains original-owner evidence before the return boundary; recovery never calls this.
+    pub(crate) fn record_control_outcome(
+        &self,
+        outcome: ControlOutcomeReceipt,
+    ) -> Result<(), DaemonError> {
+        let result = self.control_journal.lock()
+            .map_err(|_| DaemonError::LockPoisoned { component: "control_journal" })
+            .and_then(|mut guard| match guard.as_mut() {
+                Some(journal) => journal.record_outcome(outcome).map_err(DaemonError::ControlHistory),
+                None => Ok(()),
+            });
+        if result.is_err() {
+            self.shutdown_requested.store(true, Ordering::Release);
+            self.delta_notify.notify_all();
+        }
+        result
+    }
+
     fn retain_control(
         &self,
         ctx: &RequestContext,
@@ -481,11 +499,20 @@ impl ControlPlaneShared {
         };
         match journal.replay(ctx, key, op, target, approval) {
             Ok(ControlReplayLookup::Missing) => None,
-            Ok(ControlReplayLookup::Match(entry)) => Some(IpcResponse::ControlReplayed {
-                request_id: ctx.request_id,
-                operation_id: entry.command.operation_id.clone(),
-                progress: entry.progress,
-                recovered: entry.recovered,
+            Ok(ControlReplayLookup::Match(entry)) => Some(match &entry.outcome {
+                Some(outcome) => IpcResponse::ControlReplayedWithOutcome {
+                    request_id: ctx.request_id,
+                    operation_id: entry.command.operation_id.clone(),
+                    progress: entry.progress,
+                    recovered: entry.recovered,
+                    outcome: outcome.clone(),
+                },
+                None => IpcResponse::ControlReplayed {
+                    request_id: ctx.request_id,
+                    operation_id: entry.command.operation_id.clone(),
+                    progress: entry.progress,
+                    recovered: entry.recovered,
+                },
             }),
             Ok(ControlReplayLookup::Conflict) => Some(make_refused(
                 ctx.request_id,

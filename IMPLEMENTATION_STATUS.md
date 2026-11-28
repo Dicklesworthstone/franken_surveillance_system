@@ -1,9 +1,45 @@
 # Implementation status
 
-**As of:** 2026-11-27 America/New_York (dated feature sections retain their original verification scope)
+**As of:** 2026-11-28 America/New_York (dated feature sections retain their original verification scope)
 **Project state:** prior retained snapshots are locally qualified on `darwin-arm64` across policy, scale, crash-recovery, daemon soak, lab, media, archive, privacy, model, geometry, threat, agent, adapter-loopback, and macOS parity lanes; multi-target DSR release matrix (`linux-x86_64`, `windows-x86_64`) and physical hardware-tuple field qualification remain open
 **Current change qualification:** each dated section below states its exact verification boundary. Native passes for one component do not qualify other changes, and prior receipts do not qualify new bytes.
 **Release authority:** repository-owned local qualification (`scripts/qualify.sh`) and retained DSR receipts, not hosted CI
+
+## Durable original-owner control outcomes — 2026-11-28
+
+Exact keyed retries now expose a retained owner observation independently of dispatch
+progress. Manifest reload records the exact approved applied/unchanged transition or a
+closed refusal reason with its retained active generation and parsed candidate when
+available. Snapshot requests explicitly record unavailable-camera, missing-frame and
+retention-blocked outcomes. A frame digest or GOP flush alone still cannot certify
+custody of the exact requested snapshot; other controls retain their existing
+unverified progress until their own postconditions are implemented.
+
+The immutable receipt binds original operation, approval, camera scope and the canonical
+head observed with the postcondition. Its anchor describes observation context rather
+than asserting that the effect was committed into that evidence head. Both durable
+journal validation and the operational client recompute successful reload approval
+from the exact deployment/root/generation pair. The client exposes known outcome and
+verified success separately, preserves the original retry key and input anchor, and
+includes receipt/observation digests in proof pointers. Its decision fingerprint now
+distinguishes a later observed result from an earlier admission of the same intent.
+
+Only the original live executor can append an outcome between durable dispatch and
+subsystem return. Admission reserves capacity for the extra record, invalid or duplicate
+observations refuse, and append uncertainty fences the owner. Restart replays existing
+receipts without executing controls or manufacturing missing outcomes from current
+configuration. Historical success never certifies present state. Additive IPC response
+tag 11 and journal tag 6 leave legacy response/admission bytes unchanged; unsupported
+older readers must refuse new records. The history inspection schema adds an optional
+nullable outcome and the new outcome contract has its own schema and digest domain.
+
+**Verification boundary:** source/API review, pinned formatting and the schema catalog
+check passed. Native test execution remains blocked by repeated shared-host resource
+failures; authored regressions are not passing receipts. The exact checks and focused
+continuation are recorded in `docs/daemon_control_retries.md`. This advances the outcome
+verification part of `fss-x4a.30.1.7` / INV-007; verified snapshot custody, the remaining
+control families and explicit operator resumption remain open. No broad bead closure
+or release qualification is claimed.
 
 ## Recoverable exact daemon retirement across storage boundaries — 2026-11-27
 

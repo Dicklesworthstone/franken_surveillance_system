@@ -6,7 +6,10 @@
 use std::sync::Arc;
 
 use fss_core::{CaptureInterval, DeltaPriority, MeaningfulDeltaClass, ResourcePressure, SensorId, TimestampNs};
-use fss_ipc::BoundedControlOp;
+use fss_ipc::{
+    BoundedControlOp, ControlOutcomeReceipt, ControlPostcondition, ManifestReloadRefusal,
+    SnapshotUnavailableReason,
+};
 use fss_projection_store::{CoverageStatus, SensorLivenessStatus};
 use fss_reference::ingest::live_corroborate::{CorroborationOutcome, LiveCorroborationDecision};
 
@@ -53,7 +56,19 @@ impl DaemonSupervisor {
             };
             let result = self
                 .execute_control_command_step(&cmd, now_ns, now)
-                .and_then(|gaps| {
+                .and_then(|(gaps, postcondition)| {
+                    if let Some(postcondition) = postcondition {
+                        let head = self.storage.head_snapshot()?;
+                        shared.record_control_outcome(ControlOutcomeReceipt {
+                            operation_id: cmd.operation_id.clone(),
+                            approval_digest: cmd.approval_digest,
+                            target_camera_id: cmd.target_camera_id.clone(),
+                            observed_commit_sequence: head.commit_sequence,
+                            observed_history_root: head.history_root,
+                            observed_state_root: head.state_root,
+                            postcondition,
+                        })?;
+                    }
                     if cmd.op != BoundedControlOp::TriggerScrub {
                         shared.record_control_progress(
                             &cmd.operation_id,
@@ -85,8 +100,9 @@ impl DaemonSupervisor {
         cmd: &PendingControlCommand,
         now_ns: i128,
         now: TimestampNs,
-    ) -> Result<u64, DaemonError> {
+    ) -> Result<(u64, Option<ControlPostcondition>), DaemonError> {
         let mut coverage_gaps = 0_u64;
+        let mut postcondition = None;
         match cmd.op {
             BoundedControlOp::TriggerScrub => {
                 // Maintenance runs after sensor/perception work. Until it starts,
@@ -145,26 +161,29 @@ impl DaemonSupervisor {
                 }
             }
             BoundedControlOp::SnapshotCamera => {
-                self.handle_snapshot_camera(cmd.target_camera_id.as_deref())?;
+                postcondition = self.handle_snapshot_camera(cmd.target_camera_id.as_deref())?;
             }
             BoundedControlOp::ReloadManifest => {
-                self.handle_reload_manifest(&cmd.operation_id, cmd.approval_digest)?;
+                postcondition = Some(self.handle_reload_manifest(&cmd.operation_id, cmd.approval_digest)?);
             }
             BoundedControlOp::ProbeDetect => {
                 self.handle_probe_detect(cmd.target_camera_id.as_deref())?;
             }
         }
-        Ok(coverage_gaps)
+        Ok((coverage_gaps, postcondition))
     }
 
     fn handle_snapshot_camera(
         &mut self,
         target_camera_id: Option<&str>,
-    ) -> Result<(), DaemonError> {
+    ) -> Result<Option<ControlPostcondition>, DaemonError> {
+        let mut postcondition = None;
         let targets: Vec<SensorId> = match target_camera_id {
             Some(raw) => match SensorId::parse(raw) {
                 Ok(sid) if self.sensors.contains_key(&sid) => vec![sid],
-                _ => return Ok(()),
+                _ => return Ok(Some(ControlPostcondition::SnapshotUnavailable {
+                    reason: SnapshotUnavailableReason::CameraUnavailable,
+                })),
             },
             None => self.sensors.keys().cloned().collect(),
         };
@@ -174,7 +193,21 @@ impl DaemonSupervisor {
                 None => continue,
             };
             if let Some(frame) = latest_frame {
-                let commit_seq = if !self.storage.is_quota_pinned() {
+                if self.storage.is_quota_pinned()
+                    || self.storage.is_camera_quota_pinned(&sid)
+                    || self.sensors.get(&sid).is_some_and(|slot| slot.retention_blocked)
+                {
+                    let head = self.storage.head_snapshot()?;
+                    self.broadcast_delta(
+                        head.commit_sequence, head.history_root,
+                        MeaningfulDeltaClass::SensorHealth, DeltaPriority::Normal,
+                        format!("camera_snapshot_unavailable sensor={} reason=retention_blocked", sid.as_str()),
+                    );
+                    return Ok(Some(ControlPostcondition::SnapshotUnavailable {
+                        reason: SnapshotUnavailableReason::RetentionBlocked,
+                    }));
+                }
+                let commit_seq = {
                     if let Some(receipt) = self.storage.flush_camera_gop(
                         &sid,
                         adapter,
@@ -185,8 +218,6 @@ impl DaemonSupervisor {
                     } else {
                         self.storage.head_snapshot()?.commit_sequence
                     }
-                } else {
-                    self.storage.head_snapshot()?.commit_sequence
                 };
                 self.broadcast_delta(
                     commit_seq,
@@ -204,6 +235,9 @@ impl DaemonSupervisor {
                     ),
                 );
             } else {
+                postcondition = Some(ControlPostcondition::SnapshotUnavailable {
+                    reason: SnapshotUnavailableReason::NoBufferedFrame,
+                });
                 let head = self.storage.head_snapshot()?;
                 self.broadcast_delta(
                     head.commit_sequence,
@@ -217,14 +251,16 @@ impl DaemonSupervisor {
                 );
             }
         }
-        Ok(())
+        // A frame digest or a flush of some buffered GOP is insufficient proof that
+        // this exact snapshot has retained custody. Preserve missing verification.
+        Ok(postcondition)
     }
 
     fn handle_reload_manifest(
         &mut self,
         operation_id: &fss_core::OperationId,
         approval_digest: fss_core::ContentDigest,
-    ) -> Result<(), DaemonError> {
+    ) -> Result<ControlPostcondition, DaemonError> {
         let head = self.storage.head_snapshot()?;
         if self
             .control_shared
@@ -242,7 +278,10 @@ impl DaemonSupervisor {
                     operation_id.as_str()
                 ),
             );
-            return Ok(());
+            return Ok(ControlPostcondition::ManifestRefused {
+                active: self.manifest.digest(), candidate: None,
+                reason: ManifestReloadRefusal::OwnerUnavailable,
+            });
         }
         let Some(path) = self.manifest_path.clone() else {
             self.broadcast_delta(
@@ -256,7 +295,10 @@ impl DaemonSupervisor {
                     operation_id.as_str()
                 ),
             );
-            return Ok(());
+            return Ok(ControlPostcondition::ManifestRefused {
+                active: self.manifest.digest(), candidate: None,
+                reason: ManifestReloadRefusal::SourceUnavailable,
+            });
         };
         let reloaded = match crate::manifest::SiteManifest::from_file(&path) {
             Ok(m) => m,
@@ -272,7 +314,10 @@ impl DaemonSupervisor {
                         operation_id.as_str()
                     ),
                 );
-                return Ok(());
+                return Ok(ControlPostcondition::ManifestRefused {
+                    active: self.manifest.digest(), candidate: None,
+                    reason: ManifestReloadRefusal::InvalidSource,
+                });
             }
         };
 
@@ -294,7 +339,10 @@ impl DaemonSupervisor {
                     crate::ERR_DAEMON_CONTROL_APPROVAL_001, operation_id.as_str()
                 ),
             );
-            return Ok(());
+            return Ok(ControlPostcondition::ManifestRefused {
+                active: active_digest, candidate: Some(candidate_digest),
+                reason: ManifestReloadRefusal::GenerationChanged,
+            });
         }
 
         // The runtime has fixed storage, IPC, region, ring, source, and vault owners.
@@ -311,7 +359,10 @@ impl DaemonSupervisor {
                     operation_id.as_str()
                 ),
             );
-            return Ok(());
+            return Ok(ControlPostcondition::ManifestRefused {
+                active: active_digest, candidate: Some(candidate_digest),
+                reason: ManifestReloadRefusal::RestartRequired,
+            });
         }
         if self.manifest == reloaded {
             self.broadcast_delta(
@@ -326,7 +377,7 @@ impl DaemonSupervisor {
                     operation_id.as_str()
                 ),
             );
-            return Ok(());
+            return Ok(ControlPostcondition::ManifestUnchanged { active: active_digest });
         }
         if manifest_reload::perception_changed(&self.manifest, &reloaded)
             && let Err(err) = self.perception.reload_manifest(&reloaded)
@@ -342,7 +393,10 @@ impl DaemonSupervisor {
                     operation_id.as_str()
                 ),
             );
-            return Ok(());
+            return Ok(ControlPostcondition::ManifestRefused {
+                active: active_digest, candidate: Some(candidate_digest),
+                reason: ManifestReloadRefusal::PerceptionFailed,
+            });
         }
 
         let mut updated_cameras = 0_usize;
@@ -388,7 +442,10 @@ impl DaemonSupervisor {
                 operation_id.as_str()
             ),
         );
-        Ok(())
+        Ok(ControlPostcondition::ManifestApplied {
+            previous: active_digest,
+            active: self.manifest.digest(),
+        })
     }
 
     fn handle_probe_detect(&mut self, target_camera_id: Option<&str>) -> Result<(), DaemonError> {

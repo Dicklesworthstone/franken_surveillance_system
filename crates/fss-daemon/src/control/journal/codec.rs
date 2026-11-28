@@ -5,7 +5,7 @@ use fss_core::{
     CanonicalDecode, CanonicalDecoder, CanonicalEncode, CanonicalEncoder, ContentDigest,
     DigestAlgorithm, OperationId, PrincipalId,
 };
-use fss_ipc::BoundedControlOp;
+use fss_ipc::{BoundedControlOp, ControlOutcomeReceipt};
 use fss_runtime::effect_journal::EffectPersistenceError;
 
 use super::{
@@ -19,6 +19,7 @@ pub(super) enum Record {
         operation_id: OperationId,
         progress: ControlProgress,
     },
+    Outcome(ControlOutcomeReceipt),
 }
 
 fn text_valid(value: &str) -> bool {
@@ -100,6 +101,7 @@ fn validate_entry(
             .windows(2)
             .any(|pair| pair[0] >= pair[1])
         || entry.progress != ControlProgress::NeverStarted
+        || entry.outcome.is_some()
     {
         return Err(invalid("invalid retained control admission"));
     }
@@ -150,6 +152,11 @@ pub(super) fn encode(scope: &Scope, record: &Record) -> Result<Vec<u8>, EffectPe
                 return Err(invalid("control transition identity"));
             }
             enc.text(operation_id.as_str());
+        }
+        Record::Outcome(outcome) => {
+            outcome.validate().map_err(|_| invalid("invalid control outcome"))?;
+            enc.tag(6);
+            outcome.encode_canonical(&mut enc);
         }
     }
     let bytes = enc
@@ -216,6 +223,7 @@ pub(super) fn decode(scope: &Scope, bytes: &[u8]) -> Result<Record, EffectPersis
                 connection_id: dec.u64().map_err(malformed)?,
                 request_id: dec.u64().map_err(malformed)?,
                 progress: ControlProgress::NeverStarted,
+                outcome: None,
                 recovered: true,
             })
         }
@@ -227,6 +235,7 @@ pub(super) fn decode(scope: &Scope, bytes: &[u8]) -> Result<Record, EffectPersis
                 _ => ControlProgress::CancelledBeforeExecution,
             },
         },
+        6 => Record::Outcome(ControlOutcomeReceipt::decode_canonical(&mut dec).map_err(malformed)?),
         _ => return Err(invalid("unsupported control record version or transition")),
     };
     dec.ensure_finished().map_err(malformed)?;

@@ -9,7 +9,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use fss_core::{ContentDigest, OperationId, PrincipalId};
-use fss_ipc::{BoundedControlOp, RequestContext};
+use fss_ipc::{BoundedControlOp, ControlOutcomeReceipt, ControlPostcondition, RequestContext};
 use fss_object::SpoolIo;
 use fss_runtime::effect_journal::{EffectJournalPin, EffectJournalStore, EffectPersistenceError};
 
@@ -33,6 +33,9 @@ pub const MAX_CONTROL_HISTORY_RECORDS: usize = 16_384;
 pub const MAX_CONTROL_RECORD_BYTES: usize = 16 * 1024;
 /// Maximum entries copied into one inspection report; older entries remain retained.
 pub const MAX_CONTROL_INSPECTION_ENTRIES: usize = 1_024;
+// A bounded receipt plus scope fits below 2 KiB (256-byte operation, camera and
+// deployment identifiers; fixed digests and closed postcondition fields).
+const CONTROL_FOLLOWUP_RESERVATION_BYTES: usize = 2 * 1024;
 
 /// Original accepted control and its most recent durable execution boundary.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -55,6 +58,9 @@ pub struct ControlHistoryEntry {
     pub accepted_sequence: u64,
     /// Latest retained execution boundary.
     pub progress: ControlProgress,
+    /// Optional immutable postcondition observed by the original executing owner.
+    /// Missing evidence stays missing after restart; current state cannot fill this field.
+    pub outcome: Option<ControlOutcomeReceipt>,
     /// True when this entry predates this owner and cannot enter its live queue.
     pub recovered: bool,
 }
@@ -104,7 +110,7 @@ impl ControlHistoryReport {
                         "\"target_camera_id\":{},\"approval_digest\":\"{}\",\"idempotency_key\":{},",
                         "\"principal\":\"{}\",\"contract_basis_digest\":\"{}\",",
                         "\"granted_capabilities\":[{}],\"connection_id\":{},\"request_id\":{},",
-                        "\"accepted_sequence\":{},\"progress\":\"{}\",\"recovered\":{}}}"
+                        "\"accepted_sequence\":{},\"progress\":\"{}\",\"recovered\":{},\"outcome\":{}}}"
                     ),
                     escape_json(entry.command.operation_id.as_str()),
                     entry.command.op.as_str(),
@@ -119,6 +125,7 @@ impl ControlHistoryReport {
                     entry.accepted_sequence,
                     entry.progress.as_str(),
                     entry.recovered,
+                    entry.outcome.as_ref().map_or_else(|| "null".to_owned(), ControlOutcomeReceipt::to_json),
                 )
             })
             .collect::<Vec<_>>()
@@ -238,6 +245,12 @@ impl DurableControlJournal {
                     let entry = &mut entries[index];
                     check_transition(entry.progress, progress)?;
                     entry.progress = progress;
+                }
+                codec::Record::Outcome(outcome) => {
+                    let index = indexes.get(&outcome.operation_id).copied()
+                        .ok_or_else(|| invalid("control outcome precedes admission"))?;
+                    validate_outcome(&scope, &entries[index], &outcome)?;
+                    entries[index].outcome = Some(outcome);
                 }
             }
         }
@@ -366,23 +379,25 @@ impl DurableControlJournal {
             request_id: context.request_id,
             accepted_sequence: sequence,
             progress: ControlProgress::NeverStarted,
+            outcome: None,
             recovered: false,
         };
         let bytes = codec::encode(&self.scope, &codec::Record::Accepted(entry.clone()))?;
-        // Protect capacity for both remaining boundaries of every outstanding live request.
+        // Protect capacity for dispatch, optional owner observation and return boundaries.
         // Recovery never revives that work, so historical inert entries need no reservation.
         let followups: usize = self
             .live
             .iter()
             .filter_map(|operation| self.indexes.get(operation))
             .map(|&index| match self.entries[index].progress {
-                ControlProgress::NeverStarted => 2,
-                ControlProgress::DispatchStarted => 1,
+                ControlProgress::NeverStarted => 2 + outcome_reservation(&self.entries[index]),
+                ControlProgress::DispatchStarted => 1 + outcome_reservation(&self.entries[index]),
                 ControlProgress::SubsystemReturned | ControlProgress::CancelledBeforeExecution => 0,
             })
             .sum();
         self.store
-            .reserve_capacity(followups.saturating_add(3), bytes.len().max(512))?;
+            .reserve_capacity(followups.saturating_add(3 + outcome_reservation(&entry)),
+                bytes.len().max(CONTROL_FOLLOWUP_RESERVATION_BYTES))?;
         self.append(&bytes)?;
         self.live.insert(entry.command.operation_id.clone());
         self.indexes
@@ -397,6 +412,24 @@ impl DurableControlJournal {
 
     pub(super) const fn is_poisoned(&self) -> bool {
         self.poisoned
+    }
+
+    /// Retains an observation only while the original executor owns this dispatched command.
+    /// Neither a recovered entry nor a completed legacy entry can be retrospectively upgraded.
+    pub(super) fn record_outcome(
+        &mut self,
+        outcome: ControlOutcomeReceipt,
+    ) -> Result<(), EffectPersistenceError> {
+        if !self.live.contains(&outcome.operation_id) {
+            return Err(invalid("control outcome lacks original live owner"));
+        }
+        let index = self.indexes.get(&outcome.operation_id).copied()
+            .ok_or_else(|| invalid("control outcome lacks admission"))?;
+        validate_outcome(&self.scope, &self.entries[index], &outcome)?;
+        let bytes = codec::encode(&self.scope, &codec::Record::Outcome(outcome.clone()))?;
+        self.append(&bytes)?;
+        self.entries[index].outcome = Some(outcome);
+        Ok(())
     }
 
     pub(super) fn transition(
@@ -462,6 +495,36 @@ impl DurableControlJournal {
             }
         }
     }
+}
+
+fn outcome_reservation(entry: &ControlHistoryEntry) -> usize {
+    usize::from(entry.outcome.is_none() && matches!(entry.command.op,
+        BoundedControlOp::ReloadManifest | BoundedControlOp::SnapshotCamera))
+}
+
+fn validate_outcome(
+    scope: &Scope,
+    entry: &ControlHistoryEntry,
+    outcome: &ControlOutcomeReceipt,
+) -> Result<(), EffectPersistenceError> {
+    if entry.progress != ControlProgress::DispatchStarted || entry.outcome.is_some() {
+        return Err(invalid("control outcome outside original dispatch or repeated"));
+    }
+    outcome.validate_for(&entry.command.operation_id, entry.command.op,
+        entry.command.target_camera_id.as_deref(), entry.command.approval_digest)
+        .map_err(|_| invalid("control outcome differs from admitted command"))?;
+    let generations = match &outcome.postcondition {
+        ControlPostcondition::ManifestApplied { previous, active } => Some((*previous, *active)),
+        ControlPostcondition::ManifestUnchanged { active } => Some((*active, *active)),
+        _ => None,
+    };
+    if let Some((previous, active)) = generations
+        && crate::control::manifest_reload_approval_digest(&scope.deployment_id,
+            scope.root_digest, previous, active) != entry.command.approval_digest
+    {
+        return Err(invalid("manifest outcome does not prove the approved generation pair"));
+    }
+    Ok(())
 }
 
 fn check_transition(

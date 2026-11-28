@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use fss_core::reference_contract_basis;
 use fss_ipc::{
-    ActiveScrubStatus, ControlOperationState, DaemonIpcHandler, IpcResponse, RequestCancelToken,
-    RingWatermarkStatus,
+    ActiveScrubStatus, ControlOperationState, ControlOutcomeReceipt, ControlPostcondition,
+    DaemonIpcHandler, IpcResponse, RequestCancelToken, RingWatermarkStatus,
 };
 use fss_object::{
     HostSpoolIo,
@@ -82,6 +82,146 @@ fn admit(
         target,
         control_op_approval_digest(SITE, op, target),
     )?)
+}
+
+fn admit_reload(
+    journal: &mut DurableControlJournal,
+) -> Result<(PendingControlCommand, ControlOutcomeReceipt), Box<dyn std::error::Error>> {
+    let previous = ContentDigest::sha256(b"original active manifest");
+    let active = ContentDigest::sha256(b"approved candidate manifest");
+    let approval = crate::control::manifest_reload_approval_digest(
+        SITE, journal.scope.root_digest, previous, active,
+    );
+    let command = journal.admit(&context()?, BoundedControlOp::ReloadManifest, None, approval)?;
+    let outcome = ControlOutcomeReceipt {
+        operation_id: command.operation_id.clone(),
+        approval_digest: approval,
+        target_camera_id: None,
+        observed_commit_sequence: 17,
+        observed_history_root: ContentDigest::sha256(b"historical canonical head"),
+        observed_state_root: ContentDigest::sha256(b"historical canonical state"),
+        postcondition: ControlPostcondition::ManifestApplied { previous, active },
+    };
+    Ok((command, outcome))
+}
+
+#[test]
+fn cold_recovery_retains_original_outcome_without_current_state_or_execution_authority() -> Test {
+    let root = TempRoot::new()?;
+    let mut journal = DurableControlJournal::open(&root.0, SITE, Arc::new(HostSpoolIo))?;
+    let (command, outcome) = admit_reload(&mut journal)?;
+    journal.transition(&command.operation_id, ControlProgress::DispatchStarted)?;
+    journal.record_outcome(outcome.clone())?;
+    journal.transition(&command.operation_id, ControlProgress::SubsystemReturned)?;
+    let before = journal.inspect(1)?;
+    assert_eq!(before.entries[0].outcome.as_ref(), Some(&outcome));
+    assert!(before.to_json().contains(&outcome.to_json()));
+    drop(journal);
+
+    let mut reopened = DurableControlJournal::open(&root.0, SITE, Arc::new(HostSpoolIo))?;
+    let retained = reopened.inspect(1)?;
+    assert_eq!(retained.head, before.head);
+    assert_eq!(retained.entries[0].outcome.as_ref(), Some(&outcome));
+    assert!(retained.entries[0].recovered);
+    assert!(reopened.record_outcome(outcome.clone()).is_err());
+    let mut current_state = outcome;
+    current_state.observed_state_root = ContentDigest::sha256(b"current state after restart");
+    assert!(reopened.record_outcome(current_state).is_err());
+    assert!(reopened.transition(&command.operation_id, ControlProgress::DispatchStarted).is_err());
+    assert_eq!(reopened.inspect(1)?.head, before.head);
+    Ok(())
+}
+
+#[test]
+fn original_outcome_requires_dispatch_exact_admission_and_approved_manifest_pair() -> Test {
+    let mut journal = DurableControlJournal::from_store(scope(), Box::new(MemoryStore::new(32, None)), true)?;
+    let (command, outcome) = admit_reload(&mut journal)?;
+    assert!(journal.record_outcome(outcome.clone()).is_err());
+    journal.transition(&command.operation_id, ControlProgress::DispatchStarted)?;
+    let before = journal.inspect(1)?.head;
+    let mut wrong_approval = outcome.clone();
+    wrong_approval.approval_digest = ContentDigest::sha256(b"different approval");
+    let mut wrong_target = outcome.clone();
+    wrong_target.target_camera_id = Some(CAMERA.to_owned());
+    let mut wrong_operation = outcome.clone();
+    wrong_operation.operation_id = OperationId::parse("op:unrelated")?;
+    let mut wrong_generation = outcome.clone();
+    if let ControlPostcondition::ManifestApplied { ref mut active, .. } = wrong_generation.postcondition {
+        *active = ContentDigest::sha256(b"later current manifest");
+    }
+    for invalid in [wrong_approval, wrong_target, wrong_operation, wrong_generation] {
+        assert!(journal.record_outcome(invalid).is_err());
+        assert_eq!(journal.inspect(1)?.head, before);
+        assert!(journal.inspect(1)?.entries[0].outcome.is_none());
+    }
+    journal.record_outcome(outcome.clone())?;
+    assert!(journal.record_outcome(outcome.clone()).is_err());
+    journal.transition(&command.operation_id, ControlProgress::SubsystemReturned)?;
+    assert!(journal.record_outcome(outcome).is_err());
+
+    // A legacy return marker remains unknown even in the same process.
+    let (legacy, invented_later) = admit_reload(&mut journal)?;
+    journal.transition(&legacy.operation_id, ControlProgress::DispatchStarted)?;
+    journal.transition(&legacy.operation_id, ControlProgress::SubsystemReturned)?;
+    assert!(journal.record_outcome(invented_later).is_err());
+    assert!(journal.inspect(2)?.entries[1].outcome.is_none());
+    Ok(())
+}
+
+#[test]
+fn lost_outcome_or_return_acknowledgement_recovers_only_persisted_original_receipt() -> Test {
+    for failure_record in [4, 5] {
+        let mut journal = DurableControlJournal::from_store(
+            scope(), Box::new(MemoryStore::new(8, Some(failure_record))), true,
+        )?;
+        let (command, outcome) = admit_reload(&mut journal)?;
+        journal.transition(&command.operation_id, ControlProgress::DispatchStarted)?;
+        if failure_record == 4 {
+            assert!(journal.record_outcome(outcome.clone()).is_err());
+        } else {
+            journal.record_outcome(outcome.clone())?;
+            assert!(journal.transition(&command.operation_id, ControlProgress::SubsystemReturned).is_err());
+        }
+        assert!(journal.is_poisoned());
+        assert!(journal.inspect(1).is_err());
+        assert!(admit(&mut journal, BoundedControlOp::StartCamera).is_err());
+        let DurableControlJournal { scope, store, .. } = journal;
+        let mut recovered = DurableControlJournal::from_store(scope, store, false)?;
+        let retained = recovered.inspect(1)?;
+        assert_eq!(retained.entries[0].outcome.as_ref(), Some(&outcome));
+        assert_eq!(retained.entries[0].progress, if failure_record == 4 {
+            ControlProgress::DispatchStarted
+        } else {
+            ControlProgress::SubsystemReturned
+        });
+        assert!(retained.entries[0].recovered);
+        assert!(recovered.record_outcome(outcome).is_err());
+        assert!(recovered.transition(&command.operation_id, ControlProgress::SubsystemReturned).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn admission_reserves_semantic_receipt_and_return_before_original_effect_can_run() -> Test {
+    let mut too_small = DurableControlJournal::from_store(
+        scope(), Box::new(MemoryStore::new(4, None)), true,
+    )?;
+    let initial = too_small.inspect(1)?.head;
+    assert!(admit_reload(&mut too_small).is_err());
+    assert!(!too_small.is_poisoned());
+    assert_eq!(too_small.inspect(1)?.head, initial);
+
+    let mut enough = DurableControlJournal::from_store(
+        scope(), Box::new(MemoryStore::new(5, None)), true,
+    )?;
+    let (command, outcome) = admit_reload(&mut enough)?;
+    assert!(admit(&mut enough, BoundedControlOp::StopCamera).is_err());
+    enough.transition(&command.operation_id, ControlProgress::DispatchStarted)?;
+    assert!(admit(&mut enough, BoundedControlOp::StopCamera).is_err());
+    enough.record_outcome(outcome)?;
+    enough.transition(&command.operation_id, ControlProgress::SubsystemReturned)?;
+    assert_eq!(enough.inspect(1)?.head.sequence, 5);
+    Ok(())
 }
 
 #[test]
