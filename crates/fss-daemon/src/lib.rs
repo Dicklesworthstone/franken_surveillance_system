@@ -5,8 +5,8 @@
 
 pub mod control;
 mod control_client;
-mod frame_rate;
 pub mod error;
+mod frame_rate;
 pub mod health;
 pub mod manifest;
 mod manifest_parse;
@@ -16,6 +16,8 @@ pub mod ring;
 pub mod sensor;
 mod sensor_network;
 mod sensor_synthetic;
+/// Cross-platform service and daemon lifecycle management (`DOC-019`).
+pub mod service_lifecycle;
 pub mod storage;
 mod storage_types;
 pub mod supervisor;

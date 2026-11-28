@@ -3354,6 +3354,11 @@
       "file": "crates/fss-runtime/src/config_lifecycle.rs",
       "plane": "authority",
       "description": "Canonical non-secret configuration generation, dry-run migration, rollback, owner-authorized device enrollment, and capability grant/revocation receipt bound to NetworkZonePolicy and AppendOnlyAuditLog (DOC-018); carries no raw secrets or ambient authority."
+    },
+    "ServiceLifecycleReceipt": {
+      "file": "crates/fss-daemon/src/service_lifecycle.rs",
+      "plane": "authority",
+      "description": "Canonical non-secret cross-platform daemon/service lifecycle receipt binding install/start/stop/restart/log-rotation/crash-recovery transitions, zero-orphan DaemonSupervisor shutdown proofs, and AppendOnlyAuditLog commitments (DOC-019)."
     }
   }
 }
