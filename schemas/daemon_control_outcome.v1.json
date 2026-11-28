@@ -1,0 +1,69 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://franken-surveillance-system.invalid/schemas/daemon_control_outcome.v1.json",
+  "title": "Original daemon control outcome receipt",
+  "description": "Immutable observation by the original executor, bound to its admitted operation and approval. The anchor identifies the canonical head observed with the postcondition; it does not claim that the effect committed into that head. Native validation also enforces operation/target agreement, exact original approval and manifest generation binding. Recovered owners cannot manufacture these receipts from present state.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "operation_id", "approval_digest", "target_camera_id", "observed_commit_sequence", "observed_history_root", "observed_state_root", "postcondition"],
+  "properties": {
+    "schema": {"const": "fss.daemon_control_outcome.v1"},
+    "operation_id": {"type": "string", "minLength": 1, "maxLength": 256},
+    "approval_digest": {"$ref": "#/$defs/digest"},
+    "target_camera_id": {"oneOf": [{"type": "null"}, {"type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[^\\u0000-\\u001f\\u007f]+$"}]},
+    "observed_commit_sequence": {"type": "integer", "minimum": 0, "maximum": 18446744073709551615},
+    "observed_history_root": {"$ref": "#/$defs/digest"},
+    "observed_state_root": {"$ref": "#/$defs/digest"},
+    "postcondition": {"oneOf": [
+      {"$ref": "#/$defs/manifest_applied"},
+      {"$ref": "#/$defs/manifest_unchanged"},
+      {"$ref": "#/$defs/manifest_refused"},
+      {"$ref": "#/$defs/snapshot_unavailable"}
+    ]}
+  },
+  "allOf": [{
+    "if": {"properties": {"postcondition": {"properties": {"kind": {"const": "snapshot_unavailable"}}}}},
+    "then": {"properties": {"target_camera_id": {"type": "string"}}},
+    "else": {"properties": {"target_camera_id": {"type": "null"}}}
+  }],
+  "$defs": {
+    "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$", "not": {"const": "sha256:0000000000000000000000000000000000000000000000000000000000000000"}},
+    "manifest_applied": {
+      "type": "object", "additionalProperties": false,
+      "required": ["kind", "previous", "active"],
+      "properties": {
+        "kind": {"const": "manifest_applied"},
+        "previous": {"$ref": "#/$defs/digest"},
+        "active": {"$ref": "#/$defs/digest"}
+      }
+    },
+    "manifest_unchanged": {
+      "type": "object", "additionalProperties": false,
+      "required": ["kind", "active"],
+      "properties": {"kind": {"const": "manifest_unchanged"}, "active": {"$ref": "#/$defs/digest"}}
+    },
+    "manifest_refused": {
+      "type": "object", "additionalProperties": false,
+      "required": ["kind", "active", "candidate", "reason"],
+      "properties": {
+        "kind": {"const": "manifest_refused"},
+        "active": {"$ref": "#/$defs/digest"},
+        "candidate": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/digest"}]},
+        "reason": {"enum": ["owner_unavailable", "source_unavailable", "invalid_source", "generation_changed", "restart_required", "perception_failed"]}
+      },
+      "allOf": [{
+        "if": {"properties": {"reason": {"enum": ["generation_changed", "restart_required", "perception_failed"]}}},
+        "then": {"properties": {"candidate": {"$ref": "#/$defs/digest"}}},
+        "else": {"properties": {"candidate": {"type": "null"}}}
+      }]
+    },
+    "snapshot_unavailable": {
+      "type": "object", "additionalProperties": false,
+      "required": ["kind", "reason"],
+      "properties": {
+        "kind": {"const": "snapshot_unavailable"},
+        "reason": {"enum": ["camera_unavailable", "no_buffered_frame", "retention_blocked"]}
+      }
+    }
+  }
+}

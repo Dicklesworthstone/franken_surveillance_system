@@ -530,6 +530,7 @@ fn response_outcome_label(response: &IpcResponse) -> &str {
         | IpcResponse::DeltaEvent { .. }
         | IpcResponse::ControlAccepted { .. } => "ok",
         IpcResponse::ControlReplayed { progress, .. } => progress.as_str(),
+        IpcResponse::ControlReplayedWithOutcome { outcome, .. } => outcome.as_str(),
         IpcResponse::StreamEnd { reason, .. } => reason.as_str(),
         IpcResponse::Cancelled { .. } => "cancelled",
         IpcResponse::Refused { error_id, .. } => error_id.as_str(),

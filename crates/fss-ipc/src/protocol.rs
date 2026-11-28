@@ -19,6 +19,7 @@ pub use crate::status::{
     MAX_CAMERA_ID_BYTES, MAX_CAMERAS_IN_STATUS, OldestRetentionWindow, RingWatermarkStatus,
 };
 use crate::transport::MAX_REQUEST_PAYLOAD_BYTES;
+use crate::control_outcome::ControlOutcomeReceipt;
 
 /// Canonical digest domain for [`IpcRequest`].
 pub const IPC_REQUEST_DIGEST_DOMAIN: &str = "fss.ipc.request.v1";
@@ -426,6 +427,20 @@ pub enum IpcResponse {
         /// The operation predates this daemon owner and remains inert after recovery.
         recovered: bool,
     },
+    /// Returns an immutable original-owner observation without admitting new work.
+    /// Uses an additive wire tag; legacy replay receipts retain their exact encoding.
+    ControlReplayedWithOutcome {
+        /// Correlated retry request identifier.
+        request_id: u64,
+        /// Original stable operation identity.
+        operation_id: OperationId,
+        /// Retained execution boundary, separate from the postcondition.
+        progress: RetainedControlProgress,
+        /// True for inert history restored by a later daemon owner.
+        recovered: bool,
+        /// Historical readback retained by the executing owner.
+        outcome: ControlOutcomeReceipt,
+    },
     /// Confirms cooperative cancellation of a request.
     Cancelled {
         /// Cancelled request identifier.
@@ -454,6 +469,7 @@ impl IpcResponse {
             | Self::StreamEnd { request_id, .. }
             | Self::ControlAccepted { request_id, .. }
             | Self::ControlReplayed { request_id, .. }
+            | Self::ControlReplayedWithOutcome { request_id, .. }
             | Self::Cancelled { request_id }
             | Self::RetentionForecast { request_id, .. }
             | Self::ManifestReloadPreview { request_id, .. }
@@ -547,6 +563,16 @@ impl CanonicalEncode for IpcResponse {
                 progress.encode_canonical(encoder);
                 encoder.bool(*recovered);
             }
+            Self::ControlReplayedWithOutcome {
+                request_id, operation_id, progress, recovered, outcome,
+            } => {
+                encoder.tag(11);
+                encoder.u64(*request_id);
+                operation_id.encode_canonical(encoder);
+                progress.encode_canonical(encoder);
+                encoder.bool(*recovered);
+                outcome.encode_canonical(encoder);
+            }
             Self::Cancelled { request_id } => {
                 encoder.tag(6);
                 encoder.u64(*request_id);
@@ -564,6 +590,15 @@ impl CanonicalEncode for IpcResponse {
                 encoder.bool(*retryable);
             }
         }
+    }
+
+    fn try_canonical_bytes(&self) -> Result<Vec<u8>, ContractError> {
+        if let Self::ControlReplayedWithOutcome { operation_id, progress, outcome, .. } = self {
+            validate_outcome_replay(operation_id, *progress, outcome)?;
+        }
+        let mut encoder = CanonicalEncoder::new();
+        self.encode_canonical(&mut encoder);
+        encoder.finish_checked()
     }
 }
 
@@ -619,6 +654,17 @@ impl CanonicalDecode for IpcResponse {
                 progress: RetainedControlProgress::decode_canonical(decoder)?,
                 recovered: decoder.bool()?,
             }),
+            11 => {
+                let request_id = decoder.u64()?;
+                let operation_id = OperationId::decode_canonical(decoder)?;
+                let progress = RetainedControlProgress::decode_canonical(decoder)?;
+                let recovered = decoder.bool()?;
+                let outcome = ControlOutcomeReceipt::decode_canonical(decoder)?;
+                validate_outcome_replay(&operation_id, progress, &outcome)?;
+                Ok(Self::ControlReplayedWithOutcome {
+                    request_id, operation_id, progress, recovered, outcome,
+                })
+            }
             6 => Ok(Self::Cancelled {
                 request_id: decoder.u64()?,
             }),
@@ -640,4 +686,18 @@ impl CanonicalDecode for IpcResponse {
             _ => Err(ContractError::InvalidIdentifier),
         }
     }
+}
+
+fn validate_outcome_replay(
+    operation_id: &OperationId,
+    progress: RetainedControlProgress,
+    outcome: &ControlOutcomeReceipt,
+) -> Result<(), ContractError> {
+    outcome.validate()?;
+    if &outcome.operation_id != operation_id
+        || !matches!(progress, RetainedControlProgress::DispatchStarted | RetainedControlProgress::SubsystemReturned)
+    {
+        return Err(ContractError::InvalidIdentifier);
+    }
+    Ok(())
 }

@@ -21,6 +21,8 @@ pub mod cancel;
 pub mod client;
 /// Bounded control operations, stream end reasons, and canonical delta summaries.
 pub mod control;
+/// Immutable postcondition observations from the original control owner.
+pub mod control_outcome;
 /// Live daemon discovery and offline direct fallback router.
 pub mod deployment;
 /// Typed IPC errors and stable `ERR-...-NNN` identifiers.
@@ -42,6 +44,10 @@ pub mod trace;
 pub mod transport;
 
 pub use cancel::{CancelReason, RequestCancelToken};
+pub use control_outcome::{
+    CONTROL_OUTCOME_DIGEST_DOMAIN, ControlOutcomeReceipt, ControlPostcondition,
+    ManifestReloadRefusal, SnapshotUnavailableReason,
+};
 pub use client::{DeltaSubscription, DeltaSubscriptionItem, IpcClient, IpcClientConfig};
 pub use deployment::{DeploymentChannel, DeploymentClient};
 pub use error::{
