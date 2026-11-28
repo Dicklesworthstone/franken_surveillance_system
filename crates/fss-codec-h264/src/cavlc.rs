@@ -166,11 +166,16 @@ pub fn canonical_table(rows: &[(u16, u8)]) -> Result<VlcTable, DecodeError> {
             if len < previous {
                 return Err(DecodeError::Malformed);
             }
-            // First code of this length: shift the running code left.
-            code <<= len - previous;
+            // First code of this length: shift the running code left without overflow.
+            code = code
+                .checked_shl(u32::from(len - previous))
+                .ok_or(DecodeError::Malformed)?;
+        }
+        if code >= (1u32 << len) {
+            return Err(DecodeError::Malformed);
         }
         entries.push(VlcEntry { code, len, value });
-        code += 1;
+        code = code.checked_add(1).ok_or(DecodeError::Malformed)?;
         previous_len = Some(len);
     }
     VlcTable::new(entries)
@@ -410,5 +415,19 @@ mod tests {
         assert!(canonical_table(&[(0, 2), (1, 1)]).is_err());
         assert!(canonical_table(&[(0, 0)]).is_err());
         assert!(canonical_table(&[(0, 18)]).is_err());
+    }
+
+    #[test]
+    fn overcomplete_canonical_assignment_is_refused_without_overflow() {
+        // Three length-1 codewords overflow the 1-bit code space (code == 2 >= 1 << 1).
+        assert!(matches!(
+            canonical_table(&[(0, 1), (1, 1), (2, 1)]),
+            Err(DecodeError::Malformed)
+        ));
+        // Oversubscribed short prefix shifted to maximum length 17 must still return Malformed.
+        assert!(matches!(
+            canonical_table(&[(0, 1), (1, 1), (2, 17)]),
+            Err(DecodeError::Malformed)
+        ));
     }
 }

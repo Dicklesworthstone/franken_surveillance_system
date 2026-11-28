@@ -199,8 +199,10 @@ impl MvContext<'_> {
         if cur_lt != cm.ref_lt[list_col] {
             return None;
         }
-        let col_diff = col.poc - cm.ref_poc[list_col];
-        let cur_diff = self.poc - *self.refs[list].pocs.get(ref_idx)?;
+        let col_diff =
+            (i64::from(col.poc) - i64::from(cm.ref_poc[list_col])).clamp(-128, 127) as i32;
+        let cur_diff = (i64::from(self.poc) - i64::from(*self.refs[list].pocs.get(ref_idx)?))
+            .clamp(-128, 127) as i32;
         let mv = cm.mv[list_col];
         Some(if cur_lt || col_diff == cur_diff || col_diff == 0 {
             mv
@@ -414,11 +416,15 @@ impl MvContext<'_> {
                     if target_lt || ref_poc == target_poc {
                         mv
                     } else {
-                        let td = match self.poc - ref_poc {
+                        let td = match (i64::from(self.poc) - i64::from(ref_poc)).clamp(-128, 127)
+                            as i32
+                        {
                             0 => 1,
                             d => d,
                         };
-                        scale_mv(mv, td, self.poc - target_poc)
+                        let tb =
+                            (i64::from(self.poc) - i64::from(target_poc)).clamp(-128, 127) as i32;
+                        scale_mv(mv, td, tb)
                     }
                 })
         };

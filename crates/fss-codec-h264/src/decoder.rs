@@ -472,9 +472,18 @@ impl Decoder {
             if header.frame_num != 0 {
                 return Err(DecodeError::Malformed);
             }
-            // C.4.4: prior pictures are output (in POC order) and the
+            // C.4.4: prior pictures are output (in POC order) unless
+            // no_output_of_prior_pics_flag requests discarding them, and the
             // buffer is emptied before an IDR picture is decoded.
-            self.flush_output()?;
+            if !matches!(
+                header.marking,
+                RefPicMarking::Idr {
+                    no_output_of_prior_pics: true,
+                    ..
+                }
+            ) {
+                self.flush_output()?;
+            }
             self.dpb.clear();
             self.max_long_term_frame_idx = None;
             self.prev_ref_frame_num = 0;

@@ -297,3 +297,23 @@ fn a_cut_cluster_without_a_crc_keeps_each_complete_block() -> Test {
     assert!(recover(&corrupt).is_err());
     Ok(())
 }
+
+#[test]
+fn unknown_size_cluster_scan_enforces_maximum_table_entries_limit() {
+    // Unknown-size Cluster payload packed with 12 zero-length Void elements (`0xEC, 0x80`).
+    let mut payload = Vec::new();
+    for _ in 0..12 {
+        payload.extend_from_slice(&[0xEC, 0x80]);
+    }
+    let limits = DemuxLimits {
+        maximum_table_entries: 8,
+        ..DemuxLimits::default()
+    };
+    let mut ok = || Ok(());
+    let mut reader = Reader::new(&payload, limits, &mut ok);
+    let mut scanned = 0usize;
+    assert_eq!(
+        unknown_cluster_end(&mut reader, 0, payload.len(), &mut scanned),
+        Err(DemuxError::Limit)
+    );
+}

@@ -507,6 +507,7 @@ fn segment_children(
     let mut result = Vec::new();
     let mut cut = None;
     let mut at = data.start;
+    let mut scanned_cluster_children = 0usize;
     while at < data.end {
         visit(r)?;
         let (id, start, size) = match header(r.bytes, at, data.end) {
@@ -522,7 +523,9 @@ fn segment_children(
         }
         let end = match size {
             Some(size) => end_of(start, size, data.end),
-            None if id == CLUSTER => unknown_cluster_end(r, start, data.end),
+            None if id == CLUSTER => {
+                unknown_cluster_end(r, start, data.end, &mut scanned_cluster_children)
+            }
             None => return Err(DemuxError::Unsupported),
         };
         let end = match end {
@@ -601,6 +604,7 @@ fn unknown_cluster_end(
     r: &mut Reader<'_, '_>,
     mut at: usize,
     limit: usize,
+    scanned_children: &mut usize,
 ) -> Result<usize, DemuxError> {
     while at < limit {
         r.checkpoint()?;
@@ -610,6 +614,10 @@ fn unknown_cluster_end(
         {
             break;
         }
+        *scanned_children = scanned_children
+            .checked_add(1)
+            .filter(|n| *n <= r.limits.maximum_table_entries)
+            .ok_or(DemuxError::Limit)?;
         at = end_of(start, size.ok_or(DemuxError::Unsupported)?, limit)?;
     }
     Ok(at)

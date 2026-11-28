@@ -193,6 +193,9 @@ impl ScalingList {
                     for coef in coded[size_id][matrix_id].iter_mut().take(coef_num) {
                         let delta = reader.se(-128, 127)?;
                         next = (next + delta + 256).rem_euclid(256);
+                        if next == 0 {
+                            return Err(DecodeError::Malformed);
+                        }
                         *coef = u8::try_from(next).map_err(|_| DecodeError::Malformed)?;
                     }
                 } else {
@@ -1017,5 +1020,14 @@ mod tests {
         assert!(lists.factors(0, 0).iter().all(|&v| v == 16));
         assert_eq!(lists.factors(1, 0)[63], 115);
         Ok(())
+    }
+
+    #[test]
+    fn scaling_list_data_rejects_zero_entry() {
+        // pred_mode_flag=1 for sizeId=0 matrixId=0, first delta=-8 (se(-8) -> ue(16) -> 000010001)
+        // produces next = (8 + (-8) + 256) % 256 = 0, which H.265 7.4.5 forbids.
+        let (bytes, len) = pack("1 000010001 1");
+        let mut reader = BitReader::new(&bytes, len);
+        assert_eq!(ScalingList::parse(&mut reader), Err(DecodeError::Malformed));
     }
 }

@@ -27,7 +27,7 @@
 //! - **Zero floats, zero ambient I/O, zero wall clocks, zero global mutable state, zero FFI.**
 
 use core::fmt;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::error::Error;
 
 use fss_core::media_kernel::{
@@ -1085,14 +1085,24 @@ impl H264SubsetCheckpoint {
             return Err(H264SubsetError::CorruptCheckpoint);
         }
         let mut idempotency_entries = Vec::with_capacity(count);
+        let mut prev_key: Option<u64> = None;
         for _ in 0..count {
             let key = dec.u64().map_err(|_| H264SubsetError::CorruptCheckpoint)?;
+            if prev_key.is_some_and(|p| p >= key) {
+                return Err(H264SubsetError::CorruptCheckpoint);
+            }
+            prev_key = Some(key);
             let src = dec
                 .digest()
                 .map_err(|_| H264SubsetError::CorruptCheckpoint)?;
             let rcpt = dec
                 .digest()
                 .map_err(|_| H264SubsetError::CorruptCheckpoint)?;
+            if src.algorithm() != DigestAlgorithm::Sha256
+                || rcpt.algorithm() != DigestAlgorithm::Sha256
+            {
+                return Err(H264SubsetError::CorruptCheckpoint);
+            }
             idempotency_entries.push((key, src, rcpt));
         }
         let stored_seal = dec
@@ -1100,6 +1110,16 @@ impl H264SubsetCheckpoint {
             .map_err(|_| H264SubsetError::CorruptCheckpoint)?;
         dec.ensure_finished()
             .map_err(|_| H264SubsetError::CorruptCheckpoint)?;
+        if stream_id == 0
+            || leased_generation.get() == 0
+            || last_observed_at_ns.0 < 0
+            || policy_digest.algorithm() != DigestAlgorithm::Sha256
+            || contract_basis_digest.algorithm() != DigestAlgorithm::Sha256
+            || last_receipt_digest.algorithm() != DigestAlgorithm::Sha256
+            || stored_seal.algorithm() != DigestAlgorithm::Sha256
+        {
+            return Err(H264SubsetError::CorruptCheckpoint);
+        }
         let checkpoint = Self {
             version,
             stream_id,
@@ -1627,7 +1647,7 @@ pub struct AdmittedH264SubsetDecoder {
     last_receipt_digest: ContentDigest,
     idempotency_cache: BTreeMap<u64, (ContentDigest, H264SubsetReceipt)>,
     resumed_idempotency_digests: BTreeMap<u64, (ContentDigest, ContentDigest)>,
-    seen_idempotency_keys: BTreeSet<u64>,
+    prior_budget_exhausted: bool,
 }
 
 impl AdmittedH264SubsetDecoder {
@@ -1676,7 +1696,7 @@ impl AdmittedH264SubsetDecoder {
             last_receipt_digest: ContentDigest::new(DigestAlgorithm::Sha256, [0u8; 32]),
             idempotency_cache: BTreeMap::new(),
             resumed_idempotency_digests: BTreeMap::new(),
-            seen_idempotency_keys: BTreeSet::new(),
+            prior_budget_exhausted: false,
         })
     }
 
@@ -1700,36 +1720,71 @@ impl AdmittedH264SubsetDecoder {
                 expected: H264_SUBSET_CHECKPOINT_VERSION,
             });
         }
-        if checkpoint.policy_digest != expected_policy_digest
+        if checkpoint.stream_id == 0
+            || checkpoint.leased_generation.get() == 0
+            || checkpoint.last_observed_at_ns.0 < 0
+            || checkpoint.policy_digest != expected_policy_digest
             || checkpoint.contract_basis_digest != policy.contract_basis_digest
+            || checkpoint.last_receipt_digest.algorithm() != DigestAlgorithm::Sha256
+            || checkpoint.frames_emitted_prior > policy.max_output_pictures
+            || checkpoint.nals_processed_prior > policy.max_nal_units
+            || checkpoint.work_units_consumed_prior > policy.max_work_units
+            || checkpoint.idempotency_entries.len() > MAX_H264_IDEMPOTENCY_ENTRIES
         {
             return Err(H264SubsetError::CorruptCheckpoint);
         }
-        let mut decoder = Self::new(
-            authority,
+        let mut prev_key: Option<u64> = None;
+        for &(key, src, rcpt) in &checkpoint.idempotency_entries {
+            if prev_key.is_some_and(|p| p >= key)
+                || src.algorithm() != DigestAlgorithm::Sha256
+                || rcpt.algorithm() != DigestAlgorithm::Sha256
+            {
+                return Err(H264SubsetError::CorruptCheckpoint);
+            }
+            prev_key = Some(key);
+        }
+        let rem_nals = policy.max_nal_units - checkpoint.nals_processed_prior;
+        let rem_work = policy.max_work_units - checkpoint.work_units_consumed_prior;
+        let rem_pics = policy.max_output_pictures - checkpoint.frames_emitted_prior;
+        let prior_budget_exhausted = rem_nals == 0 || rem_work == 0 || rem_pics == 0;
+        let lease = DecodeGenerationLease::for_contract(
+            &H264_CONTRACT,
             checkpoint.stream_id,
             checkpoint.leased_generation,
-            policy,
-        )?;
-        decoder.last_sequence = checkpoint.last_sequence;
-        if checkpoint.last_sequence > 0 {
-            decoder.last_observed_at_ns = Some(checkpoint.last_observed_at_ns);
-        }
-        decoder.last_pressure_rung = checkpoint.last_pressure_rung;
-        decoder.batches_decoded = checkpoint.batches_decoded;
-        decoder.batches_replayed = checkpoint.batches_replayed;
-        decoder.batches_source_preserved_unsupported =
-            checkpoint.batches_source_preserved_unsupported;
-        decoder.batches_pressure_degraded = checkpoint.batches_pressure_degraded;
-        decoder.frames_emitted_prior = checkpoint.frames_emitted_prior;
-        decoder.nals_processed_prior = checkpoint.nals_processed_prior;
-        decoder.work_units_consumed_prior = checkpoint.work_units_consumed_prior;
-        decoder.last_receipt_digest = checkpoint.last_receipt_digest;
+            rem_nals.max(1),
+            rem_work.max(1),
+            rem_pics.max(1),
+        )
+        .map_err(H264SubsetError::Engine)?;
+        let engine =
+            BoundedH264Engine::new(true, policy.limits, lease).map_err(H264SubsetError::Engine)?;
+        let mut resumed_idempotency_digests = BTreeMap::new();
         for &(key, src, rcpt) in &checkpoint.idempotency_entries {
-            decoder.resumed_idempotency_digests.insert(key, (src, rcpt));
-            decoder.seen_idempotency_keys.insert(key);
+            resumed_idempotency_digests.insert(key, (src, rcpt));
         }
-        Ok(decoder)
+        Ok(Self {
+            policy,
+            policy_digest: expected_policy_digest,
+            stream_id: checkpoint.stream_id,
+            leased_generation: checkpoint.leased_generation,
+            engine,
+            inspector: H264SubsetInspector::new(),
+            last_sequence: checkpoint.last_sequence,
+            last_observed_at_ns: (checkpoint.last_sequence > 0)
+                .then_some(checkpoint.last_observed_at_ns),
+            last_pressure_rung: checkpoint.last_pressure_rung,
+            batches_decoded: checkpoint.batches_decoded,
+            batches_replayed: checkpoint.batches_replayed,
+            batches_source_preserved_unsupported: checkpoint.batches_source_preserved_unsupported,
+            batches_pressure_degraded: checkpoint.batches_pressure_degraded,
+            frames_emitted_prior: checkpoint.frames_emitted_prior,
+            nals_processed_prior: checkpoint.nals_processed_prior,
+            work_units_consumed_prior: checkpoint.work_units_consumed_prior,
+            last_receipt_digest: checkpoint.last_receipt_digest,
+            idempotency_cache: BTreeMap::new(),
+            resumed_idempotency_digests,
+            prior_budget_exhausted,
+        })
     }
 
     /// Current lifecycle state of the underlying bounded decode engine.
@@ -1763,15 +1818,15 @@ impl AdmittedH264SubsetDecoder {
     /// Captures a canonical crash/restart checkpoint without leaking pixels or credentials.
     #[must_use]
     pub fn checkpoint(&self) -> H264SubsetCheckpoint {
-        let mut entries = Vec::new();
-        for (&key, &(src, rcpt)) in &self.resumed_idempotency_digests {
-            entries.push((key, src, rcpt));
-        }
+        let mut merged: BTreeMap<u64, (ContentDigest, ContentDigest)> =
+            self.resumed_idempotency_digests.clone();
         for (&key, (src, rcpt)) in &self.idempotency_cache {
-            if !self.resumed_idempotency_digests.contains_key(&key) {
-                entries.push((key, *src, rcpt.receipt_digest()));
-            }
+            merged.insert(key, (*src, rcpt.receipt_digest()));
         }
+        let mut entries: Vec<(u64, ContentDigest, ContentDigest)> = merged
+            .into_iter()
+            .map(|(key, (src, rcpt))| (key, src, rcpt))
+            .collect();
         if entries.len() > MAX_H264_IDEMPOTENCY_ENTRIES {
             let drain_count = entries.len() - MAX_H264_IDEMPOTENCY_ENTRIES;
             entries.drain(..drain_count);
@@ -1832,6 +1887,15 @@ impl AdmittedH264SubsetDecoder {
             return Err(H264SubsetError::ClockSkewExceeded);
         }
 
+        // Pre-work generation lease & cancellation checks BEFORE idempotent replay or state mutation.
+        self.engine
+            .lease()
+            .revalidate(current_generation())
+            .map_err(H264SubsetError::Engine)?;
+        if is_cancelled() {
+            return Err(H264SubsetError::Engine(DecodeEngineError::Cancelled));
+        }
+
         // Idempotency deduplication & conflict detection BEFORE sequence mutation.
         if let Some((orig_src, cached)) = self.idempotency_cache.get(&request.idempotency_key) {
             if *orig_src != request.source_custody_root {
@@ -1867,8 +1931,8 @@ impl AdmittedH264SubsetDecoder {
                 H264SubsetAdmissionOutcome::IdempotentReplay,
                 0,
                 Vec::new(),
-                KnowledgeState::Known,
-                Completeness::Complete,
+                KnowledgeState::Estimated,
+                Completeness::Partial,
             );
             self.last_receipt_digest = receipt.receipt_digest();
             return Ok(H264SubsetBatchResult {
@@ -1893,13 +1957,13 @@ impl AdmittedH264SubsetDecoder {
             }
         }
 
-        // Pre-work generation lease & cancellation checks.
-        self.engine
-            .lease()
-            .revalidate(current_generation())
-            .map_err(H264SubsetError::Engine)?;
-        if is_cancelled() {
-            return Err(H264SubsetError::Engine(DecodeEngineError::Cancelled));
+        if self.prior_budget_exhausted {
+            return Err(H264SubsetError::Engine(
+                DecodeEngineError::BudgetExhausted {
+                    requested: 1,
+                    remaining: 0,
+                },
+            ));
         }
 
         self.last_pressure_rung = request.pressure_rung;
@@ -1914,7 +1978,10 @@ impl AdmittedH264SubsetDecoder {
             );
         if pressure_shed {
             self.last_sequence = request.sequence;
-            self.last_observed_at_ns = Some(request.observed_at_ns);
+            self.last_observed_at_ns = Some(
+                self.last_observed_at_ns
+                    .map_or(request.observed_at_ns, |p| p.max(request.observed_at_ns)),
+            );
             self.batches_pressure_degraded = self.batches_pressure_degraded.saturating_add(1);
             let receipt = self.build_receipt(
                 authority,
@@ -1939,18 +2006,20 @@ impl AdmittedH264SubsetDecoder {
             });
         }
 
-        // Pre-decode profile, level, and coding-tool subset gate.
-        let summary = match self
-            .inspector
-            .inspect_annex_b(request.annex_b, &self.policy)?
-        {
+        // Pre-decode profile, level, and coding-tool subset gate on a staged inspector copy so
+        // failed/cancelled engine decodes cannot pollute persistent SPS/PPS inspection state.
+        let mut staged_inspector = self.inspector.clone();
+        let summary = match staged_inspector.inspect_annex_b(request.annex_b, &self.policy)? {
             H264InspectionVerdict::Admitted(summary) => summary,
             H264InspectionVerdict::Refused { reason, summary } => {
                 if !self.policy.preserve_source_bytes_on_refusal {
                     return Err(H264SubsetError::UnsupportedSubset(reason));
                 }
                 self.last_sequence = request.sequence;
-                self.last_observed_at_ns = Some(request.observed_at_ns);
+                self.last_observed_at_ns = Some(
+                    self.last_observed_at_ns
+                        .map_or(request.observed_at_ns, |p| p.max(request.observed_at_ns)),
+                );
                 self.batches_source_preserved_unsupported =
                     self.batches_source_preserved_unsupported.saturating_add(1);
                 let receipt = self.build_receipt(
@@ -1991,8 +2060,12 @@ impl AdmittedH264SubsetDecoder {
                 return Err(H264SubsetError::Engine(err));
             }
             // Valid frames emitted before interruption are preserved with explicit partiality.
+            self.inspector = staged_inspector;
             self.last_sequence = request.sequence;
-            self.last_observed_at_ns = Some(request.observed_at_ns);
+            self.last_observed_at_ns = Some(
+                self.last_observed_at_ns
+                    .map_or(request.observed_at_ns, |p| p.max(request.observed_at_ns)),
+            );
             let digests = pictures.iter().map(|p| p.lineage().pixel_sha256).collect();
             let receipt = self.build_receipt(
                 authority,
@@ -2017,8 +2090,12 @@ impl AdmittedH264SubsetDecoder {
             pictures.extend(flushed);
         }
 
+        self.inspector = staged_inspector;
         self.last_sequence = request.sequence;
-        self.last_observed_at_ns = Some(request.observed_at_ns);
+        self.last_observed_at_ns = Some(
+            self.last_observed_at_ns
+                .map_or(request.observed_at_ns, |p| p.max(request.observed_at_ns)),
+        );
         self.batches_decoded = self.batches_decoded.saturating_add(1);
         let digests = pictures.iter().map(|p| p.lineage().pixel_sha256).collect();
         let receipt = self.build_receipt(
@@ -2156,7 +2233,6 @@ impl AdmittedH264SubsetDecoder {
             self.idempotency_cache.remove(&oldest);
         }
         self.idempotency_cache.insert(key, (source_root, receipt));
-        self.seen_idempotency_keys.insert(key);
     }
 
     fn build_audit(&self, terminal_state: DecodeEngineState) -> H264SubsetDrainAudit {

@@ -95,6 +95,8 @@ struct Pending {
     pps: Arc<Pps>,
     state: PicState,
     poc: i32,
+    /// Whether completing this picture updates `Decoder::prev_tid0_poc`.
+    updates_prev_tid0_poc: bool,
     nal: NalHeader,
     output: bool,
     slices: u32,
@@ -156,6 +158,8 @@ pub struct Decoder {
     first_after_eos: bool,
     /// NoRaslOutputFlag of the most recent IRAP picture.
     irap_no_rasl_output: bool,
+    /// Active SPS for the current coded video sequence (H.265 7.4.3.2.1).
+    active_sps: Option<Arc<Sps>>,
     /// `PicOrderCntVal` of prevTid0Pic.
     prev_tid0_poc: i32,
     pictures: u64,
@@ -211,6 +215,7 @@ impl Decoder {
             need_irap: true,
             first_after_eos: true,
             irap_no_rasl_output: true,
+            active_sps: None,
             prev_tid0_poc: 0,
             pictures: 0,
             scans: Scans::new(),
@@ -254,6 +259,7 @@ impl Decoder {
             self.pending = None;
             self.skipping = None;
             self.need_irap = true;
+            self.active_sps = None;
         }
         result
     }
@@ -273,12 +279,14 @@ impl Decoder {
             unit_type::EOS | unit_type::EOB => {
                 self.finish_pending()?;
                 self.first_after_eos = true;
+                self.active_sps = None;
             }
             0..=9 | 16..=21 => {
                 if let Err(err) = self.decode_slice(header, payload) {
                     self.pending = None;
                     self.skipping = None;
                     self.need_irap = true;
+                    self.active_sps = None;
                     return Err(err);
                 }
             }
@@ -325,6 +333,7 @@ impl Decoder {
         self.flush_output(false)?;
         if incomplete {
             self.need_irap = true;
+            self.active_sps = None;
             return Err(DecodeError::IncompletePicture);
         }
         Ok(self.output.drain(..).collect())
@@ -552,41 +561,59 @@ impl Decoder {
         if self.pictures >= self.limits.max_pictures {
             return Err(DecodeError::Limit);
         }
-        if nal.is_irap() {
-            self.irap_no_rasl_output = nal.is_idr() || nal.is_bla() || self.first_after_eos;
-            self.first_after_eos = false;
-            self.need_irap = false;
+        let no_rasl_output = if nal.is_irap() {
+            nal.is_idr() || nal.is_bla() || self.first_after_eos
         } else if nal.is_rasl() && self.irap_no_rasl_output {
             return Ok(false);
         } else if self.need_irap {
             return Err(DecodeError::MissingReference);
+        } else {
+            self.irap_no_rasl_output
+        };
+        let starts_cvs = nal.is_irap() && no_rasl_output;
+        if !starts_cvs
+            && let Some(active) = &self.active_sps
+            && active.as_ref() != sps.as_ref()
+        {
+            // H.265 7.4.3.2.1: the active SPS may only change at the start of a new CVS.
+            return Err(DecodeError::Malformed);
         }
-        let poc = self.picture_order_count(nal, header, &sps);
-        // A new coded video sequence releases (or, with
-        // no_output_of_prior_pics_flag, discards) every earlier picture.
-        if nal.is_irap() && self.irap_no_rasl_output {
-            self.flush_output(header.no_output_of_prior_pics)?;
-        }
-        let lt_curr = self.mark_references(nal, header, poc, &sps)?;
+        let (poc, updates_prev_tid0_poc) =
+            self.picture_order_count(nal, header, &sps, no_rasl_output)?;
         let mut st_curr = [Vec::new(), Vec::new()];
         if let Some(rps) = &header.st_rps {
             for (delta, used) in rps.delta_s0.iter().zip(&rps.used_s0) {
                 if *used {
-                    st_curr[0].push(poc + delta);
+                    st_curr[0].push(poc.checked_add(*delta).ok_or(DecodeError::Malformed)?);
                 }
             }
             for (delta, used) in rps.delta_s1.iter().zip(&rps.used_s1) {
                 if *used {
-                    st_curr[1].push(poc + delta);
+                    st_curr[1].push(poc.checked_add(*delta).ok_or(DecodeError::Malformed)?);
                 }
             }
         }
+        if nal.is_irap() {
+            self.irap_no_rasl_output = no_rasl_output;
+            self.first_after_eos = false;
+            self.need_irap = false;
+        }
+        // A new coded video sequence releases (or, with
+        // no_output_of_prior_pics_flag, discards) every earlier picture.
+        if starts_cvs {
+            self.flush_output(header.no_output_of_prior_pics)?;
+        }
+        let lt_curr = self.mark_references(nal, header, poc, &sps)?;
         let state = PicState::new(&sps, &pps)?;
+        if starts_cvs || self.active_sps.is_none() {
+            self.active_sps = Some(Arc::clone(&sps));
+        }
         self.pending = Some(Pending {
             sps,
             pps,
             state,
             poc,
+            updates_prev_tid0_poc,
             nal,
             output: header.pic_output,
             slices: 0,
@@ -691,29 +718,42 @@ impl Decoder {
         Ok(Some(ColPic { poc, motion }))
     }
 
-    /// Clause 8.3.1.
-    fn picture_order_count(&mut self, nal: NalHeader, header: &SliceHeader, sps: &Sps) -> i32 {
-        let max_lsb = 1i32 << sps.log2_max_poc_lsb;
-        let lsb = header.poc_lsb as i32;
-        let msb = if nal.is_irap() && self.irap_no_rasl_output {
-            0
+    /// Clause 8.3.1 (pure: caller commits `prev_tid0_poc` on picture completion).
+    fn picture_order_count(
+        &self,
+        nal: NalHeader,
+        header: &SliceHeader,
+        sps: &Sps,
+        no_rasl_output: bool,
+    ) -> Result<(i32, bool), DecodeError> {
+        let max_lsb = 1i64 << sps.log2_max_poc_lsb;
+        let lsb = i64::from(header.poc_lsb);
+        let msb = if nal.is_irap() && no_rasl_output {
+            0i64
         } else {
-            let prev_lsb = self.prev_tid0_poc.rem_euclid(max_lsb);
-            let prev_msb = self.prev_tid0_poc - prev_lsb;
+            let prev = i64::from(self.prev_tid0_poc);
+            let prev_lsb = prev.rem_euclid(max_lsb);
+            let prev_msb = prev - prev_lsb;
             if lsb < prev_lsb && prev_lsb - lsb >= max_lsb / 2 {
-                prev_msb + max_lsb
+                prev_msb
+                    .checked_add(max_lsb)
+                    .ok_or(DecodeError::Malformed)?
             } else if lsb > prev_lsb && lsb - prev_lsb > max_lsb / 2 {
-                prev_msb - max_lsb
+                prev_msb
+                    .checked_sub(max_lsb)
+                    .ok_or(DecodeError::Malformed)?
             } else {
                 prev_msb
             }
         };
-        let poc = msb + lsb;
+        let poc = msb
+            .checked_add(lsb)
+            .and_then(|v| i32::try_from(v).ok())
+            .ok_or(DecodeError::Malformed)?;
         let radl_or_rasl = (6..=9).contains(&nal.unit_type);
-        if nal.temporal_id == 0 && !radl_or_rasl && !nal.is_sub_layer_non_reference() {
-            self.prev_tid0_poc = poc;
-        }
-        poc
+        let updates_prev_tid0_poc =
+            nal.temporal_id == 0 && !radl_or_rasl && !nal.is_sub_layer_non_reference();
+        Ok((poc, updates_prev_tid0_poc))
     }
 
     /// Reference picture set marking (clause 8.3.2). The long-term sets are
@@ -782,7 +822,9 @@ impl Decoder {
         }
         let mut keep: Vec<i32> = Vec::new();
         if let Some(rps) = &header.st_rps {
-            keep.extend(rps.delta_s0.iter().chain(&rps.delta_s1).map(|d| poc + d));
+            for delta in rps.delta_s0.iter().chain(&rps.delta_s1) {
+                keep.push(poc.checked_add(*delta).ok_or(DecodeError::Malformed)?);
+            }
         }
         for (index, picture) in self.dpb.iter_mut().enumerate() {
             let stays = match picture.marking {
@@ -810,12 +852,16 @@ impl Decoder {
         };
         if !pending.state.complete() {
             self.need_irap = true;
+            self.active_sps = None;
             return Err(DecodeError::IncompletePicture);
         }
         self.finish_picture(pending)
     }
 
     fn finish_picture(&mut self, mut pending: Pending) -> Result<(), DecodeError> {
+        if pending.updates_prev_tid0_poc {
+            self.prev_tid0_poc = pending.poc;
+        }
         // In-loop filters (clause 8.7): deblocking, then SAO on the
         // deblocked picture; the filtered picture is both the output and
         // the reference.
