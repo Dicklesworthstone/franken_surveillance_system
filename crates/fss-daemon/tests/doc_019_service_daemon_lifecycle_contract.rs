@@ -23,12 +23,12 @@ use fss_core::{
 };
 use fss_daemon::service_lifecycle::{
     ERR_SVC_AUDIT_FAIL_CLOSED_001, ERR_SVC_CANCELLED_001, ERR_SVC_IDEMPOTENCY_CONFLICT_001,
-    ERR_SVC_INVALID_STATE_001, ERR_SVC_PERMISSION_VIOLATION_001, ERR_SVC_PRESSURE_SHED_001,
-    ERR_SVC_SECRET_LEAK_BLOCKED_001, ERR_SVC_STALE_GENERATION_001, ERR_SVC_STATE_TAMPERED_001,
-    ERR_SVC_UNAUTHORIZED_001, PathPermissionClass, PathPermissionEntry, ServiceLifecycleManager,
-    ServiceLifecycleOp, ServiceLifecycleState, ServicePlatform, ServiceResourceLimits, ServiceSpec,
-    ServiceStateSnapshot, ServiceUserPolicy, audit_service_permissions,
-    render_platform_service_descriptor,
+    ERR_SVC_INVALID_SPEC_001, ERR_SVC_INVALID_STATE_001, ERR_SVC_PERMISSION_VIOLATION_001,
+    ERR_SVC_PRESSURE_SHED_001, ERR_SVC_SECRET_LEAK_BLOCKED_001, ERR_SVC_STALE_GENERATION_001,
+    ERR_SVC_STATE_TAMPERED_001, ERR_SVC_UNAUTHORIZED_001, PathPermissionClass, PathPermissionEntry,
+    ServiceLifecycleManager, ServiceLifecycleOp, ServiceLifecycleState, ServicePlatform,
+    ServiceResourceLimits, ServiceSpec, ServiceStateSnapshot, ServiceUserPolicy,
+    audit_service_permissions, render_platform_service_descriptor,
 };
 use fss_daemon::{DAEMON_RUNTIME_META_FILENAME, DaemonStartConfig, PerceptionConfig, SiteManifest};
 use fss_runtime::authority::AuthorityCx;
@@ -329,8 +329,8 @@ fn doc_019_full_service_daemon_lifecycle_all_platforms_and_log_rotation() -> Tes
     assert_eq!(r_start.operation, ServiceLifecycleOp::Start);
     assert_eq!(r_start.resulting_state, ServiceLifecycleState::Running);
 
-    let tick1 = mgr.tick_supervised(21_000)?;
-    let tick2 = mgr.tick_supervised(22_000)?;
+    let tick1 = mgr.tick_supervised(&auth, &tree, 21_000)?;
+    let tick2 = mgr.tick_supervised(&auth, &tree, 22_000)?;
     assert_eq!(tick1.tick, 1);
     assert_eq!(tick2.tick, 2);
 
@@ -581,7 +581,7 @@ fn doc_019_crash_recovery_tamper_pressure_cancellation_and_auth() -> TestResult 
         ResourcePressure::Nominal,
         TimestampNs(13_000),
     )?;
-    let _ = mgr.tick_supervised(14_000)?;
+    let _ = mgr.tick_supervised(&auth, &tree, 14_000)?;
 
     // Capture durable canonical snapshot while Running (as persisted to disk before SIGKILL)!
     let running_snap = mgr.snapshot(TimestampNs(15_000));
@@ -738,5 +738,368 @@ fn doc_019_crash_recovery_tamper_pressure_cancellation_and_auth() -> TestResult 
     );
 
     assert!(recovered_mgr.verify_audit_chain()?.chain_verified);
+    Ok(())
+}
+
+/// Regression tests for Cycle 31 fresh-eyes security and state-machine hardening of `DOC-019`:
+/// 1. SUID/SGID/sticky mode bits (`0o4600`, `0o2700`, `0o1750`) and invalid `umask > 0o777` rejected.
+/// 2. Shell/systemd `%`-specifier/quote/semicolon/`/./` path injections and unsafe `service_label` rejected.
+/// 3. `start()` and `install()` idempotency fingerprints hash full payload semantics (manifest/root/perms/dir).
+/// 4. `restart()` pre-validates `next_start_config.site_id` BEFORE stopping live daemon (stays `Running`).
+/// 5. Symlink refusal on descriptor writes, `rotate_logs()`, `recover_from_crash()`, and `uninstall()`.
+/// 6. `rotate_logs()` refused when `NotInstalled` and never clobbers higher pre-existing rotated suffixes.
+/// 7. `ServiceStateSnapshot` persists `seen_service_generations` across restarts to block stale replay.
+/// 8. `migrate_service_spec()` and `rollback_service_spec()` require `InstalledStopped`, clean up old
+///    platform descriptor files on cross-platform migration, and restore the rolled-back descriptor on disk.
+/// 9. `tick_supervised()` enforces explicit `AuthorityCx` grant and cancellation fail-closed checks.
+#[test]
+fn doc_019_fresh_eyes_hardening_regressions() -> TestResult {
+    let dir = TempDir::new("hard")?;
+    let state_root = dir.path().join("state");
+    let log_dir = dir.path().join("logs");
+    let desc_dir = dir.path().join("units");
+    fs::create_dir_all(&state_root)?;
+    fs::create_dir_all(&log_dir)?;
+    fs::create_dir_all(&desc_dir)?;
+    let gate = fss_runtime::observability::PrivacyRedactionGate::new();
+
+    // 1. SUID/SGID/sticky bits and invalid umask rejected fail-closed!
+    let mut bad_umask_user = ServiceUserPolicy {
+        username: "_fss".to_string(),
+        groupname: "_fss".to_string(),
+        uid: 501,
+        gid: 501,
+        umask: 0o1027,
+    };
+    assert_eq!(
+        bad_umask_user.validate().err().map(|e| e.error_id()),
+        Some(ERR_SVC_PERMISSION_VIOLATION_001)
+    );
+    bad_umask_user.umask = 0o027;
+    for (class, bad_mode) in [
+        (PathPermissionClass::SecretFile, 0o4600),
+        (PathPermissionClass::PrivateStateDir, 0o2700),
+        (PathPermissionClass::LogDir, 0o1750),
+    ] {
+        let entry = [PathPermissionEntry {
+            path: "/var/lib/fss/x".to_string(),
+            class,
+            observed_mode: bad_mode,
+            owner_uid: 501,
+        }];
+        assert_eq!(
+            audit_service_permissions(&bad_umask_user, &entry)
+                .err()
+                .map(|e| e.error_id()),
+            Some(ERR_SVC_PERMISSION_VIOLATION_001)
+        );
+    }
+
+    // 2. Shell / systemd `%` specifier / quote / `/./` path injection & unsafe service_label rejected!
+    for bad_path in [
+        "/var/lib/%h/fss",
+        "/var/lib/fss;rm",
+        "/var/lib/fss/./state",
+        "/var/lib/\"fss\"",
+    ] {
+        let mut bad_spec = make_spec(
+            dir.path(),
+            ServicePlatform::LinuxSystemd,
+            "service:daemon:v1",
+        );
+        bad_spec.state_dir = bad_path.to_string();
+        assert_eq!(
+            bad_spec.validate(&gate).err().map(|e| e.error_id()),
+            Some(ERR_SVC_INVALID_SPEC_001)
+        );
+    }
+    let mut bad_label = make_spec(
+        dir.path(),
+        ServicePlatform::MacOsLaunchd,
+        "service:daemon:v1",
+    );
+    bad_label.service_label = "org.franken:evil".to_string();
+    assert_eq!(
+        bad_label.validate(&gate).err().map(|e| e.error_id()),
+        Some(ERR_SVC_INVALID_SPEC_001)
+    );
+
+    let (auth_ro, tree_ro) = open_region("region:hard-ro", &[RuntimeGrant::ObserveStatus])?;
+    let (auth, mut tree) = open_region(
+        "region:hard-ops",
+        &[RuntimeGrant::RepairCommit, RuntimeGrant::ObserveStatus],
+    )?;
+    let perms = valid_permission_entries(dir.path());
+
+    // 3. NotInstalled guards on migrate_service_spec, rollback_service_spec, and rotate_logs!
+    let spec_v1 = make_spec(
+        dir.path(),
+        ServicePlatform::MacOsLaunchd,
+        "service:daemon:v1",
+    );
+    let mut mgr = ServiceLifecycleManager::open(spec_v1, "audit:doc019-hard", 256)?;
+    assert_eq!(
+        mgr.rotate_logs(
+            &auth,
+            &tree,
+            &log_dir,
+            false,
+            false,
+            corr("req-rot-notinst", auth.region())?,
+            TimestampNs(1_000),
+        )
+        .err()
+        .map(|e| e.error_id()),
+        Some(ERR_SVC_INVALID_STATE_001)
+    );
+    let spec_v2 = make_spec(
+        dir.path(),
+        ServicePlatform::LinuxSystemd,
+        "service:daemon:v2",
+    );
+    assert_eq!(
+        mgr.migrate_service_spec(
+            &auth,
+            &tree,
+            spec_v2.clone(),
+            Some(&desc_dir),
+            corr("req-mig-notinst", auth.region())?,
+            ResourcePressure::Nominal,
+            TimestampNs(2_000),
+        )
+        .err()
+        .map(|e| e.error_id()),
+        Some(ERR_SVC_INVALID_STATE_001)
+    );
+
+    // 4. Symlink attack on descriptor target path refused fail-closed on install!
+    #[cfg(unix)]
+    {
+        let victim = dir.path().join("victim.txt");
+        fs::write(&victim, b"untouched")?;
+        let evil_plist = desc_dir.join("org.franken.fss.daemon.plist");
+        std::os::unix::fs::symlink(&victim, &evil_plist)?;
+        assert_eq!(
+            mgr.install(
+                &auth,
+                &tree,
+                &perms,
+                Some(&desc_dir),
+                corr("req-inst-sym", auth.region())?,
+                None,
+                ResourcePressure::Nominal,
+                TimestampNs(3_000),
+            )
+            .err()
+            .map(|e| e.error_id()),
+            Some(ERR_SVC_PERMISSION_VIOLATION_001)
+        );
+        assert_eq!(fs::read(&victim)?, b"untouched");
+        fs::remove_file(&evil_plist)?;
+    }
+
+    // 5. Install idempotency conflict when reusing key with different descriptor_dir!
+    let idem_inst = IdempotencyKey::parse("idem:hard:install")?;
+    let _ = mgr.install(
+        &auth,
+        &tree,
+        &perms,
+        Some(&desc_dir),
+        corr("req-inst-ok", auth.region())?,
+        Some(&idem_inst),
+        ResourcePressure::Nominal,
+        TimestampNs(4_000),
+    )?;
+    assert_eq!(
+        mgr.install(
+            &auth,
+            &tree,
+            &perms,
+            None, // different descriptor_dir!
+            corr("req-inst-conflict", auth.region())?,
+            Some(&idem_inst),
+            ResourcePressure::Nominal,
+            TimestampNs(4_500),
+        )
+        .err()
+        .map(|e| e.error_id()),
+        Some(ERR_SVC_IDEMPOTENCY_CONFLICT_001)
+    );
+    let plist_path = desc_dir.join("org.franken.fss.daemon.plist");
+    let service_path = desc_dir.join("org.franken.fss.daemon.service");
+    assert!(plist_path.is_file());
+
+    // 6. Cross-platform migrate (launchd -> systemd) removes stale .plist, and snapshot preserves
+    //    seen_service_generations across restore!
+    let _ = mgr.migrate_service_spec(
+        &auth,
+        &tree,
+        spec_v2,
+        Some(&desc_dir),
+        corr("req-mig-v2", auth.region())?,
+        ResourcePressure::Nominal,
+        TimestampNs(5_000),
+    )?;
+    assert!(!plist_path.exists());
+    assert!(service_path.is_file());
+
+    let snap_after_mig = mgr.snapshot(TimestampNs(5_500)).to_canonical_bytes()?;
+    let mut restored_stopped = ServiceLifecycleManager::restore_from_snapshot_bytes(
+        &snap_after_mig,
+        "audit:doc019-hard-restored",
+        128,
+    )?;
+    assert_eq!(
+        restored_stopped.state(),
+        ServiceLifecycleState::InstalledStopped
+    );
+    // Replaying v1 against restored manager MUST still fail with ERR-SVC-STALE-GENERATION-001!
+    let replay_v1 = make_spec(
+        dir.path(),
+        ServicePlatform::MacOsLaunchd,
+        "service:daemon:v1",
+    );
+    assert_eq!(
+        restored_stopped
+            .migrate_service_spec(
+                &auth,
+                &tree,
+                replay_v1,
+                None,
+                corr("req-replay-after-restore", auth.region())?,
+                ResourcePressure::Nominal,
+                TimestampNs(5_600),
+            )
+            .err()
+            .map(|e| e.error_id()),
+        Some(ERR_SVC_STALE_GENERATION_001)
+    );
+
+    // Rollback on original mgr restores .plist on disk and cleans up .service!
+    let _ = mgr.rollback_service_spec(
+        &auth,
+        &tree,
+        corr("req-rb-v1", auth.region())?,
+        TimestampNs(6_000),
+    )?;
+    assert!(plist_path.is_file());
+    assert!(!service_path.exists());
+
+    // 7. Log rotation preserves higher pre-existing rotated files (no clobber) & rejects symlinks!
+    let preexisting_rot = log_dir.join("fss-daemon.log.000005");
+    fs::write(&preexisting_rot, b"older-log")?;
+    let active_log = log_dir.join("fss-daemon.log");
+    fs::write(&active_log, "heartbeat line\n".repeat(400).as_bytes())?;
+    let (rot_rep, _) = mgr.rotate_logs(
+        &auth,
+        &tree,
+        &log_dir,
+        false,
+        false,
+        corr("req-rot-noclash", auth.region())?,
+        TimestampNs(7_000),
+    )?;
+    assert_eq!(rot_rep.rotated_files, 1);
+    assert!(preexisting_rot.is_file());
+    assert!(log_dir.join("fss-daemon.log.000006").is_file());
+
+    #[cfg(unix)]
+    {
+        fs::remove_file(&active_log)?;
+        let secret_target = dir.path().join("other.txt");
+        fs::write(&secret_target, b"do-not-read")?;
+        std::os::unix::fs::symlink(&secret_target, &active_log)?;
+        assert_eq!(
+            mgr.rotate_logs(
+                &auth,
+                &tree,
+                &log_dir,
+                false,
+                false,
+                corr("req-rot-sym", auth.region())?,
+                TimestampNs(7_500),
+            )
+            .err()
+            .map(|e| e.error_id()),
+            Some(ERR_SVC_PERMISSION_VIOLATION_001)
+        );
+        fs::remove_file(&active_log)?;
+    }
+
+    // 8. Start + idempotency conflict with different start_config (different root_override) +
+    //    bad restart site_id rejected BEFORE stopping live daemon + authorized/cancelled tick!
+    let idem_start = IdempotencyKey::parse("idem:hard:start")?;
+    let _ = mgr.start(
+        &auth,
+        &tree,
+        make_start_config(&state_root, 8_000)?,
+        corr("req-start", auth.region())?,
+        Some(&idem_start),
+        ResourcePressure::Nominal,
+        TimestampNs(8_000),
+    )?;
+    let alt_root = dir.path().join("state-alt");
+    fs::create_dir_all(&alt_root)?;
+    assert_eq!(
+        mgr.start(
+            &auth,
+            &tree,
+            make_start_config(&alt_root, 8_500)?,
+            corr("req-start-conflict", auth.region())?,
+            Some(&idem_start),
+            ResourcePressure::Nominal,
+            TimestampNs(8_500),
+        )
+        .err()
+        .map(|e| e.error_id()),
+        Some(ERR_SVC_IDEMPOTENCY_CONFLICT_001)
+    );
+
+    // Bad restart manifest site_id MUST fail BEFORE stopping the live daemon!
+    let mut bad_restart_cfg = make_start_config(&state_root, 9_000)?;
+    bad_restart_cfg.manifest.site_id = "site:wrong-site".to_string();
+    assert_eq!(
+        mgr.restart(
+            &auth,
+            &tree,
+            bad_restart_cfg,
+            corr("req-rs-bad-1", auth.region())?,
+            corr("req-rs-bad-2", auth.region())?,
+            ResourcePressure::Nominal,
+            TimestampNs(9_000),
+            TimestampNs(9_500),
+        )
+        .err()
+        .map(|e| e.error_id()),
+        Some(ERR_SVC_INVALID_SPEC_001)
+    );
+    // Live daemon is STILL Running and tickable!
+    assert_eq!(mgr.state(), ServiceLifecycleState::Running);
+    assert_eq!(
+        mgr.tick_supervised(&auth_ro, &tree_ro, 9_600)
+            .err()
+            .map(|e| e.error_id()),
+        Some(ERR_SVC_UNAUTHORIZED_001)
+    );
+    let live_tick = mgr.tick_supervised(&auth, &tree, 9_700)?;
+    assert_eq!(live_tick.tick, 1);
+
+    // Cancelled region refuses tick_supervised, yet emergency stop still succeeds!
+    auth.request_cancellation(&mut tree, TimestampNs(10_000))?;
+    assert_eq!(
+        mgr.tick_supervised(&auth, &tree, 10_100)
+            .err()
+            .map(|e| e.error_id()),
+        Some(ERR_SVC_CANCELLED_001)
+    );
+    let (stop_rep, _) = mgr.stop(
+        &auth,
+        &tree,
+        corr("req-hard-stop", auth.region())?,
+        TimestampNs(10_200),
+    )?;
+    assert_eq!(stop_rep.active_tasks, 0);
+    assert_eq!(stop_rep.leaked_obligations, 0);
+    assert!(mgr.verify_audit_chain()?.chain_verified);
     Ok(())
 }

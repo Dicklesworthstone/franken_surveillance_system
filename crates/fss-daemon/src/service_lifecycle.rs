@@ -65,6 +65,8 @@ pub const MAX_ROTATED_LOG_FILES: u32 = 64;
 pub const MAX_SERVICE_WIRE_BYTES: usize = 512 * 1024;
 /// Maximum retained idempotency receipts per [`ServiceLifecycleManager`].
 pub const MAX_RETAINED_SERVICE_IDEMPOTENCY: usize = 1024;
+/// Maximum retained seen service generations in [`ServiceStateSnapshot`].
+pub const MAX_SEEN_SERVICE_GENERATIONS: usize = 256;
 
 /// Stable machine-readable `ERR-*` error IDs for service/daemon lifecycle control.
 pub const ERR_SVC_INVALID_SPEC_001: &str = "ERR-SVC-INVALID-SPEC-001";
@@ -189,10 +191,10 @@ impl ServiceUserPolicy {
                 detail: "service username/groupname contains invalid characters".to_string(),
             });
         }
-        if (self.umask & 0o007) != 0o007 {
+        if self.umask > 0o777 || (self.umask & 0o007) != 0o007 {
             return Err(ServiceLifecycleError::PermissionViolation {
                 detail: format!(
-                    "service umask 0o{:04o} must clear all world permission bits (require >= 0o007)",
+                    "service umask 0o{:04o} must be in 0o007..=0o777 and clear all world permission bits",
                     self.umask
                 ),
             });
@@ -244,6 +246,17 @@ pub enum PathPermissionClass {
     LogDir,
 }
 
+impl PathPermissionClass {
+    const fn tag(self) -> u8 {
+        match self {
+            Self::SecretFile => 1,
+            Self::PrivateStateDir => 2,
+            Self::RuntimeIpcDir => 3,
+            Self::LogDir => 4,
+        }
+    }
+}
+
 /// Auditable filesystem permission observation for one daemon path.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PathPermissionEntry {
@@ -251,7 +264,7 @@ pub struct PathPermissionEntry {
     pub path: String,
     /// Required permission class.
     pub class: PathPermissionClass,
-    /// Observed POSIX mode bits (`mode & 0o777`).
+    /// Observed POSIX mode bits (`0..=0o7777`; special bits `0o7000` are prohibited).
     pub observed_mode: u32,
     /// Observed owner UID.
     pub owner_uid: u32,
@@ -274,6 +287,14 @@ pub fn audit_service_permissions(
                 detail: format!(
                     "path '{}' owned by uid {} instead of service uid {}",
                     entry.path, entry.owner_uid, user_policy.uid
+                ),
+            });
+        }
+        if (entry.observed_mode & !0o7777) != 0 || (entry.observed_mode & 0o7000) != 0 {
+            return Err(ServiceLifecycleError::PermissionViolation {
+                detail: format!(
+                    "path '{}' mode 0o{:04o} prohibits setuid/setgid/sticky or non-permission bits",
+                    entry.path, entry.observed_mode
                 ),
             });
         }
@@ -454,6 +475,19 @@ impl ServiceSpec {
         validate_id(&self.service_label).map_err(|e| ServiceLifecycleError::InvalidSpec {
             detail: format!("invalid service_label: {e}"),
         })?;
+        if self.service_label.starts_with('.')
+            || self.service_label.contains("..")
+            || !self.service_label.bytes().all(|b| {
+                b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
+            })
+        {
+            return Err(ServiceLifecycleError::InvalidSpec {
+                detail: format!(
+                    "service_label '{}' must be a safe unit label ([a-z0-9._-], no leading '.' or '..')",
+                    self.service_label
+                ),
+            });
+        }
         validate_id(&self.site_id).map_err(|e| ServiceLifecycleError::InvalidSpec {
             detail: format!("invalid site_id: {e}"),
         })?;
@@ -765,6 +799,8 @@ pub struct ServiceStateSnapshot {
     pub crash_recovery_count: u64,
     /// Last verified shutdown receipt digest (if cleanly stopped).
     pub last_shutdown_receipt_digest: Option<ContentDigest>,
+    /// Bounded history of previously activated immutable service generations (prevents stale replay across restarts).
+    pub seen_service_generations: BTreeSet<String>,
     /// Last transition timestamp.
     pub updated_at: TimestampNs,
     /// Canonical SHA-256 commitment digest across all snapshot fields.
@@ -781,6 +817,7 @@ impl ServiceStateSnapshot {
         log_rotation_count: u64,
         crash_recovery_count: u64,
         last_shutdown_receipt_digest: Option<ContentDigest>,
+        seen_service_generations: BTreeSet<String>,
         updated_at: TimestampNs,
     ) -> Self {
         let snapshot_digest = compute_state_snapshot_digest(
@@ -791,6 +828,7 @@ impl ServiceStateSnapshot {
             log_rotation_count,
             crash_recovery_count,
             last_shutdown_receipt_digest,
+            &seen_service_generations,
             updated_at,
         );
         Self {
@@ -801,6 +839,7 @@ impl ServiceStateSnapshot {
             log_rotation_count,
             crash_recovery_count,
             last_shutdown_receipt_digest,
+            seen_service_generations,
             updated_at,
             snapshot_digest,
         }
@@ -808,6 +847,11 @@ impl ServiceStateSnapshot {
 
     /// Encodes into self-verifying canonical binary bytes.
     pub fn to_canonical_bytes(&self) -> Result<Vec<u8>, ServiceLifecycleError> {
+        if self.seen_service_generations.len() > MAX_SEEN_SERVICE_GENERATIONS {
+            return Err(ServiceLifecycleError::InvalidSpec {
+                detail: "seen_service_generations exceeds MAX_SEEN_SERVICE_GENERATIONS".to_string(),
+            });
+        }
         let mut enc = CanonicalEncoder::new();
         enc.bytes(SERVICE_WIRE_MAGIC);
         enc.u64(u64::from(SERVICE_WIRE_VERSION));
@@ -829,6 +873,10 @@ impl ServiceStateSnapshot {
                 enc.digest(d);
             }
             None => enc.bool(false),
+        }
+        enc.u64(self.seen_service_generations.len() as u64);
+        for generation in &self.seen_service_generations {
+            enc.text(generation);
         }
         enc.i128(self.updated_at.0);
         enc.digest(self.snapshot_digest);
@@ -889,6 +937,24 @@ impl ServiceStateSnapshot {
         } else {
             None
         };
+        let seen_len =
+            usize::try_from(dec.u64()?).map_err(|_| ServiceLifecycleError::StateTampered {
+                detail: "seen_service_generations length overflow".to_string(),
+            })?;
+        if seen_len > MAX_SEEN_SERVICE_GENERATIONS {
+            return Err(ServiceLifecycleError::StateTampered {
+                detail: "seen_service_generations exceeds MAX_SEEN_SERVICE_GENERATIONS".to_string(),
+            });
+        }
+        let mut seen_service_generations = BTreeSet::new();
+        for _ in 0..seen_len {
+            let generation = dec.text()?.to_string();
+            if !seen_service_generations.insert(generation) {
+                return Err(ServiceLifecycleError::StateTampered {
+                    detail: "duplicate seen_service_generations entry in snapshot".to_string(),
+                });
+            }
+        }
         let updated_at = TimestampNs(dec.i128()?);
         let stored_digest = dec.digest()?;
         dec.ensure_finished()?;
@@ -901,6 +967,7 @@ impl ServiceStateSnapshot {
             log_rotation_count,
             crash_recovery_count,
             last_shutdown_receipt_digest,
+            &seen_service_generations,
             updated_at,
         );
         if expected != stored_digest {
@@ -909,6 +976,11 @@ impl ServiceStateSnapshot {
             });
         }
         spec.validate(gate)?;
+        for generation in &seen_service_generations {
+            validate_generation(generation).map_err(|_| ServiceLifecycleError::StateTampered {
+                detail: "invalid generation in seen_service_generations".to_string(),
+            })?;
+        }
         Ok(Self {
             spec,
             state,
@@ -917,6 +989,7 @@ impl ServiceStateSnapshot {
             log_rotation_count,
             crash_recovery_count,
             last_shutdown_receipt_digest,
+            seen_service_generations,
             updated_at,
             snapshot_digest: stored_digest,
         })
@@ -1433,7 +1506,7 @@ impl ServiceLifecycleManager {
         let gate = PrivacyRedactionGate::new();
         let snap = ServiceStateSnapshot::from_canonical_bytes(snapshot_bytes, &gate)?;
         let audit = AppendOnlyAuditLog::open(audit_log_id, max_audit_entries)?;
-        let mut seen = BTreeSet::new();
+        let mut seen = snap.seen_service_generations;
         seen.insert(snap.spec.service_generation.clone());
         let recovered_state = match snap.state {
             ServiceLifecycleState::Running => ServiceLifecycleState::CrashedNeedsRecovery,
@@ -1508,6 +1581,7 @@ impl ServiceLifecycleManager {
             self.log_rotation_count,
             self.crash_recovery_count,
             self.last_shutdown_receipt_digest,
+            self.seen_service_generations.clone(),
             now,
         )
     }
@@ -1535,11 +1609,16 @@ impl ServiceLifecycleManager {
         }
         authority.require_grant(RuntimeGrant::RepairCommit)?;
 
+        let payload_digest = compute_install_payload_digest(
+            self.spec.spec_digest(),
+            permission_entries,
+            descriptor_dir,
+        );
         let fingerprint = compute_svc_op_fingerprint(
             authority.region().as_str(),
             ServiceLifecycleOp::Install,
             &self.spec.service_generation,
-            self.spec.spec_digest(),
+            payload_digest,
         );
         if let Some(existing) = self.check_idempotency(idempotency_key, fingerprint)? {
             let desc = render_platform_service_descriptor(&self.spec, &self.gate)?;
@@ -1567,20 +1646,16 @@ impl ServiceLifecycleManager {
         self.audit
             .preflight_consequential(authority, tree, &correlation, recorded_at)?;
 
-        if let Some(dir) = descriptor_dir {
-            fs::create_dir_all(dir).map_err(|e| ServiceLifecycleError::Daemon {
-                detail: format!("failed creating descriptor dir: {e}"),
-            })?;
+        let written_path = if let Some(dir) = descriptor_dir {
+            ensure_dir_no_symlink(dir, "descriptor_dir")?;
             let path = dir.join(&descriptor.filename);
-            fs::write(&path, descriptor.content.as_bytes()).map_err(|e| {
-                ServiceLifecycleError::Daemon {
-                    detail: format!("failed writing service descriptor: {e}"),
-                }
-            })?;
-            self.installed_descriptor_path = Some(path);
-        }
+            write_regular_file_no_symlink(&path, descriptor.content.as_bytes())?;
+            Some(path)
+        } else {
+            None
+        };
 
-        let (audit_seq, audit_digest) = self.commit_audit(
+        let (audit_seq, audit_digest) = match self.commit_audit(
             authority,
             tree,
             correlation,
@@ -1595,8 +1670,17 @@ impl ServiceLifecycleManager {
                 "installed_service {} platform={}",
                 self.spec.service_label, self.spec.platform
             ),
-        )?;
+        ) {
+            Ok(committed) => committed,
+            Err(err) => {
+                if let Some(path) = &written_path {
+                    let _ = remove_regular_file_no_symlink(path);
+                }
+                return Err(err);
+            }
+        };
 
+        self.installed_descriptor_path = written_path;
         self.state = ServiceLifecycleState::InstalledStopped;
         let receipt = ServiceLifecycleReceipt::build(
             ServiceLifecycleOp::Install,
@@ -1639,7 +1723,7 @@ impl ServiceLifecycleManager {
             authority.region().as_str(),
             ServiceLifecycleOp::Start,
             &self.spec.service_generation,
-            ContentDigest::sha256(start_config.manifest.site_id.as_bytes()),
+            compute_start_payload_digest(&start_config),
         );
         if let Some(existing) = self.check_idempotency(idempotency_key, fingerprint)? {
             return Ok(existing);
@@ -1674,7 +1758,7 @@ impl ServiceLifecycleManager {
         let active_tasks = supervisor.active_tasks();
         let leaked_obligations = supervisor.leaked_obligations();
 
-        let (audit_seq, audit_digest) = self.commit_audit(
+        let (audit_seq, audit_digest) = match self.commit_audit(
             authority,
             tree,
             correlation,
@@ -1688,7 +1772,14 @@ impl ServiceLifecycleManager {
                 "started_supervised_daemon {} gen={}",
                 self.spec.service_label, self.spec.service_generation
             ),
-        )?;
+        ) {
+            Ok(committed) => committed,
+            Err(err) => {
+                // Prevent orphan live DaemonSupervisor threads/sockets if audit commit fails!
+                let _ = supervisor.shutdown_graceful();
+                return Err(err);
+            }
+        };
 
         self.supervisor = Some(supervisor);
         self.last_telemetry = None;
@@ -1713,8 +1804,27 @@ impl ServiceLifecycleManager {
         Ok(receipt)
     }
 
-    /// Executes one deterministic foreground supervision tick on the live [`DaemonSupervisor`].
-    pub fn tick_supervised(&mut self, now_ns: i128) -> Result<TickReport, ServiceLifecycleError> {
+    /// Executes one deterministic foreground supervision tick on the live [`DaemonSupervisor`]
+    /// under explicit `AuthorityCx` + `RegionTree` cancellation and grant checks.
+    pub fn tick_supervised(
+        &mut self,
+        authority: &AuthorityCx,
+        tree: &RegionTree,
+        now_ns: i128,
+    ) -> Result<TickReport, ServiceLifecycleError> {
+        if authority.is_cancel_requested(tree)? {
+            return Err(ServiceLifecycleError::Cancelled {
+                reason: "cannot step supervised daemon during region cancellation".to_string(),
+            });
+        }
+        authority.require_grant(RuntimeGrant::RepairCommit)?;
+        if self.state != ServiceLifecycleState::Running {
+            return Err(ServiceLifecycleError::InvalidState {
+                current: self.state,
+                operation: "tick_supervised",
+                detail: "service must be Running to step supervision ticks".to_string(),
+            });
+        }
         let Some(sup) = self.supervisor.as_mut() else {
             return Err(ServiceLifecycleError::InvalidState {
                 current: self.state,
@@ -1783,16 +1893,30 @@ impl ServiceLifecycleManager {
             .preflight_consequential(authority, tree, &correlation, recorded_at)?;
 
         let Some(supervisor) = self.supervisor.take() else {
+            self.state = ServiceLifecycleState::CrashedNeedsRecovery;
+            self.last_telemetry = None;
+            self.last_pid = None;
             return Err(ServiceLifecycleError::InvalidState {
                 current: self.state,
                 operation: ServiceLifecycleOp::Stop.as_str(),
                 detail: "missing live DaemonSupervisor handle".to_string(),
             });
         };
-        let shutdown_report = supervisor.shutdown_graceful()?;
+        let shutdown_report = match supervisor.shutdown_graceful() {
+            Ok(report) => report,
+            Err(err) => {
+                self.state = ServiceLifecycleState::CrashedNeedsRecovery;
+                self.last_telemetry = None;
+                self.last_pid = None;
+                return Err(err.into());
+            }
+        };
 
         // Verify strict zero-orphan and bounded-drain invariants!
         if shutdown_report.active_tasks != 0 || shutdown_report.leaked_obligations != 0 {
+            self.state = ServiceLifecycleState::CrashedNeedsRecovery;
+            self.last_telemetry = None;
+            self.last_pid = None;
             return Err(ServiceLifecycleError::OrphanOrDrainBound {
                 detail: format!(
                     "shutdown left non-zero active_tasks={} or leaked_obligations={}",
@@ -1801,6 +1925,9 @@ impl ServiceLifecycleManager {
             });
         }
         if shutdown_report.drain_duration_ms > self.spec.limits.bounded_drain_timeout_ms {
+            self.state = ServiceLifecycleState::CrashedNeedsRecovery;
+            self.last_telemetry = None;
+            self.last_pid = None;
             return Err(ServiceLifecycleError::OrphanOrDrainBound {
                 detail: format!(
                     "shutdown drain {}ms exceeded bounded_drain_timeout_ms {}ms",
@@ -1809,7 +1936,7 @@ impl ServiceLifecycleManager {
             });
         }
 
-        let (audit_seq, audit_digest) = self.commit_audit(
+        let (audit_seq, audit_digest) = match self.commit_audit(
             authority,
             tree,
             correlation,
@@ -1823,7 +1950,16 @@ impl ServiceLifecycleManager {
                 "stopped_daemon_zero_orphan closed_regions={} drain_ms={}",
                 shutdown_report.closed_regions, shutdown_report.drain_duration_ms
             ),
-        )?;
+        ) {
+            Ok(committed) => committed,
+            Err(err) => {
+                // Supervisor already stopped; surface explicit recovery state instead of stale Running.
+                self.state = ServiceLifecycleState::CrashedNeedsRecovery;
+                self.last_telemetry = None;
+                self.last_pid = None;
+                return Err(err);
+            }
+        };
 
         self.state = ServiceLifecycleState::InstalledStopped;
         self.last_telemetry = None;
@@ -1870,11 +2006,32 @@ impl ServiceLifecycleManager {
                 operation: ServiceLifecycleOp::Restart.as_str(),
             });
         }
+        if self.state != ServiceLifecycleState::Running {
+            return Err(ServiceLifecycleError::InvalidState {
+                current: self.state,
+                operation: ServiceLifecycleOp::Restart.as_str(),
+                detail: "service is not currently running".to_string(),
+            });
+        }
         if start_at < stop_at {
             return Err(ServiceLifecycleError::InvalidSpec {
                 detail: "restart start_at timestamp precedes stop_at".to_string(),
             });
         }
+        // Pre-validate next_start_config and audit preflights BEFORE stopping the live daemon!
+        if next_start_config.manifest.site_id != self.spec.site_id {
+            return Err(ServiceLifecycleError::InvalidSpec {
+                detail: format!(
+                    "restart manifest site_id '{}' does not match service spec site_id '{}'",
+                    next_start_config.manifest.site_id, self.spec.site_id
+                ),
+            });
+        }
+        self.audit
+            .preflight_consequential(authority, tree, &correlation_stop, stop_at)?;
+        self.audit
+            .preflight_consequential(authority, tree, &correlation_start, start_at)?;
+
         let (shutdown_report, _) = self.stop(authority, tree, correlation_stop, stop_at)?;
         let start_receipt = self.start(
             authority,
@@ -1917,60 +2074,134 @@ impl ServiceLifecycleManager {
     ) -> Result<(LogRotationReceipt, ServiceLifecycleReceipt), ServiceLifecycleError> {
         let _ = authority.is_cancel_requested(tree)?;
         authority.require_grant(RuntimeGrant::RepairCommit)?;
+        if self.state == ServiceLifecycleState::NotInstalled {
+            return Err(ServiceLifecycleError::InvalidState {
+                current: self.state,
+                operation: ServiceLifecycleOp::RotateLogs.as_str(),
+                detail: "cannot rotate logs before service installation".to_string(),
+            });
+        }
         self.audit
             .preflight_consequential(authority, tree, &correlation, recorded_at)?;
 
         let mut rotated_files = 0_u32;
         let mut pruned_files = 0_u32;
-        if log_dir.exists() {
-            let active_log = log_dir.join("fss-daemon.log");
-            if active_log.exists() {
-                let bytes = fs::read(&active_log).map_err(|e| ServiceLifecycleError::Daemon {
-                    detail: format!("failed reading active operational log: {e}"),
-                })?;
-                self.gate
-                    .assert_surface_clean("active_operational_log", &bytes)
-                    .map_err(|e| ServiceLifecycleError::SecretLeakBlocked {
-                        detail: e.to_string(),
+        match fs::symlink_metadata(log_dir) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.is_dir() {
+                    return Err(ServiceLifecycleError::PermissionViolation {
+                        detail: "log_dir must be a real directory, never a symlink".to_string(),
+                    });
+                }
+                // Scan existing rotated suffixes first so rotation never clobbers an existing file.
+                let mut existing_rotated: Vec<(u64, PathBuf)> = Vec::new();
+                for entry in fs::read_dir(log_dir).map_err(|e| ServiceLifecycleError::Daemon {
+                    detail: format!("failed scanning log_dir: {e}"),
+                })? {
+                    let entry = entry.map_err(|e| ServiceLifecycleError::Daemon {
+                        detail: format!("failed reading log_dir entry: {e}"),
                     })?;
-                if (bytes.len() as u64) >= self.spec.limits.max_log_bytes_per_file {
-                    let next_ord = self.log_rotation_count.saturating_add(1);
-                    let rotated_path = log_dir.join(format!("fss-daemon.log.{next_ord:06}"));
-                    fs::rename(&active_log, &rotated_path).map_err(|e| {
-                        ServiceLifecycleError::Daemon {
-                            detail: format!("failed rotating operational log: {e}"),
+                    let name = entry.file_name();
+                    if let Some(s) = name.to_str()
+                        && let Some(suffix) = s.strip_prefix("fss-daemon.log.")
+                        && let Ok(ord) = suffix.parse::<u64>()
+                    {
+                        let path = entry.path();
+                        let entry_meta = fs::symlink_metadata(&path).map_err(|e| {
+                            ServiceLifecycleError::Daemon {
+                                detail: format!("failed inspecting rotated log entry: {e}"),
+                            }
+                        })?;
+                        if entry_meta.file_type().is_symlink() || !entry_meta.is_file() {
+                            return Err(ServiceLifecycleError::PermissionViolation {
+                                detail: format!(
+                                    "rotated log entry '{s}' must be a regular file, never a symlink"
+                                ),
+                            });
                         }
-                    })?;
-                    fs::write(&active_log, b"").map_err(|e| ServiceLifecycleError::Daemon {
-                        detail: format!("failed recreating empty active log: {e}"),
-                    })?;
-                    rotated_files = 1;
+                        existing_rotated.push((ord, path));
+                    }
                 }
-            }
+                let max_existing_ord = existing_rotated
+                    .iter()
+                    .map(|(ord, _)| *ord)
+                    .max()
+                    .unwrap_or(0);
 
-            // Enforce strict bounded retention of rotated log files (prune oldest first).
-            let mut rotated_list: Vec<PathBuf> = Vec::new();
-            for entry in fs::read_dir(log_dir).map_err(|e| ServiceLifecycleError::Daemon {
-                detail: format!("failed scanning log_dir: {e}"),
-            })? {
-                let entry = entry.map_err(|e| ServiceLifecycleError::Daemon {
-                    detail: format!("failed reading log_dir entry: {e}"),
-                })?;
-                let name = entry.file_name();
-                if let Some(s) = name.to_str()
-                    && s.starts_with("fss-daemon.log.")
-                {
-                    rotated_list.push(entry.path());
+                let active_log = log_dir.join("fss-daemon.log");
+                match fs::symlink_metadata(&active_log) {
+                    Ok(active_meta) => {
+                        if active_meta.file_type().is_symlink() || !active_meta.is_file() {
+                            return Err(ServiceLifecycleError::PermissionViolation {
+                                detail:
+                                    "active operational log must be a regular file, never a symlink"
+                                        .to_string(),
+                            });
+                        }
+                        let read_ceiling = MAX_LOG_FILE_BYTES.saturating_add(1024 * 1024);
+                        if active_meta.len() > read_ceiling {
+                            return Err(ServiceLifecycleError::Daemon {
+                                detail: format!(
+                                    "active operational log size {} exceeds safe scan bound {}",
+                                    active_meta.len(),
+                                    read_ceiling
+                                ),
+                            });
+                        }
+                        let bytes =
+                            fs::read(&active_log).map_err(|e| ServiceLifecycleError::Daemon {
+                                detail: format!("failed reading active operational log: {e}"),
+                            })?;
+                        self.gate
+                            .assert_surface_clean("active_operational_log", &bytes)
+                            .map_err(|e| ServiceLifecycleError::SecretLeakBlocked {
+                                detail: e.to_string(),
+                            })?;
+                        if (bytes.len() as u64) >= self.spec.limits.max_log_bytes_per_file {
+                            let next_ord = self
+                                .log_rotation_count
+                                .max(max_existing_ord)
+                                .saturating_add(1);
+                            let rotated_path =
+                                log_dir.join(format!("fss-daemon.log.{next_ord:06}"));
+                            if fs::symlink_metadata(&rotated_path).is_ok() {
+                                return Err(ServiceLifecycleError::PermissionViolation {
+                                    detail: "target rotated log path unexpectedly exists"
+                                        .to_string(),
+                                });
+                            }
+                            fs::rename(&active_log, &rotated_path).map_err(|e| {
+                                ServiceLifecycleError::Daemon {
+                                    detail: format!("failed rotating operational log: {e}"),
+                                }
+                            })?;
+                            write_regular_file_no_symlink(&active_log, b"")?;
+                            existing_rotated.push((next_ord, rotated_path));
+                            rotated_files = 1;
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => {
+                        return Err(ServiceLifecycleError::Daemon {
+                            detail: format!("failed inspecting active operational log: {e}"),
+                        });
+                    }
+                }
+
+                // Enforce strict bounded retention of rotated log files (prune oldest first).
+                existing_rotated.sort_by_key(|(ord, _)| *ord);
+                let cap = self.spec.limits.max_rotated_log_files as usize;
+                while existing_rotated.len() > cap {
+                    let (_, oldest) = existing_rotated.remove(0);
+                    let _ = remove_regular_file_no_symlink(&oldest)?;
+                    pruned_files = pruned_files.saturating_add(1);
                 }
             }
-            rotated_list.sort();
-            let cap = self.spec.limits.max_rotated_log_files as usize;
-            while rotated_list.len() > cap {
-                let oldest = rotated_list.remove(0);
-                fs::remove_file(&oldest).map_err(|e| ServiceLifecycleError::Daemon {
-                    detail: format!("failed pruning oldest rotated log: {e}"),
-                })?;
-                pruned_files = pruned_files.saturating_add(1);
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(ServiceLifecycleError::Daemon {
+                    detail: format!("failed inspecting log_dir: {e}"),
+                });
             }
         }
 
@@ -2076,16 +2307,14 @@ impl ServiceLifecycleManager {
             .preflight_consequential(authority, tree, &correlation, recorded_at)?;
 
         // Clean stale runtime descriptor left behind by unclean SIGKILL/power-loss without
-        // touching durable ledger/object custody files.
+        // touching durable ledger/object custody files or following symlinks.
         let stale_meta = runtime_root.join("run").join(DAEMON_RUNTIME_META_FILENAME);
-        if stale_meta.exists() {
-            let _ = fs::remove_file(&stale_meta);
-        }
+        let _ = remove_regular_file_no_symlink(&stale_meta)?;
 
         let supervisor = DaemonSupervisor::start(recovery_start_config)?;
         let active_tasks = supervisor.active_tasks();
         let leaked_obligations = supervisor.leaked_obligations();
-        let (audit_seq, audit_digest) = self.commit_audit(
+        let (audit_seq, audit_digest) = match self.commit_audit(
             authority,
             tree,
             correlation,
@@ -2099,7 +2328,13 @@ impl ServiceLifecycleManager {
                 "recovered_daemon_after_crash site={} active_tasks={}",
                 self.spec.site_id, active_tasks
             ),
-        )?;
+        ) {
+            Ok(committed) => committed,
+            Err(err) => {
+                let _ = supervisor.shutdown_graceful();
+                return Err(err);
+            }
+        };
 
         self.supervisor = Some(supervisor);
         self.last_telemetry = None;
@@ -2148,11 +2383,12 @@ impl ServiceLifecycleManager {
                 operation: ServiceLifecycleOp::MigrateSpec.as_str(),
             });
         }
-        if self.state == ServiceLifecycleState::Running {
+        if self.state != ServiceLifecycleState::InstalledStopped {
             return Err(ServiceLifecycleError::InvalidState {
                 current: self.state,
                 operation: ServiceLifecycleOp::MigrateSpec.as_str(),
-                detail: "stop running daemon cleanly before migrating service spec".to_string(),
+                detail: "service must be InstalledStopped before migrating service spec"
+                    .to_string(),
             });
         }
         next_spec.validate(&self.gate)?;
@@ -2170,27 +2406,29 @@ impl ServiceLifecycleManager {
                 observed: next_spec.service_generation,
             });
         }
+        if self.seen_service_generations.len() >= MAX_SEEN_SERVICE_GENERATIONS {
+            return Err(ServiceLifecycleError::InvalidSpec {
+                detail: "seen_service_generations capacity reached".to_string(),
+            });
+        }
 
         let descriptor = render_platform_service_descriptor(&next_spec, &self.gate)?;
         self.audit
             .preflight_consequential(authority, tree, &correlation, recorded_at)?;
 
-        if let Some(dir) = descriptor_dir {
-            fs::create_dir_all(dir).map_err(|e| ServiceLifecycleError::Daemon {
-                detail: format!("failed creating descriptor dir: {e}"),
-            })?;
+        let old_desc_path = self.installed_descriptor_path.clone();
+        let written_path = if let Some(dir) = descriptor_dir {
+            ensure_dir_no_symlink(dir, "descriptor_dir")?;
             let path = dir.join(&descriptor.filename);
-            fs::write(&path, descriptor.content.as_bytes()).map_err(|e| {
-                ServiceLifecycleError::Daemon {
-                    detail: format!("failed writing migrated descriptor: {e}"),
-                }
-            })?;
-            self.installed_descriptor_path = Some(path);
-        }
+            write_regular_file_no_symlink(&path, descriptor.content.as_bytes())?;
+            Some(path)
+        } else {
+            None
+        };
 
         let prev_gen = self.spec.service_generation.clone();
         let next_gen = next_spec.service_generation.clone();
-        let (audit_seq, audit_digest) = self.commit_audit(
+        let (audit_seq, audit_digest) = match self.commit_audit(
             authority,
             tree,
             correlation,
@@ -2202,7 +2440,26 @@ impl ServiceLifecycleManager {
             },
             recorded_at,
             format!("migrated_service_spec {prev_gen} -> {next_gen}"),
-        )?;
+        ) {
+            Ok(committed) => committed,
+            Err(err) => {
+                if let Some(new_p) = &written_path
+                    && old_desc_path.as_ref() != Some(new_p)
+                {
+                    let _ = remove_regular_file_no_symlink(new_p);
+                }
+                return Err(err);
+            }
+        };
+
+        if let Some(new_p) = written_path {
+            if let Some(old_p) = &old_desc_path
+                && old_p != &new_p
+            {
+                let _ = remove_regular_file_no_symlink(old_p);
+            }
+            self.installed_descriptor_path = Some(new_p);
+        }
 
         self.seen_service_generations.insert(next_gen);
         let old = std::mem::replace(&mut self.spec, next_spec);
@@ -2236,11 +2493,12 @@ impl ServiceLifecycleManager {
     ) -> Result<ServiceLifecycleReceipt, ServiceLifecycleError> {
         let _ = authority.is_cancel_requested(tree)?;
         authority.require_grant(RuntimeGrant::RepairCommit)?;
-        if self.state == ServiceLifecycleState::Running {
+        if self.state != ServiceLifecycleState::InstalledStopped {
             return Err(ServiceLifecycleError::InvalidState {
                 current: self.state,
                 operation: ServiceLifecycleOp::RollbackSpec.as_str(),
-                detail: "stop running daemon cleanly before rolling back service spec".to_string(),
+                detail: "service must be InstalledStopped before rolling back service spec"
+                    .to_string(),
             });
         }
         let Some(prev) = self.previous_spec.clone() else {
@@ -2248,13 +2506,25 @@ impl ServiceLifecycleManager {
                 detail: "no previous service spec snapshot available for rollback".to_string(),
             });
         };
+        let restored_descriptor = render_platform_service_descriptor(&prev, &self.gate)?;
         self.audit
             .preflight_consequential(authority, tree, &correlation, recorded_at)?;
+
+        let old_desc_path = self.installed_descriptor_path.clone();
+        let restored_desc_path =
+            if let Some(parent) = old_desc_path.as_ref().and_then(|p| p.parent()) {
+                ensure_dir_no_symlink(parent, "descriptor_dir")?;
+                let path = parent.join(&restored_descriptor.filename);
+                write_regular_file_no_symlink(&path, restored_descriptor.content.as_bytes())?;
+                Some(path)
+            } else {
+                None
+            };
 
         let current_gen = self.spec.service_generation.clone();
         let restored_gen = prev.service_generation.clone();
         let restored_digest = prev.spec_digest();
-        let (audit_seq, audit_digest) = self.commit_audit(
+        let (audit_seq, audit_digest) = match self.commit_audit(
             authority,
             tree,
             correlation,
@@ -2266,7 +2536,26 @@ impl ServiceLifecycleManager {
             },
             recorded_at,
             format!("rolled_back_service_spec {current_gen} -> {restored_gen}"),
-        )?;
+        ) {
+            Ok(committed) => committed,
+            Err(err) => {
+                if let Some(new_p) = &restored_desc_path
+                    && old_desc_path.as_ref() != Some(new_p)
+                {
+                    let _ = remove_regular_file_no_symlink(new_p);
+                }
+                return Err(err);
+            }
+        };
+
+        if let Some(new_p) = restored_desc_path {
+            if let Some(old_p) = &old_desc_path
+                && old_p != &new_p
+            {
+                let _ = remove_regular_file_no_symlink(old_p);
+            }
+            self.installed_descriptor_path = Some(new_p);
+        }
 
         self.spec = prev;
         self.previous_spec = None;
@@ -2277,7 +2566,7 @@ impl ServiceLifecycleManager {
             ServiceLifecycleOp::RollbackSpec,
             &self.spec,
             self.state,
-            None,
+            Some(restored_descriptor.content_digest),
             None,
             0,
             0,
@@ -2309,12 +2598,8 @@ impl ServiceLifecycleManager {
         self.audit
             .preflight_consequential(authority, tree, &correlation, recorded_at)?;
 
-        if let Some(path) = self.installed_descriptor_path.take()
-            && path.exists()
-        {
-            fs::remove_file(&path).map_err(|e| ServiceLifecycleError::Daemon {
-                detail: format!("failed removing installed service descriptor: {e}"),
-            })?;
+        if let Some(path) = &self.installed_descriptor_path {
+            let _ = remove_regular_file_no_symlink(path)?;
         }
 
         let (audit_seq, audit_digest) = self.commit_audit(
@@ -2330,6 +2615,10 @@ impl ServiceLifecycleManager {
             format!("uninstalled_service {}", self.spec.service_label),
         )?;
 
+        self.installed_descriptor_path = None;
+        self.previous_spec = None;
+        self.idempotency.clear();
+        self.idempotency_order.clear();
         self.state = ServiceLifecycleState::NotInstalled;
         Ok(ServiceLifecycleReceipt::build(
             ServiceLifecycleOp::Uninstall,
@@ -2459,24 +2748,185 @@ fn validate_normalized_abs_path(label: &str, path: &str) -> Result<(), ServiceLi
             detail: format!("{label} must be normalized absolute path (2..=512 bytes)"),
         });
     }
-    if path.ends_with('/')
-        || path.contains("..")
-        || path.contains("//")
-        || path.contains('\0')
-        || path.contains('\n')
-        || path.contains('\r')
-        || path.contains('@')
-    {
+    if path.ends_with('/') || path.contains("//") {
         return Err(ServiceLifecycleError::InvalidSpec {
-            detail: format!("{label} contains prohibited traversal, whitespace, or userinfo token"),
+            detail: format!("{label} must not contain trailing or repeated slashes"),
         });
     }
-    if !path.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
+    if !path
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'_' | b'-' | b'.'))
+    {
         return Err(ServiceLifecycleError::InvalidSpec {
-            detail: format!("{label} must contain printable non-whitespace ASCII only"),
+            detail: format!(
+                "{label} must contain only safe POSIX path characters ([A-Za-z0-9/_.-])"
+            ),
+        });
+    }
+    if path
+        .split('/')
+        .skip(1)
+        .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return Err(ServiceLifecycleError::InvalidSpec {
+            detail: format!("{label} contains prohibited '.' or '..' path segment"),
         });
     }
     Ok(())
+}
+
+fn ensure_dir_no_symlink(dir: &Path, label: &str) -> Result<(), ServiceLifecycleError> {
+    match fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(ServiceLifecycleError::PermissionViolation {
+                    detail: format!("{label} must be a real directory, never a symlink"),
+                });
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir_all(dir).map_err(|err| ServiceLifecycleError::Daemon {
+                detail: format!("failed creating {label}: {err}"),
+            })?;
+            let meta = fs::symlink_metadata(dir).map_err(|err| ServiceLifecycleError::Daemon {
+                detail: format!("failed verifying {label}: {err}"),
+            })?;
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(ServiceLifecycleError::PermissionViolation {
+                    detail: format!("{label} resolved to non-directory or symlink"),
+                });
+            }
+            Ok(())
+        }
+        Err(e) => Err(ServiceLifecycleError::Daemon {
+            detail: format!("failed inspecting {label}: {e}"),
+        }),
+    }
+}
+
+fn write_regular_file_no_symlink(path: &Path, bytes: &[u8]) -> Result<(), ServiceLifecycleError> {
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && (meta.file_type().is_symlink() || !meta.is_file())
+    {
+        return Err(ServiceLifecycleError::PermissionViolation {
+            detail: format!(
+                "refusing to write non-regular or symlink path '{}'",
+                path.display()
+            ),
+        });
+    }
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return Err(ServiceLifecycleError::InvalidSpec {
+            detail: "target file path lacks valid UTF-8 filename".to_string(),
+        });
+    };
+    let tmp_path = path.with_file_name(format!(".{name}.fss-tmp.{}", std::process::id()));
+    if let Ok(meta) = fs::symlink_metadata(&tmp_path)
+        && (meta.file_type().is_symlink() || !meta.is_file())
+    {
+        return Err(ServiceLifecycleError::PermissionViolation {
+            detail: "refusing to use symlinked temporary descriptor path".to_string(),
+        });
+    }
+    fs::write(&tmp_path, bytes).map_err(|e| ServiceLifecycleError::Daemon {
+        detail: format!("failed writing staging file: {e}"),
+    })?;
+    if let Err(e) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(ServiceLifecycleError::Daemon {
+            detail: format!("failed atomically replacing regular file: {e}"),
+        });
+    }
+    Ok(())
+}
+
+fn remove_regular_file_no_symlink(path: &Path) -> Result<bool, ServiceLifecycleError> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                return Err(ServiceLifecycleError::PermissionViolation {
+                    detail: format!(
+                        "refusing to remove symlink or non-regular file '{}'",
+                        path.display()
+                    ),
+                });
+            }
+            fs::remove_file(path).map_err(|e| ServiceLifecycleError::Daemon {
+                detail: format!("failed removing regular file: {e}"),
+            })?;
+            Ok(true)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(ServiceLifecycleError::Daemon {
+            detail: format!("failed inspecting path for removal: {e}"),
+        }),
+    }
+}
+
+fn compute_install_payload_digest(
+    spec_digest: ContentDigest,
+    permission_entries: &[PathPermissionEntry],
+    descriptor_dir: Option<&Path>,
+) -> ContentDigest {
+    let mut enc = CanonicalEncoder::new();
+    enc.text(SERVICE_RECEIPT_TAG);
+    enc.text("install-payload");
+    enc.digest(spec_digest);
+    match descriptor_dir {
+        Some(dir) => {
+            enc.bool(true);
+            enc.text(&dir.to_string_lossy());
+        }
+        None => enc.bool(false),
+    }
+    enc.u64(permission_entries.len() as u64);
+    for entry in permission_entries {
+        enc.text(&entry.path);
+        enc.tag(entry.class.tag());
+        enc.u64(u64::from(entry.observed_mode));
+        enc.u64(u64::from(entry.owner_uid));
+    }
+    ContentDigest::sha256(&enc.finish())
+}
+
+fn compute_start_payload_digest(cfg: &DaemonStartConfig) -> ContentDigest {
+    let mut enc = CanonicalEncoder::new();
+    enc.text(SERVICE_RECEIPT_TAG);
+    enc.text("start-payload");
+    enc.text(&cfg.manifest.site_id);
+    enc.digest(cfg.manifest.digest());
+    enc.text(&cfg.principal);
+    enc.bool(cfg.enable_ipc);
+    match &cfg.root_override {
+        Some(p) => {
+            enc.bool(true);
+            enc.text(&p.to_string_lossy());
+        }
+        None => enc.bool(false),
+    }
+    match &cfg.manifest_path {
+        Some(p) => {
+            enc.bool(true);
+            enc.text(&p.to_string_lossy());
+        }
+        None => enc.bool(false),
+    }
+    match &cfg.daemon_instance_id {
+        Some(id) => {
+            enc.bool(true);
+            enc.text(id);
+        }
+        None => enc.bool(false),
+    }
+    match &cfg.vault_dir {
+        Some(p) => {
+            enc.bool(true);
+            enc.text(&p.to_string_lossy());
+        }
+        None => enc.bool(false),
+    }
+    ContentDigest::sha256(&enc.finish())
 }
 
 fn is_safe_posix_ident(name: &str) -> bool {
@@ -2511,6 +2961,7 @@ fn compute_state_snapshot_digest(
     log_rotation_count: u64,
     crash_recovery_count: u64,
     last_shutdown_receipt_digest: Option<ContentDigest>,
+    seen_service_generations: &BTreeSet<String>,
     updated_at: TimestampNs,
 ) -> ContentDigest {
     let mut enc = CanonicalEncoder::new();
@@ -2528,6 +2979,10 @@ fn compute_state_snapshot_digest(
     enc.u64(log_rotation_count);
     enc.u64(crash_recovery_count);
     encode_opt_digest(&mut enc, last_shutdown_receipt_digest);
+    enc.u64(seen_service_generations.len() as u64);
+    for generation in seen_service_generations {
+        enc.text(generation);
+    }
     enc.i128(updated_at.0);
     ContentDigest::sha256(&enc.finish())
 }
