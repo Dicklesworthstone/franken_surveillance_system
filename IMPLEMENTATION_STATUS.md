@@ -5,6 +5,34 @@
 **Current change qualification:** each dated section below states its exact verification boundary. Native passes for one component do not qualify other changes, and prior receipts do not qualify new bytes.
 **Release authority:** repository-owned local qualification (`scripts/qualify.sh`) and retained DSR receipts, not hosted CI
 
+## Live perception preserves source identity and clock evidence — 2026-11-28
+
+The live cascade-to-fusion bridge now observes each incoming frame's clock sample
+exactly once, including Stage-1 skips. Previously detector frames submitted the same
+sample a second time while ingesting detections, manufacturing nonmonotonic timing
+anomalies and displacing real samples. Multi-object receipts now reserve the entire
+detection-ID range before publication; following frames cannot reuse the extra IDs.
+Identity exhaustion refuses before publishing a partial detection receipt.
+
+An explicit detector probe retains the buffered frame's original sequence, digest
+and random-access flag. Its new inference epoch already provides execution identity;
+the previous billion-offset sequence and fabricated keyframe flag are removed.
+Reprocessing a buffer adds no clock samples. Its capture bounds conservatively
+contain both the original receive envelope and the current offset/drift estimate.
+Real incoming clock reversals remain visible, and uncalibrated detections continue
+to hold rather than acquire alert authority.
+
+**Verification boundary:** five tests passed using unchanged production boundary
+method bodies, the complete native live-corroboration implementation and actual
+core/fusion crates. They cover multi-object timing, five distinct source IDs through
+cross-camera event publication, exhaustion refusal, real reversals and buffered
+uncertainty preservation. These tests use scripted detector receipts and omit the
+manifest/model executor. The sixth full model-probe test is authored but unexecuted;
+full daemon compilation remains blocked in unchanged `asupersync 0.5.0`. Independent
+source/API review and pinned formatting passed. This advances `fss-808pm` and the
+live perception path without claiming trained-model, physical-camera or release
+qualification, or closing the broad bead.
+
 ## HTTP camera transfer framing in the supervised daemon — 2026-11-28
 
 The live `onvif_http` adapter now composes the existing native HTTP, multipart and
@@ -26,8 +54,10 @@ The admitted representations are `image/jpeg` without parameters and native
 **Verification boundary:** all six new deterministic decoder tests passed with the
 exact production module and actual core/MJPEG crates on the pinned nightly. They
 exercise every transport split, source maps, framing completion, malformed/truncated
-input, header bounds and authentication refusal. Five actual-driver loopback tests
-and bounded read/write unit tests are authored; full daemon execution remains
+input, header bounds and authentication refusal. Three additional exact-source
+bounded read/write unit tests passed, including interrupted-call yielding and
+backpressure without invented EOF. Five actual-driver loopback tests are authored;
+full daemon execution remains
 unverified because both normal and reduced-debug builds were SIGKILLed compiling
 unchanged `asupersync 0.5.0`, before this crate. This advances the acquisition portion
 of `fss-vit-je36t.5` / `fss-x4a.12`; those broad requirements remain open. No physical

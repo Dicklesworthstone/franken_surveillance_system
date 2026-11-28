@@ -23,15 +23,15 @@ use fss_core::{
 };
 use fss_fusion::ScoreCalibration;
 use fss_reference::ingest::live_corroborate::{
-    ClockEstimatorConfig, ClockObservationSample, CorroborationOutcome, LiveCorroborationConfig,
-    LiveCorroborationDecision, LiveCorroborationEngine, LiveFusionConfig, LiveObservation,
-    SlidingWindowConfig,
+    BoundedCaptureInterval, ClockEstimatorConfig, ClockObservationSample, CorroborationOutcome,
+    LiveCorroborateError, LiveCorroborationConfig, LiveCorroborationDecision,
+    LiveCorroborationEngine, LiveFusionConfig, LiveObservation, SlidingWindowConfig,
 };
 use fss_reference::ingest::model_pool::{
-    BatchBenchmarkMetrics, BatchExecutionReceipt, CameraQuotaConfig, CascadePolicyConfig,
-    FairShareScheduler, ModelPoolEngine, PoolBudgetConfig, ResidentModelKey, ResidentModelPool,
-    ResourcePressure, StageDecision, StreamFrameInput, StreamRegistration, TwoStageCascade,
-    WorkerPoolConfig, WorkerPoolExecutor,
+    BatchBenchmarkMetrics, BatchExecutionReceipt, CameraQuotaConfig, CascadeFrameReceipt,
+    CascadePolicyConfig, FairShareScheduler, ModelPoolEngine, PoolBudgetConfig, ResidentModelKey,
+    ResidentModelPool, ResourcePressure, StageDecision, StreamFrameInput, StreamRegistration,
+    TwoStageCascade, WorkerPoolConfig, WorkerPoolExecutor,
 };
 use fss_reference::{KernelBackend, ReplayCx, ScalarExecCx};
 
@@ -201,23 +201,9 @@ impl PerceptionEngine {
         &mut self,
         frames: &[Arc<CameraFrame>],
     ) -> Result<Option<PerceptionTickOutcome>, DaemonError> {
-        if frames.is_empty() {
-            return Ok(None);
-        }
-        let mut probed = Vec::with_capacity(frames.len());
-        for (idx, frame) in frames.iter().enumerate() {
-            let mut copy = (**frame).clone();
-            copy.is_keyframe = true;
-            // Assign a distinct probe sequence strictly ahead of live sequence collisions within
-            // this probe epoch so duplicate-frame guards never reject a re-probed latest frame.
-            copy.sequence = frame
-                .sequence
-                .saturating_add(1_000_000_000)
-                .saturating_add(self.epoch_id.saturating_mul(64))
-                .saturating_add(idx as u64);
-            probed.push(Arc::new(copy));
-        }
-        self.process_frames_inner(&probed, true)
+        // Epoch identity distinguishes a new inference over retained evidence. The
+        // source sequence and random-access flag must still describe the real frame.
+        self.process_frames_inner(frames, true)
     }
 
     /// Runs one multi-camera perception epoch: Stage-1 OSD-masked motion watch -> `FairShareScheduler`
@@ -294,66 +280,11 @@ impl PerceptionEngine {
             )) else {
                 continue;
             };
-            let clock_sample = ClockObservationSample {
-                media_pts_ns: orig_frame.media_pts_ns,
-                host_receive_ns: orig_frame.host_receive_ns,
-                rtt_jitter_ns: orig_frame.rtt_jitter_ns,
-                node_clock_uncertainty_ns: orig_frame.node_clock_uncertainty_ns,
-            };
-            let bounded_capture = self
-                .corroborator
-                .observe_clock_sample(orig_frame.sensor_id.as_str(), clock_sample)?;
-
-            if !frame_receipt.stage_decision.ran_ml_inference() {
-                continue;
-            }
-
-            if !frame_receipt.detections.is_empty() {
-                let base_track = self.alloc_track_id();
-                let mut found = self.corroborator.ingest_cascade_receipt(
-                    frame_receipt,
-                    orig_frame.stream_id.as_str(),
-                    &orig_frame.zone_id,
-                    base_track,
-                    clock_sample,
-                )?;
-                decisions.append(&mut found);
-                continue;
-            }
-
-            // Activity model admitted a Stage-1 motion frame: promote any bound detection hints
-            // (preserving exact source_digest, model_receipt_digest, and cascade_receipt_digest).
-            if frame_receipt.stage_decision == StageDecision::MotionTriggered {
-                let model_digest = frame_receipt
-                    .inference_output_digest
-                    .unwrap_or(frame_receipt.receipt_digest);
-                for hint in &orig_frame.synthetic_detections {
-                    let zone = hint
-                        .zone_id
-                        .as_deref()
-                        .unwrap_or(orig_frame.zone_id.as_str());
-                    let track_id = if hint.track_id > 0 {
-                        hint.track_id
-                    } else {
-                        self.alloc_track_id()
-                    };
-                    let obs = LiveObservation {
-                        sensor_id: orig_frame.sensor_id.as_str().to_owned(),
-                        stream_id: orig_frame.stream_id.as_str().to_owned(),
-                        zone_id: zone.to_owned(),
-                        track_id,
-                        foot_px: hint.foot_px,
-                        class_label: hint.class_label.clone(),
-                        score_ppm: hint.score_ppm.min(1_000_000),
-                        bounded_capture,
-                        source_capsule_digest: frame_receipt.source_digest,
-                        model_receipt_digest: model_digest,
-                        cascade_receipt_digest: frame_receipt.receipt_digest,
-                    };
-                    let mut found = self.corroborator.ingest_observation(obs)?;
-                    decisions.append(&mut found);
-                }
-            }
+            decisions.append(&mut self.ingest_frame_receipt(
+                frame_receipt,
+                orig_frame,
+                !force_stage2_probe,
+            )?);
         }
 
         let mut corroborated_count = 0_u64;
@@ -408,12 +339,127 @@ impl PerceptionEngine {
         &self.corroborator
     }
 
-    fn alloc_track_id(&mut self) -> u64 {
-        let id = self.next_track_id;
-        self.next_track_id = self.next_track_id.saturating_add(1);
-        id
+    fn ingest_frame_receipt(
+        &mut self,
+        receipt: &CascadeFrameReceipt,
+        frame: &CameraFrame,
+        fresh_clock_sample: bool,
+    ) -> Result<Vec<LiveCorroborationDecision>, DaemonError> {
+        // One clock observation belongs to one source frame, regardless of how many
+        // objects the model found. Resubmitting it through ingest_cascade_receipt
+        // would manufacture a nonmonotonic-clock anomaly and evict real samples.
+        let clock_sample = ClockObservationSample {
+            media_pts_ns: frame.media_pts_ns,
+            host_receive_ns: frame.host_receive_ns,
+            rtt_jitter_ns: frame.rtt_jitter_ns,
+            node_clock_uncertainty_ns: frame.node_clock_uncertainty_ns,
+        };
+        let bounded_capture = if fresh_clock_sample {
+            self.corroborator
+                .observe_clock_sample(frame.sensor_id.as_str(), clock_sample)?
+        } else {
+            // Re-reading a buffered frame is no new timing evidence. Preserve the
+            // receive-time envelope, widened by the existing clock estimate if any,
+            // without manufacturing a clock reversal or replacing live samples.
+            self.buffered_capture_interval(clock_sample, frame.sensor_id.as_str())?
+        };
+        let mut decisions = Vec::new();
+        if !receipt.stage_decision.ran_ml_inference() {
+            return Ok(decisions);
+        }
+        if !receipt.detections.is_empty() {
+            // The receipt may contain many unrelated objects. Reserve the entire
+            // range before publishing any observation; reserving only the first ID
+            // makes later frames silently reuse the remaining identities.
+            let base_track = self.reserve_track_ids(receipt.detections.len())?;
+            for (offset, detection) in receipt.detections.iter().enumerate() {
+                let observation = LiveObservation::from_cascade_detection(
+                    receipt,
+                    detection,
+                    frame.stream_id.as_str(),
+                    &frame.zone_id,
+                    base_track + offset as u64,
+                    bounded_capture,
+                )?;
+                decisions.append(&mut self.corroborator.ingest_observation(observation)?);
+            }
+        } else if receipt.stage_decision == StageDecision::MotionTriggered {
+            // Lab activity-model hints retain their explicit camera-local identity.
+            // They do not create physical identity claims in production detector input.
+            let model_digest = receipt
+                .inference_output_digest
+                .unwrap_or(receipt.receipt_digest);
+            for hint in &frame.synthetic_detections {
+                let track_id = if hint.track_id > 0 {
+                    hint.track_id
+                } else {
+                    self.reserve_track_ids(1)?
+                };
+                let observation = LiveObservation {
+                    sensor_id: frame.sensor_id.as_str().to_owned(),
+                    stream_id: frame.stream_id.as_str().to_owned(),
+                    zone_id: hint.zone_id.as_deref().unwrap_or(&frame.zone_id).to_owned(),
+                    track_id,
+                    foot_px: hint.foot_px,
+                    class_label: hint.class_label.clone(),
+                    score_ppm: hint.score_ppm.min(1_000_000),
+                    bounded_capture,
+                    source_capsule_digest: receipt.source_digest,
+                    model_receipt_digest: model_digest,
+                    cascade_receipt_digest: receipt.receipt_digest,
+                };
+                decisions.append(&mut self.corroborator.ingest_observation(observation)?);
+            }
+        }
+        Ok(decisions)
+    }
+
+    fn reserve_track_ids(&mut self, count: usize) -> Result<u64, DaemonError> {
+        let count = u64::try_from(count).map_err(|_| LiveCorroborateError::ArithmeticOverflow)?;
+        let next = self
+            .next_track_id
+            .checked_add(count)
+            .filter(|_| count != 0)
+            .ok_or(LiveCorroborateError::ArithmeticOverflow)?;
+        let first = self.next_track_id;
+        self.next_track_id = next;
+        Ok(first)
+    }
+
+    fn buffered_capture_interval(
+        &self,
+        sample: ClockObservationSample,
+        sensor_id: &str,
+    ) -> Result<BoundedCaptureInterval, DaemonError> {
+        let mut earliest = sample
+            .host_receive_ns
+            .checked_sub(i128::from(sample.rtt_jitter_ns))
+            .and_then(|value| value.checked_sub(i128::from(sample.node_clock_uncertainty_ns)))
+            .ok_or(LiveCorroborateError::ArithmeticOverflow)?;
+        let mut latest = sample
+            .host_receive_ns
+            .checked_add(i128::from(sample.node_clock_uncertainty_ns))
+            .ok_or(LiveCorroborateError::ArithmeticOverflow)?;
+        let clock = self
+            .corroborator
+            .clock_estimator(sensor_id)
+            .ok_or_else(|| LiveCorroborateError::UnknownCamera(sensor_id.to_owned()))?;
+        if clock.sample_count() > 0 {
+            let estimate = clock.estimate_capture_interval(sample.media_pts_ns)?;
+            earliest = earliest.min(estimate.earliest_ns);
+            latest = latest.max(estimate.latest_ns);
+        }
+        Ok(BoundedCaptureInterval::new(
+            earliest,
+            latest,
+            self.config.clock_config.basis,
+        )?)
     }
 }
+
+#[cfg(test)]
+#[path = "perception/tests.rs"]
+mod tests;
 
 fn resolve_resident_model(
     pool: &ResidentModelPool,
