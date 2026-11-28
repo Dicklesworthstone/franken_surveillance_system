@@ -207,6 +207,11 @@ esac
         for label, payload, expected_msg in (
             ("non_object", "[]\n", "expected object"),
             ("corrupt_json", "{not-json\n", "failed to parse manifest"),
+            (
+                "path_traversal",
+                '{"schema":"fss.media_fixture.manifest.v1","fixtures":[{"name":"../rtp/clean.rtp"}]}\n',
+                "unsafe fixture name",
+            ),
         ):
             media_copy = self._copy_media_fixtures(f"bad_manifest_{label}")
             (media_copy / "h264/fixture_manifest.json").write_text(payload, encoding="utf-8")

@@ -126,8 +126,14 @@ for fix_entry in fixtures:
         sys.stderr.write(f"Error: non-object fixture entry in {rel_man}\n")
         sys.exit(1)
     name = fix_entry.get("name")
-    if not isinstance(name, str) or not name:
-        sys.stderr.write(f"Error: fixture entry without valid name in {rel_man}\n")
+    if (
+        not isinstance(name, str)
+        or not name
+        or "/" in name
+        or "\\" in name
+        or name in (".", "..")
+    ):
+        sys.stderr.write(f"Error: unsafe fixture name in {rel_man}: {name!r}\n")
         sys.exit(1)
     target = os.path.join(man_dir, name)
     if not os.path.isfile(target):

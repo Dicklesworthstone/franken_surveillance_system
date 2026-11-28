@@ -74,8 +74,14 @@ for item in fixtures:
         sys.stderr.write("invalid RTSP fixture manifest: non-object fixture entry\n")
         sys.exit(1)
     item_name = item.get("name")
-    if not isinstance(item_name, str) or not item_name:
-        sys.stderr.write("invalid RTSP fixture manifest: fixture entry without valid name\n")
+    if (
+        not isinstance(item_name, str)
+        or not item_name
+        or "/" in item_name
+        or "\\" in item_name
+        or item_name in (".", "..")
+    ):
+        sys.stderr.write(f"invalid RTSP fixture manifest: unsafe fixture name {item_name!r}\n")
         sys.exit(1)
     if not os.path.isfile(os.path.join(rtsp_dir, item_name)):
         sys.stderr.write(f"RTSP fixture manifest lists absent file: {item_name}\n")
@@ -117,7 +123,7 @@ if not data.startswith(magic):
     sys.exit(1)
 
 def is_ipv6_token(candidate: str) -> bool:
-    cand = candidate.split("%", 1)[0]
+    cand = candidate.split("%", 1)[0].strip(".")
     if cand.count(":") < 2:
         return False
     try:
@@ -139,9 +145,11 @@ def contains_ipv6_literal(text: str) -> bool:
             continue
         if is_ipv6_token(tok):
             return True
-        # Handle single-colon key:ipv6 prefixes (e.g. a=x:2001:db8::1) without splitting `::` paths.
+        # Handle single-colon key:ipv6 prefixes (e.g. a=x:2001:db8::1 or a=x:::1) without splitting `::` paths.
         colon_idx = tok.find(":")
-        if colon_idx > 0 and colon_idx + 1 < len(tok) and tok[colon_idx + 1] != ":":
+        if colon_idx > 0 and colon_idx + 1 < len(tok) and (
+            tok[colon_idx + 1] != ":" or tok[colon_idx + 1 : colon_idx + 3] == "::"
+        ):
             if is_ipv6_token(tok[colon_idx + 1 :]):
                 return True
     return False
@@ -161,10 +169,8 @@ while pos < len(data):
     payload = data[pos : pos + rec_len]
     pos += rec_len
     rec_count += 1
-    try:
-        text = payload.decode("utf-8")
-    except UnicodeDecodeError:
-        continue
+    # Use errors="replace" so non-UTF-8 bytes in interleaved binary+ASCII records never bypass text scans.
+    text = payload.decode("utf-8", errors="replace")
     if ipv4_re.search(text):
         sys.stderr.write(f"IPv4 literal found in {fname}\n")
         sys.exit(1)

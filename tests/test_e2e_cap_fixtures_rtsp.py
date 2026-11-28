@@ -225,6 +225,26 @@ esac
                 b"DESCRIBE rtsp://[::1]:8554/s RTSP/1.0\r\nCSeq: 1\r\n\r\n",
                 "IPv6 literal found",
             ),
+            (
+                "ipv6_trailing_dot",
+                b"c=IN IP6 2001:db8::1.\r\n",
+                "IPv6 literal found",
+            ),
+            (
+                "ipv6_key_triple_colon",
+                b"a=host:::1\r\n",
+                "IPv6 literal found",
+            ),
+            (
+                "ipv4_mixed_binary_record",
+                b"\xff\xfe\x80\x60DESCRIBE rtsp://192.168.1.10/s RTSP/1.0\r\nCSeq: 1\r\n\r\n",
+                "IPv4 literal found",
+            ),
+            (
+                "ipv6_mixed_binary_record",
+                b"\xff\xfe\x80\x60c=IN IP6 2001:db8::1\r\n",
+                "IPv6 literal found",
+            ),
         ]
         for label, payload, expected_err in cases:
             media_copy = self._copy_media_fixtures(f"guard_{label}")
@@ -256,6 +276,11 @@ esac
             ("non_object", "[]\n", "expected object"),
             ("corrupt_json", "{not-json\n", "invalid RTSP fixture manifest"),
             ("duplicate_key", '{"schema":"fss.media_fixture.manifest.v1","schema":"x"}\n', "duplicate manifest key"),
+            (
+                "path_traversal",
+                '{"schema":"fss.media_fixture.manifest.v1","fixtures":[{"name":"../h264/clean.264"}]}\n',
+                "unsafe fixture name",
+            ),
         ):
             media_copy = self._copy_media_fixtures(f"manifest_{label}")
             (media_copy / "rtsp/fixture_manifest.json").write_text(payload, encoding="utf-8")
