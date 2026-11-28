@@ -38,11 +38,17 @@ fn recipe_v6_explicitly_normalizes_complete_class_axes_and_preserves_v4_raw_scor
         fixture::TARGET[0] * fixture::TARGET[1] * 3
     );
     let sample_oracle = fixture::oracle(&fixture::sample_input());
-    assert_eq!(
-        sample_oracle.len(),
-        fixture::ROWS * (4 + fixture::CLASS_INDICES.len())
-    );
-    assert!(sample_oracle.iter().all(|value| value.is_finite()));
+    let stride = 4 + fixture::CLASS_INDICES.len();
+    assert_eq!(sample_oracle.len(), fixture::ROWS * stride);
+    for row in 0..fixture::ROWS {
+        let fields = &sample_oracle[row * stride..(row + 1) * stride];
+        assert_eq!(&fields[..4], &fixture::BOX_VALUES[row * 4..(row + 1) * 4]);
+        let scores = &fields[4..];
+        assert!(scores.iter().all(|value| (0.0..=1.0).contains(value)));
+        assert!(scores.iter().copied().sum::<f32>() < 1.0);
+    }
+    assert!(sample_oracle[4] < 0.5 && sample_oracle[5] < 0.5);
+    assert!(sample_oracle[stride + 4] > 0.5 && sample_oracle[stride + 5] < 0.5);
     for older in [RECIPE, RECIPE_V2, RECIPE_V3, RECIPE_V4, RECIPE_V5] {
         assert!(recipe(older)?.head_softmax_assembly.is_none());
     }

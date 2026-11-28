@@ -171,7 +171,7 @@ d29752d92d42c86580f709b9ecc454a55ae58cfe9b11ae0136fe20c558f47d05  crates/fss-cli
 5748a51eb7d39ebad04e6d8935c05744eef4e636aab9bec90c0e90226c184080  crates/fss-cli/src/bin/fss-infer/onnx_cli/pyramid.rs
 e1a02e21b1ef908bfac537662ba2319e4c8e896ee0e44cc6ba0991371ea861a2  crates/fss-cli/src/bin/fss-infer/onnx_cli_tests.rs
 f8e9a50f35283c6c6cb99f401c104491ce526a1ce6d3bd62d0810679774b5c78  crates/fss-cli/src/bin/fss-infer/onnx_cli_tests/dfl_pyramid.rs
-920a2181d12904392221fa17c90452867b1f120c6b4916b06bb356f511907886  crates/fss-cli/src/bin/fss-infer/onnx_cli_tests/head_softmax.rs
+957cbf4cdb0782d839dbc62f6951ac7a558b12c72ab2eb9e9b865d30ccf91e5e  crates/fss-cli/src/bin/fss-infer/onnx_cli_tests/head_softmax.rs
 d9b129636d332e6c3e4dd0ae95598f5362bd660a26c32847fc36a6008068f4f5  crates/fss-cli/src/bin/fss-infer/onnx_cli_tests/split_head.rs
 7c63d9c79538364d1b55ef113c168f61ef005fc7f70085f4e3f61459bc405600  crates/fss-cli/src/bin/fss-infer/package_cli.rs
 e02753a73e4647554062797179bb58b4dafefd2e56d54577d75425d6c14c264f  crates/fss-cli/src/bin/fss-mcp.rs
