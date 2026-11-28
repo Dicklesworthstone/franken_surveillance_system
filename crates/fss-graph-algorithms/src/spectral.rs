@@ -166,13 +166,17 @@ pub fn spectral_change_detection(
     }
 
     let mut adj: Vec<Vec<(u32, u64)>> = vec![Vec::new(); n];
-    let mut deg = vec![0_u64; n];
+    let mut deg = vec![0_u128; n];
     for arc in graph.arcs() {
         let w = arc.weight.max(1);
         adj[arc.tail as usize].push((arc.head, w));
         adj[arc.head as usize].push((arc.tail, w));
-        deg[arc.tail as usize] = deg[arc.tail as usize].saturating_add(w);
-        deg[arc.head as usize] = deg[arc.head as usize].saturating_add(w);
+        deg[arc.tail as usize] = deg[arc.tail as usize]
+            .checked_add(u128::from(w))
+            .ok_or(GraphError::ArithmeticOverflow("spectral_degree"))?;
+        deg[arc.head as usize] = deg[arc.head as usize]
+            .checked_add(u128::from(w))
+            .ok_or(GraphError::ArithmeticOverflow("spectral_degree"))?;
     }
     for list in &mut adj {
         list.sort_by_key(|&(v, _)| v);
@@ -183,13 +187,25 @@ pub fn spectral_change_detection(
     for (i, slot) in x.iter_mut().enumerate() {
         *slot = if i % 2 == 0 { SCALE_PPB } else { -SCALE_PPB };
     }
-    let total_deg: i128 = deg.iter().map(|&d| i128::from(d.max(1))).sum();
+    let total_deg = deg.iter().try_fold(0_i128, |acc, &d| {
+        let di = i128::try_from(d.max(1))
+            .map_err(|_| GraphError::ArithmeticOverflow("spectral_total_degree"))?;
+        acc.checked_add(di)
+            .ok_or(GraphError::ArithmeticOverflow("spectral_total_degree"))
+    })?;
 
     let deflate_and_normalize = |vec: &mut [i64], meter: &mut Meter| -> Result<(), GraphError> {
         let mut weighted_sum = 0_i128;
         for (i, &val) in vec.iter().enumerate() {
             meter.tick("residual_norm_evaluations")?;
-            weighted_sum += i128::from(val) * i128::from(deg[i].max(1));
+            let di = i128::try_from(deg[i].max(1))
+                .map_err(|_| GraphError::ArithmeticOverflow("spectral_deflate"))?;
+            let term = i128::from(val)
+                .checked_mul(di)
+                .ok_or(GraphError::ArithmeticOverflow("spectral_deflate"))?;
+            weighted_sum = weighted_sum
+                .checked_add(term)
+                .ok_or(GraphError::ArithmeticOverflow("spectral_deflate"))?;
         }
         let mean = (weighted_sum / total_deg) as i64;
         let mut max_abs = 0_i64;
@@ -227,7 +243,8 @@ pub fn spectral_change_detection(
         iterations = iter;
         for u in 0..n {
             meter.tick("matrix_vector_products")?;
-            let du = i128::from(deg[u]);
+            let du = i128::try_from(deg[u])
+                .map_err(|_| GraphError::ArithmeticOverflow("spectral_degree"))?;
             if du == 0 {
                 next[u] = 0;
                 continue;
@@ -235,7 +252,12 @@ pub fn spectral_change_detection(
             let mut neighbor_sum = 0_i128;
             for &(v, w) in &adj[u] {
                 meter.tick("matrix_vector_products")?;
-                neighbor_sum += i128::from(w) * i128::from(x[v as usize]);
+                let term = i128::from(w)
+                    .checked_mul(i128::from(x[v as usize]))
+                    .ok_or(GraphError::ArithmeticOverflow("spectral_neighbor_sum"))?;
+                neighbor_sum = neighbor_sum
+                    .checked_add(term)
+                    .ok_or(GraphError::ArithmeticOverflow("spectral_neighbor_sum"))?;
             }
             // Lazy random walk step: 0.5 * x[u] + 0.5 * (neighbor_sum / du)
             let avg = neighbor_sum / du;
@@ -261,19 +283,33 @@ pub fn spectral_change_detection(
         meter.tick("matrix_vector_products")?;
         let w = u128::from(arc.weight.max(1));
         let diff = u128::from(x[arc.tail as usize].abs_diff(x[arc.head as usize]));
-        num = num.saturating_add(w * diff * diff);
+        let term = diff
+            .checked_mul(diff)
+            .and_then(|d2| w.checked_mul(d2))
+            .ok_or(GraphError::ArithmeticOverflow("spectral_rayleigh"))?;
+        num = num
+            .checked_add(term)
+            .ok_or(GraphError::ArithmeticOverflow("spectral_rayleigh"))?;
     }
     let mut den = 0_u128;
     for u in 0..n {
         meter.tick("matrix_vector_products")?;
-        let du = u128::from(deg[u].max(1));
+        let du = deg[u].max(1);
         let xu = u128::from(x[u].unsigned_abs());
-        den = den.saturating_add(du * xu * xu);
+        let term = xu
+            .checked_mul(xu)
+            .and_then(|x2| du.checked_mul(x2))
+            .ok_or(GraphError::ArithmeticOverflow("spectral_rayleigh"))?;
+        den = den
+            .checked_add(term)
+            .ok_or(GraphError::ArithmeticOverflow("spectral_rayleigh"))?;
     }
     let algebraic_connectivity_ppb = if den == 0 || m == 0 {
         0
     } else {
-        ((num * u128::from(SCALE_PPB as u64)) / den).min(2_000_000_000) as u64
+        crate::community::mul_div_u128(num, u128::from(SCALE_PPB as u64), den)
+            .unwrap_or(2_000_000_000)
+            .min(2_000_000_000) as u64
     };
 
     let anomaly_score_ppb = match config.reference_lambda2_ppb {
@@ -314,4 +350,38 @@ pub fn spectral_change_detection(
         &bound_rows,
         working_bytes,
     )
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+    use crate::weighted::WeightedGraphBuilder;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn spectral_rayleigh_quotient_handles_large_weights_without_u128_overflow() -> TestResult {
+        // Triangle K_3 has normalized Laplacian lambda_2 = 3/2 (1_500_000_000 ppb) and is a
+        // non-bipartite fixed point of the lazy random walk. With w = 10^13, num * SCALE_PPB
+        // (~4.5e40) previously overflowed u128.
+        let mut b = WeightedGraphBuilder::undirected("ns");
+        b.add_node("a")
+            .add_node("b")
+            .add_node("c")
+            .add_arc("a", "b", 10_000_000_000_000)
+            .add_arc("b", "c", 10_000_000_000_000)
+            .add_arc("a", "c", 10_000_000_000_000);
+        let g = b.build()?;
+        let run =
+            spectral_change_detection(&g, &SpectralConfig::default(), Budget::new(100_000, 1_000))?;
+        assert!(
+            run.output
+                .algebraic_connectivity_ppb
+                .abs_diff(1_500_000_000)
+                <= 5_000,
+            "expected ~1_500_000_000 ppb, got {}",
+            run.output.algebraic_connectivity_ppb
+        );
+        Ok(())
+    }
 }

@@ -204,7 +204,21 @@ pub fn community_detection(
                         .map_err(|_| GraphError::ArithmeticOverflow("community_tot_cand"))?;
                     // Exact integer scaled modularity delta:
                     // m2 * (w_cand - w_old) - ku * (tot_cand - tot_old_without_u)
-                    let gain = m2 * (w_cand - w_old) - ku * (tot_cand - tot_old_without_u);
+                    let dw = w_cand
+                        .checked_sub(w_old)
+                        .ok_or(GraphError::ArithmeticOverflow("community_gain"))?;
+                    let dtot = tot_cand
+                        .checked_sub(tot_old_without_u)
+                        .ok_or(GraphError::ArithmeticOverflow("community_gain"))?;
+                    let term_a = m2
+                        .checked_mul(dw)
+                        .ok_or(GraphError::ArithmeticOverflow("community_gain"))?;
+                    let term_b = ku
+                        .checked_mul(dtot)
+                        .ok_or(GraphError::ArithmeticOverflow("community_gain"))?;
+                    let gain = term_a
+                        .checked_sub(term_b)
+                        .ok_or(GraphError::ArithmeticOverflow("community_gain"))?;
                     if gain > best_gain || (gain == best_gain && gain > 0 && c_cand < best_comm) {
                         best_gain = gain;
                         best_comm = c_cand;
@@ -264,22 +278,49 @@ pub fn community_detection(
             for &(v, w) in &adj[u] {
                 meter.tick("edge_scans")?;
                 if canonical_comm[u] == canonical_comm[v as usize] {
-                    internal_2w += i128::from(w);
+                    internal_2w = internal_2w
+                        .checked_add(i128::from(w))
+                        .ok_or(GraphError::ArithmeticOverflow("community_modularity"))?;
                 }
             }
         }
         let mut sum_sq_deg = 0_i128;
         for members in &sorted_groups {
-            let tot: u128 = members.iter().map(|&u| degree[u as usize]).sum();
+            let tot = members
+                .iter()
+                .try_fold(0_u128, |acc, &u| acc.checked_add(degree[u as usize]))
+                .ok_or(GraphError::ArithmeticOverflow("community_modularity"))?;
             let t = i128::try_from(tot)
                 .map_err(|_| GraphError::ArithmeticOverflow("community_modularity"))?;
-            sum_sq_deg += t * t;
+            let t_sq = t
+                .checked_mul(t)
+                .ok_or(GraphError::ArithmeticOverflow("community_modularity"))?;
+            sum_sq_deg = sum_sq_deg
+                .checked_add(t_sq)
+                .ok_or(GraphError::ArithmeticOverflow("community_modularity"))?;
         }
         let m2 = i128::try_from(total_2w)
             .map_err(|_| GraphError::ArithmeticOverflow("community_modularity"))?;
-        let num = (internal_2w * m2 - sum_sq_deg) * i128::from(SCALE_PPB);
-        let den = m2 * m2;
-        (num / den) as i64
+        let den = m2
+            .checked_mul(m2)
+            .ok_or(GraphError::ArithmeticOverflow("community_modularity"))?;
+        if den <= 0 {
+            return Err(GraphError::ArithmeticOverflow("community_modularity"));
+        }
+        let delta = internal_2w
+            .checked_mul(m2)
+            .and_then(|v| v.checked_sub(sum_sq_deg))
+            .ok_or(GraphError::ArithmeticOverflow("community_modularity"))?;
+        let mag = mul_div_u128(
+            delta.unsigned_abs(),
+            u128::from(SCALE_PPB as u64),
+            den.unsigned_abs(),
+        )
+        .ok_or(GraphError::ArithmeticOverflow("community_modularity"))?;
+        let signed = i128::try_from(mag)
+            .map_err(|_| GraphError::ArithmeticOverflow("community_modularity"))?;
+        let signed = if delta < 0 { -signed } else { signed };
+        i64::try_from(signed).map_err(|_| GraphError::ArithmeticOverflow("community_modularity"))?
     };
 
     let working_bytes = ((n * 48) + (m * 32)) as u64;
@@ -298,4 +339,81 @@ pub fn community_detection(
         &bound_rows,
         working_bytes,
     )
+}
+
+/// Exact widening `floor((a * b) / d)` without intermediate `u128` overflow.
+pub(crate) fn mul_div_u128(a: u128, b: u128, d: u128) -> Option<u128> {
+    if d == 0 {
+        return None;
+    }
+    if let Some(prod) = a.checked_mul(b) {
+        return Some(prod / d);
+    }
+    const LO_MASK: u128 = u64::MAX as u128;
+    let (ah, al) = (a >> 64, a & LO_MASK);
+    let (bh, bl) = (b >> 64, b & LO_MASK);
+    let p0 = al * bl;
+    let p1 = al * bh;
+    let p2 = ah * bl;
+    let p3 = ah * bh;
+    let mid = (p0 >> 64) + (p1 & LO_MASK) + (p2 & LO_MASK);
+    let lo = (p0 & LO_MASK) | (mid << 64);
+    let hi = p3 + (p1 >> 64) + (p2 >> 64) + (mid >> 64);
+    if hi >= d {
+        return None;
+    }
+    let mut rem = hi;
+    let mut quot = 0_u128;
+    for bit in (0..128).rev() {
+        let top = rem >> 127;
+        rem = (rem << 1) | ((lo >> bit) & 1);
+        if top != 0 || rem >= d {
+            rem = rem.wrapping_sub(d);
+            quot |= 1_u128 << bit;
+        }
+    }
+    Some(quot)
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+    use crate::weighted::WeightedGraphBuilder;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn mul_div_u128_handles_wide_products_exactly() {
+        assert_eq!(
+            mul_div_u128(1_u128 << 100, 1_u128 << 100, 1_u128 << 100),
+            Some(1_u128 << 100)
+        );
+        assert_eq!(
+            mul_div_u128(u128::MAX, 1_000_000_000, u128::MAX),
+            Some(1_000_000_000)
+        );
+        assert_eq!(mul_div_u128(10, 20, 0), None);
+    }
+
+    #[test]
+    fn louvain_handles_large_edge_weights_without_overflow_or_div_zero() -> TestResult {
+        // w = 1 << 63 previously overflowed m2 * m2 (wrapping to 0 and panicking on div-by-zero in release).
+        let mut b1 = WeightedGraphBuilder::undirected("ns");
+        b1.add_node("a")
+            .add_node("b")
+            .add_arc("a", "b", 1_u64 << 63);
+        let g1 = b1.build()?;
+        let res1 = community_detection(&g1, 4, Budget::new(100_000, 10_000));
+        assert!(matches!(res1, Err(GraphError::ArithmeticOverflow(_))));
+
+        // w = 10^15 fits m2*m2 in i128 but previously overflowed (delta * SCALE_PPB).
+        let mut b2 = WeightedGraphBuilder::undirected("ns");
+        b2.add_node("a")
+            .add_node("b")
+            .add_arc("a", "b", 1_000_000_000_000_000);
+        let g2 = b2.build()?;
+        let run = community_detection(&g2, 4, Budget::new(100_000, 10_000))?;
+        assert!((-SCALE_PPB..=SCALE_PPB).contains(&run.output.modularity_ppb));
+        Ok(())
+    }
 }

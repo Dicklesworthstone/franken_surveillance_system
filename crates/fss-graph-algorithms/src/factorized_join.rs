@@ -305,6 +305,14 @@ pub fn factorized_free_join(
         left_keys: Vec<u32>,
         adj: BTreeMap<u32, Vec<u32>>,
     }
+    let arity = problem.variables.len();
+    for rel in &problem.relations {
+        if rel.left_var >= rel.right_var || rel.right_var >= arity {
+            return Err(GraphError::PreconditionFailed(
+                "pattern relation requires left_var < right_var < variables.len()".to_owned(),
+            ));
+        }
+    }
     let mut indexed_rels = Vec::with_capacity(r_count);
     for rel in &problem.relations {
         let mut adj: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
@@ -329,7 +337,6 @@ pub fn factorized_free_join(
         });
     }
 
-    let arity = problem.variables.len();
     let max_factors = (v_count * r_count.max(1)) as u64;
     let all_domain: Vec<u32> = (0..v_count as u32).collect();
     let empty_vec: Vec<u32> = Vec::new();
@@ -413,11 +420,8 @@ pub fn factorized_free_join(
         frontier = next_frontier;
     }
 
-    let complete_bindings = if arity == 1 {
-        factors.iter().filter(|f| f.depth == 0).count() as u64
-    } else {
-        frontier.len() as u64
-    };
+    let target_depth = (arity - 1) as u32;
+    let complete_bindings = factors.iter().filter(|f| f.depth == target_depth).count() as u64;
 
     let working_bytes = ((v_count + m_count + factors.len()) * 32) as u64;
     meter.finish(
@@ -435,4 +439,92 @@ pub fn factorized_free_join(
         &bound_rows,
         working_bytes,
     )
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn rejects_invalid_pattern_relation_variable_indices_without_panic() {
+        let bad_same = FactorJoinProblem {
+            variables: vec!["x".into(), "y".into()],
+            domain: vec!["a".into()],
+            relations: vec![PatternRelation {
+                name: "r".into(),
+                left_var: 1,
+                right_var: 1,
+                pairs: vec![("a".into(), "a".into())],
+            }],
+        };
+        assert!(matches!(
+            factorized_free_join(&bad_same, Budget::new(10_000, 1_000)),
+            Err(GraphError::PreconditionFailed(_))
+        ));
+
+        let bad_oob = FactorJoinProblem {
+            variables: vec!["x".into(), "y".into()],
+            domain: vec!["a".into()],
+            relations: vec![PatternRelation {
+                name: "r".into(),
+                left_var: 0,
+                right_var: 2,
+                pairs: vec![("a".into(), "a".into())],
+            }],
+        };
+        assert!(matches!(
+            factorized_free_join(&bad_oob, Budget::new(10_000, 1_000)),
+            Err(GraphError::PreconditionFailed(_))
+        ));
+    }
+
+    #[test]
+    fn capped_join_counts_only_complete_leaf_depth_bindings() -> TestResult {
+        let domain: Vec<String> = ["a", "b", "c", "d"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let mut pairs = Vec::new();
+        for u in &domain {
+            for v in &domain {
+                if u != v {
+                    pairs.push((u.clone(), v.clone()));
+                }
+            }
+        }
+        let problem = FactorJoinProblem {
+            variables: vec!["x".into(), "y".into(), "z".into()],
+            domain,
+            relations: vec![
+                PatternRelation {
+                    name: "r01".into(),
+                    left_var: 0,
+                    right_var: 1,
+                    pairs: pairs.clone(),
+                },
+                PatternRelation {
+                    name: "r12".into(),
+                    left_var: 1,
+                    right_var: 2,
+                    pairs: pairs.clone(),
+                },
+                PatternRelation {
+                    name: "r02".into(),
+                    left_var: 0,
+                    right_var: 2,
+                    pairs,
+                },
+            ],
+        };
+        let run = factorized_free_join(&problem, Budget::new(100_000, 10_000))?;
+        assert!(run.output.capped);
+        assert_eq!(
+            run.output.complete_bindings as usize,
+            run.output.materialize_tuples(3).len()
+        );
+        assert_eq!(run.output.complete_bindings, 0);
+        Ok(())
+    }
 }

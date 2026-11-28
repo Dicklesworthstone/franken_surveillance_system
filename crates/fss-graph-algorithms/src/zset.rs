@@ -45,8 +45,11 @@ pub static IDENTITY: AlgorithmIdentity = AlgorithmIdentity {
 pub fn bound(v: u64, e: u64, d: u64) -> Vec<BoundRow> {
     let cap = add(v, e).max(d);
     vec![
-        ("delta_tuple_updates", add(mul(4, d), mul(2, cap))),
-        ("circuit_activations", add(mul(d, add(v, 2)), cap)),
+        ("delta_tuple_updates", add(mul(5, d), mul(2, cap))),
+        (
+            "circuit_activations",
+            add(mul(3, mul(d, add(cap, 2))), mul(5, cap)),
+        ),
         (OUTPUT_ENTRIES, add(v, e)),
     ]
 }
@@ -326,6 +329,48 @@ fn input_digest(state: &ZSetGraphState, batch: &ZSetDeltaBatch) -> ContentDigest
     query_digest(encoder)
 }
 
+fn zset_equijoin_metered(
+    left: &ZSet<(String, String)>,
+    right: &ZSet<(String, String)>,
+    meter: &mut Meter,
+) -> Result<ZSet<(String, String, String)>, GraphError> {
+    let mut right_by_key: BTreeMap<&str, Vec<(&str, i64)>> = BTreeMap::new();
+    for ((y, z), &w) in right.iter() {
+        meter.tick("circuit_activations")?;
+        right_by_key
+            .entry(y.as_str())
+            .or_default()
+            .push((z.as_str(), w));
+    }
+    let mut out = ZSet::new();
+    for ((x, y), &wl) in left.iter() {
+        meter.tick("circuit_activations")?;
+        if let Some(matches) = right_by_key.get(y.as_str()) {
+            for &(z, wr) in matches {
+                meter.tick("circuit_activations")?;
+                let prod = wl
+                    .checked_mul(wr)
+                    .ok_or(GraphError::ArithmeticOverflow("zset_join_mul"))?;
+                out.add_weight((x.clone(), y.clone(), z.to_owned()), prod)?;
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn zset_incremental_equijoin_metered(
+    prev_left: &ZSet<(String, String)>,
+    delta_left: &ZSet<(String, String)>,
+    prev_right: &ZSet<(String, String)>,
+    delta_right: &ZSet<(String, String)>,
+    meter: &mut Meter,
+) -> Result<ZSet<(String, String, String)>, GraphError> {
+    let term1 = zset_equijoin_metered(delta_left, prev_right, meter)?;
+    let term2 = zset_equijoin_metered(prev_left, delta_right, meter)?;
+    let term3 = zset_equijoin_metered(delta_left, delta_right, meter)?;
+    term1.add(&term2)?.add(&term3)
+}
+
 /// Runs `ALG-ZSET-001` incremental view maintenance over `state` and `batch`.
 ///
 /// # Errors
@@ -336,12 +381,15 @@ pub fn zset_incremental_maintenance(
     batch: &ZSetDeltaBatch,
     budget: Budget,
 ) -> Result<CertifiedRun<ZSetMaintenanceOutput>, GraphError> {
+    let mut meter = Meter::new(&IDENTITY, budget);
     let mut delta_nodes = ZSet::new();
     for (n, w) in &batch.node_deltas {
+        meter.tick("delta_tuple_updates")?;
         delta_nodes.add_weight(n.clone(), *w)?;
     }
     let mut delta_arcs = ZSet::new();
     for ((u, v), w) in &batch.arc_deltas {
+        meter.tick("delta_tuple_updates")?;
         delta_arcs.add_weight((u.clone(), v.clone()), *w)?;
     }
 
@@ -352,7 +400,6 @@ pub fn zset_incremental_maintenance(
     let e_count = next_arcs.len().max(state.arcs.len()) as u64;
     let d_count = (batch.node_deltas.len() + batch.arc_deltas.len()) as u64;
     let digest = input_digest(state, batch);
-    let mut meter = Meter::new(&IDENTITY, budget);
     let bound_rows = bound(v_count, e_count, d_count);
 
     // Linear operator: out-degree view delta `Delta(out_deg)(u) = sum_v Delta_arcs(u, v)`.
@@ -366,8 +413,13 @@ pub fn zset_incremental_maintenance(
     }
 
     // Bilinear operator: 2-hop composition delta `Delta(E join E)`.
-    let two_hop_delta =
-        zset_incremental_equijoin(&state.arcs, &delta_arcs, &state.arcs, &delta_arcs)?;
+    let two_hop_delta = zset_incremental_equijoin_metered(
+        &state.arcs,
+        &delta_arcs,
+        &state.arcs,
+        &delta_arcs,
+        &mut meter,
+    )?;
     for _ in 0..delta_arcs.len() {
         meter.tick("circuit_activations")?;
     }
@@ -421,4 +473,37 @@ pub fn zset_incremental_maintenance(
         &bound_rows,
         working_bytes,
     )
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn bilinear_join_respects_tight_operation_budget() -> TestResult {
+        let mut state = ZSetGraphState::default();
+        for i in 0..200_u32 {
+            state
+                .arcs
+                .add_weight((format!("in_{i}"), "hub".into()), 1)?;
+        }
+        let batch = ZSetDeltaBatch {
+            commit_sequence: 1,
+            node_deltas: Vec::new(),
+            arc_deltas: (0..20_u32)
+                .map(|j| (("hub".into(), format!("out_{j}")), 1))
+                .collect(),
+        };
+        let err = zset_incremental_maintenance(&state, &batch, Budget::new(100, 100));
+        assert!(matches!(
+            err,
+            Err(GraphError::BudgetExhausted {
+                dimension: "operations",
+                limit: 100
+            })
+        ));
+        Ok(())
+    }
 }

@@ -33,9 +33,12 @@ use std::fmt;
 use std::sync::atomic::AtomicBool;
 
 use crate::temporal_alignment::{ClockAlignmentError, ClockAlignmentPair, scan_clock_offsets};
-use crate::temporal_triangulation::{TemporalTriangulationOptions, TimedCalibratedView};
+use crate::temporal_triangulation::{
+    TemporalTriangulationError, TemporalTriangulationOptions, TimedCalibratedView,
+};
 use crate::temporal_validation::{
-    IntervalCalibratedView, TemporalCompatibility, TemporalValidationOutcome,
+    IntervalCalibratedView, TemporalCompatibility, TemporalValidationError,
+    TemporalValidationOutcome,
 };
 use crate::triangulation::CalibratedView;
 use crate::{
@@ -68,6 +71,16 @@ pub const SLO_CAL_001_DIGEST_DOMAIN: &str = "fss.slo.cal_001.manifest.v1";
 pub const GATE_070_VERDICT_DIGEST_DOMAIN: &str = "fss.gate_070.slo_cal_001.verdict.v1";
 /// Minimum nominal trial sample size required for statistical qualification.
 pub const MIN_NOMINAL_SAMPLES: usize = 8;
+/// Registered upper ceiling on fixture `max_reprojection_rms_px` admitted by `GATE-070`.
+pub const MAX_ADMITTED_REPROJECTION_RMS_PX: f64 = 10.0;
+/// Registered upper ceiling on fixture `max_holdout_reprojection_px` admitted by `GATE-070`.
+pub const MAX_ADMITTED_HOLDOUT_REPROJECTION_PX: f64 = 25.0;
+/// Registered upper ceiling on fixture `max_time_residual_ns` admitted by `GATE-070` (100 ms).
+pub const MAX_ADMITTED_TIME_RESIDUAL_NS: u64 = 100_000_000;
+/// Registered upper ceiling on fixture `max_time_residual_reprojection_px` admitted by `GATE-070`.
+pub const MAX_ADMITTED_TIME_RESIDUAL_REPROJECTION_PX: f64 = 10.0;
+/// Registered floor on fixture `min_wilson_lcb_95` admitted by `GATE-070`.
+pub const MIN_REQUIRED_WILSON_LCB_95: f64 = 0.70;
 /// Hard ceiling on total trials admitted in a single qualification campaign.
 pub const MAX_QUALIFICATION_TRIALS: usize = 256;
 /// Standard normal 97.5% quantile (`z_{0.975}`) used for Wilson 95% lower confidence bounds.
@@ -1081,15 +1094,25 @@ pub fn compute_slo_cal_statistics(
                     nominal_spatial += 1;
                     if let Some(rms) = t.train_rms_px {
                         train_rms_vals.push(rms);
-                        worst_train_rms = worst_train_rms.max(rms);
+                        if !rms.is_finite()
+                            || (worst_train_rms.is_finite() && rms > worst_train_rms)
+                        {
+                            worst_train_rms = rms;
+                        }
                     }
                     if let Some(hmax) = t.holdout_max_px {
                         holdout_max_vals.push(hmax);
-                        worst_holdout_max = worst_holdout_max.max(hmax);
+                        if !hmax.is_finite()
+                            || (worst_holdout_max.is_finite() && hmax > worst_holdout_max)
+                        {
+                            worst_holdout_max = hmax;
+                        }
                     }
                     let spatial_within_bounds = t.disposition == CertificateDisposition::Accepted
                         && t.generation_valid
                         && t.covariance_psd_verified
+                        && spec.max_reprojection_rms_px.is_finite()
+                        && spec.max_holdout_reprojection_px.is_finite()
                         && t.train_rms_px
                             .is_some_and(|v| v.is_finite() && v <= spec.max_reprojection_rms_px)
                         && t.holdout_max_px.is_some_and(|v| {
@@ -1107,10 +1130,15 @@ pub fn compute_slo_cal_statistics(
                     }
                     if let Some(rep) = t.max_interval_reprojection_px {
                         interval_rep_vals.push(rep);
-                        worst_interval_rep = worst_interval_rep.max(rep);
+                        if !rep.is_finite()
+                            || (worst_interval_rep.is_finite() && rep > worst_interval_rep)
+                        {
+                            worst_interval_rep = rep;
+                        }
                     }
                     let temporal_within_bounds = t.disposition == CertificateDisposition::Accepted
                         && t.supported_clock_hypotheses >= 1
+                        && spec.max_time_residual_reprojection_px.is_finite()
                         && t.time_offset_error_ns
                             .is_some_and(|v| v <= spec.max_time_residual_ns)
                         && t.time_ambiguity_span_ns
@@ -1592,26 +1620,83 @@ pub fn verify_gate_070(
         });
     }
 
-    // 8. Reprojection and time residual bound enforcement.
-    if !recomputed.worst_nominal_train_rms_px.is_finite()
-        || !recomputed.worst_nominal_holdout_max_px.is_finite()
-        || recomputed.worst_nominal_train_rms_px > manifest.fixture.max_reprojection_rms_px
-        || recomputed.worst_nominal_holdout_max_px > manifest.fixture.max_holdout_reprojection_px
+    // 8. Reprojection and time residual bound enforcement (plus fixture threshold policy bounds).
+    let rms_cap = manifest.fixture.max_reprojection_rms_px;
+    let holdout_cap = manifest.fixture.max_holdout_reprojection_px;
+    let time_cap = manifest.fixture.max_time_residual_ns;
+    let time_rep_cap = manifest.fixture.max_time_residual_reprojection_px;
+    if !rms_cap.is_finite() || rms_cap <= 0.0 || rms_cap > MAX_ADMITTED_REPROJECTION_RMS_PX {
+        rejections.push(Gate070Rejection::MetadataMismatch(
+            "max_reprojection_rms_px_out_of_bounds".to_owned(),
+        ));
+    }
+    if !holdout_cap.is_finite()
+        || holdout_cap <= 0.0
+        || holdout_cap > MAX_ADMITTED_HOLDOUT_REPROJECTION_PX
+    {
+        rejections.push(Gate070Rejection::MetadataMismatch(
+            "max_holdout_reprojection_px_out_of_bounds".to_owned(),
+        ));
+    }
+    if time_cap == 0 || time_cap > MAX_ADMITTED_TIME_RESIDUAL_NS {
+        rejections.push(Gate070Rejection::MetadataMismatch(
+            "max_time_residual_ns_out_of_bounds".to_owned(),
+        ));
+    }
+    if !time_rep_cap.is_finite()
+        || time_rep_cap <= 0.0
+        || time_rep_cap > MAX_ADMITTED_TIME_RESIDUAL_REPROJECTION_PX
+    {
+        rejections.push(Gate070Rejection::MetadataMismatch(
+            "max_time_residual_reprojection_px_out_of_bounds".to_owned(),
+        ));
+    }
+    let eff_rms_cap = if rms_cap.is_finite() && rms_cap > 0.0 {
+        rms_cap.min(MAX_ADMITTED_REPROJECTION_RMS_PX)
+    } else {
+        0.0
+    };
+    let eff_holdout_cap = if holdout_cap.is_finite() && holdout_cap > 0.0 {
+        holdout_cap.min(MAX_ADMITTED_HOLDOUT_REPROJECTION_PX)
+    } else {
+        0.0
+    };
+    let eff_time_cap = time_cap.min(MAX_ADMITTED_TIME_RESIDUAL_NS);
+    let eff_time_rep_cap = if time_rep_cap.is_finite() && time_rep_cap > 0.0 {
+        time_rep_cap.min(MAX_ADMITTED_TIME_RESIDUAL_REPROJECTION_PX)
+    } else {
+        0.0
+    };
+    if !(recomputed.worst_nominal_train_rms_px.is_finite()
+        && recomputed.worst_nominal_train_rms_px <= eff_rms_cap)
+        || !(recomputed.worst_nominal_holdout_max_px.is_finite()
+            && recomputed.worst_nominal_holdout_max_px <= eff_holdout_cap)
     {
         rejections.push(Gate070Rejection::ReprojectionBoundExceeded);
     }
-    if recomputed.worst_nominal_time_error_ns > manifest.fixture.max_time_residual_ns
-        || !recomputed
+    if recomputed.worst_nominal_time_error_ns > eff_time_cap
+        || !(recomputed
             .worst_nominal_interval_reprojection_px
             .is_finite()
-        || recomputed.worst_nominal_interval_reprojection_px
-            > manifest.fixture.max_time_residual_reprojection_px
+            && recomputed.worst_nominal_interval_reprojection_px <= eff_time_rep_cap)
     {
         rejections.push(Gate070Rejection::TimeResidualBoundExceeded);
     }
 
     // 9. Statistical confidence floor (Wilson 95% LCB).
-    if recomputed.nominal_wilson_lcb_95 < manifest.fixture.min_wilson_lcb_95
+    let wilson_floor = manifest.fixture.min_wilson_lcb_95;
+    if !wilson_floor.is_finite() || !(MIN_REQUIRED_WILSON_LCB_95..=1.0).contains(&wilson_floor) {
+        rejections.push(Gate070Rejection::MetadataMismatch(
+            "min_wilson_lcb_95_out_of_bounds".to_owned(),
+        ));
+    }
+    let eff_wilson_floor = if wilson_floor.is_finite() {
+        wilson_floor.max(MIN_REQUIRED_WILSON_LCB_95)
+    } else {
+        1.0
+    };
+    if !(recomputed.nominal_wilson_lcb_95.is_finite()
+        && recomputed.nominal_wilson_lcb_95 >= eff_wilson_floor)
         || recomputed.nominal_accepted_trials < recomputed.nominal_total_trials
     {
         rejections.push(Gate070Rejection::WilsonLowerBoundBelowFloor);
@@ -2010,7 +2095,10 @@ pub fn execute_spatial_bundle_trial(
             }
 
             let holdout_rms = (sq_sum / input.holdouts.len() as f64).sqrt();
-            let (disposition, reason) = if report.final_rms_px > spec.max_reprojection_rms_px {
+            let (disposition, reason) = if !(report.final_rms_px.is_finite()
+                && spec.max_reprojection_rms_px.is_finite()
+                && report.final_rms_px <= spec.max_reprojection_rms_px)
+            {
                 (
                     CertificateDisposition::RejectedBoundBreach,
                     format!(
@@ -2018,7 +2106,10 @@ pub fn execute_spatial_bundle_trial(
                         report.final_rms_px, spec.max_reprojection_rms_px
                     ),
                 )
-            } else if max_err > spec.max_holdout_reprojection_px {
+            } else if !(max_err.is_finite()
+                && spec.max_holdout_reprojection_px.is_finite()
+                && max_err <= spec.max_holdout_reprojection_px)
+            {
                 (
                     CertificateDisposition::RejectedBoundBreach,
                     format!(
@@ -2077,60 +2168,72 @@ pub fn execute_temporal_clock_trial(
     );
 
     match scan {
-        Err(ClockAlignmentError::Geometry(GeometryError::Cancelled)) => {
-            finalize_trial_record(CalTrialRecord {
-                trial_id: input.trial_id.clone(),
-                kind: CalibrationTrialKind::TemporalClockAlignment,
-                regime: input.regime,
-                warm_cold: input.warm_cold,
-                pressure_tier: input.pressure_tier,
-                seed: input.seed,
-                expected_disposition: input.expected_disposition,
-                disposition: CertificateDisposition::Cancelled,
-                train_rms_px: None,
-                holdout_rms_px: None,
-                holdout_max_px: None,
-                max_covariance_sigma_px: None,
-                time_offset_error_ns: None,
-                time_ambiguity_span_ns: None,
-                max_interval_reprojection_px: None,
-                supported_clock_hypotheses: 0,
-                work_units_charged: budget.used(),
-                iterations: 0,
-                convergence_label: "cancelled".to_owned(),
-                censoring_or_exclusion_reason: "temporal_scan_cancelled".to_owned(),
-                generation_valid: false,
-                covariance_psd_verified: false,
-                trial_digest: String::new(),
-            })
-        }
-        Err(ClockAlignmentError::Geometry(GeometryError::BudgetExhausted)) => {
-            finalize_trial_record(CalTrialRecord {
-                trial_id: input.trial_id.clone(),
-                kind: CalibrationTrialKind::TemporalClockAlignment,
-                regime: input.regime,
-                warm_cold: input.warm_cold,
-                pressure_tier: input.pressure_tier,
-                seed: input.seed,
-                expected_disposition: input.expected_disposition,
-                disposition: CertificateDisposition::BudgetExhausted,
-                train_rms_px: None,
-                holdout_rms_px: None,
-                holdout_max_px: None,
-                max_covariance_sigma_px: None,
-                time_offset_error_ns: None,
-                time_ambiguity_span_ns: None,
-                max_interval_reprojection_px: None,
-                supported_clock_hypotheses: 0,
-                work_units_charged: budget.used(),
-                iterations: 0,
-                convergence_label: "budget_exhausted".to_owned(),
-                censoring_or_exclusion_reason: "temporal_scan_budget_exhausted".to_owned(),
-                generation_valid: false,
-                covariance_psd_verified: false,
-                trial_digest: String::new(),
-            })
-        }
+        Err(
+            ClockAlignmentError::Geometry(GeometryError::Cancelled)
+            | ClockAlignmentError::Native(
+                TemporalValidationError::Geometry(GeometryError::Cancelled)
+                | TemporalValidationError::Fit(TemporalTriangulationError::Geometry(
+                    GeometryError::Cancelled,
+                )),
+            ),
+        ) => finalize_trial_record(CalTrialRecord {
+            trial_id: input.trial_id.clone(),
+            kind: CalibrationTrialKind::TemporalClockAlignment,
+            regime: input.regime,
+            warm_cold: input.warm_cold,
+            pressure_tier: input.pressure_tier,
+            seed: input.seed,
+            expected_disposition: input.expected_disposition,
+            disposition: CertificateDisposition::Cancelled,
+            train_rms_px: None,
+            holdout_rms_px: None,
+            holdout_max_px: None,
+            max_covariance_sigma_px: None,
+            time_offset_error_ns: None,
+            time_ambiguity_span_ns: None,
+            max_interval_reprojection_px: None,
+            supported_clock_hypotheses: 0,
+            work_units_charged: budget.used(),
+            iterations: 0,
+            convergence_label: "cancelled".to_owned(),
+            censoring_or_exclusion_reason: "temporal_scan_cancelled".to_owned(),
+            generation_valid: false,
+            covariance_psd_verified: false,
+            trial_digest: String::new(),
+        }),
+        Err(
+            ClockAlignmentError::Geometry(GeometryError::BudgetExhausted)
+            | ClockAlignmentError::Native(
+                TemporalValidationError::Geometry(GeometryError::BudgetExhausted)
+                | TemporalValidationError::Fit(TemporalTriangulationError::Geometry(
+                    GeometryError::BudgetExhausted,
+                )),
+            ),
+        ) => finalize_trial_record(CalTrialRecord {
+            trial_id: input.trial_id.clone(),
+            kind: CalibrationTrialKind::TemporalClockAlignment,
+            regime: input.regime,
+            warm_cold: input.warm_cold,
+            pressure_tier: input.pressure_tier,
+            seed: input.seed,
+            expected_disposition: input.expected_disposition,
+            disposition: CertificateDisposition::BudgetExhausted,
+            train_rms_px: None,
+            holdout_rms_px: None,
+            holdout_max_px: None,
+            max_covariance_sigma_px: None,
+            time_offset_error_ns: None,
+            time_ambiguity_span_ns: None,
+            max_interval_reprojection_px: None,
+            supported_clock_hypotheses: 0,
+            work_units_charged: budget.used(),
+            iterations: 0,
+            convergence_label: "budget_exhausted".to_owned(),
+            censoring_or_exclusion_reason: "temporal_scan_budget_exhausted".to_owned(),
+            generation_valid: false,
+            covariance_psd_verified: false,
+            trial_digest: String::new(),
+        }),
         Err(other) => finalize_trial_record(CalTrialRecord {
             trial_id: input.trial_id.clone(),
             kind: CalibrationTrialKind::TemporalClockAlignment,
@@ -2236,7 +2339,10 @@ pub fn execute_temporal_clock_trial(
                         spec.max_time_residual_ns
                     ),
                 )
-            } else if worst_supported_rep > spec.max_time_residual_reprojection_px {
+            } else if !(worst_supported_rep.is_finite()
+                && spec.max_time_residual_reprojection_px.is_finite()
+                && worst_supported_rep <= spec.max_time_residual_reprojection_px)
+            {
                 (
                     CertificateDisposition::RejectedBoundBreach,
                     format!(
@@ -3370,6 +3476,53 @@ mod tests {
                 "rejections: {:?}",
                 verdict.rejections
             );
+
+            // Regression: self-weakened INFINITY/NaN/u64::MAX fixture thresholds must be rejected.
+            let mut weak_spec = a.fixture.clone();
+            weak_spec.max_reprojection_rms_px = f64::INFINITY;
+            weak_spec.max_holdout_reprojection_px = f64::INFINITY;
+            weak_spec.max_time_residual_ns = u64::MAX;
+            weak_spec.max_time_residual_reprojection_px = f64::INFINITY;
+            weak_spec.min_wilson_lcb_95 = f64::NAN;
+            let weak_scope = Gate070ExpectedScope::from_fixture(&weak_spec);
+            if let Ok(weak_manifest) = SloCal001QualificationManifest::seal(
+                weak_spec,
+                a.raw_trials.clone(),
+                SloCal001PublicStatus::QualifiedScopedFixture,
+            ) {
+                let weak_verdict = verify_gate_070(
+                    &weak_manifest,
+                    &weak_scope,
+                    1_700_000_000_000_000_000 + 1_000,
+                );
+                assert!(!weak_verdict.is_qualified());
+                assert!(weak_verdict.rejections.iter().any(|r| {
+                    matches!(r, Gate070Rejection::MetadataMismatch(m) if m.contains("out_of_bounds"))
+                }));
+            }
+
+            // Regression: NaN train_rms_px must propagate into worst_nominal_train_rms_px and fail.
+            let mut nan_trials = a.raw_trials.clone();
+            if let Some(t) = nan_trials.iter_mut().find(|t| {
+                t.regime.is_nominal() && t.kind == CalibrationTrialKind::SpatialBundleHoldout
+            }) {
+                t.train_rms_px = Some(f64::NAN);
+                t.trial_digest = t.compute_digest();
+            }
+            if let Ok(nan_manifest) = SloCal001QualificationManifest::seal(
+                a.fixture.clone(),
+                nan_trials,
+                SloCal001PublicStatus::QualifiedScopedFixture,
+            ) {
+                let nan_verdict =
+                    verify_gate_070(&nan_manifest, &expected, 1_700_000_000_000_000_000 + 1_000);
+                assert!(!nan_verdict.is_qualified());
+                assert!(
+                    nan_verdict
+                        .rejections
+                        .contains(&Gate070Rejection::ReprojectionBoundExceeded)
+                );
+            }
         }
     }
 }

@@ -44,10 +44,14 @@ impl Factor {
         let mut scale = vec![0.0; n];
         for (i, value) in scale.iter_mut().enumerate() {
             let diagonal = a[i * n + i];
-            if !diagonal.is_finite() || diagonal <= 0.0 {
+            if !diagonal.is_finite() || diagonal < f64::MIN_POSITIVE {
                 return Err(FactorError::NotPositiveDefinite(i));
             }
-            *value = 1.0 / diagonal.sqrt();
+            let s = 1.0 / diagonal.sqrt();
+            if !(s * s).is_finite() {
+                return Err(FactorError::NotPositiveDefinite(i));
+            }
+            *value = s;
         }
         let mut lower = vec![0.0; n * n];
         for j in 0..n {
@@ -106,6 +110,9 @@ impl Factor {
             let solved = self.solve(&unit);
             unit[column] = 0.0;
             for (row, value) in solved.into_iter().enumerate() {
+                if !value.is_finite() {
+                    return Err(GeometryError::NonFinite);
+                }
                 inverse[row * n + column] = value;
             }
         }
@@ -113,6 +120,9 @@ impl Factor {
         for i in 0..n {
             for j in i + 1..n {
                 let mean = 0.5 * (inverse[i * n + j] + inverse[j * n + i]);
+                if !mean.is_finite() {
+                    return Err(GeometryError::NonFinite);
+                }
                 inverse[i * n + j] = mean;
                 inverse[j * n + i] = mean;
             }
@@ -149,6 +159,12 @@ mod tests {
         assert!(matches!(
             Factor::new(&singular, 3, &mut budget),
             Err(FactorError::NotPositiveDefinite(2))
+        ));
+        // Positive subnormal diagonal would overflow scale^2 during inverse; refuse up front.
+        let subnormal = [1e-310];
+        assert!(matches!(
+            Factor::new(&subnormal, 1, &mut budget),
+            Err(FactorError::NotPositiveDefinite(0))
         ));
         Ok(())
     }

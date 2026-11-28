@@ -707,7 +707,11 @@ pub(super) fn run(
         let mut matrix = Vec::with_capacity(k * k);
         for a in 0..k {
             for b in 0..k {
-                matrix.push(variance * s_inverse[(o + a) * n + o + b]);
+                let entry = variance * s_inverse[(o + a) * n + o + b];
+                if !entry.is_finite() {
+                    return Err(BundleAdjustmentError::NumericalBreakdown);
+                }
+                matrix.push(entry);
             }
         }
         cameras.push(AdjustedCamera {
@@ -768,7 +772,11 @@ pub(super) fn run(
         }
         for row in &mut covariance {
             for value in row.iter_mut() {
-                *value *= variance;
+                let scaled = *value * variance;
+                if !scaled.is_finite() {
+                    return Err(BundleAdjustmentError::NumericalBreakdown);
+                }
+                *value = scaled;
             }
         }
         landmarks.push(AdjustedLandmark {

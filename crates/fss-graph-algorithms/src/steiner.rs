@@ -211,18 +211,18 @@ pub fn steiner_tree_approximation(
     // Step 1: Single-source shortest paths from each terminal (except the last).
     // Store `(dist, hops, parent_node, parent_arc)` per terminal run.
     let mut closure_edges: Vec<(u64, u32, usize, usize, Vec<u32>)> = Vec::new();
-    let mut dist = vec![u64::MAX; n];
+    let mut dist = vec![u128::MAX; n];
     let mut hops = vec![u32::MAX; n];
     let mut parent: Vec<Option<(u32, u32)>> = vec![None; n];
     let mut settled = vec![false; n];
 
     for (ti_pos, &source) in term_indices.iter().enumerate() {
-        dist.fill(u64::MAX);
+        dist.fill(u128::MAX);
         hops.fill(u32::MAX);
         parent.fill(None);
         settled.fill(false);
 
-        let mut heap: BinaryHeap<Reverse<(u64, u32, u32, u32)>> = BinaryHeap::new();
+        let mut heap: BinaryHeap<Reverse<(u128, u32, u32, u32)>> = BinaryHeap::new();
         dist[source as usize] = 0;
         hops[source as usize] = 0;
         meter.tick("shortest_path_steps")?;
@@ -238,7 +238,9 @@ pub fn steiner_tree_approximation(
                 meter.tick("shortest_path_steps")?;
                 let arc = graph.arc(arc_idx);
                 let v = arc.other(u);
-                let nd = checked_add(d, arc.weight, "steiner_shortest_path")?;
+                let nd = d
+                    .checked_add(u128::from(arc.weight))
+                    .ok_or(GraphError::ArithmeticOverflow("steiner_shortest_path"))?;
                 let nh = h.saturating_add(1);
                 let better = (nd, nh, arc_idx)
                     < (
@@ -257,13 +259,15 @@ pub fn steiner_tree_approximation(
         }
 
         for (tj_pos, &target) in term_indices.iter().enumerate().skip(ti_pos + 1) {
-            if dist[target as usize] == u64::MAX {
+            if target != source && parent[target as usize].is_none() {
                 return Err(GraphError::PreconditionFailed(format!(
                     "terminals {} and {} are disconnected",
                     graph.id(source),
                     graph.id(target)
                 )));
             }
+            let path_weight = u64::try_from(dist[target as usize])
+                .map_err(|_| GraphError::ArithmeticOverflow("steiner_shortest_path"))?;
             let mut path_arcs = Vec::new();
             let mut cur = target;
             while cur != source {
@@ -274,7 +278,7 @@ pub fn steiner_tree_approximation(
                 cur = prev;
             }
             closure_edges.push((
-                dist[target as usize],
+                path_weight,
                 hops[target as usize],
                 ti_pos,
                 tj_pos,
@@ -387,4 +391,23 @@ pub fn steiner_tree_approximation(
         &bound_rows,
         working_bytes,
     )
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+    use crate::weighted::WeightedGraphBuilder;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn steiner_tree_accepts_valid_u64_max_edge_path() -> TestResult {
+        let mut b = WeightedGraphBuilder::undirected("ns");
+        b.add_node("a").add_node("b").add_arc("a", "b", u64::MAX);
+        let g = b.build()?;
+        let run = steiner_tree_approximation(&g, &["a", "b"], Budget::new(100_000, 10_000))?;
+        assert_eq!(run.output.total_weight, u64::MAX);
+        assert_eq!(run.output.tree_edges.len(), 1);
+        Ok(())
+    }
 }

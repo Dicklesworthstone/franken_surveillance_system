@@ -28,10 +28,13 @@
 use fss_core::{CanonicalEncoder, ContentDigest};
 
 use crate::log_table::POW10_MILLI;
-use crate::model::{Calibration, FusionError, LlrInterval, MAX_ABS_LLR, valid_text};
+use crate::model::{Calibration, FusionError, LlrInterval, MAX_ABS_LLR, MAX_TEXT, valid_text};
 
 /// Score calibration digest domain (`SCHEMA-DOMAIN-FUSION-SCORE-CALIBRATION-001`).
 pub const SCORE_CALIBRATION_DOMAIN: &str = "fss.fusion.score_calibration.v1";
+/// Maximum byte length of a [`ScoreCalibration`] generation prefix so `calibrate()`'s
+/// `"{generation}@sha256:<64 hex>"` fits within [`MAX_TEXT`].
+pub const MAX_CALIBRATION_GENERATION_LEN: usize = MAX_TEXT - 72;
 /// Largest score (1.0 in parts per million).
 pub const MAX_SCORE_PPM: u32 = 1_000_000;
 /// Maximum declared bins.
@@ -167,7 +170,7 @@ impl ScoreCalibration {
         edges: &[u32],
         outcomes: &[(u32, bool)],
     ) -> Result<Self, FusionError> {
-        if !valid_text(generation) {
+        if !valid_text(generation) || generation.len() > MAX_CALIBRATION_GENERATION_LEN {
             return Err(FusionError::InvalidInput(
                 "calibration generation".to_owned(),
             ));
@@ -214,7 +217,7 @@ impl ScoreCalibration {
         edges: &[u32],
         counts: &[(u64, u64)],
     ) -> Result<Self, FusionError> {
-        if !valid_text(generation) {
+        if !valid_text(generation) || generation.len() > MAX_CALIBRATION_GENERATION_LEN {
             return Err(FusionError::InvalidInput(
                 "calibration generation".to_owned(),
             ));
@@ -390,5 +393,28 @@ mod tests {
         let (lo, hi) = wilson(5, 10);
         assert!((232_738_000_000..232_740_000_000).contains(&lo), "{lo}");
         assert!((767_260_000_000..767_263_000_000).contains(&hi), "{hi}");
+    }
+
+    #[test]
+    fn generation_length_bound_guarantees_calibrated_text_fits_max_text() -> Result<(), FusionError>
+    {
+        let too_long = "g".repeat(MAX_CALIBRATION_GENERATION_LEN + 1);
+        assert!(
+            ScoreCalibration::build(&too_long, &[0], &[(500_000, true), (500_000, false)]).is_err()
+        );
+        assert!(ScoreCalibration::from_counts(&too_long, &[0], &[(1, 1)]).is_err());
+
+        let exact_max = "g".repeat(MAX_CALIBRATION_GENERATION_LEN);
+        let cal = ScoreCalibration::from_counts(&exact_max, &[0], &[(5, 5)])?;
+        match cal.calibrate(500_000) {
+            Calibration::Calibrated { generation, .. } => {
+                assert!(valid_text(&generation), "len={}", generation.len());
+                assert_eq!(generation.len(), MAX_TEXT);
+            }
+            Calibration::Uncalibrated { .. } => {
+                return Err(FusionError::InvalidInput("expected calibrated bin".into()));
+            }
+        }
+        Ok(())
     }
 }

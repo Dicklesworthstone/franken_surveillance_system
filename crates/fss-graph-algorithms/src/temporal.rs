@@ -433,7 +433,9 @@ pub fn temporal_reachability(
                 if depart_lo > depart_hi {
                     continue;
                 }
-                let arrive_lo = depart_lo.saturating_add(transit.min_travel);
+                let Some(arrive_lo) = depart_lo.checked_add(transit.min_travel) else {
+                    continue;
+                };
                 if arrive_lo > horizon {
                     continue;
                 }
@@ -513,4 +515,37 @@ pub fn temporal_reachability(
         &bound(n64, m64, horizon, u64::from(max_intervals)),
         peak,
     )
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn saturating_travel_overflow_at_u64_max_horizon_stays_infeasible() -> TestResult {
+        let mut b = TemporalNetworkBuilder::new("ns", u64::MAX);
+        b.add_node("s", 0).add_node("t", 0).add_transit(
+            "s",
+            "t",
+            Transit {
+                open: 0,
+                close: u64::MAX,
+                min_travel: u64::MAX,
+                max_travel: u64::MAX,
+            },
+        );
+        let net = b.build()?;
+        let run = temporal_reachability(&net, "s", (10, 10), 8, Budget::new(100_000, 1_000))?;
+        let t_row = run
+            .output
+            .rows
+            .iter()
+            .find(|r| r.node == "t")
+            .ok_or("missing target row")?;
+        assert_eq!(t_row.reachability, Reachability::TemporallyInfeasible);
+        assert!(t_row.presence.is_empty());
+        Ok(())
+    }
 }

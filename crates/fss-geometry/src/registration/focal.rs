@@ -26,6 +26,8 @@ impl FocalScanOptions {
     fn validate(self, dimensions: [u32; 2]) -> Result<(), GeometryError> {
         if dimensions[0] == 0
             || dimensions[1] == 0
+            || dimensions[0] > 65_536
+            || dimensions[1] > 65_536
             || self.samples < 3
             || self.samples > 129
             || !self.minimum_fx_px.is_finite()
@@ -35,6 +37,10 @@ impl FocalScanOptions {
             || self.maximum_fx_px > 1e9
             || !self.y_over_x.is_finite()
             || !(0.05..=20.0).contains(&self.y_over_x)
+            || !(self.minimum_fx_px * self.y_over_x).is_finite()
+            || self.minimum_fx_px * self.y_over_x < 1e-6
+            || !(self.maximum_fx_px * self.y_over_x).is_finite()
+            || self.maximum_fx_px * self.y_over_x > 1e9
             || self
                 .principal_point
                 .iter()
@@ -245,8 +251,14 @@ pub fn scan_camera_focal_length(
         .map_err(|_| GeometryError::LimitExceeded)?;
     for index in 0..options.samples {
         budget.charge(1)?;
-        let fraction = index as f64 / (options.samples - 1) as f64;
-        let fx = (log_min + (log_max - log_min) * fraction).exp();
+        let fx = if index == 0 {
+            options.minimum_fx_px
+        } else if index + 1 == options.samples {
+            options.maximum_fx_px
+        } else {
+            let fraction = index as f64 / (options.samples - 1) as f64;
+            (log_min + (log_max - log_min) * fraction).exp()
+        };
         let fy = fx * options.y_over_x;
         let intrinsics = PinholeIntrinsics::new(
             dimensions[0],
@@ -337,5 +349,41 @@ mod unique_selection_tests {
             None
         );
         Ok(())
+    }
+
+    #[test]
+    fn validate_rejects_oversized_dimensions_and_out_of_range_fy_up_front() {
+        let base = FocalScanOptions {
+            minimum_fx_px: 1e7,
+            maximum_fx_px: 1e8,
+            y_over_x: 20.0,
+            principal_point: [0.0, 0.0],
+            samples: 3,
+            pose: PoseSolverOptions::default(),
+        };
+        assert_eq!(
+            base.validate([640, 480]),
+            Err(GeometryError::InvalidSolverOptions)
+        );
+        let low_fy = FocalScanOptions {
+            minimum_fx_px: 1e-6,
+            maximum_fx_px: 1.0,
+            y_over_x: 0.05,
+            ..base
+        };
+        assert_eq!(
+            low_fy.validate([640, 480]),
+            Err(GeometryError::InvalidSolverOptions)
+        );
+        let valid_opts = FocalScanOptions {
+            minimum_fx_px: 100.0,
+            maximum_fx_px: 1000.0,
+            y_over_x: 1.0,
+            ..base
+        };
+        assert_eq!(
+            valid_opts.validate([70_000, 1080]),
+            Err(GeometryError::InvalidSolverOptions)
+        );
     }
 }

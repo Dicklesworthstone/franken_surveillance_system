@@ -178,7 +178,9 @@ pub fn centrality_family(
                     queue.push_back(w);
                 }
                 if dist[w as usize] == dv + 1 {
-                    sigma[w as usize] = sigma[w as usize].saturating_add(sv);
+                    sigma[w as usize] = sigma[w as usize]
+                        .checked_add(sv)
+                        .ok_or(GraphError::ArithmeticOverflow("centrality_sigma"))?;
                     preds[w as usize].push((v, arc_idx));
                 }
             }
@@ -207,9 +209,11 @@ pub fn centrality_family(
                 for &(v, arc_idx) in &preds[w as usize] {
                     meter.tick("dependency_updates")?;
                     let sv = sigma[v as usize];
-                    let Some(contrib) = (sv * (u128::from(SCALE_PPB) + dw)).checked_div(sw) else {
-                        continue;
-                    };
+                    let factor = u128::from(SCALE_PPB)
+                        .checked_add(dw)
+                        .ok_or(GraphError::ArithmeticOverflow("centrality_dependency"))?;
+                    let contrib = crate::community::mul_div_u128(sv, factor, sw)
+                        .ok_or(GraphError::ArithmeticOverflow("centrality_dependency"))?;
                     delta_ppb[v as usize] = delta_ppb[v as usize].saturating_add(contrib);
                     edge_betweenness[arc_idx as usize] =
                         edge_betweenness[arc_idx as usize].saturating_add(contrib);
@@ -280,4 +284,38 @@ pub fn centrality_family(
         &bound_rows,
         working_bytes,
     )
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+    use crate::weighted::WeightedGraphBuilder;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn brandes_diamond_chain_does_not_overflow_u128_dependency_mul() -> TestResult {
+        // 100-layer diamond chain: n = 201, sigma[sink] = 2^100 (previously overflowed sv * (SCALE_PPB + dw)).
+        let mut b = WeightedGraphBuilder::directed("hops");
+        b.add_node("s");
+        for layer in 0..100_u32 {
+            b.add_node(format!("l{layer:03}_a"))
+                .add_node(format!("l{layer:03}_b"));
+        }
+        b.add_arc("s", "l000_a", 1).add_arc("s", "l000_b", 1);
+        for layer in 0..99_u32 {
+            let a0 = format!("l{layer:03}_a");
+            let b0 = format!("l{layer:03}_b");
+            let a1 = format!("l{:03}_a", layer + 1);
+            let b1 = format!("l{:03}_b", layer + 1);
+            b.add_arc(&a0, &a1, 1)
+                .add_arc(&a0, &b1, 1)
+                .add_arc(&b0, &a1, 1)
+                .add_arc(&b0, &b1, 1);
+        }
+        let g = b.build()?;
+        let run = centrality_family(&g, Budget::new(5_000_000, 10_000))?;
+        assert_eq!(run.output.vertices.len(), 201);
+        Ok(())
+    }
 }

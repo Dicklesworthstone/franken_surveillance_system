@@ -644,15 +644,26 @@ pub fn compute_slo_continuity_statistics(
             agg_qual_ns = agg_qual_ns.saturating_add(t.qualified_window_ns);
             agg_obs_ns = agg_obs_ns.saturating_add(t.observed_ns);
             agg_gap_ns = agg_gap_ns.saturating_add(t.unscheduled_gap_ns);
-            if !saw_nom || t.continuity_percent < worst_pct {
+            if !saw_nom
+                || !t.continuity_percent.is_finite()
+                || (worst_pct.is_finite() && t.continuity_percent < worst_pct)
+            {
                 worst_pct = t.continuity_percent;
                 saw_nom = true;
             }
+            let accounting_consistent = t.total_window_ns > 0
+                && t.total_window_ns.checked_sub(t.configured_maintenance_ns)
+                    == Some(t.qualified_window_ns)
+                && t.observed_ns <= t.qualified_window_ns
+                && t.observed_ns.checked_add(t.unscheduled_gap_ns) == Some(t.qualified_window_ns)
+                && t.continuity_percent.is_finite()
+                && (0.0..=100.0).contains(&t.continuity_percent);
             let maint_within_cap = t.total_window_ns > 0
                 && u128::from(t.configured_maintenance_ns).saturating_mul(10_000)
                     <= u128::from(t.total_window_ns)
                         .saturating_mul(u128::from(spec.max_maintenance_fraction_bps));
-            if t.sensor_class == SensorContinuityClass::WiredReference
+            if accounting_consistent
+                && t.sensor_class == SensorContinuityClass::WiredReference
                 && t.disposition == ContinuityTrialDisposition::QualifiedContinuityMet
                 && t.meets_exact_99_9_floor()
                 && maint_within_cap
@@ -1088,6 +1099,20 @@ pub fn verify_gate_030(
                 t.trial_id
             )));
         }
+        if t.regime.is_nominal_wired()
+            && (t.total_window_ns == 0
+                || t.total_window_ns.checked_sub(t.configured_maintenance_ns)
+                    != Some(t.qualified_window_ns)
+                || t.observed_ns > t.qualified_window_ns
+                || t.observed_ns.checked_add(t.unscheduled_gap_ns) != Some(t.qualified_window_ns)
+                || !t.continuity_percent.is_finite()
+                || !(0.0..=100.0).contains(&t.continuity_percent))
+        {
+            rejections.push(Gate030Rejection::MetadataMismatch(format!(
+                "window_accounting_inconsistent:{}",
+                t.trial_id
+            )));
+        }
     }
     if manifest.raw_trials_digest != compute_raw_trials_digest(&manifest.raw_trials) {
         rejections.push(Gate030Rejection::DigestMismatch(
@@ -1125,6 +1150,9 @@ pub fn verify_gate_030(
         });
     }
     if !recomputed.aggregate_wired_meets_99_9_floor()
+        || !recomputed
+            .worst_nominal_wired_continuity_percent
+            .is_finite()
         || recomputed.nominal_wired_qualified_trials < recomputed.nominal_wired_total_trials
     {
         rejections.push(Gate030Rejection::ContinuityBelow999Floor);
@@ -1827,6 +1855,60 @@ mod tests {
         assert!(a.statistics.aggregate_wired_meets_99_9_floor());
         let v = verify_gate_030(&a, &expected, 1_795_400_000_000_000_000 + 1_000);
         assert!(v.is_qualified(), "rejections: {:?}", v.rejections);
+
+        // Regression: inconsistent window/gap accounting on a nominal trial must be rejected.
+        let mut bad_acct_trials = a.raw_trials.clone();
+        if let Some(t) = bad_acct_trials
+            .iter_mut()
+            .find(|t| t.regime.is_nominal_wired())
+        {
+            t.total_window_ns = 1_000_000;
+            t.configured_maintenance_ns = 0;
+            t.qualified_window_ns = 1;
+            t.observed_ns = 1;
+            t.unscheduled_gap_ns = 999_999;
+            t.trial_digest = t.compute_digest();
+        }
+        let bad_acct = SloContinuity001QualificationManifest::seal(
+            a.fixture.clone(),
+            bad_acct_trials,
+            SloContinuity001PublicStatus::QualifiedScopedTimelineFixture,
+        )?;
+        let v_acct = verify_gate_030(&bad_acct, &expected, 1_795_400_000_000_000_000 + 1_000);
+        assert!(!v_acct.is_qualified());
+        assert!(v_acct.rejections.iter().any(|r| matches!(
+            r,
+            Gate030Rejection::MetadataMismatch(msg) if msg.starts_with("window_accounting_inconsistent:")
+        )));
+
+        // Regression: NaN continuity_percent on a non-first nominal trial must not be masked.
+        let mut nan_trials = a.raw_trials.clone();
+        let mut nom_seen = 0usize;
+        for t in &mut nan_trials {
+            if t.regime.is_nominal_wired() {
+                nom_seen += 1;
+                if nom_seen == 2 {
+                    t.continuity_percent = f64::NAN;
+                    t.trial_digest = t.compute_digest();
+                    break;
+                }
+            }
+        }
+        let nan_manifest = SloContinuity001QualificationManifest::seal(
+            a.fixture.clone(),
+            nan_trials,
+            SloContinuity001PublicStatus::QualifiedScopedTimelineFixture,
+        )?;
+        let v_nan = verify_gate_030(&nan_manifest, &expected, 1_795_400_000_000_000_000 + 1_000);
+        assert!(!v_nan.is_qualified());
+        assert!(v_nan.rejections.iter().any(|r| {
+            matches!(
+                r,
+                Gate030Rejection::ContinuityBelow999Floor
+                    | Gate030Rejection::StatisticsMismatch(_)
+                    | Gate030Rejection::MetadataMismatch(_)
+            )
+        }));
         Ok(())
     }
 }
