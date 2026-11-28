@@ -668,21 +668,16 @@ def verify_production_fallback_and_release_closure(
                 if rs == rt_src / "lab.rs":
                     continue
                 if rs == rt_src / "lib.rs":
-                    lines = raw.splitlines()
-                    for ln, line in enumerate(lines, 1):
-                        if not LAB_SYMBOLS_RE.search(line):
-                            continue
-                        gated = bool(LAB_GATE_LINE_RE.search(line)) or (
-                            ln >= 2 and bool(LAB_GATE_LINE_RE.search(lines[ln - 2]))
+                    for ln, raw_line in foreign_model_runtime_absence.find_ungated_lab_lines(
+                        raw, LAB_SYMBOLS_RE, LAB_GATE_LINE_RE
+                    ):
+                        _add_finding(
+                            findings,
+                            "ERR-DEP-INV-008-LAB-SURFACE-BREACH-001",
+                            f"{rel}:{ln}",
+                            f"ungated lab oracle reference in fss-runtime/src/lib.rs: {raw_line.strip()}",
+                            'Gate behind #[cfg(any(feature = "lab-oracle", test))].',
                         )
-                        if not gated:
-                            _add_finding(
-                                findings,
-                                "ERR-DEP-INV-008-LAB-SURFACE-BREACH-001",
-                                f"{rel}:{ln}",
-                                f"ungated lab oracle reference in fss-runtime/src/lib.rs: {line.strip()}",
-                                'Gate behind #[cfg(any(feature = "lab-oracle", test))].',
-                            )
                 else:
                     _add_finding(
                         findings,
@@ -692,9 +687,18 @@ def verify_production_fallback_and_release_closure(
                         "Laboratory oracle surfaces may never be referenced from production crates.",
                     )
 
-        for bs in sorted(crates_dir.glob("*/build.rs")):
+        build_scripts, build_errors = foreign_model_runtime_absence.iter_workspace_build_scripts(repo_root)
+        for loc, detail in build_errors:
+            _add_finding(
+                findings,
+                "ERR-DEP-INV-008-NATIVE-FFI-001",
+                loc,
+                detail,
+                "Fix or remove malformed/escaping custom package.build script.",
+            )
+        for bs in build_scripts:
             scan["buildScriptsScanned"] += 1
-            rel = bs.relative_to(repo_root).as_posix()
+            rel = bs.relative_to(repo_root.resolve()).as_posix()
             bstrip = _strip_rust_comments(bs.read_text(encoding="utf-8", errors="replace"))
             if BUILD_FOREIGN_RE.search(bstrip):
                 _add_finding(

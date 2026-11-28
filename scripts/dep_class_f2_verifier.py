@@ -211,13 +211,33 @@ def audit_franken_suite_governance(
         if proj != "asupersync"
         for pat in pats
     ]
+    def _collect_dep_table(mrel: str, tbl: Any) -> None:
+        if not isinstance(tbl, dict):
+            return
+        for dep_name, dep_spec in tbl.items():
+            direct_f2_deps.append((mrel, str(dep_name)))
+            if isinstance(dep_spec, dict):
+                pkg_alias = dep_spec.get("package")
+                if isinstance(pkg_alias, str) and pkg_alias.strip() and pkg_alias != dep_name:
+                    direct_f2_deps.append((mrel, pkg_alias))
+
     direct_f2_deps: list[tuple[str, str]] = []
+    root_mf = repo_root / "Cargo.toml"
+    if root_mf.is_file():
+        root_doc = tomllib.loads(root_mf.read_text(encoding="utf-8"))
+        _collect_dep_table(
+            "Cargo.toml#workspace.dependencies",
+            (root_doc.get("workspace") or {}).get("dependencies"),
+        )
     for mf in sorted(repo_root.glob("crates/*/Cargo.toml")):
         mrel = str(mf.relative_to(repo_root))
         mdoc = tomllib.loads(mf.read_text(encoding="utf-8"))
         for sec in ("dependencies", "build-dependencies"):
-            for dep_name in (mdoc.get(sec) or {}).keys():
-                direct_f2_deps.append((mrel, dep_name))
+            _collect_dep_table(mrel, mdoc.get(sec))
+        for cfg_expr, cfg_tbl in (mdoc.get("target") or {}).items():
+            if isinstance(cfg_tbl, dict):
+                for sec in ("dependencies", "build-dependencies"):
+                    _collect_dep_table(f"{mrel}#target.{cfg_expr}.{sec}", cfg_tbl.get(sec))
     if injected_direct_crate is not None:
         direct_f2_deps.append(injected_direct_crate)
 

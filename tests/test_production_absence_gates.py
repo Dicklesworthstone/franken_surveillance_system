@@ -468,6 +468,92 @@ class ForeignModelRuntimeAbsenceGateTests(unittest.TestCase):
             any(pat.search("tokio :: spawn(async {})") for _, pat in inv1.SOURCE_FORBIDDEN_PATTERNS)
         )
 
+    def test_round3_lab_gate_spoof_and_custom_build_and_renamed_dep_fail_closed(self) -> None:
+        # 1. Commented, string-spoofed, non-standalone, and post-semicolon lab-oracle gates MUST fail closed.
+        spoof_cases = [
+            '// #[cfg(any(feature = "lab-oracle", test))]\npub mod lab;\n',
+            'pub mod lab; // #[cfg(any(feature = "lab-oracle", test))]\n',
+            'const X: &str = "#[cfg(any(feature = \\"lab-oracle\\", test))]";\npub mod lab;\n',
+            '#[cfg(any(feature = "lab-oracle", test))] pub struct Dummy;\npub mod lab;\n',
+            '#[cfg(any(feature = "lab-oracle", test))]\npub mod lab; pub use lab::LabSession;\n',
+            '#[cfg(any(feature = "lab-oracle", test))] pub mod lab; pub use lab::LabSession;\n',
+        ]
+        for idx, src in enumerate(spoof_cases):
+            with self.subTest(spoof=idx):
+                ungated = fmra.find_ungated_lab_lines(src, loa.LAB_SYMBOLS, loa.GATE_LINE)
+                self.assertTrue(ungated, f"spoof case {idx} should be flagged ungated: {src!r}")
+
+        for ok_src in (
+            '#[cfg(any(feature = "lab-oracle", test))]\npub mod lab;\n',
+            '#[cfg(any(feature = "lab-oracle", test))] pub mod lab;\n',
+        ):
+            self.assertEqual(
+                fmra.find_ungated_lab_lines(ok_src, loa.LAB_SYMBOLS, loa.GATE_LINE),
+                [],
+                f"legitimate gated mod lab should pass: {ok_src!r}",
+            )
+
+        # 2. lab_oracle_absence.check_sources fails closed on commented gate, escaping/missing package.build, and invalid UTF-8.
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "crates/fss-runtime/src").mkdir(parents=True)
+            (root / "crates/fss-runtime/Cargo.toml").write_text(
+                '[package]\nname = "fss-runtime"\nversion = "0.0.1"\nbuild = "../../../escape.rs"\n',
+                encoding="utf-8",
+            )
+            (root / "crates/fss-runtime/src/lib.rs").write_text(
+                '// #[cfg(any(feature = "lab-oracle", test))]\npub mod lab;\n',
+                encoding="utf-8",
+            )
+            (root / "crates/fss-bad/src").mkdir(parents=True)
+            (root / "crates/fss-bad/Cargo.toml").write_text(
+                '[package]\nname = "fss-bad"\nversion = "0.0.1"\nbuild = "missing_build.rs"\n',
+                encoding="utf-8",
+            )
+            (root / "crates/fss-bad/src/lib.rs").write_bytes(b"\xff\xfe\xfd")
+            loa.VIOLATIONS.clear()
+            loa.check_sources(root)
+            joined = "\n".join(loa.VIOLATIONS)
+            self.assertIn("ungated lab reference", joined)
+            self.assertIn("escapes repository root", joined)
+            self.assertIn("is missing (fail closed)", joined)
+            self.assertIn("failed to read Rust source as UTF-8", joined)
+
+        # 3. dep_class_f4 catches renamed package aliases in target.<cfg>.dependencies and workspace.dependencies + custom package.build.
+        import dep_class_f4_verifier as f4
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "Cargo.toml").write_text(
+                '[workspace]\nmembers = ["crates/fss-app"]\n'
+                '[workspace.dependencies]\n'
+                'my_alias = { package = "onnxruntime", version = "0.1" }\n',
+                encoding="utf-8",
+            )
+            (root / "Cargo.lock").write_text("version = 3\n", encoding="utf-8")
+            (root / "crates/fss-app/src").mkdir(parents=True)
+            (root / "crates/fss-app/tools").mkdir(parents=True)
+            (root / "crates/fss-app/Cargo.toml").write_text(
+                '[package]\nname = "fss-app"\nversion = "0.0.1"\nbuild = "tools/custom.rs"\n'
+                '[target.\'cfg(unix)\'.dependencies]\n'
+                'sneaky = { package = "pyo3", version = "0.23", features = ["lab-oracle"] }\n',
+                encoding="utf-8",
+            )
+            (root / "crates/fss-app/src/lib.rs").write_text("pub fn ok() {}\n", encoding="utf-8")
+            (root / "crates/fss-app/tools/custom.rs").write_text(
+                'fn main() { println!("cargo::rustc-link-lib=onnxruntime"); }\n',
+                encoding="utf-8",
+            )
+            flist: list[dict] = []
+            f4.verify_cargo_closure_and_sources(root, flist, skip_cargo_metadata=True)
+            details = "\n".join(f["detail"] for f in flist)
+            codes = {f["code"] for f in flist}
+            self.assertIn("ERR-DEP-F4-LOCK-LEAK-001", codes)
+            self.assertIn("ERR-DEP-F4-FEATURE-LEAK-001", codes)
+            self.assertIn("ERR-DEP-F4-BUILD-LEAK-001", codes)
+            self.assertIn("onnxruntime", details)
+            self.assertIn("pyo3", details)
+
     def test_live_repo_passes(self) -> None:
         fmra.REPO = REPO_ROOT
         fmra.VIOLATIONS.clear()

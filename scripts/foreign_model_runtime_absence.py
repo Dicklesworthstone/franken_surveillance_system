@@ -404,6 +404,91 @@ def find_foreign_bindings(text: str, *, pre_cleaned: bool = False) -> list[str]:
     `use {::{tch}};`)."""
     return find_crate_bindings(text, _FOREIGN_CRATE_SET, pre_cleaned=pre_cleaned)
 
+
+def find_ungated_lab_lines(
+    raw: str,
+    lab_symbols_re: re.Pattern[str],
+    gate_line_re: re.Pattern[str],
+) -> list[tuple[int, str]]:
+    """Return `(line_no, raw_line)` for every ungated lab-symbol reference in `fss-runtime/src/lib.rs`.
+
+    Lexes with `mask_strings=True, preserve_cfg=True` so comments and string literals
+    cannot spoof `#[cfg(any(feature = "lab-oracle", test))]`, requires a previous-line
+    gate to be a standalone attribute (`fullmatch`), and rejects trailing items after `;`
+    on the same line as a gate attribute.
+    """
+    raw_lines = raw.splitlines()
+    lexed_lines = lex_rust(raw, mask_strings=True, preserve_cfg=True).splitlines()
+    ungated: list[tuple[int, str]] = []
+    for ln, lex_line in enumerate(lexed_lines, 1):
+        matches = list(lab_symbols_re.finditer(lex_line))
+        if not matches:
+            continue
+        prev_gated = ln >= 2 and bool(gate_line_re.fullmatch(lexed_lines[ln - 2].strip()))
+        gate_m = gate_line_re.search(lex_line)
+        line_ok = True
+        for m in matches:
+            if prev_gated and ";" not in lex_line[: m.start()]:
+                continue
+            if (
+                gate_m is not None
+                and gate_m.end() <= m.start()
+                and ";" not in lex_line[gate_m.end() : m.start()]
+            ):
+                continue
+            line_ok = False
+            break
+        if not line_ok:
+            raw_line = raw_lines[ln - 1] if ln - 1 < len(raw_lines) else lex_line
+            ungated.append((ln, raw_line))
+    return ungated
+
+
+def iter_workspace_build_scripts(repo_root: Path) -> tuple[list[Path], list[tuple[str, str]]]:
+    """Discover all workspace build scripts (`crates/*/build.rs` and custom `package.build`)
+    failing closed on malformed Cargo.toml, invalid `package.build` types, escaping paths,
+    or missing custom build scripts. Returns `(sorted_script_paths, [(location, detail), ...])`."""
+    resolved_root = repo_root.resolve()
+    crates_dir = resolved_root / "crates"
+    scripts: set[Path] = set()
+    errors: list[tuple[str, str]] = []
+    if not crates_dir.is_dir():
+        return [], []
+    for bs in sorted(crates_dir.glob("*/build.rs")):
+        if bs.is_file():
+            scripts.add(bs.resolve())
+    for mf in sorted(crates_dir.glob("*/Cargo.toml")):
+        rel_mf = mf.relative_to(resolved_root).as_posix()
+        try:
+            with mf.open("rb") as fh:
+                doc = tomllib.load(fh)
+        except Exception as exc:
+            errors.append((rel_mf, f"failed to parse Cargo.toml while scanning build scripts: {exc}"))
+            continue
+        if not isinstance(doc, dict):
+            errors.append((rel_mf, "Cargo.toml top-level document is not a table"))
+            continue
+        pkg = doc.get("package")
+        if not isinstance(pkg, dict) or "build" not in pkg:
+            continue
+        custom_build = pkg["build"]
+        if isinstance(custom_build, bool):
+            continue
+        if not isinstance(custom_build, str) or not custom_build.strip():
+            errors.append((rel_mf, f"invalid package.build value {custom_build!r} (fail closed)"))
+            continue
+        candidate = (mf.parent / custom_build).resolve()
+        try:
+            candidate.relative_to(resolved_root)
+        except ValueError:
+            errors.append((rel_mf, f"package.build={custom_build!r} escapes repository root (fail closed)"))
+            continue
+        if not candidate.is_file():
+            errors.append((rel_mf, f"package.build={custom_build!r} is missing (fail closed)"))
+            continue
+        scripts.add(candidate)
+    return sorted(scripts), errors
+
 FOREIGN_PROCESS = re.compile(
     r"\bCommand\s*::\s*new\s*\(\s*(?:[&(]\s*)*(?:r#*)?\""
     r"(?:[^\"\n]*/)?(?:ffmpeg|ffprobe|python(?:3(?:\.\d+)?)?|node|onnxruntime|java)(?:\.exe)?\""

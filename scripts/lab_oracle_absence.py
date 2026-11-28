@@ -24,6 +24,11 @@ import tomllib
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
+SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import foreign_model_runtime_absence  # noqa: E402
 
 LAB_SYMBOLS = re.compile(
     r"fss_runtime::lab\b|runtime::lab\b|\blab::|\bmod lab\b|"
@@ -140,35 +145,27 @@ def check_sources(repo: Path | None = None) -> None:
     candidates: set[Path] = set()
     candidates.update(p.resolve() for p in (root / "crates").glob("*/src/**/*.rs"))
     candidates.update(p.resolve() for p in (root / "crates").glob("*/examples/**/*.rs"))
-    candidates.update(p.resolve() for p in (root / "crates").glob("*/build.rs"))
-    for mf in sorted((root / "crates").glob("*/Cargo.toml")):
-        doc = _load_toml(mf)
-        if doc is None:
-            continue
-        custom_build = doc.get("package", {}).get("build")
-        if isinstance(custom_build, str) and custom_build.strip():
-            build_path = (mf.parent / custom_build).resolve()
-            if build_path.is_file():
-                candidates.add(build_path)
+    build_scripts, build_errors = foreign_model_runtime_absence.iter_workspace_build_scripts(root)
+    candidates.update(build_scripts)
+    for loc, detail in build_errors:
+        violation(f"{loc}: {detail}")
     for rs in sorted(candidates):
-        text = rs.read_text(encoding="utf-8")
+        try:
+            text = rs.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            violation(f"{rs}: failed to read Rust source as UTF-8 (fail closed): {exc}")
+            continue
         if not LAB_SYMBOLS.search(text):
             continue
         if rs == src_root / "lab.rs" or lab_dir in rs.parents:
             continue  # the module itself
         if rs == src_root / "lib.rs":
-            # Only a cfg-gated registration may mention the module: the gate
-            # attribute on the same line as, or immediately above, the
-            # `pub mod lab;` declaration.
-            lines = text.splitlines()
-            for n, line in enumerate(lines, 1):
-                if not LAB_SYMBOLS.search(line):
-                    continue
-                gated = bool(GATE_LINE.search(line)) or (
-                    n >= 2 and GATE_LINE.search(lines[n - 2])
-                )
-                if not gated:
-                    violation(f"{rs}:{n}: ungated lab reference: {line.strip()}")
+            # Only a real (non-comment, non-string) standalone cfg-gate attribute
+            # on the same item may gate `pub mod lab;`.
+            for n, raw_line in foreign_model_runtime_absence.find_ungated_lab_lines(
+                text, LAB_SYMBOLS, GATE_LINE
+            ):
+                violation(f"{rs}:{n}: ungated lab reference: {raw_line.strip()}")
             continue
         violation(f"{rs}: references the lab surface outside fss-runtime")
 

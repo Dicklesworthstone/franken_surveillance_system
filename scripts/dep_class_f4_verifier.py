@@ -630,16 +630,51 @@ def verify_cargo_closure_and_sources(
                 _add_finding(findings, "ERR-DEP-F4-BUILD-LEAK-001", rel_mf,
                              f"package.links={links!r} binds forbidden F4 native library",
                              "Remove native library link from production crate.")
-            for dep_table in ("dependencies", "build-dependencies"):
-                for dep_name, dep_spec in (mdoc.get(dep_table) or {}).items():
-                    if dep_name in FORBIDDEN_F4_CRATES:
-                        _add_finding(findings, "ERR-DEP-F4-LOCK-LEAK-001", f"{rel_mf}#{dep_table}.{dep_name}",
-                                     f"manifest declares forbidden F4 crate {dep_name!r}",
-                                     f"Remove {dep_name!r} from {rel_mf}.")
+            def _scan_dep_table(section_label: str, tbl: Any) -> None:
+                if not isinstance(tbl, dict):
+                    return
+                for dep_name, dep_spec in tbl.items():
+                    candidate_names = [str(dep_name)]
+                    if isinstance(dep_spec, dict):
+                        pkg_alias = dep_spec.get("package")
+                        if isinstance(pkg_alias, str) and pkg_alias.strip() and pkg_alias != dep_name:
+                            candidate_names.append(pkg_alias)
+                    for cname in candidate_names:
+                        if cname in FORBIDDEN_F4_CRATES:
+                            _add_finding(findings, "ERR-DEP-F4-LOCK-LEAK-001", f"{rel_mf}#{section_label}.{dep_name}",
+                                         f"manifest declares forbidden F4 crate {cname!r}",
+                                         f"Remove {cname!r} from {rel_mf}.")
                     if isinstance(dep_spec, dict) and "lab-oracle" in (dep_spec.get("features") or []):
-                        _add_finding(findings, "ERR-DEP-F4-FEATURE-LEAK-001", f"{rel_mf}#{dep_table}.{dep_name}",
+                        _add_finding(findings, "ERR-DEP-F4-FEATURE-LEAK-001", f"{rel_mf}#{section_label}.{dep_name}",
                                      f"production dependency enables 'lab-oracle' feature on {dep_name!r}",
                                      "Never enable 'lab-oracle' in production dependencies or build-dependencies.")
+
+            for dep_table in ("dependencies", "build-dependencies"):
+                _scan_dep_table(dep_table, mdoc.get(dep_table))
+            for cfg_expr, cfg_tbl in (mdoc.get("target") or {}).items():
+                if isinstance(cfg_tbl, dict):
+                    for dep_table in ("dependencies", "build-dependencies"):
+                        _scan_dep_table(f"target.{cfg_expr}.{dep_table}", cfg_tbl.get(dep_table))
+
+        root_mf = repo_root / "Cargo.toml"
+        if root_mf.is_file():
+            with root_mf.open("rb") as fh:
+                ws_doc = tomllib.load(fh)
+            for dep_name, dep_spec in ((ws_doc.get("workspace") or {}).get("dependencies") or {}).items():
+                candidate_names = [str(dep_name)]
+                if isinstance(dep_spec, dict):
+                    pkg_alias = dep_spec.get("package")
+                    if isinstance(pkg_alias, str) and pkg_alias.strip() and pkg_alias != dep_name:
+                        candidate_names.append(pkg_alias)
+                for cname in candidate_names:
+                    if cname in FORBIDDEN_F4_CRATES:
+                        _add_finding(findings, "ERR-DEP-F4-LOCK-LEAK-001", f"Cargo.toml#workspace.dependencies.{dep_name}",
+                                     f"workspace.dependencies declares forbidden F4 crate {cname!r}",
+                                     f"Remove {cname!r} from root Cargo.toml.")
+                if isinstance(dep_spec, dict) and "lab-oracle" in (dep_spec.get("features") or []):
+                    _add_finding(findings, "ERR-DEP-F4-FEATURE-LEAK-001", f"Cargo.toml#workspace.dependencies.{dep_name}",
+                                 f"workspace.dependencies enables 'lab-oracle' feature on {dep_name!r}",
+                                 "Never enable 'lab-oracle' in workspace.dependencies.")
 
         # 5. Production Rust source scan (crates/*/src/**/*.rs).
         rt_src = crates_dir / "fss-runtime" / "src"
@@ -666,26 +701,25 @@ def verify_cargo_closure_and_sources(
                 if rs == rt_src / "lab.rs":
                     continue
                 if rs == rt_src / "lib.rs":
-                    lines = raw.splitlines()
-                    for ln, line in enumerate(lines, 1):
-                        if not LAB_SYMBOLS_RE.search(line):
-                            continue
-                        gated = bool(LAB_GATE_LINE_RE.search(line)) or (
-                            ln >= 2 and bool(LAB_GATE_LINE_RE.search(lines[ln - 2]))
-                        )
-                        if not gated:
-                            _add_finding(findings, "ERR-DEP-F4-SOURCE-LEAK-001", f"{rel}:{ln}",
-                                         f"ungated lab oracle reference in fss-runtime/src/lib.rs: {line.strip()}",
-                                         'Gate behind #[cfg(any(feature = "lab-oracle", test))].')
+                    for ln, raw_line in foreign_model_runtime_absence.find_ungated_lab_lines(
+                        raw, LAB_SYMBOLS_RE, LAB_GATE_LINE_RE
+                    ):
+                        _add_finding(findings, "ERR-DEP-F4-SOURCE-LEAK-001", f"{rel}:{ln}",
+                                     f"ungated lab oracle reference in fss-runtime/src/lib.rs: {raw_line.strip()}",
+                                     'Gate behind #[cfg(any(feature = "lab-oracle", test))].')
                 else:
                     _add_finding(findings, "ERR-DEP-F4-SOURCE-LEAK-001", rel,
                                  "production source references quarantined fss-runtime lab-oracle symbols",
                                  "Keep all lab-oracle references strictly inside cfg-gated test/lab harnesses.")
 
-        # 6. Build scripts scan (crates/*/build.rs).
-        for bs in sorted(crates_dir.glob("*/build.rs")):
+        # 6. Build scripts scan (crates/*/build.rs and custom package.build).
+        build_scripts, build_errors = foreign_model_runtime_absence.iter_workspace_build_scripts(repo_root)
+        for loc, detail in build_errors:
+            _add_finding(findings, "ERR-DEP-F4-BUILD-LEAK-001", loc, detail,
+                         "Fix or remove malformed/escaping custom package.build script.")
+        for bs in build_scripts:
             summary["buildScriptsScanned"] += 1
-            rel = bs.relative_to(repo_root).as_posix()
+            rel = bs.relative_to(repo_root.resolve()).as_posix()
             stripped = _strip_rust_comments(bs.read_text(encoding="utf-8", errors="replace"))
             if BUILD_FOREIGN_RE.search(stripped):
                 _add_finding(findings, "ERR-DEP-F4-BUILD-LEAK-001", rel,

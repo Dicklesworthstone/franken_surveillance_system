@@ -57,6 +57,44 @@ class TestDepClassF2FrankenSuite(unittest.TestCase):
             "stale_generation",
         )
 
+    def test_renamed_target_and_workspace_unadmitted_franken_dep_fails_closed(self) -> None:
+        import shutil
+
+        with tempfile.TemporaryDirectory(prefix="dep-class-f2-alias-") as td:
+            root = Path(td)
+            (root / "architecture").mkdir()
+            (root / "docs").mkdir()
+            for rel in (
+                "architecture/dependency_constitution.json",
+                "architecture/dependency_allowlist.toml",
+                "architecture/dependencies.json",
+                "architecture/franken_imports.json",
+                "DEPENDENCY_CONSTITUTION.md",
+                "docs/DEPENDENCY_CONSTITUTION.md",
+            ):
+                shutil.copy2(REPO_ROOT / rel, root / rel)
+            (root / "Cargo.toml").write_text(
+                '[workspace]\nmembers = ["crates/fss-app"]\n'
+                '[workspace.dependencies]\n'
+                'my_ws_db = { package = "fsqlite-core", version = "0.1" }\n',
+                encoding="utf-8",
+            )
+            (root / "crates/fss-app").mkdir(parents=True)
+            (root / "crates/fss-app/Cargo.toml").write_text(
+                '[package]\nname = "fss-app"\nversion = "0.0.1"\n'
+                '[target.\'cfg(unix)\'.dependencies]\n'
+                'my_alias = { package = "fgdb-core", version = "0.1" }\n',
+                encoding="utf-8",
+            )
+            findings: list[dict] = []
+            f2.audit_franken_suite_governance(root, findings, metadata={"packages": []})
+            unadmitted = [
+                f for f in findings if f["code"] == "ERR-DEP-F2-UNADMITTED-DIRECT-CRATE-001"
+            ]
+            details = "\n".join(f["detail"] for f in unadmitted)
+            self.assertIn("fsqlite-core", details)
+            self.assertIn("fgdb-core", details)
+
 
 if __name__ == "__main__":
     unittest.main()
