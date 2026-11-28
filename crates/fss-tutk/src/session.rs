@@ -859,16 +859,19 @@ impl TutkSession {
             return;
         }
         let key = (pkt.channel, pkt.frame_no);
-        let entry = self.pkt_times.entry(key).or_insert((now_ns, now_ns, 0));
-        entry.1 = now_ns;
-        entry.2 += 1;
-        // bound pending reassembly state
-        if self.reasm.pending() >= PENDING_FRAMES_MAX {
+        // Bound pending reassembly state before inserting a *new* frame key so
+        // the completing packet of an already-pending frame is never evicted.
+        if !self.reasm.contains_pending(pkt.channel, pkt.frame_no)
+            && self.reasm.pending() >= PENDING_FRAMES_MAX
+        {
             self.drop_oldest_pending();
         }
         let done = self.reasm.add(&pkt);
         if let Some((channel, frame_no, au, info)) = done {
-            let (first, last, count) = self.pkt_times.remove(&key).unwrap_or((now_ns, now_ns, 1));
+            let (first, last, count) = match self.pkt_times.remove(&key) {
+                Some((first, _, prev_count)) => (first, now_ns, prev_count.saturating_add(1)),
+                None => (now_ns, now_ns, 1),
+            };
             let gap = self.compute_gap(frame_no);
             if gap {
                 self.stats.continuity_gaps += 1;
@@ -889,6 +892,10 @@ impl TutkSession {
                 packets: count,
                 gap_before: gap,
             }));
+        } else if self.reasm.contains_pending(pkt.channel, pkt.frame_no) {
+            let entry = self.pkt_times.entry(key).or_insert((now_ns, now_ns, 0));
+            entry.1 = now_ns;
+            entry.2 = entry.2.saturating_add(1);
         }
     }
 
@@ -903,13 +910,11 @@ impl TutkSession {
     }
 
     fn drop_oldest_pending(&mut self) {
-        // FrameReassembler holds no eviction API; drop our oldest tracked
-        // frame by clearing the whole reassembler — the pending incompletes
-        // are unrecoverable anyway, and the jump is counted as a gap.
-        self.reasm = FrameReassembler::new();
-        self.pkt_times.clear();
-        self.gap_pending = true;
-        self.stats.pending_frames_dropped += 1;
+        if let Some(evicted) = self.reasm.evict_oldest() {
+            self.pkt_times.remove(&evicted);
+            self.gap_pending = true;
+            self.stats.pending_frames_dropped += 1;
+        }
     }
 
     // -- senders --------------------------------------------------------------

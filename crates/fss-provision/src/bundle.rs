@@ -133,7 +133,7 @@ impl BundleComponent {
     ) -> Result<Self, BundleError> {
         let name = name.into();
         validate_component_name(&name)?;
-        if content_digest.is_laboratory() {
+        if content_digest.is_laboratory() || content_digest.bytes() == [0u8; 32] {
             return Err(BundleError::Canonical(ContractError::InvalidDigest));
         }
         if size_bytes == 0 {
@@ -319,8 +319,12 @@ impl CanonicalDecode for AgentBundle {
             let size_bytes = row_decoder.u64()?;
             row_decoder.ensure_finished()?;
             let component =
-                BundleComponent::new_with_digest(kind, name, content_digest, size_bytes)
-                    .map_err(|_| ContractError::InvalidIdentifier)?;
+                BundleComponent::new_with_digest(kind, name, content_digest, size_bytes).map_err(
+                    |err| match err {
+                        BundleError::Canonical(contract) => contract,
+                        _ => ContractError::InvalidIdentifier,
+                    },
+                )?;
             if let Some(prev) = components.last()
                 && (prev.kind(), prev.name()) >= (component.kind(), component.name())
             {
@@ -607,6 +611,35 @@ mod tests {
         assert_eq!(
             BundleComponent::new_with_digest(ComponentKind::RustAgent, "agent", lab, 16),
             Err(BundleError::Canonical(ContractError::InvalidDigest))
+        );
+        let zero = ContentDigest::new(fss_core::DigestAlgorithm::Sha256, [0u8; 32]);
+        assert_eq!(
+            BundleComponent::new_with_digest(ComponentKind::RustAgent, "agent", zero, 16),
+            Err(BundleError::Canonical(ContractError::InvalidDigest))
+        );
+
+        // Wire bundle carrying an all-zero component digest must preserve InvalidDigest.
+        let mut row = CanonicalEncoder::new();
+        row.u8(ComponentKind::RustAgent as u8);
+        row.text("agent");
+        row.digest(zero);
+        row.u64(16);
+        let row_bytes = row.finish();
+
+        let mut body = CanonicalEncoder::new();
+        body.text("fss-agent/1");
+        body.u32(1);
+        body.bytes(&row_bytes);
+        let root = ContentDigest::sha256(&body.finish());
+
+        let mut wire = CanonicalEncoder::new();
+        wire.text("fss-agent/1");
+        wire.u32(1);
+        wire.bytes(&row_bytes);
+        wire.digest(root);
+        assert_eq!(
+            AgentBundle::from_canonical_bytes(&wire.finish()),
+            Err(ContractError::InvalidDigest)
         );
 
         let mut builder = AgentBundleBuilder::new("fss-agent/1")?;

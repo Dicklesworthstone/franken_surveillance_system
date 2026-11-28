@@ -108,11 +108,15 @@ pub fn build_av_login1(enr: &str, random_id: [u8; 4]) -> Vec<u8> {
 }
 
 /// Build AV Login #2 from #1 (572 bytes; magic 0x2000, size 0x0224,
-/// flags 0, RandomID[0] + 1).
+/// flags 0, RandomID[0] + 1). Short inputs are zero-padded to the 21-byte header
+/// prefix rather than panicking.
 #[must_use]
 pub fn build_av_login2(login1: &[u8]) -> Vec<u8> {
     let mut pkt = login1.to_vec();
     pkt.extend_from_slice(&[0, 0]);
+    if pkt.len() < 21 {
+        pkt.resize(21, 0);
+    }
     put16(&mut pkt[0..2], MAGIC_AV_LOGIN2);
     put16(&mut pkt[16..18], 0x0224);
     put16(&mut pkt[18..20], 0x0000);
@@ -478,16 +482,23 @@ pub fn parse_av_packet(buf: &[u8]) -> Result<AvPacket, AvError> {
     })
 }
 
+/// Hard cap on incomplete frames buffered concurrently by [`FrameReassembler`].
+pub const MAX_PENDING_FRAMES: usize = 64;
+
+/// Hard cap on packet fragments admitted for one reassembled AV frame.
+pub const MAX_PACKETS_PER_FRAME: u16 = 1_024;
+
 type ReassemblyEntry = (
     u16,
     std::collections::BTreeMap<u16, Vec<u8>>,
     Option<FrameInfo>,
 );
 
-/// Reassembles multi-packet AV frames keyed by (channel, frame_no).
+/// Bounded FIFO reassembler for multi-packet AV frames keyed by `(channel, frame_no)`.
 #[derive(Default)]
 pub struct FrameReassembler {
     frames: std::collections::BTreeMap<(u8, u32), ReassemblyEntry>,
+    order: std::collections::VecDeque<(u8, u32)>,
 }
 
 impl FrameReassembler {
@@ -497,33 +508,66 @@ impl FrameReassembler {
         Self::default()
     }
 
-    /// Add one packet; returns (channel, frame_no, assembled, frameinfo) when complete.
+    /// Whether `(channel, frame_no)` currently has incomplete fragments buffered.
+    #[must_use]
+    pub fn contains_pending(&self, channel: u8, frame_no: u32) -> bool {
+        self.frames.contains_key(&(channel, frame_no))
+    }
+
+    /// Evicts the oldest incomplete frame in FIFO insertion order, returning its key.
+    pub fn evict_oldest(&mut self) -> Option<(u8, u32)> {
+        while let Some(oldest) = self.order.pop_front() {
+            if self.frames.remove(&oldest).is_some() {
+                return Some(oldest);
+            }
+        }
+        None
+    }
+
+    /// Add one packet; returns `(channel, frame_no, assembled, frameinfo)` when complete.
+    ///
+    /// Rejects malformed headers (`pkt_total == 0`, `pkt_total > MAX_PACKETS_PER_FRAME`,
+    /// `pkt_idx >= pkt_total`, or conflicting `pkt_total` for an in-flight frame) without
+    /// growing memory, and evicts the oldest incomplete frame before exceeding
+    /// [`MAX_PENDING_FRAMES`].
     pub fn add(&mut self, info: &AvPacket) -> Option<(u8, u32, Vec<u8>, Option<FrameInfo>)> {
+        if info.pkt_total == 0
+            || info.pkt_total > MAX_PACKETS_PER_FRAME
+            || info.pkt_idx >= info.pkt_total
+        {
+            return None;
+        }
         let key = (info.channel, info.frame_no);
-        let entry = self
-            .frames
-            .entry(key)
-            .or_insert_with(|| (info.pkt_total, Default::default(), None));
+        if !self.frames.contains_key(&key) {
+            while self.frames.len() >= MAX_PENDING_FRAMES {
+                if self.evict_oldest().is_none() {
+                    break;
+                }
+            }
+            self.order.push_back(key);
+            self.frames
+                .insert(key, (info.pkt_total, Default::default(), None));
+        }
+        let entry = self.frames.get_mut(&key)?;
+        if entry.0 != info.pkt_total {
+            return None;
+        }
         entry.1.insert(info.pkt_idx, info.payload.clone());
         if info.frameinfo.is_some() {
             entry.2 = info.frameinfo.clone();
         }
-        let total = if entry.0 == 0 {
-            entry.1.len() as u16
-        } else {
-            entry.0
-        };
-        if entry.1.len() as u16 >= total && (0..total).all(|i| entry.1.contains_key(&i)) {
+        let total = entry.0;
+        if entry.1.len() == usize::from(total) && (0..total).all(|i| entry.1.contains_key(&i)) {
             let mut data = Vec::new();
             for i in 0..total {
                 if let Some(p) = entry.1.get(&i) {
                     data.extend_from_slice(p);
                 }
             }
-            let fi = match self.frames.remove(&key) {
-                Some((_, _, fi)) => fi,
-                None => return None,
-            };
+            let (_, _, fi) = self.frames.remove(&key)?;
+            if let Some(pos) = self.order.iter().position(|k| *k == key) {
+                self.order.remove(pos);
+            }
             return Some((info.channel, info.frame_no, data, fi));
         }
         None
@@ -589,5 +633,51 @@ mod hl_version_tests {
         assert_eq!(&hl[16..], &[1, 2, 3]);
         let (cmd, payload) = (u16::from_le_bytes([hl[4], hl[5]]), &hl[16..]);
         assert_eq!((cmd, payload.len()), (0x284c, 3));
+    }
+
+    #[test]
+    fn build_av_login2_short_slice_never_panics() {
+        let out = build_av_login2(&[]);
+        assert_eq!(out.len(), 21);
+        assert_eq!(u16::from_le_bytes([out[0], out[1]]), MAGIC_AV_LOGIN2);
+        assert_eq!(out[20], 1);
+    }
+
+    #[test]
+    fn frame_reassembler_rejects_invalid_packets_and_bounds_pending_fifo() {
+        let mut r = FrameReassembler::new();
+        let make = |frame_no: u32, pkt_total: u16, pkt_idx: u16, data: &[u8]| AvPacket {
+            channel: CHANNEL_I_VIDEO,
+            ftype: 0x00,
+            pkt_total,
+            pkt_idx,
+            frame_no,
+            payload: data.to_vec(),
+            frameinfo: None,
+            total: 28 + data.len(),
+        };
+        // pkt_total == 0, pkt_idx >= pkt_total, and pkt_total > MAX_PACKETS_PER_FRAME must be ignored.
+        assert!(r.add(&make(1, 0, 0, b"zero")).is_none());
+        assert!(r.add(&make(2, 2, 2, b"oob")).is_none());
+        assert!(
+            r.add(&make(3, MAX_PACKETS_PER_FRAME + 1, 0, b"huge"))
+                .is_none()
+        );
+        assert_eq!(r.pending(), 0);
+
+        // Filling beyond MAX_PENDING_FRAMES evicts the oldest incomplete frames in FIFO order.
+        for fno in 0..(MAX_PENDING_FRAMES as u32 + 10) {
+            assert!(r.add(&make(fno, 2, 0, b"part0")).is_none());
+        }
+        assert_eq!(r.pending(), MAX_PENDING_FRAMES);
+        assert!(!r.contains_pending(CHANNEL_I_VIDEO, 0));
+        assert!(r.contains_pending(CHANNEL_I_VIDEO, 10));
+
+        // Conflicting pkt_total for an existing frame is refused without corrupting it.
+        assert!(r.add(&make(10, 3, 1, b"bad")).is_none());
+        // Completing frame 10 with matching pkt_total succeeds cleanly.
+        let done = r.add(&make(10, 2, 1, b"part1"));
+        assert!(matches!(done, Some((CHANNEL_I_VIDEO, 10, ref buf, None)) if buf == b"part0part1"));
+        assert_eq!(r.pending(), MAX_PENDING_FRAMES - 1);
     }
 }

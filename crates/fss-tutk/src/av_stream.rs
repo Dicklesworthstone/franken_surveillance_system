@@ -23,6 +23,11 @@ use crate::av::{
 pub const STREAM_BUFFER_MAX: usize = 1 << 20;
 /// Compact when the consumed prefix exceeds this many bytes.
 const COMPACT_MIN_HEAD: usize = 64 << 10;
+/// Maximum byte window after the wrapper prefix where an `"HL"` header may begin.
+/// Real CC51 IOCTRL/channel frames place `"HL"` at offset 32..=48; bounding the scan
+/// keeps adversarial `0x000C`/`0x7000`/`0x1000` garbage strictly O(n) and prevents a
+/// spurious magic pair from swallowing future video frames.
+const MAX_HL_HEADER_SCAN: usize = 64;
 
 /// One parsed stream message.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,7 +94,10 @@ impl AvStreamParser {
 
     fn consume(&mut self, n: usize) {
         self.head += n;
-        if self.head >= COMPACT_MIN_HEAD && self.head * 2 >= self.buf.len() {
+        if self.head >= self.buf.len() {
+            self.buf.clear();
+            self.head = 0;
+        } else if self.head >= COMPACT_MIN_HEAD && self.head >= self.buf.len() / 2 {
             self.buf.drain(..self.head);
             self.head = 0;
         }
@@ -102,10 +110,10 @@ impl AvStreamParser {
     /// prefix; a feed that would exceed the hard cap is refused before any
     /// allocation.
     pub fn feed(&mut self, data: &[u8]) -> Result<Vec<StreamMsg>, StreamError> {
-        if self.buffered() + data.len() > STREAM_BUFFER_MAX {
+        if self.buffered().saturating_add(data.len()) > STREAM_BUFFER_MAX {
             // parse what we already hold first; refuse only if still over
             let out = self.drain_complete();
-            if self.buffered() + data.len() > STREAM_BUFFER_MAX {
+            if self.buffered().saturating_add(data.len()) > STREAM_BUFFER_MAX {
                 return Err(StreamError::Overflow);
             }
             self.buf.extend_from_slice(data);
@@ -245,17 +253,21 @@ impl AvStreamParser {
         }
     }
 
-    /// go2rtc FindHL: scan for "HL" from `offset`; total = hl_off + 16 + plen.
+    /// go2rtc FindHL: scan for "HL" within the bounded header window starting at
+    /// `offset`; total = hl_off + 16 + plen.
     fn find_hl(&self, offset: usize) -> Scan {
         let view = self.view();
-        if view.len() < offset + 2 {
+        if view.len() < offset.saturating_add(2) {
             return Scan::Absent;
         }
-        let scan_end = view.len().saturating_sub(15);
+        let max_start = offset.saturating_add(MAX_HL_HEADER_SCAN);
+        let scan_end = view.len().saturating_sub(15).min(max_start);
         for i in offset..scan_end {
             if view[i] == 0x48 && view[i + 1] == 0x4C {
                 let plen = u16::from_le_bytes([view[i + 6], view[i + 7]]) as usize;
-                let total = i + 16 + plen;
+                let Some(total) = i.checked_add(16).and_then(|v| v.checked_add(plen)) else {
+                    return Scan::Absent;
+                };
                 return if view.len() >= total {
                     Scan::Found(i, total)
                 } else {
@@ -266,13 +278,18 @@ impl AvStreamParser {
         Scan::Absent
     }
 
-    /// Could the unscanned tail (positions the 16-byte HL window can't fully
-    /// cover yet) still begin a valid "HL" marker? Only then is waiting
-    /// honest; otherwise the frame is definitively malformed.
+    /// Could the unscanned tail of the bounded header window still begin a valid
+    /// "HL" marker? Only then is waiting honest; once the buffer passes the
+    /// bounded header window, the frame is definitively malformed.
     fn tail_could_start_hl(&self, offset: usize) -> bool {
         let view = self.view();
+        let max_start = offset.saturating_add(MAX_HL_HEADER_SCAN);
         let tail_start = view.len().saturating_sub(15).max(offset);
-        view[tail_start.min(view.len())..].contains(&0x48)
+        if tail_start >= max_start {
+            return false;
+        }
+        let tail_end = view.len().min(max_start);
+        view[tail_start..tail_end].contains(&0x48)
     }
 }
 
@@ -418,6 +435,34 @@ mod tests {
         let over = vec![0xEEu8; STREAM_BUFFER_MAX];
         assert!(matches!(p.feed(&over), Err(StreamError::Overflow)));
         assert_eq!(p.buffered(), before, "refused feed must not grow buffer");
+        Ok(())
+    }
+
+    /// Repeated fake `0x000C` IOCTRL magic pairs without `"HL"` must resync in O(n)
+    /// linear time (never O(n^2) full-buffer scans) and must not stall on trailing `'H'`.
+    #[test]
+    fn repeated_ioctrl_magic_garbage_resyncs_linearly_without_stalling() -> TestResult {
+        let mut p = AvStreamParser::new();
+        let mut wire = Vec::with_capacity(200_088);
+        for _ in 0..100_000 {
+            wire.extend_from_slice(&0x000Cu16.to_le_bytes());
+        }
+        // Pad past the 48-byte IOCTRL minimum with a lone `'H'` (0x48) followed by
+        // non-magic bytes and a real ACK so the final 0x000C cannot wait as a partial prefix.
+        wire.push(0x48);
+        wire.extend(std::iter::repeat_n(0xEEu8, 63));
+        wire.extend_from_slice(&crate::av::build_ack(11, 1, 2, 3, 4));
+
+        let start = std::time::Instant::now();
+        let msgs = p.feed(&wire)?;
+        assert_eq!(msgs.len(), 1);
+        assert!(matches!(msgs[0], StreamMsg::Ack(_)));
+        assert_eq!(p.dropped_bytes(), 200_064);
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(2),
+            "IOCTRL-magic resync took {:?}",
+            start.elapsed()
+        );
         Ok(())
     }
 }

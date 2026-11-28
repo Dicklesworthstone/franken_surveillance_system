@@ -516,6 +516,7 @@ impl RenditionPolicy {
             });
         }
         if self.policy_generation_id.trim().is_empty()
+            || self.policy_generation_id != self.policy_generation_id.trim()
             || self.policy_generation_id.len() > MAX_RENDITION_ID_BYTES
             || self
                 .policy_generation_id
@@ -601,6 +602,7 @@ impl RenditionAuthority {
         }
         if !self.granted
             || self.principal.trim().is_empty()
+            || self.principal != self.principal.trim()
             || self.principal.len() > MAX_RENDITION_ID_BYTES
             || self.principal.bytes().any(|b| b < 0x20 || b == 0x7f)
             || self.contract_basis_digest.algorithm() != DigestAlgorithm::Sha256
@@ -1222,12 +1224,17 @@ impl RenditionEngine {
             || checkpoint.frames_encoded > policy.max_frames_per_lease
             || checkpoint.total_work_units > policy.max_total_work_units
             || checkpoint.frames_encoded != checkpoint.last_sequence
+            || checkpoint.last_evaluated_ns.is_some_and(|ts| ts.0 < 0)
+            || checkpoint
+                .last_receipt_digest
+                .is_some_and(|d| d.is_laboratory() || d.bytes() == [0u8; 32])
             || (checkpoint.last_sequence > 0
                 && (checkpoint.last_evaluated_ns.is_none()
                     || checkpoint.last_receipt_digest.is_none()))
             || (checkpoint.last_sequence == 0
                 && (checkpoint.last_evaluated_ns.is_some()
                     || checkpoint.last_receipt_digest.is_some()
+                    || checkpoint.idempotent_replays > 0
                     || checkpoint.total_output_bytes > 0
                     || checkpoint.total_work_units > 0))
         {
@@ -1349,6 +1356,14 @@ impl RenditionEngine {
                 field: "source_custody_root",
             });
         }
+        if request
+            .source_lineage_digest
+            .is_some_and(|d| d.bytes() == [0u8; 32])
+        {
+            return Err(RenditionError::MalformedInput {
+                field: "source_lineage_digest",
+            });
+        }
         if request.sequence == 0 {
             return Err(RenditionError::MalformedInput { field: "sequence" });
         }
@@ -1463,41 +1478,9 @@ impl RenditionEngine {
             });
         }
 
-        // Enforce FSS-121 registered pressure ladder.
-        let work_class = match (request.lane, request.tier) {
-            (MediaSchedulingLane::Incident, _) => MediaWorkClass::ActiveIncidentVerification,
-            (_, RenditionTier::EvidenceThumbnail | RenditionTier::LiveProxyLow) => {
-                MediaWorkClass::OptionalUiThumbnail
-            }
-            (_, RenditionTier::LiveProxyBalanced) => MediaWorkClass::RoutineAnalysisSampling,
-            (_, RenditionTier::HighDetailStill) => MediaWorkClass::ExpensiveSemanticRefinement,
-        };
-        let mut pressure_res_scale_bps = MEDIA_PRESSURE_BPS_DENOMINATOR;
-        match evaluate_work_admission(
-            &self.pressure_policy,
-            self.active_pressure_rung,
-            request.lane,
-            work_class,
-        ) {
-            WorkAdmissionDecision::RejectUnderPressure { governing_rung, .. } => {
-                self.pressure_refusals = self.pressure_refusals.saturating_add(1);
-                return Err(RenditionError::RejectedUnderPressure {
-                    rung: governing_rung,
-                });
-            }
-            WorkAdmissionDecision::AdmitDegraded {
-                effective_resolution_bps,
-                ..
-            } => {
-                pressure_res_scale_bps = effective_resolution_bps;
-            }
-            WorkAdmissionDecision::AdmitFullFidelity
-            | WorkAdmissionDecision::MustAdmitProtected { .. }
-            | WorkAdmissionDecision::DeferPreservingLocalSpool { .. } => {}
-        }
-
-        // Pre-validate all privacy mask rectangles, optional crop, and effective output pixel
-        // budget BEFORE cloning source pixels so malformed geometry fails closed with zero waste.
+        // Pre-validate all privacy mask rectangles and optional crop BEFORE evaluating pressure
+        // admission or cloning source pixels so malformed geometry never inflates pressure_refusals
+        // or allocates image buffers.
         for rect in &request.privacy_masks {
             if rect.width == 0 || rect.height == 0 {
                 return Err(RenditionError::MalformedInput {
@@ -1538,6 +1521,40 @@ impl RenditionEngine {
                 return Err(RenditionError::MalformedInput { field: "crop" });
             }
         }
+
+        // Enforce FSS-121 registered pressure ladder.
+        let work_class = match (request.lane, request.tier) {
+            (MediaSchedulingLane::Incident, _) => MediaWorkClass::ActiveIncidentVerification,
+            (_, RenditionTier::EvidenceThumbnail | RenditionTier::LiveProxyLow) => {
+                MediaWorkClass::OptionalUiThumbnail
+            }
+            (_, RenditionTier::LiveProxyBalanced) => MediaWorkClass::RoutineAnalysisSampling,
+            (_, RenditionTier::HighDetailStill) => MediaWorkClass::ExpensiveSemanticRefinement,
+        };
+        let mut pressure_res_scale_bps = MEDIA_PRESSURE_BPS_DENOMINATOR;
+        match evaluate_work_admission(
+            &self.pressure_policy,
+            self.active_pressure_rung,
+            request.lane,
+            work_class,
+        ) {
+            WorkAdmissionDecision::RejectUnderPressure { governing_rung, .. } => {
+                self.pressure_refusals = self.pressure_refusals.saturating_add(1);
+                return Err(RenditionError::RejectedUnderPressure {
+                    rung: governing_rung,
+                });
+            }
+            WorkAdmissionDecision::AdmitDegraded {
+                effective_resolution_bps,
+                ..
+            } => {
+                pressure_res_scale_bps = effective_resolution_bps;
+            }
+            WorkAdmissionDecision::AdmitFullFidelity
+            | WorkAdmissionDecision::MustAdmitProtected { .. }
+            | WorkAdmissionDecision::DeferPreservingLocalSpool { .. } => {}
+        }
+
         let (tier_max_w, tier_max_h, _) = request.tier.default_spec();
         let clamped_w = request.target_width.min(tier_max_w);
         let clamped_h = request.target_height.min(tier_max_h);
@@ -2023,17 +2040,70 @@ mod tests {
             Some(RenditionError::CorruptCheckpoint)
         );
 
-        // 4. last_sequence == 0 with non-zero work units (re-sealed).
-        let mut phantom_work = base_cp;
+        // 4. last_sequence == 0 with non-zero work units or idempotent replays (re-sealed).
+        let mut phantom_work = base_cp.clone();
         phantom_work.total_work_units = 42;
         phantom_work.integrity_digest = phantom_work.compute_integrity_digest();
+        assert_eq!(
+            RenditionEngine::restore_from_checkpoint(
+                r_pol.clone(),
+                &MJPEG_CONTRACT,
+                p_pol.clone(),
+                &auth,
+                &phantom_work,
+            )
+            .err(),
+            Some(RenditionError::CorruptCheckpoint)
+        );
+
+        // 5. negative last_evaluated_ns or zero/lab last_receipt_digest (re-sealed).
+        let mut neg_ts = base_cp.clone();
+        neg_ts.frames_encoded = 1;
+        neg_ts.last_sequence = 1;
+        neg_ts.last_evaluated_ns = Some(TimestampNs(-5));
+        neg_ts.last_receipt_digest = Some(ContentDigest::sha256(b"r"));
+        neg_ts.integrity_digest = neg_ts.compute_integrity_digest();
+        assert_eq!(
+            RenditionEngine::restore_from_checkpoint(
+                r_pol.clone(),
+                &MJPEG_CONTRACT,
+                p_pol.clone(),
+                &auth,
+                &neg_ts,
+            )
+            .err(),
+            Some(RenditionError::CorruptCheckpoint)
+        );
+
+        let mut zero_receipt = base_cp.clone();
+        zero_receipt.frames_encoded = 1;
+        zero_receipt.last_sequence = 1;
+        zero_receipt.last_evaluated_ns = Some(TimestampNs(10));
+        zero_receipt.last_receipt_digest =
+            Some(ContentDigest::new(DigestAlgorithm::Sha256, [0u8; 32]));
+        zero_receipt.integrity_digest = zero_receipt.compute_integrity_digest();
+        assert_eq!(
+            RenditionEngine::restore_from_checkpoint(
+                r_pol.clone(),
+                &MJPEG_CONTRACT,
+                p_pol.clone(),
+                &auth,
+                &zero_receipt,
+            )
+            .err(),
+            Some(RenditionError::CorruptCheckpoint)
+        );
+
+        let mut phantom_replay = base_cp;
+        phantom_replay.idempotent_replays = 1;
+        phantom_replay.integrity_digest = phantom_replay.compute_integrity_digest();
         assert_eq!(
             RenditionEngine::restore_from_checkpoint(
                 r_pol,
                 &MJPEG_CONTRACT,
                 p_pol,
                 &auth,
-                &phantom_work,
+                &phantom_replay,
             )
             .err(),
             Some(RenditionError::CorruptCheckpoint)

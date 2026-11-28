@@ -548,11 +548,19 @@ fn fss_055_faults_audio_off_tamper_stale_budget_cancel_crash_restart_quarantine(
         })
     );
 
-    // Whitespace-padded "latest" and blank identifiers/principals must fail closed.
+    // Whitespace-padded identifiers/principals and zero lineage digest must fail closed.
     let mut padded_latest_pol = r_pol.clone();
     padded_latest_pol.policy_generation_id = " latest ".to_owned();
     assert_eq!(
         padded_latest_pol.validate(&MJPEG_CONTRACT, &p_pol),
+        Err(RenditionError::InvalidPolicy {
+            field: "policy_generation_id"
+        })
+    );
+    let mut padded_gen_pol = r_pol.clone();
+    padded_gen_pol.policy_generation_id = " rendition-1 ".to_owned();
+    assert_eq!(
+        padded_gen_pol.validate(&MJPEG_CONTRACT, &p_pol),
         Err(RenditionError::InvalidPolicy {
             field: "policy_generation_id"
         })
@@ -569,6 +577,17 @@ fn fss_055_faults_audio_off_tamper_stale_budget_cancel_crash_restart_quarantine(
         ),
         Err(RenditionError::Unauthorized)
     ));
+    let mut zero_lineage_req = base_req.clone();
+    zero_lineage_req.sequence = 2;
+    zero_lineage_req.evaluated_at_ns = TimestampNs(10_500_000_000);
+    zero_lineage_req.source_lineage_digest =
+        Some(ContentDigest::new(DigestAlgorithm::Sha256, [0u8; 32]));
+    assert_eq!(
+        engine.render_jpeg(&enc_auth, &zero_lineage_req, &|| false),
+        Err(RenditionError::MalformedInput {
+            field: "source_lineage_digest"
+        })
+    );
 
     let mut conflict = base_req.clone();
     conflict.quality = 60;
