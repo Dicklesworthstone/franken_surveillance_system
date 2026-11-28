@@ -32,6 +32,8 @@ pub mod authority;
 pub mod bocpd_regime;
 pub mod budget;
 pub mod cancellation;
+/// Versioned configuration generations, dry-run migrations, rollback, owner-authorized device enrollment, capability grant/revocation, and zero-secret generated examples (`DOC-018`).
+pub mod config_lifecycle;
 /// Native blocking-pool handoff with an explicit completion drain.
 pub mod drained_blocking;
 pub mod effect;

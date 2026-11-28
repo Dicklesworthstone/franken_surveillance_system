@@ -3349,6 +3349,11 @@
       "file": "crates/fss-runtime/src/network_zone.rs",
       "plane": "authority",
       "description": "Canonical non-secret network zone and destination allowlist decision receipt binding AuthorityCx grants, immutable generations, anti-SSRF DNS pinning, compromise containment, and AppendOnlyAuditLog commitments (DOC-007); grants no ambient network access."
+    },
+    "ConfigLifecycleReceipt": {
+      "file": "crates/fss-runtime/src/config_lifecycle.rs",
+      "plane": "authority",
+      "description": "Canonical non-secret configuration generation, dry-run migration, rollback, owner-authorized device enrollment, and capability grant/revocation receipt bound to NetworkZonePolicy and AppendOnlyAuditLog (DOC-018); carries no raw secrets or ambient authority."
     }
   }
 }
