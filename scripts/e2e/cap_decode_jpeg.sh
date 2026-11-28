@@ -74,6 +74,9 @@ def parse_pnm(raw: bytes, exp_w: int, exp_h: int, exp_ch: int) -> bytes:
 
 BROWN_LUMA_SHA256 = "5843ec0250942b9ca4ec0fe68ce80289aa60eaa5d796c6c388a71a59f0438538"
 
+if os.path.islink(man_path):
+    sys.stderr.write(f"symlinked JPEG fixture manifest: {man_path}\n")
+    sys.exit(1)
 if not os.path.isfile(man_path):
     sys.stderr.write(f"missing JPEG fixture manifest: {man_path}\n")
     sys.exit(1)
@@ -86,8 +89,8 @@ except (json.JSONDecodeError, ValueError, OSError) as exc:
 if not isinstance(man, dict):
     sys.stderr.write(f"invalid JPEG fixture manifest root (expected object): {type(man).__name__}\n")
     sys.exit(1)
-if not os.path.isfile(brown_path):
-    sys.stderr.write(f"missing brown_luma_96x96.gray reference: {brown_path}\n")
+if os.path.islink(brown_path) or not os.path.isfile(brown_path):
+    sys.stderr.write(f"missing or symlinked brown_luma_96x96.gray reference: {brown_path}\n")
     sys.exit(1)
 with open(brown_path, "rb") as fh:
     brown_src = fh.read()
@@ -113,7 +116,7 @@ for entry in fixtures:
         sys.stderr.write("malformed JPEG manifest entry\n")
         sys.exit(1)
     name = entry.get("name", "")
-    if not isinstance(name, str) or not name or "/" in name or "\\" in name or name in (".", "..") or name in seen:
+    if not isinstance(name, str) or not name or "\x00" in name or "/" in name or "\\" in name or name in (".", "..") or name in seen:
         sys.stderr.write(f"invalid or duplicate JPEG fixture name: {name!r}\n")
         sys.exit(1)
     seen.add(name)
@@ -126,8 +129,8 @@ for entry in fixtures:
         sys.stderr.write(f"invalid dimensions/channels in manifest for {name}: {(w, h, ch)!r}\n")
         sys.exit(1)
     fix_path = os.path.join(jpeg_dir, name)
-    if not os.path.isfile(fix_path):
-        sys.stderr.write(f"missing JPEG fixture before djpeg decode: {name}\n")
+    if os.path.islink(fix_path) or not os.path.isfile(fix_path):
+        sys.stderr.write(f"missing or symlinked JPEG fixture before djpeg decode: {name}\n")
         sys.exit(1)
     with open(fix_path, "rb") as fh:
         fix_bytes = fh.read()

@@ -268,7 +268,7 @@ esac
         self.assert_summary(summary, verdict="pass", steps=n, passed=n - 1, step_failures=0, failures=[], skipped=[MJPEG_ROSTER[-1]])
 
     def test_partial_roster_fails_closed(self) -> None:
-        proc = self.run_harness(extra_env={"STUB_MODE": "partialroster"})
+        proc = self.run_harness(extra_env={"STUB_MODE": "partialroster", "FSS_EXPECTED_ROSTER": ""})
         self.assertEqual(proc.returncode, 1, "Expected exit 1 on missing roster step")
 
         n = len(MJPEG_ROSTER)

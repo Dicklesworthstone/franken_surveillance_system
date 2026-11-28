@@ -306,7 +306,7 @@ esac
             self.assertEqual(s_no[0]["verdict"], "fail")
             self.assertIn("no_caplog_emitted", s_no[0]["run_failures"])
 
-            proc_partial = self.run_script(script, extra_env={"STUB_MODE": "partialroster"})
+            proc_partial = self.run_script(script, extra_env={"STUB_MODE": "partialroster", "FSS_EXPECTED_ROSTER": ""})
             self.assertNotEqual(proc_partial.returncode, 0, f"{suite} partial roster must fail closed")
             _, recs_partial = self.read_latest_log(suite)
             s_partial = self.summaries(recs_partial)
@@ -492,6 +492,43 @@ sys.stdout.buffer.write(f"{{magic.decode()}}\\n{{w}} {{h}}\\n255\\n".encode("asc
                 combined_stderr = " ".join(r.get("stderr_excerpt", "") for r in recs_bad)
                 self.assertIn(expected_msg, combined_stderr)
                 self.assertNotIn("Traceback", combined_stderr)
+
+        # Symlinked JPEG fixture and NUL-byte fixture name must fail closed cleanly in both scripts.
+        sym_media = self._copy_media_fixtures("bad_media_symlink")
+        outside = self.tmp_path / "outside_jpeg.jpg"
+        target_jpg = sym_media / "jpeg/brown_luma_q100.jpg"
+        shutil.copy2(target_jpg, outside)
+        target_jpg.unlink()
+        target_jpg.symlink_to(outside)
+        for script_path, suite_name in (
+            (SCRIPT_FIXTURES, "cap_fixtures_jpeg"),
+            (SCRIPT_DECODE, "cap_decode_jpeg"),
+        ):
+            proc_sym = self.run_script(
+                script_path,
+                extra_env={"STUB_MODE": "pass", "FSS_E2E_FIXTURE_MEDIA_DIR": str(sym_media)},
+            )
+            self.assertNotEqual(proc_sym.returncode, 0, f"symlinked JPEG must fail closed in {suite_name}")
+            _, recs_sym = self.read_latest_log(suite_name)
+            self.assertEqual(self.summaries(recs_sym)[0]["verdict"], "fail")
+            self.assertIn("missing or symlinked", " ".join(r.get("stderr_excerpt", "") for r in recs_sym))
+
+        nul_media = self._copy_media_fixtures("bad_media_nul")
+        man_path = nul_media / "jpeg/fixture_manifest.json"
+        man_obj = json.loads(man_path.read_text(encoding="utf-8"))
+        man_obj["fixtures"][0]["name"] = "gray_16x16_flat.jpg\x00"
+        man_path.write_text(json.dumps(man_obj), encoding="utf-8")
+        proc_nul = self.run_script(
+            SCRIPT_FIXTURES,
+            args=["--only", "jpeg_manifest_verify"],
+            extra_env={"STUB_MODE": "pass", "FSS_E2E_FIXTURE_MEDIA_DIR": str(nul_media)},
+        )
+        self.assertNotEqual(proc_nul.returncode, 0, "NUL-byte fixture name must fail closed")
+        _, recs_nul = self.read_latest_log("cap_fixtures_jpeg")
+        self.assertEqual(self.summaries(recs_nul)[0]["verdict"], "fail")
+        combined_nul = " ".join(r.get("stderr_excerpt", "") for r in recs_nul)
+        self.assertIn("invalid or duplicate JPEG fixture name", combined_nul)
+        self.assertNotIn("Traceback", combined_nul)
 
 
 if __name__ == "__main__":

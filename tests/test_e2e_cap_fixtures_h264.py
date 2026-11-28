@@ -212,6 +212,16 @@ esac
                 '{"schema":"fss.media_fixture.manifest.v1","fixtures":[{"name":"../rtp/clean.rtp"}]}\n',
                 "unsafe fixture name",
             ),
+            (
+                "nul_byte",
+                '{"schema":"fss.media_fixture.manifest.v1","fixtures":[{"name":"clean.264\\u0000"}]}\n',
+                "unsafe fixture name",
+            ),
+            (
+                "duplicate_name",
+                '{"schema":"fss.media_fixture.manifest.v1","fixtures":[{"name":"clean.264"},{"name":"clean.264"}]}\n',
+                "duplicate fixture name",
+            ),
         ):
             media_copy = self._copy_media_fixtures(f"bad_manifest_{label}")
             (media_copy / "h264/fixture_manifest.json").write_text(payload, encoding="utf-8")
@@ -228,6 +238,36 @@ esac
             self.assertIn(expected_msg, combined_stderr)
             self.assertNotIn("Traceback", combined_stderr)
 
+        # Symlinked fixture and byte_len mismatch must both fail closed without traceback.
+        sym_media = self._copy_media_fixtures("bad_manifest_symlink")
+        outside = self.tmp_path / "outside_h264.264"
+        clean_path = sym_media / "h264/clean.264"
+        shutil.copy2(clean_path, outside)
+        clean_path.unlink()
+        clean_path.symlink_to(outside)
+        proc_sym = self.run_harness(
+            args=["--only", "clean_264"],
+            extra_env={"STUB_MODE": "pass", "FSS_E2E_FIXTURE_MEDIA_DIR": str(sym_media)},
+        )
+        self.assertNotEqual(proc_sym.returncode, 0, "symlinked fixture must fail closed")
+        recs_sym = self.read_latest_log_records()
+        self.assertEqual(self.summaries(recs_sym)[0]["verdict"], "fail")
+        self.assertIn("absent or symlinked", " ".join(r.get("stderr_excerpt", "") for r in recs_sym))
+
+        len_media = self._copy_media_fixtures("bad_manifest_bytelen")
+        man_path = len_media / "h264/fixture_manifest.json"
+        man = json.loads(man_path.read_text(encoding="utf-8"))
+        man["fixtures"][0]["byte_len"] = man["fixtures"][0]["byte_len"] + 1
+        man_path.write_text(json.dumps(man), encoding="utf-8")
+        proc_len = self.run_harness(
+            args=["--only", "clean_264"],
+            extra_env={"STUB_MODE": "pass", "FSS_E2E_FIXTURE_MEDIA_DIR": str(len_media)},
+        )
+        self.assertNotEqual(proc_len.returncode, 0, "byte_len mismatch must fail closed")
+        recs_len = self.read_latest_log_records()
+        self.assertEqual(self.summaries(recs_len)[0]["verdict"], "fail")
+        self.assertIn("byte_len mismatch", " ".join(r.get("stderr_excerpt", "") for r in recs_len))
+
     def test_red_cargo_step_fails_closed(self) -> None:
         proc = self.run_harness(extra_env={"STUB_MODE": "failverdict"})
         self.assertNotEqual(proc.returncode, 0)
@@ -238,7 +278,7 @@ esac
         self.assertTrue(any("media_fixture_h264_" in f for f in summaries[0]["failures"]))
 
     def test_partial_roster_fails_closed(self) -> None:
-        proc = self.run_harness(extra_env={"STUB_MODE": "partialroster"})
+        proc = self.run_harness(extra_env={"STUB_MODE": "partialroster", "FSS_EXPECTED_ROSTER": ""})
         self.assertNotEqual(proc.returncode, 0, "partial CAPLOG roster must fail closed")
         records = self.read_latest_log_records()
         summaries = self.summaries(records)

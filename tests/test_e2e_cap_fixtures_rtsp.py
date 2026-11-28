@@ -236,6 +236,26 @@ esac
                 "IPv6 literal found",
             ),
             (
+                "ipv4_trailing_dot",
+                b"Server: connected to 192.168.1.10.\r\n",
+                "IPv4 literal found",
+            ),
+            (
+                "ipv6_multi_colon_prefix",
+                b"a=sdp:host:2001:db8::1\r\n",
+                "IPv6 literal found",
+            ),
+            (
+                "ipv6_trailing_colon",
+                b"Host: 2001:db8::1:\r\n",
+                "IPv6 literal found",
+            ),
+            (
+                "ipv6_eight_group_port",
+                b"a=addr:2001:db8:0:0:0:0:0:1:554\r\n",
+                "IPv6 literal found",
+            ),
+            (
                 "ipv4_mixed_binary_record",
                 b"\xff\xfe\x80\x60DESCRIBE rtsp://192.168.1.10/s RTSP/1.0\r\nCSeq: 1\r\n\r\n",
                 "IPv4 literal found",
@@ -271,6 +291,25 @@ esac
             self.assertIn(expected_err, combined_stderr)
             self.assertNotIn("Traceback", combined_stderr)
 
+        # Benign Rust `::` module paths and 5-segment dotted OIDs must not false-positive.
+        benign_media = self._copy_media_fixtures("guard_benign")
+        benign_payload = b"User-Agent: fss_reference::media::rtsp OID/1.2.3.4.5 Date: 00:00:00\r\n"
+        benign_data = build_transcript([(0, 0, benign_payload)])
+        (benign_media / "rtsp/auth_required.transcript").write_bytes(benign_data)
+        man_path = benign_media / "rtsp/fixture_manifest.json"
+        man = json.loads(man_path.read_text(encoding="utf-8"))
+        for entry in man["fixtures"]:
+            if entry["name"] == "auth_required.transcript":
+                entry["sha256"] = hashlib.sha256(benign_data).hexdigest()
+                entry["byte_len"] = len(benign_data)
+                entry["record_count"] = 1
+        man_path.write_text(json.dumps(man), encoding="utf-8")
+        proc_ok = self.run_harness(
+            args=["--only", "fixture_auth_required"],
+            extra_env={"STUB_MODE": "pass", "FSS_E2E_FIXTURE_MEDIA_DIR": str(benign_media)},
+        )
+        self.assertEqual(proc_ok.returncode, 0, proc_ok.stderr)
+
     def test_malformed_manifests_fail_closed_without_traceback(self) -> None:
         for label, payload, expected_msg in (
             ("non_object", "[]\n", "expected object"),
@@ -280,6 +319,16 @@ esac
                 "path_traversal",
                 '{"schema":"fss.media_fixture.manifest.v1","fixtures":[{"name":"../h264/clean.264"}]}\n',
                 "unsafe fixture name",
+            ),
+            (
+                "nul_byte",
+                '{"schema":"fss.media_fixture.manifest.v1","fixtures":[{"name":"clean.transcript\\u0000"}]}\n',
+                "unsafe fixture name",
+            ),
+            (
+                "duplicate_name",
+                '{"schema":"fss.media_fixture.manifest.v1","fixtures":[{"name":"clean.transcript"},{"name":"clean.transcript"}]}\n',
+                "duplicate fixture name",
             ),
         ):
             media_copy = self._copy_media_fixtures(f"manifest_{label}")
@@ -295,6 +344,22 @@ esac
             self.assertIn(expected_msg, combined_stderr)
             self.assertNotIn("Traceback", combined_stderr)
 
+        # Symlinked fixture file must fail closed without following links outside the fixture dir.
+        sym_media = self._copy_media_fixtures("manifest_symlink_fixture")
+        outside = self.tmp_path / "outside_rtsp.transcript"
+        clean_path = sym_media / "rtsp/clean.transcript"
+        shutil.copy2(clean_path, outside)
+        clean_path.unlink()
+        clean_path.symlink_to(outside)
+        proc_sym = self.run_harness(
+            args=["--only", "fixture_clean"],
+            extra_env={"STUB_MODE": "pass", "FSS_E2E_FIXTURE_MEDIA_DIR": str(sym_media)},
+        )
+        self.assertNotEqual(proc_sym.returncode, 0, "symlinked fixture must fail closed")
+        recs_sym = self.read_latest_log_records()
+        self.assertEqual(self.summaries(recs_sym)[0]["verdict"], "fail")
+        self.assertIn("absent or symlinked", " ".join(r.get("stderr_excerpt", "") for r in recs_sym))
+
     def test_red_cargo_partial_roster_and_nocaplog_fail_closed(self) -> None:
         proc_fail = self.run_harness(extra_env={"STUB_MODE": "failverdict"})
         self.assertNotEqual(proc_fail.returncode, 0)
@@ -306,7 +371,7 @@ esac
         recs_no = self.read_latest_log_records()
         self.assertIn("no_caplog_emitted", self.summaries(recs_no)[0]["run_failures"])
 
-        proc_partial = self.run_harness(extra_env={"STUB_MODE": "partialroster"})
+        proc_partial = self.run_harness(extra_env={"STUB_MODE": "partialroster", "FSS_EXPECTED_ROSTER": ""})
         self.assertNotEqual(proc_partial.returncode, 0)
         recs_partial = self.read_latest_log_records()
         self.assertEqual(self.summaries(recs_partial)[0]["verdict"], "fail")

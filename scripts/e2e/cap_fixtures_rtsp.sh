@@ -45,8 +45,8 @@ def unique_keys(pairs):
         fields[key] = value
     return fields
 
-if not os.path.isfile(man_path):
-    sys.stderr.write(f"missing RTSP fixture manifest: {man_path}\n")
+if os.path.islink(man_path) or not os.path.isfile(man_path):
+    sys.stderr.write(f"missing or symlinked RTSP fixture manifest: {man_path}\n")
     sys.exit(1)
 
 try:
@@ -69,6 +69,7 @@ if not isinstance(fixtures, list):
     sys.stderr.write("invalid RTSP fixture manifest: fixtures must be a list\n")
     sys.exit(1)
 
+seen_names = set()
 for item in fixtures:
     if not isinstance(item, dict):
         sys.stderr.write("invalid RTSP fixture manifest: non-object fixture entry\n")
@@ -77,14 +78,20 @@ for item in fixtures:
     if (
         not isinstance(item_name, str)
         or not item_name
+        or "\x00" in item_name
         or "/" in item_name
         or "\\" in item_name
         or item_name in (".", "..")
     ):
         sys.stderr.write(f"invalid RTSP fixture manifest: unsafe fixture name {item_name!r}\n")
         sys.exit(1)
-    if not os.path.isfile(os.path.join(rtsp_dir, item_name)):
-        sys.stderr.write(f"RTSP fixture manifest lists absent file: {item_name}\n")
+    if item_name in seen_names:
+        sys.stderr.write(f"invalid RTSP fixture manifest: duplicate fixture name {item_name!r}\n")
+        sys.exit(1)
+    seen_names.add(item_name)
+    item_path = os.path.join(rtsp_dir, item_name)
+    if os.path.islink(item_path) or not os.path.isfile(item_path):
+        sys.stderr.write(f"RTSP fixture manifest lists absent or symlinked file: {item_name}\n")
         sys.exit(1)
 
 entries = [e for e in fixtures if e.get("name") == fname]
@@ -93,8 +100,8 @@ if len(entries) != 1:
     sys.exit(1)
 
 entry = entries[0]
-if not os.path.isfile(fix_path):
-    sys.stderr.write(f"missing RTSP fixture file: {fix_path}\n")
+if os.path.islink(fix_path) or not os.path.isfile(fix_path):
+    sys.stderr.write(f"missing or symlinked RTSP fixture file: {fix_path}\n")
     sys.exit(1)
 
 with open(fix_path, "rb") as f:
@@ -126,11 +133,21 @@ def is_ipv6_token(candidate: str) -> bool:
     cand = candidate.split("%", 1)[0].strip(".")
     if cand.count(":") < 2:
         return False
-    try:
-        ipaddress.IPv6Address(cand)
-        return True
-    except ValueError:
-        return False
+    candidates = [cand]
+    if cand.endswith(":") and not cand.endswith("::"):
+        candidates.append(cand[:-1])
+    last_colon = cand.rfind(":")
+    if last_colon > 0 and cand.count(":") == 8 and cand[last_colon + 1 :].isdigit():
+        candidates.append(cand[:last_colon])
+    for item in candidates:
+        if item.count(":") < 2:
+            continue
+        try:
+            ipaddress.IPv6Address(item)
+            return True
+        except ValueError:
+            continue
+    return False
 
 bracket_re = re.compile(r"\[([^\[\]\s]+)\]")
 token_re = re.compile(r"[A-Za-z0-9_:.%]+")
@@ -145,18 +162,22 @@ def contains_ipv6_literal(text: str) -> bool:
             continue
         if is_ipv6_token(tok):
             return True
-        # Handle single-colon key:ipv6 prefixes (e.g. a=x:2001:db8::1 or a=x:::1) without splitting `::` paths.
-        colon_idx = tok.find(":")
-        if colon_idx > 0 and colon_idx + 1 < len(tok) and (
-            tok[colon_idx + 1] != ":" or tok[colon_idx + 1 : colon_idx + 3] == "::"
-        ):
-            if is_ipv6_token(tok[colon_idx + 1 :]):
-                return True
+        # Walk every single-colon prefix boundary (e.g. a=x:2001:db8::1, sdp:host:2001:db8::1, a=x:::1)
+        # without splitting Rust `::` module paths.
+        idx = tok.find(":")
+        while idx > 0 and idx + 1 < len(tok):
+            prev_is_colon = tok[idx - 1] == ":"
+            next_is_colon = tok[idx + 1] == ":"
+            next_is_double = tok[idx + 1 : idx + 3] == "::"
+            if not prev_is_colon and (not next_is_colon or next_is_double):
+                if is_ipv6_token(tok[idx + 1 :]):
+                    return True
+            idx = tok.find(":", idx + 1)
     return False
 
 pos = len(magic)
 rec_count = 0
-ipv4_re = re.compile(r"(?<![A-Za-z0-9.])(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}(?![A-Za-z0-9.])")
+ipv4_re = re.compile(r"(?<![A-Za-z0-9.])(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}(?![A-Za-z0-9]|\.[A-Za-z0-9])")
 while pos < len(data):
     if pos + 9 > len(data):
         sys.stderr.write(f"truncated record header in {fname} at {pos}\n")

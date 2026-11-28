@@ -340,7 +340,7 @@ esac
         self.assertIn(f"{ANNEXB_ROSTER[0]}:duplicate_step", summary["failures"])
 
     def test_missing_from_roster_fails(self) -> None:
-        proc = self.run_harness(extra_env={"STUB_MODE": "missing_from_roster"})
+        proc = self.run_harness(extra_env={"STUB_MODE": "missing_from_roster", "FSS_EXPECTED_ROSTER": ""})
         self.assertEqual(proc.returncode, 1, "Expected exit 1 on step missing from roster")
 
         records = self.read_latest_log_records()

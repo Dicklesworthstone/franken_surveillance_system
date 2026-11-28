@@ -118,15 +118,30 @@ ROSTERS: dict[str, tuple[str, ...]] = {
 }
 TOTAL_STEPS = sum(len(v) for v in ROSTERS.values())
 
-# The stub emits exact roster CAPLOG records for the --test target it was asked to run.
-STUB = r"""#!/usr/bin/env bash
+# The stub emits exact roster CAPLOG records for the --test target it was asked to run,
+# independent of FSS_EXPECTED_ROSTER (simulating the real Rust binaries so ambient env
+# overrides or dropped script rosters are genuinely caught).
+def _render_target_cases() -> str:
+    blocks = []
+    for target, steps in ROSTERS.items():
+        quoted = " ".join(f'"{s}"' for s in steps)
+        blocks.append(f'  {target}) STEPS=({quoted}) ;;')
+    return "\n".join(blocks)
+
+
+STUB = (
+    r"""#!/usr/bin/env bash
 echo "$@" >> "@CALLS@"
 T=unknown; prev=""
 for arg in "$@"; do
   if [[ "$prev" == "--test" ]]; then T="$arg"; fi
   prev="$arg"
 done
-IFS=',' read -r -a STEPS <<< "${FSS_EXPECTED_ROSTER:-}"
+STEPS=()
+case "$T" in
+@TARGET_CASES@
+  *) echo "unknown test target: $T" >&2; exit 2 ;;
+esac
 pass_line() {
   printf 'CAPLOG {"step":"%s","verdict":"pass","exit":0,"duration_ms":1,"expected":{"count":%s},"observed":{"count":%s}}\n' "$1" "$2" "$2"
 }
@@ -186,7 +201,8 @@ case "${STUB_MODE:-pass}" in
     emit_all_pass
     exit 0 ;;
 esac
-"""
+""".replace("@TARGET_CASES@", _render_target_cases())
+)
 
 
 class TestE2eCapInspect(unittest.TestCase):
@@ -212,7 +228,12 @@ class TestE2eCapInspect(unittest.TestCase):
     def tearDown(self) -> None:
         self.tmp_dir.cleanup()
 
-    def run_harness(self, args: list[str] | None = None, mode: str | None = None) -> subprocess.CompletedProcess:
+    def run_harness(
+        self,
+        args: list[str] | None = None,
+        mode: str | None = None,
+        extra_env: dict[str, str] | None = None,
+    ) -> subprocess.CompletedProcess:
         env = dict(os.environ)
         env["PATH"] = f"{self.bin_dir}:{env.get('PATH', '')}"
         env["FSS_E2E_LOG_DIR"] = str(self.log_dir)
@@ -220,6 +241,8 @@ class TestE2eCapInspect(unittest.TestCase):
         env["TMPDIR"] = str(self.tmpdir_env)
         if mode is not None:
             env["STUB_MODE"] = mode
+        if extra_env:
+            env.update(extra_env)
         proc = subprocess.run(
             ["bash", str(SCRIPT), *(args or [])],
             cwd=str(ROOT),
@@ -291,7 +314,7 @@ class TestE2eCapInspect(unittest.TestCase):
         )
 
     def test_partial_roster_fails_closed(self) -> None:
-        proc = self.run_harness(mode="partialroster")
+        proc = self.run_harness(mode="partialroster", extra_env={"FSS_EXPECTED_ROSTER": ""})
         self.assertEqual(proc.returncode, 1)
         records = self.records()
         summary = records[-1]

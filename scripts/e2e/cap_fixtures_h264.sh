@@ -85,8 +85,8 @@ rel_man, rel_path, fname = step_map[step]
 man_path = os.path.join(media_dir, rel_man)
 fix_path = os.path.join(media_dir, rel_path)
 
-if not os.path.isfile(man_path):
-    sys.stderr.write(f"Error: manifest file not found: {rel_man}\n")
+if os.path.islink(man_path) or not os.path.isfile(man_path):
+    sys.stderr.write(f"Error: manifest file missing or symlinked: {rel_man}\n")
     sys.exit(1)
 
 def unique_keys(pairs):
@@ -120,7 +120,8 @@ if not isinstance(fixtures, list):
 
 man_dir = os.path.dirname(man_path)
 
-# Verify every fixture listed in manifest exists on disk
+# Verify every fixture listed in manifest is unique, safe, and a real non-symlink file on disk
+seen_names = set()
 for fix_entry in fixtures:
     if not isinstance(fix_entry, dict):
         sys.stderr.write(f"Error: non-object fixture entry in {rel_man}\n")
@@ -129,15 +130,20 @@ for fix_entry in fixtures:
     if (
         not isinstance(name, str)
         or not name
+        or "\x00" in name
         or "/" in name
         or "\\" in name
         or name in (".", "..")
     ):
         sys.stderr.write(f"Error: unsafe fixture name in {rel_man}: {name!r}\n")
         sys.exit(1)
+    if name in seen_names:
+        sys.stderr.write(f"Error: duplicate fixture name in {rel_man}: {name!r}\n")
+        sys.exit(1)
+    seen_names.add(name)
     target = os.path.join(man_dir, name)
-    if not os.path.isfile(target):
-        sys.stderr.write(f"Error: manifest {rel_man} lists absent file: {name}\n")
+    if os.path.islink(target) or not os.path.isfile(target):
+        sys.stderr.write(f"Error: manifest {rel_man} lists absent or symlinked file: {name}\n")
         sys.exit(1)
 
 # Find entry for this fixture
@@ -151,8 +157,13 @@ if not isinstance(expected_sha, str) or not expected_sha:
     sys.stderr.write(f"Error: missing sha256 for {fname} in manifest\n")
     sys.exit(1)
 
-if not os.path.isfile(fix_path):
-    sys.stderr.write(f"Error: fixture file not found: {rel_path}\n")
+expected_len = entries[0].get("byte_len")
+if isinstance(expected_len, bool) or not isinstance(expected_len, int) or expected_len <= 0:
+    sys.stderr.write(f"Error: invalid byte_len for {fname} in manifest: {expected_len!r}\n")
+    sys.exit(1)
+
+if os.path.islink(fix_path) or not os.path.isfile(fix_path):
+    sys.stderr.write(f"Error: fixture file missing or symlinked: {rel_path}\n")
     sys.exit(1)
 
 if os.path.getsize(fix_path) == 0:
@@ -161,6 +172,10 @@ if os.path.getsize(fix_path) == 0:
 
 with open(fix_path, "rb") as f:
     data = f.read()
+
+if len(data) != expected_len:
+    sys.stderr.write(f"Error: byte_len mismatch for {rel_path}: expected {expected_len}, got {len(data)}\n")
+    sys.exit(1)
 
 actual_sha = hashlib.sha256(data).hexdigest()
 if actual_sha != expected_sha:

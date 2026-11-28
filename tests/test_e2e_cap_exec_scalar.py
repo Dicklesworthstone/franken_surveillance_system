@@ -246,7 +246,7 @@ esac
         self.assertEqual(json.loads(summary["skipped"][0]["reason"]), {"r": "skip"})
 
     def test_partial_roster_fails_closed(self) -> None:
-        proc = self.run_harness(extra_env={"STUB_MODE": "partialroster"})
+        proc = self.run_harness(extra_env={"STUB_MODE": "partialroster", "FSS_EXPECTED_ROSTER": ""})
         self.assertEqual(proc.returncode, 1, "Expected exit 1 on missing roster step")
 
         records = self.read_latest_log_records()
