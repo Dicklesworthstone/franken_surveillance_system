@@ -592,7 +592,7 @@ fn doc_050_packet_flood_fairness_pressure_shed_and_packet_batch_authority_isolat
             .map(|r| &r.disposition),
         Some(RouteDisposition::Admitted { .. })
     ));
-    fabric.update_routes(critical_routes);
+    fabric.update_routes(critical_routes)?;
 
     let shed_err = fabric.publish_packet(
         PacketSubmission {
@@ -973,5 +973,450 @@ fn doc_050_production_vs_lab_equivalence_and_multi_seed_authority_invariance() -
         assert_eq!(seq_other, seq_42_a);
         assert_eq!(auth_other, auth_42_a);
     }
+
+    // 3. Direct production-style non-lab dequeue loop executes the exact same workload and
+    //    produces 100% IDENTICAL Authority commit sequence (`INT-AS-001` Gate #1)!
+    {
+        let (mut cx, mut tree, mut leases) =
+            open_root_authority("region:doc050:prod-equiv", all_reference_caps())?;
+        let reg = SubjectSchemaRegistry::reference_fss_v1()?;
+        let routes = RouteCompiler::compile(
+            &reg,
+            &route_context(
+                cx.grants(),
+                ResourcePressure::Nominal,
+                DataLocality::LocalProcess,
+                DeploymentProfile::HomeSingleHost,
+            ),
+        );
+        let mut fabric = SemanticSubjectFabric::open(
+            &cx,
+            &tree,
+            reg,
+            routes,
+            QueueBounds::default(),
+            FairnessWeights::default(),
+        )?;
+        let lease = leases.acquire(
+            "alert:lab",
+            cx.region().as_str(),
+            Some(500_000),
+            TimestampNs(1_000),
+        )?;
+        for idx in 1..=5_u64 {
+            fabric.publish_packet(
+                PacketSubmission {
+                    subject: SubjectName::parse("fss.site.home.sensor.cam1.thumbnail.g1")?,
+                    source_key: format!("thumb:{idx}"),
+                    sequence: 1,
+                    object_digests: vec![ContentDigest::sha256(format!("th-{idx}").as_bytes())],
+                    provenance: "source:thumb".to_owned(),
+                    budget: BudgetVector::ZERO,
+                    created_at: TimestampNs(1_100 + i128::from(idx)),
+                    deadline: None,
+                    atp_manifest: None,
+                },
+                TimestampNs(1_100 + i128::from(idx)),
+            )?;
+            let atp = AtpObjectGraphManifest::new(
+                ContentDigest::sha256(format!("m-{idx}").as_bytes()),
+                ContentDigest::sha256(format!("r-{idx}").as_bytes()),
+                vec![ContentDigest::sha256(format!("c-{idx}").as_bytes())],
+                2,
+                true,
+                true,
+            )?;
+            fabric.publish_packet(
+                PacketSubmission {
+                    subject: SubjectName::parse(format!("fss.site.home.archive.r{idx}.graph"))?,
+                    source_key: format!("atp:{idx}"),
+                    sequence: idx,
+                    object_digests: vec![ContentDigest::sha256(format!("r-{idx}").as_bytes())],
+                    provenance: "custody:atp".to_owned(),
+                    budget: BudgetVector::ZERO,
+                    created_at: TimestampNs(1_200 + i128::from(idx)),
+                    deadline: None,
+                    atp_manifest: Some(atp),
+                },
+                TimestampNs(1_200 + i128::from(idx)),
+            )?;
+            fabric.publish_reasoning(
+                ReasoningSubmission {
+                    subject: SubjectName::parse("fss.site.home.graph.cov.delta")?,
+                    delivery_key: format!("r:{idx}"),
+                    evidence_anchor_root: ContentDigest::sha256(b"anchor:lab"),
+                    generation_id: "graph-gen:lab-v1".to_owned(),
+                    payload_digest: ContentDigest::sha256(format!("g-{idx}").as_bytes()),
+                    budget: BudgetVector::ZERO,
+                    created_at: TimestampNs(1_300 + i128::from(idx)),
+                    deadline: None,
+                },
+                TimestampNs(1_300 + i128::from(idx)),
+            )?;
+        }
+        for idx in 1..=4_u64 {
+            fabric.publish_authority(
+                &mut cx,
+                &mut tree,
+                &mut leases,
+                AuthoritySubmission {
+                    subject: SubjectName::parse(format!(
+                        "fss.site.home.incident.lab{idx}.obligation"
+                    ))?,
+                    operation_id: OperationId::parse(format!("op:lab:{idx}"))?,
+                    idempotency_key: IdempotencyKey::parse(format!("idem:lab:{idx}"))?,
+                    resource: "alert:lab".to_owned(),
+                    fence: lease.fence,
+                    terminal_predicate: "lab authority settlement".to_owned(),
+                    payload_digest: ContentDigest::sha256(format!("auth-lab-{idx}").as_bytes()),
+                    budget: BudgetVector::builder().bytes(128).build()?,
+                    created_at: TimestampNs(1_400 + i128::from(idx)),
+                    deadline: None,
+                },
+                TimestampNs(1_400 + i128::from(idx)),
+            )?;
+        }
+        let mut prod_auth_seq = Vec::new();
+        let mut t = 2_000_i128;
+        while let Some(msg) = fabric.dequeue_next(TimestampNs(t)) {
+            t += 500;
+            match msg {
+                DispatchedMessage::Packet { .. } => {}
+                DispatchedMessage::Reasoning { fabric_seq, .. } => {
+                    fabric.ack_durable(fabric_seq)?;
+                }
+                DispatchedMessage::Authority {
+                    fabric_seq,
+                    authority_order_seq,
+                    schema_id,
+                    obligation_id,
+                    submission,
+                    ..
+                } => {
+                    prod_auth_seq.push((schema_id, authority_order_seq, submission.payload_digest));
+                    if let Some(ob_id) = obligation_id {
+                        fabric.settle_authority_obligation(
+                            &cx,
+                            &mut tree,
+                            fabric_seq,
+                            &ob_id,
+                            ObligationTerminal::Completed,
+                            Some(submission.payload_digest),
+                            None,
+                        )?;
+                    }
+                }
+            }
+        }
+        assert_eq!(prod_auth_seq, seq_42_a);
+        fabric.request_drain(&cx, &mut tree, TimestampNs(t + 100))?;
+        let _ = fabric.finalize(&cx, &mut tree, TimestampNs(t + 200))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn doc_050_fresh_eyes_hardening_regression_contract() -> TestResult {
+    let (mut cx, mut tree, mut leases) =
+        open_root_authority("region:doc050:hardening", all_reference_caps())?;
+    let reg = SubjectSchemaRegistry::reference_fss_v1()?;
+
+    // 1. `allowed_sensors` MUST affect `route_table_digest`!
+    let ctx_a = route_context(
+        cx.grants(),
+        ResourcePressure::Nominal,
+        DataLocality::SiteHub,
+        DeploymentProfile::HomeSingleHost,
+    );
+    let mut ctx_b = ctx_a.clone();
+    ctx_b.allowed_sensors = Some(BTreeSet::from(["cam1".to_owned()]));
+    let routes_a = RouteCompiler::compile(&reg, &ctx_a);
+    let routes_b = RouteCompiler::compile(&reg, &ctx_b);
+    assert_ne!(
+        routes_a.receipt().route_table_digest,
+        routes_b.receipt().route_table_digest
+    );
+
+    // 2. RouteTable compiled from a DIFFERENT registry generation is refused at open & update_routes!
+    let mut reg_other = SubjectSchemaRegistry::reference_fss_v1()?;
+    reg_other.register(SubjectSchema {
+        schema_id: "SUBJ-006.extra.v1".to_owned(),
+        family: SubjectFamily::Proof,
+        version: 1,
+        pattern: SubjectSchema::parse_pattern("fss.site.<site>.extra.<id>")?,
+        plane: FabricPlane::Authority,
+        service_class: ServiceClass::DurableAtLeastOnce,
+        required_grant: RuntimeGrant::ObjectPublish,
+        privacy_zone: PrivacyZone::Metadata,
+        requires_lease_fence: false,
+        terminal_or_coverage_critical: true,
+        allows_archive_locality: false,
+        status: SubjectSchemaStatus::Active,
+    })?;
+    let stale_routes = RouteCompiler::compile(&reg_other, &ctx_a);
+    assert!(matches!(
+        SemanticSubjectFabric::open(
+            &cx,
+            &tree,
+            reg.clone(),
+            stale_routes.clone(),
+            QueueBounds::default(),
+            FairnessWeights::default(),
+        ),
+        Err(SubjectError::RouteTableRegistryMismatch { .. })
+    ));
+
+    // Duplicate parameter name in schema pattern fails closed!
+    let dup_param = SubjectSchema {
+        schema_id: "SUBJ-DUP-001".to_owned(),
+        family: SubjectFamily::EvidenceDelta,
+        version: 1,
+        pattern: SubjectSchema::parse_pattern("fss.site.<site>.<site>")?,
+        plane: FabricPlane::Packet,
+        service_class: ServiceClass::EphemeralLatest,
+        required_grant: RuntimeGrant::ObserveStatus,
+        privacy_zone: PrivacyZone::Metadata,
+        requires_lease_fence: false,
+        terminal_or_coverage_critical: false,
+        allows_archive_locality: false,
+        status: SubjectSchemaStatus::Active,
+    };
+    assert!(matches!(
+        reg_other.register(dup_param),
+        Err(SubjectError::InvalidSchema { .. })
+    ));
+
+    let mut fabric = SemanticSubjectFabric::open(
+        &cx,
+        &tree,
+        reg,
+        routes_a,
+        QueueBounds {
+            ephemeral_latest: 4,
+            ordered_telemetry: 4,
+            verified_object_graph: 4,
+            reasoning_durable: 4,
+            authority_durable: 4,
+            authority_obligated: 4,
+            max_durable_attempts: 3,
+        },
+        FairnessWeights::default(),
+    )?;
+    assert!(matches!(
+        fabric.update_routes(stale_routes),
+        Err(SubjectError::RouteTableRegistryMismatch { .. })
+    ));
+
+    // 3. Stale out-of-order `EphemeralLatest` (seq 5 after seq 10) NEVER overwrites newer seq 10!
+    let thumb_subj = SubjectName::parse("fss.site.home.sensor.cam1.thumbnail.g1")?;
+    fabric.publish_packet(
+        PacketSubmission {
+            subject: thumb_subj.clone(),
+            source_key: "cam1:t".to_owned(),
+            sequence: 10,
+            object_digests: vec![ContentDigest::sha256(b"newer-10")],
+            provenance: "source:thumb".to_owned(),
+            budget: BudgetVector::ZERO,
+            created_at: TimestampNs(2_000),
+            deadline: None,
+            atp_manifest: None,
+        },
+        TimestampNs(2_000),
+    )?;
+    let stale_rcpt = fabric.publish_packet(
+        PacketSubmission {
+            subject: thumb_subj,
+            source_key: "cam1:t".to_owned(),
+            sequence: 5,
+            object_digests: vec![ContentDigest::sha256(b"stale-5")],
+            provenance: "source:thumb".to_owned(),
+            budget: BudgetVector::ZERO,
+            created_at: TimestampNs(2_010),
+            deadline: None,
+            atp_manifest: None,
+        },
+        TimestampNs(2_010),
+    )?;
+    assert_eq!(
+        stale_rcpt
+            .superseded
+            .as_ref()
+            .map(|s| (s.superseded_seq, s.replacement_seq)),
+        Some((5, 10))
+    );
+    let popped_thumb = fabric
+        .dequeue_next(TimestampNs(2_020))
+        .ok_or("expected thumb")?;
+    match popped_thumb {
+        DispatchedMessage::Packet { submission, .. } => assert_eq!(submission.sequence, 10),
+        other => return Err(format!("expected Packet seq 10, got {other:?}").into()),
+    }
+
+    // 4. Cross-region lease holder spoofing fails closed!
+    let foreign_lease = leases.acquire(
+        "alert:foreign",
+        "region:some-other-owner",
+        Some(50_000),
+        TimestampNs(2_000),
+    )?;
+    assert!(matches!(
+        fabric.publish_authority(
+            &mut cx,
+            &mut tree,
+            &mut leases,
+            AuthoritySubmission {
+                subject: SubjectName::parse("fss.site.home.incident.f1.obligation")?,
+                operation_id: OperationId::parse("op:foreign:1")?,
+                idempotency_key: IdempotencyKey::parse("idem:foreign:1")?,
+                resource: "alert:foreign".to_owned(),
+                fence: foreign_lease.fence,
+                terminal_predicate: "foreign fence check".to_owned(),
+                payload_digest: ContentDigest::sha256(b"f1"),
+                budget: BudgetVector::builder().bytes(64).build()?,
+                created_at: TimestampNs(2_100),
+                deadline: None,
+            },
+            TimestampNs(2_100),
+        ),
+        Err(SubjectError::AuthorityDenied { .. })
+    ));
+
+    // 5. Atomic budget debit: overdraft in StorageOperations MUST NOT leave Bytes debited!
+    let own_lease = leases.acquire(
+        "alert:own",
+        cx.region().as_str(),
+        Some(50_000),
+        TimestampNs(2_000),
+    )?;
+    let bytes_before = cx.budget().consumed().bytes;
+    let overdraft = fabric.publish_authority(
+        &mut cx,
+        &mut tree,
+        &mut leases,
+        AuthoritySubmission {
+            subject: SubjectName::parse("fss.site.home.incident.ov1.obligation")?,
+            operation_id: OperationId::parse("op:ov:1")?,
+            idempotency_key: IdempotencyKey::parse("idem:ov:1")?,
+            resource: "alert:own".to_owned(),
+            fence: own_lease.fence,
+            terminal_predicate: "overdraft atomic rollback".to_owned(),
+            payload_digest: ContentDigest::sha256(b"ov1"),
+            budget: BudgetVector::builder()
+                .bytes(1024)
+                .storage_operations(999_999)
+                .build()?,
+            created_at: TimestampNs(2_150),
+            deadline: None,
+        },
+        TimestampNs(2_150),
+    );
+    assert!(matches!(
+        overdraft,
+        Err(SubjectError::AuthorityDenied { .. })
+    ));
+    assert_eq!(cx.budget().consumed().bytes, bytes_before);
+
+    // 6. Concurrent Authority nacks preserve strict monotone `authority_order_seq`,
+    //    `ack_durable` refuses `ObligatedExactlyEffectOnce`, and cross-sequence
+    //    `settle_authority_obligation` fails closed!
+    let a1 = fabric.publish_authority(
+        &mut cx,
+        &mut tree,
+        &mut leases,
+        AuthoritySubmission {
+            subject: SubjectName::parse("fss.site.home.incident.ord1.obligation")?,
+            operation_id: OperationId::parse("op:ord:1")?,
+            idempotency_key: IdempotencyKey::parse("idem:ord:1")?,
+            resource: "alert:own".to_owned(),
+            fence: own_lease.fence,
+            terminal_predicate: "order test 1".to_owned(),
+            payload_digest: ContentDigest::sha256(b"ord1"),
+            budget: BudgetVector::builder().bytes(64).build()?,
+            created_at: TimestampNs(2_200),
+            deadline: None,
+        },
+        TimestampNs(2_200),
+    )?;
+    let a2 = fabric.publish_authority(
+        &mut cx,
+        &mut tree,
+        &mut leases,
+        AuthoritySubmission {
+            subject: SubjectName::parse("fss.site.home.incident.ord2.obligation")?,
+            operation_id: OperationId::parse("op:ord:2")?,
+            idempotency_key: IdempotencyKey::parse("idem:ord:2")?,
+            resource: "alert:own".to_owned(),
+            fence: own_lease.fence,
+            terminal_predicate: "order test 2".to_owned(),
+            payload_digest: ContentDigest::sha256(b"ord2"),
+            budget: BudgetVector::builder().bytes(64).build()?,
+            created_at: TimestampNs(2_210),
+            deadline: None,
+        },
+        TimestampNs(2_210),
+    )?;
+    let ob1 = a1.obligation_id.ok_or("ob1")?;
+    let ob2 = a2.obligation_id.ok_or("ob2")?;
+
+    let d1 = fabric.dequeue_next(TimestampNs(2_300)).ok_or("d1")?;
+    let d2 = fabric.dequeue_next(TimestampNs(2_310)).ok_or("d2")?;
+    assert_eq!(d1.fabric_seq(), a1.fabric_seq);
+    assert_eq!(d2.fabric_seq(), a2.fabric_seq);
+
+    // `ack_durable` refuses `ObligatedExactlyEffectOnce`!
+    assert!(matches!(
+        fabric.ack_durable(a1.fabric_seq),
+        Err(SubjectError::AuthorityDenied { .. })
+    ));
+    // Cross-sequence mismatch in `settle_authority_obligation` fails closed WITHOUT retiring a2!
+    assert!(matches!(
+        fabric.settle_authority_obligation(
+            &cx,
+            &mut tree,
+            a2.fabric_seq,
+            &ob1,
+            ObligationTerminal::Completed,
+            Some(ContentDigest::sha256(b"ord1")),
+            None,
+        ),
+        Err(SubjectError::AuthorityDenied { .. })
+    ));
+
+    // Nack a1 THEN a2: sorted re-insertion MUST still dispatch a1 BEFORE a2!
+    assert_eq!(
+        fabric.nack_durable(a1.fabric_seq)?,
+        DurableAckOutcome::Redelivered { next_attempt: 2 }
+    );
+    assert_eq!(
+        fabric.nack_durable(a2.fabric_seq)?,
+        DurableAckOutcome::Redelivered { next_attempt: 2 }
+    );
+    let r1 = fabric.dequeue_next(TimestampNs(2_350)).ok_or("r1")?;
+    let r2 = fabric.dequeue_next(TimestampNs(2_360)).ok_or("r2")?;
+    assert_eq!(r1.fabric_seq(), a1.fabric_seq);
+    assert_eq!(r2.fabric_seq(), a2.fabric_seq);
+
+    // Settle both cleanly, verify idempotent `request_drain`, and finalize!
+    fabric.settle_authority_obligation(
+        &cx,
+        &mut tree,
+        a1.fabric_seq,
+        &ob1,
+        ObligationTerminal::Completed,
+        Some(ContentDigest::sha256(b"ord1")),
+        None,
+    )?;
+    fabric.settle_authority_obligation(
+        &cx,
+        &mut tree,
+        a2.fabric_seq,
+        &ob2,
+        ObligationTerminal::Completed,
+        Some(ContentDigest::sha256(b"ord2")),
+        None,
+    )?;
+    fabric.request_drain(&cx, &mut tree, TimestampNs(2_400))?;
+    fabric.request_drain(&cx, &mut tree, TimestampNs(2_410))?; // idempotent!
+    let _quiescence = fabric.finalize(&cx, &mut tree, TimestampNs(2_500))?;
     Ok(())
 }

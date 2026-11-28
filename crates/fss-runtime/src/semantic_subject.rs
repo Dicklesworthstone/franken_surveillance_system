@@ -48,9 +48,8 @@ use std::fmt;
 
 use fss_core::effect::Obligation;
 use fss_core::{
-    BudgetDimension, BudgetVector, CanonicalEncoder, ContentDigest, IdempotencyKey, ObligationId,
-    OperationId, QuiescenceProof, RegionId, RegionTree, ResourcePressure, RuntimeGrant,
-    TimestampNs,
+    BudgetVector, CanonicalEncoder, ContentDigest, IdempotencyKey, ObligationId, OperationId,
+    QuiescenceProof, RegionId, RegionTree, ResourcePressure, RuntimeGrant, TimestampNs,
 };
 
 use crate::authority::{AuthorityCx, AuthorityError};
@@ -59,6 +58,7 @@ use crate::lease::{LeaseError, LeaseRegistry};
 use crate::obligation::{LeakedObligation, ObligationTerminal, new_obligation};
 
 // Internal hash-domain tags (non-`fss.*.v1` internal computation tags).
+const REGISTRY_DIGEST_TAG: &str = "fss-internal-semantic-subject-registry-v1";
 const ROUTE_TABLE_DIGEST_TAG: &str = "fss-internal-semantic-subject-route-table-v1";
 const DISPATCH_RECEIPT_TAG: &str = "fss-internal-semantic-subject-dispatch-receipt-v1";
 const DRAIN_PROGRESS_TAG: &str = "fss-internal-semantic-subject-drain-progress-v1";
@@ -81,6 +81,12 @@ pub const MAX_RETAINED_IDEMPOTENCY: usize = 4096;
 pub const MAX_TRACKED_TELEMETRY_SOURCES: usize = 1024;
 /// Hard upper bound on registered subject schemas.
 pub const MAX_REGISTERED_SUBJECT_SCHEMAS: usize = 512;
+/// Hard upper bound on retained deadline-expiry receipts in memory (monotone `total_expired` stays exact).
+pub const MAX_RETAINED_EXPIRED_RECEIPTS: usize = 4096;
+/// Hard upper bound on retained dead-letter sequence IDs in memory (monotone `total_dead_letters` stays exact).
+pub const MAX_RETAINED_DEAD_LETTERS: usize = 4096;
+/// Hard upper bound on byte length of Authority `resource` and `terminal_predicate` strings.
+pub const MAX_AUTHORITY_TEXT_BYTES: usize = 1024;
 
 // ---------------------------------------------------------------------------
 // Planes, Service Classes, Families, and Privacy/Locality/Profile Types
@@ -476,6 +482,43 @@ impl SubjectSchema {
                 reason: "pattern must start with literal `fss`",
             });
         }
+        let mut seen_params = BTreeSet::new();
+        for seg in &self.pattern {
+            match seg {
+                SubjectPatternSegment::Literal(lit) => {
+                    if lit.is_empty()
+                        || lit.len() > 64
+                        || !lit
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':'))
+                    {
+                        return Err(SubjectError::InvalidSchema {
+                            schema_id: self.schema_id.clone(),
+                            reason: "invalid literal token in schema pattern",
+                        });
+                    }
+                }
+                SubjectPatternSegment::Param(name) => {
+                    if name.is_empty()
+                        || name.len() > 64
+                        || !name
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                    {
+                        return Err(SubjectError::InvalidSchema {
+                            schema_id: self.schema_id.clone(),
+                            reason: "invalid parameter name in schema pattern",
+                        });
+                    }
+                    if !seen_params.insert(name.as_str()) {
+                        return Err(SubjectError::InvalidSchema {
+                            schema_id: self.schema_id.clone(),
+                            reason: "duplicate parameter name in schema pattern",
+                        });
+                    }
+                }
+            }
+        }
         if !self.service_class.is_compatible_with(self.plane) {
             return Err(SubjectError::PlaneServiceClassMismatch {
                 plane: self.plane,
@@ -674,6 +717,52 @@ impl SubjectSchemaRegistry {
     #[must_use]
     pub fn get(&self, schema_id: &str) -> Option<&SubjectSchema> {
         self.schemas.get(schema_id)
+    }
+
+    /// Computes a canonical SHA-256 digest over all registered schemas (including tombstones),
+    /// binding compiled route tables to this exact schema generation.
+    #[must_use]
+    pub fn registry_digest(&self) -> ContentDigest {
+        let mut enc = CanonicalEncoder::new();
+        enc.text(REGISTRY_DIGEST_TAG);
+        enc.u64(self.schemas.len() as u64);
+        for schema in self.schemas.values() {
+            enc.text(&schema.schema_id);
+            enc.text(schema.family.family_id());
+            enc.u32(schema.version);
+            enc.u64(schema.pattern.len() as u64);
+            for seg in &schema.pattern {
+                match seg {
+                    SubjectPatternSegment::Literal(lit) => {
+                        enc.u8(1);
+                        enc.text(lit);
+                    }
+                    SubjectPatternSegment::Param(name) => {
+                        enc.u8(2);
+                        enc.text(name);
+                    }
+                }
+            }
+            enc.text(schema.plane.as_str());
+            enc.text(schema.service_class.as_str());
+            enc.text(schema.required_grant.as_str());
+            enc.text(schema.privacy_zone.as_str());
+            enc.bool(schema.requires_lease_fence);
+            enc.bool(schema.terminal_or_coverage_critical);
+            enc.bool(schema.allows_archive_locality);
+            match &schema.status {
+                SubjectSchemaStatus::Active => enc.u8(1),
+                SubjectSchemaStatus::Tombstoned {
+                    superseded_by_version,
+                    reason,
+                } => {
+                    enc.u8(2);
+                    enc.u32(*superseded_by_version);
+                    enc.text(reason);
+                }
+            }
+        }
+        ContentDigest::sha256(&enc.finish())
     }
 
     /// Builds the canonical FSS reference subject registry covering all 6 families
@@ -1025,6 +1114,8 @@ pub struct CompiledRoute {
 /// Cryptographic receipt summarizing a deterministic route compilation.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RouteCompilationReceipt {
+    /// Canonical SHA-256 digest of the [`SubjectSchemaRegistry`] generation this table was compiled against.
+    pub registry_digest: ContentDigest,
     /// Canonical SHA-256 digest over all compiled routes and context coordinates.
     pub route_table_digest: ContentDigest,
     /// Deployment profile used during compilation.
@@ -1047,6 +1138,7 @@ pub struct RouteCompilationReceipt {
 /// and profile to every registered schema.
 #[derive(Clone, Debug)]
 pub struct CompiledRouteTable {
+    registry_digest: ContentDigest,
     routes: BTreeMap<String, CompiledRoute>,
     allowed_sites: BTreeSet<String>,
     allowed_sensors: Option<BTreeSet<String>>,
@@ -1062,6 +1154,12 @@ impl CompiledRouteTable {
     #[must_use]
     pub fn receipt(&self) -> &RouteCompilationReceipt {
         &self.receipt
+    }
+
+    /// Returns the canonical digest of the [`SubjectSchemaRegistry`] generation this table binds to.
+    #[must_use]
+    pub const fn registry_digest(&self) -> ContentDigest {
+        self.registry_digest
     }
 
     /// Returns the compiled route for `schema_id`, if present.
@@ -1267,14 +1365,26 @@ impl RouteCompiler {
             );
         }
 
+        let registry_digest = registry.registry_digest();
         let mut enc = CanonicalEncoder::new();
         enc.text(ROUTE_TABLE_DIGEST_TAG);
+        enc.digest(registry_digest);
         enc.text(ctx.profile.as_str());
         enc.text(ctx.pressure.as_str());
         enc.text(ctx.target_locality.as_str());
         enc.u64(ctx.allowed_sites.len() as u64);
         for s in &ctx.allowed_sites {
             enc.text(s);
+        }
+        match &ctx.allowed_sensors {
+            Some(sensors) => {
+                enc.bool(true);
+                enc.u64(sensors.len() as u64);
+                for s in sensors {
+                    enc.text(s);
+                }
+            }
+            None => enc.bool(false),
         }
         enc.u64(ctx.allowed_privacy_zones.len() as u64);
         for z in &ctx.allowed_privacy_zones {
@@ -1314,6 +1424,7 @@ impl RouteCompiler {
         let route_table_digest = ContentDigest::sha256(&enc.finish());
 
         CompiledRouteTable {
+            registry_digest,
             routes,
             allowed_sites: ctx.allowed_sites.clone(),
             allowed_sensors: ctx.allowed_sensors.clone(),
@@ -1322,6 +1433,7 @@ impl RouteCompiler {
             profile: ctx.profile,
             target_locality: ctx.target_locality,
             receipt: RouteCompilationReceipt {
+                registry_digest,
                 route_table_digest,
                 profile: ctx.profile,
                 pressure: ctx.pressure,
@@ -1669,11 +1781,13 @@ pub struct DeadlineExpiredReceipt {
 /// Monotonic drain progress certificate (`INT-AS-001` gate #3).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DrainProgressCertificate {
-    /// Total queued + in-flight durable items before this drain step.
+    /// Queued items before this drain step.
     pub remaining_before: usize,
-    /// Total queued + in-flight durable items after this drain step.
+    /// Queued items after this drain step (strictly `< remaining_before` whenever work drained/expired).
     pub remaining_after: usize,
-    /// Count of items drained or expired in this step.
+    /// Unacknowledged in-flight durable deliveries remaining after this drain step.
+    pub in_flight_after: usize,
+    /// Count of items drained in this step.
     pub drained_this_step: usize,
     /// Count of items expired due to deadline during this step.
     pub expired_this_step: usize,
@@ -1995,6 +2109,13 @@ pub enum SubjectError {
         /// Conflicting idempotency key.
         key: String,
     },
+    /// Compiled route table does not match the fabric's active schema registry generation.
+    RouteTableRegistryMismatch {
+        /// Expected registry digest.
+        expected: ContentDigest,
+        /// Presented route-table registry digest.
+        presented: ContentDigest,
+    },
 }
 
 impl fmt::Display for SubjectError {
@@ -2131,6 +2252,15 @@ impl fmt::Display for SubjectError {
                     "idempotency key `{key}` reused with mismatched payload or subject"
                 )
             }
+            Self::RouteTableRegistryMismatch {
+                expected,
+                presented,
+            } => write!(
+                f,
+                "compiled route table registry digest {} != active registry digest {}",
+                presented.to_text(),
+                expected.to_text()
+            ),
         }
     }
 }
@@ -2256,12 +2386,13 @@ pub struct SemanticSubjectFabric {
     credit_reasoning: u32,
     credit_packet: u32,
 
-    // Deterministic telemetry counters & explicit audit receipts.
+    // Deterministic telemetry counters & explicit bounded audit logs.
     total_admitted: u64,
     total_authority_dispatched: u64,
     total_packet_dispatched: u64,
     total_reasoning_dispatched: u64,
     total_expired: u64,
+    total_dead_letters: u64,
     total_telemetry_gaps: u64,
     expired_log: Vec<DeadlineExpiredReceipt>,
     dead_letters: Vec<u64>,
@@ -2281,6 +2412,13 @@ impl SemanticSubjectFabric {
         if authority.is_cancel_requested(tree)? {
             return Err(SubjectError::FabricNotAccepting {
                 phase: "cancelled_before_open",
+            });
+        }
+        let expected_reg = registry.registry_digest();
+        if routes.registry_digest() != expected_reg {
+            return Err(SubjectError::RouteTableRegistryMismatch {
+                expected: expected_reg,
+                presented: routes.registry_digest(),
             });
         }
         bounds.validate()?;
@@ -2312,15 +2450,31 @@ impl SemanticSubjectFabric {
             total_packet_dispatched: 0,
             total_reasoning_dispatched: 0,
             total_expired: 0,
+            total_dead_letters: 0,
             total_telemetry_gaps: 0,
             expired_log: Vec::new(),
             dead_letters: Vec::new(),
         })
     }
 
-    /// Replaces the compiled route table atomically (e.g. after pressure or profile change).
-    pub fn update_routes(&mut self, routes: CompiledRouteTable) {
+    /// Replaces the compiled route table atomically after verifying it matches this fabric's
+    /// registered schema generation.
+    pub fn update_routes(&mut self, routes: CompiledRouteTable) -> Result<(), SubjectError> {
+        let expected_reg = self.registry.registry_digest();
+        if routes.registry_digest() != expected_reg {
+            return Err(SubjectError::RouteTableRegistryMismatch {
+                expected: expected_reg,
+                presented: routes.registry_digest(),
+            });
+        }
         self.routes = routes;
+        Ok(())
+    }
+
+    /// Returns total count of dead-lettered durable deliveries (monotone even when ring is capped).
+    #[must_use]
+    pub const fn total_dead_letters(&self) -> u64 {
+        self.total_dead_letters
     }
 
     /// Returns the active compiled route table.
@@ -2438,18 +2592,30 @@ impl SemanticSubjectFabric {
 
         match resolved.schema.service_class {
             ServiceClass::EphemeralLatest => {
-                // Coalesce/supersede older queued entry for the same `(subject, source_key)`!
+                // Newest state dominates for the same `(subject, source_key)`.
+                // Stale out-of-order packets NEVER overwrite a newer queued item!
+                let mut keep_existing_newer = false;
                 if let Some(pos) = self.q_ephemeral.iter().position(|item| {
                     item.submission.subject == submission.subject
                         && item.submission.source_key == submission.source_key
                 }) {
-                    if let Some(old) = self.q_ephemeral.remove(pos) {
-                        superseded = Some(SupersedeReceipt {
-                            subject: submission.subject.as_str().to_owned(),
-                            source_key: submission.source_key.clone(),
-                            superseded_seq: old.submission.sequence,
-                            replacement_seq: submission.sequence,
-                        });
+                    if let Some(existing) = self.q_ephemeral.get(pos) {
+                        if submission.sequence < existing.submission.sequence {
+                            keep_existing_newer = true;
+                            superseded = Some(SupersedeReceipt {
+                                subject: submission.subject.as_str().to_owned(),
+                                source_key: submission.source_key.clone(),
+                                superseded_seq: submission.sequence,
+                                replacement_seq: existing.submission.sequence,
+                            });
+                        } else if let Some(old) = self.q_ephemeral.remove(pos) {
+                            superseded = Some(SupersedeReceipt {
+                                subject: submission.subject.as_str().to_owned(),
+                                source_key: submission.source_key.clone(),
+                                superseded_seq: old.submission.sequence,
+                                replacement_seq: submission.sequence,
+                            });
+                        }
                     }
                 } else if self.q_ephemeral.len() >= self.bounds.ephemeral_latest {
                     return Err(SubjectError::BackpressureQueueFull {
@@ -2457,12 +2623,14 @@ impl SemanticSubjectFabric {
                         capacity: self.bounds.ephemeral_latest,
                     });
                 }
-                self.q_ephemeral.push_back(QueuedPacket {
-                    fabric_seq,
-                    schema_id: resolved.schema.schema_id.clone(),
-                    service_class: ServiceClass::EphemeralLatest,
-                    submission,
-                });
+                if !keep_existing_newer {
+                    self.q_ephemeral.push_back(QueuedPacket {
+                        fabric_seq,
+                        schema_id: resolved.schema.schema_id.clone(),
+                        service_class: ServiceClass::EphemeralLatest,
+                        submission,
+                    });
+                }
             }
             ServiceClass::OrderedTelemetry => {
                 if self.q_telemetry.len() >= self.bounds.ordered_telemetry {
@@ -2667,6 +2835,25 @@ impl SemanticSubjectFabric {
         {
             return Err(SubjectError::AlreadyExpired { deadline: dl, now });
         }
+        if submission.resource.is_empty()
+            || submission.resource.len() > MAX_AUTHORITY_TEXT_BYTES
+            || submission.resource.chars().any(char::is_control)
+        {
+            return Err(SubjectError::AuthorityDenied {
+                detail: "authority submission resource violates 1..=1024 control-free bytes"
+                    .to_owned(),
+            });
+        }
+        if submission.terminal_predicate.is_empty()
+            || submission.terminal_predicate.len() > MAX_AUTHORITY_TEXT_BYTES
+            || submission.terminal_predicate.chars().any(char::is_control)
+        {
+            return Err(SubjectError::AuthorityDenied {
+                detail:
+                    "authority submission terminal_predicate violates 1..=1024 control-free bytes"
+                        .to_owned(),
+            });
+        }
 
         let resolved = self.registry.resolve(&submission.subject)?;
         if resolved.schema.plane != FabricPlane::Authority {
@@ -2680,9 +2867,27 @@ impl SemanticSubjectFabric {
         // Explicit runtime capability check (NEVER inferred from route table!).
         authority.require_grant_for(resolved.schema.required_grant, &submission.resource)?;
 
-        // Explicit lease fence check for fenced/effect-once schemas.
+        // Explicit lease fence AND holder ownership check for fenced/effect-once schemas.
         if resolved.schema.requires_lease_fence {
             leases.check_fence(&submission.resource, submission.fence, now)?;
+            let lease_id = format!("lease:{}:{}", submission.resource, submission.fence);
+            match leases.get(&lease_id) {
+                Some(lease) if lease.holder == authority.region().as_str() => {}
+                Some(lease) => {
+                    return Err(SubjectError::AuthorityDenied {
+                        detail: format!(
+                            "lease `{lease_id}` belongs to holder `{}` != authority region `{}`",
+                            lease.holder,
+                            authority.region().as_str()
+                        ),
+                    });
+                }
+                None => {
+                    return Err(SubjectError::AuthorityDenied {
+                        detail: format!("active lease record `{lease_id}` missing from registry"),
+                    });
+                }
+            }
         }
 
         // Idempotency deduplication & conflict detection BEFORE debiting budget or enqueuing.
@@ -2724,26 +2929,34 @@ impl SemanticSubjectFabric {
             });
         }
 
-        // Debit declared numeric budget atomically via AuthorityCx!
-        debit_budget_vector(authority, tree, &submission.budget)?;
-
         let fabric_seq = self.next_fabric_seq;
         let authority_order_seq = self.next_authority_order_seq;
 
-        // Register durable region obligation for `ObligatedExactlyEffectOnce`!
-        let obligation_id = if is_obligated {
+        // Construct and validate the durable obligation BEFORE debiting any budget!
+        let prepared_obligation: Option<Obligation> = if is_obligated {
             let ob_id_str = format!(
                 "obligation:subj:{}:{fabric_seq}",
                 resolved.schema.family.family_id().to_ascii_lowercase()
             );
-            let ob: Obligation = new_obligation(
-                ob_id_str,
-                submission.operation_id.clone(),
-                submission.terminal_predicate.clone(),
+            Some(
+                new_obligation(
+                    ob_id_str,
+                    submission.operation_id.clone(),
+                    submission.terminal_predicate.clone(),
+                )
+                .map_err(|e| SubjectError::AuthorityDenied {
+                    detail: e.to_string(),
+                })?,
             )
-            .map_err(|e| SubjectError::AuthorityDenied {
-                detail: e.to_string(),
-            })?;
+        } else {
+            None
+        };
+
+        // Atomically debit all 9 numeric budget dimensions via BudgetSpender::spend_vector!
+        debit_budget_vector(authority, tree, &submission.budget)?;
+
+        // Register durable region obligation for `ObligatedExactlyEffectOnce`!
+        let obligation_id = if let Some(ob) = prepared_obligation {
             let id = ob.obligation_id.clone();
             authority.register_obligation(tree, ob)?;
             Some(id)
@@ -2896,27 +3109,72 @@ impl SemanticSubjectFabric {
         Ok((batch, receipt))
     }
 
-    /// Acknowledges an in-flight durable delivery (`Reasoning` or `Authority`).
-    /// For `ObligatedExactlyEffectOnce`, the caller must ALSO settle the region obligation
-    /// via [`Self::settle_authority_obligation`].
+    /// Acknowledges an in-flight durable delivery (`Reasoning` or `Authority` `DurableAtLeastOnce`).
+    /// Refuses `ObligatedExactlyEffectOnce` deliveries so callers cannot bypass explicit region
+    /// obligation settlement via [`Self::settle_authority_obligation`].
     pub fn ack_durable(&mut self, fabric_seq: u64) -> Result<DurableAckOutcome, SubjectError> {
-        if self.in_flight.remove(&fabric_seq).is_none() {
+        let Some(entry) = self.in_flight.get(&fabric_seq) else {
             return Err(SubjectError::UnknownInFlightDelivery { fabric_seq });
+        };
+        if let InFlightDurable::Authority(item) = entry
+            && item.obligation_id.is_some()
+        {
+            return Err(SubjectError::AuthorityDenied {
+                detail: format!(
+                    "ObligatedExactlyEffectOnce delivery seq {fabric_seq} must be settled via settle_authority_obligation"
+                ),
+            });
         }
+        let _ = self.in_flight.remove(&fabric_seq);
         Ok(DurableAckOutcome::Acknowledged)
     }
 
     /// Nacks an in-flight durable delivery, either re-enqueuing up to `max_durable_attempts`
-    /// or explicitly dead-lettering when retries are exhausted (never silently dropped).
+    /// (preserving strict queue bounds and monotone `authority_order_seq` ordering!) or
+    /// explicitly dead-lettering when retries are exhausted (never silently dropped).
     pub fn nack_durable(&mut self, fabric_seq: u64) -> Result<DurableAckOutcome, SubjectError> {
+        let max_attempts = self.bounds.max_durable_attempts;
+        // Pre-check queue bounds BEFORE removing from `in_flight` so a full queue never loses state!
+        match self.in_flight.get(&fabric_seq) {
+            None => return Err(SubjectError::UnknownInFlightDelivery { fabric_seq }),
+            Some(InFlightDurable::Reasoning(item))
+                if item.attempt < max_attempts
+                    && self.q_reasoning.len() >= self.bounds.reasoning_durable =>
+            {
+                return Err(SubjectError::BackpressureQueueFull {
+                    service_class: ServiceClass::DurableAtLeastOnce,
+                    capacity: self.bounds.reasoning_durable,
+                });
+            }
+            Some(InFlightDurable::Authority(item)) if item.attempt < max_attempts => {
+                let (len, cap) = if item.service_class == ServiceClass::ObligatedExactlyEffectOnce {
+                    (
+                        self.q_authority_obligated.len(),
+                        self.bounds.authority_obligated,
+                    )
+                } else {
+                    (
+                        self.q_authority_durable.len(),
+                        self.bounds.authority_durable,
+                    )
+                };
+                if len >= cap {
+                    return Err(SubjectError::BackpressureQueueFull {
+                        service_class: item.service_class,
+                        capacity: cap,
+                    });
+                }
+            }
+            _ => {}
+        }
+
         let Some(entry) = self.in_flight.remove(&fabric_seq) else {
             return Err(SubjectError::UnknownInFlightDelivery { fabric_seq });
         };
-        let max_attempts = self.bounds.max_durable_attempts;
         match entry {
             InFlightDurable::Reasoning(mut item) => {
                 if item.attempt >= max_attempts {
-                    self.dead_letters.push(fabric_seq);
+                    self.record_dead_letter(fabric_seq);
                     Ok(DurableAckOutcome::DeadLettered {
                         attempts: item.attempt,
                     })
@@ -2929,19 +3187,27 @@ impl SemanticSubjectFabric {
             }
             InFlightDurable::Authority(mut item) => {
                 if item.attempt >= max_attempts {
-                    self.dead_letters.push(fabric_seq);
+                    self.record_dead_letter(fabric_seq);
                     Ok(DurableAckOutcome::DeadLettered {
                         attempts: item.attempt,
                     })
                 } else {
                     item.attempt += 1;
                     let next = item.attempt;
-                    // Re-insert at the front of the Authority queue to preserve strict ordering!
-                    if item.service_class == ServiceClass::ObligatedExactlyEffectOnce {
-                        self.q_authority_obligated.push_front(item);
+                    // Insert at exact sorted `authority_order_seq` position so concurrent
+                    // Authority nacks can NEVER invert strict Authority ordering!
+                    let q = if item.service_class == ServiceClass::ObligatedExactlyEffectOnce {
+                        &mut self.q_authority_obligated
                     } else {
-                        self.q_authority_durable.push_front(item);
-                    }
+                        &mut self.q_authority_durable
+                    };
+                    let pos = q
+                        .iter()
+                        .position(|existing| {
+                            existing.authority_order_seq > item.authority_order_seq
+                        })
+                        .unwrap_or(q.len());
+                    q.insert(pos, item);
                     Ok(DurableAckOutcome::Redelivered { next_attempt: next })
                 }
             }
@@ -2962,6 +3228,37 @@ impl SemanticSubjectFabric {
         proof_digest: Option<ContentDigest>,
         reconciliation_note: Option<&str>,
     ) -> Result<(), SubjectError> {
+        authority.require_bound(tree)?;
+        if *authority.region() != self.region_id {
+            return Err(SubjectError::AuthorityDenied {
+                detail: format!(
+                    "authority region `{}` != fabric region `{}`",
+                    authority.region().as_str(),
+                    self.region_id.as_str()
+                ),
+            });
+        }
+        // If `fabric_seq` is tracked in-flight, verify it belongs to this EXACT obligation and
+        // region BEFORE resolving or removing (prevents cross-sequence retirement bugs!).
+        let matched_in_flight = match self.in_flight.get(&fabric_seq) {
+            Some(InFlightDurable::Authority(item))
+                if item.obligation_id.as_ref() == Some(obligation_id)
+                    && item.region_id == *authority.region() =>
+            {
+                true
+            }
+            Some(_) => {
+                return Err(SubjectError::AuthorityDenied {
+                    detail: format!(
+                        "in-flight delivery seq {fabric_seq} does not match obligation `{}` in region `{}`",
+                        obligation_id.as_str(),
+                        authority.region().as_str()
+                    ),
+                });
+            }
+            None => false,
+        };
+
         authority.resolve_obligation(
             tree,
             obligation_id,
@@ -2969,13 +3266,15 @@ impl SemanticSubjectFabric {
             proof_digest,
             reconciliation_note,
         )?;
-        // Also retire from in_flight if still tracked.
-        self.in_flight.remove(&fabric_seq);
+        if matched_in_flight {
+            self.in_flight.remove(&fabric_seq);
+        }
         Ok(())
     }
 
     /// Requests cooperative cancellation and transitions the fabric into `Draining`
-    /// (`request -> drain -> finalize`). Refuses all subsequent new admissions.
+    /// (`request -> drain -> finalize`). Idempotent once draining; refuses all subsequent
+    /// new admissions and verifies exact region ownership.
     pub fn request_drain(
         &mut self,
         authority: &AuthorityCx,
@@ -2983,8 +3282,20 @@ impl SemanticSubjectFabric {
         now: TimestampNs,
     ) -> Result<(), SubjectError> {
         authority.require_bound(tree)?;
+        if *authority.region() != self.region_id {
+            return Err(SubjectError::AuthorityDenied {
+                detail: format!(
+                    "authority region `{}` != fabric region `{}`",
+                    authority.region().as_str(),
+                    self.region_id.as_str()
+                ),
+            });
+        }
         if self.phase == FabricPhase::Closed {
             return Err(SubjectError::FabricNotAccepting { phase: "closed" });
+        }
+        if self.phase == FabricPhase::Draining {
+            return Ok(());
         }
         if !authority.is_cancel_requested(tree)? {
             authority.request_cancellation(tree, now)?;
@@ -2995,8 +3306,8 @@ impl SemanticSubjectFabric {
     }
 
     /// Executes one bounded cooperative drain step, draining up to `max_items` queued messages
-    /// and emitting a [`DrainProgressCertificate`] proving monotonic work reduction
-    /// (`INT-AS-001` gate #3).
+    /// and emitting a [`DrainProgressCertificate`] proving monotonic queue reduction
+    /// (`INT-AS-001` gate #3) while transparently reporting remaining in-flight durable work.
     pub fn step_drain(
         &mut self,
         max_items: usize,
@@ -3007,7 +3318,7 @@ impl SemanticSubjectFabric {
                 phase: self.phase.as_str(),
             });
         }
-        let remaining_before = self.total_queued() + self.in_flight.len();
+        let remaining_before = self.total_queued();
         let expired_before = self.total_expired;
         let mut drained = Vec::new();
         for _ in 0..max_items {
@@ -3018,12 +3329,14 @@ impl SemanticSubjectFabric {
         }
         let drained_this_step = drained.len();
         let expired_this_step = (self.total_expired - expired_before) as usize;
-        let remaining_after = self.total_queued() + self.in_flight.len();
+        let remaining_after = self.total_queued();
+        let in_flight_after = self.in_flight.len();
 
         let mut enc = CanonicalEncoder::new();
         enc.text(DRAIN_PROGRESS_TAG);
         enc.u64(remaining_before as u64);
         enc.u64(remaining_after as u64);
+        enc.u64(in_flight_after as u64);
         enc.u64(drained_this_step as u64);
         enc.u64(expired_this_step as u64);
         enc.i128(now.0);
@@ -3034,6 +3347,7 @@ impl SemanticSubjectFabric {
             DrainProgressCertificate {
                 remaining_before,
                 remaining_after,
+                in_flight_after,
                 drained_this_step,
                 expired_this_step,
                 observed_at: now,
@@ -3051,6 +3365,15 @@ impl SemanticSubjectFabric {
         now: TimestampNs,
     ) -> Result<FabricQuiescenceReceipt, SubjectError> {
         authority.require_bound(tree)?;
+        if *authority.region() != self.region_id {
+            return Err(SubjectError::AuthorityDenied {
+                detail: format!(
+                    "authority region `{}` != fabric region `{}`",
+                    authority.region().as_str(),
+                    self.region_id.as_str()
+                ),
+            });
+        }
         let leaked = authority.leaked_obligations(tree)?;
         let rem_q = self.total_queued();
         let rem_if = self.in_flight.len();
@@ -3091,6 +3414,22 @@ impl SemanticSubjectFabric {
         })
     }
 
+    fn record_dead_letter(&mut self, fabric_seq: u64) {
+        self.total_dead_letters = self.total_dead_letters.saturating_add(1);
+        if self.dead_letters.len() >= MAX_RETAINED_DEAD_LETTERS {
+            self.dead_letters.remove(0);
+        }
+        self.dead_letters.push(fabric_seq);
+    }
+
+    fn record_expired(&mut self, receipt: DeadlineExpiredReceipt) {
+        self.total_expired = self.total_expired.saturating_add(1);
+        if self.expired_log.len() >= MAX_RETAINED_EXPIRED_RECEIPTS {
+            self.expired_log.remove(0);
+        }
+        self.expired_log.push(receipt);
+    }
+
     fn ensure_running(&self) -> Result<(), SubjectError> {
         if self.phase != FabricPhase::Running {
             return Err(SubjectError::FabricNotAccepting {
@@ -3111,14 +3450,14 @@ impl SemanticSubjectFabric {
     }
 
     fn expire_stale_heads(&mut self, now: TimestampNs) {
+        let mut expired_receipts = Vec::new();
         let mut drain_expired_packet = |q: &mut VecDeque<QueuedPacket>| {
             let mut kept = VecDeque::with_capacity(q.len());
             while let Some(item) = q.pop_front() {
                 if let Some(dl) = item.submission.deadline
                     && now.0 >= dl.0
                 {
-                    self.total_expired = self.total_expired.saturating_add(1);
-                    self.expired_log.push(DeadlineExpiredReceipt {
+                    expired_receipts.push(DeadlineExpiredReceipt {
                         fabric_seq: item.fabric_seq,
                         schema_id: item.schema_id,
                         plane: FabricPlane::Packet,
@@ -3140,8 +3479,7 @@ impl SemanticSubjectFabric {
             if let Some(dl) = item.submission.deadline
                 && now.0 >= dl.0
             {
-                self.total_expired = self.total_expired.saturating_add(1);
-                self.expired_log.push(DeadlineExpiredReceipt {
+                expired_receipts.push(DeadlineExpiredReceipt {
                     fabric_seq: item.fabric_seq,
                     schema_id: item.schema_id,
                     plane: FabricPlane::Reasoning,
@@ -3162,8 +3500,7 @@ impl SemanticSubjectFabric {
                 if let Some(dl) = item.submission.deadline
                     && now.0 >= dl.0
                 {
-                    self.total_expired = self.total_expired.saturating_add(1);
-                    self.expired_log.push(DeadlineExpiredReceipt {
+                    expired_receipts.push(DeadlineExpiredReceipt {
                         fabric_seq: item.fabric_seq,
                         schema_id: item.schema_id,
                         plane: FabricPlane::Authority,
@@ -3178,6 +3515,10 @@ impl SemanticSubjectFabric {
         };
         drain_expired_auth(&mut self.q_authority_obligated);
         drain_expired_auth(&mut self.q_authority_durable);
+
+        for receipt in expired_receipts {
+            self.record_expired(receipt);
+        }
     }
 
     fn pop_next_authority(&mut self) -> Option<DispatchedMessage> {
@@ -3521,26 +3862,11 @@ fn debit_budget_vector(
     cost: &BudgetVector,
 ) -> Result<(), SubjectError> {
     let mut spender = authority.budget_mut(tree)?;
-    for (dim, qty) in [
-        (BudgetDimension::LatencyMs, cost.latency_ms),
-        (BudgetDimension::Tokens, cost.tokens),
-        (BudgetDimension::Bytes, cost.bytes),
-        (BudgetDimension::ModelCalls, u64::from(cost.model_calls)),
-        (BudgetDimension::CpuMillis, cost.cpu_millis),
-        (BudgetDimension::AcceleratorMillis, cost.accelerator_millis),
-        (BudgetDimension::EnergyMillijoules, cost.energy_millijoules),
-        (BudgetDimension::NetworkBytes, cost.network_bytes),
-        (BudgetDimension::StorageOperations, cost.storage_operations),
-    ] {
-        if qty > 0 {
-            spender
-                .spend(dim, qty)
-                .map_err(|e| SubjectError::AuthorityDenied {
-                    detail: e.to_string(),
-                })?;
-        }
-    }
-    Ok(())
+    spender
+        .spend_vector(cost)
+        .map_err(|e| SubjectError::AuthorityDenied {
+            detail: e.to_string(),
+        })
 }
 
 fn compute_publish_receipt_digest(
