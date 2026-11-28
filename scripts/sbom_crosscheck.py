@@ -27,26 +27,46 @@ import argparse
 import hashlib
 import json
 import sys
+import tomllib
 from pathlib import Path
 
 SCHEMA = "fss.sbom_crosscheck.v1"
 
 
-def _lock_packages(lock_text: str) -> set[tuple[str, str]]:
-    """Cargo.lock [[package]] name+version pairs (minimal TOML-table walk —
-    no toml dependency needed for this fixed shape)."""
+def _parse_lock_packages(lock_text: str) -> tuple[set[tuple[str, str]], str | None]:
+    """Parse Cargo.lock [[package]] name+version pairs via stdlib tomllib.
+
+    Handles arbitrary field ordering (e.g. version before name), TOML escapes,
+    and fails closed on corrupt TOML or malformed package tables.
+    """
+    try:
+        doc = tomllib.loads(lock_text)
+    except tomllib.TOMLDecodeError as exc:
+        return set(), f"lock: Cargo.lock is not valid TOML: {exc}"
+    if not isinstance(doc, dict):
+        return set(), "lock: Cargo.lock root must be a TOML table"
+    raw_pkgs = doc.get("package", [])
+    if not isinstance(raw_pkgs, list):
+        return set(), "lock: Cargo.lock 'package' entry must be a table array"
     packages: set[tuple[str, str]] = set()
-    name = None
-    for line in lock_text.splitlines():
-        line = line.strip()
-        if line == "[[package]]":
-            name = None
-        elif line.startswith("name = ") and name is None:
-            name = line.split("=", 1)[1].strip().strip('"')
-        elif line.startswith("version = ") and name is not None:
-            version = line.split("=", 1)[1].strip().strip('"')
+    malformed = 0
+    for entry in raw_pkgs:
+        if not isinstance(entry, dict):
+            malformed += 1
+            continue
+        name = entry.get("name")
+        version = entry.get("version")
+        if isinstance(name, str) and name.strip() and isinstance(version, str) and version.strip():
             packages.add((name, version))
-            name = None
+        else:
+            malformed += 1
+    if malformed:
+        return packages, f"lock: Cargo.lock contains {malformed} malformed [[package]] entry/entries"
+    return packages, None
+
+
+def _lock_packages(lock_text: str) -> set[tuple[str, str]]:
+    packages, _ = _parse_lock_packages(lock_text)
     return packages
 
 
@@ -88,7 +108,15 @@ def _inventory_packages(inventory: dict) -> tuple[set[tuple[str, str]], int]:
     return out, malformed
 
 
-def crosscheck(sbom: dict, inventory: dict, lock_text: str, metadata: dict | None, receipt: dict | None) -> list[str]:
+def crosscheck(
+    sbom: dict,
+    inventory: dict,
+    lock_text: str,
+    metadata: dict | None,
+    receipt: dict | None,
+    *,
+    lock_bytes: bytes | None = None,
+) -> list[str]:
     """Returns the list of failure strings (empty = pass)."""
     failures: list[str] = []
 
@@ -115,7 +143,9 @@ def crosscheck(sbom: dict, inventory: dict, lock_text: str, metadata: dict | Non
             f"sbom/inventory package sets differ: only-in-sbom={only_sbom} only-in-inventory={only_inv}"
         )
 
-    lock_pkgs = _lock_packages(lock_text)
+    lock_pkgs, lock_err = _parse_lock_packages(lock_text)
+    if lock_err:
+        failures.append(lock_err)
     if not lock_pkgs:
         failures.append("lock: Cargo.lock contains zero packages")
     if inv_pkgs != lock_pkgs:
@@ -145,17 +175,27 @@ def crosscheck(sbom: dict, inventory: dict, lock_text: str, metadata: dict | Non
         if not isinstance(metadata, dict):
             failures.append("metadata: document must be a JSON object")
         else:
-            # The generator's namespace is sha256(version:target:metadata_digest) —
-            # verify the SBOM namespace binds that exact provenance chain. The
-            # version/target values come from the license inventory (same context).
-            md_digest = hashlib.sha256(
-                json.dumps(metadata, sort_keys=True, separators=(",", ":")).encode()
-            ).hexdigest()
-            seed = f"{inventory.get('version')}:{inventory.get('target')}:{md_digest}".encode()
-            expected_ns_tail = hashlib.sha256(seed).hexdigest()
-            ns = sbom.get("documentNamespace")
-            if not isinstance(ns, str) or not ns.endswith(expected_ns_tail):
-                failures.append("sbom: documentNamespace does not bind version+target+metadata digest (provenance leg)")
+            inv_ver = inventory.get("version")
+            inv_tgt = inventory.get("target")
+            if (
+                not isinstance(inv_ver, str)
+                or not inv_ver.strip()
+                or not isinstance(inv_tgt, str)
+                or not inv_tgt.strip()
+            ):
+                failures.append("inventory: missing non-empty version/target strings for provenance leg")
+            else:
+                # The generator's namespace is sha256(version:target:metadata_digest) —
+                # verify the SBOM namespace binds that exact provenance chain. The
+                # version/target values come from the license inventory (same context).
+                md_digest = hashlib.sha256(
+                    json.dumps(metadata, sort_keys=True, separators=(",", ":")).encode()
+                ).hexdigest()
+                seed = f"{inv_ver}:{inv_tgt}:{md_digest}".encode()
+                expected_ns_tail = hashlib.sha256(seed).hexdigest()
+                ns = sbom.get("documentNamespace")
+                if not isinstance(ns, str) or not ns.endswith(expected_ns_tail):
+                    failures.append("sbom: documentNamespace does not bind version+target+metadata digest (provenance leg)")
 
     if receipt is not None:
         if not isinstance(receipt, dict):
@@ -163,7 +203,8 @@ def crosscheck(sbom: dict, inventory: dict, lock_text: str, metadata: dict | Non
         else:
             if receipt.get("status") != "passed":
                 failures.append(f"qualification receipt status is {receipt.get('status')!r}, not 'passed'")
-            want = "sha256:" + hashlib.sha256(lock_text.encode()).hexdigest()
+            raw_lock = lock_bytes if lock_bytes is not None else lock_text.encode("utf-8")
+            want = "sha256:" + hashlib.sha256(raw_lock).hexdigest()
             if receipt.get("cargoLockDigest") != want:
                 failures.append("qualification receipt cargoLockDigest does not match the current Cargo.lock")
 
@@ -182,14 +223,15 @@ def main() -> int:
     try:
         sbom = json.loads(args.sbom.read_text(encoding="utf-8"))
         inventory = json.loads(args.inventory.read_text(encoding="utf-8"))
-        lock_text = args.lock.read_text(encoding="utf-8")
+        lock_bytes = args.lock.read_bytes()
+        lock_text = lock_bytes.decode("utf-8")
         metadata = json.loads(args.metadata.read_text(encoding="utf-8")) if args.metadata else None
         receipt = json.loads(args.receipt.read_text(encoding="utf-8")) if args.receipt else None
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, UnicodeDecodeError) as exc:
         print(json.dumps({"schema": SCHEMA, "status": "error", "detail": str(exc)}, sort_keys=True))
         return 2
 
-    failures = crosscheck(sbom, inventory, lock_text, metadata, receipt)
+    failures = crosscheck(sbom, inventory, lock_text, metadata, receipt, lock_bytes=lock_bytes)
     status = "failed" if failures else "passed"
     sbom_count = len(_sbom_packages(sbom)[0]) if isinstance(sbom, dict) else 0
     inv_count = len(_inventory_packages(inventory)[0]) if isinstance(inventory, dict) else 0

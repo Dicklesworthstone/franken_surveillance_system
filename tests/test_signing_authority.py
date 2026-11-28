@@ -158,6 +158,24 @@ class TestSeparation(unittest.TestCase):
                 self.assertEqual(rc, 1)
                 self.assertEqual(out["state"], "verify_failed")
 
+                # Whitespace-padded signer matching builder MUST be refused (no whitespace bypass).
+                rc, out = _run(["verify", "--manifest", str(same_m), "--signer", " same:id ",
+                                "--public-key", "RWQ", "--signature", str(sig)])
+                self.assertEqual(rc, 1)
+                self.assertEqual(out["state"], "same_authority_refused")
+
+                # Conflicting builder / builtBy aliases MUST fail closed.
+                conflict_m = td / "conflict.json"
+                conflict_m.write_text(
+                    json.dumps({"builder": "builder:a", "builtBy": "builder:b"}),
+                    encoding="utf-8",
+                )
+                self.assertIsNone(sa._builder_identity(conflict_m))
+                rc, out = _run(["verify", "--manifest", str(conflict_m), "--signer", "signer:2",
+                                "--public-key", "RWQ", "--signature", str(sig)])
+                self.assertEqual(rc, 1)
+                self.assertEqual(out["state"], "verify_failed")
+
 
 if __name__ == "__main__":
     unittest.main()

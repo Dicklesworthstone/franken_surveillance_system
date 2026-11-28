@@ -32,6 +32,14 @@ from pathlib import Path
 SCHEMA = "fss.target_matrix.v1"
 
 
+def _fsync_dir(path: Path) -> None:
+    dir_fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(dir_fd)
+    finally:
+        os.close(dir_fd)
+
+
 def _atomic_write(path: Path, data: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".matrix-")
@@ -41,6 +49,7 @@ def _atomic_write(path: Path, data: dict) -> None:
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(tmp, path)
+        _fsync_dir(path.parent)
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
@@ -72,16 +81,18 @@ def _emit(payload: dict, code: int) -> int:
 
 
 def cmd_init(args: argparse.Namespace) -> int:
-    if any(not isinstance(t, str) or not t.strip() for t in args.targets):
-        return _emit({"state": "usage-error", "detail": "target names must be non-empty"}, 3)
+    if any(not isinstance(t, str) or not t.strip() or t != t.strip() for t in args.targets):
+        return _emit({"state": "usage-error", "detail": "target names must be non-empty without surrounding whitespace"}, 3)
     state = {"schema": SCHEMA, "declared": sorted(set(args.targets)), "targets": {}}
     _atomic_write(args.state, state)
     return _emit({"state": "initialized", "declared": state["declared"]}, 0)
 
 
 def cmd_record(args: argparse.Namespace) -> int:
-    if not isinstance(args.digest, str) or not args.digest.strip():
-        return _emit({"state": "usage-error", "detail": "digest must be non-empty"}, 3)
+    if not isinstance(args.target, str) or not args.target.strip() or args.target != args.target.strip():
+        return _emit({"state": "usage-error", "detail": "target must be non-empty without surrounding whitespace"}, 3)
+    if not isinstance(args.digest, str) or not args.digest.strip() or args.digest != args.digest.strip():
+        return _emit({"state": "usage-error", "detail": "digest must be non-empty without surrounding whitespace"}, 3)
     state = load_state(args.state)
     if args.target not in state["declared"]:
         return _emit({"state": "undeclared-target", "target": args.target}, 1)

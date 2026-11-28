@@ -124,6 +124,40 @@ class TestAgreement(unittest.TestCase):
         failures_ns = sbom_crosscheck.crosscheck(sbom_badns, inv, LOCK, METADATA, None)
         self.assertTrue(any("provenance" in f for f in failures_ns), failures_ns)
 
+        # Cargo.lock with version BEFORE name MUST parse cleanly via tomllib.
+        reordered_lock = (
+            'version = 4\n\n'
+            '[[package]]\nversion = "1.0.0"\nname = "alpha"\n\n'
+            '[[package]]\nversion = "2.1.0"\nname = "beta"\n'
+        )
+        self.assertEqual(
+            sbom_crosscheck.crosscheck(sbom, inv, reordered_lock, METADATA, _good_receipt(reordered_lock)),
+            [],
+        )
+
+        # Corrupt Cargo.lock TOML MUST fail closed.
+        corrupt_failures = sbom_crosscheck.crosscheck(sbom, inv, "[[package\nname = bad", None, None)
+        self.assertTrue(any("not valid TOML" in f for f in corrupt_failures), corrupt_failures)
+
+        # Missing inventory version/target MUST fail provenance leg (never hash "None:None").
+        inv_missing_vt = json.loads(json.dumps(inv))
+        inv_missing_vt.pop("version", None)
+        failures_vt = sbom_crosscheck.crosscheck(sbom, inv_missing_vt, LOCK, METADATA, None)
+        self.assertTrue(any("version/target" in f for f in failures_vt), failures_vt)
+
+        # CRLF Cargo.lock bytes must match receipt cargoLockDigest computed over raw bytes.
+        crlf_lock_bytes = LOCK.replace("\n", "\r\n").encode("utf-8")
+        crlf_receipt = {
+            "status": "passed",
+            "cargoLockDigest": "sha256:" + hashlib.sha256(crlf_lock_bytes).hexdigest(),
+        }
+        self.assertEqual(
+            sbom_crosscheck.crosscheck(
+                sbom, inv, crlf_lock_bytes.decode("utf-8"), METADATA, crlf_receipt, lock_bytes=crlf_lock_bytes
+            ),
+            [],
+        )
+
 
 class TestCli(unittest.TestCase):
     def _write_bundle(self, td: Path):

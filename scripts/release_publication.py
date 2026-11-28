@@ -152,11 +152,20 @@ class DirectoryReleaseStore:
         self.download_calls = 0
 
     def _safe_rel(self, base: Path, rel_name: str) -> Path:
-        if rel_name.startswith("/") or ".." in Path(rel_name).parts:
-            raise RemoteStoreError("invalid_asset_path", f"unsafe asset path: {rel_name}")
-        target = (base / rel_name).resolve()
-        if base.resolve() not in target.parents and target != base.resolve():
-            raise RemoteStoreError("invalid_asset_path", f"asset escapes store root: {rel_name}")
+        if (
+            not isinstance(rel_name, str)
+            or not rel_name
+            or rel_name in (".", "..")
+            or "\x00" in rel_name
+            or "\\" in rel_name
+            or rel_name.startswith("/")
+            or ".." in Path(rel_name).parts
+        ):
+            raise RemoteStoreError("invalid_asset_path", f"unsafe asset path: {rel_name!r}")
+        base_resolved = base.resolve()
+        target = (base_resolved / rel_name).resolve()
+        if base_resolved not in target.parents:
+            raise RemoteStoreError("invalid_asset_path", f"asset escapes store root: {rel_name!r}")
         return target
 
     def _check_available(self) -> None:
@@ -180,6 +189,8 @@ class DirectoryReleaseStore:
         self._check_available()
         names: list[str] = []
         for path in sorted(self.payloads_dir.rglob("*")):
+            if path.is_symlink():
+                raise RemoteStoreError("symlink_in_remote_store", f"symlink refused in remote payload store: {path.name}")
             if path.is_file() and not is_atomic_temp_name(path.name):
                 rel = path.relative_to(self.payloads_dir).as_posix()
                 if self.faults.drop_from_remote_list == rel:
@@ -260,6 +271,13 @@ class PublicationJournal:
                 entry = json.loads(line)
             except ValueError as exc:
                 raise ValueError(f"journal line {idx} invalid JSON: {exc}") from exc
+            if (
+                not isinstance(entry, dict)
+                or not isinstance(entry.get("releaseId"), str)
+                or not isinstance(entry.get("state"), str)
+                or not isinstance(entry.get("payload"), dict)
+            ):
+                raise ValueError(f"journal line {idx} must be a typed JSON object")
             if entry.get("sequence") != idx:
                 raise ValueError(f"journal sequence gap at line {idx}: observed {entry.get('sequence')}")
             if entry.get("prevDigest") != expected_prev:
@@ -416,16 +434,17 @@ def _run_sbom_leg(cfg: PublishConfig) -> tuple[bool, str | None]:
     try:
         sbom = json.loads(cfg.sbom_path.read_text(encoding="utf-8"))
         inv = json.loads(cfg.license_inventory_path.read_text(encoding="utf-8"))
-        lock_text = cfg.cargo_lock_path.read_text(encoding="utf-8")
+        lock_bytes = cfg.cargo_lock_path.read_bytes()
+        lock_text = lock_bytes.decode("utf-8")
         meta = json.loads(cfg.metadata_path.read_text(encoding="utf-8")) if cfg.metadata_path else None
         rcpt = (
             json.loads(cfg.qualification_receipt_path.read_text(encoding="utf-8"))
             if cfg.qualification_receipt_path
             else None
         )
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, UnicodeDecodeError) as exc:
         return False, f"failed reading SBOM/qualification inputs: {exc}"
-    failures = sbom_crosscheck(sbom, inv, lock_text, meta, rcpt)
+    failures = sbom_crosscheck(sbom, inv, lock_text, meta, rcpt, lock_bytes=lock_bytes)
     if failures:
         return False, "; ".join(failures)
     return True, None
@@ -498,7 +517,7 @@ def publish_release(cfg: PublishConfig) -> dict[str, Any]:
             f"capability mismatch: required '{REQUIRED_PUBLISH_CAPABILITY}', supplied '{cfg.capability}'",
         )
 
-    if cfg.builder_identity == cfg.signer_identity:
+    if cfg.builder_identity.strip() == cfg.signer_identity.strip():
         return fail(
             "same_authority_refused",
             "builder and signer identities coincide; signing_separate_from_build forbids this",
@@ -1129,7 +1148,7 @@ def verify_published_release(
             "errorCode": "root_corrupt",
             "detail": "published root manifest missing non-empty builder/signer identities",
         }
-    if builder == signer:
+    if builder.strip() == signer.strip():
         return {
             "schema": SCHEMA,
             "state": "failed",

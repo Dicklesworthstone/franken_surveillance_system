@@ -43,6 +43,14 @@ def signing_payload(manifest_digest: str, builder: str, signer: str) -> bytes:
     ).encode("utf-8")
 
 
+def _fsync_dir(path: Path) -> None:
+    dir_fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(dir_fd)
+    finally:
+        os.close(dir_fd)
+
+
 def _atomic_write_bytes(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.tmp.")
@@ -53,6 +61,7 @@ def _atomic_write_bytes(path: Path, data: bytes) -> None:
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(tmp_path, path)
+        _fsync_dir(path.parent)
     finally:
         if tmp_path.exists():
             tmp_path.unlink(missing_ok=True)
@@ -80,46 +89,67 @@ def _builder_identity(manifest_path: Path) -> str | None:
         return None
     if not isinstance(data, dict):
         return None
-    value = data.get("builder") or data.get("builtBy") or data.get("builderIdentity")
-    return value if isinstance(value, str) and value.strip() else None
+    identities: set[str] = set()
+    for key in ("builder", "builtBy", "builderIdentity"):
+        if key not in data:
+            continue
+        raw = data[key]
+        if not isinstance(raw, str) or not raw.strip():
+            return None
+        identities.add(raw.strip())
+    if len(identities) != 1:
+        return None
+    return next(iter(identities))
 
 
 def _minisign_sign(secret_key: Path, payload: bytes) -> bytes | None:
+    key_arg = str(secret_key.resolve())
     with tempfile.NamedTemporaryFile() as tmp:
         tmp.write(payload)
         tmp.flush()
-        proc = subprocess.run(
-            ["minisign", "-s", str(secret_key), "-Sm", tmp.name],
-            capture_output=True,
-            timeout=30,
-        )
+        try:
+            proc = subprocess.run(
+                ["minisign", "-s", key_arg, "-Sm", tmp.name],
+                capture_output=True,
+                timeout=30,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
         if proc.returncode != 0:
             return None
         sig_path = Path(tmp.name + ".minisig")
         try:
             return sig_path.read_bytes()
+        except OSError:
+            return None
         finally:
             sig_path.unlink(missing_ok=True)
 
 
 def _minisign_verify(public_key: str, payload: bytes, signature: bytes) -> bool:
+    if not isinstance(public_key, str) or not public_key.strip() or public_key.strip().startswith("-"):
+        return False
     with tempfile.TemporaryDirectory() as td:
         td_path = Path(td)
         msg = td_path / "msg"
         msg.write_bytes(payload)
         sig = td_path / "msg.minisig"
         sig.write_bytes(signature)
-        proc = subprocess.run(
-            ["minisign", "-Vm", str(msg), "-P", public_key],
-            capture_output=True,
-            timeout=30,
-        )
+        try:
+            proc = subprocess.run(
+                ["minisign", "-Vm", str(msg), "-P", public_key.strip()],
+                capture_output=True,
+                timeout=30,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return False
         return proc.returncode == 0
 
 
 def cmd_sign(args: argparse.Namespace) -> int:
     if not isinstance(args.signer, str) or not args.signer.strip():
         return _emit("usage_error", detail="signer identity must be non-empty")
+    signer = args.signer.strip()
     if shutil.which("minisign") is None:
         return _emit("unavailable", detail="minisign not installed on this host")
     if not args.key.is_file():
@@ -129,23 +159,24 @@ def cmd_sign(args: argparse.Namespace) -> int:
     if digest is None:
         return _emit("usage_error", detail="manifest unreadable")
     if builder is None:
-        return _emit("usage_error", detail="manifest has no builder identity field")
-    if builder == args.signer:
+        return _emit("usage_error", detail="manifest has no unambiguous builder identity field")
+    if builder == signer:
         return _emit(
             "same_authority_refused",
             detail="builder and signer identities coincide; signing_separate_from_build forbids this",
         )
-    payload = signing_payload(digest, builder, args.signer)
+    payload = signing_payload(digest, builder, signer)
     signature = _minisign_sign(args.key, payload)
     if signature is None:
         return _emit("unavailable", detail="minisign signing failed")
     _atomic_write_bytes(args.out, signature)
-    return _emit("signed", manifestDigest=digest, builder=builder, signer=args.signer, signature=str(args.out))
+    return _emit("signed", manifestDigest=digest, builder=builder, signer=signer, signature=str(args.out))
 
 
 def cmd_verify(args: argparse.Namespace) -> int:
     if not isinstance(args.signer, str) or not args.signer.strip():
         return _emit("usage_error", detail="signer identity must be non-empty")
+    signer = args.signer.strip()
     if shutil.which("minisign") is None:
         return _emit("unavailable", detail="minisign not installed on this host")
     digest = _manifest_digest(args.manifest)
@@ -153,20 +184,20 @@ def cmd_verify(args: argparse.Namespace) -> int:
         return _emit("usage_error", detail="manifest unreadable")
     builder = _builder_identity(args.manifest)
     if builder is None:
-        return _emit("verify_failed", manifestDigest=digest, detail="manifest has no builder identity field")
-    if builder == args.signer:
+        return _emit("verify_failed", manifestDigest=digest, detail="manifest has no unambiguous builder identity field")
+    if builder == signer:
         return _emit(
             "same_authority_refused",
             manifestDigest=digest,
             detail="builder and signer identities coincide; signing_separate_from_build forbids this",
         )
-    payload = signing_payload(digest, builder, args.signer)
+    payload = signing_payload(digest, builder, signer)
     try:
         signature = args.signature.read_bytes()
     except OSError:
         return _emit("usage_error", detail="signature unreadable")
     if _minisign_verify(args.public_key, payload, signature):
-        return _emit("verified", manifestDigest=digest, signer=args.signer)
+        return _emit("verified", manifestDigest=digest, signer=signer)
     return _emit("verify_failed", manifestDigest=digest)
 
 

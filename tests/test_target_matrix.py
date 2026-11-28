@@ -148,6 +148,14 @@ class TestNoPartialBlessing(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertFalse(out["complete"], "record must not claim complete when undeclared extra targets exist")
 
+            # Surrounding whitespace in init targets or record target/digest MUST fail closed with exit 3.
+            rc, out = _run("init", "--state", str(td / "ws.json"), "--targets", " x86_64-unknown-linux-gnu ")
+            self.assertEqual(rc, 3)
+            self.assertEqual(out["state"], "usage-error")
+            rc, out = _run("record", "--state", str(state), "--target", TARGETS[0], "--digest", " sha256:ws ")
+            self.assertEqual(rc, 3)
+            self.assertEqual(out["state"], "usage-error")
+
 
 if __name__ == "__main__":
     unittest.main()

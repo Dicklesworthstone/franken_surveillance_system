@@ -447,6 +447,44 @@ class TestReleasePublication(unittest.TestCase):
             self.assertEqual(rec["state"], "published", rec)
             self.assertEqual(rec["reconciled"], "confirmed_published")
 
+            # Whitespace-padded builder == signer MUST fail closed in both publish and verify.
+            r_ws = rp.publish_release(
+                _base_cfg(td, builder_identity="same:id", signer_identity=" same:id ", expected_assets=expected)
+            )
+            self.assertEqual(r_ws["errorCode"], "same_authority_refused")
+            (remote_bad / "root" / rp.ROOT_MANIFEST_NAME).write_text(
+                json.dumps(
+                    {
+                        "schema": "fss.release_root_manifest.v1",
+                        "version": "0.1.0",
+                        "builder": "same:id",
+                        "signer": " same:id ",
+                        "assets": {},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            ver_ws = rp.verify_published_release(remote_bad)
+            self.assertEqual(ver_ws["errorCode"], "same_authority_refused")
+
+            # Non-dict JSON line in journal MUST fail cleanly as journal_corrupt (no AttributeError).
+            bad_state = td / "bad_journal_state"
+            bad_state.mkdir(parents=True)
+            (bad_state / rp.JOURNAL_FILENAME).write_text("[]\n", encoding="utf-8")
+            r_badj = rp.publish_release(_base_cfg(td, state_dir=bad_state, expected_assets=expected))
+            self.assertEqual(r_badj["errorCode"], "journal_corrupt")
+
+            # DirectoryReleaseStore._safe_rel rejects '.', '', backslash, NUL; list_assets rejects symlinks.
+            store = rp.DirectoryReleaseStore(td / "store_guard")
+            for bad_rel in ("", ".", "a\\b", "a\x00b"):
+                with self.assertRaises(rp.RemoteStoreError) as ctx:
+                    store._safe_rel(store.payloads_dir, bad_rel)
+                self.assertEqual(ctx.exception.code, "invalid_asset_path")
+            (store.payloads_dir / "link.bin").symlink_to(td / "artifacts")
+            with self.assertRaises(rp.RemoteStoreError) as ctx:
+                store.list_assets()
+            self.assertEqual(ctx.exception.code, "symlink_in_remote_store")
+
 
 if __name__ == "__main__":
     unittest.main()

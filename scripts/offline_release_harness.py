@@ -82,7 +82,7 @@ ALLOWED_WORKFLOW_STEP_RE = re.compile(
     r"^(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*"
     r"(?:bash\s+scripts/|python3\s+scripts/|scripts/|\./scripts/|cargo\s+\+nightly-|rustup\s+run\s+nightly-)"
 )
-FORBIDDEN_SHELL_CHAIN_RE = re.compile(r"&&|\|\||[;|`\r\n]|\$\(")
+FORBIDDEN_SHELL_CHAIN_RE = re.compile(r"[;&|`<>\\\r\n]|\$\(")
 FORBIDDEN_PATH_TRAVERSAL_RE = re.compile(r"(?:^|[\s/])\.\.(?:/|$|\s)")
 SAFE_RELEASE_TOKEN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$")
 
@@ -410,6 +410,15 @@ class OfflineReleaseRehearsalRunner:
                 ok=False,
                 error_code="invalid_version",
                 recovery_guidance="use a safe immutable release version token without path traversal",
+                details=details,
+            )
+        if not self.req.principal.strip() or not self.req.release_id.strip():
+            self._transition("authority_preflight", "blocked_authority", "empty principal or release_id")
+            return self._finish(
+                state="blocked_authority",
+                ok=False,
+                error_code="invalid_authority",
+                recovery_guidance="provide non-empty principal and release_id",
                 details=details,
             )
         if not self.req.builder.strip() or not self.req.signer.strip():

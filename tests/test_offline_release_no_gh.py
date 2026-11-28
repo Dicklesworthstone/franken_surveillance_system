@@ -205,6 +205,8 @@ class TestOfflineReleaseWithoutGitHubRunners(unittest.TestCase):
                 "    steps:\n"
                 "      - run: echo inline bypass\n"
                 "      - run: bash scripts/qualify.sh && curl https://example.invalid\n"
+                "      - run: bash scripts/qualify.sh & curl https://example.invalid\n"
+                "      - run: bash scripts/qualify.sh > /tmp/pwn\n"
                 "      - run: bash scripts/../evil.sh\n"
                 "      - run: cargo test --workspace\n"
                 "      - run: bash scripts/qualify.sh ${{ secrets.TOKEN }}\n"
@@ -227,6 +229,8 @@ class TestOfflineReleaseWithoutGitHubRunners(unittest.TestCase):
             for needle in (
                 "echo inline bypass",
                 "&& curl",
+                "& curl",
+                "> /tmp/pwn",
                 "scripts/../evil.sh",
                 "cargo test --workspace",
                 "references GitHub secrets",

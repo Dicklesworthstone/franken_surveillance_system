@@ -25,7 +25,7 @@ ALLOWED_STEP_RE = re.compile(
     r"^(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*"
     r"(?:bash\s+scripts/|python3\s+scripts/|scripts/|\./scripts/|cargo\s+\+nightly-|rustup\s+run\s+nightly-)",
 )
-FORBIDDEN_SHELL_CHAIN_RE = re.compile(r"&&|\|\||[;|`\r\n]|\$\(")
+FORBIDDEN_SHELL_CHAIN_RE = re.compile(r"[;&|`<>\\\r\n]|\$\(")
 FORBIDDEN_PATH_TRAVERSAL_RE = re.compile(r"(?:^|[\s/])\.\.(?:/|$|\s)")
 
 
@@ -90,6 +90,9 @@ class TestWorkflowPortability(unittest.TestCase):
             "cargo test --workspace",
             "rustup toolchain install nightly-2026-08-31",
             "bash scripts/qualify.sh --lane policy && curl https://example.invalid",
+            "bash scripts/qualify.sh --lane policy & curl https://example.invalid",
+            "bash scripts/qualify.sh --lane policy > /tmp/pwn",
+            "bash scripts/qualify.sh --lane policy < /etc/passwd",
             "bash scripts/qualify.sh --lane policy; echo smuggled",
             "bash scripts/qualify.sh --lane $(echo smuggled)",
             "bash scripts/../evil.sh",
