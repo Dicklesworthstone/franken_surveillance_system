@@ -1538,7 +1538,8 @@ impl RenditionEngine {
             request.lane,
             work_class,
         ) {
-            WorkAdmissionDecision::RejectUnderPressure { governing_rung, .. } => {
+            WorkAdmissionDecision::RejectUnderPressure { governing_rung, .. }
+            | WorkAdmissionDecision::DeferPreservingLocalSpool { governing_rung } => {
                 self.pressure_refusals = self.pressure_refusals.saturating_add(1);
                 return Err(RenditionError::RejectedUnderPressure {
                     rung: governing_rung,
@@ -1551,8 +1552,7 @@ impl RenditionEngine {
                 pressure_res_scale_bps = effective_resolution_bps;
             }
             WorkAdmissionDecision::AdmitFullFidelity
-            | WorkAdmissionDecision::MustAdmitProtected { .. }
-            | WorkAdmissionDecision::DeferPreservingLocalSpool { .. } => {}
+            | WorkAdmissionDecision::MustAdmitProtected { .. } => {}
         }
 
         let (tier_max_w, tier_max_h, _) = request.tier.default_spec();
@@ -1638,7 +1638,7 @@ impl RenditionEngine {
             quality: request.quality,
             format: request.output_format,
         };
-        let encoded: EncodedJpeg = encode_jpeg(
+        let encoded: EncodedJpeg = match encode_jpeg(
             eff_w,
             eff_h,
             &prepared_pixels,
@@ -1646,25 +1646,32 @@ impl RenditionEngine {
             encode_cfg,
             &self.policy.encode_limits,
             &mut budget,
-        )
-        .map_err(|err| match err {
-            EncodeError::Cancelled => {
-                self.state = RenditionEngineState::Cancelled;
-                RenditionError::Cancelled
+        ) {
+            Ok(encoded) => encoded,
+            Err(err) => {
+                self.total_work_units = self.total_work_units.saturating_add(budget.used());
+                return Err(match err {
+                    EncodeError::Cancelled => {
+                        self.state = RenditionEngineState::Cancelled;
+                        RenditionError::Cancelled
+                    }
+                    EncodeError::BudgetExhausted => RenditionError::BudgetOrLimitExhausted {
+                        detail: "encode_work_budget",
+                    },
+                    EncodeError::Limit | EncodeError::Allocation => {
+                        RenditionError::BudgetOrLimitExhausted {
+                            detail: "encode_output_limit",
+                        }
+                    }
+                    EncodeError::InvalidConfiguration
+                    | EncodeError::InvalidPixels
+                    | EncodeError::CoefficientRange => {
+                        RenditionError::MalformedInput { field: "encode" }
+                    }
+                    EncodeError::SourceMismatch => RenditionError::SourceDigestMismatch,
+                });
             }
-            EncodeError::BudgetExhausted => RenditionError::BudgetOrLimitExhausted {
-                detail: "encode_work_budget",
-            },
-            EncodeError::Limit | EncodeError::Allocation => {
-                RenditionError::BudgetOrLimitExhausted {
-                    detail: "encode_output_limit",
-                }
-            }
-            EncodeError::InvalidConfiguration
-            | EncodeError::InvalidPixels
-            | EncodeError::CoefficientRange => RenditionError::MalformedInput { field: "encode" },
-            EncodeError::SourceMismatch => RenditionError::SourceDigestMismatch,
-        })?;
+        };
 
         let codec_receipt = encoded.receipt();
         let jpeg_bytes = encoded.into_bytes();
@@ -2160,6 +2167,49 @@ mod tests {
             Err(RenditionError::IncompatibleContract {
                 field: "privacy_policy_digest"
             })
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn failed_encode_charges_spent_work_units_against_lease_budget() -> UnitResult {
+        let (mut r_pol, p_pol, auth) = test_setup()?;
+        // Enough for header + pixel hashing (256 + 128 + 1024 + 128 = 1536) so encode_jpeg
+        // consumes real work units before exhausting budget mid-frame.
+        r_pol.max_total_work_units = 1_600;
+        let mut engine = RenditionEngine::new(r_pol, &MJPEG_CONTRACT, p_pol, 101, &auth)?;
+        let pixels = vec![128_u8; 32 * 32];
+        let req = RenditionRequest {
+            sequence: 1,
+            evaluated_at_ns: TimestampNs(1_000),
+            source_custody_root: ContentDigest::sha256(b"custody-work-charge"),
+            source_lineage_digest: None,
+            lane: MediaSchedulingLane::Interactive,
+            tier: RenditionTier::LiveProxyLow,
+            source_width: 32,
+            source_height: 32,
+            source_format: PixelFormat::Grayscale,
+            source_pixels: &pixels,
+            source_pixel_sha256: ContentDigest::sha256(&pixels),
+            privacy_masks: vec![],
+            mask_fill_value: 0,
+            crop: None,
+            target_width: 32,
+            target_height: 32,
+            output_format: PixelFormat::Grayscale,
+            quality: 75,
+            audio_attached: false,
+        };
+        let err = engine.render_jpeg(&auth, &req, &|| false);
+        assert_eq!(
+            err,
+            Err(RenditionError::BudgetOrLimitExhausted {
+                detail: "encode_work_budget"
+            })
+        );
+        assert!(
+            engine.total_work_units > 0,
+            "failed encode must charge work units consumed before BudgetExhausted"
         );
         Ok(())
     }

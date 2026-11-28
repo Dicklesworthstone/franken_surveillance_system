@@ -606,6 +606,10 @@ impl LedgerClaim {
             && self.family == ROOT_REACHABILITY_FAMILY
             && self.plane == Plane::Authority
     }
+
+    fn is_retracted(&self) -> bool {
+        self.family == ROOT_RETRACTION_FAMILY
+    }
 }
 
 /// Every ledger object in the root reachability namespace from views of batches and objects.
@@ -628,21 +632,18 @@ pub(crate) fn ledger_claims_from_views(
     last_writer
         .into_iter()
         .filter_map(|(object_id, batch)| {
-            objects
-                .get(object_id)
-                .filter(|revision| revision.family != ROOT_RETRACTION_FAMILY)
-                .map(|revision| {
-                    (
-                        object_id.clone(),
-                        LedgerClaim {
-                            root: revision.payload_digest,
-                            family: revision.family.clone(),
-                            plane: revision.plane,
-                            anchor: batch.new_anchor.clone(),
-                            batch_id: batch.batch_id.clone(),
-                        },
-                    )
-                })
+            objects.get(object_id).map(|revision| {
+                (
+                    object_id.clone(),
+                    LedgerClaim {
+                        root: revision.payload_digest,
+                        family: revision.family.clone(),
+                        plane: revision.plane,
+                        anchor: batch.new_anchor.clone(),
+                        batch_id: batch.batch_id.clone(),
+                    },
+                )
+            })
         })
         .collect()
 }
@@ -1007,11 +1008,11 @@ pub(crate) fn classify_view(
 ) -> RootLedgerState {
     let Some(visible) = visible_root else {
         return match claim {
-            Some(claim) => RootLedgerState::LedgerWithoutDurableRoot {
+            Some(claim) if !claim.is_retracted() => RootLedgerState::LedgerWithoutDurableRoot {
                 ledgered_root: claim.root,
             },
-            None if is_broken => RootLedgerState::BrokenLocalRoot,
-            None => RootLedgerState::Absent,
+            _ if is_broken => RootLedgerState::BrokenLocalRoot,
+            _ => RootLedgerState::Absent,
         };
     };
     if visible.state == LocalPublicationState::Staged {
@@ -1091,7 +1092,7 @@ fn reconcile_views<'a>(
     }
 
     for (object_id, claim) in claims {
-        if !durable_ids.contains(object_id) {
+        if !claim.is_retracted() && !durable_ids.contains(object_id) {
             report.unbacked_ledger_claims.push(UnbackedLedgerClaim {
                 object_id: object_id.clone(),
                 slot: slot_of(object_id),
@@ -1249,6 +1250,100 @@ mod tests {
         let local = RootLedgerError::Local(LocalPublicationError::Poisoned);
         assert_eq!(local.code(), LocalPublicationError::Poisoned.code());
         assert!(local.to_string().starts_with(local.code()));
+        Ok(())
+    }
+
+    #[test]
+    fn retracted_claim_blocks_local_root_reuse_without_reporting_unbacked_when_absent() -> TestResult
+    {
+        use std::collections::BTreeMap;
+
+        use fss_core::{
+            CaptureInterval, EvidenceDelta, EvidenceDeltaBatch, ObjectRevision, Plane, TimestampNs,
+        };
+
+        use super::{
+            ROOT_RETRACTION_FAMILY, RootLedgerState, classify_view, ledger_claims_from_views,
+            reconcile_views,
+        };
+        use crate::local::{LocalPublicationState, VisibleRoot};
+
+        let slot = SlotName::parse("retracted-slot")?;
+        let object_id = root_reachability_object_id(&slot)?;
+        let retracted_root = ContentDigest::sha256(b"retracted-root");
+        let anchor = LedgerAnchor::genesis("site:retract");
+        let batch_id = BatchId::parse("batch:retract:1")?;
+        let validity = CaptureInterval::new(TimestampNs(1), TimestampNs(2))?;
+        let delta = EvidenceDelta {
+            delta_id: "delta:retract".to_owned(),
+            family: ROOT_RETRACTION_FAMILY.to_owned(),
+            object_id: object_id.clone(),
+            prior_generation: Some(1),
+            new_generation: 2,
+            validity,
+            plane: Plane::Authority,
+            payload_digest: retracted_root,
+            witness_digest: None,
+            operation_id: None,
+        };
+        let mut batch = EvidenceDeltaBatch {
+            batch_id: batch_id.clone(),
+            basis_anchor: anchor.clone(),
+            new_anchor: anchor,
+            deltas: vec![delta],
+            children: Vec::new(),
+            batch_digest: ContentDigest::sha256(b"placeholder"),
+        };
+        batch.batch_digest = batch.computed_digest();
+        let mut objects = BTreeMap::new();
+        objects.insert(
+            object_id.clone(),
+            ObjectRevision {
+                family: ROOT_RETRACTION_FAMILY.to_owned(),
+                generation: 2,
+                validity,
+                plane: Plane::Authority,
+                payload_digest: retracted_root,
+            },
+        );
+
+        let claims = ledger_claims_from_views(&[batch], &objects);
+        let claim = claims.get(&object_id);
+        assert!(claim.is_some());
+
+        // Absent on disk -> Absent (or BrokenLocalRoot), never LedgerWithoutDurableRoot.
+        assert_eq!(
+            classify_view(None, None, false, &slot, claim),
+            RootLedgerState::Absent
+        );
+        assert_eq!(
+            classify_view(None, None, true, &slot, claim),
+            RootLedgerState::BrokenLocalRoot
+        );
+
+        // Stale un-unlinked local durable root on a retracted slot -> LedgerConflict, NOT PendingLedger.
+        let durable = VisibleRoot {
+            slot: slot.clone(),
+            root: retracted_root,
+            record_digest: ContentDigest::sha256(b"retracted-root-record"),
+            child_count: 1,
+            state: LocalPublicationState::Durable,
+        };
+        assert_eq!(
+            classify_view(Some(&durable), Some(1), false, &slot, claim),
+            RootLedgerState::LedgerConflict {
+                durable_root: retracted_root,
+                ledgered_root: retracted_root,
+                ledgered_family: ROOT_RETRACTION_FAMILY.to_owned(),
+            }
+        );
+
+        // Retracted claim with no local root is NOT reported in unbacked_ledger_claims.
+        let report = reconcile_views(std::iter::empty(), std::iter::empty(), &claims, |s, id| {
+            classify_view(None, None, false, s, claims.get(id))
+        });
+        assert!(report.unbacked_ledger_claims.is_empty());
+        assert!(report.conflicts.is_empty());
         Ok(())
     }
 }

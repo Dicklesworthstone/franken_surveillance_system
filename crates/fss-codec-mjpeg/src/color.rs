@@ -108,6 +108,12 @@ pub fn decode_rgb(
     budget: &mut DecodeBudget<'_>,
 ) -> Result<DecodedRgb, DecodeError> {
     budget.charge(0)?;
+    if limits.frame.maximum_bytes == 0
+        || limits.frame.maximum_bytes > 16 * 1024 * 1024
+        || bytes.len() > limits.frame.maximum_bytes
+    {
+        return Err(DecodeError::Limit);
+    }
     if crate::progressive::is_progressive(bytes) {
         crate::progressive::decode_rgb(bytes, expected_sha256, interpretation, limits, budget)
     } else {

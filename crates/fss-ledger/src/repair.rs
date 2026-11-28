@@ -1066,7 +1066,8 @@ fn verify_existing_quarantine_file(
         });
     }
     let mut existing_bytes = Vec::with_capacity(expected_bytes.len());
-    file.take((expected_bytes.len() as u64).saturating_add(1))
+    (&file)
+        .take((expected_bytes.len() as u64).saturating_add(1))
         .read_to_end(&mut existing_bytes)?;
     if existing_bytes != expected_bytes {
         return Err(RepairError::QuarantineFileConflict {
@@ -1074,6 +1075,7 @@ fn verify_existing_quarantine_file(
             expected_digest,
         });
     }
+    file.sync_all()?;
     Ok(())
 }
 

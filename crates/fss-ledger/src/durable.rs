@@ -423,6 +423,9 @@ impl DurableReferenceLedger {
     /// }
     /// ```
     pub fn authoritative_ledger(&self) -> Result<AuthoritativeLedger<'_>, ContractError> {
+        if self.pending.is_some() {
+            return Err(ContractError::StaleAnchor);
+        }
         AuthoritativeLedger::__durable_ledger_only_from_committed_anchor(
             self.current().anchor.clone(),
         )

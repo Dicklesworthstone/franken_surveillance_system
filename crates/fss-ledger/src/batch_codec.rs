@@ -109,8 +109,8 @@ pub fn encode_batch(batch: &EvidenceDeltaBatch) -> Result<Vec<u8>, BatchCodecErr
             Plane::Cognition => 1,
             Plane::Effect => 2,
         });
-        digest(&mut out, delta.payload_digest);
-        option_digest(&mut out, delta.witness_digest);
+        digest(&mut out, delta.payload_digest)?;
+        option_digest(&mut out, delta.witness_digest)?;
         match &delta.operation_id {
             Some(operation) => {
                 out.push(1);
@@ -121,9 +121,9 @@ pub fn encode_batch(batch: &EvidenceDeltaBatch) -> Result<Vec<u8>, BatchCodecErr
     }
     u32_count(&mut out, batch.children.len(), "children")?;
     for child in &batch.children {
-        digest(&mut out, *child);
+        digest(&mut out, *child)?;
     }
-    digest(&mut out, batch.batch_digest);
+    digest(&mut out, batch.batch_digest)?;
     Ok(out)
 }
 
@@ -209,7 +209,7 @@ fn anchor(out: &mut Vec<u8>, value: &LedgerAnchor) -> Result<(), BatchCodecError
     out.extend_from_slice(&value.schema_epoch.to_be_bytes());
     out.extend_from_slice(&value.policy_epoch.to_be_bytes());
     out.extend_from_slice(&value.privacy_epoch.to_be_bytes());
-    digest(out, value.state_root);
+    digest(out, value.state_root)?;
     Ok(())
 }
 
@@ -218,22 +218,27 @@ fn interval(out: &mut Vec<u8>, value: CaptureInterval) {
     out.extend_from_slice(&value.latest.0.to_be_bytes());
 }
 
-fn digest(out: &mut Vec<u8>, value: ContentDigest) {
+fn digest(out: &mut Vec<u8>, value: ContentDigest) -> Result<(), BatchCodecError> {
+    if value.is_laboratory() {
+        return Err(ContractError::InvalidDigest.into());
+    }
     out.push(match value.algorithm() {
         DigestAlgorithm::Sha256 => 1,
         DigestAlgorithm::Blake3 => 2,
     });
     out.extend_from_slice(&value.bytes());
+    Ok(())
 }
 
-fn option_digest(out: &mut Vec<u8>, value: Option<ContentDigest>) {
+fn option_digest(out: &mut Vec<u8>, value: Option<ContentDigest>) -> Result<(), BatchCodecError> {
     match value {
         Some(value) => {
             out.push(1);
-            digest(out, value);
+            digest(out, value)?;
         }
         None => out.push(0),
     }
+    Ok(())
 }
 
 fn option_u64(out: &mut Vec<u8>, value: Option<u64>) {
@@ -400,5 +405,68 @@ impl<'a> Reader<'a> {
         } else {
             Err(BatchCodecError::TrailingBytes)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encode_batch_refuses_laboratory_digests_without_stripping_quarantine_tag()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let basis = LedgerAnchor::genesis("site:lab-test");
+        let new_anchor = LedgerAnchor {
+            site_lineage: "site:lab-test".to_owned(),
+            ledger_epoch: 0,
+            commit_sequence: 1,
+            adapter_registry_epoch: 0,
+            schema_epoch: 0,
+            policy_epoch: 0,
+            privacy_epoch: 0,
+            state_root: ContentDigest::sha256(b"state-1"),
+        };
+        let lab_payload = ContentDigest::sha256(b"lab-only").with_laboratory(true);
+        let delta = EvidenceDelta {
+            delta_id: "delta:1".to_owned(),
+            family: "test_family".to_owned(),
+            object_id: ObjectId::parse("object:lab-test:1")?,
+            prior_generation: None,
+            new_generation: 1,
+            validity: CaptureInterval::new(TimestampNs(10), TimestampNs(20))?,
+            plane: Plane::Authority,
+            payload_digest: lab_payload,
+            witness_digest: None,
+            operation_id: None,
+        };
+        let mut batch = EvidenceDeltaBatch {
+            batch_id: BatchId::parse("batch:lab-payload")?,
+            basis_anchor: basis.clone(),
+            new_anchor: new_anchor.clone(),
+            deltas: vec![delta],
+            children: Vec::new(),
+            batch_digest: ContentDigest::sha256(b"placeholder"),
+        };
+        batch.batch_digest = batch.computed_digest();
+        assert_eq!(
+            encode_batch(&batch),
+            Err(BatchCodecError::Contract(ContractError::InvalidDigest))
+        );
+
+        let lab_child = ContentDigest::sha256(b"child").with_laboratory(true);
+        let mut child_batch = EvidenceDeltaBatch {
+            batch_id: BatchId::parse("batch:lab-child")?,
+            basis_anchor: basis,
+            new_anchor,
+            deltas: Vec::new(),
+            children: vec![lab_child],
+            batch_digest: ContentDigest::sha256(b"placeholder"),
+        };
+        child_batch.batch_digest = child_batch.computed_digest();
+        assert_eq!(
+            encode_batch(&child_batch),
+            Err(BatchCodecError::Contract(ContractError::InvalidDigest))
+        );
+        Ok(())
     }
 }

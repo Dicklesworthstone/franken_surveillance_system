@@ -289,6 +289,12 @@ pub fn decode_luma(
     budget: &mut DecodeBudget<'_>,
 ) -> Result<DecodedLuma, DecodeError> {
     budget.charge(0)?;
+    if limits.maximum_bytes == 0
+        || limits.maximum_bytes > 16 * 1024 * 1024
+        || bytes.len() > limits.maximum_bytes
+    {
+        return Err(DecodeError::Limit);
+    }
     if progressive::is_progressive(bytes) {
         progressive::decode_luma(bytes, expected_sha256, interpretation, limits, budget)
     } else {

@@ -1,6 +1,6 @@
 //! Writable two-phase journal publication with explicit ambiguous-append reconciliation.
 
-use std::fs::{File, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
@@ -70,12 +70,41 @@ impl Journal {
         tail_policy: IncompleteTailPolicy,
     ) -> Result<Self, JournalError> {
         let path = path.as_ref().to_path_buf();
+        let existed_before = match fs::symlink_metadata(&path) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "journal path must be a regular file",
+                    )
+                    .into());
+                }
+                true
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => false,
+            Err(err) => return Err(err.into()),
+        };
         let mut file = OpenOptions::new()
             .create(true)
             .read(true)
             .write(true)
             .truncate(false)
             .open(&path)?;
+        if !file.metadata()?.file_type().is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "journal handle must be a regular file",
+            )
+            .into());
+        }
+        if !existed_before {
+            file.sync_all()?;
+            let parent = path
+                .parent()
+                .filter(|dir| !dir.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."));
+            File::open(parent)?.sync_all()?;
+        }
         file.seek(SeekFrom::Start(0))?;
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes)?;
@@ -506,4 +535,42 @@ fn check_committed_tail(
         }
     }
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod unix_symlink_tests {
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+
+    #[test]
+    fn open_and_inspect_reject_symlink_journal_paths() -> Result<(), Box<dyn std::error::Error>> {
+        let base =
+            std::env::temp_dir().join(format!("fss-journal-symlink-test-{}", std::process::id()));
+        let target = base.with_extension("target.jrn");
+        let link = base.with_extension("link.jrn");
+        let _ = fs::remove_file(&link);
+        let _ = fs::remove_file(&target);
+
+        let mut real = Journal::open(&target, IncompleteTailPolicy::Reject)?;
+        real.append(1, b"hello")?;
+        drop(real);
+
+        symlink(&target, &link)?;
+
+        let open_res = Journal::open(&link, IncompleteTailPolicy::Reject);
+        assert!(matches!(
+            open_res,
+            Err(JournalError::Io(ref err)) if err.kind() == io::ErrorKind::InvalidInput
+        ));
+        let inspect_res = crate::inspect(&link);
+        assert!(matches!(
+            inspect_res,
+            Err(JournalError::Io(ref err)) if err.kind() == io::ErrorKind::InvalidInput
+        ));
+
+        let _ = fs::remove_file(&link);
+        let _ = fs::remove_file(&target);
+        Ok(())
+    }
 }

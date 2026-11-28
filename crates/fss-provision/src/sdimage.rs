@@ -31,6 +31,8 @@ pub const MAX_SDCARD_BYTES: u64 = 256 * 1024 * 1024 * 1024;
 pub const SDCARD_OVERHEAD_BYTES: u64 = 1024 * 1024;
 /// Maximum VFAT long-path length in bytes.
 pub const MAX_PATH_BYTES: usize = 255;
+/// Maximum single-file size representable by FAT32's 32-bit `DIR_FileSize` field (4 GiB - 1).
+pub const MAX_FAT32_FILE_BYTES: u64 = u32::MAX as u64;
 
 /// One file in the SD image: a path, its size, and its content digest.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -257,6 +259,12 @@ impl SdImageBuilder {
             if entries.iter().any(|e| e.path().eq_ignore_ascii_case(&path)) {
                 return Err(SdImageError::DuplicatePath(path));
             }
+            if component.size_bytes() > MAX_FAT32_FILE_BYTES {
+                return Err(SdImageError::ImageTooLarge {
+                    total_bytes: component.size_bytes(),
+                    capacity_bytes: MAX_FAT32_FILE_BYTES,
+                });
+            }
             total_bytes = total_bytes.checked_add(component.size_bytes()).ok_or(
                 SdImageError::ImageTooLarge {
                     total_bytes: u64::MAX,
@@ -391,6 +399,22 @@ mod tests {
             builder.build(CameraFamily::Yi, "rel-1", &colliding_bundle),
             Err(SdImageError::DuplicatePath(_))
         ));
+
+        let oversized_file_bundle = crate::bundle::AgentBundleBuilder::new("fss-agent/1")?
+            .add_component_digest(
+                ComponentKind::BaseFirmware,
+                "huge-firmware.bin",
+                ContentDigest::sha256(b"huge-firmware"),
+                MAX_FAT32_FILE_BYTES + 1,
+            )?
+            .build()?;
+        assert_eq!(
+            builder.build(CameraFamily::Yi, "rel-fat32", &oversized_file_bundle),
+            Err(SdImageError::ImageTooLarge {
+                total_bytes: MAX_FAT32_FILE_BYTES + 1,
+                capacity_bytes: MAX_FAT32_FILE_BYTES,
+            })
+        );
         Ok(())
     }
 }

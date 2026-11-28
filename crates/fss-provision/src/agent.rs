@@ -33,6 +33,12 @@ use crate::family::CameraFamily;
 /// Maximum number of endpoints admitted in one canonical [`CameraAgentReport`].
 pub const MAX_REPORT_ENDPOINTS: usize = 64;
 
+fn contains_latest_alias(generation: &str) -> bool {
+    generation
+        .split(|c: char| matches!(c, ':' | '/' | '-' | '_' | '.' | '@' | '+') || c.is_whitespace())
+        .any(|token| token.eq_ignore_ascii_case("latest"))
+}
+
 /// Health of the on-camera agent process.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 #[repr(u8)]
@@ -245,6 +251,9 @@ impl StandardsEndpoint {
         if uri.trim().is_empty() {
             return Err(AgentError::EmptyEndpointUri);
         }
+        if uri != uri.trim() || uri.bytes().any(|b| b < 0x20 || b == 0x7f) {
+            return Err(AgentError::Canonical(ContractError::InvalidIdentifier));
+        }
         Ok(Self { protocol, uri })
     }
 
@@ -304,11 +313,19 @@ impl CameraAgentReport {
         if agent_generation.trim().is_empty() {
             return Err(AgentError::EmptyGeneration);
         }
-        if agent_generation.trim().eq_ignore_ascii_case("latest") {
+        if contains_latest_alias(&agent_generation) {
             return Err(AgentError::LatestGeneration);
+        }
+        if agent_generation != agent_generation.trim()
+            || agent_generation.bytes().any(|b| b < 0x20 || b == 0x7f)
+        {
+            return Err(AgentError::Canonical(ContractError::InvalidIdentifier));
         }
         if endpoints.is_empty() {
             return Err(AgentError::NoEndpoints);
+        }
+        if endpoints.len() > MAX_REPORT_ENDPOINTS {
+            return Err(AgentError::Canonical(ContractError::CountBoundExceeded));
         }
         let report_digest = Self::digest_of(
             device_family,
@@ -465,7 +482,10 @@ impl CanonicalDecode for CameraAgentReport {
             endpoints,
             coverage,
         )
-        .map_err(|_| ContractError::InvalidIdentifier)?;
+        .map_err(|err| match err {
+            AgentError::Canonical(contract) => contract,
+            _ => ContractError::InvalidIdentifier,
+        })?;
         if report.report_digest != report_digest {
             return Err(ContractError::InvalidDigest);
         }
@@ -621,6 +641,9 @@ impl HeartbeatTracker {
     pub fn note_beat(&mut self, heartbeat: &AgentHeartbeat) -> LivenessTransition {
         let sequence = heartbeat.sequence();
         let prev = self.last_sequence;
+        if prev == Some(sequence) {
+            return LivenessTransition::DuplicateSequence { sequence };
+        }
         let restored = self.liveness != Liveness::Live;
         self.last_sequence = Some(sequence);
         self.last_coverage = heartbeat.coverage();
@@ -628,7 +651,6 @@ impl HeartbeatTracker {
         self.missed = 0;
         self.liveness = Liveness::Live;
         match prev {
-            Some(p) if p == sequence => LivenessTransition::DuplicateSequence { sequence },
             Some(p) if p > sequence => LivenessTransition::SequenceReset {
                 from: p,
                 to: sequence,
@@ -884,5 +906,84 @@ mod tests {
             CameraAgentReport::from_canonical_bytes(&huge.finish()),
             Err(ContractError::CountBoundExceeded)
         );
+    }
+
+    #[test]
+    fn report_new_enforces_endpoint_cap_and_rejects_padded_or_control_strings()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let ep = StandardsEndpoint::new("rtsp", "rtsp://cam:554/stream")?;
+        let too_many = vec![ep.clone(); MAX_REPORT_ENDPOINTS + 1];
+        assert_eq!(
+            CameraAgentReport::new(
+                CameraFamily::Yi,
+                "fss-agent/1",
+                AgentHealth::Nominal,
+                TailnetStatus::Connected,
+                too_many,
+                AgentCoverageState::Observable,
+            ),
+            Err(AgentError::Canonical(ContractError::CountBoundExceeded))
+        );
+        assert_eq!(
+            CameraAgentReport::new(
+                CameraFamily::Yi,
+                " fss-agent/1 ",
+                AgentHealth::Nominal,
+                TailnetStatus::Connected,
+                vec![ep.clone()],
+                AgentCoverageState::Observable,
+            ),
+            Err(AgentError::Canonical(ContractError::InvalidIdentifier))
+        );
+        assert_eq!(
+            StandardsEndpoint::new("rtsp", " rtsp://cam:554/stream "),
+            Err(AgentError::Canonical(ContractError::InvalidIdentifier))
+        );
+        assert_eq!(
+            StandardsEndpoint::new("rtsp", "rtsp://cam\n554/stream"),
+            Err(AgentError::Canonical(ContractError::InvalidIdentifier))
+        );
+        assert_eq!(
+            CameraAgentReport::new(
+                CameraFamily::Yi,
+                "fss-agent:latest",
+                AgentHealth::Nominal,
+                TailnetStatus::Connected,
+                vec![ep],
+                AgentCoverageState::Observable,
+            ),
+            Err(AgentError::LatestGeneration)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn duplicate_heartbeat_while_dark_does_not_resurrect_camera() {
+        let digest = ContentDigest::sha256(b"report-dark-dup");
+        let mut tracker = HeartbeatTracker::new(2);
+        let beat = AgentHeartbeat::new(digest, 7, AgentCoverageState::Observable);
+        assert_eq!(tracker.note_beat(&beat), LivenessTransition::Steady);
+        assert_eq!(tracker.seen(), 1);
+        assert_eq!(
+            tracker.note_interval_elapsed(),
+            LivenessTransition::WentSilent
+        );
+        assert_eq!(
+            tracker.note_interval_elapsed(),
+            LivenessTransition::WentDark
+        );
+        assert_eq!(tracker.liveness(), Liveness::Dark);
+        assert_eq!(tracker.missed(), 2);
+
+        // Replaying the same sequence 7 must report DuplicateSequence without clearing Dark/missed.
+        let replay = AgentHeartbeat::new(digest, 7, AgentCoverageState::Silent);
+        assert_eq!(
+            tracker.note_beat(&replay),
+            LivenessTransition::DuplicateSequence { sequence: 7 }
+        );
+        assert_eq!(tracker.liveness(), Liveness::Dark);
+        assert_eq!(tracker.missed(), 2);
+        assert_eq!(tracker.seen(), 1);
+        assert_eq!(tracker.last_coverage(), AgentCoverageState::Observable);
     }
 }

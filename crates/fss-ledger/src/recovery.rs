@@ -1,7 +1,7 @@
 //! Non-mutating journal recovery and verification.
 
-use std::fs::OpenOptions;
-use std::io::{Read, Seek, SeekFrom};
+use std::fs::{self, OpenOptions};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use fss_core::{ContentDigest, DigestAlgorithm, sha256};
@@ -100,7 +100,23 @@ impl RecoveryReport {
 ///
 /// A torn final record is returned as `incomplete_tail`; fully present corruption is an error.
 pub fn inspect(path: impl AsRef<Path>) -> Result<RecoveryReport, JournalError> {
+    let path = path.as_ref();
+    let link_meta = fs::symlink_metadata(path)?;
+    if link_meta.file_type().is_symlink() || !link_meta.file_type().is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "journal path must be a regular file",
+        )
+        .into());
+    }
     let mut file = OpenOptions::new().read(true).open(path)?;
+    if !file.metadata()?.file_type().is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "journal handle must be a regular file",
+        )
+        .into());
+    }
     file.seek(SeekFrom::Start(0))?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;

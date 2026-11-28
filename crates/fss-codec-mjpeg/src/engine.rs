@@ -303,7 +303,7 @@ impl BoundedMjpegEngine {
 
         let remaining_work = self.budget.remaining_work_units();
         let mut inner_budget = DecodeBudget::new(remaining_work);
-        let decoded = match self.policy {
+        let decoded = match match self.policy {
             MjpegGenerationPolicy::Auto => decode_luma(
                 bytes,
                 expected_frame_sha256,
@@ -327,10 +327,24 @@ impl BoundedMjpegEngine {
                 self.limits.frame,
                 &mut inner_budget,
             ),
-        }
-        .map_err(|err| map_mjpeg_error(err, inner_budget.used(), remaining_work))?;
+        } {
+            Ok(decoded) => decoded,
+            Err(err) => {
+                let used = inner_budget.used();
+                if used > 0 {
+                    let _ = self.budget.charge_work(used, || false);
+                }
+                return Err(map_mjpeg_error(err, used, remaining_work));
+            }
+        };
 
-        self.postflight_fence(&mut current_generation, &mut is_cancelled)?;
+        if let Err(err) = self.postflight_fence(&mut current_generation, &mut is_cancelled) {
+            let used = inner_budget.used();
+            if used > 0 {
+                let _ = self.budget.charge_work(used, || false);
+            }
+            return Err(err);
+        }
 
         let work_charged = inner_budget.used().max(1);
         self.budget.charge_unit(work_charged, || false)?;
@@ -390,7 +404,7 @@ impl BoundedMjpegEngine {
 
         let remaining_work = self.budget.remaining_work_units();
         let mut inner_budget = DecodeBudget::new(remaining_work);
-        let decoded = match self.policy {
+        let decoded = match match self.policy {
             MjpegGenerationPolicy::Auto => decode_rgb(
                 bytes,
                 expected_frame_sha256,
@@ -414,10 +428,24 @@ impl BoundedMjpegEngine {
                 self.limits,
                 &mut inner_budget,
             ),
-        }
-        .map_err(|err| map_mjpeg_error(err, inner_budget.used(), remaining_work))?;
+        } {
+            Ok(decoded) => decoded,
+            Err(err) => {
+                let used = inner_budget.used();
+                if used > 0 {
+                    let _ = self.budget.charge_work(used, || false);
+                }
+                return Err(map_mjpeg_error(err, used, remaining_work));
+            }
+        };
 
-        self.postflight_fence(&mut current_generation, &mut is_cancelled)?;
+        if let Err(err) = self.postflight_fence(&mut current_generation, &mut is_cancelled) {
+            let used = inner_budget.used();
+            if used > 0 {
+                let _ = self.budget.charge_work(used, || false);
+            }
+            return Err(err);
+        }
 
         let work_charged = inner_budget.used().max(1);
         self.budget.charge_unit(work_charged, || false)?;
@@ -1030,5 +1058,110 @@ const fn map_framing_error(
         FramingError::Limit => DecodeEngineError::LimitExceeded,
         FramingError::Closed => DecodeEngineError::AlreadyDrained,
         FramingError::Work(inner) => map_mjpeg_error(inner, used_before_fail, remaining_work),
+    }
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+
+    #[test]
+    fn failed_frame_decodes_charge_spent_work_units_against_lease_budget()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut bad_jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10];
+        bad_jpeg.extend_from_slice(&[0x41; 512]);
+        let digest = ContentDigest::sha256(&bad_jpeg);
+        let lease =
+            DecodeGenerationLease::for_contract(&MJPEG_CONTRACT, 7, Generation(1), 16, 10_000, 16)?;
+        let span = DecodeSourceSpan {
+            source_digest: digest,
+            byte_start: 0,
+            byte_end: bad_jpeg.len() as u64,
+            unit_ordinal: 0,
+        };
+
+        let mut luma_engine = BoundedMjpegEngine::new(
+            true,
+            RgbDecodeLimits::default(),
+            lease,
+            MjpegGenerationPolicy::Auto,
+        )?;
+        let err = luma_engine.decode_luma_frame(
+            true,
+            &bad_jpeg,
+            digest.bytes(),
+            ComponentInterpretation::YCbCr,
+            span,
+            || Generation(1),
+            || false,
+        );
+        assert!(err.is_err());
+        assert!(
+            luma_engine.budget().used_work_units() >= bad_jpeg.len() as u64,
+            "failed luma decode must charge work spent before failure"
+        );
+
+        let mut rgb_engine = BoundedMjpegEngine::new(
+            true,
+            RgbDecodeLimits::default(),
+            lease,
+            MjpegGenerationPolicy::Auto,
+        )?;
+        let err = rgb_engine.decode_rgb_frame(
+            true,
+            &bad_jpeg,
+            digest.bytes(),
+            ComponentInterpretation::YCbCr,
+            span,
+            || Generation(1),
+            || false,
+        );
+        assert!(err.is_err());
+        assert!(
+            rgb_engine.budget().used_work_units() >= bad_jpeg.len() as u64,
+            "failed rgb decode must charge work spent before failure"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn decode_luma_and_rgb_enforce_maximum_bytes_before_progressive_probe() {
+        let oversized = vec![0xFF; 4096];
+        let digest = ContentDigest::sha256(&oversized).bytes();
+        let limits = DecodeLimits {
+            maximum_bytes: 64,
+            ..DecodeLimits::default()
+        };
+        let mut budget = DecodeBudget::new(100_000);
+        assert_eq!(
+            decode_luma(
+                &oversized,
+                digest,
+                ComponentInterpretation::YCbCr,
+                limits,
+                &mut budget,
+            )
+            .err(),
+            Some(DecodeError::Limit)
+        );
+        assert_eq!(budget.used(), 0);
+
+        let rgb_limits = RgbDecodeLimits {
+            frame: limits,
+            ..RgbDecodeLimits::default()
+        };
+        let mut rgb_budget = DecodeBudget::new(100_000);
+        assert_eq!(
+            decode_rgb(
+                &oversized,
+                digest,
+                ComponentInterpretation::YCbCr,
+                rgb_limits,
+                &mut rgb_budget,
+            )
+            .err(),
+            Some(DecodeError::Limit)
+        );
+        assert_eq!(rgb_budget.used(), 0);
     }
 }

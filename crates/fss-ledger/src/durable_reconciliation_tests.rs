@@ -2,8 +2,8 @@ use std::error::Error;
 use std::fs;
 
 use fss_core::{
-    BatchId, CaptureInterval, ContentDigest, EvidenceDelta, ObjectId, Plane, ReferenceLedger,
-    TimestampNs,
+    BatchId, CaptureInterval, ContentDigest, ContractError, EvidenceDelta, ObjectId, Plane,
+    ReferenceLedger, TimestampNs,
 };
 
 use crate::{
@@ -121,12 +121,17 @@ fn lost_ack_installs_prevalidated_candidate_once() -> Result<(), Box<dyn Error>>
     assert_eq!(durable.batches().len(), 0);
     assert_eq!(durable.pending_append_sequence(), Some(1));
     assert_eq!(
+        durable.authoritative_ledger().err(),
+        Some(ContractError::StaleAnchor)
+    );
+    assert_eq!(
         durable.reconcile_pending(IncompleteTailPolicy::Reject)?,
         DurableAppendReconciliation::Committed {
             sequence: 1,
             batch_id: expected_batch_id,
         }
     );
+    assert!(durable.authoritative_ledger().is_ok());
     assert_eq!(durable.batches().len(), 1);
     assert_eq!(durable.pending_append_sequence(), None);
     assert!(matches!(

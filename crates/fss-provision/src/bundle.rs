@@ -23,7 +23,9 @@ use crate::family::CameraFamily;
 pub const MAX_BUNDLE_COMPONENTS: usize = 256;
 
 fn is_latest_generation(generation: &str) -> bool {
-    generation.trim().eq_ignore_ascii_case("latest")
+    generation
+        .split(|c: char| matches!(c, ':' | '/' | '-' | '_' | '.' | '@' | '+') || c.is_whitespace())
+        .any(|token| token.eq_ignore_ascii_case("latest"))
 }
 
 fn validate_component_name(name: &str) -> Result<(), BundleError> {
