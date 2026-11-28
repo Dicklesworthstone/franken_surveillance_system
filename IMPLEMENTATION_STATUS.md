@@ -5,6 +5,25 @@
 **Current change qualification:** each dated section below states its exact verification boundary. Native passes for one component do not qualify other changes, and prior receipts do not qualify new bytes.
 **Release authority:** repository-owned local qualification (`scripts/qualify.sh`) and retained DSR receipts, not hosted CI
 
+## Catalog replay rejects invalid lifecycle transitions — 2026-11-28
+
+Catalog recovery now enforces writer lifecycle constraints: publication cannot reuse
+or resurrect a root identifier, supersession requires a live predecessor and unused
+successor, and tombstones require an existing non-tombstoned root and SHA-256 reason.
+Snapshot decoding bounds declared counts by available bytes and rejects duplicate
+root identifiers. A new pure read-only catalog/deletion decoder observes caller-bounded
+complete inputs without writer creation, recovery writes or torn-tail truncation.
+Callers retain responsibility for I/O budgets, canonical authority and final revalidation.
+
+**Verification boundary:** 16 component tests passed against the authored production
+catalog/writer/decoder changes before the execution outage, including the three
+repository contracts and corruption/lifecycle cases. The recovered source patch was
+reviewed through GitHub, but native formatting, Cargo and integration could not be
+rerun. Pinned builds were SIGKILLed in unchanged asupersync before changed native APIs.
+See [catalog observation](docs/CATALOG_CUSTODY_OBSERVATION.md) for exact scope and
+[continuation notes](docs/SESSION_CONTINUATION_2026-11-28.md) for the unpublished
+streaming scrubber and native H3 work. Those larger features are not claimed as landed.
+
 ## Snapshot controls verify exact retained source — 2026-11-28
 
 The original `snapshot_camera` executor now carries its selected immutable buffered

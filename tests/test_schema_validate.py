@@ -945,8 +945,9 @@ class TestSchemaConstitution(unittest.TestCase):
         # 2 CLI approval domains (notify/pack_archive, to 1059),
         # and 1 daemon retention-delete request domain (fss.daemon.retention-delete-request.v1, to 1060).
         # Reconciled current registry: 1175 existing domains plus the supervised
-        # HTTP parser's process-local sensor/generation binding.
-        self.assertEqual(result["digestDomainCount"], 1176)
+        # HTTP parser's process-local sensor/generation binding, plus the exact
+        # read-only pack catalog/deletion observation (1177).
+        self.assertEqual(result["digestDomainCount"], 1177)
 
         # Continuation cursor is verified implemented
         implemented_names = {s["name"] for s in result["schemas"] if s["status"] == "implemented"}
@@ -1576,8 +1577,9 @@ class TestSchemaConstitutionCrossReviewRegressions(unittest.TestCase):
         # 2 CLI approval domains (notify/pack_archive, to 1059),
         # and 1 daemon retention-delete request domain (fss.daemon.retention-delete-request.v1, to 1060).
         # Reconciled current registry: 1175 existing domains plus the supervised
-        # HTTP parser's process-local sensor/generation binding.
-        self.assertEqual(result["digestDomainCount"], 1176)
+        # HTTP parser's process-local sensor/generation binding, plus the exact
+        # read-only pack catalog/deletion observation (1177).
+        self.assertEqual(result["digestDomainCount"], 1177)
         # 36 = 28 + fss.sensor_tamper_status.v1 (owner SensorTamperStatus, fss-2uftm)
         # + fss.agent_operations.v1 / fss.agent_views.v1 / fss.agent_request_envelope.v1
         #   (owners AgentOperation / AgentView / AgentRequestEnvelope, fss-x4a.30.83.17-40)

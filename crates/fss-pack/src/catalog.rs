@@ -8,6 +8,7 @@
 //! soft/hard configurable quota policies, and permanent tombstone retention.
 
 mod codec;
+mod readonly;
 mod record;
 
 use std::collections::{BTreeSet, HashMap};
@@ -28,6 +29,7 @@ use codec::{
     apply_journal_op, encode_journal_frame, encode_snapshot, load_snapshot_if_present,
 };
 
+pub use readonly::ReadonlyCatalogSnapshot;
 pub use record::{
     CatalogRecoveryReport, CatalogRootEntry, CompactionReceipt, MAX_ROOT_ID_BYTES,
     MAX_ROOT_KIND_BYTES, PACK_VIRTUAL_ROOT_RECORD_DOMAIN, QuotaStatus, RootPage,

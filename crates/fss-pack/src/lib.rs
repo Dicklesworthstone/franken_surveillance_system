@@ -54,7 +54,8 @@ pub use catalog::{
     CATALOG_FORMAT_VERSION, CATALOG_JOURNAL_MAGIC, CATALOG_SNAPSHOT_MAGIC, CatalogRecoveryReport,
     CatalogRootEntry, CompactionReceipt, MAX_CATALOG_SNAPSHOT_BYTES, MAX_JOURNAL_BODY_BYTES,
     MAX_ROOT_ID_BYTES, MAX_ROOT_KIND_BYTES, PACK_VIRTUAL_ROOT_RECORD_DOMAIN, QuotaStatus, RootPage,
-    RootPublishReceipt, RootStatus, VirtualRootCatalog, VirtualRootRecord, validate_root_id,
+    ReadonlyCatalogSnapshot, RootPublishReceipt, RootStatus, VirtualRootCatalog, VirtualRootRecord,
+    validate_root_id,
 };
 pub use compaction::{
     COMPACT_STAGING_SUFFIX, CompactionPassReport, CompactionPolicy,

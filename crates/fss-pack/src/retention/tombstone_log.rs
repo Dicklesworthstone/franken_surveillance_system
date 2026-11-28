@@ -121,40 +121,8 @@ impl ObjectTombstoneLog {
                 break;
             }
             read_exact_at_bounded(&file, offset, &mut record)?;
-            if record[0..4] != OBJECT_TOMBSTONE_MAGIC {
-                return Err(PackError::CorruptCatalog {
-                    detail: format!("invalid object tombstone magic at offset {offset}"),
-                });
-            }
-            let version = u16::from_be_bytes([record[4], record[5]]);
-            if version != OBJECT_TOMBSTONE_VERSION {
-                return Err(PackError::CorruptCatalog {
-                    detail: format!(
-                        "unsupported object tombstone version {version} at offset {offset}"
-                    ),
-                });
-            }
-            let flags = u16::from_be_bytes([record[6], record[7]]);
-            if flags != 0 {
-                return Err(PackError::CorruptCatalog {
-                    detail: format!(
-                        "unsupported object tombstone flags {flags} at offset {offset}"
-                    ),
-                });
-            }
-            let stored_crc = u32::from_be_bytes([record[72], record[73], record[74], record[75]]);
-            if crc32c(&record[..72]) != stored_crc {
-                return Err(PackError::CorruptCatalog {
-                    detail: format!("object tombstone checksum mismatch at offset {offset}"),
-                });
-            }
-            let mut deleted_sha = [0_u8; 32];
-            deleted_sha.copy_from_slice(&record[8..40]);
-            let mut reason_sha = [0_u8; 32];
-            reason_sha.copy_from_slice(&record[40..72]);
-            entries
-                .entry(deleted_sha)
-                .or_insert_with(|| ContentDigest::new(DigestAlgorithm::Sha256, reason_sha));
+            let (deleted_sha, reason) = decode_tombstone_record(&record, offset)?;
+            entries.entry(deleted_sha).or_insert(reason);
             offset = offset
                 .checked_add(OBJECT_TOMBSTONE_RECORD_LEN as u64)
                 .ok_or(PackError::ArithmeticOverflow)?;
@@ -174,6 +142,25 @@ impl ObjectTombstoneLog {
             offset,
             entries,
         })
+    }
+
+    /// Verify already bounded deletion-log bytes without opening, creating, or repairing files.
+    /// A partial tail refuses the observation because its deletion outcome is not known.
+    pub fn decode_readonly(
+        raw: &[u8],
+    ) -> Result<HashMap<[u8; 32], ContentDigest>, PackError> {
+        if !raw.len().is_multiple_of(OBJECT_TOMBSTONE_RECORD_LEN) {
+            return Err(PackError::CorruptCatalog {
+                detail: "object tombstone log has an incomplete tail".to_owned(),
+            });
+        }
+        let mut entries = HashMap::new();
+        for (index, record) in raw.chunks_exact(OBJECT_TOMBSTONE_RECORD_LEN).enumerate() {
+            let (digest, reason) =
+                decode_tombstone_record(record, (index * OBJECT_TOMBSTONE_RECORD_LEN) as u64)?;
+            entries.entry(digest).or_insert(reason);
+        }
+        Ok(entries)
     }
 
     /// Returns the committed tombstone reason digest if `digest` was deleted.
@@ -280,4 +267,45 @@ impl ObjectTombstoneLog {
         }
         Ok(written)
     }
+}
+
+fn decode_tombstone_record(
+    record: &[u8],
+    offset: u64,
+) -> Result<([u8; 32], ContentDigest), PackError> {
+    if record[0..4] != OBJECT_TOMBSTONE_MAGIC {
+        return Err(PackError::CorruptCatalog {
+            detail: format!("invalid object tombstone magic at offset {offset}"),
+        });
+    }
+    let version = u16::from_be_bytes([record[4], record[5]]);
+    if version != OBJECT_TOMBSTONE_VERSION {
+        return Err(PackError::CorruptCatalog {
+            detail: format!(
+                "unsupported object tombstone version {version} at offset {offset}"
+            ),
+        });
+    }
+    let flags = u16::from_be_bytes([record[6], record[7]]);
+    if flags != 0 {
+        return Err(PackError::CorruptCatalog {
+            detail: format!(
+                "unsupported object tombstone flags {flags} at offset {offset}"
+            ),
+        });
+    }
+    let stored_crc = u32::from_be_bytes([record[72], record[73], record[74], record[75]]);
+    if crc32c(&record[..72]) != stored_crc {
+        return Err(PackError::CorruptCatalog {
+            detail: format!("object tombstone checksum mismatch at offset {offset}"),
+        });
+    }
+    let mut deleted_sha = [0_u8; 32];
+    deleted_sha.copy_from_slice(&record[8..40]);
+    let mut reason_sha = [0_u8; 32];
+    reason_sha.copy_from_slice(&record[40..72]);
+    Ok((
+        deleted_sha,
+        ContentDigest::new(DigestAlgorithm::Sha256, reason_sha),
+    ))
 }

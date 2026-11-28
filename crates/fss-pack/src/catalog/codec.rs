@@ -104,7 +104,11 @@ pub(crate) fn load_snapshot_if_present(path: &Path) -> Result<LoadedSnapshot, Pa
     let mut raw = Vec::with_capacity(meta.len() as usize);
     file.read_to_end(&mut raw)
         .map_err(|err| PackError::io(PackIoOperation::Read, err))?;
+    decode_snapshot(&raw)
+}
 
+/// Decode an already bounded snapshot without opening or repairing any files.
+pub(super) fn decode_snapshot(raw: &[u8]) -> Result<LoadedSnapshot, PackError> {
     if raw.len() < SNAPSHOT_HEADER_LEN + SNAPSHOT_TRAILER_LEN {
         return Err(PackError::CorruptCatalog {
             detail: "catalog snapshot shorter than header + trailer".to_owned(),
@@ -135,8 +139,14 @@ pub(crate) fn load_snapshot_if_present(path: &Path) -> Result<LoadedSnapshot, Pa
         body[16], body[17], body[18], body[19], body[20], body[21], body[22], body[23],
     ]);
     let count = usize::try_from(count_u64).map_err(|_| PackError::ArithmeticOverflow)?;
+    if count > body.len().saturating_sub(SNAPSHOT_HEADER_LEN) / 4 {
+        return Err(PackError::CorruptCatalog {
+            detail: "catalog snapshot entry count exceeds its bounded bytes".to_owned(),
+        });
+    }
 
-    let mut entries = HashMap::with_capacity(count);
+    // A corrupt count must never determine an allocation before entry bytes validate.
+    let mut entries = HashMap::new();
     let mut ordered_ids = BTreeSet::new();
     let mut live_count = 0_u64;
     let mut live_payload_bytes = 0_u64;
@@ -164,13 +174,18 @@ pub(crate) fn load_snapshot_if_present(path: &Path) -> Result<LoadedSnapshot, Pa
             .map_err(|err| PackError::CorruptCatalog {
                 detail: format!("failed to decode snapshot entry: {err}"),
             })?;
+        entry.record.validate()?;
         cursor += entry_len;
         if matches!(entry.status, RootStatus::Live) {
             live_count = live_count.saturating_add(1);
             live_payload_bytes =
                 live_payload_bytes.saturating_add(entry.record.total_payload_bytes);
         }
-        ordered_ids.insert(entry.record.root_id.clone());
+        if !ordered_ids.insert(entry.record.root_id.clone()) {
+            return Err(PackError::CorruptCatalog {
+                detail: "duplicate root in catalog snapshot".to_owned(),
+            });
+        }
         entries.insert(entry.record.root_id.clone(), entry);
     }
     if cursor != body.len() {
@@ -204,6 +219,11 @@ pub(crate) fn apply_journal_op(
                 }
             })?;
             rec.validate()?;
+            if entries.contains_key(&rec.root_id) {
+                return Err(PackError::CorruptCatalog {
+                    detail: format!("publish reuses retained root {} at seq {seq}", rec.root_id),
+                });
+            }
             let entry = CatalogRootEntry {
                 sequence: seq,
                 record: rec.clone(),
@@ -234,6 +254,17 @@ pub(crate) fn apply_journal_op(
                     detail: format!("trailing bytes in supersede frame at seq {seq}: {err}"),
                 })?;
             new_rec.validate()?;
+            if entries.contains_key(&new_rec.root_id)
+                || entries
+                    .get(&old_id)
+                    .is_none_or(|entry| !matches!(entry.status, RootStatus::Live))
+            {
+                return Err(PackError::CorruptCatalog {
+                    detail: format!(
+                        "supersede requires a live predecessor and unused successor at seq {seq}"
+                    ),
+                });
+            }
 
             if let Some(old_entry) = entries.get_mut(&old_id) {
                 if matches!(old_entry.status, RootStatus::Live) {
@@ -271,6 +302,17 @@ pub(crate) fn apply_journal_op(
                 .map_err(|err| PackError::CorruptCatalog {
                     detail: format!("trailing bytes in tombstone frame at seq {seq}: {err}"),
                 })?;
+            if reason_digest.algorithm() != fss_core::DigestAlgorithm::Sha256
+                || entries
+                    .get(&root_id)
+                    .is_none_or(|entry| matches!(entry.status, RootStatus::Tombstoned { .. }))
+            {
+                return Err(PackError::CorruptCatalog {
+                    detail: format!(
+                        "tombstone requires an existing unretired root and SHA-256 reason at seq {seq}"
+                    ),
+                });
+            }
 
             if let Some(entry) = entries.get_mut(&root_id) {
                 if matches!(entry.status, RootStatus::Live) {
