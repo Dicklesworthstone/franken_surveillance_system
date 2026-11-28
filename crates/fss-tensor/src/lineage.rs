@@ -1706,6 +1706,17 @@ fn normalize_u8_to_f32(
     offset_den: u32,
 ) -> Result<Tensor, LineageError> {
     let src_bytes = src.view().storage().as_slice();
+    let out_bytes = src_bytes
+        .len()
+        .checked_mul(4)
+        .ok_or(LineageError::ArithmeticOverflow)?;
+    if out_bytes > MAX_STORAGE_BYTES {
+        return Err(TensorError::AllocationLimitExceeded {
+            requested_bytes: out_bytes,
+            max_bytes: MAX_STORAGE_BYTES,
+        }
+        .into());
+    }
     let scale = f64::from(scale_num) / f64::from(scale_den);
     let offset = f64::from(offset_num) / f64::from(offset_den);
     let mut vals = Vec::with_capacity(src_bytes.len());

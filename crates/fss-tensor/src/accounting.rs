@@ -1320,6 +1320,9 @@ impl BufferAccountingLedger {
         };
         let reserved =
             self.reserve(authorized, spec, &mut current_generation, &mut is_cancelled)?;
+        if reserved.idempotent_replay && reserved.state == AllocationState::Committed {
+            return Err(AccountingError::IdempotencyConflict);
+        }
         match Tensor::zeros(shape, dtype, self.leased_generation) {
             Ok(tensor) => {
                 let committed = self.commit_tensor(
@@ -1332,13 +1335,17 @@ impl BufferAccountingLedger {
                 match committed {
                     Ok(receipt) => Ok((tensor, receipt)),
                     Err(err) => {
-                        let _ = self.release_unchecked(reserved.allocation_id);
+                        if !reserved.idempotent_replay {
+                            let _ = self.release_unchecked(reserved.allocation_id);
+                        }
                         Err(err)
                     }
                 }
             }
             Err(tensor_err) => {
-                let _ = self.release_unchecked(reserved.allocation_id);
+                if !reserved.idempotent_replay {
+                    let _ = self.release_unchecked(reserved.allocation_id);
+                }
                 Err(AccountingError::Tensor(tensor_err))
             }
         }
@@ -1600,6 +1607,57 @@ mod tests {
         assert_eq!(policy.pressure_band(9_500), BufferPressureBand::Critical);
         assert_eq!(policy.utilization_bps(10_000), BPS_DENOMINATOR);
         assert_eq!(policy.digest(), policy.digest());
+        Ok(())
+    }
+
+    #[test]
+    fn allocate_tensor_zeros_replay_preserves_committed_allocation() -> Result<(), AccountingError>
+    {
+        let gen_id = Generation::from_u64(7);
+        let owner = BufferOwnerId::new(1, 2)?;
+        let lineage = ContentDigest::sha256(b"zeros-replay-lineage");
+        let mut ledger =
+            BufferAccountingLedger::new(true, gen_id, BufferAccountingPolicy::default())?;
+        let shape = Shape::new([4, 4])?;
+
+        let (_tensor, first) = ledger.allocate_tensor_zeros(
+            true,
+            owner,
+            BufferClass::DecodedFrame,
+            shape.clone(),
+            DType::F32,
+            lineage,
+            99,
+            || gen_id,
+            || false,
+        )?;
+        assert_eq!(first.state, AllocationState::Committed);
+        let snap_before = ledger.snapshot();
+        assert_eq!(snap_before.live_buffers, 1);
+        assert_eq!(snap_before.live_bytes, 64);
+
+        // Retrying allocate_tensor_zeros with the same committed idempotency key must fail closed
+        // without destroying or releasing the existing committed allocation.
+        let retry = ledger.allocate_tensor_zeros(
+            true,
+            owner,
+            BufferClass::DecodedFrame,
+            shape,
+            DType::F32,
+            lineage,
+            99,
+            || gen_id,
+            || false,
+        );
+        assert!(matches!(retry, Err(AccountingError::IdempotencyConflict)));
+        let snap_after = ledger.snapshot();
+        assert_eq!(snap_after.live_buffers, 1);
+        assert_eq!(snap_after.live_bytes, 64);
+
+        ledger.release(true, first.allocation_id, owner, || gen_id)?;
+        let closed = ledger.close(true, || gen_id)?;
+        assert_eq!(closed.live_buffers, 0);
+        assert_eq!(closed.live_bytes, 0);
         Ok(())
     }
 }

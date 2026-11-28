@@ -446,7 +446,7 @@ impl OperationCostVector {
         Ok(())
     }
 
-    fn encode_canonical(&self, enc: &mut CanonicalEncoder) {
+    pub(crate) fn encode_canonical(&self, enc: &mut CanonicalEncoder) {
         enc.u64(self.bytes_read);
         enc.u64(self.bytes_written);
         enc.u64(self.copies);
@@ -610,6 +610,20 @@ impl BenchmarkDistribution {
             total_us,
             throughput_ops_per_sec,
         })
+    }
+
+    pub(crate) fn encode_canonical(&self, enc: &mut CanonicalEncoder) {
+        enc.u64(self.raw_samples_us.len() as u64);
+        for &sample in &self.raw_samples_us {
+            enc.u64(sample);
+        }
+        enc.u64(self.min_us);
+        enc.u64(self.p50_us);
+        enc.u64(self.p95_us);
+        enc.u64(self.p99_us);
+        enc.u64(self.max_us);
+        enc.u64(self.total_us);
+        enc.u64(self.throughput_ops_per_sec);
     }
 }
 
@@ -1028,7 +1042,10 @@ impl<K: Ord + Clone, V> GenerationFencedCache<K, V> {
             self.fifo_order.retain(|k| k != &key);
         }
         while self.entries.len() >= self.max_entries
-            || self.live_bytes.saturating_add(bytes) > self.max_bytes
+            || self
+                .live_bytes
+                .checked_add(bytes)
+                .is_none_or(|sum| sum > self.max_bytes)
         {
             let Some(oldest) = self.fifo_order.pop_front() else {
                 break;
@@ -1437,6 +1454,34 @@ mod tests {
                 candidate_value: 22,
             })
         );
+        Ok(())
+    }
+
+    #[test]
+    fn generation_pinned_cache_evicts_on_u64_max_byte_ceiling_without_saturation()
+    -> Result<(), MechanicalSympathyError> {
+        let gen_id = Generation::from_u64(1);
+        let mut cache = GenerationFencedCache::new(gen_id, 4, u64::MAX)?;
+        let half_plus = (u64::MAX / 2) + 10;
+        cache.insert(
+            1u64,
+            "first",
+            half_plus,
+            gen_id,
+            BufferPressureBand::Nominal,
+        )?;
+        cache.insert(
+            2u64,
+            "second",
+            half_plus,
+            gen_id,
+            BufferPressureBand::Nominal,
+        )?;
+        // Sum exceeds u64::MAX, so entry 1 must have been evicted instead of saturating to u64::MAX.
+        assert_eq!(cache.entries.len(), 1);
+        assert_eq!(cache.live_bytes(), half_plus);
+        assert_eq!(cache.get(&1u64, gen_id), CacheLookup::Miss);
+        assert_eq!(cache.get(&2u64, gen_id), CacheLookup::Hit(&"second"));
         Ok(())
     }
 }

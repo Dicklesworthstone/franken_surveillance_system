@@ -47,6 +47,12 @@ impl Tensor {
         }
 
         let total_bytes = shape.size_bytes(T::DTYPE)?;
+        if total_bytes > MAX_STORAGE_BYTES {
+            return Err(TensorError::AllocationLimitExceeded {
+                requested_bytes: total_bytes,
+                max_bytes: MAX_STORAGE_BYTES,
+            });
+        }
         let mut buffer = Vec::with_capacity(total_bytes);
         for val in values {
             val.append_ne_bytes(&mut buffer);

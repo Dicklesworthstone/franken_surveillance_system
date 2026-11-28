@@ -1207,11 +1207,13 @@ impl SharedFramePyramidStore {
 
         let mut pipeline = SourceToTensorPipeline::new(true, work_budget)?;
         let mut levels = Vec::with_capacity(spec.levels.len());
+        let mut committed_allocs = Vec::with_capacity(spec.levels.len());
         let mut total_storage_bytes = 0u64;
         let mut total_work_units = 0u64;
 
         for level_spec in &spec.levels {
             if is_cancelled() {
+                rollback_pyramid_allocs(&mut accounting, &committed_allocs, owner);
                 return Err(PyramidAccelError::Cancelled);
             }
             let mut ops = Vec::with_capacity(4 + spec.privacy_scope.redaction_masks.len());
@@ -1242,11 +1244,12 @@ impl SharedFramePyramidStore {
 
             let (tensor, receipt) = if let Some(ledger) = accounting.as_deref_mut() {
                 let idempotency_key = self.next_idempotency_key;
-                self.next_idempotency_key = self
-                    .next_idempotency_key
-                    .checked_add(1)
-                    .ok_or(PyramidAccelError::ArithmeticOverflow)?;
-                let (t, r, _alloc_receipt) = pipeline.execute_accounted(
+                let Some(next_key) = self.next_idempotency_key.checked_add(1) else {
+                    rollback_pyramid_allocs(&mut accounting, &committed_allocs, owner);
+                    return Err(PyramidAccelError::ArithmeticOverflow);
+                };
+                self.next_idempotency_key = next_key;
+                match pipeline.execute_accounted(
                     true,
                     owner,
                     BufferClass::PyramidLevel,
@@ -1256,28 +1259,51 @@ impl SharedFramePyramidStore {
                     idempotency_key,
                     &mut current_generation,
                     &mut is_cancelled,
-                )?;
-                (t, r)
+                ) {
+                    Ok((t, r, alloc_receipt)) => {
+                        committed_allocs.push(alloc_receipt.allocation_id);
+                        (t, r)
+                    }
+                    Err(err) => {
+                        rollback_pyramid_allocs(&mut accounting, &committed_allocs, owner);
+                        return Err(err.into());
+                    }
+                }
             } else {
-                pipeline.execute(
+                match pipeline.execute(
                     true,
                     owner,
                     lease,
                     &ops,
                     &mut current_generation,
                     &mut is_cancelled,
-                )?
+                ) {
+                    Ok(pair) => pair,
+                    Err(err) => {
+                        rollback_pyramid_allocs(&mut accounting, &committed_allocs, owner);
+                        return Err(err.into());
+                    }
+                }
             };
 
-            let tensor_digest = tensor_canonical_digest(&tensor)
-                .map_err(|_| PyramidAccelError::InvalidSpecification("canonical tensor digest"))?;
+            let Ok(tensor_digest) = tensor_canonical_digest(&tensor) else {
+                rollback_pyramid_allocs(&mut accounting, &committed_allocs, owner);
+                return Err(PyramidAccelError::InvalidSpecification(
+                    "canonical tensor digest",
+                ));
+            };
             let lvl_bytes = tensor.view().storage().len() as u64;
-            total_storage_bytes = total_storage_bytes
-                .checked_add(lvl_bytes)
-                .ok_or(PyramidAccelError::ArithmeticOverflow)?;
-            total_work_units = total_work_units
-                .checked_add(receipt.work_units_charged)
-                .ok_or(PyramidAccelError::ArithmeticOverflow)?;
+            let Some(next_storage_bytes) = total_storage_bytes.checked_add(lvl_bytes) else {
+                rollback_pyramid_allocs(&mut accounting, &committed_allocs, owner);
+                return Err(PyramidAccelError::ArithmeticOverflow);
+            };
+            total_storage_bytes = next_storage_bytes;
+            let Some(next_work_units) = total_work_units.checked_add(receipt.work_units_charged)
+            else {
+                rollback_pyramid_allocs(&mut accounting, &committed_allocs, owner);
+                return Err(PyramidAccelError::ArithmeticOverflow);
+            };
+            total_work_units = next_work_units;
 
             levels.push(PyramidLevel {
                 spec: *level_spec,
@@ -1290,6 +1316,7 @@ impl SharedFramePyramidStore {
         // Re-check generation before sealing and publishing into cache.
         let post_gen = current_generation();
         if post_gen != observed_gen {
+            rollback_pyramid_allocs(&mut accounting, &committed_allocs, owner);
             return Err(PyramidAccelError::StaleGeneration {
                 leased: observed_gen,
                 current: post_gen,
@@ -1323,13 +1350,16 @@ impl SharedFramePyramidStore {
             pyramid_digest,
         });
 
-        self.cache.insert(
+        if let Err(err) = self.cache.insert(
             key,
             Arc::clone(&pyramid),
             total_storage_bytes,
             post_gen,
             pressure,
-        )?;
+        ) {
+            rollback_pyramid_allocs(&mut accounting, &committed_allocs, owner);
+            return Err(err.into());
+        }
         self.derivation_count = self.derivation_count.saturating_add(1);
 
         Ok(PyramidAcquisition {
@@ -1357,6 +1387,19 @@ impl SharedFramePyramidStore {
             source_lineage_digest,
             shared_storage: None,
             idempotency_key,
+        }
+    }
+}
+
+fn rollback_pyramid_allocs(
+    accounting: &mut Option<&mut BufferAccountingLedger>,
+    allocs: &[crate::accounting::AllocationId],
+    owner: BufferOwnerId,
+) {
+    if let Some(ledger) = accounting.as_deref_mut() {
+        let gen_id = ledger.snapshot().leased_generation;
+        for &alloc_id in allocs {
+            let _ = ledger.release(true, alloc_id, owner, || gen_id);
         }
     }
 }
@@ -3218,15 +3261,14 @@ impl ModelExecutionReceipt {
             }
             None => enc.bool(false),
         }
-        enc.u64(self.operation_cost.bytes_read);
-        enc.u64(self.operation_cost.bytes_written);
-        enc.u64(self.operation_cost.copies);
-        enc.u64(self.operation_cost.allocations);
-        enc.u64(self.operation_cost.peak_resident_bytes);
-        enc.u64(self.operation_cost.cpu_micros);
-        enc.u64(self.operation_cost.accelerator_micros);
-        enc.u64(self.operation_cost.energy_millijoules);
-        enc.u64(self.operation_cost.model_graph_work_units);
+        self.operation_cost.encode_canonical(&mut enc);
+        match &self.raw_distribution {
+            Some(dist) => {
+                enc.bool(true);
+                dist.encode_canonical(&mut enc);
+            }
+            None => enc.bool(false),
+        }
         enc.bool(self.foreign_runtime_absent);
         enc.bool(self.grants_effect_authority);
         enc.bool(self.may_claim_source_evidence());
@@ -3509,6 +3551,7 @@ impl IsolatedAcceleratorMediator {
                 input_roots,
                 budget,
                 q_reason,
+                None,
                 raw_distribution,
                 cpu_scalar_oracle,
             );
@@ -3519,6 +3562,7 @@ impl IsolatedAcceleratorMediator {
                 input_roots,
                 budget,
                 AcceleratorHostFault::ThermalPressure,
+                None,
                 raw_distribution,
                 cpu_scalar_oracle,
             );
@@ -3529,6 +3573,7 @@ impl IsolatedAcceleratorMediator {
                 input_roots,
                 budget,
                 AcceleratorHostFault::QueueFull,
+                None,
                 raw_distribution,
                 cpu_scalar_oracle,
             );
@@ -3556,6 +3601,7 @@ impl IsolatedAcceleratorMediator {
                     input_roots,
                     budget,
                     fault,
+                    None,
                     raw_distribution,
                     cpu_scalar_oracle,
                 )
@@ -3618,6 +3664,15 @@ impl IsolatedAcceleratorMediator {
                     });
                 }
 
+                // Re-check leased generation after host completion to never admit stale outputs.
+                let post_gen = current_generation();
+                if post_gen != cx.leased_generation {
+                    return Err(PyramidAccelError::StaleGeneration {
+                        leased: cx.leased_generation,
+                        current: post_gen,
+                    });
+                }
+
                 // Check foreign runtime absence!
                 if foreign_runtime_present {
                     let fault = AcceleratorHostFault::ForeignRuntimeDetected;
@@ -3638,6 +3693,7 @@ impl IsolatedAcceleratorMediator {
                         input_roots,
                         budget,
                         fault,
+                        None,
                         raw_distribution,
                         cpu_scalar_oracle,
                     );
@@ -3663,18 +3719,20 @@ impl IsolatedAcceleratorMediator {
                         input_roots,
                         budget,
                         fault,
+                        None,
                         raw_distribution,
                         cpu_scalar_oracle,
                     );
                 }
 
-                // Check deadline, peak memory, and output bytes!
+                // Check deadline, peak memory, work units, output bytes, shape, and cost budget!
                 if wall_ns > cx.deadline_ns {
                     return self.serve_fallback_or_degrade(
                         spec,
                         input_roots,
                         budget,
                         AcceleratorHostFault::HangTimeout,
+                        None,
                         raw_distribution,
                         cpu_scalar_oracle,
                     );
@@ -3685,12 +3743,13 @@ impl IsolatedAcceleratorMediator {
                         input_roots,
                         budget,
                         AcceleratorHostFault::Oom,
+                        None,
                         raw_distribution,
                         cpu_scalar_oracle,
                     );
                 }
                 let output_bytes = (output_values.len() as u64).saturating_mul(4);
-                if output_bytes > cx.max_output_bytes {
+                if output_bytes > cx.max_output_bytes || work_units > cx.max_work_units {
                     let fault = AcceleratorHostFault::OutputOverBudget;
                     self.quarantined_hosts.insert(backend_id.clone(), fault);
                     self.inactive_negative_evidence
@@ -3709,6 +3768,34 @@ impl IsolatedAcceleratorMediator {
                         input_roots,
                         budget,
                         fault,
+                        None,
+                        raw_distribution,
+                        cpu_scalar_oracle,
+                    );
+                }
+                let shape_elems = output_shape
+                    .iter()
+                    .try_fold(1usize, |acc, &d| acc.checked_mul(d));
+                if output_shape.is_empty() || shape_elems != Some(output_values.len()) {
+                    let fault = AcceleratorHostFault::NumericOrDecisionDivergence;
+                    self.quarantined_hosts.insert(backend_id.clone(), fault);
+                    self.inactive_negative_evidence
+                        .push(InactiveCandidateNegativeEvidence::seal(
+                            backend_id,
+                            backend.host_kind(),
+                            format!("{}:malformed_output_shape", fault.stable_code()),
+                            Some(0),
+                            f64::INFINITY,
+                            spec.execution_plan_digest,
+                            None,
+                            Some(hash_f32_slice(&output_shape, &output_values)),
+                        ));
+                    return self.serve_fallback_or_degrade(
+                        spec,
+                        input_roots,
+                        budget,
+                        fault,
+                        None,
                         raw_distribution,
                         cpu_scalar_oracle,
                     );
@@ -3734,6 +3821,49 @@ impl IsolatedAcceleratorMediator {
                         input_roots,
                         budget,
                         fault,
+                        None,
+                        raw_distribution,
+                        cpu_scalar_oracle,
+                    );
+                }
+
+                let cost = OperationCostVector {
+                    bytes_read: total_input_bytes,
+                    bytes_written: output_bytes,
+                    copies,
+                    allocations,
+                    peak_resident_bytes: peak_bytes,
+                    max_queue_depth: u64::from(cx.current_queue_depth),
+                    lock_acquisitions: 0,
+                    io_syscalls: 0,
+                    cpu_micros: 0,
+                    accelerator_micros: wall_ns / 1_000,
+                    energy_millijoules,
+                    model_graph_work_units: work_units,
+                    tokens: 0,
+                    privacy_exposure_bps: 0,
+                    operator_burden_ms: 0,
+                };
+                if cost.check_within_budget(&spec.cost_budget).is_err() {
+                    let fault = AcceleratorHostFault::OutputOverBudget;
+                    self.quarantined_hosts.insert(backend_id.clone(), fault);
+                    self.inactive_negative_evidence
+                        .push(InactiveCandidateNegativeEvidence::seal(
+                            backend_id,
+                            backend.host_kind(),
+                            format!("{}:cost_budget_exceeded", fault.stable_code()),
+                            None,
+                            0.0,
+                            spec.execution_plan_digest,
+                            None,
+                            Some(hash_f32_slice(&output_shape, &output_values)),
+                        ));
+                    return self.serve_fallback_or_degrade(
+                        spec,
+                        input_roots,
+                        budget,
+                        fault,
+                        None,
                         raw_distribution,
                         cpu_scalar_oracle,
                     );
@@ -3773,6 +3903,17 @@ impl IsolatedAcceleratorMediator {
                                 Some(diff.candidate_output_digest),
                             ),
                         );
+                        if !spec.allow_cpu_fallback {
+                            return self.serve_fallback_or_degrade(
+                                spec,
+                                input_roots,
+                                budget,
+                                fault,
+                                Some(shadow),
+                                raw_distribution,
+                                |_| Ok((cpu_vals, cpu_shape, cpu_wall_ns)),
+                            );
+                        }
                         return Ok(seal_scalar_fallback_result(
                             spec,
                             input_roots,
@@ -3796,23 +3937,6 @@ impl IsolatedAcceleratorMediator {
                     peak_bytes,
                     work_units,
                     wall_ns,
-                };
-                let cost = OperationCostVector {
-                    bytes_read: total_input_bytes,
-                    bytes_written: output_bytes,
-                    copies,
-                    allocations,
-                    peak_resident_bytes: peak_bytes,
-                    max_queue_depth: u64::from(cx.current_queue_depth),
-                    lock_acquisitions: 0,
-                    io_syscalls: 0,
-                    cpu_micros: 0,
-                    accelerator_micros: wall_ns / 1_000,
-                    energy_millijoules,
-                    model_graph_work_units: work_units,
-                    tokens: 0,
-                    privacy_exposure_bps: 0,
-                    operator_burden_ms: 0,
                 };
                 let receipt = build_sealed_receipt(
                     spec,
@@ -3851,6 +3975,7 @@ impl IsolatedAcceleratorMediator {
         input_roots: Vec<ContentDigest>,
         budget: ModelResourceEnvelope,
         reason: AcceleratorHostFault,
+        shadow_comparison: Option<ShadowOracleComparison>,
         raw_distribution: Option<BenchmarkDistribution>,
         cpu_scalar_oracle: F,
     ) -> Result<MediatedExecutionResult, PyramidAccelError>
@@ -3889,7 +4014,7 @@ impl IsolatedAcceleratorMediator {
                 Some(reason.stable_code().to_owned()),
                 None,
                 dec,
-                None,
+                shadow_comparison,
                 OperationCostVector {
                     bytes_read: budget.input_bytes,
                     ..OperationCostVector::default()
@@ -3912,7 +4037,7 @@ impl IsolatedAcceleratorMediator {
             cpu_vals,
             cpu_shape,
             cpu_wall_ns,
-            None,
+            shadow_comparison,
             raw_distribution,
         ))
     }
@@ -4133,6 +4258,310 @@ mod tests {
             assert!(cmp.admitted);
             assert_eq!(cmp.oracle_output_digest, cmp.candidate_output_digest);
         }
+        Ok(())
+    }
+
+    struct StaticBackend {
+        id: &'static str,
+        attempt: AcceleratorHostAttempt,
+    }
+
+    impl AcceleratorHostBackend for StaticBackend {
+        fn backend_id(&self) -> &str {
+            self.id
+        }
+
+        fn host_kind(&self) -> AcceleratorHostKind {
+            AcceleratorHostKind::NvidiaCudaIsolated
+        }
+
+        fn run_isolated_job(
+            &mut self,
+            _spec: &IsolatedAcceleratorJobSpec,
+            _cx: &AcceleratorHostDispatchCx,
+        ) -> AcceleratorHostAttempt {
+            self.attempt.clone()
+        }
+    }
+
+    fn sample_accel_spec(allow_cpu_fallback: bool) -> IsolatedAcceleratorJobSpec {
+        IsolatedAcceleratorJobSpec {
+            job_id: "unit-accel-job".to_owned(),
+            atp_inputs: vec![AtpImmutableObjectRef {
+                label: "atp-in-1".to_owned(),
+                object_digest: ContentDigest::sha256(b"atp-in-1"),
+                size_bytes: 64,
+                immutable: true,
+                carries_effect_authority: false,
+            }],
+            model_package_root: ContentDigest::sha256(b"pkg"),
+            activation_generation: ContentDigest::sha256(b"act"),
+            preprocess_program: ContentDigest::sha256(b"pre"),
+            postprocess_program: ContentDigest::sha256(b"post"),
+            operator_registry_generation: ContentDigest::sha256(b"opreg"),
+            execution_plan_digest: ContentDigest::sha256(b"plan"),
+            target_host_kind: AcceleratorHostKind::NvidiaCudaIsolated,
+            expected_host_generation: "cuda-gen-1".to_owned(),
+            tolerance: FloatNumericTolerance::bit_exact(),
+            cost_budget: OperationCostVector {
+                bytes_read: 1_000,
+                bytes_written: 1_000,
+                copies: 2,
+                allocations: 2,
+                peak_resident_bytes: 4_096,
+                max_queue_depth: 4,
+                lock_acquisitions: 0,
+                io_syscalls: 0,
+                cpu_micros: 1_000,
+                accelerator_micros: 1_000,
+                energy_millijoules: 100,
+                model_graph_work_units: 100,
+                tokens: 0,
+                privacy_exposure_bps: 0,
+                operator_burden_ms: 0,
+            },
+            allow_cpu_fallback,
+        }
+    }
+
+    fn sample_accel_cx(gen_id: Generation) -> AcceleratorHostDispatchCx {
+        AcceleratorHostDispatchCx {
+            authorized: true,
+            capability_digest: ContentDigest::sha256(b"unit-accel-cap"),
+            leased_generation: gen_id,
+            max_queue_depth: 4,
+            current_queue_depth: 0,
+            max_input_bytes: 4_096,
+            max_output_bytes: 4_096,
+            max_peak_bytes: 4_096,
+            max_work_units: 100,
+            deadline_ns: 1_000_000,
+            thermal_pressure: ThermalPressureState::Nominal,
+            isolation: AcceleratorHostIsolationContract::strict(),
+        }
+    }
+
+    #[test]
+    fn mediator_enforces_no_fallback_on_divergence_work_cost_shape_gen_and_receipt_seal()
+    -> Result<(), PyramidAccelError> {
+        use std::cell::Cell;
+
+        let gen_id = Generation::from_u64(5);
+        let cx = sample_accel_cx(gen_id);
+        let dist = BenchmarkDistribution::from_raw_micros(vec![10, 20, 30])
+            .map_err(PyramidAccelError::Sympathy)?;
+
+        // 1. Divergent output with allow_cpu_fallback = false must degrade explicitly (not run fallback).
+        let mut med_div = IsolatedAcceleratorMediator::new();
+        let mut backend_div = StaticBackend {
+            id: "cuda-div",
+            attempt: AcceleratorHostAttempt::Completed {
+                output_shape: vec![2],
+                output_values: vec![1.0, 9.0],
+                host_generation: "cuda-gen-1".to_owned(),
+                hardware_description: "test-gpu".to_owned(),
+                feature_set: vec!["fp32".to_owned()],
+                wall_ns: 10_000,
+                peak_bytes: 256,
+                work_units: 4,
+                copies: 0,
+                allocations: 1,
+                energy_millijoules: 5,
+                foreign_runtime_present: false,
+            },
+        };
+        let res_div = med_div.execute(
+            &sample_accel_spec(false),
+            &cx,
+            &mut backend_div,
+            true,
+            Some(dist.clone()),
+            || gen_id,
+            || false,
+            |_| Ok((vec![1.0, 2.0], vec![2], 5_000)),
+        )?;
+        assert!(res_div.values.is_empty());
+        assert!(res_div.shape.is_empty());
+        assert_eq!(
+            res_div.receipt.route,
+            ExecutionRoute::DegradedExplicitly {
+                reason: AcceleratorHostFault::NumericOrDecisionDivergence
+            }
+        );
+        assert!(res_div.receipt.shadow_comparison.is_some());
+        res_div.receipt.verify()?;
+
+        // 2. Tampering raw_distribution or extra operation_cost fields must fail receipt.verify().
+        let mut tampered_dist = res_div.receipt.clone();
+        if let Some(d) = &mut tampered_dist.raw_distribution {
+            d.p99_us = d.p99_us.saturating_add(1);
+        }
+        assert_eq!(
+            tampered_dist.verify(),
+            Err(PyramidAccelError::ReceiptTampered)
+        );
+        let mut tampered_cost = res_div.receipt;
+        tampered_cost.operation_cost.tokens = 1;
+        assert_eq!(
+            tampered_cost.verify(),
+            Err(PyramidAccelError::ReceiptTampered)
+        );
+
+        // 3. Work units over cx.max_work_units and cost over spec.cost_budget must quarantine & degrade.
+        let mut med_wu = IsolatedAcceleratorMediator::new();
+        let mut backend_wu = StaticBackend {
+            id: "cuda-wu",
+            attempt: AcceleratorHostAttempt::Completed {
+                output_shape: vec![2],
+                output_values: vec![1.0, 2.0],
+                host_generation: "cuda-gen-1".to_owned(),
+                hardware_description: "test-gpu".to_owned(),
+                feature_set: vec!["fp32".to_owned()],
+                wall_ns: 10_000,
+                peak_bytes: 256,
+                work_units: 101,
+                copies: 0,
+                allocations: 1,
+                energy_millijoules: 5,
+                foreign_runtime_present: false,
+            },
+        };
+        let res_wu = med_wu.execute(
+            &sample_accel_spec(false),
+            &cx,
+            &mut backend_wu,
+            false,
+            None,
+            || gen_id,
+            || false,
+            |_| Ok((vec![1.0, 2.0], vec![2], 5_000)),
+        )?;
+        assert_eq!(
+            res_wu.receipt.route,
+            ExecutionRoute::DegradedExplicitly {
+                reason: AcceleratorHostFault::OutputOverBudget
+            }
+        );
+        assert!(med_wu.is_host_quarantined("cuda-wu"));
+
+        let mut med_cost = IsolatedAcceleratorMediator::new();
+        let mut backend_cost = StaticBackend {
+            id: "cuda-cost",
+            attempt: AcceleratorHostAttempt::Completed {
+                output_shape: vec![2],
+                output_values: vec![1.0, 2.0],
+                host_generation: "cuda-gen-1".to_owned(),
+                hardware_description: "test-gpu".to_owned(),
+                feature_set: vec!["fp32".to_owned()],
+                wall_ns: 10_000,
+                peak_bytes: 256,
+                work_units: 4,
+                copies: 99,
+                allocations: 1,
+                energy_millijoules: 5,
+                foreign_runtime_present: false,
+            },
+        };
+        let res_cost = med_cost.execute(
+            &sample_accel_spec(false),
+            &cx,
+            &mut backend_cost,
+            false,
+            None,
+            || gen_id,
+            || false,
+            |_| Ok((vec![1.0, 2.0], vec![2], 5_000)),
+        )?;
+        assert_eq!(
+            res_cost.receipt.route,
+            ExecutionRoute::DegradedExplicitly {
+                reason: AcceleratorHostFault::OutputOverBudget
+            }
+        );
+        assert!(med_cost.is_host_quarantined("cuda-cost"));
+
+        // 4. Malformed output_shape product != output_values.len() must quarantine & degrade.
+        let mut med_shape = IsolatedAcceleratorMediator::new();
+        let mut backend_shape = StaticBackend {
+            id: "cuda-shape",
+            attempt: AcceleratorHostAttempt::Completed {
+                output_shape: vec![3, 3],
+                output_values: vec![1.0, 2.0],
+                host_generation: "cuda-gen-1".to_owned(),
+                hardware_description: "test-gpu".to_owned(),
+                feature_set: vec!["fp32".to_owned()],
+                wall_ns: 10_000,
+                peak_bytes: 256,
+                work_units: 4,
+                copies: 0,
+                allocations: 1,
+                energy_millijoules: 5,
+                foreign_runtime_present: false,
+            },
+        };
+        let res_shape = med_shape.execute(
+            &sample_accel_spec(false),
+            &cx,
+            &mut backend_shape,
+            false,
+            None,
+            || gen_id,
+            || false,
+            |_| Ok((vec![1.0, 2.0], vec![2], 5_000)),
+        )?;
+        assert_eq!(
+            res_shape.receipt.route,
+            ExecutionRoute::DegradedExplicitly {
+                reason: AcceleratorHostFault::NumericOrDecisionDivergence
+            }
+        );
+        assert!(med_shape.is_host_quarantined("cuda-shape"));
+
+        // 5. Post-completion generation drift must return Err(StaleGeneration).
+        let mut med_gen = IsolatedAcceleratorMediator::new();
+        let mut backend_gen = StaticBackend {
+            id: "cuda-gen",
+            attempt: AcceleratorHostAttempt::Completed {
+                output_shape: vec![2],
+                output_values: vec![1.0, 2.0],
+                host_generation: "cuda-gen-1".to_owned(),
+                hardware_description: "test-gpu".to_owned(),
+                feature_set: vec!["fp32".to_owned()],
+                wall_ns: 10_000,
+                peak_bytes: 256,
+                work_units: 4,
+                copies: 0,
+                allocations: 1,
+                energy_millijoules: 5,
+                foreign_runtime_present: false,
+            },
+        };
+        let probe = Cell::new(0u32);
+        let res_gen = med_gen.execute(
+            &sample_accel_spec(true),
+            &cx,
+            &mut backend_gen,
+            false,
+            None,
+            || {
+                let n = probe.get();
+                probe.set(n + 1);
+                if n == 0 {
+                    gen_id
+                } else {
+                    Generation::from_u64(99)
+                }
+            },
+            || false,
+            |_| Ok((vec![1.0, 2.0], vec![2], 5_000)),
+        );
+        assert_eq!(
+            res_gen,
+            Err(PyramidAccelError::StaleGeneration {
+                leased: gen_id,
+                current: Generation::from_u64(99),
+            })
+        );
         Ok(())
     }
 }

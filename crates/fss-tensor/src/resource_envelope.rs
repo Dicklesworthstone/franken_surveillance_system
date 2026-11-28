@@ -860,6 +860,7 @@ impl ModelResourceEnvelopeReceipt {
         enc.u32(self.pool_live_queue_depth);
         enc.u8(self.pool_state.tag());
         enc.text(self.recovery_guidance.as_str());
+        self.operation_cost.encode_canonical(&mut enc);
         enc.bool(self.foreign_runtime_absent);
         enc.bool(self.grants_effect_authority);
         enc.bool(self.may_claim_source_evidence());
@@ -1654,6 +1655,12 @@ mod tests {
         committed.verify()?;
         let closed = pool.close(&cx, || gen_id)?;
         closed.verify()?;
+        let mut tampered_cost = committed;
+        tampered_cost.operation_cost.operator_burden_ms = tampered_cost
+            .operation_cost
+            .operator_burden_ms
+            .saturating_add(1);
+        assert_eq!(tampered_cost.verify(), Err(EnvelopeError::ReceiptTampered));
         assert!(closed.pool_live_axes.is_all_zero());
         assert_eq!(closed.pool_live_queue_depth, 0);
         assert_eq!(closed.pool_state, EnvelopePoolState::Closed);

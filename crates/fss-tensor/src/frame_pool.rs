@@ -1412,7 +1412,7 @@ impl GenerationFramePool {
 
         // Prepare: reserve FSS-058 byte/buffer accounting budget prior to wrapping storage.
         let acct_key = self.alloc_accounting_key()?;
-        let reserved = self.ledger.reserve(
+        let reserved = match self.ledger.reserve(
             true,
             BufferReservationSpec {
                 owner: spec.owner,
@@ -1425,7 +1425,14 @@ impl GenerationFramePool {
             },
             &mut current_generation,
             &mut is_cancelled,
-        )?;
+        ) {
+            Ok(receipt) => receipt,
+            Err(AccountingError::Cancelled) => {
+                self.cancel();
+                return Err(FramePoolError::Cancelled);
+            }
+            Err(err) => return Err(FramePoolError::Accounting(err)),
+        };
 
         // Revalidate generation & cancellation prior to immutable publication commit.
         if let Err(err) = self.revalidate_generation(current_generation()) {
@@ -1510,14 +1517,23 @@ impl GenerationFramePool {
                 .release(true, reserved.allocation_id, spec.owner, || {
                     self.leased_generation
                 });
+            if matches!(err, AccountingError::Cancelled) {
+                self.cancel();
+                return Err(FramePoolError::Cancelled);
+            }
             return Err(FramePoolError::Accounting(err));
         }
 
         let slot_id = FrameSlotId(self.next_slot_id);
-        self.next_slot_id = self
-            .next_slot_id
-            .checked_add(1)
-            .ok_or(FramePoolError::ArithmeticOverflow)?;
+        let Some(next_slot_id) = self.next_slot_id.checked_add(1) else {
+            let _ = self
+                .ledger
+                .release(true, reserved.allocation_id, spec.owner, || {
+                    self.leased_generation
+                });
+            return Err(FramePoolError::ArithmeticOverflow);
+        };
+        self.next_slot_id = next_slot_id;
 
         let slot = LiveSlot {
             owner: spec.owner,
@@ -1604,7 +1620,7 @@ impl GenerationFramePool {
         }
 
         let acct_key = self.alloc_accounting_key()?;
-        let shared_receipt = self.ledger.reserve(
+        let shared_receipt = match self.ledger.reserve(
             true,
             BufferReservationSpec {
                 owner: consumer,
@@ -1617,7 +1633,14 @@ impl GenerationFramePool {
             },
             &mut current_generation,
             &mut is_cancelled,
-        )?;
+        ) {
+            Ok(receipt) => receipt,
+            Err(AccountingError::Cancelled) => {
+                self.cancel();
+                return Err(FramePoolError::Cancelled);
+            }
+            Err(err) => return Err(FramePoolError::Accounting(err)),
+        };
 
         if let Err(err) = self.revalidate_generation(current_generation()) {
             let _ = self
@@ -1638,10 +1661,15 @@ impl GenerationFramePool {
         }
 
         let lease_id = FrameLeaseId(self.next_lease_id);
-        self.next_lease_id = self
-            .next_lease_id
-            .checked_add(1)
-            .ok_or(FramePoolError::ArithmeticOverflow)?;
+        let Some(next_lease_id) = self.next_lease_id.checked_add(1) else {
+            let _ = self
+                .ledger
+                .release(true, shared_receipt.allocation_id, consumer, || {
+                    self.leased_generation
+                });
+            return Err(FramePoolError::ArithmeticOverflow);
+        };
+        self.next_lease_id = next_lease_id;
 
         let slot = self
             .slots
@@ -1836,6 +1864,14 @@ impl GenerationFramePool {
         slot_id: FrameSlotId,
         current_generation: &mut impl FnMut() -> Generation,
     ) -> Result<FrameSlotReceipt, FramePoolError> {
+        let (allocation_id, owner) = {
+            let Some(slot) = self.slots.get(&slot_id) else {
+                return Err(FramePoolError::UnknownSlot { slot_id });
+            };
+            (slot.allocation_id, slot.owner)
+        };
+        self.ledger
+            .release(true, allocation_id, owner, current_generation)?;
         let Some(mut slot) = self.slots.remove(&slot_id) else {
             return Err(FramePoolError::UnknownSlot { slot_id });
         };
@@ -1843,8 +1879,6 @@ impl GenerationFramePool {
         if self.idempotency_index.get(&idem_key) == Some(&slot_id) {
             self.idempotency_index.remove(&idem_key);
         }
-        self.ledger
-            .release(true, slot.allocation_id, slot.owner, current_generation)?;
         slot.state = FrameSlotState::Reclaimed;
         self.tombstoned_slots.insert(slot_id);
         self.total_reclaimed = self.total_reclaimed.saturating_add(1);
@@ -1968,6 +2002,105 @@ mod tests {
         assert_eq!(PixelLayout::Gray8.planes(8, 6)?.len(), 1);
         assert_eq!(PixelLayout::I420.planes(8, 6)?.len(), 3);
         assert_eq!(PixelLayout::Nv12.planes(8, 6)?.len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn reclaim_slot_preserves_slot_on_ledger_failure_and_syncs_ledger_cancel()
+    -> Result<(), FramePoolError> {
+        use fss_core::media_kernel::{
+            DecodeSourceSpan, DecodedFrameLineage, H264_CONTRACT, MediaKernelId,
+        };
+        use std::cell::Cell;
+
+        let gen_id = Generation::from_u64(3);
+        let owner = BufferOwnerId::new(1, 7)?;
+        let mut pool = GenerationFramePool::new(true, gen_id, FramePoolPolicy::default())?;
+        let pixels = vec![5u8; 16];
+        let lineage = DecodedFrameLineage {
+            kernel: MediaKernelId::H264,
+            decoder_generation: "fss-codec-h264:scalar-ref:v1",
+            contract_digest: H264_CONTRACT.digest(),
+            stream_id: 7,
+            leased_generation: gen_id,
+            output_index: 0,
+            decode_index: 0,
+            width: 4,
+            height: 4,
+            pixel_format: PixelLayout::Gray8.as_str(),
+            pixel_sha256: ContentDigest::sha256(&pixels),
+            source_span: DecodeSourceSpan {
+                source_digest: ContentDigest::sha256(b"frame-pool-custody"),
+                byte_start: 0,
+                byte_end: 16,
+                unit_ordinal: 1,
+            },
+            work_units_charged: 16,
+        };
+        let spec = FramePublishSpec {
+            owner,
+            class: BufferClass::DecodedFrame,
+            generation: gen_id,
+            width: 4,
+            height: 4,
+            layout: PixelLayout::Gray8,
+            lineage,
+            idempotency_key: 11,
+        };
+        let published = pool.publish_frame(true, spec, pixels.clone(), || gen_id, || false)?;
+
+        // Fail ledger.release on the second generation probe; slot must remain intact in pool.
+        let gen_calls = Cell::new(0u32);
+        let err = pool.retire_slot(true, published.slot_id, owner, || {
+            let n = gen_calls.get();
+            gen_calls.set(n + 1);
+            if n == 0 {
+                gen_id
+            } else {
+                Generation::from_u64(99)
+            }
+        });
+        assert!(matches!(
+            err,
+            Err(FramePoolError::Accounting(
+                AccountingError::StaleGeneration { .. }
+            ))
+        ));
+        assert_eq!(pool.snapshot().live_slots, 1);
+
+        // Retry with valid generation succeeds cleanly and closes to zero live bytes.
+        let reclaimed = pool.retire_slot(true, published.slot_id, owner, || gen_id)?;
+        assert_eq!(reclaimed.state, FrameSlotState::Reclaimed);
+        assert_eq!(pool.snapshot().live_slots, 0);
+
+        // Cancel firing inside ledger.reserve must sync pool.state() to Cancelled.
+        let cancel_calls = Cell::new(0u32);
+        let mut lineage2 = lineage;
+        lineage2.output_index = 1;
+        lineage2.decode_index = 1;
+        let spec2 = FramePublishSpec {
+            owner,
+            class: BufferClass::DecodedFrame,
+            generation: gen_id,
+            width: 4,
+            height: 4,
+            layout: PixelLayout::Gray8,
+            lineage: lineage2,
+            idempotency_key: 12,
+        };
+        let cancel_res = pool.publish_frame(
+            true,
+            spec2,
+            pixels,
+            || gen_id,
+            || {
+                let n = cancel_calls.get();
+                cancel_calls.set(n + 1);
+                n >= 1
+            },
+        );
+        assert_eq!(cancel_res, Err(FramePoolError::Cancelled));
+        assert_eq!(pool.state(), FramePoolState::Cancelled);
         Ok(())
     }
 }
