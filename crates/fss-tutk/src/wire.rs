@@ -193,14 +193,19 @@ impl NewProto {
         hmac_sha1(&self.key, data)
     }
 
-    /// Verify the trailing 20 bytes of `packet` against the rest.
+    /// Verify the trailing 20 bytes of `packet` against the rest (constant-time).
     #[must_use]
     pub fn verify_auth(&self, packet: &[u8]) -> bool {
         if packet.len() < AUTH_SIZE {
             return false;
         }
         let (body, auth) = packet.split_at(packet.len() - AUTH_SIZE);
-        hmac_sha1(&self.key, body) == *auth
+        let expected = hmac_sha1(&self.key, body);
+        let mut diff = 0u8;
+        for (&a, &b) in expected.iter().zip(auth.iter()) {
+            diff |= a ^ b;
+        }
+        diff == 0
     }
 
     /// Build a 52-byte `0x1002` discovery packet (direction: request).

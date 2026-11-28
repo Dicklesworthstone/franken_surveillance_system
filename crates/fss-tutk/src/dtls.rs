@@ -36,6 +36,11 @@ pub(crate) const HT_FINISHED: u8 = 20;
 pub(crate) const CIPHER_ECDHE_PSK_CHACHA20_POLY1305: u16 = 0xCCAC;
 pub(crate) const GROUP_X25519: u16 = 0x001D;
 
+/// Maximum 48-bit DTLS sequence number (RFC 6347 §4.1); never wrap and reuse a nonce.
+const MAX_DTLS_SEQ: u64 = (1u64 << 48) - 1;
+/// Maximum DTLS 1.2 plaintext fragment length (RFC 6347 §4.1 / RFC 5246 §6.2.1).
+const MAX_DTLS_PLAINTEXT_LEN: usize = 16_384;
+
 /// PSK identity used by TUTK AV sessions.
 pub const PSK_IDENTITY: &[u8] = b"AUTHPWD_admin";
 
@@ -123,7 +128,10 @@ pub fn parse_records(datagram: &[u8]) -> Result<Vec<Record>, DtlsError> {
         seq[2..].copy_from_slice(&datagram[off + 5..off + 11]);
         let seq = u64::from_be_bytes(seq);
         let length = u16::from_be_bytes([datagram[off + 11], datagram[off + 12]]) as usize;
-        let end = off + 13 + length;
+        let end = off
+            .checked_add(13)
+            .and_then(|v| v.checked_add(length))
+            .ok_or(DtlsError::Malformed("record length overflow"))?;
         if end > datagram.len() {
             return Err(DtlsError::Malformed("record overruns datagram"));
         }
@@ -135,18 +143,24 @@ pub fn parse_records(datagram: &[u8]) -> Result<Vec<Record>, DtlsError> {
         });
         off = end;
     }
+    if off != datagram.len() {
+        return Err(DtlsError::Malformed(
+            "truncated trailing DTLS record header",
+        ));
+    }
     Ok(out)
 }
 
 /// Pack one handshake message (single fragment).
 #[must_use]
 pub fn pack_handshake(msg_type: u8, message_seq: u16, body: &[u8]) -> Vec<u8> {
+    let len24 = (body.len() as u32).to_be_bytes();
     let mut out = Vec::with_capacity(12 + body.len());
     out.push(msg_type);
-    out.extend_from_slice(&body.len().to_be_bytes()[5..]);
+    out.extend_from_slice(&len24[1..]);
     out.extend_from_slice(&message_seq.to_be_bytes());
     out.extend_from_slice(&[0, 0, 0]);
-    out.extend_from_slice(&body.len().to_be_bytes()[5..]);
+    out.extend_from_slice(&len24[1..]);
     out.extend_from_slice(body);
     out
 }
@@ -310,6 +324,12 @@ pub struct DtlsClient {
     s_iv: [u8; 12],
     transcript: Vec<u8>,
     outgoing: std::collections::VecDeque<Vec<u8>>,
+    server_reasm: HandshakeReassembler,
+    seen_server_seqs: std::collections::BTreeSet<u16>,
+    server_flight_msgs: std::collections::BTreeMap<u16, (u8, Vec<u8>)>,
+    server_hello_done: bool,
+    recv_replay_max: Option<u64>,
+    recv_replay_mask: u64,
     server_hello: Option<ServerHello>,
     server_ske: Option<ServerKeyExchange>,
     master: Option<Vec<u8>>,
@@ -357,12 +377,18 @@ impl DtlsClient {
         client_random: [u8; 32],
         eph_secret: [u8; 32],
     ) -> Option<Self> {
-        if psk.is_empty() {
+        let identity = identity.unwrap_or_else(|| PSK_IDENTITY.to_vec());
+        if psk.is_empty()
+            || psk.len() > u16::MAX as usize
+            || identity.len() > u16::MAX as usize
+            || client_random == eph_secret
+            || eph_secret == [0u8; 32]
+        {
             return None;
         }
         Some(Self {
             psk: psk.to_vec(),
-            identity: identity.unwrap_or_else(|| PSK_IDENTITY.to_vec()),
+            identity,
             state: State::SendClientHello,
             client_random,
             eph_secret,
@@ -374,6 +400,12 @@ impl DtlsClient {
             s_iv: [0; 12],
             transcript: Vec::new(),
             outgoing: Default::default(),
+            server_reasm: HandshakeReassembler::new(),
+            seen_server_seqs: std::collections::BTreeSet::new(),
+            server_flight_msgs: std::collections::BTreeMap::new(),
+            server_hello_done: false,
+            recv_replay_max: None,
+            recv_replay_mask: 0,
             server_hello: None,
             server_ske: None,
             master: None,
@@ -432,7 +464,14 @@ impl DtlsClient {
         }
     }
 
-    fn encrypt(&mut self, content_type: u8, plain: &[u8]) -> Vec<u8> {
+    fn encrypt(&mut self, content_type: u8, plain: &[u8]) -> Result<Vec<u8>, DtlsError> {
+        if self.send_seq > MAX_DTLS_SEQ {
+            self.state = State::Failed;
+            return Err(DtlsError::Malformed("DTLS sequence number exhausted"));
+        }
+        if plain.len() > MAX_DTLS_PLAINTEXT_LEN {
+            return Err(DtlsError::Malformed("plaintext exceeds DTLS record limit"));
+        }
         let nonce = record_nonce(&self.c_iv, 1, self.send_seq);
         let aad = record_aad(1, self.send_seq, content_type, plain.len());
         let (ct, tag) = aead_encrypt(&self.c_key, &nonce, &aad, plain);
@@ -440,7 +479,55 @@ impl DtlsClient {
         sealed.extend_from_slice(&tag);
         let rec = pack_record(content_type, 1, self.send_seq, &sealed);
         self.send_seq += 1;
-        rec
+        Ok(rec)
+    }
+
+    fn check_replay(&self, seq: u64) -> Result<(), DtlsError> {
+        if let Some(max_seq) = self.recv_replay_max
+            && seq <= max_seq
+        {
+            let diff = max_seq - seq;
+            if diff >= 64 || (self.recv_replay_mask & (1u64 << diff)) != 0 {
+                return Err(DtlsError::Malformed("replayed or stale DTLS record"));
+            }
+        }
+        Ok(())
+    }
+
+    fn record_replay(&mut self, seq: u64) {
+        match self.recv_replay_max {
+            None => {
+                self.recv_replay_max = Some(seq);
+                self.recv_replay_mask = 1;
+            }
+            Some(max_seq) if seq > max_seq => {
+                let shift = seq - max_seq;
+                if shift >= 64 {
+                    self.recv_replay_mask = 1;
+                } else {
+                    self.recv_replay_mask = (self.recv_replay_mask << shift) | 1;
+                }
+                self.recv_replay_max = Some(seq);
+            }
+            Some(max_seq) => {
+                let diff = max_seq - seq;
+                if diff < 64 {
+                    self.recv_replay_mask |= 1u64 << diff;
+                }
+            }
+        }
+    }
+
+    fn decrypt_checked(
+        &mut self,
+        content_type: u8,
+        seq: u64,
+        payload: &[u8],
+    ) -> Result<Vec<u8>, DtlsError> {
+        self.check_replay(seq)?;
+        let plain = self.decrypt(content_type, seq, payload)?;
+        self.record_replay(seq);
+        Ok(plain)
     }
 
     fn decrypt(&self, content_type: u8, seq: u64, payload: &[u8]) -> Result<Vec<u8>, DtlsError> {
@@ -544,11 +631,12 @@ impl DtlsClient {
     }
 
     fn handle_server_flight(&mut self, records: Vec<Record>) -> Result<(), DtlsError> {
-        let mut reasm = HandshakeReassembler::new();
-        let mut seen = std::collections::BTreeSet::new();
         for rec in records {
             if rec.content_type == CT_ALERT {
                 if rec.payload.len() >= 2 {
+                    if rec.payload[0] == 2 {
+                        self.state = State::Failed;
+                    }
                     return Err(DtlsError::Alert(rec.payload[0], rec.payload[1]));
                 }
                 return Err(DtlsError::Malformed("alert"));
@@ -556,17 +644,26 @@ impl DtlsClient {
             if rec.content_type != CT_HANDSHAKE || rec.epoch != 0 {
                 continue;
             }
-            reasm.feed(&rec.payload)?;
-            for mseq in reasm.complete_seqs() {
-                if seen.contains(&mseq) {
-                    reasm.take(mseq);
+            self.server_reasm.feed(&rec.payload)?;
+            for mseq in self.server_reasm.complete_seqs() {
+                if self.seen_server_seqs.contains(&mseq) {
+                    self.server_reasm.take(mseq);
                     continue;
                 }
-                let (mtype, body) = match reasm.take(mseq) {
+                let (mtype, body) = match self.server_reasm.take(mseq) {
                     Some(v) => v,
                     None => continue,
                 };
                 if mtype == HT_HELLO_VERIFY_REQUEST {
+                    if !self.server_flight_msgs.is_empty() {
+                        return Err(DtlsError::Malformed(
+                            "unexpected HelloVerifyRequest after server flight started",
+                        ));
+                    }
+                    if self.epoch0_seq > MAX_DTLS_SEQ {
+                        self.state = State::Failed;
+                        return Err(DtlsError::Malformed("DTLS epoch-0 sequence exhausted"));
+                    }
                     if body.len() < 3 {
                         return Err(DtlsError::Malformed("HelloVerifyRequest"));
                     }
@@ -575,24 +672,50 @@ impl DtlsClient {
                         return Err(DtlsError::Malformed("HelloVerifyRequest cookie"));
                     }
                     let cookie = body[3..3 + clen].to_vec();
+                    self.server_reasm = HandshakeReassembler::new();
+                    self.seen_server_seqs.clear();
+                    self.server_flight_msgs.clear();
+                    self.server_hello_done = false;
                     self.transcript.clear();
                     self.send_client_hello(&cookie);
                     return Ok(());
                 }
-                seen.insert(mseq);
-                self.transcript
-                    .extend_from_slice(&pack_handshake(mtype, mseq, &body));
+                self.seen_server_seqs.insert(mseq);
                 match mtype {
                     HT_SERVER_HELLO => {
+                        if self.server_hello.is_some() {
+                            return Err(DtlsError::Malformed("duplicate ServerHello"));
+                        }
                         self.server_hello = Some(Self::parse_server_hello(&body)?);
                     }
                     HT_SERVER_KEY_EXCHANGE => {
+                        if self.server_ske.is_some() {
+                            return Err(DtlsError::Malformed("duplicate ServerKeyExchange"));
+                        }
                         self.server_ske = Some(Self::parse_server_key_exchange(&body)?);
                     }
                     HT_SERVER_HELLO_DONE => {
-                        return self.finish_client_side();
+                        if !body.is_empty() {
+                            return Err(DtlsError::Malformed("non-empty ServerHelloDone"));
+                        }
+                        if self.server_hello_done {
+                            return Err(DtlsError::Malformed("duplicate ServerHelloDone"));
+                        }
+                        self.server_hello_done = true;
                     }
                     _ => {}
+                }
+                self.server_flight_msgs.insert(mseq, (mtype, body));
+                if self.server_hello_done
+                    && self.server_hello.is_some()
+                    && self.server_ske.is_some()
+                {
+                    let ordered = std::mem::take(&mut self.server_flight_msgs);
+                    for (seq, (ht, msg_body)) in ordered {
+                        self.transcript
+                            .extend_from_slice(&pack_handshake(ht, seq, &msg_body));
+                    }
+                    return self.finish_client_side();
                 }
             }
         }
@@ -611,7 +734,17 @@ impl DtlsClient {
         if sh.cipher != CIPHER_ECDHE_PSK_CHACHA20_POLY1305 {
             return Err(DtlsError::Unsupported("cipher"));
         }
+        if self.epoch0_seq > MAX_DTLS_SEQ - 2 {
+            self.state = State::Failed;
+            return Err(DtlsError::Malformed("DTLS epoch-0 sequence exhausted"));
+        }
         let shared = x25519(&self.eph_secret, &ske.public);
+        // RFC 7748 §6.1: abort if X25519 produces the all-zero shared secret
+        // (low-order peer public key destroys forward secrecy).
+        if shared.iter().fold(0u8, |acc, &b| acc | b) == 0 {
+            self.state = State::Failed;
+            return Err(DtlsError::Malformed("low-order X25519 peer public key"));
+        }
         let mut premaster = Vec::with_capacity(4 + shared.len() + self.psk.len());
         premaster.extend_from_slice(&(shared.len() as u16).to_be_bytes());
         premaster.extend_from_slice(&shared);
@@ -651,9 +784,9 @@ impl DtlsClient {
         let ccs_rec = pack_record(CT_CHANGE_CIPHER_SPEC, 0, self.epoch0_seq + 1, &[1]);
         self.epoch0_seq += 2;
         self.master = Some(master.clone());
+        let fin_rec = self.encrypt(CT_HANDSHAKE, &fin_msg)?;
         self.outgoing.push_back(cke_rec);
         self.outgoing.push_back(ccs_rec);
-        let fin_rec = self.encrypt(CT_HANDSHAKE, &fin_msg);
         self.outgoing.push_back(fin_rec);
         self.transcript.extend_from_slice(&fin_msg);
         self.expected_server_verify = Some(prf(
@@ -662,21 +795,24 @@ impl DtlsClient {
             &Sha256::digest(&self.transcript),
             12,
         ));
+        self.server_reasm = HandshakeReassembler::new();
         self.state = State::WaitServerFinished;
         Ok(())
     }
 
     fn handle_server_finished(&mut self, records: Vec<Record>) -> Result<(), DtlsError> {
-        let mut reasm = HandshakeReassembler::new();
         for rec in records {
             match rec.content_type {
                 CT_ALERT => {
                     let payload = if rec.epoch == 1 {
-                        self.decrypt(CT_ALERT, rec.seq, &rec.payload)?
+                        self.decrypt_checked(CT_ALERT, rec.seq, &rec.payload)?
                     } else {
                         rec.payload.clone()
                     };
                     if payload.len() >= 2 {
+                        if payload[0] == 2 {
+                            self.state = State::Failed;
+                        }
                         return Err(DtlsError::Alert(payload[0], payload[1]));
                     }
                     return Err(DtlsError::Malformed("alert"));
@@ -686,10 +822,10 @@ impl DtlsClient {
                     if rec.epoch != 1 {
                         continue;
                     }
-                    let plain = self.decrypt(CT_HANDSHAKE, rec.seq, &rec.payload)?;
-                    reasm.feed(&plain)?;
-                    for mseq in reasm.complete_seqs() {
-                        let (mtype, body) = match reasm.take(mseq) {
+                    let plain = self.decrypt_checked(CT_HANDSHAKE, rec.seq, &rec.payload)?;
+                    self.server_reasm.feed(&plain)?;
+                    for mseq in self.server_reasm.complete_seqs() {
+                        let (mtype, body) = match self.server_reasm.take(mseq) {
                             Some(v) => v,
                             None => continue,
                         };
@@ -725,12 +861,15 @@ impl DtlsClient {
         if !self.established() {
             return Err(DtlsError::Malformed("handshake not complete"));
         }
-        let rec = self.encrypt(CT_APPLICATION_DATA, data);
+        let rec = self.encrypt(CT_APPLICATION_DATA, data)?;
         self.outgoing.push_back(rec);
         Ok(())
     }
 
     /// Decrypt one application-data datagram (post-handshake).
+    ///
+    /// Enforces RFC 6347 §4.1.2.6 64-bit sliding anti-replay window over
+    /// epoch-1 records and ignores unauthenticated epoch-0 alerts.
     pub fn recv_appdata(&mut self, datagram: &[u8]) -> Result<Vec<u8>, DtlsError> {
         if !self.established() {
             return Err(DtlsError::Malformed("handshake not complete"));
@@ -739,19 +878,19 @@ impl DtlsClient {
         for rec in parse_records(datagram)? {
             match rec.content_type {
                 CT_APPLICATION_DATA if rec.epoch == 1 => {
-                    app.extend_from_slice(&self.decrypt(
+                    app.extend_from_slice(&self.decrypt_checked(
                         CT_APPLICATION_DATA,
                         rec.seq,
                         &rec.payload,
                     )?);
                 }
-                CT_ALERT => {
-                    let payload = if rec.epoch == 1 {
-                        self.decrypt(CT_ALERT, rec.seq, &rec.payload)?
-                    } else {
-                        rec.payload.clone()
-                    };
+                // Once established, ignore unauthenticated epoch-0 alerts (RFC 6347 §4.1.2.7).
+                CT_ALERT if rec.epoch == 1 => {
+                    let payload = self.decrypt_checked(CT_ALERT, rec.seq, &rec.payload)?;
                     if payload.len() >= 2 {
+                        if payload[0] == 2 || (payload[0] == 1 && payload[1] == 0) {
+                            self.state = State::Failed;
+                        }
                         return Err(DtlsError::Alert(payload[0], payload[1]));
                     }
                     return Err(DtlsError::Malformed("alert"));
@@ -764,8 +903,9 @@ impl DtlsClient {
 
     /// Queue a close_notify alert.
     pub fn close(&mut self) {
-        if self.established() {
-            let rec = self.encrypt(CT_ALERT, &[1, 0]);
+        if self.established()
+            && let Ok(rec) = self.encrypt(CT_ALERT, &[1, 0])
+        {
             self.outgoing.push_back(rec);
         }
     }
@@ -848,5 +988,206 @@ mod reassembler_tests {
         assert!(r.complete_seqs().is_empty());
         assert!(r.feed(&head).is_ok());
         assert_eq!(r.take(3), Some((HT_SERVER_HELLO, b"ABCDEF".to_vec())));
+    }
+
+    fn build_server_hello(server_random: &[u8; 32]) -> Vec<u8> {
+        let mut body = Vec::with_capacity(38);
+        body.extend_from_slice(&DTLS12);
+        body.extend_from_slice(server_random);
+        body.push(0); // empty session id
+        body.extend_from_slice(&CIPHER_ECDHE_PSK_CHACHA20_POLY1305.to_be_bytes());
+        body.push(0); // null compression
+        body
+    }
+
+    fn build_server_ske(server_pub: &[u8; 32]) -> Vec<u8> {
+        let mut body = Vec::with_capacity(38);
+        body.extend_from_slice(&0u16.to_be_bytes()); // empty psk_identity_hint
+        body.push(3); // named_curve
+        body.extend_from_slice(&GROUP_X25519.to_be_bytes());
+        body.push(32);
+        body.extend_from_slice(server_pub);
+        body
+    }
+
+    #[test]
+    fn with_identity_refuses_reused_random_zero_secret_and_empty_psk() {
+        assert!(DtlsClient::new(b"psk", [0x11; 32], [0x11; 32]).is_none());
+        assert!(DtlsClient::new(b"psk", [0x11; 32], [0x00; 32]).is_none());
+        assert!(DtlsClient::new(b"", [0x11; 32], [0x22; 32]).is_none());
+        assert!(DtlsClient::new(b"psk", [0x11; 32], [0x22; 32]).is_some());
+    }
+
+    #[test]
+    fn parse_records_refuses_truncated_trailing_header() {
+        assert!(matches!(
+            parse_records(&[0x16, 0xFE, 0xFD, 0, 0]),
+            Err(DtlsError::Malformed(_))
+        ));
+    }
+
+    #[test]
+    fn low_order_x25519_peer_key_is_refused() -> Result<(), Box<dyn std::error::Error>> {
+        let mut client =
+            DtlsClient::new(b"test-psk", [0x11; 32], [0x22; 32]).ok_or("valid dtls client")?;
+        client.start();
+        let _ = client.poll_send();
+
+        let sh = pack_handshake(HT_SERVER_HELLO, 0, &build_server_hello(&[0x33; 32]));
+        let ske = pack_handshake(HT_SERVER_KEY_EXCHANGE, 1, &build_server_ske(&[0x00; 32]));
+        let shd = pack_handshake(HT_SERVER_HELLO_DONE, 2, &[]);
+
+        let mut flight = Vec::new();
+        flight.extend_from_slice(&pack_record(CT_HANDSHAKE, 0, 0, &sh));
+        flight.extend_from_slice(&pack_record(CT_HANDSHAKE, 0, 1, &ske));
+        flight.extend_from_slice(&pack_record(CT_HANDSHAKE, 0, 2, &shd));
+
+        let err = client.feed_datagram(&flight);
+        assert_eq!(
+            err,
+            Err(DtlsError::Malformed("low-order X25519 peer public key"))
+        );
+        assert_eq!(client.state, State::Failed);
+        Ok(())
+    }
+
+    #[test]
+    fn multi_datagram_fragmented_handshake_replay_window_and_unauth_alert_hardening()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let psk = b"owner-test-psk-32-bytes-01234567";
+        let client_random = [0x11; 32];
+        let client_secret = [0x22; 32];
+        let server_random = [0x33; 32];
+        let server_secret = [0x44; 32];
+        let server_pub = x25519_base(&server_secret);
+
+        let mut client =
+            DtlsClient::new(psk, client_random, client_secret).ok_or("valid dtls client")?;
+        client.start();
+        let ch_rec = client.poll_send().ok_or("ClientHello queued")?;
+        let ch_parsed = parse_records(&ch_rec)?;
+        let ch_msg = ch_parsed[0].payload.clone();
+
+        // Deliver ServerKeyExchange (mseq=1) BEFORE fragmented ServerHello (mseq=0)
+        // across separate datagrams, plus a retransmitted ServerHello, to prove
+        // persistent reassembly, deduplication, and RFC 6347 message_seq transcript order.
+        let sh_body = build_server_hello(&server_random);
+        let sh_frag1 = frag_packet(HT_SERVER_HELLO, sh_body.len(), 0, 0, &sh_body[..16]);
+        let sh_frag2 = frag_packet(HT_SERVER_HELLO, sh_body.len(), 0, 16, &sh_body[16..]);
+        let ske_body = build_server_ske(&server_pub);
+        let ske_msg = pack_handshake(HT_SERVER_KEY_EXCHANGE, 1, &ske_body);
+        let shd_msg = pack_handshake(HT_SERVER_HELLO_DONE, 2, &[]);
+
+        client.feed_datagram(&pack_record(CT_HANDSHAKE, 0, 0, &ske_msg))?;
+        client.feed_datagram(&pack_record(CT_HANDSHAKE, 0, 1, &sh_frag1))?;
+        client.feed_datagram(&pack_record(CT_HANDSHAKE, 0, 2, &sh_frag2))?;
+        // Duplicate retransmitted ServerHello in another datagram must NOT corrupt transcript!
+        client.feed_datagram(&pack_record(
+            CT_HANDSHAKE,
+            0,
+            3,
+            &pack_handshake(HT_SERVER_HELLO, 0, &sh_body),
+        ))?;
+        client.feed_datagram(&pack_record(CT_HANDSHAKE, 0, 4, &shd_msg))?;
+
+        // Drain client flight: CKE, CCS, encrypted ClientFinished.
+        let cke_rec = client.poll_send().ok_or("CKE queued")?;
+        let _ccs_rec = client.poll_send().ok_or("CCS queued")?;
+        let cfin_rec = client.poll_send().ok_or("ClientFinished queued")?;
+        let cke_msg = parse_records(&cke_rec)?[0].payload.clone();
+
+        // Server-side key derivation matching RFC 5489 / RFC 5246.
+        let shared = x25519(&server_secret, &x25519_base(&client_secret));
+        let mut premaster = Vec::new();
+        premaster.extend_from_slice(&(shared.len() as u16).to_be_bytes());
+        premaster.extend_from_slice(&shared);
+        premaster.extend_from_slice(&(psk.len() as u16).to_be_bytes());
+        premaster.extend_from_slice(psk);
+        let mut seed = Vec::new();
+        seed.extend_from_slice(&client_random);
+        seed.extend_from_slice(&server_random);
+        let master = prf(&premaster, b"master secret", &seed, 48);
+        let mut kseed = Vec::new();
+        kseed.extend_from_slice(&server_random);
+        kseed.extend_from_slice(&client_random);
+        let kb = prf(&master, b"key expansion", &kseed, 88);
+        let mut s_key = [0u8; 32];
+        let mut s_iv = [0u8; 12];
+        s_key.copy_from_slice(&kb[32..64]);
+        s_iv.copy_from_slice(&kb[76..88]);
+
+        let mut transcript = Vec::new();
+        transcript.extend_from_slice(&ch_msg);
+        transcript.extend_from_slice(&pack_handshake(HT_SERVER_HELLO, 0, &sh_body));
+        transcript.extend_from_slice(&ske_msg);
+        transcript.extend_from_slice(&shd_msg);
+        transcript.extend_from_slice(&cke_msg);
+        let client_verify = prf(
+            &master,
+            b"client finished",
+            &Sha256::digest(&transcript),
+            12,
+        );
+        let cfin_msg = pack_handshake(HT_FINISHED, 2, &client_verify);
+        assert!(!cfin_rec.is_empty());
+        transcript.extend_from_slice(&cfin_msg);
+        let server_verify = prf(
+            &master,
+            b"server finished",
+            &Sha256::digest(&transcript),
+            12,
+        );
+        let sfin_msg = pack_handshake(HT_FINISHED, 3, &server_verify);
+
+        let seal_server = |ct_type: u8, seq: u64, plain: &[u8]| -> Vec<u8> {
+            let nonce = record_nonce(&s_iv, 1, seq);
+            let aad = record_aad(1, seq, ct_type, plain.len());
+            let (ct, tag) = aead_encrypt(&s_key, &nonce, &aad, plain);
+            let mut body = ct;
+            body.extend_from_slice(&tag);
+            pack_record(ct_type, 1, seq, &body)
+        };
+
+        client.feed_datagram(&seal_server(CT_HANDSHAKE, 0, &sfin_msg))?;
+        assert!(client.established());
+
+        // 1. Valid application data seq=1 accepted; exact replay rejected.
+        let app1 = seal_server(CT_APPLICATION_DATA, 1, b"frame-1");
+        assert_eq!(client.recv_appdata(&app1)?, b"frame-1");
+        assert_eq!(
+            client.recv_appdata(&app1),
+            Err(DtlsError::Malformed("replayed or stale DTLS record"))
+        );
+
+        // 2. Out-of-order seq=3 then seq=2 accepted; replay of seq=2 rejected.
+        let app3 = seal_server(CT_APPLICATION_DATA, 3, b"frame-3");
+        let app2 = seal_server(CT_APPLICATION_DATA, 2, b"frame-2");
+        assert_eq!(client.recv_appdata(&app3)?, b"frame-3");
+        assert_eq!(client.recv_appdata(&app2)?, b"frame-2");
+        assert_eq!(
+            client.recv_appdata(&app2),
+            Err(DtlsError::Malformed("replayed or stale DTLS record"))
+        );
+
+        // 3. Forged packet at seq=1000 fails AEAD and MUST NOT poison replay window!
+        let mut forged = seal_server(CT_APPLICATION_DATA, 1000, b"forged");
+        let last = forged.len() - 1;
+        forged[last] ^= 0xFF;
+        assert!(client.recv_appdata(&forged).is_err());
+        let app4 = seal_server(CT_APPLICATION_DATA, 4, b"frame-4");
+        assert_eq!(client.recv_appdata(&app4)?, b"frame-4");
+
+        // 4. Unauthenticated epoch-0 alert post-handshake MUST be ignored!
+        let fake_alert = pack_record(CT_ALERT, 0, 99, &[2, 40]);
+        assert!(client.recv_appdata(&fake_alert)?.is_empty());
+        assert!(client.established());
+
+        // 5. Oversized plaintext and exhausted 48-bit sequence number fail closed.
+        let too_big = vec![0u8; MAX_DTLS_PLAINTEXT_LEN + 1];
+        assert!(client.send_appdata(&too_big).is_err());
+        client.send_seq = MAX_DTLS_SEQ + 1;
+        assert!(client.send_appdata(b"x").is_err());
+        assert!(!client.established());
+        Ok(())
     }
 }

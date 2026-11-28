@@ -490,7 +490,6 @@ impl TutkSession {
         if self.phase == Phase::Terminal || data.is_empty() {
             return;
         }
-        self.last_recv_ns = now_ns;
         match self.phase {
             Phase::Discovery => self.feed_discovery(data, now_ns),
             Phase::Dtls => self.feed_dtls(data, now_ns),
@@ -540,9 +539,14 @@ impl TutkSession {
             Ok(r) => r,
             Err(_) => return,
         };
+        if !resp.auth_ok {
+            self.stats.outer_auth_dropped = self.stats.outer_auth_dropped.saturating_add(1);
+            return;
+        }
         if resp.direction != wire::DIR_RESPONSE || resp.session_id != self.session_id {
             return;
         }
+        self.last_recv_ns = now_ns;
         match (self.discovery_seq, resp.seq) {
             (0, 1) => {
                 self.ticket = resp.ticket;
@@ -608,6 +612,7 @@ impl TutkSession {
             self.fail("dtls", &format!("{e:?}"));
             return;
         }
+        self.last_recv_ns = now_ns;
         self.drain_dtls_out();
         let established = self.dtls.as_ref().is_some_and(|d| d.established());
         if established {
@@ -642,12 +647,22 @@ impl TutkSession {
     // -- appdata phases (login, kauth, stream-start, streaming) -------------
 
     fn feed_appdata_wrapped(&mut self, data: &[u8], now_ns: u64) {
-        // keepalive: session-level liveness; no echo by default (matches
-        // reference client default cfg echo_keepalive=false).
+        // Keepalive: verify full framing, HMAC-SHA1 trailer, and session_id
+        // before treating it as liveness (no echo by default; matches reference
+        // client default cfg echo_keepalive=false).
         if data.len() >= 6
             && u16::from_le_bytes([data[0], data[1]]) == MAGIC_NEWPROTO
             && u16::from_le_bytes([data[4], data[5]]) == CMD_KEEPALIVE
         {
+            match self.proto.parse_keepalive(data) {
+                Ok((_, ksid, true)) if ksid == self.session_id => {
+                    self.last_recv_ns = now_ns;
+                }
+                Ok((_, _, false)) => {
+                    self.stats.outer_auth_dropped = self.stats.outer_auth_dropped.saturating_add(1);
+                }
+                _ => {}
+            }
             return;
         }
         let (payload, _auth, _chan) = match self.proto.unwrap_dtls(data, true) {
@@ -665,12 +680,18 @@ impl TutkSession {
             };
             match dtls.recv_appdata(payload) {
                 Ok(plain) => plain,
-                Err(_) => return,
+                Err(e) => {
+                    if !dtls.established() {
+                        self.fail("dtls", &format!("{e:?}"));
+                    }
+                    return;
+                }
             }
         };
         if msgs.is_empty() {
             return;
         }
+        self.last_recv_ns = now_ns;
         let parsed = match self.parser.feed(&msgs) {
             Ok(m) => m,
             Err(_) => {
@@ -984,18 +1005,76 @@ fn json_connection_res_ok(json: &str) -> bool {
     extract_json_field(json, "connectionRes").is_some_and(|v| v == "1")
 }
 
-/// Extract a `"field":"value"` string value (K10003 is flat camera JSON).
+/// Extract a `"field":"value"` string/primitive value from K10003 JSON,
+/// scanning quoted JSON keys (ignoring escaped quotes and values that happen
+/// to contain the field name) and requiring a `:` key separator.
 fn extract_json_field(json: &str, field: &str) -> Option<String> {
-    let needle = format!("\"{field}\"");
-    let start = json.find(&needle)? + needle.len();
-    let rest = json[start..].trim_start_matches([':', ' ', '\t']);
-    if let Some(hex) = rest.strip_prefix('"') {
-        let end = hex.find('"')?;
-        return Some(hex[..end].to_string());
+    let bytes = json.as_bytes();
+    let mut i = 0_usize;
+    while i < bytes.len() {
+        if bytes[i] != b'"' {
+            i += 1;
+            continue;
+        }
+        let key_start = i + 1;
+        i = key_start;
+        let mut key_escaped = false;
+        while i < bytes.len() {
+            if bytes[i] == b'\\' {
+                key_escaped = true;
+                i += 1;
+                let ch = json[i..].chars().next()?;
+                i += ch.len_utf8();
+            } else if bytes[i] == b'"' {
+                break;
+            } else {
+                let ch = json[i..].chars().next()?;
+                i += ch.len_utf8();
+            }
+        }
+        if i >= bytes.len() {
+            return None;
+        }
+        let key_slice = &json[key_start..i];
+        i += 1;
+        let mut j = i;
+        while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+            j += 1;
+        }
+        if j >= bytes.len() || bytes[j] != b':' || key_escaped || key_slice != field {
+            continue;
+        }
+        j += 1;
+        while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+            j += 1;
+        }
+        if j >= bytes.len() {
+            return None;
+        }
+        if bytes[j] == b'"' {
+            j += 1;
+            let mut out = String::new();
+            while j < bytes.len() {
+                if bytes[j] == b'\\' {
+                    j += 1;
+                    let esc = json[j..].chars().next()?;
+                    out.push(esc);
+                    j += esc.len_utf8();
+                } else if bytes[j] == b'"' {
+                    return Some(out);
+                } else {
+                    let ch = json[j..].chars().next()?;
+                    out.push(ch);
+                    j += ch.len_utf8();
+                }
+            }
+            return None;
+        }
+        let rest = &json[j..];
+        let end = rest.find([',', '}', ']']).unwrap_or(rest.len());
+        return Some(rest[..end].trim().to_string());
     }
-    // numeric / bare token
-    let end = rest.find([',', '}', ']']).unwrap_or(rest.len());
-    Some(rest[..end].trim().to_string())
+    None
 }
 
 #[cfg(test)]
@@ -1193,5 +1272,101 @@ mod tests {
             "{ev:?}"
         );
         Ok(())
+    }
+
+    #[test]
+    fn forged_discovery_response_is_dropped_and_counted() -> TestResult {
+        let mut s = TutkSession::new(test_cfg()).ok_or("valid test session config")?;
+        let _ = s.poll_send();
+        let mut forged = s.proto.build_discovery_response(1, 0x42, &s.session_id);
+        let last = forged.len() - 1;
+        forged[last] ^= 0xFF;
+        s.feed_datagram(&forged, 100_000_000);
+        assert_eq!(s.stats().outer_auth_dropped, 1);
+        assert_eq!(s.discovery_seq, 0);
+        assert!(matches!(s.phase(), PhaseName::Discovery));
+        Ok(())
+    }
+
+    #[test]
+    fn unauthenticated_garbage_and_spoofed_keepalive_cannot_defeat_stream_silence() -> TestResult {
+        let mut s = TutkSession::new(test_cfg()).ok_or("valid test session config")?;
+        s.phase = Phase::Login;
+        s.handle_msg(
+            StreamMsg::LoginResp(crate::av::parse_av_login_response(&{
+                let mut l = vec![0u8; 44];
+                l[0..2].copy_from_slice(&0x2100u16.to_le_bytes());
+                l[4] = 0x10;
+                l[16..20].copy_from_slice(&20u32.to_le_bytes());
+                l
+            })?),
+            1_000,
+        );
+        s.handle_msg(
+            StreamMsg::Ioctrl(
+                10003,
+                br#"{"connectionRes":"1","cameraInfo":{"basicInfo":{"model":"SIM-CAM","firmware":"9.99.0.SIM","type":"normal"}}}"#
+                    .to_vec(),
+                7,
+            ),
+            1_100,
+        );
+        s.handle_msg(StreamMsg::Ioctrl(10011, b"ok".to_vec(), 8), 1_200);
+        assert!(matches!(s.phase(), PhaseName::Streaming));
+
+        // Feed spoofed 6-byte keepalive + forged 48-byte keepalive + random garbage near timeout.
+        let t_near = 1_200 + STREAM_SILENCE_TIMEOUT_NS - 100;
+        s.feed_datagram(&[0x51, 0xCC, 0x00, 0x00, 0x02, 0x12], t_near);
+        let mut forged_ka = s.proto.build_keepalive_echo(1, &s.session_id);
+        let last = forged_ka.len() - 1;
+        forged_ka[last] ^= 0x55;
+        s.feed_datagram(&forged_ka, t_near);
+        s.feed_datagram(b"unauthenticated-udp-garbage", t_near);
+        assert_eq!(s.stats().outer_auth_dropped, 1);
+
+        // Stream MUST still time out because no authenticated packet arrived!
+        s.advance(1_200 + STREAM_SILENCE_TIMEOUT_NS + 1);
+        assert!(matches!(s.phase(), PhaseName::Terminal));
+
+        // Contrast: a properly authenticated keepalive DOES refresh liveness!
+        let mut s2 = TutkSession::new(test_cfg()).ok_or("valid test session config")?;
+        s2.phase = Phase::Login;
+        s2.handle_msg(
+            StreamMsg::LoginResp(crate::av::parse_av_login_response(&{
+                let mut l = vec![0u8; 44];
+                l[0..2].copy_from_slice(&0x2100u16.to_le_bytes());
+                l[4] = 0x10;
+                l[16..20].copy_from_slice(&20u32.to_le_bytes());
+                l
+            })?),
+            1_000,
+        );
+        s2.handle_msg(
+            StreamMsg::Ioctrl(
+                10003,
+                br#"{"connectionRes":"1","cameraInfo":{"basicInfo":{"model":"SIM-CAM","firmware":"9.99.0.SIM","type":"normal"}}}"#
+                    .to_vec(),
+                7,
+            ),
+            1_100,
+        );
+        s2.handle_msg(StreamMsg::Ioctrl(10011, b"ok".to_vec(), 8), 1_200);
+        let valid_ka = s2.proto.build_keepalive_echo(1, &s2.session_id);
+        s2.feed_datagram(&valid_ka, t_near);
+        s2.advance(1_200 + STREAM_SILENCE_TIMEOUT_NS + 1);
+        assert!(matches!(s2.phase(), PhaseName::Streaming));
+        Ok(())
+    }
+
+    #[test]
+    fn extract_json_field_ignores_embedded_values_and_requires_colon() {
+        let j = r#"{"note":"fake \"model\":\"SIM-CAM\"","other":"model","model":"REAL-CAM","firmware":"2.0"}"#;
+        assert_eq!(extract_json_field(j, "model").as_deref(), Some("REAL-CAM"));
+        assert_eq!(extract_json_field(j, "firmware").as_deref(), Some("2.0"));
+        let utf8_esc = "{\"bad\\\u{00E9}\":\"1\",\"model\":\"OK\\\u{00E9}\"}";
+        assert_eq!(
+            extract_json_field(utf8_esc, "model").as_deref(),
+            Some("OK\u{00E9}")
+        );
     }
 }

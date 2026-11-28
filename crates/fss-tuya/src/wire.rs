@@ -268,7 +268,11 @@ pub fn pack_55aa(
     hmac_key: Option<&[u8; 16]>,
 ) -> Result<Vec<u8>, WireError> {
     let tail_len = if hmac_key.is_some() { 36 } else { 8 };
-    let body_len = retcode.map_or(0, |_| 4) + payload.len() + tail_len;
+    let body_len = retcode
+        .map_or(0_usize, |_| 4)
+        .checked_add(payload.len())
+        .and_then(|n| n.checked_add(tail_len))
+        .ok_or(WireError::LengthOverBound(usize::MAX))?;
     if body_len > MAX_PAYLOAD_LENGTH {
         return Err(WireError::LengthOverBound(body_len));
     }
@@ -318,7 +322,11 @@ pub fn unpack_55aa(
     let integrity_ok = match hmac_key {
         Some(key) => {
             let mac = crypto::hmac_sha256(key, &data[..h.total - tail_len]);
-            trailer[..32] == mac
+            let mut diff = 0u8;
+            for (&a, &b) in trailer[..32].iter().zip(mac.iter()) {
+                diff |= a ^ b;
+            }
+            diff == 0
         }
         None => {
             let crc = u32::from_be_bytes([trailer[0], trailer[1], trailer[2], trailer[3]]);
@@ -358,18 +366,24 @@ pub fn pack_6699(
     key: &[u8; 16],
     iv: [u8; 12],
 ) -> Result<Vec<u8>, WireError> {
-    let raw_len = retcode.map_or(0, |_| 4) + plaintext.len();
+    let raw_len = retcode
+        .map_or(0_usize, |_| 4)
+        .checked_add(plaintext.len())
+        .ok_or(WireError::LengthOverBound(usize::MAX))?;
+    // length covers iv + ciphertext + tag (not the suffix).
+    let length = 12_usize
+        .checked_add(raw_len)
+        .and_then(|n| n.checked_add(16))
+        .ok_or(WireError::LengthOverBound(usize::MAX))?;
+    if length > MAX_PAYLOAD_LENGTH {
+        return Err(WireError::LengthOverBound(length));
+    }
+    let length_u32 = u32::try_from(length).map_err(|_| WireError::LengthOverBound(length))?;
     let mut raw = Vec::with_capacity(raw_len);
     if let Some(rc) = retcode {
         raw.extend_from_slice(&rc.to_be_bytes());
     }
     raw.extend_from_slice(plaintext);
-    // length covers iv + ciphertext + tag (not the suffix).
-    let length = 12 + raw.len() + 16;
-    if length > MAX_PAYLOAD_LENGTH {
-        return Err(WireError::LengthOverBound(length));
-    }
-    let length_u32 = u32::try_from(length).map_err(|_| WireError::LengthOverBound(length))?;
     let mut out = Vec::with_capacity(HEADER_LEN_6699 + length + 4);
     out.extend_from_slice(&PREFIX_6699.to_be_bytes());
     out.extend_from_slice(&RESERVED_6699);
