@@ -223,9 +223,42 @@ impl Ipv4Cidr {
         })
     }
 
-    /// True iff `addr` falls inside this CIDR block.
+    /// True iff `prefix_len` is within `8..=32` and `network` has zero host bits set.
+    #[must_use]
+    pub const fn is_valid(self) -> bool {
+        if self.prefix_len < 8 || self.prefix_len > 32 {
+            return false;
+        }
+        let mask = u32::MAX << (32 - (self.prefix_len as u32));
+        (self.network.to_u32() & mask) == self.network.to_u32()
+    }
+
+    /// True iff every address in this CIDR block lies inside IPv4 loopback (`127.0.0.0/8`).
+    #[must_use]
+    pub const fn is_within_loopback(self) -> bool {
+        self.is_valid() && self.network.is_loopback()
+    }
+
+    /// True iff every address in this CIDR block lies inside a single RFC 1918 private block
+    /// (`10.0.0.0/8`, `172.16.0.0/12`, or `192.168.0.0/16`), refusing supernets such as
+    /// `192.168.0.0/15` that bleed into public internet space.
+    #[must_use]
+    pub const fn is_within_rfc1918_private(self) -> bool {
+        if !self.is_valid() {
+            return false;
+        }
+        let o = self.network.0;
+        (o[0] == 10 && self.prefix_len >= 8)
+            || (o[0] == 172 && (o[1] & 0xF0) == 16 && self.prefix_len >= 12)
+            || (o[0] == 192 && o[1] == 168 && self.prefix_len >= 16)
+    }
+
+    /// True iff `addr` falls inside this valid CIDR block. Invalid/unmasked CIDRs return `false`.
     #[must_use]
     pub const fn contains(self, addr: Ipv4AddrPure) -> bool {
+        if !self.is_valid() {
+            return false;
+        }
         let mask = u32::MAX << (32 - (self.prefix_len as u32));
         (addr.to_u32() & mask) == self.network.to_u32()
     }
@@ -263,25 +296,33 @@ impl DestinationAllowRule {
         if self.min_port == 0 || self.min_port > self.max_port {
             return Err(NetworkZoneError::InvalidRule("invalid port range"));
         }
+        if !self.allowed_cidr.is_valid() {
+            return Err(NetworkZoneError::InvalidRule(
+                "CIDR must have prefix_len in 8..=32 and canonical masked network address",
+            ));
+        }
         if let Some(host) = &self.exact_hostname {
             validate_hostname(host)?;
         }
         // Model zone can NEVER admit non-loopback destinations (RISK-026).
-        if self.zone == NetworkZone::Model && !self.allowed_cidr.network.is_loopback() {
+        if self.zone == NetworkZone::Model && !self.allowed_cidr.is_within_loopback() {
             return Err(NetworkZoneError::ModelZoneRemoteEgressForbidden);
         }
         // HardenedAirGapped forbids external Update and non-private Notification/Archive rules.
         if profile == DeploymentProfile::HardenedAirGapped
-            && self.zone == NetworkZone::Update
-            && !self.allowed_cidr.network.is_loopback()
-            && !self.allowed_cidr.network.is_rfc1918_private()
+            && matches!(
+                self.zone,
+                NetworkZone::Update | NetworkZone::Notification | NetworkZone::Archive
+            )
+            && !self.allowed_cidr.is_within_loopback()
+            && !self.allowed_cidr.is_within_rfc1918_private()
         {
             return Err(NetworkZoneError::AirGapEgressForbidden);
         }
-        // Plaintext local protocols cannot target public internet CIDRs.
+        // Plaintext local protocols cannot target CIDRs extending outside RFC1918/loopback.
         if self.protocol.requires_private_local_network()
-            && !self.allowed_cidr.network.is_rfc1918_private()
-            && !self.allowed_cidr.network.is_loopback()
+            && !self.allowed_cidr.is_within_rfc1918_private()
+            && !self.allowed_cidr.is_within_loopback()
         {
             return Err(NetworkZoneError::PlaintextPublicEgressForbidden);
         }
@@ -733,6 +774,11 @@ fn validate_hostname(host: &str) -> Result<(), NetworkZoneError> {
         .bytes()
         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'))
     {
+        return Err(NetworkZoneError::InvalidLabel("hostname"));
+    }
+    if host.split('.').any(|label| {
+        label.is_empty() || label.len() > 63 || label.starts_with('-') || label.ends_with('-')
+    }) {
         return Err(NetworkZoneError::InvalidLabel("hostname"));
     }
     Ok(())

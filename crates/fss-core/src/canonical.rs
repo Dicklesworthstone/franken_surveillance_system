@@ -119,8 +119,12 @@ impl CanonicalEncoder {
         self.bytes(value.as_bytes());
     }
 
-    /// Attempts to append bytes with a 64-bit length prefix, returning an error if over bound.
+    /// Attempts to append bytes with a 64-bit length prefix, returning an error if over bound
+    /// or if the encoder already recorded an earlier error (first recorded error wins).
     pub fn try_bytes(&mut self, value: &[u8]) -> Result<(), ContractError> {
+        if let Some(err) = &self.error {
+            return Err(err.clone());
+        }
         if value.len() > MAX_CANONICAL_BYTES_LEN {
             self.error = Some(ContractError::InvalidDigest);
             return Err(ContractError::InvalidDigest);
@@ -129,8 +133,12 @@ impl CanonicalEncoder {
         Ok(())
     }
 
-    /// Attempts to append UTF-8 text with a 64-bit length prefix, returning an error if over bound.
+    /// Attempts to append UTF-8 text with a 64-bit length prefix, returning an error if over bound
+    /// or if the encoder already recorded an earlier error (first recorded error wins).
     pub fn try_text(&mut self, value: &str) -> Result<(), ContractError> {
+        if let Some(err) = &self.error {
+            return Err(err.clone());
+        }
         if value.len() > MAX_CANONICAL_TEXT_BYTES {
             self.error = Some(ContractError::InvalidIdentifier);
             return Err(ContractError::InvalidIdentifier);
@@ -652,5 +660,34 @@ mod tests {
         assert_eq!(decoded.version, 1);
         assert_eq!(decoded.payload, "payload");
         Ok(())
+    }
+
+    #[test]
+    fn try_writes_preserve_first_recorded_error_and_refuse_followups() {
+        let mut encoder = CanonicalEncoder::new();
+        let oversized_text = "x".repeat(MAX_CANONICAL_TEXT_BYTES + 1);
+        assert_eq!(
+            encoder.try_text(&oversized_text),
+            Err(ContractError::InvalidIdentifier)
+        );
+        // Subsequent valid or over-bound try_* calls must fail closed with the FIRST error,
+        // never returning Ok(()) for dropped writes or overwriting self.error.
+        assert_eq!(
+            encoder.try_bytes(b"dropped"),
+            Err(ContractError::InvalidIdentifier)
+        );
+        assert_eq!(
+            encoder.try_text("dropped"),
+            Err(ContractError::InvalidIdentifier)
+        );
+        assert_eq!(
+            encoder.try_bytes(&vec![0_u8; MAX_CANONICAL_BYTES_LEN + 1]),
+            Err(ContractError::InvalidIdentifier)
+        );
+        assert_eq!(encoder.error(), Some(&ContractError::InvalidIdentifier));
+        assert_eq!(
+            encoder.finish_checked(),
+            Err(ContractError::InvalidIdentifier)
+        );
     }
 }

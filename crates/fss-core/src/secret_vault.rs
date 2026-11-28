@@ -244,22 +244,22 @@ pub struct SecretLease {
 }
 
 impl SecretLease {
-    /// Borrows the secret bytes ONLY if `now < expires_at` and the vault confirms the version
-    /// has not been rotated or revoked since the lease was issued.
+    /// Borrows the secret bytes ONLY if `issued_at <= now < expires_at` and the exact owning vault
+    /// confirms the lease ID, handle digest, and active slot version remain live.
     pub fn use_material<R>(
         &self,
         vault: &SecretProviderVault,
         now: TimestampNs,
         f: impl FnOnce(&[u8]) -> R,
     ) -> Result<R, SecretVaultError> {
-        if now >= self.expires_at {
+        if now < self.issued_at || now >= self.expires_at {
             return Err(SecretVaultError::LeaseExpired {
                 lease_id: self.lease_id,
                 expires_at: self.expires_at,
                 observed_at: now,
             });
         }
-        vault.verify_lease_live(self.lease_id, &self.handle.key_id, self.handle.version)?;
+        vault.verify_lease_live(self.lease_id, &self.handle)?;
         Ok(self.material.with_bytes(f))
     }
 }
@@ -631,13 +631,15 @@ impl SecretProviderVault {
         if authority.capability != CAP_SECRET_ROTATE {
             let _ = self.record_audit(
                 audit,
-                now,
-                correlation,
-                authority,
-                AuditActionKind::AccessDenial,
-                AuditOutcome::Denied,
-                ContentDigest::sha256(params.key_id.as_bytes()),
-                "secret registration refused: missing CAP-SECRET-ROTATE-001",
+                AuditEvent {
+                    now,
+                    correlation,
+                    authority,
+                    action: AuditActionKind::AccessDenial,
+                    outcome: AuditOutcome::Denied,
+                    target_digest: ContentDigest::sha256(params.key_id.as_bytes()),
+                    detail: "secret registration refused: missing CAP-SECRET-ROTATE-001",
+                },
             );
             return Err(SecretVaultError::Unauthorized {
                 reason: "requires CAP-SECRET-ROTATE-001",
@@ -665,13 +667,15 @@ impl SecretProviderVault {
         // Fail-closed audit BEFORE activating the secret slot.
         self.record_audit(
             audit,
-            now,
-            correlation,
-            authority,
-            AuditActionKind::SecretAccessMetadata,
-            AuditOutcome::Allowed,
-            handle_digest,
-            &format!("registered secret handle {} v1", params.key_id),
+            AuditEvent {
+                now,
+                correlation,
+                authority,
+                action: AuditActionKind::SecretAccessMetadata,
+                outcome: AuditOutcome::Allowed,
+                target_digest: handle_digest,
+                detail: &format!("registered secret handle {} v1", params.key_id),
+            },
         )?;
 
         let material_digest = params.material.material_digest();
@@ -740,16 +744,18 @@ impl SecretProviderVault {
         if handle.state == SecretVersionState::RevokedTombstone {
             let _ = self.record_audit(
                 audit,
-                params.now,
-                correlation,
-                authority,
-                AuditActionKind::AccessDenial,
-                AuditOutcome::Denied,
-                handle_digest,
-                &format!(
-                    "borrow refused: {} v{} revoked",
-                    params.key_id, params.version_pin
-                ),
+                AuditEvent {
+                    now: params.now,
+                    correlation,
+                    authority,
+                    action: AuditActionKind::AccessDenial,
+                    outcome: AuditOutcome::Denied,
+                    target_digest: handle_digest,
+                    detail: &format!(
+                        "borrow refused: {} v{} revoked",
+                        params.key_id, params.version_pin
+                    ),
+                },
             );
             return Err(SecretVaultError::Revoked {
                 version: params.version_pin,
@@ -758,16 +764,18 @@ impl SecretProviderVault {
         if params.version_pin != slot.active_version || handle.state != SecretVersionState::Active {
             let _ = self.record_audit(
                 audit,
-                params.now,
-                correlation,
-                authority,
-                AuditActionKind::AccessDenial,
-                AuditOutcome::Denied,
-                handle_digest,
-                &format!(
-                    "borrow refused: {} v{} stale",
-                    params.key_id, params.version_pin
-                ),
+                AuditEvent {
+                    now: params.now,
+                    correlation,
+                    authority,
+                    action: AuditActionKind::AccessDenial,
+                    outcome: AuditOutcome::Denied,
+                    target_digest: handle_digest,
+                    detail: &format!(
+                        "borrow refused: {} v{} stale",
+                        params.key_id, params.version_pin
+                    ),
+                },
             );
             return Err(SecretVaultError::StaleVersion {
                 requested: params.version_pin,
@@ -777,13 +785,15 @@ impl SecretProviderVault {
         if authority.capability != handle.required_capability {
             let _ = self.record_audit(
                 audit,
-                params.now,
-                correlation,
-                authority,
-                AuditActionKind::AccessDenial,
-                AuditOutcome::Denied,
-                handle_digest,
-                &format!("borrow refused: capability mismatch for {}", params.key_id),
+                AuditEvent {
+                    now: params.now,
+                    correlation,
+                    authority,
+                    action: AuditActionKind::AccessDenial,
+                    outcome: AuditOutcome::Denied,
+                    target_digest: handle_digest,
+                    detail: &format!("borrow refused: capability mismatch for {}", params.key_id),
+                },
             );
             return Err(SecretVaultError::Unauthorized {
                 reason: "capability does not match secret slot scope",
@@ -792,16 +802,18 @@ impl SecretProviderVault {
         if params.adapter_id != handle.allowed_adapter_id {
             let _ = self.record_audit(
                 audit,
-                params.now,
-                correlation,
-                authority,
-                AuditActionKind::AccessDenial,
-                AuditOutcome::Denied,
-                handle_digest,
-                &format!(
-                    "borrow refused: cross-adapter reuse blocked for {}",
-                    params.key_id
-                ),
+                AuditEvent {
+                    now: params.now,
+                    correlation,
+                    authority,
+                    action: AuditActionKind::AccessDenial,
+                    outcome: AuditOutcome::Denied,
+                    target_digest: handle_digest,
+                    detail: &format!(
+                        "borrow refused: cross-adapter reuse blocked for {}",
+                        params.key_id
+                    ),
+                },
             );
             return Err(SecretVaultError::Unauthorized {
                 reason: "adapter_id does not match secret slot binding",
@@ -813,22 +825,27 @@ impl SecretProviderVault {
         })?;
 
         let lease_id = self.next_lease_id;
+        let next_lease_id = lease_id
+            .checked_add(1)
+            .ok_or(SecretVaultError::CapacityExceeded("lease_id_u64"))?;
         // Fail-closed audit BEFORE issuing material lease!
         self.record_audit(
             audit,
-            params.now,
-            correlation,
-            authority,
-            AuditActionKind::SecretAccessMetadata,
-            AuditOutcome::Allowed,
-            handle_digest,
-            &format!(
-                "issued lease {lease_id} for {} v{} to adapter {}",
-                params.key_id, params.version_pin, params.adapter_id
-            ),
+            AuditEvent {
+                now: params.now,
+                correlation,
+                authority,
+                action: AuditActionKind::SecretAccessMetadata,
+                outcome: AuditOutcome::Allowed,
+                target_digest: handle_digest,
+                detail: &format!(
+                    "issued lease {lease_id} for {} v{} to adapter {}",
+                    params.key_id, params.version_pin, params.adapter_id
+                ),
+            },
         )?;
 
-        self.next_lease_id = lease_id.saturating_add(1);
+        self.next_lease_id = next_lease_id;
         self.live_leases
             .insert(lease_id, (params.key_id.clone(), params.version_pin));
 
@@ -906,13 +923,15 @@ impl SecretProviderVault {
         // Fail-closed audit BEFORE rotating active version.
         self.record_audit(
             audit,
-            now,
-            correlation,
-            authority,
-            AuditActionKind::SecretAccessMetadata,
-            AuditOutcome::Allowed,
-            next_handle.handle_digest(),
-            &format!("rotated secret handle {key_id} v{prior_ver} -> v{next_ver}"),
+            AuditEvent {
+                now,
+                correlation,
+                authority,
+                action: AuditActionKind::SecretAccessMetadata,
+                outcome: AuditOutcome::Allowed,
+                target_digest: next_handle.handle_digest(),
+                detail: &format!("rotated secret handle {key_id} v{prior_ver} -> v{next_ver}"),
+            },
         )?;
 
         let slot_mut = self
@@ -979,13 +998,15 @@ impl SecretProviderVault {
         // Fail-closed audit BEFORE tombstoning.
         self.record_audit(
             audit,
-            now,
-            correlation,
-            authority,
-            AuditActionKind::CapabilityGrantOrRevoke,
-            AuditOutcome::Allowed,
-            target_digest,
-            &format!("permanently revoked secret handle {key_id} v{version}"),
+            AuditEvent {
+                now,
+                correlation,
+                authority,
+                action: AuditActionKind::CapabilityGrantOrRevoke,
+                outcome: AuditOutcome::Allowed,
+                target_digest,
+                detail: &format!("permanently revoked secret handle {key_id} v{version}"),
+            },
         )?;
 
         if let Some(slot_mut) = self.slots.get_mut(key_id)
@@ -1033,21 +1054,29 @@ impl SecretProviderVault {
     fn verify_lease_live(
         &self,
         lease_id: u64,
-        key_id: &str,
-        version: u64,
+        handle: &SecretHandle,
     ) -> Result<(), SecretVaultError> {
-        if !self.live_leases.contains_key(&lease_id) {
+        if self.vault_namespace != handle.vault_namespace {
+            return Err(SecretVaultError::LeaseInvalidated { lease_id });
+        }
+        let Some((leased_key, leased_version)) = self.live_leases.get(&lease_id) else {
+            return Err(SecretVaultError::LeaseInvalidated { lease_id });
+        };
+        if leased_key != &handle.key_id || *leased_version != handle.version {
             return Err(SecretVaultError::LeaseInvalidated { lease_id });
         }
         let slot = self
             .slots
-            .get(key_id)
+            .get(&handle.key_id)
             .ok_or(SecretVaultError::LeaseInvalidated { lease_id })?;
         let stored = slot
             .versions
-            .get(&version)
+            .get(&handle.version)
             .ok_or(SecretVaultError::LeaseInvalidated { lease_id })?;
-        if stored.handle.state != SecretVersionState::Active || slot.active_version != version {
+        if stored.handle.state != SecretVersionState::Active
+            || slot.active_version != handle.version
+            || stored.handle.handle_digest() != handle.handle_digest()
+        {
             return Err(SecretVaultError::LeaseInvalidated { lease_id });
         }
         Ok(())
@@ -1067,33 +1096,36 @@ impl SecretProviderVault {
         count
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn record_audit(
         &self,
         audit: &mut AppendOnlyAuditLog,
-        now: TimestampNs,
-        correlation: &CorrelationContext,
-        authority: &EffectAuthority,
-        action: AuditActionKind,
-        outcome: AuditOutcome,
-        target_digest: ContentDigest,
-        detail: &str,
+        event: AuditEvent<'_>,
     ) -> Result<(), SecretVaultError> {
         audit
             .append_consequential(AuditAppendParams {
-                recorded_at: now,
-                correlation: correlation.clone(),
-                principal: authority.principal.clone(),
-                capability: authority.capability.clone(),
-                action,
-                outcome,
-                target_digest,
+                recorded_at: event.now,
+                correlation: event.correlation.clone(),
+                principal: event.authority.principal.clone(),
+                capability: event.authority.capability.clone(),
+                action: event.action,
+                outcome: event.outcome,
+                target_digest: event.target_digest,
                 privacy_class: TelemetryPrivacyClass::RestrictedAudit,
-                detail: detail.to_owned(),
+                detail: event.detail.to_owned(),
             })
             .map(|_| ())
             .map_err(SecretVaultError::AuditFailClosed)
     }
+}
+
+struct AuditEvent<'a> {
+    now: TimestampNs,
+    correlation: &'a CorrelationContext,
+    authority: &'a EffectAuthority,
+    action: AuditActionKind,
+    outcome: AuditOutcome,
+    target_digest: ContentDigest,
+    detail: &'a str,
 }
 
 /// Verifies that a test fixture, config snapshot, or support bundle contains ZERO raw secrets

@@ -504,3 +504,125 @@ fn doc_007_compromise_containment_dns_rebinding_ssrf_and_fail_closed_audit() -> 
     );
     Ok(())
 }
+
+#[test]
+fn doc_007_cidr_supernet_struct_literal_airgap_and_hostname_bypasses_fail_closed() -> TestResult {
+    // 1. Manually constructed invalid CIDRs (prefix_len 0 or 33, or unmasked host bits) must never
+    //    panic in contains() and must fail closed at NetworkZonePolicy::seal().
+    let bad_zero = Ipv4Cidr {
+        network: Ipv4AddrPure::new(10, 0, 0, 0),
+        prefix_len: 0,
+    };
+    let bad_wide = Ipv4Cidr {
+        network: Ipv4AddrPure::new(10, 0, 0, 0),
+        prefix_len: 33,
+    };
+    let unmasked = Ipv4Cidr {
+        network: Ipv4AddrPure::new(192, 168, 1, 5),
+        prefix_len: 24,
+    };
+    assert!(!bad_zero.contains(Ipv4AddrPure::new(10, 0, 0, 1)));
+    assert!(!bad_wide.contains(Ipv4AddrPure::new(10, 0, 0, 1)));
+    assert!(!unmasked.contains(Ipv4AddrPure::new(192, 168, 1, 5)));
+
+    for bad_cidr in [bad_zero, bad_wide, unmasked] {
+        let rule = DestinationAllowRule {
+            rule_id: "rule:bad-cidr".to_owned(),
+            zone: NetworkZone::Source,
+            required_capability: "CAP-NET-SOURCE-RTSP-001".to_owned(),
+            allowed_adapter_id: "adapter:rtsp-driveway".to_owned(),
+            protocol: TransportProtocol::RtspTcp,
+            exact_hostname: None,
+            allowed_cidr: bad_cidr,
+            min_port: 554,
+            max_port: 554,
+        };
+        assert!(matches!(
+            NetworkZonePolicy::seal(
+                1,
+                DeploymentProfile::OwnerPrivateSite,
+                vec![rule],
+                BTreeSet::new(),
+            ),
+            Err(NetworkZoneError::InvalidRule(_))
+        ));
+    }
+
+    // 2. Supernets like 192.168.0.0/15 and 192.168.0.0/13 have an RFC1918 network address
+    //    (192.168.0.0) yet include public internet space (192.169.0.0/16..=192.175.0.0/16) and
+    //    MUST fail closed for plaintext local protocols and air-gapped zones.
+    for prefix in [13_u8, 14, 15] {
+        let supernet = Ipv4Cidr::new(Ipv4AddrPure::new(192, 168, 0, 0), prefix)?;
+        assert!(supernet.network.is_rfc1918_private());
+        assert!(!supernet.is_within_rfc1918_private());
+        let rtsp_rule = DestinationAllowRule {
+            rule_id: format!("rule:supernet-{prefix}"),
+            zone: NetworkZone::Source,
+            required_capability: "CAP-NET-SOURCE-RTSP-001".to_owned(),
+            allowed_adapter_id: "adapter:rtsp-driveway".to_owned(),
+            protocol: TransportProtocol::RtspTcp,
+            exact_hostname: None,
+            allowed_cidr: supernet,
+            min_port: 554,
+            max_port: 554,
+        };
+        assert_eq!(
+            NetworkZonePolicy::seal(
+                1,
+                DeploymentProfile::OwnerPrivateSite,
+                vec![rtsp_rule],
+                BTreeSet::new(),
+            ),
+            Err(NetworkZoneError::PlaintextPublicEgressForbidden)
+        );
+    }
+
+    // 3. HardenedAirGapped forbids non-private Notification and Archive rules as well as Update.
+    for zone in [NetworkZone::Notification, NetworkZone::Archive] {
+        let rule = DestinationAllowRule {
+            rule_id: format!("rule:airgap-{}", zone.stable_id()),
+            zone,
+            required_capability: "CAP-NET-ARCHIVE-ATP-001".to_owned(),
+            allowed_adapter_id: "service:atp-replicator".to_owned(),
+            protocol: TransportProtocol::HttpsTls,
+            exact_hostname: Some("remote.owner.example".to_owned()),
+            allowed_cidr: Ipv4Cidr::new(Ipv4AddrPure::new(203, 0, 113, 10), 32)?,
+            min_port: 443,
+            max_port: 443,
+        };
+        assert_eq!(
+            NetworkZonePolicy::seal(
+                1,
+                DeploymentProfile::HardenedAirGapped,
+                vec![rule],
+                BTreeSet::new(),
+            ),
+            Err(NetworkZoneError::AirGapEgressForbidden)
+        );
+    }
+
+    // 4. Malformed DNS labels (empty label, leading/trailing hyphen) fail closed.
+    for bad_host in ["a..example", "-bad.example", "bad-.example"] {
+        let rule = DestinationAllowRule {
+            rule_id: "rule:bad-host".to_owned(),
+            zone: NetworkZone::Notification,
+            required_capability: "CAP-NET-NOTIFY-WEBHOOK-001".to_owned(),
+            allowed_adapter_id: "service:alert-relay".to_owned(),
+            protocol: TransportProtocol::HttpsTls,
+            exact_hostname: Some(bad_host.to_owned()),
+            allowed_cidr: Ipv4Cidr::new(Ipv4AddrPure::new(203, 0, 113, 10), 32)?,
+            min_port: 443,
+            max_port: 443,
+        };
+        assert_eq!(
+            NetworkZonePolicy::seal(
+                1,
+                DeploymentProfile::OwnerPrivateSite,
+                vec![rule],
+                BTreeSet::new(),
+            ),
+            Err(NetworkZoneError::InvalidLabel("hostname"))
+        );
+    }
+    Ok(())
+}

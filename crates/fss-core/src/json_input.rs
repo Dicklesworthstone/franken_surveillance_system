@@ -315,9 +315,13 @@ impl Parser<'_> {
     }
 
     fn hex4(&mut self) -> Result<u32, JsonError> {
-        let Some(chunk) = self.text.get(self.at..self.at + 4) else {
+        let Some(bytes) = self.bytes.get(self.at..self.at + 4) else {
             return self.fail("truncated unicode escape");
         };
+        if !bytes.iter().all(u8::is_ascii_hexdigit) {
+            return self.fail("invalid unicode escape");
+        }
+        let chunk = &self.text[self.at..self.at + 4];
         let value =
             u32::from_str_radix(chunk, 16).or_else(|_| self.fail("invalid unicode escape"))?;
         self.at += 4;
@@ -480,6 +484,9 @@ mod tests {
             r#"{"a":1} x"#,
             r#"[01]"#,
             r#""\ud800""#,
+            r#""\u+041""#,
+            r#""\u-001""#,
+            "\"\\u00é\"",
             "\"a\u{1}\"",
             r#"{"a" 1}"#,
             "[1,]",

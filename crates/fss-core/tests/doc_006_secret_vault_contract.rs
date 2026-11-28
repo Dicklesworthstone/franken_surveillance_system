@@ -448,3 +448,91 @@ fn doc_006_monotone_rotation_revocation_tombstone_and_fail_closed_audit() -> Tes
     );
     Ok(())
 }
+
+#[test]
+fn doc_006_cross_vault_lease_replay_and_backdated_clock_fail_closed() -> TestResult {
+    let mut vault_a = SecretProviderVault::new(
+        "vault:site-a",
+        SecretProviderKind::HardwareSecurityModule,
+        DeploymentProfile::HardenedAirGapped,
+    )?;
+    let mut vault_b = SecretProviderVault::new(
+        "vault:site-b",
+        SecretProviderKind::HardwareSecurityModule,
+        DeploymentProfile::HardenedAirGapped,
+    )?;
+    let mut audit = AppendOnlyAuditLog::new(64)?;
+    let rot_auth = EffectAuthority::new("operator:owner", CAP_SECRET_ROTATE, Some(1))?;
+    let cam_auth = EffectAuthority::new("svc:rtsp", "CAP-ADAPTER-RTSP-CRED-001", Some(1))?;
+
+    for (vault, mat) in [
+        (&mut vault_a, b"secret-site-a-v1".to_vec()),
+        (&mut vault_b, b"secret-site-b-v1".to_vec()),
+    ] {
+        vault.register_secret(
+            RegisterSecretParams {
+                key_id: "cam-front-rtsp".to_owned(),
+                required_capability: "CAP-ADAPTER-RTSP-CRED-001".to_owned(),
+                allowed_adapter_id: "adapter:rtsp-front".to_owned(),
+                policy_digest: ContentDigest::sha256(b"pol:front"),
+                material: ZeroizingSecretMaterial::new(mat)?,
+            },
+            &rot_auth,
+            &corr("reg-cross")?,
+            &mut audit,
+            TimestampNs(10),
+        )?;
+    }
+
+    let lease_a = vault_a.borrow_for_capability(
+        &BorrowSecretParams {
+            key_id: "cam-front-rtsp".to_owned(),
+            version_pin: 1,
+            adapter_id: "adapter:rtsp-front".to_owned(),
+            lease_ttl_ns: 1_000,
+            now: TimestampNs(100),
+            pressure: ResourcePressure::Nominal,
+            cancelled: false,
+        },
+        &cam_auth,
+        &corr("borrow-a")?,
+        &mut audit,
+    )?;
+    let _lease_b = vault_b.borrow_for_capability(
+        &BorrowSecretParams {
+            key_id: "cam-front-rtsp".to_owned(),
+            version_pin: 1,
+            adapter_id: "adapter:rtsp-front".to_owned(),
+            lease_ttl_ns: 1_000,
+            now: TimestampNs(100),
+            pressure: ResourcePressure::Nominal,
+            cancelled: false,
+        },
+        &cam_auth,
+        &corr("borrow-b")?,
+        &mut audit,
+    )?;
+
+    // Backdated clock before issued_at fails closed!
+    assert!(matches!(
+        lease_a.use_material(&vault_a, TimestampNs(99), |b| b.len()),
+        Err(SecretVaultError::LeaseExpired { .. })
+    ));
+
+    // Replaying vault_a's lease #1 against vault_b (which ALSO has live lease #1 on the same
+    // key_id/version!) MUST fail closed on vault_namespace / handle_digest mismatch!
+    assert!(matches!(
+        lease_a.use_material(&vault_b, TimestampNs(200), |b| b.len()),
+        Err(SecretVaultError::LeaseInvalidated { lease_id: 1 })
+    ));
+
+    // Mutated lease handle metadata (e.g., different key_id or policy_digest) MUST fail closed
+    // even against the owning vault where lease_id=1 is live!
+    let mut forged = lease_a;
+    forged.handle.policy_digest = ContentDigest::sha256(b"pol:tampered");
+    assert!(matches!(
+        forged.use_material(&vault_a, TimestampNs(200), |b| b.len()),
+        Err(SecretVaultError::LeaseInvalidated { lease_id: 1 })
+    ));
+    Ok(())
+}
