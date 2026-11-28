@@ -45,12 +45,14 @@ use avc_decode::{AvcSourceDecoder, collect_avc_media};
 mod hevc_decode;
 mod hevc_network;
 use hevc_network::HevcSessionState;
+mod http_decode;
+use http_decode::HttpSourceDecoder;
 
 const MAX_RTSP_POLL_STEPS_PER_TICK: usize = 32;
-const MAX_HTTP_HEADER_BYTES: usize = 16 * 1024;
-const MAX_HTTP_BUFFER_BYTES: usize = 8 * 1024 * 1024;
+const MAX_HTTP_BUFFER_BYTES: usize = 64 * 1024;
 const HTTP_READ_CHUNK_BYTES: usize = 32 * 1024;
 const MAX_HTTP_READ_CALLS_PER_TICK: usize = 16;
+const MAX_HTTP_WRITE_CALLS_PER_TICK: usize = 16;
 const RTSP_SESSION_LEASE_NS: u64 = 24 * 3_600 * 1_000_000_000;
 const RTSP_MAX_STEPS: u64 = 100_000_000;
 
@@ -88,8 +90,7 @@ struct HttpMjpegSessionState {
     stream: TcpStream,
     pending_request: Vec<u8>,
     write_offset: usize,
-    headers_parsed: bool,
-    single_image_mode: bool,
+    decoder: HttpSourceDecoder,
     eof_observed: bool,
     read_buf: Vec<u8>,
 }
@@ -273,7 +274,12 @@ impl NetworkAdapterDriver {
         Ok(())
     }
 
-    fn connect_http_mjpeg(&mut self, addr: SocketAddr) -> Result<(), SensorDisconnectReason> {
+    fn connect_http_mjpeg(
+        &mut self,
+        generation: u64,
+        addr: SocketAddr,
+    ) -> Result<(), SensorDisconnectReason> {
+        let decoder = HttpSourceDecoder::new(&self.sensor_id, generation)?;
         let stream = TcpStream::connect_timeout(&addr, Duration::from_millis(500))
             .map_err(|_| SensorDisconnectReason::NetworkDrop)?;
         stream
@@ -289,7 +295,7 @@ impl NetworkAdapterDriver {
         req_bytes.extend_from_slice(b" HTTP/1.1\r\nHost: ");
         req_bytes.extend_from_slice(host_header.as_bytes());
         req_bytes.extend_from_slice(
-            b"\r\nAccept: multipart/x-mixed-replace, image/jpeg\r\nConnection: keep-alive\r\n",
+            b"\r\nAccept: multipart/x-mixed-replace, image/jpeg\r\nAccept-Encoding: identity\r\nConnection: keep-alive\r\n",
         );
         if let (Some(user), Some(pass)) = (&self.vault_username, &self.vault_password) {
             let Ok(pass_str) = std::str::from_utf8(pass.as_slice()) else {
@@ -304,37 +310,13 @@ impl NetworkAdapterDriver {
         }
         req_bytes.extend_from_slice(b"\r\n");
 
-        let mut write_offset = 0_usize;
-        let mut stream = stream;
-        while write_offset < req_bytes.len() {
-            match stream.write(&req_bytes[write_offset..]) {
-                Ok(0) => {
-                    req_bytes.fill(0);
-                    return Err(SensorDisconnectReason::NetworkDrop);
-                }
-                Ok(n) => write_offset = write_offset.saturating_add(n),
-                Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
-                Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
-                Err(_) => {
-                    req_bytes.fill(0);
-                    return Err(SensorDisconnectReason::NetworkDrop);
-                }
-            }
-        }
-        if write_offset >= req_bytes.len() {
-            req_bytes.fill(0);
-            req_bytes.clear();
-            write_offset = 0;
-        }
-
         self.session = ActiveSession::HttpMjpeg(Box::new(HttpMjpegSessionState {
             stream,
             pending_request: req_bytes,
-            write_offset,
-            headers_parsed: false,
-            single_image_mode: false,
+            write_offset: 0,
+            decoder,
             eof_observed: false,
-            read_buf: Vec::with_capacity(64 * 1024),
+            read_buf: Vec::with_capacity(MAX_HTTP_BUFFER_BYTES),
         }));
         Ok(())
     }
@@ -552,37 +534,22 @@ impl NetworkAdapterDriver {
 
         let mut extracted_jpeg: Option<Vec<u8>> = None;
         let mut disconnect_reason: Option<SensorDisconnectReason> = None;
+        let mut response_finished = false;
 
         if let ActiveSession::HttpMjpeg(state) = &mut self.session {
-            // 1. Flush any unsent HTTP GET request bytes non-blockingly.
-            while state.write_offset < state.pending_request.len() {
-                match state
-                    .stream
-                    .write(&state.pending_request[state.write_offset..])
-                {
-                    Ok(0) => {
-                        disconnect_reason = Some(SensorDisconnectReason::NetworkDrop);
-                        break;
-                    }
-                    Ok(n) => state.write_offset = state.write_offset.saturating_add(n),
-                    Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
-                    Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
-                    Err(_) => {
-                        disconnect_reason = Some(SensorDisconnectReason::NetworkDrop);
-                        break;
-                    }
-                }
-            }
-            if !state.pending_request.is_empty()
-                && state.write_offset >= state.pending_request.len()
-            {
-                state.pending_request.fill(0);
-                state.pending_request.clear();
-                state.write_offset = 0;
+            // Each nonblocking poll bounds writes, reads, and parser work independently.
+            match write_http_request(
+                &mut state.stream,
+                &mut state.pending_request,
+                &mut state.write_offset,
+            ) {
+                Ok(false) => return SensorDriverEvent::Idle,
+                Ok(true) => {}
+                Err(reason) => disconnect_reason = Some(reason),
             }
 
             // Read only what this bounded owner can retain. Unread tail bytes remain in
-            // the socket until frame extraction makes room; they are never silently dropped.
+            // the socket until transfer decoding makes room; they are never dropped.
             if disconnect_reason.is_none()
                 && !state.eof_observed
                 && let Err(reason) = read_http_into_buffer(
@@ -594,48 +561,14 @@ impl NetworkAdapterDriver {
                 disconnect_reason = Some(reason);
             }
 
-            // 3. Parse HTTP response headers once.
-            if disconnect_reason.is_none() && !state.headers_parsed {
-                if let Some(header_end) = find_subsequence(&state.read_buf, b"\r\n\r\n") {
-                    let header_bytes = &state.read_buf[..header_end];
-                    match parse_http_response_headers(header_bytes) {
-                        Ok(HttpHeaderOutcome::Ok { is_single_jpeg }) => {
-                            state.headers_parsed = true;
-                            state.single_image_mode = is_single_jpeg;
-                            state.read_buf.drain(..header_end + 4);
-                        }
-                        Ok(HttpHeaderOutcome::Unauthorized) => {
-                            disconnect_reason = Some(SensorDisconnectReason::AuthFailure);
-                        }
-                        Ok(HttpHeaderOutcome::BadStatus(code)) => {
-                            disconnect_reason = Some(SensorDisconnectReason::DriverError(format!(
-                                "http endpoint returned status {code}"
-                            )));
-                        }
-                        Err(reason) => {
-                            disconnect_reason = Some(SensorDisconnectReason::DriverError(reason));
-                        }
+            if disconnect_reason.is_none() {
+                match state.decoder.advance(&state.read_buf, state.eof_observed) {
+                    Ok(step) => {
+                        state.read_buf.drain(..step.consumed);
+                        extracted_jpeg = step.frame.map(|frame| frame.bytes().to_vec());
+                        response_finished = step.finished;
                     }
-                } else if state.read_buf.len() >= MAX_HTTP_HEADER_BYTES {
-                    disconnect_reason = Some(SensorDisconnectReason::DriverError(
-                        "HTTP response header exceeded 16 KiB bound".to_owned(),
-                    ));
-                } else if state.eof_observed {
-                    disconnect_reason = Some(SensorDisconnectReason::NetworkDrop);
-                }
-            }
-
-            // 4. Extract one complete JPEG frame (`FF D8 .. FF D9`) from the body.
-            if disconnect_reason.is_none() && state.headers_parsed {
-                if let Some(jpeg) = extract_next_jpeg_frame(&mut state.read_buf) {
-                    extracted_jpeg = Some(jpeg);
-                } else if state.eof_observed {
-                    disconnect_reason = Some(SensorDisconnectReason::NetworkDrop);
-                } else if state.read_buf.len() >= MAX_HTTP_BUFFER_BYTES {
-                    disconnect_reason = Some(SensorDisconnectReason::DriverError(
-                        "HTTP MJPEG stream exceeded 8 MiB buffer bound without valid JPEG frame"
-                            .to_owned(),
-                    ));
+                    Err(reason) => disconnect_reason = Some(reason),
                 }
             }
         }
@@ -666,7 +599,15 @@ impl NetworkAdapterDriver {
             };
             match decoded {
                 Ok(img) => {
-                    self.sequence = self.sequence.saturating_add(1);
+                    let Some(sequence) = self.sequence.checked_add(1) else {
+                        self.disconnect();
+                        return SensorDriverEvent::Disconnected(
+                            SensorDisconnectReason::DriverError(
+                                "HTTP frame sequence exhausted its generation".to_owned(),
+                            ),
+                        );
+                    };
+                    self.sequence = sequence;
                     let dims = img.dimensions();
                     self.dimensions = dims;
                     let frame = Arc::new(CameraFrame {
@@ -690,10 +631,7 @@ impl NetworkAdapterDriver {
                         zone_id: self.primary_zone.clone(),
                         synthetic_detections: Vec::new(),
                     });
-                    if let ActiveSession::HttpMjpeg(state) = &self.session
-                        && state.single_image_mode
-                        && state.eof_observed
-                    {
+                    if response_finished {
                         self.disconnect();
                     }
                     return SensorDriverEvent::Frame(frame);
@@ -710,6 +648,10 @@ impl NetworkAdapterDriver {
         if let Some(reason) = disconnect_reason {
             self.disconnect();
             return SensorDriverEvent::Disconnected(reason);
+        }
+        if response_finished {
+            self.disconnect();
+            return SensorDriverEvent::Disconnected(SensorDisconnectReason::NetworkDrop);
         }
 
         SensorDriverEvent::Idle
@@ -742,7 +684,7 @@ impl SensorDriver for NetworkAdapterDriver {
                 self.connect_hevc(generation, addr)?;
             }
             CameraAdapterKind::OnvifHttp => {
-                self.connect_http_mjpeg(addr)?;
+                self.connect_http_mjpeg(generation, addr)?;
             }
             CameraAdapterKind::Tutk => {
                 return Err(SensorDisconnectReason::DriverError(
@@ -838,6 +780,31 @@ fn avc_driver_error(reason: &'static str) -> SensorDisconnectReason {
     SensorDisconnectReason::DriverError(reason.to_owned())
 }
 
+/// Interrupted writes consume the same allowance as successful writes. Credentials
+/// remain owned until fully sent, then are cleared before the response is polled.
+fn write_http_request(
+    stream: &mut impl Write,
+    pending: &mut Vec<u8>,
+    offset: &mut usize,
+) -> Result<bool, SensorDisconnectReason> {
+    for _ in 0..MAX_HTTP_WRITE_CALLS_PER_TICK {
+        if *offset == pending.len() {
+            pending.fill(0);
+            pending.clear();
+            *offset = 0;
+            return Ok(true);
+        }
+        match stream.write(&pending[*offset..]) {
+            Ok(0) => return Err(SensorDisconnectReason::NetworkDrop),
+            Ok(n) => *offset += n,
+            Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => return Err(SensorDisconnectReason::NetworkDrop),
+        }
+    }
+    Ok(false)
+}
+
 /// Bounded transport admission shared by the live socket and deterministic byte schedules.
 /// An exhausted buffer is backpressure, not EOF; no call consumes bytes it cannot retain.
 fn read_http_into_buffer(
@@ -868,145 +835,6 @@ fn read_http_into_buffer(
         }
     }
     Ok(())
-}
-
-enum HttpHeaderOutcome {
-    Ok { is_single_jpeg: bool },
-    Unauthorized,
-    BadStatus(u16),
-}
-
-fn parse_http_response_headers(raw: &[u8]) -> Result<HttpHeaderOutcome, String> {
-    // Include the terminating CRLF pair even when it arrived in the same read as the body.
-    if raw.len() > MAX_HTTP_HEADER_BYTES - 4 {
-        return Err("HTTP response header exceeded 16 KiB bound".to_owned());
-    }
-    let text = std::str::from_utf8(raw).map_err(|_| "non-UTF-8 HTTP response header".to_owned())?;
-    let mut lines = text.split("\r\n");
-    let status_line = lines
-        .next()
-        .ok_or_else(|| "empty HTTP response".to_owned())?;
-    let mut parts = status_line.split_whitespace();
-    let proto = parts
-        .next()
-        .ok_or_else(|| "missing HTTP version".to_owned())?;
-    if !proto.starts_with("HTTP/1.") {
-        return Err("unsupported HTTP response version".to_owned());
-    }
-    let code: u16 = parts
-        .next()
-        .and_then(|s| s.parse().ok())
-        .ok_or_else(|| "malformed HTTP status code".to_owned())?;
-    if code == 401 || code == 403 {
-        return Ok(HttpHeaderOutcome::Unauthorized);
-    }
-    if code != 200 {
-        return Ok(HttpHeaderOutcome::BadStatus(code));
-    }
-    let mut is_single_jpeg = false;
-    for line in lines {
-        if let Some((name, val)) = line.split_once(':')
-            && name.trim().eq_ignore_ascii_case("content-type")
-        {
-            let lower = val.trim().to_ascii_lowercase();
-            if lower.starts_with("image/jpeg") {
-                is_single_jpeg = true;
-            }
-        }
-    }
-    Ok(HttpHeaderOutcome::Ok { is_single_jpeg })
-}
-
-fn extract_next_jpeg_frame(buf: &mut Vec<u8>) -> Option<Vec<u8>> {
-    let soi = find_subsequence(buf, &[0xFF, 0xD8])?;
-    if soi > 0 {
-        buf.drain(..soi);
-    }
-    // Walk JPEG marker segments so embedded APP/EXIF thumbnails (`FF D9` inside a segment)
-    // never prematurely truncate the outer camera frame.
-    let mut pos = 2_usize;
-    let mut in_scan = false;
-    while pos + 1 < buf.len() {
-        if in_scan {
-            if buf[pos] != 0xFF {
-                pos += 1;
-                continue;
-            }
-            // Skip fill bytes (`FF FF ...`).
-            let mut mpos = pos + 1;
-            while mpos < buf.len() && buf[mpos] == 0xFF {
-                mpos += 1;
-            }
-            if mpos >= buf.len() {
-                return None;
-            }
-            let marker = buf[mpos];
-            if marker == 0x00 || (0xD0..=0xD7).contains(&marker) {
-                // Byte-stuffed 0xFF or RSTn restart marker inside entropy scan.
-                pos = mpos + 1;
-                continue;
-            }
-            if marker == 0xD9 {
-                let frame_end = mpos + 1;
-                let frame = buf[..frame_end].to_vec();
-                buf.drain(..frame_end);
-                return Some(frame);
-            }
-            // Another marker (e.g., progressive multi-scan DHT/SOS) resumes marker parsing.
-            in_scan = false;
-            pos = mpos - 1;
-            continue;
-        }
-
-        if buf[pos] != 0xFF {
-            pos += 1;
-            continue;
-        }
-        let mut mpos = pos + 1;
-        while mpos < buf.len() && buf[mpos] == 0xFF {
-            mpos += 1;
-        }
-        if mpos >= buf.len() {
-            return None;
-        }
-        let marker = buf[mpos];
-        if marker == 0xD9 {
-            let frame_end = mpos + 1;
-            let frame = buf[..frame_end].to_vec();
-            buf.drain(..frame_end);
-            return Some(frame);
-        }
-        if marker == 0x00 || marker == 0x01 || (0xD0..=0xD8).contains(&marker) {
-            pos = mpos + 1;
-            continue;
-        }
-        // Length-prefixed marker segment: 2-byte big-endian length includes itself (>= 2).
-        if mpos + 2 >= buf.len() {
-            return None;
-        }
-        let seg_len = usize::from(u16::from_be_bytes([buf[mpos + 1], buf[mpos + 2]]));
-        if seg_len < 2 {
-            // Corrupt segment length: discard SOI so next scan advances cleanly.
-            buf.drain(..2);
-            return None;
-        }
-        let next_pos = mpos + 1 + seg_len;
-        if next_pos > buf.len() {
-            return None;
-        }
-        pos = next_pos;
-        if marker == 0xDA {
-            in_scan = true;
-        }
-    }
-    None
-}
-
-fn find_subsequence(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() || haystack.len() < needle.len() {
-        return None;
-    }
-    haystack.windows(needle.len()).position(|w| w == needle)
 }
 
 fn extract_endpoint_authority(endpoint: &str) -> Option<String> {
@@ -1099,73 +927,62 @@ mod http_tests {
 
     use super::*;
 
-    // Marker-only framing fixture: an APP thumbnail contains its own SOI/EOI; the scan
-    // contains a stuffed 0xFF and a restart marker. Decoding remains a separate contract.
-    const JPEG: &[u8] = &[
-        0xff, 0xd8, 0xff, 0xe1, 0x00, 0x08, 0xff, 0xd8, 0xff, 0xd9, 0x00, 0x00, 0xff, 0xda, 0x00,
-        0x02, 0x17, 0xff, 0x00, 0x28, 0xff, 0xd0, 0x39, 0xff, 0xd9,
-    ];
-
     #[test]
-    fn bounded_http_read_preserves_unread_tail_and_split_jpeg_boundaries() {
-        let mut wire = JPEG.to_vec();
-        wire.extend_from_slice(b"\r\n--frame\r\nContent-Type: image/jpeg\r\n\r\n");
-        wire.extend_from_slice(JPEG);
-        let wire_len = wire.len();
+    fn bounded_http_read_preserves_unread_tail_without_inventing_eof() {
+        let wire = vec![b'x'; MAX_HTTP_BUFFER_BYTES + 7];
         let mut stream = Cursor::new(wire);
-        let mut buf = vec![b'x'; MAX_HTTP_BUFFER_BYTES - 5];
+        let mut buf = vec![b'y'; MAX_HTTP_BUFFER_BYTES - 5];
         let mut eof = false;
 
         assert!(read_http_into_buffer(&mut stream, &mut buf, &mut eof).is_ok());
         assert_eq!(buf.len(), MAX_HTTP_BUFFER_BYTES);
-        assert_eq!(
-            stream.position(),
-            5,
-            "tail bytes must remain in the transport"
-        );
+        assert_eq!(stream.position(), 5, "tail must remain in the transport");
         assert!(!eof, "capacity exhaustion is not EOF");
-        assert!(extract_next_jpeg_frame(&mut buf).is_none());
-        assert_eq!(buf.as_slice(), &JPEG[..5]);
+        assert_eq!(&buf[MAX_HTTP_BUFFER_BYTES - 5..], b"xxxxx");
 
+        buf.clear();
         assert!(read_http_into_buffer(&mut stream, &mut buf, &mut eof).is_ok());
-        assert_eq!(stream.position(), wire_len as u64);
+        assert_eq!(stream.position(), (MAX_HTTP_BUFFER_BYTES + 5) as u64);
+        assert!(!eof);
+        buf.clear();
+        assert!(read_http_into_buffer(&mut stream, &mut buf, &mut eof).is_ok());
+        assert_eq!(buf, b"xx");
         assert!(eof);
-        assert_eq!(extract_next_jpeg_frame(&mut buf).as_deref(), Some(JPEG));
-        assert_eq!(extract_next_jpeg_frame(&mut buf).as_deref(), Some(JPEG));
-        assert!(buf.is_empty());
     }
 
     #[test]
-    fn jpeg_framing_is_invariant_at_every_split_and_keeps_a_following_frame() {
-        for split in 0..=JPEG.len() {
-            let mut buf = JPEG[..split].to_vec();
-            if split < JPEG.len() {
-                assert!(extract_next_jpeg_frame(&mut buf).is_none());
-                buf.extend_from_slice(&JPEG[split..]);
-            }
-            buf.extend_from_slice(JPEG);
-            assert_eq!(extract_next_jpeg_frame(&mut buf).as_deref(), Some(JPEG));
-            assert_eq!(extract_next_jpeg_frame(&mut buf).as_deref(), Some(JPEG));
-            assert!(buf.is_empty());
+    fn interrupted_http_writes_yield_and_preserve_the_pending_request() {
+        struct Interrupted {
+            calls: usize,
         }
-    }
+        impl Write for Interrupted {
+            fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+                self.calls += 1;
+                Err(io::Error::from(io::ErrorKind::Interrupted))
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut stream = Interrupted { calls: 0 };
+        let mut pending = b"request-secret".to_vec();
+        let mut offset = 0;
+        assert!(matches!(
+            write_http_request(&mut stream, &mut pending, &mut offset),
+            Ok(false)
+        ));
+        assert_eq!(stream.calls, MAX_HTTP_WRITE_CALLS_PER_TICK);
+        assert_eq!(pending, b"request-secret");
+        assert_eq!(offset, 0);
 
-    #[test]
-    fn http_header_limit_includes_terminator_even_when_complete() {
-        let prefix = b"HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nX-Padding: ";
-        let mut raw = prefix.to_vec();
-        raw.resize(MAX_HTTP_HEADER_BYTES - 4, b'x');
+        let mut wire = Vec::new();
         assert!(matches!(
-            parse_http_response_headers(&raw),
-            Ok(HttpHeaderOutcome::Ok {
-                is_single_jpeg: true
-            })
+            write_http_request(&mut wire, &mut pending, &mut offset),
+            Ok(true)
         ));
-        raw.push(b'x');
-        assert!(matches!(
-            parse_http_response_headers(&raw),
-            Err(reason) if reason == "HTTP response header exceeded 16 KiB bound"
-        ));
+        assert_eq!(wire, b"request-secret");
+        assert!(pending.is_empty());
+        assert_eq!(offset, 0);
     }
 
     #[test]

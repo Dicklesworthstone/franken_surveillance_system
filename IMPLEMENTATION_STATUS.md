@@ -5,6 +5,36 @@
 **Current change qualification:** each dated section below states its exact verification boundary. Native passes for one component do not qualify other changes, and prior receipts do not qualify new bytes.
 **Release authority:** repository-owned local qualification (`scripts/qualify.sh`) and retained DSR receipts, not hosted CI
 
+## HTTP camera transfer framing in the supervised daemon — 2026-11-28
+
+The live `onvif_http` adapter now composes the existing native HTTP, multipart and
+JPEG parsers before pixel decoding. Chunk sizes, trailers and MIME wrappers never
+enter retained JPEG source bytes. Content-Length snapshots finish on their declared
+length even on keepalive connections; close-delimited snapshots require observed
+socket EOF. A completed JPEG alone cannot certify a truncated response. Ongoing
+multipart frames require a valid following delimiter, and the final part also waits
+for HTTP completion. Conflicting lengths, unsupported transfer/content codings,
+malformed chunks, missing terminators and trailing bytes refuse the generation.
+
+Socket work and parser work yield within explicit per-poll limits. The raw transport
+buffer is bounded to 64 KiB, JPEG payloads to 8 MiB, and unread suffixes remain owned
+until consumed. Disconnect drops partial response state; reconnect binds a new
+generation. Credentials are cleared after request transmission or session teardown.
+The admitted representations are `image/jpeg` without parameters and native
+`multipart/x-mixed-replace`; no new external HTTP or codec dependency is introduced.
+
+**Verification boundary:** all six new deterministic decoder tests passed with the
+exact production module and actual core/MJPEG crates on the pinned nightly. They
+exercise every transport split, source maps, framing completion, malformed/truncated
+input, header bounds and authentication refusal. Five actual-driver loopback tests
+and bounded read/write unit tests are authored; full daemon execution remains
+unverified because both normal and reduced-debug builds were SIGKILLed compiling
+unchanged `asupersync 0.5.0`, before this crate. This advances the acquisition portion
+of `fss-vit-je36t.5` / `fss-x4a.12`; those broad requirements remain open. No physical
+camera, fleet uptime or release qualification is claimed. Pinned formatting and all
+67 schema-validator tests passed; stale count and implemented-owner expectations
+were reconciled against the existing registry alongside the one new digest domain.
+
 ## Native HEVC acquisition in the supervised daemon — 2026-11-28
 
 The explicit `rtsp_hevc` camera adapter now connects the existing native RTSP/TCP

@@ -202,6 +202,10 @@ fn real_http_mjpeg_driver_decodes_real_pixels_and_refuses_401() -> TestResult {
                 let _ = stream.flush();
                 thread::sleep(Duration::from_millis(20));
             }
+            // The next delimiter proves the last part is complete while this
+            // persistent response remains open for subsequent camera frames.
+            let _ = stream.write_all(b"--frame\r\n");
+            let _ = stream.flush();
             while !stop_bg.load(Ordering::Relaxed) {
                 thread::sleep(Duration::from_millis(10));
             }
