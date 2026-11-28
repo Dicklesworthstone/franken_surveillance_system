@@ -615,6 +615,15 @@ class TestPublicClaimEvaluator(unittest.TestCase):
             self.assertFalse(ver_sym["ok"])
             self.assertEqual(ver_sym["state"], "verification_failed")
 
+            # 9. Symlinked registries/ directory fails closed with ERR_REGISTRY_UNAVAILABLE.
+            real_reg = Path(td) / "real_registries"
+            real_reg.mkdir()
+            (root / "registries").symlink_to(real_reg)
+            r_sym_reg = pce.evaluate_manifest(manifest, root=root, authority=auth)
+            self.assertFalse(r_sym_reg["ok"])
+            self.assertIn(pce.ERR_REGISTRY_UNAVAILABLE, {f["error_id"] for f in r_sym_reg["findings"]})
+            (root / "registries").unlink()
+
 
 if __name__ == "__main__":
     unittest.main()

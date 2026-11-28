@@ -500,7 +500,20 @@ def load_registry_context(repo_root: Path) -> tuple[RegistryContext | None, list
             tombstoned.add(row.strip().lower())
     # Also consult live stable_id_audit tombstone index when full registries/ is present (fail-closed).
     reg_dir = repo_root / "registries"
-    if not reg_dir.is_symlink() and reg_dir.is_dir():
+    if reg_dir.is_symlink():
+        findings.append(
+            EvaluationFinding(
+                claim_id="<registry>",
+                axis="registry",
+                error_id=ERR_REGISTRY_UNAVAILABLE,
+                severity="error",
+                message="registries/ directory must not be a symlink",
+                recovery_class="operator_action_required",
+                safe_recovery_guidance="replace symlinked registries/ with the real directory before evaluating claims",
+            )
+        )
+        return None, findings
+    if reg_dir.is_dir():
         idx_tomb, tomb_findings = cpb.load_tombstone_index(repo_root)
         if any(f.severity == "error" for f in tomb_findings):
             findings.append(

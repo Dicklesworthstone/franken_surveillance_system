@@ -139,6 +139,16 @@ class TestIntDsr001Qualification(unittest.TestCase):
             self.assertFalse(prod["ok"])
             self.assertEqual(sorted(prod["missing"]), ["Cargo.lock", "Cargo.toml"])
 
+            # Symlinked crates/ directory MUST fail closed instead of silently skipping crate audits.
+            (empty / "Cargo.toml").write_text("[workspace]\n", encoding="utf-8")
+            (empty / "Cargo.lock").write_text("version = 4\n", encoding="utf-8")
+            real_crates = Path(td) / "real_crates"
+            real_crates.mkdir()
+            (empty / "crates").symlink_to(real_crates)
+            prod_sym = dsr_admission_gate.verify_production_absence(empty)
+            self.assertFalse(prod_sym["ok"])
+            self.assertIn("crates", prod_sym["missing"])
+
 
 if __name__ == "__main__":
     unittest.main()

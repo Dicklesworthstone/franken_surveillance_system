@@ -574,7 +574,9 @@ def verify_production_absence(repo_root: Path) -> dict[str, Any]:
         if "doodlestein_self_releaser" in text or "doodlestein-self-releaser" in text:
             leaks.append(rel)
     crates_dir = repo_root / "crates"
-    if not crates_dir.is_symlink() and crates_dir.is_dir():
+    if crates_dir.is_symlink():
+        missing.append("crates")
+    elif crates_dir.is_dir():
         for manifest in sorted(crates_dir.glob("*/Cargo.toml")):
             if manifest.is_symlink():
                 missing.append(manifest.relative_to(repo_root).as_posix())

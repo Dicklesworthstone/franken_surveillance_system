@@ -183,6 +183,8 @@ def _discard_temp(temp_path: Path) -> None:
 def atomic_write_bytes(output_path: Path | str, data: bytes, mode: int = 0o644) -> Path:
     """Durably and atomically replaces ``output_path`` with ``data`` (see module docstring)."""
     raw_target = Path(output_path)
+    if raw_target.name in ("", ".", ".."):
+        raise OSError(errno.EINVAL, "refusing atomic write to empty or directory-only target", os.fspath(raw_target))
     if raw_target.is_symlink():
         raise OSError(errno.ELOOP, "refusing atomic write through symlink", os.fspath(raw_target))
     parent = make_durable_dirs(raw_target.parent)
