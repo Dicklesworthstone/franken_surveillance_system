@@ -330,6 +330,10 @@ fn slo_cost_001_never_drops_budget_breaches_and_segregates_unbounded_vlm_escalat
     let start = Instant::now();
     assert!(binomial_p95_ucb_95(&[0.5; 58]).is_infinite());
     assert!((binomial_p95_ucb_95(&[0.5; 60]) - 0.5).abs() < 1e-12);
+    let s300: Vec<f64> = (1..=300).map(|i| i as f64).collect();
+    assert_eq!(binomial_p95_ucb_95(&s300), 292.0);
+    let s15k: Vec<f64> = (1..=15_000).map(|i| i as f64).collect();
+    assert_eq!(binomial_p95_ucb_95(&s15k), 14_295.0);
     assert!((nearest_rank_percentile(&[0.1, 0.2, 0.3, 0.4, 0.5], 0.95) - 0.5).abs() < 1e-12);
     assert!(wilson_lower_bound_95(60, 60) > 0.93);
     assert!(wilson_lower_bound_95(59, 60) < 0.93);

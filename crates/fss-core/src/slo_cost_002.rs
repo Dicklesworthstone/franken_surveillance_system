@@ -865,7 +865,7 @@ pub struct Gate040SloCost002Verdict {
 /// Computes exact Wilson 95% lower confidence bound for `successes / total`.
 #[must_use]
 pub fn wilson_lower_bound_95(successes: usize, total: usize) -> f64 {
-    if total == 0 {
+    if total == 0 || successes > total {
         return 0.0;
     }
     let n = total as f64;
@@ -880,10 +880,15 @@ pub fn wilson_lower_bound_95(successes: usize, total: usize) -> f64 {
 /// Computes exact nearest-rank percentile (`ceil(p * n)` in 1-based sorted order).
 ///
 /// Any `f64::INFINITY` entries (from failed/breached nominal trials) sort last so failures can
-/// NEVER be silently stripped to artificially improve p95.
+/// NEVER be silently stripped to artificially improve p95. Any `NaN` or negative sample fails
+/// closed with `f64::INFINITY`.
 #[must_use]
 pub fn nearest_rank_percentile(samples: &[f64], p: f64) -> f64 {
-    if samples.is_empty() || !(0.0..=1.0).contains(&p) || !p.is_finite() {
+    if samples.is_empty()
+        || !(0.0..=1.0).contains(&p)
+        || !p.is_finite()
+        || samples.iter().any(|x| x.is_nan() || *x < 0.0)
+    {
         return f64::INFINITY;
     }
     let mut sorted = samples.to_vec();
@@ -893,27 +898,32 @@ pub fn nearest_rank_percentile(samples: &[f64], p: f64) -> f64 {
 }
 
 /// Computes exact distribution-free 95% upper confidence bound on the 95th percentile using
-/// the exact binomial tail `P(Binomial(n, 0.95) >= k) <= 0.05`.
+/// the exact binomial tail `P(Binomial(n, 0.95) >= k) <= 0.05` evaluated in log-space (no
+/// underflow for arbitrarily large `n`).
 ///
-/// Returns `f64::INFINITY` if `n < 59` (`0.95^n > 0.05`).
+/// Returns `f64::INFINITY` if `n < 59` (`0.95^n > 0.05`) or if any sample is `NaN`/negative.
 #[must_use]
 pub fn binomial_p95_ucb_95(samples: &[f64]) -> f64 {
     let n = samples.len();
-    if n == 0 {
+    if n == 0 || samples.iter().any(|x| x.is_nan() || *x < 0.0) {
         return f64::INFINITY;
     }
-    let p = 0.95_f64;
-    let q = 1.0 - p;
-    let mut term = p.powi(n as i32);
-    if term > 0.05 {
+    let ln_p = 0.95_f64.ln();
+    let ln_q_over_p = (0.05_f64 / 0.95_f64).ln();
+    let ln_alpha = 0.05_f64.ln();
+    let mut ln_pmf = (n as f64) * ln_p;
+    if ln_pmf > ln_alpha {
         return f64::INFINITY;
     }
-    let mut tail_ge_k = term;
+    let mut ln_tail = ln_pmf;
     let mut best_k = n;
     for k in (1..n).rev() {
-        term *= ((k + 1) as f64 / ((n - k) as f64)) * (q / p);
-        if tail_ge_k + term <= 0.05 {
-            tail_ge_k += term;
+        ln_pmf += (((k + 1) as f64) / ((n - k) as f64)).ln() + ln_q_over_p;
+        let hi = ln_tail.max(ln_pmf);
+        let lo = ln_tail.min(ln_pmf);
+        let next_ln_tail = hi + (lo - hi).exp().ln_1p();
+        if next_ln_tail <= ln_alpha {
+            ln_tail = next_ln_tail;
             best_k = k;
         } else {
             break;

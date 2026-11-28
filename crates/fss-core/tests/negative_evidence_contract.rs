@@ -1613,3 +1613,48 @@ fn test_revival_evidence_must_be_known() -> Result<(), Box<dyn Error>> {
     }
     Ok(())
 }
+
+#[test]
+fn test_decode_canonical_handles_u32_max_entry_len_and_large_count_without_overflow()
+-> Result<(), Box<dyn Error>> {
+    use fss_core::negative_evidence::{
+        MAX_NEGATIVE_ENTRIES, NEGATIVE_EVIDENCE_FORMAT_VERSION, NEGATIVE_EVIDENCE_LEDGER_MAGIC,
+        SCHEMA_NEGATIVE_EVIDENCE_LEDGER,
+    };
+
+    let seal = |payload: Vec<u8>| -> Result<Vec<u8>, Box<dyn Error>> {
+        let mut hasher = fss_core::Sha256Hasher::new();
+        hasher.update(SCHEMA_NEGATIVE_EVIDENCE_LEDGER.as_bytes());
+        hasher.update(&payload);
+        let checksum = hasher.finalize()?;
+        let mut wire = payload;
+        wire.extend_from_slice(&checksum);
+        Ok(wire)
+    };
+
+    // 1. Valid checksummed payload claiming 1 entry with entry_len = u32::MAX (must return
+    // Truncated without overflowing `cursor + entry_len`).
+    let mut payload = Vec::new();
+    payload.extend_from_slice(&NEGATIVE_EVIDENCE_LEDGER_MAGIC);
+    payload.extend_from_slice(&NEGATIVE_EVIDENCE_FORMAT_VERSION.to_be_bytes());
+    payload.extend_from_slice(&1_u32.to_be_bytes());
+    payload.extend_from_slice(&u32::MAX.to_be_bytes());
+    let wire = seal(payload)?;
+    assert_eq!(
+        NegativeEvidenceLedger::decode_canonical(&wire),
+        Err(NegativeEvidenceError::Truncated)
+    );
+
+    // 2. Valid checksummed payload claiming MAX_NEGATIVE_ENTRIES entries with 0 entry bytes
+    // (must cap Vec pre-allocation and return Truncated).
+    let mut huge_count_payload = Vec::new();
+    huge_count_payload.extend_from_slice(&NEGATIVE_EVIDENCE_LEDGER_MAGIC);
+    huge_count_payload.extend_from_slice(&NEGATIVE_EVIDENCE_FORMAT_VERSION.to_be_bytes());
+    huge_count_payload.extend_from_slice(&(MAX_NEGATIVE_ENTRIES as u32).to_be_bytes());
+    let huge_wire = seal(huge_count_payload)?;
+    assert_eq!(
+        NegativeEvidenceLedger::decode_canonical(&huge_wire),
+        Err(NegativeEvidenceError::Truncated)
+    );
+    Ok(())
+}

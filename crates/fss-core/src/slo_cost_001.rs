@@ -135,7 +135,8 @@ pub fn nearest_rank_percentile(samples: &[f64], p: f64) -> f64 {
     sorted[idx]
 }
 
-/// Exact nonparametric binomial 95% upper confidence bound for the 95th percentile.
+/// Exact nonparametric binomial 95% upper confidence bound for the 95th percentile, evaluated in
+/// log-space to avoid floating-point underflow for large `n`.
 ///
 /// Requires `n >= 60` (`0.95^60 = 0.0461 < 0.05`).
 #[must_use]
@@ -144,20 +145,30 @@ pub fn binomial_p95_ucb_95(samples: &[f64]) -> f64 {
     if n < MIN_NOMINAL_COGNITION_COST_TRIALS || samples.iter().any(|x| x.is_nan() || *x < 0.0) {
         return f64::INFINITY;
     }
+    let ln_p = 0.95_f64.ln();
+    let ln_q_over_p = (0.05_f64 / 0.95_f64).ln();
+    let ln_alpha = 0.05_f64.ln();
+    let mut ln_pmf = (n as f64) * ln_p;
+    if ln_pmf > ln_alpha {
+        return f64::INFINITY;
+    }
+    let mut ln_tail = ln_pmf;
+    let mut best_k = n;
+    for k in (1..n).rev() {
+        ln_pmf += (((k + 1) as f64) / ((n - k) as f64)).ln() + ln_q_over_p;
+        let hi = ln_tail.max(ln_pmf);
+        let lo = ln_tail.min(ln_pmf);
+        let next_ln_tail = hi + (lo - hi).exp().ln_1p();
+        if next_ln_tail <= ln_alpha {
+            ln_tail = next_ln_tail;
+            best_k = k;
+        } else {
+            break;
+        }
+    }
     let mut sorted = samples.to_vec();
     sorted.sort_by(f64::total_cmp);
-    let p = 0.95_f64;
-    let q = 0.05_f64;
-    let mut pmf = q.powi(n as i32);
-    let mut cdf = pmf;
-    for (k, &value) in sorted.iter().enumerate() {
-        if 1.0 - cdf <= 0.05 {
-            return value;
-        }
-        pmf *= ((n - k) as f64 / ((k + 1) as f64)) * (p / q);
-        cdf += pmf;
-    }
-    sorted[n - 1]
+    sorted[best_k - 1]
 }
 
 /// Exact Wilson score 95% lower confidence bound for binomial proportion `successes / total`.

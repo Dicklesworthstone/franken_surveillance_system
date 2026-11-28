@@ -1288,7 +1288,7 @@ impl ProviderPricingManifest {
             });
         }
 
-        let mut rates = Vec::with_capacity(rates_count);
+        let mut rates = Vec::with_capacity(rates_count.min(decoder.remaining() / 22));
         for _ in 0..rates_count {
             let cc_tag = decoder.tag().map_err(PricingManifestError::Contract)?;
             let cost_class = CostClass::from_u8(cc_tag)?;
@@ -1390,7 +1390,8 @@ impl ProviderPricingManifest {
             });
         }
 
-        let mut operation_mappings = Vec::with_capacity(mappings_count);
+        let mut operation_mappings =
+            Vec::with_capacity(mappings_count.min(decoder.remaining() / 9));
         for _ in 0..mappings_count {
             let provider_operation = decoder
                 .text()

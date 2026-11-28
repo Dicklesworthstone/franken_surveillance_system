@@ -1021,17 +1021,17 @@ pub struct Gate115AccretionVerdict {
 /// Any `NaN` is treated conservatively as `0.0` (worst-case efficiency ratio).
 #[must_use]
 pub fn nearest_rank_percentile_lower_conservative(values: &[f64], p: f64) -> f64 {
-    if values.is_empty() {
+    if values.is_empty()
+        || !(0.0..=1.0).contains(&p)
+        || !p.is_finite()
+        || values.iter().any(|x| x.is_nan() || *x < 0.0)
+    {
         return 0.0;
     }
-    let mut sorted: Vec<f64> = values
-        .iter()
-        .map(|&v| if v.is_nan() { 0.0 } else { v })
-        .collect();
-    sorted.sort_by(|a, b| a.total_cmp(b));
+    let mut sorted = values.to_vec();
+    sorted.sort_by(f64::total_cmp);
     let n = sorted.len();
-    let clamped_p = p.clamp(0.0, 1.0);
-    let rank = ((clamped_p * (n as f64)).ceil() as usize).clamp(1, n);
+    let rank = ((p * (n as f64)).ceil() as usize).clamp(1, n);
     sorted[rank - 1]
 }
 
@@ -1046,42 +1046,39 @@ pub fn nearest_rank_percentile_lower_conservative(values: &[f64], p: f64) -> f64
 #[must_use]
 pub fn binomial_p05_lcb_95(values: &[f64]) -> f64 {
     let n = values.len();
-    if n == 0 {
+    if n == 0 || values.iter().any(|x| x.is_nan() || *x < 0.0) {
         return 0.0;
     }
-    let mut sorted: Vec<f64> = values
-        .iter()
-        .map(|&v| if v.is_nan() { 0.0 } else { v })
-        .collect();
-    sorted.sort_by(|a, b| a.total_cmp(b));
-
-    let p = 0.05_f64;
-    let q = 0.95_f64;
-    let mut pmf = q.powi(n as i32); // P(Bin(n, 0.05) == 0)
-    let mut cdf = pmf; // P(Bin(n, 0.05) <= j)
-    let mut best_k: Option<usize> = None;
-    for k in 1..=n {
-        // P(X_(k) <= q_0.05) = 1 - P(Bin(n, 0.05) <= k - 1) = 1 - cdf_prev
-        if 1.0 - cdf >= 0.95 {
-            best_k = Some(k);
+    let ln_q = 0.95_f64.ln();
+    let ln_p_over_q = (0.05_f64 / 0.95_f64).ln();
+    let ln_alpha = 0.05_f64.ln();
+    let mut ln_pmf = (n as f64) * ln_q; // ln P(Bin(n, 0.05) == 0)
+    if ln_pmf > ln_alpha {
+        return 0.0;
+    }
+    let mut ln_cdf = ln_pmf;
+    let mut best_k = 1_usize;
+    for k in 2..=n {
+        ln_pmf += (((n - k + 2) as f64) / ((k - 1) as f64)).ln() + ln_p_over_q;
+        let hi = ln_cdf.max(ln_pmf);
+        let lo = ln_cdf.min(ln_pmf);
+        let next_ln_cdf = hi + (lo - hi).exp().ln_1p();
+        if next_ln_cdf <= ln_alpha {
+            ln_cdf = next_ln_cdf;
+            best_k = k;
         } else {
             break;
         }
-        // Advance cdf from j = k-1 to j = k
-        let j = k as f64;
-        pmf *= ((n - k + 1) as f64 / j) * (p / q);
-        cdf += pmf;
     }
-    match best_k {
-        Some(k) => sorted[k - 1],
-        None => 0.0,
-    }
+    let mut sorted = values.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    sorted[best_k - 1]
 }
 
 /// Exact Wilson score 95% lower confidence bound for `successes / total`.
 #[must_use]
 pub fn wilson_lower_bound_95(successes: usize, total: usize) -> f64 {
-    if total == 0 {
+    if total == 0 || successes > total {
         return 0.0;
     }
     let n = total as f64;
@@ -2571,6 +2568,29 @@ mod tests {
         let mut sixty = vec![1.6; 60];
         sixty[17] = 1.12;
         assert!((binomial_p05_lcb_95(&sixty) - 1.12).abs() < 1e-12);
+        // Large sample sizes must not underflow 0.95^n to 0.0 and fail open to sorted[n - 1].
+        let s300: Vec<f64> = (1..=300).map(|i| i as f64).collect();
+        assert_eq!(binomial_p05_lcb_95(&s300), 9.0);
+        let s15k: Vec<f64> = (1..=15_000).map(|i| i as f64).collect();
+        assert_eq!(binomial_p05_lcb_95(&s15k), 706.0);
+        let mut with_nan = vec![2.0; 100];
+        with_nan[99] = f64::NAN;
+        assert_eq!(binomial_p05_lcb_95(&with_nan), 0.0);
+        let mut with_neg = vec![2.0; 100];
+        with_neg[0] = -0.5;
+        assert_eq!(binomial_p05_lcb_95(&with_neg), 0.0);
+        assert_eq!(
+            nearest_rank_percentile_lower_conservative(&[1.0, 2.0, 3.0], f64::NAN),
+            0.0
+        );
+        assert_eq!(
+            nearest_rank_percentile_lower_conservative(&[1.0, f64::NAN, 3.0], 0.50),
+            0.0
+        );
+        assert_eq!(
+            nearest_rank_percentile_lower_conservative(&[-0.5, 2.0, 3.0], 0.50),
+            0.0
+        );
     }
 
     #[test]
@@ -2579,5 +2599,6 @@ mod tests {
         let high = wilson_lower_bound_95(60, 60);
         assert!(high > low && high > 0.93 && high <= 1.0);
         assert_eq!(wilson_lower_bound_95(0, 0), 0.0);
+        assert_eq!(wilson_lower_bound_95(61, 60), 0.0);
     }
 }

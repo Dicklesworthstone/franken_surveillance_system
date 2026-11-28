@@ -838,7 +838,7 @@ pub struct Gate040SloArchive001Verdict {
 /// Computes exact Wilson 95% lower confidence bound for `successes / total`.
 #[must_use]
 pub fn wilson_lower_bound_95(successes: usize, total: usize) -> f64 {
-    if total == 0 {
+    if total == 0 || successes > total {
         return 0.0;
     }
     let n = total as f64;
@@ -853,7 +853,11 @@ pub fn wilson_lower_bound_95(successes: usize, total: usize) -> f64 {
 /// Computes exact nearest-rank percentile (`ceil(p * n)` in 1-based sorted order).
 #[must_use]
 pub fn nearest_rank_percentile(samples: &[f64], p: f64) -> f64 {
-    if samples.is_empty() || !(0.0..=1.0).contains(&p) || !p.is_finite() {
+    if samples.is_empty()
+        || !(0.0..=1.0).contains(&p)
+        || !p.is_finite()
+        || samples.iter().any(|x| x.is_nan() || *x < 0.0)
+    {
         return f64::INFINITY;
     }
     let mut sorted = samples.to_vec();
@@ -862,25 +866,30 @@ pub fn nearest_rank_percentile(samples: &[f64], p: f64) -> f64 {
     sorted[rank - 1]
 }
 
-/// Computes exact distribution-free 95% upper confidence bound on the 95th percentile (`n >= 59`).
+/// Computes exact distribution-free 95% upper confidence bound on the 95th percentile (`n >= 59`),
+/// evaluated in log-space to avoid floating-point underflow for large `n`.
 #[must_use]
 pub fn binomial_p95_ucb_95(samples: &[f64]) -> f64 {
     let n = samples.len();
-    if n == 0 {
+    if n == 0 || samples.iter().any(|x| x.is_nan() || *x < 0.0) {
         return f64::INFINITY;
     }
-    let p = 0.95_f64;
-    let q = 1.0 - p;
-    let mut term = p.powi(n as i32);
-    if term > 0.05 {
+    let ln_p = 0.95_f64.ln();
+    let ln_q_over_p = (0.05_f64 / 0.95_f64).ln();
+    let ln_alpha = 0.05_f64.ln();
+    let mut ln_pmf = (n as f64) * ln_p;
+    if ln_pmf > ln_alpha {
         return f64::INFINITY;
     }
-    let mut tail_ge_k = term;
+    let mut ln_tail = ln_pmf;
     let mut best_k = n;
     for k in (1..n).rev() {
-        term *= ((k + 1) as f64 / ((n - k) as f64)) * (q / p);
-        if tail_ge_k + term <= 0.05 {
-            tail_ge_k += term;
+        ln_pmf += (((k + 1) as f64) / ((n - k) as f64)).ln() + ln_q_over_p;
+        let hi = ln_tail.max(ln_pmf);
+        let lo = ln_tail.min(ln_pmf);
+        let next_ln_tail = hi + (lo - hi).exp().ln_1p();
+        if next_ln_tail <= ln_alpha {
+            ln_tail = next_ln_tail;
             best_k = k;
         } else {
             break;

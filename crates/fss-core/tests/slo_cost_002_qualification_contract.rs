@@ -370,9 +370,19 @@ fn slo_cost_002_never_drops_nominal_breaches_or_failures_from_denominator() -> T
     );
     assert!(degraded.statistics.compliance_wilson_lcb_95 < 0.93);
 
-    // Confirm binomial_p95_ucb_95 returns INFINITY below statistical floor (n=58) and finite at n=60.
+    // Confirm binomial_p95_ucb_95 returns INFINITY below statistical floor (n=58), finite at n=60,
+    // exact log-space bounds at n=300 and n=15_000 (no underflow fail-open), and fails closed on NaN/neg.
     assert_eq!(binomial_p95_ucb_95(&vec![0.5; 58]), f64::INFINITY);
     assert_eq!(binomial_p95_ucb_95(&vec![0.5; 60]), 0.5);
+    let s300: Vec<f64> = (1..=300).map(|i| i as f64).collect();
+    assert_eq!(binomial_p95_ucb_95(&s300), 292.0);
+    let s15k: Vec<f64> = (1..=15_000).map(|i| i as f64).collect();
+    assert_eq!(binomial_p95_ucb_95(&s15k), 14_295.0);
+    let mut with_nan = vec![0.5; 100];
+    with_nan[99] = f64::NAN;
+    assert_eq!(binomial_p95_ucb_95(&with_nan), f64::INFINITY);
+    assert_eq!(nearest_rank_percentile(&with_nan, 0.95), f64::INFINITY);
+    assert_eq!(wilson_lower_bound_95(61, 60), 0.0);
     assert_eq!(
         nearest_rank_percentile(&[0.2, 0.4, f64::INFINITY], 0.95),
         f64::INFINITY

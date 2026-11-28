@@ -336,6 +336,10 @@ fn slo_query_001_never_drops_failures_and_segregates_cold_rebuilds() -> TestResu
     // Exact statistical primitive boundary checks.
     assert!(binomial_p95_ucb_95(&[2.0; 59]).is_infinite());
     assert!((binomial_p95_ucb_95(&[2.0; 60]) - 2.0).abs() < 1e-12);
+    let s300: Vec<f64> = (1..=300).map(|i| i as f64).collect();
+    assert_eq!(binomial_p95_ucb_95(&s300), 292.0);
+    let s15k: Vec<f64> = (1..=15_000).map(|i| i as f64).collect();
+    assert_eq!(binomial_p95_ucb_95(&s15k), 14_295.0);
     assert!((nearest_rank_percentile(&[1.0, 2.0, 3.0, 4.0, 5.0], 0.95) - 5.0).abs() < 1e-12);
     assert!(wilson_lower_bound_95(60, 60) > 0.93);
     assert!(wilson_lower_bound_95(59, 60) < 0.93);

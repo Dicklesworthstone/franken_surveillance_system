@@ -880,54 +880,58 @@ pub struct Gate115ResumeVerdict {
 /// Exact nearest-rank percentile `p in [0.0, 1.0]` treating `NaN` conservatively as `+INFINITY`.
 #[must_use]
 pub fn nearest_rank_percentile(values: &[f64], p: f64) -> f64 {
-    if values.is_empty() {
+    if values.is_empty()
+        || !(0.0..=1.0).contains(&p)
+        || !p.is_finite()
+        || values.iter().any(|x| x.is_nan() || *x < 0.0)
+    {
         return f64::INFINITY;
     }
-    let mut sorted: Vec<f64> = values
-        .iter()
-        .map(|&v| if v.is_nan() { f64::INFINITY } else { v })
-        .collect();
-    sorted.sort_by(|a, b| a.total_cmp(b));
+    let mut sorted = values.to_vec();
+    sorted.sort_by(f64::total_cmp);
     let n = sorted.len();
-    let clamped_p = p.clamp(0.0, 1.0);
-    let rank = ((clamped_p * (n as f64)).ceil() as usize).clamp(1, n);
+    let rank = ((p * (n as f64)).ceil() as usize).clamp(1, n);
     sorted[rank - 1]
 }
 
-/// Exact nonparametric binomial 95% upper confidence bound on p95 (`0.95^59 < 0.05` -> requires `n >= 59`).
+/// Exact nonparametric binomial 95% upper confidence bound on p95 (`0.95^59 < 0.05` -> requires
+/// `n >= 59`), evaluated in log-space to avoid floating-point underflow for large `n`.
 #[must_use]
 pub fn binomial_p95_ucb_95(values: &[f64]) -> f64 {
     let n = values.len();
-    if n == 0 {
+    if n == 0 || values.iter().any(|x| x.is_nan() || *x < 0.0) {
         return f64::INFINITY;
     }
-    let mut sorted: Vec<f64> = values
-        .iter()
-        .map(|&v| if v.is_nan() { f64::INFINITY } else { v })
-        .collect();
-    sorted.sort_by(|a, b| a.total_cmp(b));
-
-    let p = 0.95_f64;
-    let q = 0.05_f64;
-    let mut pmf = q.powi(n as i32);
-    let mut cdf = pmf;
-    for (idx, &val) in sorted.iter().enumerate() {
-        let k = idx + 1;
-        // P(X_(k) >= q_0.95) = P(Bin(n, 0.95) <= k - 1)
-        if cdf >= 0.95 {
-            return val;
-        }
-        let next_j = k as f64;
-        pmf *= ((n - k + 1) as f64 / next_j) * (p / q);
-        cdf += pmf;
+    let ln_p = 0.95_f64.ln();
+    let ln_q_over_p = (0.05_f64 / 0.95_f64).ln();
+    let ln_alpha = 0.05_f64.ln();
+    let mut ln_pmf = (n as f64) * ln_p;
+    if ln_pmf > ln_alpha {
+        return f64::INFINITY;
     }
-    f64::INFINITY
+    let mut ln_tail = ln_pmf;
+    let mut best_k = n;
+    for k in (1..n).rev() {
+        ln_pmf += (((k + 1) as f64) / ((n - k) as f64)).ln() + ln_q_over_p;
+        let hi = ln_tail.max(ln_pmf);
+        let lo = ln_tail.min(ln_pmf);
+        let next_ln_tail = hi + (lo - hi).exp().ln_1p();
+        if next_ln_tail <= ln_alpha {
+            ln_tail = next_ln_tail;
+            best_k = k;
+        } else {
+            break;
+        }
+    }
+    let mut sorted = values.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    sorted[best_k - 1]
 }
 
 /// Exact Wilson score 95% lower confidence bound for `successes / total`.
 #[must_use]
 pub fn wilson_lower_bound_95(successes: usize, total: usize) -> f64 {
-    if total == 0 {
+    if total == 0 || successes > total {
         return 0.0;
     }
     let n = total as f64;
@@ -2184,6 +2188,20 @@ mod tests {
         let mut sixty = vec![150.0; 60];
         sixty[42] = 290.0;
         assert!((binomial_p95_ucb_95(&sixty) - 290.0).abs() < 1e-12);
+        // Large sample sizes must neither underflow to +inf nor fail open to sorted[0].
+        let s300: Vec<f64> = (1..=300).map(|i| i as f64).collect();
+        assert_eq!(binomial_p95_ucb_95(&s300), 292.0);
+        let s15k: Vec<f64> = (1..=15_000).map(|i| i as f64).collect();
+        assert_eq!(binomial_p95_ucb_95(&s15k), 14_295.0);
+        let mut with_nan = vec![10.0; 100];
+        with_nan[0] = f64::NAN;
+        assert!(binomial_p95_ucb_95(&with_nan).is_infinite());
+        let mut with_neg = vec![10.0; 100];
+        with_neg[0] = -1.0;
+        assert!(binomial_p95_ucb_95(&with_neg).is_infinite());
+        assert!(nearest_rank_percentile(&[10.0, 20.0, 30.0], f64::NAN).is_infinite());
+        assert!(nearest_rank_percentile(&[10.0, f64::NAN, 30.0], 0.50).is_infinite());
+        assert!(nearest_rank_percentile(&[-1.0, 20.0, 30.0], 0.50).is_infinite());
     }
 
     #[test]
@@ -2192,5 +2210,6 @@ mod tests {
         let high = wilson_lower_bound_95(60, 60);
         assert!(high > low && high > 0.93 && high <= 1.0);
         assert_eq!(wilson_lower_bound_95(0, 0), 0.0);
+        assert_eq!(wilson_lower_bound_95(61, 60), 0.0);
     }
 }

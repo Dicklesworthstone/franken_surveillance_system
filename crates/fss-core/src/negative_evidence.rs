@@ -1224,22 +1224,25 @@ impl NegativeEvidenceLedger {
 
         // 6. Decode length-prefixed entries
         let mut cursor = 16;
-        let mut entries: Vec<NegativeEvidenceEntry> = Vec::with_capacity(count);
+        let mut entries: Vec<NegativeEvidenceEntry> =
+            Vec::with_capacity(count.min(payload_len.saturating_sub(cursor) / 4));
 
         for index in 0..count {
-            if cursor + 4 > payload_len {
-                return Err(NegativeEvidenceError::Truncated);
-            }
+            let len_end = cursor
+                .checked_add(4)
+                .filter(|&end| end <= payload_len)
+                .ok_or(NegativeEvidenceError::Truncated)?;
             let mut len_bytes = [0u8; 4];
-            len_bytes.copy_from_slice(&payload[cursor..cursor + 4]);
+            len_bytes.copy_from_slice(&payload[cursor..len_end]);
             let entry_len = u32::from_be_bytes(len_bytes) as usize;
-            cursor += 4;
+            cursor = len_end;
 
-            if cursor + entry_len > payload_len {
-                return Err(NegativeEvidenceError::Truncated);
-            }
-            let entry_slice = &payload[cursor..cursor + entry_len];
-            cursor += entry_len;
+            let entry_end = cursor
+                .checked_add(entry_len)
+                .filter(|&end| end <= payload_len)
+                .ok_or(NegativeEvidenceError::Truncated)?;
+            let entry_slice = &payload[cursor..entry_end];
+            cursor = entry_end;
 
             let mut decoder = CanonicalDecoder::new(entry_slice);
             let entry = NegativeEvidenceEntry::decode_canonical(&mut decoder).map_err(|err| {
