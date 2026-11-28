@@ -45,6 +45,8 @@ pub mod lease;
 /// deterministic reference suites).
 #[cfg(any(feature = "lab-oracle", test))]
 pub mod lab;
+/// Seven-zone network isolation, capability/generation destination allowlists, anti-SSRF DNS pinning, and compromise containment (`DOC-007`).
+pub mod network_zone;
 pub mod obligation;
 /// Privacy-safe tracing, append-only hash-chained audit, multidimensional health telemetry, and bounded metrics (`DOC-044`).
 pub mod observability;

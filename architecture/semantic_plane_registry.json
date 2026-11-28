@@ -3344,6 +3344,11 @@
       "file": "crates/fss-vault/src/lifecycle.rs",
       "plane": "authority",
       "description": "Canonical non-secret lifecycle receipt binding platform SecretStore transitions, fenced LeaseRegistry borrows, and fail-closed AppendOnlyAuditLog commitments (DOC-006); never carries raw secret bytes."
+    },
+    "NetworkEgressDecisionReceipt": {
+      "file": "crates/fss-runtime/src/network_zone.rs",
+      "plane": "authority",
+      "description": "Canonical non-secret network zone and destination allowlist decision receipt binding AuthorityCx grants, immutable generations, anti-SSRF DNS pinning, compromise containment, and AppendOnlyAuditLog commitments (DOC-007); grants no ambient network access."
     }
   }
 }
