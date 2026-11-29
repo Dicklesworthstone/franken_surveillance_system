@@ -62,6 +62,7 @@ pub mod pricing;
 mod projection;
 pub mod region;
 pub mod release_qualification_receipt;
+pub mod release_stage_verification;
 pub mod sensor_capsule;
 pub mod source_manifest;
 pub mod temporal_verifier;
@@ -357,6 +358,13 @@ pub use release_qualification_receipt::{
     ReleaseQualificationAggregationBasisV1, ReleaseQualificationCommandV1,
     ReleaseQualificationReceiptError, ReleaseQualificationReceiptV1, ReleaseQualificationStatusV1,
     ReleaseQualificationTimestampV1, aggregate_release_qualification_receipts,
+};
+pub use release_stage_verification::{
+    MAX_RELEASE_STAGE_FILES, MAX_RELEASE_STAGE_PATH_BYTES, MAX_RELEASE_STAGE_TARGET_BYTES,
+    MAX_RELEASE_STAGE_VERIFICATION_WIRE_BYTES, MAX_RELEASE_STAGE_VERSION_BYTES,
+    RELEASE_STAGE_VERIFICATION_FORMAT_VERSION, RELEASE_STAGE_VERIFICATION_WIRE_MAGIC,
+    ReleaseStageFileV1, ReleaseStageVerificationError, ReleaseStageVerificationV1,
+    is_atomic_temp_name,
 };
 pub use source_manifest::{
     EMPTY_FILE_SHA256_HEX, MAX_SOURCE_MANIFEST_FILES, MAX_SOURCE_MANIFEST_PATH_BYTES,

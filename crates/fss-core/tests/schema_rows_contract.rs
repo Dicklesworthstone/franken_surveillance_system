@@ -19,9 +19,9 @@ use std::error::Error;
 const SCHEMAS_MD: &str = include_str!("../../../registries/SCHEMAS.md");
 const DIGEST_DOMAINS_MD: &str = include_str!("../../../registries/DIGEST_DOMAINS.md");
 
-/// The twenty-one rows this artifact anchors:
+/// The twenty-two rows this artifact anchors:
 /// (row id, schema name, file, authority, distinctive compat-rule text).
-const NORMATIVE_SCHEMA_ROWS: [(&str, &str, &str, &str, &str); 21] = [
+const NORMATIVE_SCHEMA_ROWS: [(&str, &str, &str, &str, &str); 22] = [
     (
         "SCHEMA-SENSOR-CAPSULE-001",
         "fss.sensor_capsule.v1",
@@ -169,6 +169,13 @@ const NORMATIVE_SCHEMA_ROWS: [(&str, &str, &str, &str, &str); 21] = [
         "source custody",
         "clean tracked source identity and executable bits preserved",
     ),
+    (
+        "SCHEMA-RELEASE-STAGE-001",
+        "fss.release_stage_verification.v1",
+        "schemas/release_stage_verification.v1.json",
+        "release custody",
+        "stage inventory and content digests preserved exactly",
+    ),
 ];
 
 #[test]
@@ -308,6 +315,10 @@ fn rust_owner_types_declare_matching_schema_consts() {
         "fss.release_qualification_receipt.v1"
     );
     assert_eq!(fss_core::SourceManifestV1::SCHEMA, "fss.source_manifest.v1");
+    assert_eq!(
+        fss_core::ReleaseStageVerificationV1::SCHEMA,
+        "fss.release_stage_verification.v1"
+    );
 }
 
 #[test]
@@ -408,5 +419,13 @@ fn digest_domains_are_registered_where_present() {
     assert!(
         DIGEST_DOMAINS_MD.contains("SCHEMA-DOMAIN-SOURCE-MANIFEST-001"),
         "source manifest domain row id missing"
+    );
+    assert!(
+        DIGEST_DOMAINS_MD.contains("`fss.release_stage_verification.record.v1`"),
+        "release stage verification digest domain unregistered"
+    );
+    assert!(
+        DIGEST_DOMAINS_MD.contains("SCHEMA-DOMAIN-RELEASE-STAGE-VERIFICATION-001"),
+        "release stage verification domain row id missing"
     );
 }
