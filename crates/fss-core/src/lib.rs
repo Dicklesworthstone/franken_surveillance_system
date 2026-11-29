@@ -22,6 +22,7 @@ pub mod agent_view;
 pub mod agent_workspace;
 pub mod belief;
 pub mod belief_verification;
+pub mod calibration_certificate;
 mod canonical;
 /// Deterministic public claim scope, evidence, exclusion, and expiry evaluator (FSS-195).
 pub mod claim_evaluator;
@@ -143,6 +144,16 @@ pub use belief::{
     ContradictionParams, MAX_CLAIM_ID_LEN, MAX_CONFLICTING_EVIDENCE, MAX_CONTRADICTION_ID_LEN,
     MAX_FAILURE_DOMAINS, MAX_STATEMENT_LEN, MAX_UNRESOLVED_WORLDS, MAX_WORLD_ID_LEN,
     MICRO_DENOMINATOR, MIN_CONFLICTING_EVIDENCE, MIN_FAILURE_DOMAINS, MIN_UNRESOLVED_WORLDS,
+};
+pub use calibration_certificate::{
+    CALIBRATION_CERT_FORMAT_VERSION, CALIBRATION_CERT_WIRE_MAGIC, CalibrationCertificateCodecError,
+    CalibrationCertificateV1, CalibrationCertificateV1Params, CalibrationCoverageV1,
+    CalibrationResidualsV1, CalibrationSensorEntryV1, CalibrationSensorEntryV1Params,
+    CalibrationTransitionKind, CalibrationValidityV1, MAX_CALIBRATION_CERT_ID_LEN,
+    MAX_CALIBRATION_CERT_INVALIDATORS, MAX_CALIBRATION_CERT_SENSORS,
+    MAX_CALIBRATION_CERT_WIRE_BYTES, MAX_CALIBRATION_INVALIDATOR_LEN,
+    MAX_CALIBRATION_SENSOR_ID_LEN, MAX_CALIBRATION_UNCERTAINTY_LEN,
+    MAX_CALIBRATION_WORLD_FRAME_LEN, MIN_CALIBRATION_UNCERTAINTY_LEN,
 };
 pub use canonical::{
     CANONICAL_FORMAT_MAGIC, CANONICAL_VERSION_1, CanonicalDecode, CanonicalDecoder,

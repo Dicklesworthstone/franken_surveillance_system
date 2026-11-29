@@ -33,9 +33,12 @@ use core::fmt;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use fss_core::{
-    CalibrationGeneration, CanonicalDecoder, CanonicalEncoder, ContentDigest, ContractError,
-    DeviceGeneration, DeviceId, FirmwareGeneration, IdempotencyKey, KnowledgeState, OperationId,
-    ProvenanceClass, RecoveryClass, RegionTree, ResourcePressure, RuntimeGrant, TimestampNs,
+    CalibrationCertificateV1, CalibrationCertificateV1Params, CalibrationCoverageV1,
+    CalibrationGeneration, CalibrationResidualsV1, CalibrationSensorEntryV1,
+    CalibrationSensorEntryV1Params, CalibrationValidityV1, CanonicalDecoder, CanonicalEncoder,
+    ContentDigest, ContractError, DeviceGeneration, DeviceId, FirmwareGeneration, IdempotencyKey,
+    KnowledgeState, OperationId, ProvenanceClass, RecoveryClass, RegionTree, ResourcePressure,
+    RuntimeGrant, TimestampNs,
 };
 use fss_runtime::authority::{AuthorityCx, AuthorityError};
 use fss_runtime::effect::{
@@ -61,6 +64,7 @@ const CAL_RECEIPT_TAG: &str = "fss-internal-calibration-lifecycle-receipt-v1";
 const CAL_SNAP_TAG: &str = "fss-internal-calibration-authority-snapshot-v1";
 const CAL_PRECOND_TAG: &str = "fss-internal-calibration-precondition-v1";
 const CAL_IDEM_TAG: &str = "fss-internal-calibration-idempotency-v1";
+const CAL_EXPORT_EVIDENCE_TAG: &str = "fss-internal-calibration-cert-export-evidence-v1";
 
 /// Maximum cameras tracked by one [`CalibrationAuthority`].
 pub const MAX_TRACKED_CAMERAS: usize = 128;
@@ -445,6 +449,31 @@ pub struct CalibrationValidityView {
     pub rollback_candidate_generation: Option<CalibrationGeneration>,
     /// Safe actionable recovery guidance.
     pub recovery_class: RecoveryClass,
+}
+
+/// Request to synthesize a canonical [`CalibrationCertificateV1`] (`SCHEMA-CALIBRATION-CERT-001`,
+/// `fss.calibration_certificate.v1`) from live active intrinsics, extrinsics, and clock sync.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CalibrationCertificateExportRequest {
+    /// Stable unique certificate identifier (forbids `"latest"`).
+    pub certificate_id: String,
+    /// Strictly positive immutable calibration generation (`>= 1`).
+    pub generation: u64,
+    /// Metric world coordinate frame name (1..=128 bytes).
+    pub world_frame: String,
+    /// Anchor camera defining the world coordinate frame (`extrinsics = I_4`).
+    pub reference_camera: DeviceId,
+    /// Non-empty unique set of cameras to include (must include `reference_camera`).
+    pub cameras: Vec<DeviceId>,
+    /// Active clock synchronization estimates keyed by camera device ID (required for all
+    /// non-reference cameras; optional for `reference_camera`).
+    pub clock_estimates: BTreeMap<DeviceId, ClockSyncEstimate>,
+    /// Protected-volume and blind-spot coverage summary bound to the certificate.
+    pub coverage: CalibrationCoverageV1,
+    /// Explicit invalidator conditions; if empty, standard canonical invalidators are populated.
+    pub invalidators: Vec<String>,
+    /// Explicit authority evaluation timestamp (no ambient system clock).
+    pub now: TimestampNs,
 }
 
 /// Prepared two-phase intrinsics activation token binding an exact [`PreparedEffect`] and precondition.
@@ -3761,6 +3790,278 @@ impl CalibrationAuthority {
         let cert = self.require_active_extrinsics_ref(pair)?;
         cert.validate_at_time(query_time)?;
         self.verify_extrinsics_endpoints(cert, query_time)?;
+        Ok(cert)
+    }
+
+    /// Synthesizes a canonical [`CalibrationCertificateV1`] (`SCHEMA-CALIBRATION-CERT-001`,
+    /// `fss.calibration_certificate.v1`) directly from live active, non-tombstoned, currently
+    /// valid intrinsics (`FSS-089`), cross-camera extrinsics (`FSS-090`), and clock-sync
+    /// estimates (`FSS-088`).
+    ///
+    /// Fails closed if any requested camera is uncalibrated, staged, invalidated, tombstoned,
+    /// mismatched against its observed hardware/firmware/crop baseline, missing valid extrinsics
+    /// into `world_frame`, missing valid clock sync, or expired at `req.now`.
+    pub fn export_calibration_certificate_v1(
+        &self,
+        req: &CalibrationCertificateExportRequest,
+    ) -> Result<CalibrationCertificateV1, CalibrationLifecycleError> {
+        if req.cameras.is_empty() {
+            return Err(CalibrationLifecycleError::InvalidInput {
+                detail: "calibration certificate export requires at least one camera".to_string(),
+            });
+        }
+        let mut unique_cameras = BTreeSet::new();
+        for cam in &req.cameras {
+            if !unique_cameras.insert(cam.clone()) {
+                return Err(CalibrationLifecycleError::InvalidInput {
+                    detail: format!(
+                        "duplicate camera '{}' in calibration certificate export request",
+                        cam.as_str()
+                    ),
+                });
+            }
+        }
+        if !unique_cameras.contains(&req.reference_camera) {
+            return Err(CalibrationLifecycleError::InvalidInput {
+                detail: format!(
+                    "reference_camera '{}' must be included in cameras",
+                    req.reference_camera.as_str()
+                ),
+            });
+        }
+
+        let now_i64 =
+            i64::try_from(req.now.0).map_err(|_| CalibrationLifecycleError::InvalidInput {
+                detail: "export timestamp out of i64 nanosecond range".to_string(),
+            })?;
+
+        let mut issued_max: Option<i128> = None;
+        let mut expires_min: Option<i128> = None;
+        let mut mean_reproj_px: Vec<f64> = Vec::new();
+        let mut max_reproj_px: f64 = 0.0;
+        let mut max_time_align_ms: f64 = 0.0;
+        let mut sensors: Vec<CalibrationSensorEntryV1> = Vec::with_capacity(unique_cameras.len());
+
+        let mut ev_enc = CanonicalEncoder::new();
+        ev_enc.text(CAL_EXPORT_EVIDENCE_TAG);
+        ev_enc.text(&self.site_id);
+        ev_enc.text(&req.world_frame);
+        ev_enc.u64(req.generation);
+        ev_enc.u64(unique_cameras.len() as u64);
+
+        for cam in &unique_cameras {
+            let intr = self.require_valid_intrinsics(cam, req.now)?;
+            issued_max = Some(issued_max.map_or(intr.validity.earliest.0, |v| {
+                v.max(intr.validity.earliest.0)
+            }));
+            expires_min =
+                Some(expires_min.map_or(intr.validity.latest.0, |v| v.min(intr.validity.latest.0)));
+            mean_reproj_px.push(intr.residual.mean_reprojection_error_upx as f64 / 1_000_000.0);
+            max_reproj_px =
+                max_reproj_px.max(intr.residual.max_reprojection_error_upx as f64 / 1_000_000.0);
+
+            ev_enc.text(cam.as_str());
+            ev_enc.digest(intr.certificate_digest);
+            ev_enc.digest(intr.evidence_root);
+
+            let (extrinsics, uncertainty) = if cam == &req.reference_camera {
+                ev_enc.tag(0);
+                let identity = [
+                    1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+                ];
+                let cov = &intr.residual.covariance;
+                let max_err_px = intr.residual.max_reprojection_error_upx as f64 / 1_000_000.0;
+                let diag = vec![
+                    cov.fx_variance_upx2 as f64 * 1e-12,
+                    cov.fy_variance_upx2 as f64 * 1e-12,
+                    cov.cx_variance_upx2 as f64 * 1e-12,
+                    cov.cy_variance_upx2 as f64 * 1e-12,
+                    cov.skew_variance_u2 as f64 * 1e-12,
+                    max_err_px * max_err_px,
+                ];
+                (identity, diag)
+            } else {
+                let fwd_key = CameraPairKey::new(cam.clone(), req.reference_camera.clone())?;
+                let has_fwd_binding = self
+                    .pairs
+                    .get(&fwd_key)
+                    .is_some_and(|rec| !matches!(rec.state, PairExtrinsicsState::Uncalibrated));
+                let (transform, ext_cert, dir_tag) = if has_fwd_binding {
+                    let ext = self.require_valid_extrinsics(&fwd_key, req.now)?;
+                    (ext.transform.clone(), ext, 1_u8)
+                } else {
+                    let rev_key = CameraPairKey::new(req.reference_camera.clone(), cam.clone())?;
+                    let ext = self.require_valid_extrinsics(&rev_key, req.now)?;
+                    let inv = ext.transform.inverse()?;
+                    (inv, ext, 2_u8)
+                };
+                issued_max = Some(issued_max.map_or(ext_cert.validity.earliest.0, |v| {
+                    v.max(ext_cert.validity.earliest.0)
+                }));
+                expires_min = Some(expires_min.map_or(ext_cert.validity.latest.0, |v| {
+                    v.min(ext_cert.validity.latest.0)
+                }));
+                mean_reproj_px
+                    .push(ext_cert.residual.mean_reprojection_error_upx as f64 / 1_000_000.0);
+                max_reproj_px = max_reproj_px
+                    .max(ext_cert.residual.max_reprojection_error_upx as f64 / 1_000_000.0);
+
+                ev_enc.tag(dir_tag);
+                ev_enc.digest(ext_cert.certificate_digest);
+                ev_enc.digest(ext_cert.evidence_root);
+
+                let r = &transform.rotation;
+                let t = &transform.translation_mm;
+                let mat = [
+                    r[0][0].to_f64(),
+                    r[0][1].to_f64(),
+                    r[0][2].to_f64(),
+                    t[0].to_f64() / 1000.0,
+                    r[1][0].to_f64(),
+                    r[1][1].to_f64(),
+                    r[1][2].to_f64(),
+                    t[1].to_f64() / 1000.0,
+                    r[2][0].to_f64(),
+                    r[2][1].to_f64(),
+                    r[2][2].to_f64(),
+                    t[2].to_f64() / 1000.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    1.0,
+                ];
+                let cov = &ext_cert.residual.covariance;
+                let diag = vec![
+                    cov.rotation_variance_urad2[0] as f64 * 1e-12,
+                    cov.rotation_variance_urad2[1] as f64 * 1e-12,
+                    cov.rotation_variance_urad2[2] as f64 * 1e-12,
+                    cov.translation_variance_umm2[0] as f64 * 1e-18,
+                    cov.translation_variance_umm2[1] as f64 * 1e-18,
+                    cov.translation_variance_umm2[2] as f64 * 1e-18,
+                ];
+                (mat, diag)
+            };
+
+            let time_offset_ns = if let Some(clock) = req.clock_estimates.get(cam) {
+                if req.now.0 < clock.validity.earliest.0 || req.now.0 > clock.validity.latest.0 {
+                    return Err(CalibrationLifecycleError::CalibrationInvalidated {
+                        detail: format!(
+                            "clock sync estimate for camera '{}' expired at {}",
+                            cam.as_str(),
+                            req.now.0
+                        ),
+                    });
+                }
+                issued_max = Some(issued_max.map_or(clock.validity.earliest.0, |v| {
+                    v.max(clock.validity.earliest.0)
+                }));
+                expires_min = Some(
+                    expires_min.map_or(clock.validity.latest.0, |v| v.min(clock.validity.latest.0)),
+                );
+                max_time_align_ms =
+                    max_time_align_ms.max(clock.residual.max_residual_ns as f64 / 1_000_000.0);
+                ev_enc.tag(1);
+                ev_enc.digest(clock.evidence_root);
+                clock.offset_ns as f64
+            } else if cam == &req.reference_camera {
+                ev_enc.tag(0);
+                0.0
+            } else {
+                return Err(CalibrationLifecycleError::CalibrationInvalidated {
+                    detail: format!(
+                        "missing active ClockSyncEstimate for non-reference camera '{}'",
+                        cam.as_str()
+                    ),
+                });
+            };
+
+            let entry = CalibrationSensorEntryV1::new(CalibrationSensorEntryV1Params {
+                sensor_id: cam.as_str().to_owned(),
+                intrinsics_digest: intr.certificate_digest,
+                extrinsics,
+                time_offset_ns,
+                uncertainty,
+            })
+            .map_err(|err| CalibrationLifecycleError::InvalidInput {
+                detail: format!("sensor '{}' export failed: {err}", cam.as_str()),
+            })?;
+            sensors.push(entry);
+        }
+
+        let issued_at_ns =
+            i64::try_from(
+                issued_max.ok_or_else(|| CalibrationLifecycleError::InvalidInput {
+                    detail: "no validity window derived".to_string(),
+                })?,
+            )
+            .map_err(|_| CalibrationLifecycleError::InvalidInput {
+                detail: "issuedAtNs out of i64 range".to_string(),
+            })?;
+        let expires_at_ns =
+            i64::try_from(
+                expires_min.ok_or_else(|| CalibrationLifecycleError::InvalidInput {
+                    detail: "no validity expiry derived".to_string(),
+                })?,
+            )
+            .map_err(|_| CalibrationLifecycleError::InvalidInput {
+                detail: "expiresAtNs out of i64 range".to_string(),
+            })?;
+
+        mean_reproj_px.sort_by(f64::total_cmp);
+        let p50_px = if !mean_reproj_px.len().is_multiple_of(2) {
+            mean_reproj_px[mean_reproj_px.len() / 2]
+        } else {
+            let hi = mean_reproj_px.len() / 2;
+            0.5 * (mean_reproj_px[hi - 1] + mean_reproj_px[hi])
+        };
+        let p95_px = max_reproj_px.max(p50_px);
+
+        let invalidators = if req.invalidators.is_empty() {
+            vec![
+                "camera_moved".to_owned(),
+                "clock_sync_drift".to_owned(),
+                "crop_changed".to_owned(),
+                "firmware_changed".to_owned(),
+                "optics_changed".to_owned(),
+                "owner_revoked".to_owned(),
+                "residual_drift".to_owned(),
+            ]
+        } else {
+            req.invalidators.clone()
+        };
+
+        let residuals =
+            CalibrationResidualsV1::new(p50_px, p95_px, max_time_align_ms).map_err(|err| {
+                CalibrationLifecycleError::InvalidInput {
+                    detail: format!("calibration residuals invalid: {err}"),
+                }
+            })?;
+        let validity = CalibrationValidityV1::new(issued_at_ns, expires_at_ns, invalidators)
+            .map_err(|err| CalibrationLifecycleError::CalibrationInvalidated {
+                detail: format!("intersected calibration validity window invalid: {err}"),
+            })?;
+        let evidence_root = ContentDigest::sha256(&ev_enc.finish_checked()?);
+
+        let cert = CalibrationCertificateV1::new(CalibrationCertificateV1Params {
+            certificate_id: req.certificate_id.clone(),
+            generation: req.generation,
+            world_frame: req.world_frame.clone(),
+            sensors,
+            coverage: req.coverage.clone(),
+            residuals,
+            validity,
+            evidence_root,
+        })
+        .map_err(|err| CalibrationLifecycleError::InvalidInput {
+            detail: format!("calibration certificate v1 construction failed: {err}"),
+        })?;
+
+        cert.verify_validity_at(now_i64).map_err(|err| {
+            CalibrationLifecycleError::CalibrationInvalidated {
+                detail: format!("exported calibration certificate not valid at query time: {err}"),
+            }
+        })?;
+
         Ok(cert)
     }
 

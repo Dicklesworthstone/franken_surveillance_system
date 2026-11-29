@@ -19,9 +19,9 @@ use std::error::Error;
 const SCHEMAS_MD: &str = include_str!("../../../registries/SCHEMAS.md");
 const DIGEST_DOMAINS_MD: &str = include_str!("../../../registries/DIGEST_DOMAINS.md");
 
-/// The nine rows this artifact anchors:
+/// The ten rows this artifact anchors:
 /// (row id, schema name, file, authority, distinctive compat-rule text).
-const NORMATIVE_SCHEMA_ROWS: [(&str, &str, &str, &str, &str); 9] = [
+const NORMATIVE_SCHEMA_ROWS: [(&str, &str, &str, &str, &str); 10] = [
     (
         "SCHEMA-SENSOR-CAPSULE-001",
         "fss.sensor_capsule.v1",
@@ -84,6 +84,13 @@ const NORMATIVE_SCHEMA_ROWS: [(&str, &str, &str, &str, &str); 9] = [
         "schemas/agent_query_plan.v1.json",
         "query cognition",
         "compiled interpretation, targets, authority, privacy, cost, and output view are reviewable and bounded",
+    ),
+    (
+        "SCHEMA-CALIBRATION-CERT-001",
+        "fss.calibration_certificate.v1",
+        "schemas/calibration_certificate.v1.json",
+        "authority",
+        "generation immutable; invalidation creates new state",
     ),
 ];
 
@@ -174,6 +181,10 @@ fn rust_owner_types_declare_matching_schema_consts() {
         "fss.agent_session_capsule.v1"
     );
     assert_eq!(fss_core::AgentQueryPlan::SCHEMA, "fss.agent_query_plan.v1");
+    assert_eq!(
+        fss_core::CalibrationCertificateV1::SCHEMA,
+        "fss.calibration_certificate.v1"
+    );
 }
 
 #[test]
@@ -194,5 +205,13 @@ fn digest_domains_are_registered_where_present() {
     assert!(
         DIGEST_DOMAINS_MD.contains("SCHEMA-DOMAIN-GRAPH-ALGORITHM-WITNESS-001"),
         "graph algorithm witness domain row id missing"
+    );
+    assert!(
+        DIGEST_DOMAINS_MD.contains("`fss.calibration_certificate.record.v1`"),
+        "calibration certificate digest domain unregistered"
+    );
+    assert!(
+        DIGEST_DOMAINS_MD.contains("SCHEMA-DOMAIN-CALIBRATION-CERTIFICATE-001"),
+        "calibration certificate domain row id missing"
     );
 }

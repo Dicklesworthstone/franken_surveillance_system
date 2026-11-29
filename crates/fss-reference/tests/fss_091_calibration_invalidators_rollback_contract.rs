@@ -1879,3 +1879,282 @@ fn fss_091_fresh_eyes_hardening_regressions() -> TestResult {
     assert!(cal.verify_audit_chain()?.chain_verified);
     Ok(())
 }
+
+#[test]
+fn fss_091_exports_canonical_calibration_certificate_v1_and_enforces_invalidation_transitions()
+-> TestResult {
+    use std::collections::BTreeMap;
+
+    use fss_core::{
+        CalibrationCertificateCodecError, CalibrationCertificateV1, CalibrationCoverageV1,
+        CalibrationTransitionKind,
+    };
+    use fss_reference::calibration_lifecycle::CalibrationCertificateExportRequest;
+
+    let (auth, mut tree) = open_region(
+        "region:export-cert",
+        &[
+            RuntimeGrant::Calibrate,
+            RuntimeGrant::RepairPrepare,
+            RuntimeGrant::RepairCommit,
+            RuntimeGrant::ObserveStatus,
+        ],
+    )?;
+    let mut leases = LeaseRegistry::new();
+    let mut coord = EffectCoordinator::new();
+    let coord_binding = coord.binding();
+    let mut cal = CalibrationAuthority::open("site:export-cert", "audit:export-cert", 128)?;
+
+    let cam1 = DeviceId::parse("dev:camera:front")?;
+    let cam2 = DeviceId::parse("dev:camera:yard")?;
+
+    let c1_v1 = build_intrinsics(
+        "front",
+        "cal:front:v1",
+        "fw:gen:v1.0.0",
+        920,
+        1920,
+        1080,
+        T_END,
+    )?;
+    let c2_v1 = build_intrinsics(
+        "yard",
+        "cal:yard:v1",
+        "fw:gen:v1.0.0",
+        900,
+        1920,
+        1080,
+        T_END,
+    )?;
+    let ext_v1 = build_extrinsics(&c2_v1, &c1_v1, "cal:ext:y2f:v1", 18.0)?;
+
+    activate_intrinsics_two_phase(
+        &mut cal,
+        &auth,
+        &mut tree,
+        &mut leases,
+        &mut coord,
+        c1_v1.clone(),
+        "exp-c1-v1",
+        TimestampNs(T_START + 1_000),
+    )?;
+    activate_intrinsics_two_phase(
+        &mut cal,
+        &auth,
+        &mut tree,
+        &mut leases,
+        &mut coord,
+        c2_v1.clone(),
+        "exp-c2-v1",
+        TimestampNs(T_START + 2_000),
+    )?;
+    activate_extrinsics_two_phase(
+        &mut cal,
+        &auth,
+        &mut tree,
+        &mut leases,
+        &mut coord,
+        ext_v1,
+        "exp-ext-v1",
+        TimestampNs(T_START + 3_000),
+    )?;
+
+    let clock_cam2 = ClockSyncEstimate {
+        reference_anchor: TimestampNs(T_START),
+        offset_ns: -42_000,
+        skew_ppm: 3,
+        residual: SyncFitResidual {
+            max_residual_ns: 250_000,
+            mean_squared_error_ns2: 12_000_000_000,
+            offset_variance_ns2: 5_000_000,
+            skew_variance_ppm2: 1,
+            sample_count: 8,
+        },
+        validity: CaptureInterval::new(TimestampNs(T_START), TimestampNs(T_END))?,
+        sample_evidence: vec![TimeSyncSample::new(
+            1,
+            TimestampNs(T_START),
+            TimestampNs(T_START - 42_000),
+            50_000,
+        )?],
+        evidence_root: ContentDigest::sha256(b"clock:yard:v1"),
+        generation: 1,
+    };
+
+    let coverage = CalibrationCoverageV1::new(
+        ContentDigest::sha256(b"protected:site:export"),
+        0.91,
+        ContentDigest::sha256(b"blindspot:site:export"),
+    )?;
+
+    // 1. Missing ClockSyncEstimate for non-reference camera fails closed.
+    let missing_clock =
+        cal.export_calibration_certificate_v1(&CalibrationCertificateExportRequest {
+            certificate_id: "cert:site-export:g1".to_owned(),
+            generation: 1,
+            world_frame: "site:export:cam-front-m".to_owned(),
+            reference_camera: cam1.clone(),
+            cameras: vec![cam1.clone(), cam2.clone()],
+            clock_estimates: BTreeMap::new(),
+            coverage: coverage.clone(),
+            invalidators: vec![],
+            now: TimestampNs(T_START + 5_000),
+        });
+    assert_eq!(
+        missing_clock.err().map(|e| e.error_id()),
+        Some(ERR_CAL_INVALIDATED_001)
+    );
+
+    // 2. Full valid multi-camera export produces a canonical SCHEMA-CALIBRATION-CERT-001 record.
+    let mut clocks = BTreeMap::new();
+    clocks.insert(cam2.clone(), clock_cam2);
+    let cert_g1 = cal.export_calibration_certificate_v1(&CalibrationCertificateExportRequest {
+        certificate_id: "cert:site-export:g1".to_owned(),
+        generation: 1,
+        world_frame: "site:export:cam-front-m".to_owned(),
+        reference_camera: cam1.clone(),
+        cameras: vec![cam2.clone(), cam1.clone()],
+        clock_estimates: clocks.clone(),
+        coverage: coverage.clone(),
+        invalidators: vec![],
+        now: TimestampNs(T_START + 5_000),
+    })?;
+    assert_eq!(cert_g1.generation(), 1);
+    assert!(!cert_g1.grants_effect_authority());
+    assert_eq!(cert_g1.sensors().len(), 2);
+    assert_eq!(
+        cert_g1.sensor(cam1.as_str()).map(|s| s.intrinsics_digest()),
+        Some(c1_v1.certificate_digest)
+    );
+    assert_eq!(
+        cert_g1.sensor(cam2.as_str()).map(|s| s.intrinsics_digest()),
+        Some(c2_v1.certificate_digest)
+    );
+    assert_eq!(
+        cert_g1.sensor(cam2.as_str()).map(|s| s.time_offset_ns()),
+        Some(-42_000.0)
+    );
+
+    // Canonical binary wire and JSON round-trip identically across producer -> consumer boundary.
+    let wire_g1 = cert_g1.to_canonical_bytes()?;
+    let json_g1 = cert_g1.to_canonical_json();
+    assert_eq!(
+        CalibrationCertificateV1::from_canonical_bytes(&wire_g1)?,
+        cert_g1
+    );
+    assert_eq!(CalibrationCertificateV1::from_json(&json_g1)?, cert_g1);
+
+    // 3. Physical movement invalidation cascades withdrawal -> export MUST immediately fail closed.
+    let _ = cal.apply_invalidator(
+        &auth,
+        &tree,
+        CalibrationInvalidator::PhysicalMovement {
+            device_id: cam2.clone(),
+            shift_magnitude_milli: 45,
+            reason_note: "wind-gust-bump".to_owned(),
+            evidence_digest: Some(ContentDigest::sha256(b"bump:yard")),
+        },
+        corr("exp-inv-cam2", auth.region())?,
+        None,
+        TimestampNs(T_START + 10_000),
+    )?;
+    let post_inv_export =
+        cal.export_calibration_certificate_v1(&CalibrationCertificateExportRequest {
+            certificate_id: "cert:site-export:g2-blocked".to_owned(),
+            generation: 2,
+            world_frame: "site:export:cam-front-m".to_owned(),
+            reference_camera: cam1.clone(),
+            cameras: vec![cam1.clone(), cam2.clone()],
+            clock_estimates: clocks.clone(),
+            coverage: coverage.clone(),
+            invalidators: vec![],
+            now: TimestampNs(T_START + 12_000),
+        });
+    assert_eq!(
+        post_inv_export.err().map(|e| e.error_id()),
+        Some(ERR_CAL_INVALIDATED_001)
+    );
+
+    // 4. Recalibrate cam2 + re-activate intrinsics & extrinsics -> generation 2 supersedes g1.
+    let c2_v2 = build_intrinsics(
+        "yard",
+        "cal:yard:v2",
+        "fw:gen:v1.0.0",
+        902,
+        1920,
+        1080,
+        T_END,
+    )?;
+    let ext_v2 = build_extrinsics(&c2_v2, &c1_v1, "cal:ext:y2f:v2", 19.5)?;
+    activate_intrinsics_two_phase(
+        &mut cal,
+        &auth,
+        &mut tree,
+        &mut leases,
+        &mut coord,
+        c2_v2.clone(),
+        "exp-c2-v2",
+        TimestampNs(T_START + 20_000),
+    )?;
+    activate_extrinsics_two_phase(
+        &mut cal,
+        &auth,
+        &mut tree,
+        &mut leases,
+        &mut coord,
+        ext_v2,
+        "exp-ext-v2",
+        TimestampNs(T_START + 22_000),
+    )?;
+
+    // Reusing generation 1 for the recalibrated state violates generation immutability!
+    let illegal_same_gen =
+        cal.export_calibration_certificate_v1(&CalibrationCertificateExportRequest {
+            certificate_id: "cert:site-export:g1".to_owned(),
+            generation: 1,
+            world_frame: "site:export:cam-front-m".to_owned(),
+            reference_camera: cam1.clone(),
+            cameras: vec![cam1.clone(), cam2.clone()],
+            clock_estimates: clocks.clone(),
+            coverage: coverage.clone(),
+            invalidators: vec![],
+            now: TimestampNs(T_START + 25_000),
+        })?;
+    assert!(matches!(
+        illegal_same_gen.verify_generation_transition(&cert_g1),
+        Err(CalibrationCertificateCodecError::CompatibilityViolation(_))
+    ));
+
+    // Minting generation 2 with a new certificateId satisfies the compatibility contract!
+    let cert_g2 = cal.export_calibration_certificate_v1(&CalibrationCertificateExportRequest {
+        certificate_id: "cert:site-export:g2".to_owned(),
+        generation: 2,
+        world_frame: "site:export:cam-front-m".to_owned(),
+        reference_camera: cam1,
+        cameras: vec![
+            DeviceId::parse("dev:camera:front")?,
+            DeviceId::parse("dev:camera:yard")?,
+        ],
+        clock_estimates: clocks,
+        coverage,
+        invalidators: vec![],
+        now: TimestampNs(T_START + 25_000),
+    })?;
+    assert_eq!(
+        cert_g2.verify_generation_transition(&cert_g1)?,
+        CalibrationTransitionKind::SupersededNewState {
+            prior_generation: 1,
+            new_generation: 2,
+            prior_digest: cert_g1.digest(),
+            new_digest: cert_g2.digest(),
+        }
+    );
+    assert_eq!(
+        cert_g2.sensor(cam2.as_str()).map(|s| s.intrinsics_digest()),
+        Some(c2_v2.certificate_digest)
+    );
+
+    assert!(coord.check_all_terminal(&coord_binding).is_ok());
+    assert!(cal.verify_audit_chain()?.chain_verified);
+    Ok(())
+}
