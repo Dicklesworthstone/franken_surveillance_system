@@ -107,6 +107,40 @@ try {
         .then(() => true, () => false);
       assert.ok(risen, `the dock is up once the hero's buttons have gone by at ${width}`);
     }
+    if (width <= 1080) {
+      // The evidence sum's rows and the position bench's plan can be taller than the window, so with
+      // their controls at the top of the screen the answer has to be in view too, clear of the dock.
+      for (const [controls, answer] of [[".belief__rows", ".belief__foot"], [".bench__plan", ".bench__metrics"]]) {
+        // The scroll loop above is smooth and, on a busy machine, can carry a jump away after the
+        // page has seemed to stop, so jump until the controls are still at the top a moment later.
+        const held = await page.evaluate(async (sel) => {
+          const el = document.querySelector(sel);
+          for (let i = 0; i < 20; i++) {
+            scrollTo({ top: el.getBoundingClientRect().top + scrollY - 76, behavior: "instant" });
+            await new Promise((r) => setTimeout(r, 250));
+            if (Math.abs(el.getBoundingClientRect().top - 76) <= 2) return true;
+          }
+          return false;
+        }, controls);
+        assert.ok(held, `${controls} stays at the top of the screen at ${width}`);
+        const seen = await page.evaluate(
+          (sel) =>
+            new Promise((done) =>
+              requestAnimationFrame(() =>
+                requestAnimationFrame(() => {
+                  const el = document.querySelector(sel);
+                  const r = el.getBoundingClientRect();
+                  const dock = document.querySelector(".dock");
+                  const floor = getComputedStyle(dock).display === "none" ? innerHeight : dock.querySelector("ul").getBoundingClientRect().top;
+                  done({ top: Math.round(r.top), bottom: Math.round(r.bottom), floor: Math.round(floor), shown: el.contains(document.elementFromPoint(innerWidth / 2, r.top + r.height / 2)) });
+                }),
+              ),
+            ),
+          answer,
+        );
+        assert.ok(seen.top >= 0 && seen.bottom <= seen.floor + 1 && seen.shown, `${answer} in view with ${controls} at the top at ${width}: ${JSON.stringify(seen)}`);
+      }
+    }
     const extra = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     assert.equal(extra, 0, `no sideways scroll at ${width}`);
     // The header and the dock are fixed, so running past the edge of the window would not make the page scroll.
@@ -134,7 +168,7 @@ try {
     if (shots) await page.screenshot({ path: join(shots, `home-${width}.png`) });
     await context.close();
   }
-  pass(`Home page renders at ${WIDTHS.join(", ")} px with no sideways scroll and no failed request. Its first screen reaches the hero's first button, preloads only the hero still and fetches no site render; below 900 px the dock waits until the buttons have gone by.`);
+  pass(`Home page renders at ${WIDTHS.join(", ")} px with no sideways scroll and no failed request. Its first screen reaches the hero's first button, preloads only the hero still and fetches no site render; below 900 px the dock waits until the buttons have gone by. Up to 1080 px the evidence sum and the position bench keep their answer in view beside their controls.`);
 
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const { page, errors } = await open(context);

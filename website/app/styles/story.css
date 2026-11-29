@@ -500,6 +500,82 @@
   transition: width 500ms var(--ease);
 }
 
+/* On a phone or tablet the sum's six rows and the bench's plan are each taller than the window, so
+   the answer sat a screen below the tick or drag that changes it. While either figure is on screen
+   its answer now stays at the foot of the window, on the dock where there is one, and settles into
+   its own place at the figure's end. It sits flush, so no page text shows through a gap under it.
+   Not in short windows (a phone on its side), where it would cover too much. */
+@media (max-width: 1080px) and (min-height: 500px) {
+  .bench,
+  .belief {
+    --answer-bottom: env(safe-area-inset-bottom, 0px);
+  }
+  /* Hidden overflow would make the figure the box the readout sticks in, and that box never
+     scrolls. Clip keeps the rounded corners without it. */
+  .bench {
+    --bench-pad: clamp(20px, 2.8vw, 44px);
+    overflow: clip;
+  }
+  /* To stay in view over the plan the readout must share a box with it, so the side column steps
+     aside and its parts keep its spacing themselves. */
+  .bench__side {
+    display: contents;
+  }
+  .bench > .fig__body {
+    padding-bottom: var(--bench-pad);
+  }
+  .bench__plan {
+    box-shadow: 0 1px 0 var(--line);
+  }
+  .bench__side > * {
+    margin-inline: var(--bench-pad);
+  }
+  .bench__side > * + * {
+    margin-top: 32px;
+  }
+  .bench__presets {
+    justify-self: start;
+    margin-top: calc(var(--bench-pad) + 1px);
+  }
+  .bench__metrics {
+    position: sticky;
+    bottom: var(--answer-bottom);
+    z-index: 3;
+    margin-inline: 0;
+    padding-inline: var(--bench-pad);
+    background: var(--ink-1);
+  }
+  .belief__foot {
+    position: sticky;
+    bottom: var(--answer-bottom);
+    z-index: 3;
+    margin-inline: calc(-1 * clamp(20px, 2.4vw, 34px));
+    padding: 20px clamp(20px, 2.4vw, 34px) 18px;
+    background: var(--ink-1);
+  }
+  /* A focused control is scrolled clear of the answer as well as of the dock. */
+  .belief__rows input {
+    scroll-margin-bottom: 170px;
+  }
+  .bench__presets button,
+  .bench__cameras input,
+  .bench__handle {
+    scroll-margin-bottom: 120px;
+  }
+}
+@media (max-width: 899px) and (min-height: 500px) {
+  /* The dock's own padding below, then its 62 px bar: 52 px links, 4 px padding, 1 px border. */
+  .bench,
+  .belief {
+    --answer-bottom: calc(max(10px, env(safe-area-inset-bottom)) + 62px);
+  }
+}
+@media (max-width: 640px) and (min-height: 500px) {
+  .bench__presets {
+    justify-self: stretch;
+  }
+}
+
 /* The grammar */
 .operations {
   display: grid;
