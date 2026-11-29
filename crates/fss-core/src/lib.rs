@@ -61,6 +61,7 @@ mod outcome;
 pub mod pricing;
 mod projection;
 pub mod region;
+pub mod release_qualification_receipt;
 pub mod sensor_capsule;
 pub mod temporal_verifier;
 pub mod test_event;
@@ -345,6 +346,16 @@ pub use projection::{
     CompressionTransform, CompressionTransformKind, ContextItem, ControlEnvelope,
     CriticalPreservation, ExpansionHandle, ResourcePressure, ResourceState, SemanticContextPack,
     SemanticContextPackPublishParams, reference_token_count,
+};
+pub use release_qualification_receipt::{
+    MAX_RELEASE_RECEIPT_AGGREGATE_COUNT, MAX_RELEASE_RECEIPT_ARG_BYTES,
+    MAX_RELEASE_RECEIPT_COMMAND_ARGS, MAX_RELEASE_RECEIPT_COMMANDS, MAX_RELEASE_RECEIPT_FEATURES,
+    MAX_RELEASE_RECEIPT_SHORT_BYTES, MAX_RELEASE_RECEIPT_UNCERTAINTY_BYTES,
+    MAX_RELEASE_RECEIPT_WIRE_BYTES, RELEASE_RECEIPT_FORMAT_VERSION, RELEASE_RECEIPT_WIRE_MAGIC,
+    ReleaseCommandStatusV1, ReleaseQualificationAggregateV1,
+    ReleaseQualificationAggregationBasisV1, ReleaseQualificationCommandV1,
+    ReleaseQualificationReceiptError, ReleaseQualificationReceiptV1, ReleaseQualificationStatusV1,
+    ReleaseQualificationTimestampV1, aggregate_release_qualification_receipts,
 };
 pub use time::{
     CaptureInterval, CaptureIntervalWithBasis, IntervalContainment, IntervalUnion,

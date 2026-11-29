@@ -19,9 +19,9 @@ use std::error::Error;
 const SCHEMAS_MD: &str = include_str!("../../../registries/SCHEMAS.md");
 const DIGEST_DOMAINS_MD: &str = include_str!("../../../registries/DIGEST_DOMAINS.md");
 
-/// The nineteen rows this artifact anchors:
+/// The twenty rows this artifact anchors:
 /// (row id, schema name, file, authority, distinctive compat-rule text).
-const NORMATIVE_SCHEMA_ROWS: [(&str, &str, &str, &str, &str); 19] = [
+const NORMATIVE_SCHEMA_ROWS: [(&str, &str, &str, &str, &str); 20] = [
     (
         "SCHEMA-SENSOR-CAPSULE-001",
         "fss.sensor_capsule.v1",
@@ -154,6 +154,13 @@ const NORMATIVE_SCHEMA_ROWS: [(&str, &str, &str, &str, &str); 19] = [
         "schemas/adapter_compatibility_certificate.v1.json",
         "compatibility",
         "exact tuple only; invalidator transitions revoke/degrade",
+    ),
+    (
+        "SCHEMA-RELEASE-RECEIPT-001",
+        "fss.release_qualification_receipt.v1",
+        "schemas/release_qualification_receipt.v1.json",
+        "release custody",
+        "same source/sibling/toolchain identity required for aggregation",
     ),
 ];
 
@@ -289,6 +296,10 @@ fn rust_owner_types_declare_matching_schema_consts() {
         fss_core::AdapterCompatibilityCertificateV1::SCHEMA,
         "fss.adapter_compatibility_certificate.v1"
     );
+    assert_eq!(
+        fss_core::ReleaseQualificationReceiptV1::SCHEMA,
+        "fss.release_qualification_receipt.v1"
+    );
 }
 
 #[test]
@@ -373,5 +384,13 @@ fn digest_domains_are_registered_where_present() {
     assert!(
         DIGEST_DOMAINS_MD.contains("SCHEMA-DOMAIN-ADAPTER-COMPATIBILITY-CERTIFICATE-001"),
         "adapter compatibility certificate domain row id missing"
+    );
+    assert!(
+        DIGEST_DOMAINS_MD.contains("`fss.release_qualification_receipt.record.v1`"),
+        "release qualification receipt digest domain unregistered"
+    );
+    assert!(
+        DIGEST_DOMAINS_MD.contains("SCHEMA-DOMAIN-RELEASE-QUALIFICATION-RECEIPT-001"),
+        "release qualification receipt domain row id missing"
     );
 }
