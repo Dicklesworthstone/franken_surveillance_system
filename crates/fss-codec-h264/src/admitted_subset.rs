@@ -1084,7 +1084,7 @@ impl H264SubsetCheckpoint {
         if count > MAX_H264_IDEMPOTENCY_ENTRIES {
             return Err(H264SubsetError::CorruptCheckpoint);
         }
-        let mut idempotency_entries = Vec::with_capacity(count);
+        let mut idempotency_entries = Vec::with_capacity(count.min(dec.remaining() / 74));
         let mut prev_key: Option<u64> = None;
         for _ in 0..count {
             let key = dec.u64().map_err(|_| H264SubsetError::CorruptCheckpoint)?;

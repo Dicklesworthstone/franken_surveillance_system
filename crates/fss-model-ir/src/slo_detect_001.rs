@@ -541,10 +541,15 @@ pub fn exact_binomial_quantile_ucb_index(n: usize, q: f64, min_confidence: f64) 
 }
 
 /// Nearest-rank quantile (`ceil(p * n)` 1-based) over a sorted non-empty `u64` slice.
+///
+/// Fails closed with `u64::MAX` if `p` is non-finite or outside `[0.0, 1.0]`.
 #[must_use]
 pub fn nearest_rank_quantile_u64(sorted: &[u64], p: f64) -> u64 {
     if sorted.is_empty() {
         return 0;
+    }
+    if !p.is_finite() || !(0.0..=1.0).contains(&p) {
+        return u64::MAX;
     }
     let raw = (p * (sorted.len() as f64)).ceil() as usize;
     let idx = raw.saturating_sub(1).min(sorted.len() - 1);
@@ -2802,5 +2807,8 @@ mod tests {
         assert_eq!(nearest_rank_quantile_u64(&vals, 0.50), 50);
         assert_eq!(nearest_rank_quantile_u64(&vals, 0.95), 95);
         assert_eq!(nearest_rank_quantile_u64(&vals, 0.99), 99);
+        assert_eq!(nearest_rank_quantile_u64(&vals, f64::NAN), u64::MAX);
+        assert_eq!(nearest_rank_quantile_u64(&vals, -0.1), u64::MAX);
+        assert_eq!(nearest_rank_quantile_u64(&vals, 1.5), u64::MAX);
     }
 }

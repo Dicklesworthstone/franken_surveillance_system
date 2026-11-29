@@ -194,21 +194,28 @@ pub(crate) fn decode_continuation_token(token: &str) -> Result<(u64, String), St
     let cursor_hex = parts
         .next()
         .ok_or_else(|| "missing continuation cursor".to_owned())?;
-    if epoch_hex.len() != 16 || checksum_hex.len() != 16 || !cursor_hex.len().is_multiple_of(2) {
+    if epoch_hex.len() != 16
+        || checksum_hex.len() != 16
+        || !cursor_hex.len().is_multiple_of(2)
+        || !epoch_hex.bytes().all(|b| b.is_ascii_hexdigit())
+        || !checksum_hex.bytes().all(|b| b.is_ascii_hexdigit())
+        || !cursor_hex.bytes().all(|b| b.is_ascii_hexdigit())
+    {
         return Err("malformed continuation token fields".to_owned());
+    }
+    let cursor_byte_len = cursor_hex.len() / 2;
+    if cursor_byte_len > MAX_KEY_BYTES {
+        return Err("continuation cursor exceeds key bound".to_owned());
     }
     let epoch =
         u64::from_str_radix(epoch_hex, 16).map_err(|_| "invalid continuation epoch".to_owned())?;
-    let mut bytes = Vec::with_capacity(cursor_hex.len() / 2);
+    let mut bytes = Vec::with_capacity(cursor_byte_len);
     for idx in (0..cursor_hex.len()).step_by(2) {
         let byte = u8::from_str_radix(&cursor_hex[idx..idx + 2], 16)
             .map_err(|_| "invalid continuation hex".to_owned())?;
         bytes.push(byte);
     }
     let cursor = String::from_utf8(bytes).map_err(|_| "non-utf8 continuation cursor".to_owned())?;
-    if cursor.len() > MAX_KEY_BYTES {
-        return Err("continuation cursor exceeds key bound".to_owned());
-    }
     if token_checksum(epoch, &cursor) != checksum_hex {
         return Err("continuation token checksum mismatch".to_owned());
     }
@@ -226,4 +233,33 @@ fn token_checksum(epoch: u64, cursor: &str) -> String {
         "{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
         b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn continuation_token_rejects_non_ascii_signed_hex_and_oversized_cursor() {
+        let valid = encode_continuation_token(7, "obj/key-01");
+        assert_eq!(
+            decode_continuation_token(&valid),
+            Ok((7, "obj/key-01".to_owned()))
+        );
+
+        // Multi-byte UTF-8 bytes in cursor_hex previously panicked on char-boundary slicing.
+        let non_ascii = format!("{TOKEN_PREFIX}0000000000000001:0123456789abcdef:a\u{00e9}a");
+        assert!(decode_continuation_token(&non_ascii).is_err());
+
+        // Signed '+' prefix must not be accepted as valid hexadecimal.
+        let plus_epoch = format!("{TOKEN_PREFIX}+000000000000001:0123456789abcdef:61");
+        assert!(decode_continuation_token(&plus_epoch).is_err());
+        let plus_cursor = format!("{TOKEN_PREFIX}0000000000000001:0123456789abcdef:+1");
+        assert!(decode_continuation_token(&plus_cursor).is_err());
+
+        // Oversized cursor_hex must be rejected before pre-allocating cursor bytes.
+        let huge_hex = "61".repeat(MAX_KEY_BYTES + 1);
+        let oversized = format!("{TOKEN_PREFIX}0000000000000001:0123456789abcdef:{huge_hex}");
+        assert!(decode_continuation_token(&oversized).is_err());
+    }
 }

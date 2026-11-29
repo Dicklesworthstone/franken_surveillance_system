@@ -1395,7 +1395,7 @@ pub fn parse_operator_oracle_fixture(
                 let output_f32_bits: Vec<u32> = tokens[5..]
                     .iter()
                     .map(|hex| {
-                        if hex.len() != 8 {
+                        if hex.len() != 8 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
                             return Err(DifferentialError::MalformedFixture(format!(
                                 "invalid 8-hex f32 bit word '{hex}' in case {case_id}"
                             )));

@@ -808,7 +808,7 @@ impl ActivityGateCheckpoint {
         if count > MAX_ACTIVITY_IDEMPOTENCY_ENTRIES {
             return Err(ActivityGateError::CorruptCheckpoint);
         }
-        let mut idempotency_entries = Vec::with_capacity(count);
+        let mut idempotency_entries = Vec::with_capacity(count.min(dec.remaining() / 74));
         for _ in 0..count {
             let key = dec
                 .u64()
