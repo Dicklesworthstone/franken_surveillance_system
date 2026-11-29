@@ -53,7 +53,7 @@ pub const ERR_AGENT_FOLLOW_ANCHOR_UNKNOWN: &str = "ERR-AGENT-FOLLOW-ANCHOR-UNKNO
 /// Registered error identity: the continuation is not a cursor of this exact follow stream.
 pub const ERR_AGENT_FOLLOW_CONTINUATION: &str = "ERR-AGENT-FOLLOW-CONTINUATION-001";
 /// Payload schema of every follow answer.
-pub const FOLLOW_PAYLOAD_SCHEMA: &str = "fss.agent_meaningful_delta.v1";
+pub const FOLLOW_PAYLOAD_SCHEMA: &str = MeaningfulDelta::SCHEMA;
 /// Views a follow may be requested in.
 pub const FOLLOW_VIEWS: [&str; 2] = ["pulse", "brief"];
 

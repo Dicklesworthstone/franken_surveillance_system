@@ -268,31 +268,9 @@ impl CanonicalDecode for DeltaEventSummary {
 }
 
 fn decode_delta_class(text: &str) -> Result<MeaningfulDeltaClass, ContractError> {
-    match text {
-        "material_state" => Ok(MeaningfulDeltaClass::MaterialState),
-        "hypothesis" => Ok(MeaningfulDeltaClass::Hypothesis),
-        "contradiction" => Ok(MeaningfulDeltaClass::Contradiction),
-        "coverage_loss" => Ok(MeaningfulDeltaClass::CoverageLoss),
-        "coverage_recovery" => Ok(MeaningfulDeltaClass::CoverageRecovery),
-        "sensor_health" => Ok(MeaningfulDeltaClass::SensorHealth),
-        "plan_invalidation" => Ok(MeaningfulDeltaClass::PlanInvalidation),
-        "obligation" => Ok(MeaningfulDeltaClass::Obligation),
-        "effect_uncertainty" => Ok(MeaningfulDeltaClass::EffectUncertainty),
-        "policy_or_authority" => Ok(MeaningfulDeltaClass::PolicyOrAuthority),
-        "budget_pressure" => Ok(MeaningfulDeltaClass::BudgetPressure),
-        "terminal_transition" => Ok(MeaningfulDeltaClass::TerminalTransition),
-        "no_meaningful_change" => Ok(MeaningfulDeltaClass::NoMeaningfulChange),
-        _ => Err(ContractError::InvalidIdentifier),
-    }
+    MeaningfulDeltaClass::parse(text).ok_or(ContractError::InvalidIdentifier)
 }
 
 fn decode_delta_priority(text: &str) -> Result<DeltaPriority, ContractError> {
-    match text {
-        "constitutional" => Ok(DeltaPriority::Constitutional),
-        "critical" => Ok(DeltaPriority::Critical),
-        "high" => Ok(DeltaPriority::High),
-        "normal" => Ok(DeltaPriority::Normal),
-        "low" => Ok(DeltaPriority::Low),
-        _ => Err(ContractError::InvalidIdentifier),
-    }
+    DeltaPriority::parse(text).ok_or(ContractError::InvalidIdentifier)
 }

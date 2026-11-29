@@ -1,6 +1,14 @@
 //! Decision-impact deltas, non-coalescible transitions, and silence certificates.
 
+mod codec;
+
 use std::collections::{BTreeMap, BTreeSet};
+
+pub use codec::{
+    MAX_DELTA_ID_BYTES, MAX_DELTA_ITEM_BYTES, MAX_DELTA_LIST_ITEMS,
+    MAX_MEANINGFUL_DELTA_WIRE_BYTES, MEANINGFUL_DELTA_FORMAT_VERSION, MEANINGFUL_DELTA_WIRE_MAGIC,
+    MeaningfulDeltaCodecError,
+};
 
 use crate::{
     CanonicalEncode, CanonicalEncoder, ContentDigest, ContractBasis, ContractError, KnowledgeCell,
@@ -59,6 +67,27 @@ impl MeaningfulDeltaClass {
         }
     }
 
+    /// Parses a delta class from its stable schema spelling.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "material_state" => Some(Self::MaterialState),
+            "hypothesis" => Some(Self::Hypothesis),
+            "contradiction" => Some(Self::Contradiction),
+            "coverage_loss" => Some(Self::CoverageLoss),
+            "coverage_recovery" => Some(Self::CoverageRecovery),
+            "sensor_health" => Some(Self::SensorHealth),
+            "plan_invalidation" => Some(Self::PlanInvalidation),
+            "obligation" => Some(Self::Obligation),
+            "effect_uncertainty" => Some(Self::EffectUncertainty),
+            "policy_or_authority" => Some(Self::PolicyOrAuthority),
+            "budget_pressure" => Some(Self::BudgetPressure),
+            "terminal_transition" => Some(Self::TerminalTransition),
+            "no_meaningful_change" => Some(Self::NoMeaningfulChange),
+            _ => None,
+        }
+    }
+
     /// Returns true when this class must be delivered without omission or coalescing.
     #[must_use]
     pub const fn is_non_coalescible(self) -> bool {
@@ -106,6 +135,19 @@ impl DeltaPriority {
             Self::High => "high",
             Self::Normal => "normal",
             Self::Low => "low",
+        }
+    }
+
+    /// Parses a delivery priority from its stable schema spelling.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "constitutional" => Some(Self::Constitutional),
+            "critical" => Some(Self::Critical),
+            "high" => Some(Self::High),
+            "normal" => Some(Self::Normal),
+            "low" => Some(Self::Low),
+            _ => None,
         }
     }
 
@@ -223,6 +265,19 @@ pub struct MeaningfulDelta {
 }
 
 impl MeaningfulDelta {
+    /// Registered v1 schema identity (`registries/SCHEMAS.md`, `SCHEMA-AGENT-DELTA-001`).
+    pub const SCHEMA: &'static str = "fss.agent_meaningful_delta.v1";
+    /// Registered superseding v2 schema identity (`registries/SCHEMAS.md`, `SCHEMA-AGENT-DELTA-002`).
+    pub const SCHEMA_V2: &'static str = "fss.agent_meaningful_delta.v2";
+    /// Registered canonical silence-certificate digest domain.
+    pub const SILENCE_CERTIFICATE_DIGEST_DOMAIN: &'static str = "fss.agent_silence_certificate.v1";
+
+    /// A meaningful delta is follow/continuity state and never grants effect authority.
+    #[must_use]
+    pub const fn grants_effect_authority(&self) -> bool {
+        false
+    }
+
     /// Validates non-coalescing clamps, evidence obligations, and anchor continuity.
     pub fn validate(&self) -> Result<(), ContractError> {
         if self.delta_id.is_empty()

@@ -19,9 +19,9 @@ use std::error::Error;
 const SCHEMAS_MD: &str = include_str!("../../../registries/SCHEMAS.md");
 const DIGEST_DOMAINS_MD: &str = include_str!("../../../registries/DIGEST_DOMAINS.md");
 
-/// The ten rows this artifact anchors:
+/// The twelve rows this artifact anchors:
 /// (row id, schema name, file, authority, distinctive compat-rule text).
-const NORMATIVE_SCHEMA_ROWS: [(&str, &str, &str, &str, &str); 10] = [
+const NORMATIVE_SCHEMA_ROWS: [(&str, &str, &str, &str, &str); 12] = [
     (
         "SCHEMA-SENSOR-CAPSULE-001",
         "fss.sensor_capsule.v1",
@@ -91,6 +91,20 @@ const NORMATIVE_SCHEMA_ROWS: [(&str, &str, &str, &str, &str); 10] = [
         "schemas/calibration_certificate.v1.json",
         "authority",
         "generation immutable; invalidation creates new state",
+    ),
+    (
+        "SCHEMA-AGENT-DELTA-001",
+        "fss.agent_meaningful_delta.v1",
+        "schemas/agent_meaningful_delta.v1.json",
+        "follow/continuity",
+        "terminal, contradiction, coverage, plan-invalidation, and effect-uncertainty deltas cannot be coalesced away",
+    ),
+    (
+        "SCHEMA-AGENT-DELTA-002",
+        "fss.agent_meaningful_delta.v2",
+        "schemas/agent_meaningful_delta.v2.json",
+        "follow/continuity",
+        "terminal, contradiction, coverage, plan-invalidation, and effect-uncertainty deltas cannot be coalesced away",
     ),
 ];
 
@@ -184,6 +198,18 @@ fn rust_owner_types_declare_matching_schema_consts() {
     assert_eq!(
         fss_core::CalibrationCertificateV1::SCHEMA,
         "fss.calibration_certificate.v1"
+    );
+    assert_eq!(
+        fss_core::MeaningfulDelta::SCHEMA,
+        "fss.agent_meaningful_delta.v1"
+    );
+    assert_eq!(
+        fss_core::MeaningfulDelta::SCHEMA_V2,
+        "fss.agent_meaningful_delta.v2"
+    );
+    assert_eq!(
+        fss_core::KnowledgeCell::SCHEMA,
+        "fss.agent_knowledge_cell.v1"
     );
 }
 

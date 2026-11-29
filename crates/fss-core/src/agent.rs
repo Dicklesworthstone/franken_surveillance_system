@@ -4,9 +4,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use crate::{
-    BudgetVector, CanonicalEncode, CanonicalEncoder, Completeness, ContentDigest, ContractError,
-    Generation, HandoffId, HypothesisDisposition, KnowledgeState, LedgerAnchor, MissionId,
-    ObligationId, PrincipalId, PrivacyGeneration, ProvenanceClass, SessionId, TimestampNs,
+    BudgetVector, CanonicalDecode, CanonicalDecoder, CanonicalEncode, CanonicalEncoder,
+    Completeness, ContentDigest, ContractError, Generation, HandoffId, HypothesisDisposition,
+    KnowledgeState, LedgerAnchor, MissionId, ObligationId, PrincipalId, PrivacyGeneration,
+    ProvenanceClass, SessionId, TimestampNs,
 };
 
 /// Exact semantic universe used to interpret an agent request or response.
@@ -184,6 +185,15 @@ impl RedactionReason {
             Self::CapabilityProjection => "capability_projection",
         }
     }
+
+    /// Parses a redaction reason from its stable schema spelling.
+    pub fn from_name(name: &str) -> Result<Self, ContractError> {
+        match name {
+            "privacy_projection" => Ok(Self::PrivacyProjection),
+            "capability_projection" => Ok(Self::CapabilityProjection),
+            _ => Err(ContractError::InvalidIdentifier),
+        }
+    }
 }
 
 /// Explicit typed marker naming the projection that withholds a `redacted` proposition.
@@ -199,6 +209,17 @@ impl CanonicalEncode for RedactionMarker {
     fn encode_canonical(&self, encoder: &mut CanonicalEncoder) {
         encoder.text(self.reason.as_str());
         encoder.text(self.privacy_generation.as_str());
+    }
+}
+
+impl CanonicalDecode for RedactionMarker {
+    fn decode_canonical(decoder: &mut CanonicalDecoder<'_>) -> Result<Self, ContractError> {
+        let reason = RedactionReason::from_name(decoder.text()?)?;
+        let privacy_generation = PrivacyGeneration::parse(decoder.text()?.to_owned())?;
+        Ok(Self {
+            reason,
+            privacy_generation,
+        })
     }
 }
 
@@ -262,6 +283,26 @@ impl CanonicalEncode for StaleBasis {
     }
 }
 
+impl CanonicalDecode for StaleBasis {
+    fn decode_canonical(decoder: &mut CanonicalDecoder<'_>) -> Result<Self, ContractError> {
+        let basis = match decoder.u8()? {
+            1 => {
+                let valid_at = Box::new(LedgerAnchor::decode_canonical(decoder)?);
+                let current = Box::new(LedgerAnchor::decode_canonical(decoder)?);
+                Self::OlderAnchor { valid_at, current }
+            }
+            2 => {
+                let valid_at = Generation(decoder.u64()?);
+                let current = Generation(decoder.u64()?);
+                Self::OlderGeneration { valid_at, current }
+            }
+            tag => return Err(ContractError::UnknownEntryTag(tag)),
+        };
+        basis.validate()?;
+        Ok(basis)
+    }
+}
+
 /// One outcome branch kept open while a consequential external outcome is unresolved.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum ReconciliationBranch {
@@ -281,6 +322,16 @@ impl ReconciliationBranch {
             Self::Occurred => "occurred",
             Self::NotOccurred => "not_occurred",
             Self::PartiallyOccurred => "partially_occurred",
+        }
+    }
+
+    /// Parses a reconciliation branch from its stable schema spelling.
+    pub fn from_name(name: &str) -> Result<Self, ContractError> {
+        match name {
+            "occurred" => Ok(Self::Occurred),
+            "not_occurred" => Ok(Self::NotOccurred),
+            "partially_occurred" => Ok(Self::PartiallyOccurred),
+            _ => Err(ContractError::InvalidIdentifier),
         }
     }
 }
@@ -334,6 +385,33 @@ impl CanonicalEncode for ReconciliationBasis {
     }
 }
 
+impl CanonicalDecode for ReconciliationBasis {
+    fn decode_canonical(decoder: &mut CanonicalDecoder<'_>) -> Result<Self, ContractError> {
+        let unresolved_outcome_root = decoder.digest()?;
+        let raw_count = decoder.u64()?;
+        let count = usize::try_from(raw_count).map_err(|_| ContractError::CountBoundExceeded)?;
+        if !(2..=3).contains(&count) {
+            return Err(ContractError::ReconciliationBranchesIncomplete);
+        }
+        let mut branches = BTreeSet::new();
+        let mut prev: Option<ReconciliationBranch> = None;
+        for _ in 0..count {
+            let branch = ReconciliationBranch::from_name(decoder.text()?)?;
+            if prev.is_some_and(|p| p >= branch) {
+                return Err(ContractError::NonCanonicalOrdering);
+            }
+            prev = Some(branch);
+            branches.insert(branch);
+        }
+        let basis = Self {
+            unresolved_outcome_root,
+            branches,
+        };
+        basis.validate()?;
+        Ok(basis)
+    }
+}
+
 /// Typed reason an `unknown` proposition (KSTATE-003) is unknown.
 ///
 /// Optional on an `unknown` cell; when present it names why the authorized evidence acquired so
@@ -372,6 +450,26 @@ impl UnknownReason {
             Self::ContinuityGapBeforeCapsule => "continuity_gap_before_capsule",
             Self::StaleWithoutObservedBasis => "stale_without_observed_basis",
             Self::RedactionContextNotSupplied => "redaction_context_not_supplied",
+        }
+    }
+
+    /// Parses an unknown reason from its stable wire code.
+    pub fn from_code(code: u8) -> Result<Self, ContractError> {
+        match code {
+            1 => Ok(Self::ContinuityGapBeforeCapsule),
+            2 => Ok(Self::StaleWithoutObservedBasis),
+            3 => Ok(Self::RedactionContextNotSupplied),
+            other => Err(ContractError::UnknownEntryTag(other)),
+        }
+    }
+
+    /// Parses an unknown reason from its stable schema spelling.
+    pub fn from_name(name: &str) -> Result<Self, ContractError> {
+        match name {
+            "continuity_gap_before_capsule" => Ok(Self::ContinuityGapBeforeCapsule),
+            "stale_without_observed_basis" => Ok(Self::StaleWithoutObservedBasis),
+            "redaction_context_not_supplied" => Ok(Self::RedactionContextNotSupplied),
+            _ => Err(ContractError::InvalidIdentifier),
         }
     }
 }
@@ -431,6 +529,20 @@ impl CanonicalEncode for KnowledgeStateBasis {
                 encoder.u8(reason.code());
             }
         }
+    }
+}
+
+impl CanonicalDecode for KnowledgeStateBasis {
+    fn decode_canonical(decoder: &mut CanonicalDecoder<'_>) -> Result<Self, ContractError> {
+        let basis = match decoder.u8()? {
+            1 => Self::Redaction(RedactionMarker::decode_canonical(decoder)?),
+            2 => Self::Stale(StaleBasis::decode_canonical(decoder)?),
+            3 => Self::Reconciliation(ReconciliationBasis::decode_canonical(decoder)?),
+            4 => Self::Unknown(UnknownReason::from_code(decoder.u8()?)?),
+            tag => return Err(ContractError::UnknownEntryTag(tag)),
+        };
+        basis.validate()?;
+        Ok(basis)
     }
 }
 
@@ -606,6 +718,14 @@ impl CanonicalEncode for EvidenceReference {
     }
 }
 
+impl CanonicalDecode for EvidenceReference {
+    fn decode_canonical(decoder: &mut CanonicalDecoder<'_>) -> Result<Self, ContractError> {
+        let digest = decoder.digest()?;
+        let origin = EvidenceOrigin::from_code(decoder.u8()?)?;
+        Ok(Self { digest, origin })
+    }
+}
+
 /// One proposition with orthogonal epistemic, provenance, and hypothesis states.
 ///
 /// `Debug` is implemented by hand so that a `redacted` cell never prints its statement.
@@ -652,6 +772,9 @@ pub struct KnowledgeCell {
 }
 
 impl KnowledgeCell {
+    /// Registered schema identity (`registries/SCHEMAS.md`, `SCHEMA-AGENT-CELL-001`).
+    pub const SCHEMA: &'static str = "fss.agent_knowledge_cell.v1";
+
     /// Constructs a new [`KnowledgeCell`] after validating all invariants.
     pub fn new(params: KnowledgeCellParams) -> Result<Self, ContractError> {
         let cell = Self {
@@ -1143,6 +1266,79 @@ impl CanonicalEncode for KnowledgeCell {
             }
             None => encoder.bool(false),
         }
+    }
+}
+
+impl CanonicalDecode for KnowledgeCell {
+    fn decode_canonical(decoder: &mut CanonicalDecoder<'_>) -> Result<Self, ContractError> {
+        const MAX_CELL_LIST: usize = 4096;
+        let claim_id = decoder.text()?.to_owned();
+        let statement = decoder.text()?.to_owned();
+        let knowledge_state = KnowledgeState::from_name(decoder.text()?)?;
+        let provenance = ProvenanceClass::from_code(decoder.u8()?)?;
+        let hypothesis = if decoder.bool()? {
+            Some(hypothesis_from_code(decoder.u8()?)?)
+        } else {
+            None
+        };
+        let ev_count =
+            usize::try_from(decoder.u64()?).map_err(|_| ContractError::CountBoundExceeded)?;
+        if ev_count > MAX_CELL_LIST || ev_count.saturating_mul(33) > decoder.remaining() {
+            return Err(ContractError::CountBoundExceeded);
+        }
+        let mut evidence = Vec::with_capacity(ev_count);
+        for _ in 0..ev_count {
+            let reference = EvidenceReference::decode_canonical(decoder)?;
+            if evidence
+                .last()
+                .is_some_and(|prev: &EvidenceReference| *prev >= reference)
+            {
+                return Err(ContractError::NonCanonicalOrdering);
+            }
+            evidence.push(reference);
+        }
+        let con_count =
+            usize::try_from(decoder.u64()?).map_err(|_| ContractError::CountBoundExceeded)?;
+        if con_count > MAX_CELL_LIST || con_count.saturating_mul(32) > decoder.remaining() {
+            return Err(ContractError::CountBoundExceeded);
+        }
+        let mut contradictions = Vec::with_capacity(con_count);
+        for _ in 0..con_count {
+            let digest = decoder.digest()?;
+            if contradictions
+                .last()
+                .is_some_and(|prev: &ContentDigest| *prev >= digest)
+            {
+                return Err(ContractError::NonCanonicalOrdering);
+            }
+            contradictions.push(digest);
+        }
+        let valid_until = if decoder.bool()? {
+            Some(TimestampNs::decode_canonical(decoder)?)
+        } else {
+            None
+        };
+        let state_basis = if decoder.bool()? {
+            Some(KnowledgeStateBasis::decode_canonical(decoder)?)
+        } else {
+            None
+        };
+        let cell = Self {
+            claim_id,
+            statement,
+            knowledge_state,
+            provenance,
+            hypothesis,
+            evidence,
+            contradictions,
+            valid_until,
+            state_basis,
+        };
+        if cell.withholds_statement() && cell.statement != REDACTED_STATEMENT_MARKER {
+            return Err(ContractError::NonCanonicalOrdering);
+        }
+        cell.validate()?;
+        Ok(cell)
     }
 }
 
@@ -1832,6 +2028,18 @@ fn hypothesis_code(value: HypothesisDisposition) -> u8 {
         HypothesisDisposition::Refuted => 4,
         HypothesisDisposition::Resolved => 5,
         HypothesisDisposition::Superseded => 6,
+    }
+}
+
+fn hypothesis_from_code(code: u8) -> Result<HypothesisDisposition, ContractError> {
+    match code {
+        1 => Ok(HypothesisDisposition::Live),
+        2 => Ok(HypothesisDisposition::Supported),
+        3 => Ok(HypothesisDisposition::Disfavored),
+        4 => Ok(HypothesisDisposition::Refuted),
+        5 => Ok(HypothesisDisposition::Resolved),
+        6 => Ok(HypothesisDisposition::Superseded),
+        other => Err(ContractError::UnknownEntryTag(other)),
     }
 }
 

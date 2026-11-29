@@ -199,7 +199,11 @@ pub use decision_card_v1::{
     MAX_DECISION_CARD_WIRE_BYTES, MAX_DECISION_EVIDENCE_IDS, MAX_DECISION_LABEL_LEN,
     MAX_DECISION_REASON_LEN, MAX_HARD_CONSTRAINTS, MAX_REJECTION_REASONS_PER_ALT,
 };
-pub use delta::{DeltaPriority, MeaningfulDelta, MeaningfulDeltaClass, SilenceCertificate};
+pub use delta::{
+    DeltaPriority, MAX_DELTA_ID_BYTES, MAX_DELTA_ITEM_BYTES, MAX_DELTA_LIST_ITEMS,
+    MAX_MEANINGFUL_DELTA_WIRE_BYTES, MEANINGFUL_DELTA_FORMAT_VERSION, MEANINGFUL_DELTA_WIRE_MAGIC,
+    MeaningfulDelta, MeaningfulDeltaClass, MeaningfulDeltaCodecError, SilenceCertificate,
+};
 pub use digest::{ContentDigest, DigestAlgorithm, Sha256Hasher, sha256};
 pub use durable::{
     CANONICAL_DURABLE_MAGIC, CANONICAL_DURABLE_VERSION_1, ChecksumPlacement, ChecksumScope,
