@@ -168,8 +168,8 @@ impl RegionRunReceipt {
                 "requestedAt.earliestNs exceeds i64::MAX".to_owned(),
             )
         })?;
-        let latest_u64 = self.finalized_at.0.max(self.requested_at.0);
-        let latest_ns = i64::try_from(latest_u64).map_err(|_| {
+        let latest_raw = self.finalized_at.0.max(self.requested_at.0);
+        let latest_ns = i64::try_from(latest_raw).map_err(|_| {
             CancellationDrainCertificateError::MalformedPayload(
                 "requestedAt.latestNs exceeds i64::MAX".to_owned(),
             )

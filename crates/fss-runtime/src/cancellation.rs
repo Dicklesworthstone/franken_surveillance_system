@@ -142,11 +142,22 @@ impl CancellationLifecycle {
             let abandoned: Vec<String> = self.outstanding.iter().cloned().collect();
             self.finalized_children = Some((completed, abandoned));
         }
+        let sample_ts = now_ns
+            .or_else(|| {
+                self.potential_samples
+                    .last()
+                    .and_then(|s| u64::try_from(s.time_ns).ok())
+            })
+            .or(self.drain_start_ns)
+            .or(self.requested_at_ns);
         if let Some(ts) = now_ns {
             self.finalized_at_ns = Some(ts);
+        }
+        if let Some(ts) = sample_ts {
             let regime = match outcome {
                 CancelOutcome::Indeterminate { .. } => "deadline_exceeded",
-                _ => "quiescent",
+                CancelOutcome::Failed { .. } => "failed",
+                CancelOutcome::Completed | CancelOutcome::Cancelled => "quiescent",
             };
             self.record_potential_sample(ts, regime);
         }

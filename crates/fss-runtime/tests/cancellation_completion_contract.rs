@@ -285,6 +285,12 @@ fn cancellation_lifecycle_emits_sealed_schema_cancel_drain_001_certificates() ->
         vec!["flush-w2".to_owned(), "ingest-w1".to_owned()]
     );
     assert!(clean_cert.abandoned_children.is_empty());
+    let final_sample = clean_cert
+        .potential_samples
+        .last()
+        .ok_or("clean drain must emit terminal quiescent potential sample")?;
+    assert_eq!(final_sample.value, 0.0);
+    assert_eq!(final_sample.regime, "quiescent");
     clean_cert.verify_self_digest()?;
     let wire = clean_cert.to_canonical_bytes()?;
     let json = clean_cert.to_canonical_json()?;

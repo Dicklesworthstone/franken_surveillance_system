@@ -17,7 +17,7 @@ use std::fmt::{self, Write as _};
 
 use crate::canonical::{CanonicalDecode, CanonicalDecoder, CanonicalEncode, CanonicalEncoder};
 use crate::contract::{ContractError, RecoveryClass};
-use crate::decision_card_v1::EvidenceAnchorRecordV1;
+use crate::decision_card_v1::{DecisionCardError, EvidenceAnchorRecordV1};
 use crate::digest::{ContentDigest, Sha256Hasher};
 use crate::json_input::{self, Value};
 
@@ -663,6 +663,15 @@ impl CancellationDrainCertificateV1 {
                 "lastAuthorityAnchor drifted across replay/re-attestation".to_owned(),
             ));
         }
+        if self.requested_at != prior.requested_at
+            || self.reason_chain != prior.reason_chain
+            || self.potential_samples != prior.potential_samples
+        {
+            return Err(CancellationDrainCertificateError::CompatibilityViolation(
+                "requestedAt, reasonChain, or potentialSamples drifted across replay/re-attestation"
+                    .to_owned(),
+            ));
+        }
         if self.certificate_digest != prior.certificate_digest {
             return Err(CancellationDrainCertificateError::CompatibilityViolation(
                 "certificateDigest drifted across replay/re-attestation".to_owned(),
@@ -899,11 +908,16 @@ impl CancellationDrainCertificateV1 {
         })?;
         let last_authority_anchor = match anchor_val {
             Value::Null => None,
-            other => Some(EvidenceAnchorRecordV1::from_json_value(other).map_err(|e| {
-                CancellationDrainCertificateError::MalformedPayload(format!(
-                    "lastAuthorityAnchor invalid: {e}"
-                ))
-            })?),
+            other => Some(
+                EvidenceAnchorRecordV1::from_json_value(other).map_err(|e| match e {
+                    DecisionCardError::SchemaMismatch { expected, observed } => {
+                        CancellationDrainCertificateError::SchemaMismatch { expected, observed }
+                    }
+                    other_err => CancellationDrainCertificateError::MalformedPayload(format!(
+                        "lastAuthorityAnchor invalid: {other_err}"
+                    )),
+                })?,
+            ),
         };
 
         let outcome_str = req_str(obj, "terminalOutcome")?;

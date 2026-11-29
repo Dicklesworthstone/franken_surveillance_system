@@ -350,7 +350,7 @@ fn cancel_drain_cert_v1_enforces_honesty_and_outcome_effect_preservation() -> Te
     // Mutating ANY protected identity or silently dropping outcomes/effects across replay MUST
     // fail closed with ERR-QUIESCENCE-001 and RecoveryClass::RebaseRequired.
     type CertMutator = fn(&mut CancellationDrainCertificateV1);
-    let drifts: [(&str, CertMutator); 8] = [
+    let drifts: [(&str, CertMutator); 11] = [
         ("region_id", |c| c.region_id = "region:other".to_owned()),
         ("request_id", |c| c.request_id = "req:other".to_owned()),
         ("terminal_outcome", |c| {
@@ -367,6 +367,15 @@ fn cancel_drain_cert_v1_enforces_honesty_and_outcome_effect_preservation() -> Te
         }),
         ("last_authority_anchor", |c| {
             c.last_authority_anchor = None;
+        }),
+        ("requested_at", |c| {
+            c.requested_at.latest_ns += 1;
+        }),
+        ("reason_chain", |c| {
+            c.reason_chain.push("extra_reason".to_owned());
+        }),
+        ("potential_samples", |c| {
+            c.potential_samples.clear();
         }),
         ("certificate_digest", |c| {
             c.certificate_digest = ContentDigest::sha256(b"other:cert:digest").to_text();
@@ -418,6 +427,20 @@ fn cancel_drain_cert_v1_rejects_hostile_json_missing_fields_and_invalid_bounds()
             observed: "fss.cancellation_drain_certificate.v2".to_owned(),
         })
     );
+
+    let bad_anchor_schema = valid_json.replace("fss.evidence_anchor.v1", "fss.evidence_anchor.v2");
+    assert_ne!(bad_anchor_schema, valid_json);
+    let anchor_err = CancellationDrainCertificateV1::from_json(&bad_anchor_schema)
+        .err()
+        .ok_or("unsupported embedded anchor schema must fail")?;
+    assert_eq!(
+        anchor_err,
+        CancellationDrainCertificateError::SchemaMismatch {
+            expected: EvidenceAnchorRecordV1::SCHEMA,
+            observed: "fss.evidence_anchor.v2".to_owned(),
+        }
+    );
+    assert_eq!(anchor_err.error_id(), "ERR-SCHEMA-UNSUPPORTED-001");
 
     // 2. Unknown property (`additionalProperties: false`) on root & all nested objects.
     for (needle, replacement) in [
