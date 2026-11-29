@@ -976,6 +976,7 @@
     "crates/fss-core/src/event.rs": "ambiguous",
     "crates/fss-core/src/event_store.rs": "authority",
     "crates/fss-core/src/evidence.rs": "authority",
+    "crates/fss-core/src/evidence_bundle.rs": "authority",
     "crates/fss-core/src/evidence/append.rs": "support",
     "crates/fss-core/src/evidence/append/tests.rs": "support",
     "crates/fss-core/src/experiment.rs": "cognition",

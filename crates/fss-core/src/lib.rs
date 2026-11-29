@@ -42,6 +42,7 @@ pub mod effect;
 pub mod event;
 pub mod event_store;
 mod evidence;
+pub mod evidence_bundle;
 pub mod experiment;
 pub mod familiarity;
 pub mod graph_witness;
@@ -250,6 +251,13 @@ pub use evidence::{
     EvidenceDeltaBatch, LedgerAnchor, LedgerAppendGuard, LedgerSnapshot, LedgerSnapshotRetention,
     ObjectRevision, PreparedLedgerAppend, ReferenceLedger, ResumeLedgerAppendError, SensorCapsule,
     SensorSourceBytesSpec,
+};
+pub use evidence_bundle::{
+    EVIDENCE_BUNDLE_FORMAT_VERSION, EVIDENCE_BUNDLE_WIRE_MAGIC, EvidenceBundleEnvironmentV1,
+    EvidenceBundleError, EvidenceBundleObjectV1, EvidenceBundleReplayV1,
+    EvidenceBundleRetentionStateV1, EvidenceBundleV1, MAX_EVIDENCE_BUNDLE_COMMAND_ARGS,
+    MAX_EVIDENCE_BUNDLE_ID_BYTES, MAX_EVIDENCE_BUNDLE_OBJECTS, MAX_EVIDENCE_BUNDLE_ROLE_BYTES,
+    MAX_EVIDENCE_BUNDLE_URI_BYTES, MAX_EVIDENCE_BUNDLE_WIRE_BYTES,
 };
 pub use graph_witness::{
     GRAPH_WITNESS_FORMAT_VERSION, GRAPH_WITNESS_WIRE_MAGIC, GraphAlgorithmWitness,

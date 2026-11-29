@@ -277,6 +277,7 @@ fn rust_owner_types_declare_matching_schema_consts() {
         fss_core::TransferManifestV1::SCHEMA,
         "fss.transfer_manifest.v1"
     );
+    assert_eq!(fss_core::EvidenceBundleV1::SCHEMA, "fss.evidence_bundle.v1");
 }
 
 #[test]
@@ -345,5 +346,13 @@ fn digest_domains_are_registered_where_present() {
     assert!(
         DIGEST_DOMAINS_MD.contains("SCHEMA-DOMAIN-TRANSFER-MANIFEST-001"),
         "transfer manifest domain row id missing"
+    );
+    assert!(
+        DIGEST_DOMAINS_MD.contains("`fss.evidence_bundle.record.v1`"),
+        "evidence bundle digest domain unregistered"
+    );
+    assert!(
+        DIGEST_DOMAINS_MD.contains("SCHEMA-DOMAIN-EVIDENCE-BUNDLE-001"),
+        "evidence bundle domain row id missing"
     );
 }

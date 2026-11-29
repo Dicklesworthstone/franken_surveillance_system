@@ -21,7 +21,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use fss_core::{
     CanonicalDecode, CanonicalDecoder, CanonicalEncode, CanonicalEncoder, ContentDigest,
-    ContractError, Generation, TimestampNs,
+    ContractError, EvidenceBundleEnvironmentV1, EvidenceBundleError, EvidenceBundleObjectV1,
+    EvidenceBundleReplayV1, EvidenceBundleRetentionStateV1, EvidenceBundleV1, Generation,
+    TimestampNs,
 };
 
 use crate::ObjectManifest;
@@ -299,6 +301,113 @@ impl IncidentRetrievalReceipt {
     #[must_use]
     pub fn verify_digest(&self) -> bool {
         self.receipt_digest == self.computed_digest()
+    }
+
+    /// Projects a verified, complete remote [`IncidentRetrievalReceipt`] into a canonical
+    /// `fss-core` `SCHEMA-EVIDENCE-BUNDLE-001` (`fss.evidence_bundle.v1`) proof bundle.
+    ///
+    /// Fails closed unless:
+    /// - `self.verify_digest()` passes (tamper-evident receipt integrity),
+    /// - `self.status == IncidentRetrievalStatus::VerifiedRetrievableComplete` (incomplete,
+    ///   unauthorized, corrupt, or indeterminate retrieval receipts can NEVER mint a proof bundle),
+    /// - `!self.read_local_source` (independent archive verification invariant), and
+    /// - `object_sizes` is an exact 1-to-1 bijection with `self.verified_objects` whose checked
+    ///   sum equals `self.verified_bytes` (and any `uri_hints` keys belong to `self.verified_objects`).
+    pub fn to_evidence_bundle_v1(
+        &self,
+        bundle_id: impl Into<String>,
+        object_sizes: &BTreeMap<ContentDigest, u64>,
+        uri_hints: Option<&BTreeMap<ContentDigest, String>>,
+        environment: EvidenceBundleEnvironmentV1,
+        replay: EvidenceBundleReplayV1,
+    ) -> Result<EvidenceBundleV1, EvidenceBundleError> {
+        if !self.verify_digest() {
+            return Err(EvidenceBundleError::ChecksumMismatch);
+        }
+        if self.status != IncidentRetrievalStatus::VerifiedRetrievableComplete {
+            return Err(EvidenceBundleError::ReplayIntegrityViolation(format!(
+                "cannot export EvidenceBundleV1 from non-complete incident retrieval status '{}'",
+                self.status.as_str()
+            )));
+        }
+        if self.read_local_source {
+            return Err(EvidenceBundleError::ReplayIntegrityViolation(
+                "incident retrieval receipt illegally read local source".to_owned(),
+            ));
+        }
+        if self.verified_objects.is_empty() || object_sizes.len() != self.verified_objects.len() {
+            return Err(EvidenceBundleError::ReplayIntegrityViolation(format!(
+                "object_sizes count ({}) != verified_objects count ({})",
+                object_sizes.len(),
+                self.verified_objects.len()
+            )));
+        }
+        let verified_set: BTreeSet<ContentDigest> = self.verified_objects.iter().copied().collect();
+        if verified_set.len() != self.verified_objects.len() {
+            return Err(EvidenceBundleError::MalformedPayload(
+                "duplicate digests in IncidentRetrievalReceipt.verified_objects".to_owned(),
+            ));
+        }
+        if !verified_set.contains(&self.incident_root) {
+            return Err(EvidenceBundleError::ReplayIntegrityViolation(
+                "IncidentRetrievalReceipt.verified_objects does not include incident_root"
+                    .to_owned(),
+            ));
+        }
+        if let Some(hints) = uri_hints {
+            for digest in hints.keys() {
+                if !verified_set.contains(digest) {
+                    return Err(EvidenceBundleError::MalformedPayload(format!(
+                        "uri_hints references undeclared object '{digest}'"
+                    )));
+                }
+            }
+        }
+
+        let mut objects = Vec::with_capacity(self.verified_objects.len());
+        let mut total_bytes: u64 = 0;
+        for &digest in &self.verified_objects {
+            let Some(&size_bytes) = object_sizes.get(&digest) else {
+                return Err(EvidenceBundleError::ReplayIntegrityViolation(format!(
+                    "missing size_bytes for verified object '{digest}'"
+                )));
+            };
+            total_bytes = total_bytes.checked_add(size_bytes).ok_or_else(|| {
+                EvidenceBundleError::ReplayIntegrityViolation(
+                    "sum of verified object sizes overflows u64".to_owned(),
+                )
+            })?;
+            let role = if digest == self.incident_root {
+                "incident_root".to_owned()
+            } else {
+                "verified_object".to_owned()
+            };
+            let uri_hint = uri_hints.and_then(|m| m.get(&digest).cloned());
+            objects.push(EvidenceBundleObjectV1 {
+                digest,
+                role,
+                size_bytes,
+                retention_state: EvidenceBundleRetentionStateV1::Remote,
+                uri_hint,
+            });
+        }
+        if total_bytes != self.verified_bytes {
+            return Err(EvidenceBundleError::ReplayIntegrityViolation(format!(
+                "sum of object_sizes ({total_bytes}) != receipt.verified_bytes ({})",
+                self.verified_bytes
+            )));
+        }
+
+        let bundle = EvidenceBundleV1 {
+            bundle_id: bundle_id.into(),
+            created_at_ns: self.verified_at_ns.0,
+            event_root: self.incident_root,
+            objects,
+            environment,
+            replay,
+        };
+        bundle.validate()?;
+        Ok(bundle)
     }
 }
 
