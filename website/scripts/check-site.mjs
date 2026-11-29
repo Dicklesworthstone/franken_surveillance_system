@@ -244,7 +244,16 @@ try {
     assert.equal(status, 200, url);
   }
   assert.equal(scene.cameras.length, 5, "five cameras");
-  pass(`${media.length} pictures and ${scene.cameras.length} films are served.`);
+  // A browser that does not take the SVG icon asks for /favicon.ico, and a phone saving the page to
+  // its home screen takes the apple-touch-icon. Both carry the mark.
+  const touchIcon = await page.evaluate(() => document.querySelector('link[rel="apple-touch-icon"]')?.getAttribute("href"));
+  assert.ok(touchIcon, "the page names an apple-touch-icon");
+  for (const [url, type] of [["/favicon.ico", /icon/], [touchIcon, /^image\/png/]]) {
+    const response = await page.request.get(absolute(url));
+    assert.equal(response.status(), 200, url);
+    assert.match(response.headers()["content-type"] ?? "", type, url);
+  }
+  pass(`${media.length} pictures and ${scene.cameras.length} films are served, and so are the favicon and the home-screen icon.`);
 
   // Every size a picture is offered in is served, and is as wide as the page tells the browser it is.
   const offered = await page.evaluate(() =>
