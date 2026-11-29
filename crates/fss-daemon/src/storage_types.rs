@@ -21,6 +21,9 @@ use crate::error::DaemonError;
 use crate::manifest::CameraAdapterKind;
 use crate::storage::forward_requests::{ForwardRequestReservation, ForwardRequestStore};
 
+#[cfg(test)]
+mod scrub_tests;
+
 /// Receipt returned after one group-committed storage wave succeeds.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StorageCommitReceipt {
@@ -323,7 +326,7 @@ pub(crate) fn scrub_report_to_ipc_status(report: &PackScrubReport) -> ActiveScru
     }
     if report.total_sealed_packs == 0 {
         ActiveScrubStatus::Idle
-    } else if report.cycle_completed {
+    } else if report.cycle_completed && report.verdict == PackScrubVerdict::Clean {
         ActiveScrubStatus::Completed {
             checked_objects: report.verified_objects,
             anomalies_found: report.findings.len() as u64,

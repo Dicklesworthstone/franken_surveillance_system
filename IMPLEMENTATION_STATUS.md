@@ -5,6 +5,31 @@
 **Current change qualification:** each dated section below states its exact verification boundary. Native passes for one component do not qualify other changes, and prior receipts do not qualify new bytes.
 **Release authority:** repository-owned local qualification (`scripts/qualify.sh`) and retained DSR receipts, not hosted CI
 
+## Scrub failures retain canonical repair obligations — 2026-11-28
+
+Daemon maintenance now performs its bounded integrity observation before retention
+or compaction can fail on a missing or corrupt sealed pack. Each distinct finding
+creates a Pending canonical repair obligation and a self-contained diagnosis
+witness. Stable identities bind site, pack, offset, failure kind and optional
+object digest; repeated observations deduplicate across ticks, restart and
+projection rebuild. A later clean scan does not resolve repair debt or supply a
+repair proof.
+
+Publication uses bounded groups of at most 128 findings, persists each group
+through the existing commit combiner, and propagates admission/publication errors.
+The detected IPC failure is visible before publication is attempted. The doctor
+receipt retains the pre-maintenance historical anchor. A finished frozen cohort
+with unverified newly sealed packs remains Running rather than Completed.
+
+**Verification boundary:** independent source/API review and exact blob/manifest
+hash checks completed. Five repair-debt regressions and one live-sealing IPC
+regression are authored against real storage. The execution host became
+unavailable after pinned Cargo attempts were killed in unchanged dependencies;
+these tests and pinned formatting have not run. Existing maintenance errors remain
+errors after diagnosis, and this change does not implement automatic repair,
+global retention quarantine or physical-media qualification.
+See [storage integrity obligations](docs/STORAGE_INTEGRITY_OBLIGATIONS.md).
+
 ## Native recorded footage supports privacy-screened H3 viewing — 2026-11-28
 
 The existing H3 visual hydrator can now read an exact native daemon import and

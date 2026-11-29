@@ -7,6 +7,7 @@
 
 pub(crate) mod forward_requests;
 mod gop;
+mod integrity;
 mod retention;
 mod snapshot;
 
@@ -674,6 +675,46 @@ impl StorageEngine {
         if cx.is_cancel_requested(tree)? {
             return Err(fss_projection_store::CombinerError::Cancelled.into());
         }
+        // Diagnose and retain repair debt before retention or compaction can fail while
+        // reading a missing/corrupt sealed pack. This is one bounded historical observation,
+        // anchored before any diagnosis/retention commits; it is not a post-compaction audit.
+        let sealed_count = self.pack_store.sealed_pack_ids()?.len();
+        let (scrub_report, scrub_status) = if sealed_count > 0 || force_scrub {
+            let budget = ScrubBudget {
+                max_bytes: self.scrub_budget_bytes.max(1),
+                max_packs: 4,
+                max_objects: 2_048,
+            };
+            let report = self.scrubber.scrub_pass_with_authority(
+                &self.pack_store,
+                cx,
+                tree,
+                budget,
+                now_ns,
+            )?;
+            let status = scrub_report_to_ipc_status(&report);
+            let anchor = self.projection.head_anchor();
+            // Expose the detected failure even if durable diagnosis admission later fails.
+            self.last_scrub_status = status.clone();
+            self.record_scrub_obligations(&report, cx, tree)?;
+            if report.total_sealed_packs > 0 {
+                let _ = self.projection.record_scrub_receipt(DoctorScrubReceipt {
+                    scrubbed_at_ns: report.scrubbed_at_ns,
+                    anchor,
+                    first_seq: 0,
+                    last_seq: anchor.commit_sequence,
+                    verified_objects: report.verified_objects,
+                    verified_packs: report.verified_packs,
+                    verified_fraction_ppm: report.verified_fraction_ppm,
+                    verdict: map_scrub_verdict(report.verdict),
+                });
+            }
+            (Some(report), status)
+        } else {
+            (None, ActiveScrubStatus::Idle)
+        };
+        self.last_scrub_status = scrub_status.clone();
+
         self.synchronize_retired_roots()?;
         self.refresh_retention_pins();
         self.resume_committed_retention_intents()?;
@@ -737,39 +778,6 @@ impl StorageEngine {
         let current = self.retention_plan_candidates()?;
         let pinned_bytes = self.assess_retention_pressure(&current);
 
-        let sealed_count = self.pack_store.sealed_pack_ids()?.len();
-        let (scrub_report, scrub_status) = if sealed_count > 0 || force_scrub {
-            let budget = ScrubBudget {
-                max_bytes: self.scrub_budget_bytes.max(1),
-                max_packs: 4,
-                max_objects: 2_048,
-            };
-            let report = self.scrubber.scrub_pass_with_authority(
-                &self.pack_store,
-                cx,
-                tree,
-                budget,
-                now_ns,
-            )?;
-            let status = scrub_report_to_ipc_status(&report);
-            if report.total_sealed_packs > 0 {
-                let anchor = self.projection.head_anchor();
-                let _ = self.projection.record_scrub_receipt(DoctorScrubReceipt {
-                    scrubbed_at_ns: report.scrubbed_at_ns,
-                    anchor,
-                    first_seq: 0,
-                    last_seq: anchor.commit_sequence,
-                    verified_objects: report.verified_objects,
-                    verified_packs: report.verified_packs,
-                    verified_fraction_ppm: report.verified_fraction_ppm,
-                    verdict: map_scrub_verdict(report.verdict),
-                });
-            }
-            (Some(report), status)
-        } else {
-            (None, ActiveScrubStatus::Idle)
-        };
-        self.last_scrub_status = scrub_status.clone();
 
         Ok(MaintenanceTickReport {
             pressure: self.pressure,
