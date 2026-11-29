@@ -832,16 +832,35 @@ impl BoundCalibrationDependencies {
         dec: &mut CanonicalDecoder<'_>,
     ) -> Result<Self, PrivacyMaskReprojectionError> {
         let intrinsics_digest = decode_opt_digest(dec)?;
-        let intrinsics_generation = if dec.bool()? {
-            Some(CalibrationGeneration::parse(dec.text()?.to_string())?)
+        let has_intr_gen = dec
+            .bool()
+            .map_err(|_| PrivacyMaskReprojectionError::StateTampered {
+                detail: "truncated intrinsics_generation flag in snapshot".to_string(),
+            })?;
+        let intrinsics_generation = if has_intr_gen {
+            let text = dec
+                .text()
+                .map_err(|_| PrivacyMaskReprojectionError::StateTampered {
+                    detail: "truncated intrinsics_generation text in snapshot".to_string(),
+                })?
+                .to_string();
+            Some(CalibrationGeneration::parse(text).map_err(|_| {
+                PrivacyMaskReprojectionError::StateTampered {
+                    detail: "invalid intrinsics_generation in snapshot".to_string(),
+                }
+            })?)
         } else {
             None
         };
-        let len = usize::try_from(dec.u64()?).map_err(|_| {
-            PrivacyMaskReprojectionError::StateTampered {
+        let len_u64 = dec
+            .u64()
+            .map_err(|_| PrivacyMaskReprojectionError::StateTampered {
+                detail: "truncated extrinsics_bindings count in snapshot".to_string(),
+            })?;
+        let len =
+            usize::try_from(len_u64).map_err(|_| PrivacyMaskReprojectionError::StateTampered {
                 detail: "extrinsics_bindings length overflow".to_string(),
-            }
-        })?;
+            })?;
         if len > MAX_EXCLUSION_ZONES {
             return Err(PrivacyMaskReprojectionError::StateTampered {
                 detail: "extrinsics_bindings exceeds MAX_EXCLUSION_ZONES".to_string(),
@@ -849,12 +868,24 @@ impl BoundCalibrationDependencies {
         }
         let mut extrinsics_bindings = Vec::with_capacity(len);
         for _ in 0..len {
-            let src = DeviceId::parse(dec.text()?.to_string()).map_err(|_| {
+            let src_text = dec
+                .text()
+                .map_err(|_| PrivacyMaskReprojectionError::StateTampered {
+                    detail: "truncated source_camera in snapshot".to_string(),
+                })?
+                .to_string();
+            let src = DeviceId::parse(src_text).map_err(|_| {
                 PrivacyMaskReprojectionError::StateTampered {
                     detail: "invalid source_camera in snapshot".to_string(),
                 }
             })?;
-            let dst = DeviceId::parse(dec.text()?.to_string()).map_err(|_| {
+            let dst_text = dec
+                .text()
+                .map_err(|_| PrivacyMaskReprojectionError::StateTampered {
+                    detail: "truncated target_camera in snapshot".to_string(),
+                })?
+                .to_string();
+            let dst = DeviceId::parse(dst_text).map_err(|_| {
                 PrivacyMaskReprojectionError::StateTampered {
                     detail: "invalid target_camera in snapshot".to_string(),
                 }
@@ -864,8 +895,22 @@ impl BoundCalibrationDependencies {
                     detail: format!("invalid pair in snapshot: {e}"),
                 }
             })?;
-            let digest = dec.digest()?;
-            let cal_gen = CalibrationGeneration::parse(dec.text()?.to_string())?;
+            let digest = dec
+                .digest()
+                .map_err(|_| PrivacyMaskReprojectionError::StateTampered {
+                    detail: "truncated extrinsics digest in snapshot".to_string(),
+                })?;
+            let cal_gen_text = dec
+                .text()
+                .map_err(|_| PrivacyMaskReprojectionError::StateTampered {
+                    detail: "truncated extrinsics calibration_generation in snapshot".to_string(),
+                })?
+                .to_string();
+            let cal_gen = CalibrationGeneration::parse(cal_gen_text).map_err(|_| {
+                PrivacyMaskReprojectionError::StateTampered {
+                    detail: "invalid extrinsics calibration_generation in snapshot".to_string(),
+                }
+            })?;
             extrinsics_bindings.push((pair, digest, cal_gen));
         }
         Ok(Self {
@@ -1180,6 +1225,9 @@ pub struct PreparedMaskReprojection {
     pub preview: Box<ReprojectionPreview>,
     /// True if committing this plan narrows/relaxes an active fail-closed or wider mask.
     pub relaxes_existing_mask: bool,
+    /// True if committing this plan escalates to full-frame redaction or strictly widens an
+    /// existing active mask (safety-increasing transitions remain allowed under `Critical` pressure).
+    pub safety_widening_or_escalation: bool,
 }
 
 /// Phase-1 prepared safe rollback token bound to [`EffectCoordinator`].
@@ -1627,6 +1675,11 @@ impl PrivacyMaskReprojectionAuthority {
                             detail: "enforced snapshot missing mask_generation".to_string(),
                         });
                     };
+                    validate_mask_generation(&mask_generation).map_err(|_| {
+                        PrivacyMaskReprojectionError::StateTampered {
+                            detail: "enforced snapshot invalid mask_generation".to_string(),
+                        }
+                    })?;
                     let (Some(pbytes), Some(pdigest)) = (entry.policy_bytes, entry.policy_digest)
                     else {
                         return Err(PrivacyMaskReprojectionError::StateTampered {
@@ -1646,10 +1699,22 @@ impl PrivacyMaskReprojectionAuthority {
                     };
                     let res = policy.resolution();
                     let frame_pixels = u64::from(res[0]) * u64::from(res[1]);
-                    let enforced_masked_pixels = entry.enforced_masked_pixels.min(frame_pixels);
-                    let nominal_masked_pixels =
-                        entry.nominal_masked_pixels.min(enforced_masked_pixels);
-                    let enforced_ppm = compute_ppm(enforced_masked_pixels, frame_pixels);
+                    let policy_rects: Vec<[u32; 4]> = policy
+                        .regions()
+                        .iter()
+                        .map(|r| [r.x(), r.y(), r.width(), r.height()])
+                        .collect();
+                    let actual_enforced = union_rect_area(&policy_rects);
+                    if actual_enforced != entry.enforced_masked_pixels
+                        || entry.nominal_masked_pixels > actual_enforced
+                    {
+                        return Err(PrivacyMaskReprojectionError::StateTampered {
+                            detail:
+                                "enforced snapshot masked pixel accounting disagrees with policy"
+                                    .to_string(),
+                        });
+                    }
+                    let enforced_ppm = compute_ppm(actual_enforced, frame_pixels);
                     MaskEnforcementState::EnforcedWithMargin {
                         mask_generation,
                         policy,
@@ -1658,10 +1723,10 @@ impl PrivacyMaskReprojectionAuthority {
                         coverage_impact: MaskCoverageImpact {
                             resolution: res,
                             frame_pixels,
-                            nominal_masked_pixels,
-                            enforced_masked_pixels,
-                            margin_overcollection_pixels: enforced_masked_pixels
-                                .saturating_sub(nominal_masked_pixels),
+                            nominal_masked_pixels: entry.nominal_masked_pixels,
+                            enforced_masked_pixels: actual_enforced,
+                            margin_overcollection_pixels: actual_enforced
+                                .saturating_sub(entry.nominal_masked_pixels),
                             enforced_masked_fraction_ppm: enforced_ppm,
                             effective_observable_fraction_ppm: 1_000_000 - enforced_ppm,
                             overcollection_warning: entry.overcollection_warning,
@@ -1677,6 +1742,11 @@ impl PrivacyMaskReprojectionAuthority {
                             detail: "no-visible-zones snapshot missing mask_generation".to_string(),
                         });
                     };
+                    validate_mask_generation(&mask_generation).map_err(|_| {
+                        PrivacyMaskReprojectionError::StateTampered {
+                            detail: "no-visible-zones snapshot invalid mask_generation".to_string(),
+                        }
+                    })?;
                     let Some(sensor_id) = entry.sensor_id else {
                         return Err(PrivacyMaskReprojectionError::StateTampered {
                             detail: "no-visible-zones snapshot missing sensor_id".to_string(),
@@ -1716,6 +1786,11 @@ impl PrivacyMaskReprojectionAuthority {
                             detail: "fail-closed snapshot missing mask_generation".to_string(),
                         });
                     };
+                    validate_mask_generation(&mask_generation).map_err(|_| {
+                        PrivacyMaskReprojectionError::StateTampered {
+                            detail: "fail-closed snapshot invalid mask_generation".to_string(),
+                        }
+                    })?;
                     let (Some(pbytes), Some(pdigest)) = (entry.policy_bytes, entry.policy_digest)
                     else {
                         return Err(PrivacyMaskReprojectionError::StateTampered {
@@ -1729,6 +1804,20 @@ impl PrivacyMaskReprojectionAuthority {
                                     .to_string(),
                             }
                         })?;
+                    let fb_res = fallback_policy.resolution();
+                    let fb_frame = u64::from(fb_res[0]) * u64::from(fb_res[1]);
+                    let fb_rects: Vec<[u32; 4]> = fallback_policy
+                        .regions()
+                        .iter()
+                        .map(|r| [r.x(), r.y(), r.width(), r.height()])
+                        .collect();
+                    if union_rect_area(&fb_rects) != fb_frame {
+                        return Err(PrivacyMaskReprojectionError::StateTampered {
+                            detail:
+                                "fail-closed snapshot fallback policy does not mask 100% of frame"
+                                    .to_string(),
+                        });
+                    }
                     let Some(trigger) = entry.fail_closed_trigger else {
                         return Err(PrivacyMaskReprojectionError::StateTampered {
                             detail: "fail-closed snapshot missing trigger".to_string(),
@@ -1920,7 +2009,9 @@ impl PrivacyMaskReprojectionAuthority {
 
         let preview = compute_reprojection_preview(cal_authority, request, now)?;
         let relaxes = self.would_relax_existing_mask(&request.device_id, &preview);
-        if pressure == ResourcePressure::Critical && (!preview.fail_closed_full_frame || relaxes) {
+        let safety_widening_or_escalation =
+            self.is_safety_widening_or_escalation(&request.device_id, &preview);
+        if pressure == ResourcePressure::Critical && !safety_widening_or_escalation {
             return Err(PrivacyMaskReprojectionError::PressureShed {
                 pressure,
                 operation: PrivacyMaskReprojectionOp::CommitReprojection.as_str(),
@@ -1981,6 +2072,7 @@ impl PrivacyMaskReprojectionAuthority {
             precondition_digest,
             preview: Box::new(preview),
             relaxes_existing_mask: relaxes,
+            safety_widening_or_escalation,
         })
     }
 
@@ -2017,9 +2109,7 @@ impl PrivacyMaskReprojectionAuthority {
                     .to_string(),
             });
         }
-        if pressure == ResourcePressure::Critical
-            && (!prepared.preview.fail_closed_full_frame || prepared.relaxes_existing_mask)
-        {
+        if pressure == ResourcePressure::Critical && !prepared.safety_widening_or_escalation {
             return Err(PrivacyMaskReprojectionError::PressureShed {
                 pressure,
                 operation: PrivacyMaskReprojectionOp::CommitReprojection.as_str(),
@@ -2034,6 +2124,27 @@ impl PrivacyMaskReprojectionAuthority {
                 observed: prepared.preview.mask_generation.clone(),
             });
         }
+        if self.seen_mask_generations.len()
+            >= MAX_TRACKED_MASK_CAMERAS * MAX_MASK_HISTORY_PER_CAMERA
+        {
+            return Err(PrivacyMaskReprojectionError::CapacityExceeded {
+                table: "seen_mask_generations",
+                limit: MAX_TRACKED_MASK_CAMERAS * MAX_MASK_HISTORY_PER_CAMERA,
+            });
+        }
+        // Pre-validate fallback policy BEFORE committing inside EffectCoordinator so no fallible
+        // construction can occur after commit!
+        let prebuilt_fail_closed_policy = if prepared.preview.fail_closed_full_frame {
+            Some(match &prepared.preview.policy {
+                Some(p) => p.clone(),
+                None => build_full_frame_policy(
+                    prepared.preview.sensor_id.clone(),
+                    prepared.preview.coverage_impact.resolution,
+                )?,
+            })
+        } else {
+            None
+        };
         // Re-verify live calibration dependencies for any non-fail-closed plan right before commit!
         if !prepared.preview.fail_closed_full_frame
             && let Err(trigger) = verify_camera_dependencies_live(
@@ -2168,14 +2279,7 @@ impl PrivacyMaskReprojectionAuthority {
             );
         }
 
-        rec.state = if preview.fail_closed_full_frame {
-            let fallback_policy = match preview.policy {
-                Some(p) => p,
-                None => build_full_frame_policy(
-                    preview.sensor_id.clone(),
-                    preview.coverage_impact.resolution,
-                )?,
-            };
+        rec.state = if let Some(fallback_policy) = prebuilt_fail_closed_policy {
             let fallback_digest = fallback_policy.digest();
             MaskEnforcementState::FailClosedFullFrameRedaction {
                 mask_generation: preview.mask_generation.clone(),
@@ -2307,7 +2411,7 @@ impl PrivacyMaskReprojectionAuthority {
             return Ok(DriftCheckOutcome::EscalatedFailClosed(Box::new(existing)));
         }
 
-        let (mask_gen, sensor_id, resolution, prev_policy_digest, deps, already_fail_closed) =
+        let (mask_gen, sensor_id, resolution, prev_policy_digest, deps, prior_fail_closed_trigger) =
             match self.cameras.get(device_id).map(|r| &r.state) {
                 Some(MaskEnforcementState::EnforcedWithMargin {
                     mask_generation,
@@ -2321,7 +2425,7 @@ impl PrivacyMaskReprojectionAuthority {
                     policy.resolution(),
                     Some(*policy_digest),
                     dependencies.clone(),
-                    false,
+                    None,
                 ),
                 Some(MaskEnforcementState::ActiveNoVisibleZones {
                     mask_generation,
@@ -2335,12 +2439,13 @@ impl PrivacyMaskReprojectionAuthority {
                     *resolution,
                     None,
                     dependencies.clone(),
-                    false,
+                    None,
                 ),
                 Some(MaskEnforcementState::FailClosedFullFrameRedaction {
                     mask_generation,
                     fallback_policy,
                     fallback_policy_digest,
+                    trigger,
                     dependencies,
                     ..
                 }) => (
@@ -2349,7 +2454,7 @@ impl PrivacyMaskReprojectionAuthority {
                     fallback_policy.resolution(),
                     Some(*fallback_policy_digest),
                     dependencies.clone(),
-                    true,
+                    Some(*trigger),
                 ),
                 None
                 | Some(MaskEnforcementState::Unbound)
@@ -2363,15 +2468,16 @@ impl PrivacyMaskReprojectionAuthority {
                         intrinsics_generation: None,
                         extrinsics_bindings: Vec::new(),
                     },
-                    false,
+                    None,
                 ),
             };
 
-        let trigger = if already_fail_closed {
-            // Already fail-closed: verify whether drift still holds; either way NEVER auto-relax!
+        let trigger = if let Some(prev_trigger) = prior_fail_closed_trigger {
+            // Already fail-closed: verify whether live drift introduced a new failure, or preserve
+            // the original fail-closed trigger; NEVER auto-relax without explicit two-phase commit!
             match verify_camera_dependencies_live(cal_authority, device_id, &deps, recorded_at) {
                 Err(t) => t,
-                Ok(()) => FailClosedTrigger::IntrinsicsInvalidatedOrDrifted,
+                Ok(()) => prev_trigger,
             }
         } else {
             match verify_camera_dependencies_live(cal_authority, device_id, &deps, recorded_at) {
@@ -2934,11 +3040,48 @@ impl PrivacyMaskReprojectionAuthority {
                 !preview.fail_closed_full_frame
             }
             Some(MaskEnforcementState::EnforcedWithMargin {
-                coverage_impact, ..
+                policy: old_policy,
+                coverage_impact,
+                ..
             }) => {
-                !preview.fail_closed_full_frame
-                    && preview.coverage_impact.enforced_masked_pixels
-                        < coverage_impact.enforced_masked_pixels
+                if preview.fail_closed_full_frame {
+                    return false;
+                }
+                match &preview.policy {
+                    None => true,
+                    Some(new_policy) => {
+                        preview.coverage_impact.enforced_masked_pixels
+                            < coverage_impact.enforced_masked_pixels
+                            || !policy_covers_policy(new_policy, old_policy)
+                    }
+                }
+            }
+            _ => false,
+        }
+    }
+
+    fn is_safety_widening_or_escalation(
+        &self,
+        device_id: &DeviceId,
+        preview: &ReprojectionPreview,
+    ) -> bool {
+        if preview.fail_closed_full_frame {
+            return true;
+        }
+        match self.cameras.get(device_id).map(|r| &r.state) {
+            Some(MaskEnforcementState::ActiveNoVisibleZones { .. }) => preview.policy.is_some(),
+            Some(MaskEnforcementState::EnforcedWithMargin {
+                policy: old_policy,
+                coverage_impact,
+                ..
+            }) => {
+                if let Some(new_policy) = &preview.policy {
+                    preview.coverage_impact.enforced_masked_pixels
+                        > coverage_impact.enforced_masked_pixels
+                        && policy_covers_policy(new_policy, old_policy)
+                } else {
+                    false
+                }
             }
             _ => false,
         }
@@ -3458,10 +3601,23 @@ fn project_single_zone(
         };
     }
 
+    // If the polygon straddles the pinhole singularity Z = 0 (within k*sigma_z), its perspective
+    // image extends to infinity along the clipped edge ray -> FAIL CLOSED to full-frame redaction!
+    if cam_verts
+        .iter()
+        .any(|p| p[2] - k_sigma * max_sigma_z_mm <= 0.0)
+    {
+        return ZoneReprojectionOutcome::EscalatedFullFrame {
+            zone_id: zone.zone_id.clone(),
+            trigger: FailClosedTrigger::DegenerateOrNearPlaneCollapse,
+            margin: None,
+        };
+    }
+
     // Clip polygon against near plane Z = z_near using Sutherland-Hodgman 3D plane clipping!
     let clipped = clip_polygon_to_near_plane(&cam_verts, z_near);
     if clipped.is_empty() {
-        // Vertices were in (0 - k*sigma_z, z_near): straddling the camera plane! Fail closed!
+        // Vertices were in (0, z_near): straddling the near clip plane! Fail closed!
         return ZoneReprojectionOutcome::EscalatedFullFrame {
             zone_id: zone.zone_id.clone(),
             trigger: FailClosedTrigger::DegenerateOrNearPlaneCollapse,
@@ -3509,6 +3665,10 @@ fn project_single_zone(
 
     let fx_px = intr.fx.to_f64().abs();
     let fy_px = intr.fy.to_f64().abs();
+    let cx_px = intr.cx.to_f64();
+    let cy_px = intr.cy.to_f64();
+    let skew_signed = intr.skew.to_f64();
+    let skew_px = skew_signed.abs();
     let sigma_fx = (target_cert.residual.covariance.fx_variance_upx2 as f64).sqrt() / 1e6;
     let sigma_fy = (target_cert.residual.covariance.fy_variance_upx2 as f64).sqrt() / 1e6;
     let sigma_cx = (target_cert.residual.covariance.cx_variance_upx2 as f64).sqrt() / 1e6;
@@ -3516,8 +3676,20 @@ fn project_single_zone(
     let sigma_skew = (target_cert.residual.covariance.skew_variance_u2 as f64).sqrt() / 1e6;
 
     for &pt in &sample_points {
-        // Depth-collapse safety check: if Z - k*sigma_z <= z_near / 2 (or <= 0), fail closed!
-        if !crossed_near_plane && pt[2] - k_sigma * max_sigma_z_mm <= 0.5 * z_near {
+        // Depth-collapse safety check (unconditional, even after near-plane clip!):
+        if pt[2] - k_sigma * max_sigma_z_mm <= 0.5 * z_near {
+            return ZoneReprojectionOutcome::EscalatedFullFrame {
+                zone_id: zone.zone_id.clone(),
+                trigger: FailClosedTrigger::DegenerateOrNearPlaneCollapse,
+                margin: None,
+            };
+        }
+
+        let x_norm = pt[0] / pt[2];
+        let y_norm = pt[1] / pt[2];
+        // Radial distortion fold-back guard: if negative barrel distortion becomes non-monotonic
+        // at extreme angle r, fail closed to full-frame redaction instead of trusting folded pixels!
+        if !distortion_is_monotone(&intr.distortion, x_norm, y_norm) {
             return ZoneReprojectionOutcome::EscalatedFullFrame {
                 zone_id: zone.zone_id.clone(),
                 trigger: FailClosedTrigger::DegenerateOrNearPlaneCollapse,
@@ -3558,8 +3730,6 @@ fn project_single_zone(
         max_u = max_u.max(u);
         max_v = max_v.max(v);
 
-        let x_norm = pt[0] / pt[2];
-        let y_norm = pt[1] / pt[2];
         let dist_amp = distortion_jacobian_bound(&intr.distortion, x_norm, y_norm);
         if !dist_amp.is_finite() {
             return ZoneReprojectionOutcome::EscalatedFullFrame {
@@ -3569,15 +3739,30 @@ fn project_single_zone(
             };
         }
 
-        // Intrinsics covariance propagation (k * sigma, amplified by local distortion bound).
+        // Exact distorted coordinates (u = fx*x_d + skew*y_d + cx, v = fy*y_d + cy) for
+        // conservative parameter-covariance bounds even at wide-angle r > 1!
+        let y_dist = if fy_px > 1e-9 {
+            (v - cy_px) / intr.fy.to_f64()
+        } else {
+            y_norm
+        };
+        let x_dist = if fx_px > 1e-9 {
+            (u - cx_px - skew_signed * y_dist) / intr.fx.to_f64()
+        } else {
+            x_norm
+        };
+        let x_scale = x_dist.abs().max(x_norm.abs() * dist_amp);
+        let y_scale = y_dist.abs().max(y_norm.abs() * dist_amp);
+
+        // Intrinsics covariance propagation (k * sigma).
         let std_u_intr =
-            ((x_norm * sigma_fx).powi(2) + (y_norm * sigma_skew).powi(2) + sigma_cx.powi(2)).sqrt()
-                * dist_amp;
-        let std_v_intr = ((y_norm * sigma_fy).powi(2) + sigma_cy.powi(2)).sqrt() * dist_amp;
+            ((x_scale * sigma_fx).powi(2) + (y_scale * sigma_skew).powi(2) + sigma_cx.powi(2))
+                .sqrt();
+        let std_v_intr = ((y_scale * sigma_fy).powi(2) + sigma_cy.powi(2)).sqrt();
         worst_intr_cov_u_upx = worst_intr_cov_u_upx.max(px_to_upx_ceil(k_sigma * std_u_intr));
         worst_intr_cov_v_upx = worst_intr_cov_v_upx.max(px_to_upx_ceil(k_sigma * std_v_intr));
 
-        // Cross-camera extrinsics residual + 6-DOF covariance propagation!
+        // Cross-camera extrinsics residual + 6-DOF covariance propagation (including skew coupling)!
         if let Some(ext) = ext_cert {
             let ext_res_px = (ext
                 .residual
@@ -3597,15 +3782,16 @@ fn project_single_zone(
 
             // Conservative 1st-order pinhole Jacobian upper bound for rotation + translation:
             // delta_p = delta_r x pt + delta_t
-            // |delta_X| <= |pt_z|*sigma_ry + |pt_y|*sigma_rz + sigma_tx
-            // |delta_Y| <= |pt_z|*sigma_rx + |pt_x|*sigma_rz + sigma_ty
-            // |delta_Z| <= |pt_y|*sigma_rx + |pt_x|*sigma_ry + sigma_tz
             let dx_mm = pt[2].abs() * sigma_ry + pt[1].abs() * sigma_rz + sigma_tx;
             let dy_mm = pt[2].abs() * sigma_rx + pt[0].abs() * sigma_rz + sigma_ty;
             let dz_mm = pt[1].abs() * sigma_rx + pt[0].abs() * sigma_ry + sigma_tz;
-            let du_ext_cov = (fx_px / pt[2]) * (dx_mm + x_norm.abs() * dz_mm) * dist_amp;
+            let du_ext_cov = ((fx_px / pt[2]) * (dx_mm + x_norm.abs() * dz_mm)
+                + (skew_px / pt[2]) * (dy_mm + y_norm.abs() * dz_mm))
+                * dist_amp;
             let dv_ext_cov = (fy_px / pt[2]) * (dy_mm + y_norm.abs() * dz_mm) * dist_amp;
-            let du_align = (fx_px / pt[2]) * align_mm * (1.0 + x_norm.abs()) * dist_amp;
+            let du_align = ((fx_px / pt[2]) * align_mm * (1.0 + x_norm.abs())
+                + (skew_px / pt[2]) * align_mm * (1.0 + y_norm.abs()))
+                * dist_amp;
             let dv_align = (fy_px / pt[2]) * align_mm * (1.0 + y_norm.abs()) * dist_amp;
 
             let total_ext_u = ext_res_px + du_align + k_sigma * du_ext_cov;
@@ -3614,9 +3800,12 @@ fn project_single_zone(
             worst_ext_v_upx = worst_ext_v_upx.max(px_to_upx_ceil(total_ext_v));
         }
 
-        // World-anchor localization uncertainty propagation!
+        // World-anchor localization uncertainty propagation (including skew coupling)!
         if world_sigma_mm > 0.0 {
-            let du_w = k_sigma * (fx_px / pt[2]) * world_sigma_mm * (1.0 + x_norm.abs()) * dist_amp;
+            let du_w = k_sigma
+                * ((fx_px / pt[2]) * world_sigma_mm * (1.0 + x_norm.abs())
+                    + (skew_px / pt[2]) * world_sigma_mm * (1.0 + y_norm.abs()))
+                * dist_amp;
             let dv_w = k_sigma * (fy_px / pt[2]) * world_sigma_mm * (1.0 + y_norm.abs()) * dist_amp;
             worst_world_u_upx = worst_world_u_upx.max(px_to_upx_ceil(du_w));
             worst_world_v_upx = worst_world_v_upx.max(px_to_upx_ceil(dv_w));
@@ -3719,6 +3908,56 @@ fn project_single_zone(
             margin: breakdown,
         },
     }
+}
+
+/// Returns true iff the lens radial distortion polynomial remains strictly positive and locally
+/// monotone (`d(r_d)/dr > 0.05`) at normalized coordinates `(x, y)` (guards against barrel
+/// distortion fold-back at extreme incidence angles!).
+fn distortion_is_monotone(model: &DistortionModel, x: f64, y: f64) -> bool {
+    match model {
+        DistortionModel::None => x.is_finite() && y.is_finite(),
+        DistortionModel::BrownConrady { k1, k2, k3, .. } => {
+            let r2 = x * x + y * y;
+            if !r2.is_finite() {
+                return false;
+            }
+            let r4 = r2 * r2;
+            let r6 = r4 * r2;
+            let radial = 1.0 + k1.to_f64() * r2 + k2.to_f64() * r4 + k3.to_f64() * r6;
+            let deriv =
+                1.0 + 3.0 * k1.to_f64() * r2 + 5.0 * k2.to_f64() * r4 + 7.0 * k3.to_f64() * r6;
+            radial.is_finite() && deriv.is_finite() && radial > 0.05 && deriv > 0.05
+        }
+        DistortionModel::KannalaBrandt { k1, k2, k3, k4 } => {
+            let r = (x * x + y * y).sqrt();
+            if !r.is_finite() {
+                return false;
+            }
+            let theta = r.atan();
+            let t2 = theta * theta;
+            let t4 = t2 * t2;
+            let t6 = t4 * t2;
+            let t8 = t4 * t4;
+            let poly =
+                1.0 + k1.to_f64() * t2 + k2.to_f64() * t4 + k3.to_f64() * t6 + k4.to_f64() * t8;
+            let deriv = 1.0
+                + 3.0 * k1.to_f64() * t2
+                + 5.0 * k2.to_f64() * t4
+                + 7.0 * k3.to_f64() * t6
+                + 9.0 * k4.to_f64() * t8;
+            poly.is_finite() && deriv.is_finite() && poly > 0.05 && deriv > 0.05
+        }
+    }
+}
+
+/// Returns true iff every pixel masked by `old_policy` is also masked by `new_policy` (same grid).
+fn policy_covers_policy(new_policy: &PrivacyMaskPolicy, old_policy: &PrivacyMaskPolicy) -> bool {
+    if new_policy.resolution() != old_policy.resolution() {
+        return false;
+    }
+    old_policy.regions().iter().all(|r| {
+        new_policy.zone_masking([r.x(), r.y(), r.width(), r.height()]) == ZoneMasking::Full
+    })
 }
 
 /// Conservative upper bound (>= 1.0) on the local distortion Jacobian operator norm `||d(x_d)/dx||`.
@@ -4005,6 +4244,17 @@ fn compute_plan_digest(
     enc.u32(impact.resolution[1]);
     enc.u64(impact.nominal_masked_pixels);
     enc.u64(impact.enforced_masked_pixels);
+    enc.bool(impact.overcollection_warning);
+    enc.u64(impact.monitored_zone_impacts.len() as u64);
+    for (zone_id, masking) in &impact.monitored_zone_impacts {
+        enc.text(zone_id);
+        let tag = match masking {
+            ZoneMasking::Unmasked => 0_u8,
+            ZoneMasking::Partial => 1_u8,
+            ZoneMasking::Full => 2_u8,
+        };
+        enc.tag(tag);
+    }
     ContentDigest::sha256(&enc.finish())
 }
 

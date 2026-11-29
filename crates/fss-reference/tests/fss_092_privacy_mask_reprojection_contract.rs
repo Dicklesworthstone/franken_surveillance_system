@@ -1756,3 +1756,404 @@ fn fss_092_crash_restart_tamper_pressure_cancel_idempotency_auth_and_audit_fail_
     assert!(coord.check_all_terminal(&coord_binding).is_ok());
     Ok(())
 }
+
+/// Fresh-eyes hardening regressions for `FSS-092`:
+/// 1. Under `ResourcePressure::Critical`, strictly widening an active privacy mask SUCCEEDS,
+///    while narrowing/relaxing it is SHED (`ERR-PMR-PRESSURE-SHED-001`).
+/// 2. A 3D polygon straddling the `Z = 0` pinhole singularity fails closed
+///    (`DegenerateOrNearPlaneCollapse`).
+/// 3. Extreme barrel distortion fold-back (`1 + 3*k1*r^2 <= 0.05`) fails closed
+///    (`DegenerateOrNearPlaneCollapse`) instead of projecting folded coordinates.
+/// 4. Exhaustive 1-byte bitflip across EVERY byte offset `0..wire.len()` of a populated `FSSPMR01`
+///    snapshot (with bound intrinsics + extrinsics dependencies) deterministically returns
+///    `ERR-PMR-STATE-TAMPERED-001`.
+/// 5. `enforce_calibration_drift_fail_closed` preserves an existing `ExcessiveCalibrationUncertainty`
+///    trigger when live calibration remains valid.
+/// 6. `plan_digest` binds `monitored_zone_impacts` and `overcollection_warning`.
+#[test]
+fn fss_092_fresh_eyes_hardening_regressions() -> TestResult {
+    let (auth, mut tree) = open_region(
+        "region:fss092-hard",
+        &[
+            RuntimeGrant::Calibrate,
+            RuntimeGrant::RepairPrepare,
+            RuntimeGrant::RepairCommit,
+            RuntimeGrant::ObserveStatus,
+        ],
+    )?;
+    let mut leases = LeaseRegistry::new();
+    let mut coord = EffectCoordinator::new();
+    let coord_binding = coord.binding();
+    let mut cal = CalibrationAuthority::open("site:fss092-hard", "audit:cal-hard", 512)?;
+    let mut pmr =
+        PrivacyMaskReprojectionAuthority::open("site:fss092-hard", "audit:pmr-hard", 512)?;
+
+    let cam1 = DeviceId::parse("dev:camera:cam-1")?;
+    let cam2 = DeviceId::parse("dev:camera:cam-2")?;
+    let sensor1 = SensorId::parse("sensor:cam-1")?;
+    let sensor2 = SensorId::parse("sensor:cam-2")?;
+
+    let c1 = build_intrinsics(
+        "cam-1",
+        "cal:hard:c1:v1",
+        800,
+        640,
+        480,
+        DistortionModel::None,
+        100_000,
+        1_000_000_000_000,
+        500_000_000_000,
+        T_END,
+    )?;
+    // cam-2 has strong barrel distortion k1 = -0.5 for fold-back test!
+    let c2 = build_intrinsics(
+        "cam-2",
+        "cal:hard:c2:v1",
+        600,
+        640,
+        480,
+        DistortionModel::BrownConrady {
+            k1: Fixed64::try_from_f64(-0.5)?,
+            k2: Fixed64::ZERO,
+            p1: Fixed64::ZERO,
+            p2: Fixed64::ZERO,
+            k3: Fixed64::ZERO,
+        },
+        100_000,
+        1_000_000_000_000,
+        500_000_000_000,
+        T_END,
+    )?;
+    let ext12 = build_extrinsics(&c1, &c2, "cal:hard:ext12:v1", 5.0)?;
+
+    activate_intrinsics(
+        &mut cal,
+        &auth,
+        &mut tree,
+        &mut leases,
+        &mut coord,
+        c1,
+        "h-c1",
+        TimestampNs(T_START + 1_000),
+    )?;
+    activate_intrinsics(
+        &mut cal,
+        &auth,
+        &mut tree,
+        &mut leases,
+        &mut coord,
+        c2,
+        "h-c2",
+        TimestampNs(T_START + 5_000),
+    )?;
+    activate_extrinsics(
+        &mut cal,
+        &auth,
+        &mut tree,
+        &mut leases,
+        &mut coord,
+        ext12,
+        "h-e12",
+        TimestampNs(T_START + 9_000),
+    )?;
+
+    // 1. Activate initial mask on cam-1 under Nominal pressure, then WIDEN under Critical (ALLOWED!)
+    //    and try to NARROW under Critical (SHED!).
+    let small_zone = PrivacyExclusionZone3D {
+        zone_id: "zone:small".to_string(),
+        frame: ExclusionZoneFrame::CameraLocal {
+            device_id: cam1.clone(),
+        },
+        vertices_mm: vec![
+            [-100, -100, 2000],
+            [100, -100, 2000],
+            [100, 100, 2000],
+            [-100, 100, 2000],
+        ],
+        z_near_clip_mm: 100,
+    };
+    let wider_zone = PrivacyExclusionZone3D {
+        zone_id: "zone:wider".to_string(),
+        frame: ExclusionZoneFrame::CameraLocal {
+            device_id: cam1.clone(),
+        },
+        vertices_mm: vec![
+            [-300, -250, 2000],
+            [300, -250, 2000],
+            [300, 250, 2000],
+            [-300, 250, 2000],
+        ],
+        z_near_clip_mm: 100,
+    };
+    let req_small = ReprojectionRequest {
+        device_id: cam1.clone(),
+        sensor_id: sensor1.clone(),
+        mask_generation: "mask:hard:c1:v1".to_string(),
+        zones: vec![small_zone.clone()],
+        margin_policy: MarginBudgetPolicy::conservative_default(),
+        monitored_zones: Vec::new(),
+        fallback_resolution: [640, 480],
+    };
+    let _ = commit_mask_two_phase(
+        &mut pmr,
+        &cal,
+        &auth,
+        &mut tree,
+        &mut leases,
+        &mut coord,
+        &req_small,
+        "hard-small",
+        ResourcePressure::Nominal,
+        TimestampNs(T_START + 15_000),
+    )?;
+    // Strict widening under ResourcePressure::Critical MUST succeed!
+    let req_wider = ReprojectionRequest {
+        device_id: cam1.clone(),
+        sensor_id: sensor1.clone(),
+        mask_generation: "mask:hard:c1:v2-wider".to_string(),
+        zones: vec![wider_zone],
+        margin_policy: MarginBudgetPolicy::conservative_default(),
+        monitored_zones: Vec::new(),
+        fallback_resolution: [640, 480],
+    };
+    let r_widen = commit_mask_two_phase(
+        &mut pmr,
+        &cal,
+        &auth,
+        &mut tree,
+        &mut leases,
+        &mut coord,
+        &req_wider,
+        "hard-widen-crit",
+        ResourcePressure::Critical,
+        TimestampNs(T_START + 20_000),
+    )?;
+    assert!(!r_widen.fail_closed_full_frame);
+    // Narrowing back down under ResourcePressure::Critical MUST be SHED!
+    let req_narrow = ReprojectionRequest {
+        device_id: cam1.clone(),
+        sensor_id: sensor1.clone(),
+        mask_generation: "mask:hard:c1:v3-narrow".to_string(),
+        zones: vec![small_zone.clone()],
+        margin_policy: MarginBudgetPolicy::conservative_default(),
+        monitored_zones: Vec::new(),
+        fallback_resolution: [640, 480],
+    };
+    let res1 = mask_reprojection_resource(&cam1);
+    let l1 = leases.acquire(
+        &res1,
+        auth.region().as_str(),
+        Some(60_000_000_000),
+        TimestampNs(T_START + 25_000),
+    )?;
+    assert_eq!(
+        pmr.prepare_reprojection(
+            &auth,
+            &mut tree,
+            &mut leases,
+            &mut coord,
+            &cal,
+            &req_narrow,
+            &OperationId::parse("op:pmr:hard-narrow")?,
+            IdempotencyKey::parse("idem:pmr:hard-narrow")?,
+            l1.fence,
+            ResourcePressure::Critical,
+            TimestampNs(T_START + 25_000),
+        )
+        .err()
+        .map(|e| e.error_id()),
+        Some(ERR_PMR_PRESSURE_SHED_001)
+    );
+    leases.release(&l1.id)?;
+
+    // 2. Z = 0 singularity straddling polygon (-500 mm to +1000 mm) MUST fail closed!
+    let req_straddle = ReprojectionRequest {
+        device_id: cam1.clone(),
+        sensor_id: sensor1.clone(),
+        mask_generation: "mask:hard:straddle".to_string(),
+        zones: vec![PrivacyExclusionZone3D {
+            zone_id: "zone:straddle-z0".to_string(),
+            frame: ExclusionZoneFrame::CameraLocal {
+                device_id: cam1.clone(),
+            },
+            vertices_mm: vec![
+                [-50, -50, -500],
+                [50, -50, 1000],
+                [50, 50, 1000],
+                [-50, 50, -500],
+            ],
+            z_near_clip_mm: 100,
+        }],
+        margin_policy: MarginBudgetPolicy::conservative_default(),
+        monitored_zones: Vec::new(),
+        fallback_resolution: [640, 480],
+    };
+    let prev_straddle = pmr.preview_reprojection(
+        &auth,
+        &tree,
+        &cal,
+        &req_straddle,
+        TimestampNs(T_START + 26_000),
+    )?;
+    assert!(prev_straddle.fail_closed_full_frame);
+    assert_eq!(
+        prev_straddle.fail_closed_trigger,
+        Some(FailClosedTrigger::DegenerateOrNearPlaneCollapse)
+    );
+
+    // 3. Radial barrel distortion fold-back (k1 = -0.5, x/z = 1.2 -> 1 + 3*(-0.5)*1.44 < 0!) MUST fail closed!
+    let req_fold = ReprojectionRequest {
+        device_id: cam2.clone(),
+        sensor_id: sensor2.clone(),
+        mask_generation: "mask:hard:foldback".to_string(),
+        zones: vec![PrivacyExclusionZone3D {
+            zone_id: "zone:extreme-angle".to_string(),
+            frame: ExclusionZoneFrame::CameraLocal {
+                device_id: cam2.clone(),
+            },
+            vertices_mm: vec![
+                [1200, -100, 1000],
+                [1400, -100, 1000],
+                [1400, 100, 1000],
+                [1200, 100, 1000],
+            ],
+            z_near_clip_mm: 100,
+        }],
+        margin_policy: MarginBudgetPolicy::conservative_default(),
+        monitored_zones: Vec::new(),
+        fallback_resolution: [640, 480],
+    };
+    let prev_fold =
+        pmr.preview_reprojection(&auth, &tree, &cal, &req_fold, TimestampNs(T_START + 27_000))?;
+    assert!(prev_fold.fail_closed_full_frame);
+    assert_eq!(
+        prev_fold.fail_closed_trigger,
+        Some(FailClosedTrigger::DegenerateOrNearPlaneCollapse)
+    );
+
+    // 4. Commit a cross-camera mask on cam-2 (so snapshot carries BoundCalibrationDependencies with
+    //    extrinsics + intrinsics!) and verify EVERY SINGLE 1-byte bitflip across 0..wire.len()
+    //    returns ERR-PMR-STATE-TAMPERED-001!
+    let req_c2_ok = ReprojectionRequest {
+        device_id: cam2.clone(),
+        sensor_id: sensor2.clone(),
+        mask_generation: "mask:hard:c2:v1".to_string(),
+        zones: vec![PrivacyExclusionZone3D {
+            zone_id: "zone:c2-from-c1".to_string(),
+            frame: ExclusionZoneFrame::CrossCameraSource {
+                source_camera: cam1.clone(),
+            },
+            vertices_mm: vec![
+                [-150, -100, 2500],
+                [150, -100, 2500],
+                [150, 100, 2500],
+                [-150, 100, 2500],
+            ],
+            z_near_clip_mm: 100,
+        }],
+        margin_policy: MarginBudgetPolicy::conservative_default(),
+        monitored_zones: Vec::new(),
+        fallback_resolution: [640, 480],
+    };
+    let _ = commit_mask_two_phase(
+        &mut pmr,
+        &cal,
+        &auth,
+        &mut tree,
+        &mut leases,
+        &mut coord,
+        &req_c2_ok,
+        "hard-c2-ok",
+        ResourcePressure::Nominal,
+        TimestampNs(T_START + 30_000),
+    )?;
+    let snap_wire = pmr
+        .snapshot(TimestampNs(T_START + 35_000))
+        .to_canonical_bytes()?;
+    for byte_idx in 0..snap_wire.len() {
+        let mut flipped = snap_wire.clone();
+        flipped[byte_idx] ^= 0x01;
+        let err = PrivacyMaskReprojectionSnapshot::from_canonical_bytes(&flipped)
+            .err()
+            .ok_or("expected tamper refusal")?;
+        assert_eq!(
+            err.error_id(),
+            ERR_PMR_STATE_TAMPERED_001,
+            "byte offset {byte_idx} bitflip returned {} instead of STATE_TAMPERED",
+            err.error_id()
+        );
+    }
+
+    // 5. Escalated ExcessiveCalibrationUncertainty trigger MUST be preserved on subsequent drift checks!
+    let mut tight_mp = MarginBudgetPolicy::conservative_default();
+    tight_mp.max_acceptable_margin_px = 4;
+    let req_exc = ReprojectionRequest {
+        device_id: cam1.clone(),
+        sensor_id: sensor1.clone(),
+        mask_generation: "mask:hard:c1:v4-exc".to_string(),
+        zones: vec![small_zone.clone()],
+        margin_policy: tight_mp,
+        monitored_zones: Vec::new(),
+        fallback_resolution: [640, 480],
+    };
+    let r_exc = commit_mask_two_phase(
+        &mut pmr,
+        &cal,
+        &auth,
+        &mut tree,
+        &mut leases,
+        &mut coord,
+        &req_exc,
+        "hard-exc-commit",
+        ResourcePressure::Critical,
+        TimestampNs(T_START + 40_000),
+    )?;
+    assert!(r_exc.fail_closed_full_frame);
+    assert_eq!(
+        r_exc.fail_closed_trigger,
+        Some(FailClosedTrigger::ExcessiveCalibrationUncertainty)
+    );
+    let recheck = pmr.enforce_calibration_drift_fail_closed(
+        &auth,
+        &tree,
+        &cal,
+        &cam1,
+        &sensor1,
+        [640, 480],
+        corr("hard-recheck-exc", auth.region())?,
+        None,
+        TimestampNs(T_START + 45_000),
+    )?;
+    assert!(matches!(
+        recheck,
+        DriftCheckOutcome::EscalatedFailClosed(r)
+            if r.fail_closed_trigger == Some(FailClosedTrigger::ExcessiveCalibrationUncertainty)
+    ));
+
+    // 6. plan_digest distinguishes monitored_zone_impacts!
+    let mut req_m1 = ReprojectionRequest {
+        device_id: cam1.clone(),
+        sensor_id: sensor1,
+        mask_generation: "mask:hard:plan-cmp".to_string(),
+        zones: vec![small_zone],
+        margin_policy: MarginBudgetPolicy::conservative_default(),
+        monitored_zones: vec![MonitoredImageZone {
+            zone_id: "mon:a".to_string(),
+            rect: [0, 0, 10, 10],
+        }],
+        fallback_resolution: [640, 480],
+    };
+    let p_m1 =
+        pmr.preview_reprojection(&auth, &tree, &cal, &req_m1, TimestampNs(T_START + 46_000))?;
+    req_m1.monitored_zones = vec![MonitoredImageZone {
+        zone_id: "mon:b".to_string(),
+        rect: [300, 220, 40, 40],
+    }];
+    let p_m2 =
+        pmr.preview_reprojection(&auth, &tree, &cal, &req_m1, TimestampNs(T_START + 46_000))?;
+    assert_ne!(p_m1.plan_digest, p_m2.plan_digest);
+
+    assert!(coord.check_all_terminal(&coord_binding).is_ok());
+    assert!(pmr.verify_audit_chain()?.chain_verified);
+    Ok(())
+}
