@@ -960,11 +960,11 @@ pub fn compute_slo_archive_001_statistics(
                 }
             }
         } else if t.regime.is_backend_unavailable() {
-            covered_faults.insert(t.regime);
             if t.disposition == ArchiveRestoreTrialDisposition::ExcludedBackendUnavailable
                 && t.backend_availability == ArchiveBackendAvailability::BackendUnavailable
             {
                 excluded_unavail += 1;
+                covered_faults.insert(t.regime);
             } else {
                 unclassified += 1;
             }
@@ -1766,7 +1766,9 @@ pub fn verify_gate_040_slo_archive_001(
         ));
     }
     if manifest.fixture.target_statement != expected.target_statement
+        || expected.target_statement != SLO_ARCHIVE_001_TARGET_STATEMENT
         || manifest.fixture.measurement_surface != expected.measurement_surface
+        || expected.measurement_surface != SLO_ARCHIVE_001_MEASUREMENT_SURFACE
     {
         return Err(Gate040SloArchive001Rejection::RegistryOrScopeDrift(
             "normative_wording",
@@ -1775,6 +1777,14 @@ pub fn verify_gate_040_slo_archive_001(
     if manifest.fixture.max_nominal_restore_failures != 0 {
         return Err(Gate040SloArchive001Rejection::RegistryOrScopeDrift(
             "weakened_zero_failure_rule",
+        ));
+    }
+    if !manifest.fixture.min_restore_wilson_lcb_95.is_finite()
+        || manifest.fixture.min_restore_wilson_lcb_95 < 0.93
+        || manifest.fixture.min_restore_wilson_lcb_95 > 1.0
+    {
+        return Err(Gate040SloArchive001Rejection::RegistryOrScopeDrift(
+            "weakened_restore_confidence_floor",
         ));
     }
 
@@ -1852,11 +1862,24 @@ pub fn verify_gate_040_slo_archive_001(
         return Err(Gate040SloArchive001Rejection::BackendAvailabilityConflated);
     }
 
-    // 7. Sample bounds.
+    // 7. Sample bounds, unique non-zero trial ordinals, and non-empty trial digests.
     if manifest.raw_trials.is_empty()
         || manifest.raw_trials.len() > MAX_ARCHIVE_RESTORE_QUALIFICATION_TRIALS
     {
         return Err(Gate040SloArchive001Rejection::InsufficientOrUnboundedSamples);
+    }
+    let mut seen_trial_ids = BTreeSet::new();
+    for t in &manifest.raw_trials {
+        if t.trial_id == 0 || !seen_trial_ids.insert(t.trial_id) {
+            return Err(Gate040SloArchive001Rejection::RegistryOrScopeDrift(
+                "duplicate_or_zero_trial_id",
+            ));
+        }
+        if t.root_or_receipt_digest.trim().is_empty() {
+            return Err(Gate040SloArchive001Rejection::DigestTamperMismatch(
+                "empty_trial_digest",
+            ));
+        }
     }
 
     // 8. Independent statistics recomputation.
@@ -1869,6 +1892,7 @@ pub fn verify_gate_040_slo_archive_001(
     }
     if recomputed.nominal_total_trials < manifest.fixture.min_nominal_trials
         || recomputed.nominal_total_trials < MIN_NOMINAL_RESTORE_TRIALS
+        || recomputed.nominal_by_cadence.contains(&0)
     {
         return Err(Gate040SloArchive001Rejection::InsufficientOrUnboundedSamples);
     }
@@ -1950,4 +1974,79 @@ pub fn verify_gate_040_slo_archive_001(
         verified_p95_restore_ms: recomputed.p95_restore_ms,
         verdict_digest,
     })
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+
+    fn reseal(mut m: SloArchive001QualificationManifest) -> SloArchive001QualificationManifest {
+        m.fixture_digest = m.fixture.digest();
+        m.raw_trials_digest =
+            SloArchive001QualificationManifest::compute_raw_trials_digest(&m.raw_trials);
+        m.statistics = compute_slo_archive_001_statistics(&m.raw_trials);
+        m.statistics_digest = m.statistics.digest();
+        m.manifest_digest = m.compute_manifest_digest();
+        m
+    }
+
+    #[test]
+    fn gate_040_rejects_nan_or_weakened_confidence_floor_missing_cadence_and_dup_trial_ids()
+    -> Result<(), String> {
+        let dir = std::env::temp_dir().join(format!(
+            "fss-pub-slo-archive-001-reg-{}",
+            std::process::id()
+        ));
+        let issued = 1_795_400_000_000_000_000;
+        let spec = ArchiveRestoreGateFixtureSpec::reference_default(
+            issued,
+            sha256_prefixed_hex(b"src"),
+            sha256_prefixed_hex(b"tc"),
+            sha256_prefixed_hex(b"lock"),
+            sha256_prefixed_hex(b"slos"),
+            sha256_prefixed_hex(b"costs"),
+        );
+        let expected = Gate040Archive001ExpectedScope::from_fixture(&spec);
+        let base = run_reference_slo_archive_001_campaign(spec, &dir)?;
+        let _ = fs::remove_dir_all(&dir);
+        let now = issued + 1_000;
+
+        // 1. NaN or weakened confidence floor (< 0.93) cannot bypass step 13.
+        for bad_floor in [f64::NAN, 0.0, 0.50, 1.05] {
+            let mut m = base.clone();
+            m.fixture.min_restore_wilson_lcb_95 = bad_floor;
+            let m = reseal(m);
+            assert_eq!(
+                verify_gate_040_slo_archive_001(&m, &expected, now),
+                Err(Gate040SloArchive001Rejection::RegistryOrScopeDrift(
+                    "weakened_restore_confidence_floor"
+                ))
+            );
+        }
+
+        // 2. Omitting an entire cadence (e.g. DailyDeepClosureSample) must fail closed even with 60 nominal trials.
+        let mut no_daily = base.clone();
+        for t in &mut no_daily.raw_trials {
+            if t.regime.is_nominal() && t.cadence == RestoreSampleCadence::DailyDeepClosureSample {
+                t.cadence = RestoreSampleCadence::ImmediatePostPublish;
+            }
+        }
+        let no_daily = reseal(no_daily);
+        assert_eq!(
+            verify_gate_040_slo_archive_001(&no_daily, &expected, now),
+            Err(Gate040SloArchive001Rejection::InsufficientOrUnboundedSamples)
+        );
+
+        // 3. Duplicate trial_id must be refused.
+        let mut dup_id = base;
+        dup_id.raw_trials[1].trial_id = dup_id.raw_trials[0].trial_id;
+        let dup_id = reseal(dup_id);
+        assert_eq!(
+            verify_gate_040_slo_archive_001(&dup_id, &expected, now),
+            Err(Gate040SloArchive001Rejection::RegistryOrScopeDrift(
+                "duplicate_or_zero_trial_id"
+            ))
+        );
+        Ok(())
+    }
 }

@@ -582,7 +582,7 @@ pub fn compute_detect_slo_statistics(
     let mut excluded_or_censored_count: u32 = 0;
 
     for t in trials {
-        if t.exclusion_reason.is_some() {
+        if t.exclusion_reason.is_some() || t.outcome == DetectTrialOutcome::CancelledOrTimedOut {
             excluded_or_censored_count += 1;
         }
         let semantic_ok = t.semantic_invariants_held
@@ -595,18 +595,25 @@ pub fn compute_detect_slo_statistics(
             semantic_regression_count += 1;
         }
         if t.is_nominal {
-            nominal_latencies.push(t.measured_latency_ns);
+            let effective_latency_ns = match t.outcome {
+                DetectTrialOutcome::CancelledOrTimedOut => u64::MAX,
+                DetectTrialOutcome::LatencyTargetBreached => t
+                    .measured_latency_ns
+                    .max(SLO_DETECT_001_TARGET_P95_NS.saturating_add(1)),
+                _ => t.measured_latency_ns,
+            };
+            nominal_latencies.push(effective_latency_ns);
             match t.warmth {
                 DetectWarmthState::Cold => nominal_cold_count += 1,
                 DetectWarmthState::Warm => nominal_warm_count += 1,
             }
-            if t.measured_latency_ns > SLO_DETECT_001_TARGET_P95_NS
+            if effective_latency_ns > SLO_DETECT_001_TARGET_P95_NS
                 || t.outcome == DetectTrialOutcome::LatencyTargetBreached
             {
                 latency_breach_count += 1;
             }
             if t.outcome == DetectTrialOutcome::HypothesisEmittedWithinTarget
-                && t.measured_latency_ns <= SLO_DETECT_001_TARGET_P95_NS
+                && effective_latency_ns <= SLO_DETECT_001_TARGET_P95_NS
                 && semantic_ok
             {
                 nominal_pass_count += 1;
@@ -1064,27 +1071,53 @@ pub fn verify_gate_060_slo_detect_001(
     if manifest.explicit_exclusions.is_empty() {
         return Err(SloDetect001Error::MissingExplicitExclusions);
     }
-    if !manifest.operation_cost.is_valid() {
+    if !manifest.operation_cost.is_valid()
+        || (manifest.execution_profile == DetectExecutionProfile::PureRustCpuReference
+            && manifest.operation_cost.accelerator_millis > 0.0)
+    {
         return Err(SloDetect001Error::InvalidOperationCost);
     }
     if manifest.operation_cost.privacy_exposure > 0.0 {
         return Err(SloDetect001Error::SemanticRegressionDetected { count: 1 });
     }
 
-    // Check raw trial integrity & lab digests.
+    // Check raw trial integrity, uniqueness, regime/camera consistency, and lab digests.
+    let mut seen_trial_indices = BTreeSet::new();
     for t in &manifest.trials {
         if t.artifact_digest.is_laboratory() {
             return Err(SloDetect001Error::LabDigestRefused);
+        }
+        if t.trial_index == 0 || !seen_trial_indices.insert(t.trial_index) {
+            return Err(SloDetect001Error::StatisticsMismatch(
+                "duplicate_or_zero_trial_index",
+            ));
         }
         if t.stop_event_ns < t.start_event_ns {
             return Err(SloDetect001Error::StatisticsMismatch(
                 "inverted_trial_clock",
             ));
         }
+        if t.is_nominal && t.fault_regime.is_some() {
+            return Err(SloDetect001Error::StatisticsMismatch(
+                "nominal_trial_with_fault_regime",
+            ));
+        }
+        if !t.is_nominal && t.fault_regime.is_none() {
+            return Err(SloDetect001Error::StatisticsMismatch(
+                "fault_trial_missing_regime",
+            ));
+        }
+        if t.is_nominal && t.camera_count != manifest.target_camera_count {
+            return Err(SloDetect001Error::StatisticsMismatch(
+                "nominal_camera_count_mismatch",
+            ));
+        }
     }
 
-    // Independent statistics recomputation.
+    // Independent statistics recomputation (including NaN-safe Wilson LCB parity).
     let recomputed = compute_detect_slo_statistics(&manifest.trials)?;
+    let approx_eq_finite =
+        |a: f64, b: f64| a.is_finite() && b.is_finite() && (a - b).abs() <= 1e-12;
     if recomputed.nominal_trial_count != manifest.statistics.nominal_trial_count
         || recomputed.nominal_cold_count != manifest.statistics.nominal_cold_count
         || recomputed.nominal_warm_count != manifest.statistics.nominal_warm_count
@@ -1100,6 +1133,14 @@ pub fn verify_gate_060_slo_detect_001(
         || recomputed.max_latency_ns != manifest.statistics.max_latency_ns
         || recomputed.p95_ucb95_latency_ns != manifest.statistics.p95_ucb95_latency_ns
         || recomputed.p95_ucb95_order_stat_index != manifest.statistics.p95_ucb95_order_stat_index
+        || !approx_eq_finite(
+            recomputed.nominal_pass_wilson_lcb95,
+            manifest.statistics.nominal_pass_wilson_lcb95,
+        )
+        || !approx_eq_finite(
+            recomputed.fault_pass_wilson_lcb95,
+            manifest.statistics.fault_pass_wilson_lcb95,
+        )
     {
         return Err(SloDetect001Error::StatisticsMismatch(
             "summary_vs_raw_trials",
@@ -1138,7 +1179,7 @@ pub fn verify_gate_060_slo_detect_001(
         });
     }
 
-    // All 12 mandatory fault regimes must be present and passed.
+    // All 12 mandatory fault regimes must be present, unique, and passed.
     let mut covered_regimes = BTreeSet::new();
     for t in &manifest.trials {
         if let Some(regime) = t.fault_regime {
@@ -1153,7 +1194,11 @@ pub fn verify_gate_060_slo_detect_001(
                         | DetectTrialOutcome::HypothesisEmittedWithinTarget
                 );
             if ok {
-                covered_regimes.insert(regime);
+                if !covered_regimes.insert(regime) {
+                    return Err(SloDetect001Error::StatisticsMismatch(
+                        "duplicate_fault_regime",
+                    ));
+                }
             } else {
                 return Err(SloDetect001Error::MissingOrFailedFaultRegime(regime));
             }
@@ -2810,5 +2855,60 @@ mod tests {
         assert_eq!(nearest_rank_quantile_u64(&vals, f64::NAN), u64::MAX);
         assert_eq!(nearest_rank_quantile_u64(&vals, -0.1), u64::MAX);
         assert_eq!(nearest_rank_quantile_u64(&vals, 1.5), u64::MAX);
+    }
+
+    #[test]
+    fn gate_060_rejects_cancelled_nominal_masquerade_forged_wilson_dup_index_and_cpu_accel()
+    -> Result<(), SloDetect001Error> {
+        let cfg = SloDetect001HarnessConfig::default();
+        let base = run_slo_detect_001_qualification(&cfg)?;
+        let verify_ts = TimestampNs(cfg.issued_at_ns.0 + 1_000_000_000);
+
+        // 1. Nominal trials marked CancelledOrTimedOut with tiny latency must NOT pass as fast p95.
+        let mut cancelled = base.clone();
+        for t in cancelled.trials.iter_mut().filter(|t| t.is_nominal).take(4) {
+            t.outcome = DetectTrialOutcome::CancelledOrTimedOut;
+            t.measured_latency_ns = 1_000_000;
+        }
+        cancelled.statistics = compute_detect_slo_statistics(&cancelled.trials)?;
+        assert_eq!(cancelled.statistics.excluded_or_censored_count, 4);
+        assert_eq!(cancelled.statistics.p95_latency_ns, u64::MAX);
+        cancelled.manifest_root_digest = cancelled.compute_root_digest();
+        assert!(matches!(
+            verify_gate_060_slo_detect_001(&cancelled, cfg.contract_basis_digest, verify_ts),
+            Err(SloDetect001Error::LatencyTargetBreached { .. })
+        ));
+
+        // 2. Forged or NaN nominal_pass_wilson_lcb95 must be caught by recomputation check.
+        let mut forged_lcb = base.clone();
+        forged_lcb.statistics.nominal_pass_wilson_lcb95 = f64::NAN;
+        forged_lcb.manifest_root_digest = forged_lcb.compute_root_digest();
+        assert!(matches!(
+            verify_gate_060_slo_detect_001(&forged_lcb, cfg.contract_basis_digest, verify_ts),
+            Err(SloDetect001Error::StatisticsMismatch(
+                "summary_vs_raw_trials"
+            ))
+        ));
+
+        // 3. Duplicate trial_index must be refused.
+        let mut dup_idx = base.clone();
+        dup_idx.trials[1].trial_index = dup_idx.trials[0].trial_index;
+        dup_idx.manifest_root_digest = dup_idx.compute_root_digest();
+        assert!(matches!(
+            verify_gate_060_slo_detect_001(&dup_idx, cfg.contract_basis_digest, verify_ts),
+            Err(SloDetect001Error::StatisticsMismatch(
+                "duplicate_or_zero_trial_index"
+            ))
+        ));
+
+        // 4. Pure-Rust CPU reference profile claiming nonzero accelerator_millis must be refused.
+        let mut cpu_accel = base;
+        cpu_accel.operation_cost.accelerator_millis = 12.5;
+        cpu_accel.manifest_root_digest = cpu_accel.compute_root_digest();
+        assert!(matches!(
+            verify_gate_060_slo_detect_001(&cpu_accel, cfg.contract_basis_digest, verify_ts),
+            Err(SloDetect001Error::InvalidOperationCost)
+        ));
+        Ok(())
     }
 }

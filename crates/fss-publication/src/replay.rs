@@ -916,6 +916,9 @@ impl ReplayBundle {
         limits: &ReplayBundleLimits,
     ) -> Result<Self, ReplayBundleError> {
         metadata.validate(limits)?;
+        if manifest_root.is_laboratory() {
+            return Err(ReplayBundleError::InvalidManifestRoot(manifest_root));
+        }
 
         if fault_schedule.reorder_window > limits.max_fault_reorder_window {
             return Err(ReplayBundleError::BoundExceeded("fault_reorder_window"));
@@ -934,8 +937,19 @@ impl ReplayBundle {
             return Err(ReplayBundleError::BoundExceeded("objects"));
         }
 
-        // Validate batch sequence continuity
+        // Validate batch sequence continuity and forbid laboratory digests (INV-032)
         for (idx, batch) in batches.iter().enumerate() {
+            if batch.basis_anchor.state_root.is_laboratory()
+                || batch.new_anchor.state_root.is_laboratory()
+                || batch.batch_digest.is_laboratory()
+                || batch.children.iter().any(|c| c.is_laboratory())
+                || batch.deltas.iter().any(|d| {
+                    d.payload_digest.is_laboratory()
+                        || d.witness_digest.is_some_and(ContentDigest::is_laboratory)
+                })
+            {
+                return Err(ReplayBundleError::Contract(ContractError::InvalidDigest));
+            }
             if !batch.is_canonically_ordered() {
                 return Err(ReplayBundleError::BatchNonCanonicalOrder(
                     batch.batch_id.clone(),
@@ -987,6 +1001,9 @@ impl ReplayBundle {
         // Validate objects, hashing payloads, and index by digest
         let mut objects_by_digest = BTreeMap::new();
         for (idx, obj) in objects.iter().enumerate() {
+            if obj.digest.is_laboratory() {
+                return Err(ReplayBundleError::Contract(ContractError::InvalidDigest));
+            }
             if obj.payload.len() > limits.max_object_bytes {
                 return Err(ReplayBundleError::BoundExceeded("object_payload"));
             }
@@ -1780,6 +1797,16 @@ impl ReplayBundleReader {
                 kind: std::io::ErrorKind::InvalidInput,
             });
         }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if link_meta.dev() != metadata.dev() || link_meta.ino() != metadata.ino() {
+                return Err(ReplayBundleError::Io {
+                    operation: "file_metadata",
+                    kind: std::io::ErrorKind::InvalidInput,
+                });
+            }
+        }
         if metadata.len() > limits.max_total_bytes as u64 {
             return Err(ReplayBundleError::BoundExceeded("total_bytes"));
         }
@@ -1899,4 +1926,68 @@ fn read_text(
     }
     let slice = read_slice(buf, cursor, len)?;
     String::from_utf8(slice.to_vec()).map_err(|_| ReplayBundleError::InvalidUtf8)
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+    use fss_core::{CaptureInterval, EvidenceDelta, ReferenceLedger, TimestampNs};
+
+    #[test]
+    fn replay_bundle_refuses_laboratory_digests_without_stripping_quarantine_tag()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let lineage = "site:replay-lab-guard";
+        let payload = b"authority-payload".to_vec();
+        let obj_id = ObjectId::parse("object:replay-lab:1")?;
+        let obj = ReplayObject::new(obj_id.clone(), Plane::Authority, payload);
+        let delta = EvidenceDelta {
+            delta_id: "delta:1".to_owned(),
+            family: "test_family".to_owned(),
+            object_id: obj_id,
+            prior_generation: None,
+            new_generation: 1,
+            validity: CaptureInterval::new(TimestampNs(10), TimestampNs(20))?,
+            plane: Plane::Authority,
+            payload_digest: obj.digest,
+            witness_digest: None,
+            operation_id: None,
+        };
+        let ledger = ReferenceLedger::new(lineage);
+        let batch = ledger.prepare_batch(BatchId::parse("batch:replay-lab:1")?, vec![delta], [])?;
+        let meta = ReplayMetadata {
+            site_lineage: lineage.to_owned(),
+            seed: 1,
+            schema_generation: 1,
+            policy_generation: 1,
+            model_generation: 1,
+            device_generation: 1,
+        };
+        let lab_root = batch.new_anchor.state_root.with_laboratory(true);
+        let res = ReplayBundle::new(
+            lab_root,
+            meta.clone(),
+            ReplayFaultSchedule::empty(1, 0),
+            vec![batch.clone()],
+            vec![obj.clone()],
+        );
+        assert!(matches!(
+            res,
+            Err(ReplayBundleError::InvalidManifestRoot(_))
+        ));
+
+        let mut lab_obj = obj;
+        lab_obj.digest = lab_obj.digest.with_laboratory(true);
+        let res_obj = ReplayBundle::new(
+            batch.new_anchor.state_root,
+            meta,
+            ReplayFaultSchedule::empty(1, 0),
+            vec![batch],
+            vec![lab_obj],
+        );
+        assert!(matches!(
+            res_obj,
+            Err(ReplayBundleError::Contract(ContractError::InvalidDigest))
+        ));
+        Ok(())
+    }
 }

@@ -56,7 +56,8 @@ pub fn parse_short_term_rps(
             .get(idx.checked_sub(delta_idx).ok_or(DecodeError::Malformed)?)
             .ok_or(DecodeError::Malformed)?;
         let sign = reader.flag()?;
-        let abs = i32::try_from(reader.ue(1 << 15)?).map_err(|_| DecodeError::Malformed)? + 1;
+        // ITU-T H.265 Clause 7.4.8: abs_delta_rps_minus1 is in 0..=2^15 - 1.
+        let abs = i32::try_from(reader.ue((1 << 15) - 1)?).map_err(|_| DecodeError::Malformed)? + 1;
         let delta_rps = if sign { -abs } else { abs };
         let count = reference.num_delta_pocs();
         let mut used = vec![false; count + 1];
@@ -71,7 +72,9 @@ pub fn parse_short_term_rps(
         let mut rps = ShortTermRps::default();
         // Equation 7-61.
         for j in (0..reference.delta_s1.len()).rev() {
-            let d = reference.delta_s1[j] + delta_rps;
+            let d = reference.delta_s1[j]
+                .checked_add(delta_rps)
+                .ok_or(DecodeError::Malformed)?;
             if d < 0 && use_delta[neg + j] {
                 rps.delta_s0.push(d);
                 rps.used_s0.push(used[neg + j]);
@@ -82,7 +85,9 @@ pub fn parse_short_term_rps(
             rps.used_s0.push(used[count]);
         }
         for j in 0..neg {
-            let d = reference.delta_s0[j] + delta_rps;
+            let d = reference.delta_s0[j]
+                .checked_add(delta_rps)
+                .ok_or(DecodeError::Malformed)?;
             if d < 0 && use_delta[j] {
                 rps.delta_s0.push(d);
                 rps.used_s0.push(used[j]);
@@ -90,7 +95,9 @@ pub fn parse_short_term_rps(
         }
         // Equation 7-62.
         for j in (0..neg).rev() {
-            let d = reference.delta_s0[j] + delta_rps;
+            let d = reference.delta_s0[j]
+                .checked_add(delta_rps)
+                .ok_or(DecodeError::Malformed)?;
             if d > 0 && use_delta[j] {
                 rps.delta_s1.push(d);
                 rps.used_s1.push(used[j]);
@@ -101,18 +108,22 @@ pub fn parse_short_term_rps(
             rps.used_s1.push(used[count]);
         }
         for j in 0..reference.delta_s1.len() {
-            let d = reference.delta_s1[j] + delta_rps;
+            let d = reference.delta_s1[j]
+                .checked_add(delta_rps)
+                .ok_or(DecodeError::Malformed)?;
             if d > 0 && use_delta[neg + j] {
                 rps.delta_s1.push(d);
                 rps.used_s1.push(used[neg + j]);
             }
         }
-        if rps.num_delta_pocs() > max_dec_pic_buffering.min(MAX_DPB) {
+        let max_refs = max_dec_pic_buffering.saturating_sub(1).min(MAX_DPB - 1);
+        if rps.num_delta_pocs() > max_refs {
             return Err(DecodeError::Malformed);
         }
         return Ok(rps);
     }
-    let cap = u32::try_from(max_dec_pic_buffering.min(MAX_DPB)).unwrap_or(16);
+    let cap = u32::try_from(max_dec_pic_buffering.saturating_sub(1).min(MAX_DPB - 1))
+        .unwrap_or((MAX_DPB - 1) as u32);
     let num_negative = reader.ue(cap)? as usize;
     let num_positive = reader.ue(cap)? as usize;
     if num_negative + num_positive > cap as usize {
@@ -121,13 +132,19 @@ pub fn parse_short_term_rps(
     let mut rps = ShortTermRps::default();
     let mut poc = 0i32;
     for _ in 0..num_negative {
-        poc -= i32::try_from(reader.ue(1 << 15)?).map_err(|_| DecodeError::Malformed)? + 1;
+        // ITU-T H.265 Clause 7.4.8: delta_poc_s0_minus1 is in 0..=2^15 - 1.
+        let step =
+            i32::try_from(reader.ue((1 << 15) - 1)?).map_err(|_| DecodeError::Malformed)? + 1;
+        poc = poc.checked_sub(step).ok_or(DecodeError::Malformed)?;
         rps.delta_s0.push(poc);
         rps.used_s0.push(reader.flag()?);
     }
     poc = 0;
     for _ in 0..num_positive {
-        poc += i32::try_from(reader.ue(1 << 15)?).map_err(|_| DecodeError::Malformed)? + 1;
+        // ITU-T H.265 Clause 7.4.8: delta_poc_s1_minus1 is in 0..=2^15 - 1.
+        let step =
+            i32::try_from(reader.ue((1 << 15) - 1)?).map_err(|_| DecodeError::Malformed)? + 1;
+        poc = poc.checked_add(step).ok_or(DecodeError::Malformed)?;
         rps.delta_s1.push(poc);
         rps.used_s1.push(reader.flag()?);
     }
@@ -1029,5 +1046,24 @@ mod tests {
         let (bytes, len) = pack("1 000010001 1");
         let mut reader = BitReader::new(&bytes, len);
         assert_eq!(ScalingList::parse(&mut reader), Err(DecodeError::Malformed));
+    }
+
+    #[test]
+    fn short_term_rps_enforces_spec_32767_delta_upper_bound() -> Result<(), DecodeError> {
+        // num_negative = 1 ("010"), num_positive = 0 ("1"):
+        // ue(32767) => code 32768 = 1 followed by 15 zeros => 15 leading zeros + 1 + 15 zeros.
+        let (ok_bytes, ok_len) = pack("010 1 0000000000000001000000000000000 1");
+        let mut ok_reader = BitReader::new(&ok_bytes, ok_len);
+        let parsed = parse_short_term_rps(&mut ok_reader, &[], false, 16)?;
+        assert_eq!(parsed.delta_s0, vec![-32_768]);
+
+        // ue(32768) => code 32769 = 1000000000000001 => exceeds H.265 7.4.8 bound (2^15 - 1).
+        let (bad_bytes, bad_len) = pack("010 1 0000000000000001000000000000001 1");
+        let mut bad_reader = BitReader::new(&bad_bytes, bad_len);
+        assert_eq!(
+            parse_short_term_rps(&mut bad_reader, &[], false, 16),
+            Err(DecodeError::Malformed)
+        );
+        Ok(())
     }
 }

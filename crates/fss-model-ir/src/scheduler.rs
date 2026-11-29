@@ -527,17 +527,32 @@ pub struct ModelJobSpec {
 }
 
 impl ModelJobSpec {
-    /// Validates job bounds and timestamp consistency.
+    /// Validates job bounds, non-laboratory digests, and timestamp consistency.
     pub fn validate(&self) -> Result<(), SchedulerError> {
-        if self.job_id.is_empty() || self.job_id.len() > MAX_JOB_ID_BYTES {
+        if self.job_id.trim().is_empty() || self.job_id.len() > MAX_JOB_ID_BYTES {
             return Err(SchedulerError::InvalidJobSpec(format!(
-                "job_id must be 1..={MAX_JOB_ID_BYTES} bytes"
+                "job_id must be non-blank and 1..={MAX_JOB_ID_BYTES} bytes"
             )));
         }
-        if self.privacy_class.is_empty() || self.privacy_class.len() > MAX_PRIVACY_CLASS_BYTES {
+        if self.privacy_class.trim().is_empty()
+            || self.privacy_class.len() > MAX_PRIVACY_CLASS_BYTES
+        {
             return Err(SchedulerError::InvalidJobSpec(format!(
-                "privacy_class must be 1..={MAX_PRIVACY_CLASS_BYTES} bytes"
+                "privacy_class must be non-blank and 1..={MAX_PRIVACY_CLASS_BYTES} bytes"
             )));
+        }
+        if self.model_root.is_laboratory()
+            || self.preprocess_generation.is_laboratory()
+            || self
+                .calibration_generation
+                .is_some_and(ContentDigest::is_laboratory)
+            || self
+                .batch_compatible_key
+                .is_some_and(ContentDigest::is_laboratory)
+        {
+            return Err(SchedulerError::InvalidJobSpec(
+                "laboratory digests are forbidden in production model scheduling".to_owned(),
+            ));
         }
         if self.optimized_memory_bytes == 0 || self.scalar_memory_bytes == 0 {
             return Err(SchedulerError::InvalidJobSpec(
@@ -1145,6 +1160,52 @@ impl ModelScheduler {
             }
         }
 
+        // 1b. Reject any queued jobs whose model generation was superseded after submission
+        //     (via pin_active_generation), releasing their reservations cleanly.
+        let stale_ids: Vec<(String, u64, u64)> = self
+            .jobs
+            .iter()
+            .filter_map(|(id, rec)| {
+                if rec.state != JobState::Queued {
+                    return None;
+                }
+                let &min_gen = self.active_generations.get(&rec.spec.model_root)?;
+                (rec.spec.model_generation < min_gen)
+                    .then(|| (id.clone(), rec.spec.model_generation.get(), min_gen.get()))
+            })
+            .collect();
+        for (id, actual_gen, min_gen) in stale_ids {
+            if let Some(rec) = self.jobs.get_mut(&id) {
+                let released = rec.reserved_bytes;
+                rec.reserved_bytes = 0;
+                rec.state = JobState::Rejected;
+                self.reserved_memory_bytes = self.reserved_memory_bytes.saturating_sub(released);
+                self.queued_count = self.queued_count.saturating_sub(1);
+            }
+            let priority = self.jobs.get(&id).map(|r| r.spec.priority);
+            let receipt = self.seal_receipt(
+                snapshot,
+                &assessment,
+                now,
+                vec![id.clone()],
+                priority,
+                JobState::Rejected,
+                None,
+                0,
+                0,
+                0,
+                assessment.degradations.clone(),
+                RecoveryGuidance::RebaseGeneration,
+                format!(
+                    "queued job superseded by pinned generation floor ({actual_gen} < {min_gen})"
+                ),
+                None,
+            );
+            if let Some(rec) = self.jobs.get_mut(&id) {
+                rec.last_receipt = receipt;
+            }
+        }
+
         // 2. Order eligible queued jobs canonically: (priority_rank, deadline_at, submitted_at, job_id).
         let mut candidates: Vec<(u8, TimestampNs, TimestampNs, String)> = self
             .jobs
@@ -1510,12 +1571,19 @@ impl ModelScheduler {
         from_indeterminate: bool,
     ) -> Result<SchedulerDecisionReceipt, SchedulerError> {
         let (new_state, guidance, reason, output_digest) = match outcome {
-            TerminalOutcome::Completed { output_digest } => (
-                JobState::Completed,
-                RecoveryGuidance::NoneTerminal,
-                "execution completed and output digest sealed".to_owned(),
-                Some(output_digest),
-            ),
+            TerminalOutcome::Completed { output_digest } => {
+                if output_digest.is_laboratory() {
+                    return Err(SchedulerError::InvalidJobSpec(
+                        "completed output_digest must not be a laboratory digest".to_owned(),
+                    ));
+                }
+                (
+                    JobState::Completed,
+                    RecoveryGuidance::NoneTerminal,
+                    "execution completed and output digest sealed".to_owned(),
+                    Some(output_digest),
+                )
+            }
             TerminalOutcome::Abstained { reason } => {
                 if reason.len() > MAX_SCHEDULER_REASON_BYTES {
                     return Err(SchedulerError::ReasonTooLong);
@@ -1900,5 +1968,120 @@ impl ModelScheduler {
         };
         receipt.receipt_digest = compute_receipt_digest(&receipt);
         receipt
+    }
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+    use fss_core::DigestAlgorithm;
+
+    fn sample_policy() -> HardFloorPolicy {
+        HardFloorPolicy {
+            max_total_threads: 8,
+            min_safety_threads: 2,
+            warm_thread_cap: 6,
+            hot_thread_cap: 4,
+            critical_thread_cap: 2,
+            max_queue_depth: 16,
+            reserved_safety_queue_slots: 4,
+            max_memory_bytes: 64 * 1024 * 1024,
+            reserved_safety_memory_bytes: 16 * 1024 * 1024,
+            min_batch_size: 1,
+            max_batch_size: 4,
+            max_telemetry_age_ns: 5_000_000_000,
+            allow_scalar_fallback_under_pressure: true,
+            thermal_thresholds: ThermalThresholds::default(),
+        }
+    }
+
+    fn sample_snapshot(ts: i128) -> HostPressureSnapshot {
+        HostPressureSnapshot {
+            observed_at: TimestampNs(ts),
+            cpu_temp_mc: Some(55_000),
+            thermal_sensor_available: true,
+            memory_pressure: ResourcePressure::Nominal,
+            cpu_pressure: ResourcePressure::Nominal,
+            available_memory_bytes: 64 * 1024 * 1024,
+        }
+    }
+
+    fn sample_job(id: &str, model_root: ContentDigest, generation: u64) -> ModelJobSpec {
+        ModelJobSpec {
+            job_id: id.to_owned(),
+            model_root,
+            model_generation: Generation(generation),
+            preprocess_generation: ContentDigest::sha256(b"preproc:v1"),
+            calibration_generation: None,
+            privacy_class: "privacy:public".to_owned(),
+            priority: JobPriorityClass::StandardDetection,
+            optimized_memory_bytes: 2 * 1024 * 1024,
+            scalar_memory_bytes: 1024 * 1024,
+            estimated_work_nodes: 100,
+            submitted_at: TimestampNs(1_000),
+            deadline_at: TimestampNs(10_000_000),
+            preferred_threads: 2,
+            batch_compatible_key: Some(ContentDigest::sha256(b"batch:k1")),
+        }
+    }
+
+    #[test]
+    fn queued_job_superseded_by_pinned_generation_is_rejected_on_dispatch_without_memory_leak()
+    -> Result<(), SchedulerError> {
+        let mut sched = ModelScheduler::new(sample_policy())?;
+        let root = ContentDigest::sha256(b"model:detector");
+        let snap = sample_snapshot(1_000);
+
+        let admitted = sched.submit(sample_job("job-gen1", root, 1), &snap, TimestampNs(1_000))?;
+        assert_eq!(admitted.resulting_state, JobState::Queued);
+        assert_eq!(sched.queued_count(), 1);
+        assert_eq!(sched.reserved_memory_bytes(), 2 * 1024 * 1024);
+
+        // Pin generation floor above the already-queued job.
+        sched.pin_active_generation(root, Generation(2));
+
+        // dispatch_next must reject the superseded queued job and release 100% of its memory.
+        assert!(sched.dispatch_next(&snap, TimestampNs(2_000))?.is_none());
+        assert_eq!(sched.job_state("job-gen1"), Some(JobState::Rejected));
+        assert_eq!(sched.queued_count(), 0);
+        assert_eq!(sched.active_count(), 0);
+        assert_eq!(sched.reserved_memory_bytes(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn laboratory_digests_and_blank_identifiers_are_refused() -> Result<(), SchedulerError> {
+        let mut sched = ModelScheduler::new(sample_policy())?;
+        let snap = sample_snapshot(1_000);
+        let root = ContentDigest::sha256(b"model:detector");
+        let lab = ContentDigest::new_laboratory(DigestAlgorithm::Sha256, [0xAA; 32]);
+
+        let mut bad_root = sample_job("lab-root", lab, 1);
+        assert!(matches!(
+            sched.submit(bad_root.clone(), &snap, TimestampNs(1_000)),
+            Err(SchedulerError::InvalidJobSpec(_))
+        ));
+        bad_root.model_root = root;
+        bad_root.job_id = "   ".to_owned();
+        assert!(matches!(
+            sched.submit(bad_root, &snap, TimestampNs(1_000)),
+            Err(SchedulerError::InvalidJobSpec(_))
+        ));
+
+        let _ = sched.submit(sample_job("ok-job", root, 1), &snap, TimestampNs(1_000))?;
+        let batch = sched.dispatch_next(&snap, TimestampNs(1_500))?;
+        assert!(batch.is_some());
+        assert!(matches!(
+            sched.complete(
+                "ok-job",
+                TerminalOutcome::Completed { output_digest: lab },
+                &snap,
+                TimestampNs(2_000),
+            ),
+            Err(SchedulerError::InvalidJobSpec(_))
+        ));
+        // Job remains dispatched until completed with a non-laboratory digest.
+        assert_eq!(sched.job_state("ok-job"), Some(JobState::Dispatched));
+        Ok(())
     }
 }

@@ -495,9 +495,14 @@ impl QuantizedWeightTensor {
 
     /// Independently verifies packed digest, positive finite scales, zero points, and byte bounds.
     pub fn verify_integrity(&self) -> Result<(), QuantError> {
-        if self.tensor_name.is_empty() || self.tensor_name.len() > MAX_QUANT_LABEL_BYTES {
+        if self.tensor_name.trim().is_empty() || self.tensor_name.len() > MAX_QUANT_LABEL_BYTES {
             return Err(QuantError::InvalidQuantParams(
-                "tensor_name must be 1..=MAX_QUANT_LABEL_BYTES".to_owned(),
+                "tensor_name must be non-blank and 1..=MAX_QUANT_LABEL_BYTES".to_owned(),
+            ));
+        }
+        if self.packed_digest.is_laboratory() || self.source_f32_digest.is_laboratory() {
+            return Err(QuantError::IntegrityFailed(
+                "laboratory digest refused in production quantized weight tensor".to_owned(),
             ));
         }
         if self.packed_format_version != PACKED_QUANT_FORMAT_VERSION_V1 {
@@ -627,6 +632,14 @@ impl QuantizedWeightTensor {
                 }
             }
         }
+        for (index, &val) in out.iter().enumerate() {
+            if !val.is_finite() {
+                return Err(QuantError::NonFiniteInput {
+                    tensor: self.tensor_name.clone(),
+                    index,
+                });
+            }
+        }
         Ok(out)
     }
 
@@ -690,22 +703,30 @@ pub fn quantized_matmul_f32_weight_only(
     let mut out = vec![0.0_f32; out_elems];
     for row in 0..m {
         for col in 0..n {
-            match accumulator {
+            let val = match accumulator {
                 AccumulatorDType::F64 => {
                     let mut acc = 0.0_f64;
                     for kk in 0..k {
                         acc += f64::from(lhs_f32[row * k + kk]) * f64::from(rhs_f32[kk * n + col]);
                     }
-                    out[row * n + col] = acc as f32;
+                    acc as f32
                 }
                 AccumulatorDType::F32 | AccumulatorDType::I32 => {
                     let mut acc = 0.0_f32;
                     for kk in 0..k {
                         acc += lhs_f32[row * k + kk] * rhs_f32[kk * n + col];
                     }
-                    out[row * n + col] = acc;
+                    acc
                 }
+            };
+            let out_idx = row * n + col;
+            if !val.is_finite() {
+                return Err(QuantError::NonFiniteInput {
+                    tensor: "quantized_matmul_output".to_owned(),
+                    index: out_idx,
+                });
             }
+            out[out_idx] = val;
         }
     }
     Ok(out)
@@ -741,6 +762,11 @@ impl QuantizedModelGeneration {
         higher_precision_protected_ops: BTreeSet<OpCode>,
         compatible_kernels: Vec<String>,
     ) -> Result<Self, QuantError> {
+        if base_model_root.is_laboratory() {
+            return Err(QuantError::IntegrityFailed(
+                "laboratory base_model_root refused in production quantized generation".to_owned(),
+            ));
+        }
         if quantized_generation == base_generation {
             return Err(QuantError::GenerationNotSeparated(
                 "quantized_generation must differ from base_generation".to_owned(),
@@ -756,6 +782,20 @@ impl QuantizedModelGeneration {
             return Err(QuantError::GenerationNotSeparated(
                 "compatible_kernels must name at least one qualified kernel".to_owned(),
             ));
+        }
+        let mut seen_kernels = BTreeSet::new();
+        for k in &compatible_kernels {
+            if k.trim().is_empty() || k.len() > MAX_QUANT_LABEL_BYTES {
+                return Err(QuantError::InvalidQuantParams(
+                    "compatible_kernels entries must be non-blank and <= MAX_QUANT_LABEL_BYTES"
+                        .to_owned(),
+                ));
+            }
+            if !seen_kernels.insert(k.as_str()) {
+                return Err(QuantError::InvalidQuantParams(format!(
+                    "duplicate compatible kernel '{k}'"
+                )));
+            }
         }
         let mut seen = BTreeSet::new();
         for w in &quantized_weights {
@@ -793,13 +833,52 @@ impl QuantizedModelGeneration {
 
     /// Recomputes and verifies [`Self::quantized_model_root`] and all weight integrities.
     pub fn verify(&self) -> Result<(), QuantError> {
-        if self.quantized_generation == self.base_generation {
-            return Err(QuantError::GenerationNotSeparated(
-                "quantized_generation equals base_generation".to_owned(),
+        if self.base_model_root.is_laboratory() || self.quantized_model_root.is_laboratory() {
+            return Err(QuantError::IntegrityFailed(
+                "laboratory digest refused in quantized model generation".to_owned(),
             ));
         }
+        if self.quantized_generation == self.base_generation
+            || self.quantized_model_root == self.base_model_root
+        {
+            return Err(QuantError::GenerationNotSeparated(
+                "quantized_generation/root equals base".to_owned(),
+            ));
+        }
+        if self.quantized_weights.is_empty() {
+            return Err(QuantError::GenerationNotSeparated(
+                "quantized model generation must bind at least one quantized weight tensor"
+                    .to_owned(),
+            ));
+        }
+        if self.compatible_kernels.is_empty() {
+            return Err(QuantError::GenerationNotSeparated(
+                "compatible_kernels must name at least one qualified kernel".to_owned(),
+            ));
+        }
+        let mut seen_kernels = BTreeSet::new();
+        for k in &self.compatible_kernels {
+            if k.trim().is_empty() || k.len() > MAX_QUANT_LABEL_BYTES {
+                return Err(QuantError::InvalidQuantParams(
+                    "compatible_kernels entries must be non-blank and <= MAX_QUANT_LABEL_BYTES"
+                        .to_owned(),
+                ));
+            }
+            if !seen_kernels.insert(k.as_str()) {
+                return Err(QuantError::InvalidQuantParams(format!(
+                    "duplicate compatible kernel '{k}'"
+                )));
+            }
+        }
+        let mut seen_tensors = BTreeSet::new();
         for w in &self.quantized_weights {
             w.verify_integrity()?;
+            if !seen_tensors.insert(w.tensor_name.as_str()) {
+                return Err(QuantError::InvalidQuantParams(format!(
+                    "duplicate quantized weight tensor '{}'",
+                    w.tensor_name
+                )));
+            }
         }
         let expected = compute_quant_generation_root(
             self.base_model_root,
@@ -919,6 +998,30 @@ pub struct QuantQualityGate {
     pub max_hard_negative_fpr_ppm: u32,
 }
 
+impl QuantQualityGate {
+    /// Validates minimum calibration sample count (`>= 1`) and ppm ceilings (`<= 1_000_000`).
+    pub fn validate(self) -> Result<(), QuantError> {
+        if self.min_calibration_samples == 0 {
+            return Err(QuantError::InvalidMetricRange(
+                "min_calibration_samples must be >= 1".to_owned(),
+            ));
+        }
+        for (name, v) in [
+            ("max_auprc_drop_ppm", self.max_auprc_drop_ppm),
+            ("max_rare_recall_drop_ppm", self.max_rare_recall_drop_ppm),
+            ("max_ece_ppm", self.max_ece_ppm),
+            ("max_hard_negative_fpr_ppm", self.max_hard_negative_fpr_ppm),
+        ] {
+            if v > QUANT_PPM_SCALE {
+                return Err(QuantError::InvalidMetricRange(format!(
+                    "{name}={v} exceeds {QUANT_PPM_SCALE}"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Default for QuantQualityGate {
     fn default() -> Self {
         Self {
@@ -1009,6 +1112,15 @@ impl QuantizationCalibrationReceipt {
     ) -> Result<Self, QuantError> {
         quant_gen.verify()?;
         metrics.validate()?;
+        gate.validate()?;
+        if calibration_corpus_digest.is_laboratory()
+            || held_out_eval_corpus_digest.is_laboratory()
+            || differential_campaign_digest.is_laboratory()
+        {
+            return Err(QuantError::IntegrityFailed(
+                "laboratory digest refused in quantization calibration receipt".to_owned(),
+            ));
+        }
         if calibration_corpus_digest == held_out_eval_corpus_digest {
             return Err(QuantError::CalibrationEvalLeakage);
         }
@@ -1036,6 +1148,19 @@ impl QuantizationCalibrationReceipt {
     /// Independently verifies anti-leakage, rollback binding, gate decision integrity, and digest.
     pub fn verify(&self) -> Result<(), QuantError> {
         self.metrics.validate()?;
+        self.gate.validate()?;
+        if self.base_model_root.is_laboratory()
+            || self.quantized_model_root.is_laboratory()
+            || self.calibration_corpus_digest.is_laboratory()
+            || self.held_out_eval_corpus_digest.is_laboratory()
+            || self.differential_campaign_digest.is_laboratory()
+            || self.rollback_root.is_laboratory()
+            || self.receipt_digest.is_laboratory()
+        {
+            return Err(QuantError::IntegrityFailed(
+                "laboratory digest refused in quantization calibration receipt".to_owned(),
+            ));
+        }
         if self.quantized_generation == self.base_generation
             || self.quantized_model_root == self.base_model_root
         {
@@ -1179,6 +1304,123 @@ mod regression_tests {
         let ovf =
             quantized_matmul_f32_weight_only(&[1.0], usize::MAX, 2, &qt, 2, AccumulatorDType::F32);
         assert!(matches!(ovf, Err(QuantError::InvalidShape(_))));
+        Ok(())
+    }
+
+    #[test]
+    fn scale_overflow_dequant_matmul_lab_digests_and_zero_sample_gate_are_refused()
+    -> Result<(), QuantError> {
+        use fss_core::DigestAlgorithm;
+
+        // 1. Huge finite scale causing f32 overflow on dequantization must fail closed, not return Inf.
+        let packed = vec![127_u8, 1_u8, 0_u8, 0_u8];
+        let huge_scale = QuantizedWeightTensor {
+            tensor_name: "overflow.w".to_owned(),
+            scheme: QuantScheme::SymmetricInt8PerTensor,
+            shape: vec![2, 2],
+            scales_f32_bits: vec![f32::MAX.to_bits()],
+            zero_points: vec![0],
+            accumulator_dtype: AccumulatorDType::F32,
+            output_dtype: DType::F32,
+            saturation_policy: SaturationPolicy::SaturateClamped,
+            packed_format_version: PACKED_QUANT_FORMAT_VERSION_V1,
+            packed_digest: ContentDigest::sha256(&packed),
+            packed_bytes: packed,
+            source_f32_digest: ContentDigest::sha256(b"src"),
+        };
+        assert!(matches!(
+            huge_scale.dequantize_to_f32(),
+            Err(QuantError::NonFiniteInput { index: 0, .. })
+        ));
+
+        // 2. MatMul overflow to Inf must fail closed.
+        let unit = QuantizedWeightTensor::calibrate_symmetric_i8_per_tensor(
+            "unit.w",
+            vec![2, 2],
+            &[1.0, 1.0, 1.0, 1.0],
+        )?;
+        let big_lhs = [f32::MAX, f32::MAX, 0.0, 0.0];
+        assert!(matches!(
+            quantized_matmul_f32_weight_only(&big_lhs, 2, 2, &unit, 2, AccumulatorDType::F32),
+            Err(QuantError::NonFiniteInput { index: 0, .. })
+        ));
+
+        // 3. Laboratory digests refused in weight tensor, generation, and calibration receipt.
+        let lab = ContentDigest::new_laboratory(DigestAlgorithm::Sha256, [0xBB; 32]);
+        let mut lab_w = unit.clone();
+        lab_w.source_f32_digest = lab;
+        assert!(matches!(
+            lab_w.verify_integrity(),
+            Err(QuantError::IntegrityFailed(_))
+        ));
+        assert!(matches!(
+            QuantizedModelGeneration::seal(
+                lab,
+                Generation(1),
+                Generation(2),
+                vec![unit.clone()],
+                BTreeSet::new(),
+                vec!["k.v1".to_owned()],
+            ),
+            Err(QuantError::IntegrityFailed(_))
+        ));
+
+        // 4. QuantizedModelGeneration::verify refuses empty weights/kernels and blank kernels.
+        let base_root = ContentDigest::sha256(b"base:f32");
+        let qgen = QuantizedModelGeneration::seal(
+            base_root,
+            Generation(1),
+            Generation(2),
+            vec![unit],
+            BTreeSet::new(),
+            vec!["k.v1".to_owned()],
+        )?;
+        let mut empty_w = qgen.clone();
+        empty_w.quantized_weights.clear();
+        assert!(matches!(
+            empty_w.verify(),
+            Err(QuantError::GenerationNotSeparated(_))
+        ));
+
+        // 5. QuantQualityGate rejects min_calibration_samples == 0 and ppm > 1_000_000.
+        let metrics = QuantQualityMetrics {
+            calibration_sample_count: 0,
+            baseline_auprc_ppm: 900_000,
+            quantized_auprc_ppm: 900_000,
+            baseline_rare_recall_ppm: 900_000,
+            quantized_rare_recall_ppm: 900_000,
+            calibration_ece_ppm: 10_000,
+            hard_negative_fpr_ppm: 5_000,
+            throughput_gain_bps: 1_000,
+        };
+        let zero_gate = QuantQualityGate {
+            min_calibration_samples: 0,
+            ..QuantQualityGate::default()
+        };
+        assert!(matches!(
+            QuantizationCalibrationReceipt::evaluate_and_seal(
+                &qgen,
+                ContentDigest::sha256(b"cal"),
+                ContentDigest::sha256(b"eval"),
+                ContentDigest::sha256(b"diff"),
+                CampaignVerdict::QualifiedAgree,
+                metrics,
+                zero_gate,
+            ),
+            Err(QuantError::InvalidMetricRange(_))
+        ));
+        assert!(matches!(
+            QuantizationCalibrationReceipt::evaluate_and_seal(
+                &qgen,
+                lab,
+                ContentDigest::sha256(b"eval"),
+                ContentDigest::sha256(b"diff"),
+                CampaignVerdict::QualifiedAgree,
+                metrics,
+                QuantQualityGate::default(),
+            ),
+            Err(QuantError::IntegrityFailed(_))
+        ));
         Ok(())
     }
 }

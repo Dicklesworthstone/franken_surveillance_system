@@ -117,6 +117,8 @@ impl HashBuf {
     fn push_f64(&mut self, v: f64) {
         let bits = if v == 0.0 {
             0.0_f64.to_bits()
+        } else if v.is_nan() {
+            f64::NAN.to_bits()
         } else {
             v.to_bits()
         };
@@ -636,6 +638,7 @@ pub fn compute_slo_ingest_statistics(trials: &[IngestTrialRecord]) -> SloIngest0
         if t.regime.is_nominal() {
             nominal_total += 1;
             if t.disposition == IngestTrialDisposition::ZeroLossVerified
+                && t.acknowledged_segments > 0
                 && t.lost_acknowledged_segments == 0
                 && t.unreconciled_indeterminate_count == 0
                 && t.recovered_segments == t.acknowledged_segments
@@ -644,10 +647,10 @@ pub fn compute_slo_ingest_statistics(trials: &[IngestTrialRecord]) -> SloIngest0
             }
         } else {
             fault_total += 1;
-            covered_regimes.insert(t.regime);
             if t.disposition == t.expected_disposition
                 && t.lost_acknowledged_segments == 0
                 && t.unreconciled_indeterminate_count == 0
+                && t.recovered_segments == t.acknowledged_segments
                 && !matches!(
                     t.disposition,
                     IngestTrialDisposition::AcknowledgedSegmentLost
@@ -655,6 +658,7 @@ pub fn compute_slo_ingest_statistics(trials: &[IngestTrialRecord]) -> SloIngest0
                 )
             {
                 fault_contained += 1;
+                covered_regimes.insert(t.regime);
             }
         }
     }
@@ -1080,6 +1084,16 @@ pub fn verify_gate_040(
                 t.trial_id
             )));
         }
+        if t.recovered_segments
+            .checked_add(t.lost_acknowledged_segments)
+            != Some(t.acknowledged_segments)
+            || (t.regime.is_nominal() && t.acknowledged_segments == 0)
+        {
+            rejections.push(Gate040Rejection::StatisticsMismatch(format!(
+                "inconsistent_or_zero_segment_counts:{}",
+                t.trial_id
+            )));
+        }
     }
     if manifest.raw_trials_digest != compute_raw_trials_digest(&manifest.raw_trials) {
         rejections.push(Gate040Rejection::DigestMismatch(
@@ -1089,6 +1103,14 @@ pub fn verify_gate_040(
 
     // Independent statistics recomputation.
     let recomputed = compute_slo_ingest_statistics(&manifest.raw_trials);
+    if recomputed.total_acknowledged_segments == 0
+        || recomputed.cost_vector.total_durable_bytes == 0
+        || recomputed.cost_vector.total_storage_operations == 0
+    {
+        rejections.push(Gate040Rejection::StatisticsMismatch(
+            "zero_ingest_work_observed".to_owned(),
+        ));
+    }
     if manifest.statistics != recomputed {
         rejections.push(Gate040Rejection::StatisticsMismatch(
             "reported statistics differ from independent raw-trial recomputation".to_owned(),
@@ -2064,6 +2086,43 @@ mod tests {
         assert_eq!(a.statistics.total_lost_acknowledged_segments, 0);
         let v = verify_gate_040(&a, &expected, 1_795_400_000_000_000_000 + 1_000);
         assert!(v.is_qualified(), "rejections: {:?}", v.rejections);
+
+        // Zero-segment nominal trials and inconsistent recovered/lost totals must fail closed.
+        let mut zero_seg = a.raw_trials.clone();
+        zero_seg[0].acknowledged_segments = 0;
+        zero_seg[0].recovered_segments = 0;
+        zero_seg[0].lost_acknowledged_segments = 0;
+        zero_seg[0].trial_digest = zero_seg[0].compute_digest();
+        let m_zero = SloIngest001QualificationManifest::seal(
+            a.fixture.clone(),
+            zero_seg,
+            SloIngest001PublicStatus::QualifiedScopedLocalProfile,
+        )?;
+        let v_zero = verify_gate_040(&m_zero, &expected, 1_795_400_000_000_000_000 + 1_000);
+        assert!(!v_zero.is_qualified());
+        assert!(v_zero.rejections.iter().any(|r| matches!(
+            r,
+            Gate040Rejection::StatisticsMismatch(s)
+                if s.starts_with("inconsistent_or_zero_segment_counts:")
+        )));
+
+        let mut mismatch = a.raw_trials;
+        mismatch[0].recovered_segments = mismatch[0].acknowledged_segments.saturating_sub(1);
+        mismatch[0].lost_acknowledged_segments = 0;
+        mismatch[0].trial_digest = mismatch[0].compute_digest();
+        let m_mis = SloIngest001QualificationManifest::seal(
+            a.fixture,
+            mismatch,
+            SloIngest001PublicStatus::QualifiedScopedLocalProfile,
+        )?;
+        let v_mis = verify_gate_040(&m_mis, &expected, 1_795_400_000_000_000_000 + 1_000);
+        assert!(!v_mis.is_qualified());
+        assert!(v_mis.rejections.iter().any(|r| matches!(
+            r,
+            Gate040Rejection::StatisticsMismatch(s)
+                if s.starts_with("inconsistent_or_zero_segment_counts:")
+        )));
+
         let _ = fs::remove_dir_all(&dir);
         Ok(())
     }

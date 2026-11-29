@@ -227,6 +227,10 @@ pub(crate) fn parse_slice_header_with_previous<'p>(
     pps_lookup: impl Fn(u8) -> Option<(&'p Pps, &'p Sps)>,
     previous: Option<&SliceHeader>,
 ) -> Result<SliceHeader, DecodeError> {
+    // ITU-T H.265 Clause 7.4.2.2: IRAP NAL units shall have TemporalId equal to 0.
+    if nal.is_irap() && nal.temporal_id != 0 {
+        return Err(DecodeError::Malformed);
+    }
     let mut reader = BitReader::new(rbsp, bit_limit);
     let r = &mut reader;
     let first_slice_in_pic = r.flag()?;
@@ -301,9 +305,17 @@ pub(crate) fn parse_slice_header_with_previous<'p>(
         if sps.long_term_refs_present {
             let lt_sps =
                 u32::try_from(sps.lt_ref_pics_sps.len()).map_err(|_| DecodeError::Malformed)?;
+            let max_refs = (sps.max_dec_pic_buffering as usize)
+                .saturating_sub(1)
+                .min(MAX_DPB - 1);
+            let st_count = st_rps.as_ref().map_or(0, ShortTermRps::num_delta_pocs);
             let num_sps = if lt_sps > 0 { r.ue(lt_sps)? } else { 0 };
-            let num_pics = r.ue(MAX_DPB as u32)?;
-            if (num_sps + num_pics) as usize > MAX_DPB {
+            let num_pics = r.ue(max_refs as u32)?;
+            if st_count
+                .checked_add(num_sps as usize)
+                .and_then(|n| n.checked_add(num_pics as usize))
+                .is_none_or(|total| total > max_refs)
+            {
                 return Err(DecodeError::Malformed);
             }
             let mut previous_cycle = 0u32;
@@ -669,5 +681,24 @@ mod tests {
         assert_eq!(weights.luma[0], vec![(64, 0)]);
         assert_eq!(weights.chroma[0], vec![[(64, 0), (32, 74)]]);
         Ok(())
+    }
+
+    #[test]
+    fn irap_nal_with_nonzero_temporal_id_is_rejected() {
+        for unit_type in [
+            crate::nal::unit_type::BLA_W_LP,
+            crate::nal::unit_type::IDR_W_RADL,
+            crate::nal::unit_type::IDR_N_LP,
+            crate::nal::unit_type::CRA_NUT,
+        ] {
+            let nal = NalHeader {
+                unit_type,
+                layer_id: 0,
+                temporal_id: 1,
+            };
+            let rbsp = [0x80u8];
+            let err = parse_slice_header(&rbsp, 8, nal, |_| None);
+            assert_eq!(err, Err(DecodeError::Malformed));
+        }
     }
 }

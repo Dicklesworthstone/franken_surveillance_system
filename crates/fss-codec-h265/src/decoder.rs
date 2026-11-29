@@ -97,6 +97,8 @@ struct Pending {
     poc: i32,
     /// Whether completing this picture updates `Decoder::prev_tid0_poc`.
     updates_prev_tid0_poc: bool,
+    /// `NoRaslOutputFlag` derived for this picture (committed on completion for IRAPs).
+    no_rasl_output: bool,
     nal: NalHeader,
     output: bool,
     slices: u32,
@@ -239,6 +241,12 @@ impl Decoder {
         self.pending.is_some()
     }
 
+    /// Whether this decoder lifetime has admitted any tiled PPS (sticky for generation lineage).
+    #[must_use]
+    pub const fn used_tile_generation(&self) -> bool {
+        self.used_tile_generation
+    }
+
     /// Decodes one NAL unit (two-byte header included, no start code) and
     /// returns the next picture in output order, if one is ready. When a
     /// NAL makes several pictures ready at once, the others are returned by
@@ -279,6 +287,7 @@ impl Decoder {
             unit_type::EOS | unit_type::EOB => {
                 self.finish_pending()?;
                 self.first_after_eos = true;
+                self.need_irap = true;
                 self.active_sps = None;
             }
             0..=9 | 16..=21 => {
@@ -562,11 +571,11 @@ impl Decoder {
             return Err(DecodeError::Limit);
         }
         let no_rasl_output = if nal.is_irap() {
-            nal.is_idr() || nal.is_bla() || self.first_after_eos
-        } else if nal.is_rasl() && self.irap_no_rasl_output {
-            return Ok(false);
+            nal.is_idr() || nal.is_bla() || self.first_after_eos || self.need_irap
         } else if self.need_irap {
             return Err(DecodeError::MissingReference);
+        } else if nal.is_rasl() && self.irap_no_rasl_output {
+            return Ok(false);
         } else {
             self.irap_no_rasl_output
         };
@@ -600,11 +609,6 @@ impl Decoder {
             self.flush_output(header.no_output_of_prior_pics)?;
         }
         let lt_curr = self.mark_references(header, poc, &sps, starts_cvs)?;
-        if nal.is_irap() {
-            self.irap_no_rasl_output = no_rasl_output;
-            self.first_after_eos = false;
-            self.need_irap = false;
-        }
         if starts_cvs || self.active_sps.is_none() {
             self.active_sps = Some(Arc::clone(&sps));
         }
@@ -614,6 +618,7 @@ impl Decoder {
             state,
             poc,
             updates_prev_tid0_poc,
+            no_rasl_output,
             nal,
             output: header.pic_output,
             slices: 0,
@@ -838,7 +843,13 @@ impl Decoder {
         }
         self.dpb
             .retain(|picture| picture.waiting || picture.marking != Marking::Unused);
-        if self.dpb.len() >= MAX_DPB {
+        let capacity = (sps.max_dec_pic_buffering as usize)
+            .min(self.limits.max_dpb_pictures as usize)
+            .min(MAX_DPB);
+        while self.dpb.len() >= capacity && self.dpb.iter().any(|p| p.waiting) {
+            self.bump()?;
+        }
+        if self.dpb.len() >= capacity {
             return Err(DecodeError::Limit);
         }
         Ok(lt_curr)
@@ -859,6 +870,11 @@ impl Decoder {
     }
 
     fn finish_picture(&mut self, mut pending: Pending) -> Result<(), DecodeError> {
+        if pending.nal.is_irap() {
+            self.irap_no_rasl_output = pending.no_rasl_output;
+            self.first_after_eos = false;
+            self.need_irap = false;
+        }
         if pending.updates_prev_tid0_poc {
             self.prev_tid0_poc = pending.poc;
         }
@@ -902,7 +918,9 @@ impl Decoder {
         // more pictures than sps_max_dec_pic_buffering, release the one with
         // the smallest picture order count.
         let reorder = pending.sps.max_num_reorder as usize;
-        let capacity = pending.sps.max_dec_pic_buffering as usize;
+        let capacity = (pending.sps.max_dec_pic_buffering as usize)
+            .min(self.limits.max_dpb_pictures as usize)
+            .min(MAX_DPB);
         loop {
             let waiting = self.dpb.iter().filter(|p| p.waiting).count();
             if waiting == 0 || (waiting <= reorder && self.dpb.len() <= capacity) {
@@ -995,5 +1013,111 @@ impl<'a> Iterator for AnnexBUnits<'a> {
                 return Some(&self.bytes[start..end]);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+
+    const OPENGOP_STREAM: &[u8] = include_bytes!("../tests/fixtures/decode/b_qcif_opengop.h265");
+
+    #[test]
+    fn pre_irap_rasl_and_post_eos_non_irap_fail_closed_with_missing_reference()
+    -> Result<(), DecodeError> {
+        let nals: Vec<&[u8]> = annex_b_nal_units(OPENGOP_STREAM).collect();
+        let mut decoder = Decoder::new(DecoderLimits::default())?;
+        // Feed parameter sets only (VPS, SPS, PPS).
+        for nal in &nals {
+            let (hdr, _) = NalHeader::split(nal)?;
+            if matches!(
+                hdr.unit_type,
+                unit_type::VPS | unit_type::SPS | unit_type::PPS
+            ) {
+                assert!(decoder.decode_nal(nal)?.is_none());
+            }
+        }
+        // Find a RASL NAL, a TRAIL NAL, and the opening IDR NAL from the same open-GOP stream.
+        let rasl = nals
+            .iter()
+            .copied()
+            .find(|n| NalHeader::split(n).is_ok_and(|(h, _)| h.is_rasl()))
+            .ok_or(DecodeError::Malformed)?;
+        let trail = nals
+            .iter()
+            .copied()
+            .find(|n| NalHeader::split(n).is_ok_and(|(h, _)| h.unit_type <= 1))
+            .ok_or(DecodeError::Malformed)?;
+        let idr = nals
+            .iter()
+            .copied()
+            .find(|n| NalHeader::split(n).is_ok_and(|(h, _)| h.is_idr()))
+            .ok_or(DecodeError::Malformed)?;
+
+        // Before any IRAP picture, a RASL must NOT be silently skipped.
+        assert_eq!(
+            decoder.decode_nal(rasl).err(),
+            Some(DecodeError::MissingReference)
+        );
+
+        // Decode the stream's IDR, emit EOS, then verify both TRAIL and RASL before the next IRAP fail.
+        let _ = decoder.decode_nal(idr)?;
+        assert!(
+            decoder
+                .decode_nal(&[unit_type::EOS << 1, 1, 0x80])?
+                .is_none()
+        );
+        assert_eq!(
+            decoder.decode_nal(trail).err(),
+            Some(DecodeError::MissingReference)
+        );
+        assert_eq!(
+            decoder.decode_nal(rasl).err(),
+            Some(DecodeError::MissingReference)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn post_error_cra_starts_new_cvs_and_skips_unreferenceable_rasl() -> Result<(), DecodeError> {
+        let nals: Vec<&[u8]> = annex_b_nal_units(OPENGOP_STREAM).collect();
+        let mut decoder = Decoder::new(DecoderLimits::default())?;
+        let cra_pos = nals
+            .iter()
+            .position(|n| NalHeader::split(n).is_ok_and(|(h, _)| h.unit_type == unit_type::CRA_NUT))
+            .ok_or(DecodeError::Malformed)?;
+
+        // Decode the first IDR cleanly (so first_after_eos becomes false), then inject an error.
+        for nal in &nals[..cra_pos] {
+            let (hdr, _) = NalHeader::split(nal)?;
+            if matches!(
+                hdr.unit_type,
+                unit_type::VPS
+                    | unit_type::SPS
+                    | unit_type::PPS
+                    | unit_type::IDR_W_RADL
+                    | unit_type::IDR_N_LP
+            ) {
+                let _ = decoder.decode_nal(nal)?;
+            }
+        }
+        // Corrupt VCL NAL forces need_irap = true while first_after_eos is false.
+        let _ = decoder.decode_nal(&[unit_type::TRAIL_N << 1, 1, 0x00]);
+        assert!(decoder.need_irap);
+        assert!(!decoder.first_after_eos);
+
+        // Now feed from the mid-stream CRA onward: it must start a new CVS (no_rasl_output = true)
+        // and skip its unreferenceable RASL pictures cleanly rather than failing with MissingReference.
+        let mut out = Vec::new();
+        for nal in &nals[cra_pos..] {
+            if let Some(pic) = decoder.decode_nal(nal)? {
+                out.push(pic);
+            }
+            out.extend(std::iter::from_fn(|| decoder.next_output()));
+        }
+        out.extend(decoder.finish()?);
+        assert!(!out.is_empty());
+        assert!(decoder.irap_no_rasl_output);
+        Ok(())
     }
 }
