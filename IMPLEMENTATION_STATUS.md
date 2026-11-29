@@ -1,9 +1,34 @@
 # Implementation status
 
-**As of:** 2026-11-28 America/New_York (dated feature sections retain their original verification scope)
+**As of:** 2026-11-29 America/New_York (dated feature sections retain their original verification scope)
 **Project state:** prior retained snapshots are locally qualified on `darwin-arm64` across policy, scale, crash-recovery, daemon soak, lab, media, archive, privacy, model, geometry, threat, agent, adapter-loopback, and macOS parity lanes; multi-target DSR release matrix (`linux-x86_64`, `windows-x86_64`) and physical hardware-tuple field qualification remain open
 **Current change qualification:** each dated section below states its exact verification boundary. Native passes for one component do not qualify other changes, and prior receipts do not qualify new bytes.
 **Release authority:** repository-owned local qualification (`scripts/qualify.sh`) and retained DSR receipts, not hosted CI
+
+## Native daemon event views preserve the complete committed revision — 2026-11-29
+
+Cold orientation, explanation and evidence hydration now read the complete native
+event revision named by the canonical FSPP index. Previously this path reconstructed
+a summary with empty evidence and model receipts, discarded uncertainty and tracks,
+and invented probability bounds. The reader now preserves the original event and
+verifies its revision witness, generation, identity, state, kind, interval, zones and
+supersession against the index. Missing source custody or contradictory metadata
+refuses the read. Migrated plain canonical payloads and legacy manifest roots remain
+supported.
+
+The core revision-byte encoder/decoder shares the exact existing domain-separated
+digest contract with daemon storage. It checks both domain labels, complete canonical
+encoding, trailing bytes and event invariants. Native event roots now name their actual
+source revision rather than the FSPP wrapper.
+
+**Verification boundary:** the real dependency-free `fss-core` library compiled on
+the pinned nightly. Five exact-source tests linked against that library passed
+(three new revision-custody regressions and two existing corroboration checks).
+Two real daemon publication/immutable-read regressions are authored; they have not
+run. The one-job, no-debug, nonincremental daemon check was killed by SIGKILL while
+compiling unchanged `asupersync 0.5.0`, before reaching daemon code. The execution
+host subsequently became unavailable; the complete patch was recovered through
+GitHub from the inspected source. Full native and release qualification remain open.
 
 ## Canonical repair debt reaches agent deployment views — 2026-11-28
 

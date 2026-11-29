@@ -3,10 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use fss_core::{
-    CanonicalDecode, ContentDigest, DecisionPath, EventHypothesis, EventState, ProbabilityInterval,
-    TimestampNs,
-};
+use fss_core::{CanonicalDecode, ContentDigest, EventHypothesis, EventState, TimestampNs};
 use fss_object::ObjectManifest;
 use fss_projection_store::{PROJECTION_PAYLOAD_MAGIC, ProjectionRecordPayload};
 
@@ -242,33 +239,59 @@ impl DeploymentHistory {
                             ev_rev.revision
                         )));
                     }
-                    let revision = EventHypothesis {
-                        schema: EventHypothesis::SCHEMA.to_owned(),
-                        event_id: ev_rev.event_id,
-                        revision: ev_rev.revision,
-                        supersedes: ev_rev.supersedes,
-                        state: ev_rev.state,
-                        kind: ev_rev.kind,
-                        interval: ev_rev.interval,
-                        uncertainty_reason: None,
-                        zone_ids: ev_rev.zones,
-                        track_ids: Vec::new(),
-                        probability: ProbabilityInterval {
-                            lower: if ev_rev.corroborated { 0.5 } else { 0.0 },
-                            upper: 1.0,
-                            calibration_generation: None,
-                        },
-                        evidence: Vec::new(),
-                        model_receipts: Vec::new(),
-                        decision_path: DecisionPath {
-                            policy_generation: ev_rev.event_root,
-                            fingerprint: ev_rev.event_root,
-                            abstained: !ev_rev.corroborated,
-                            abstention_reason: (!ev_rev.corroborated)
-                                .then(|| "v2_projection_held_or_uncorroborated".to_owned()),
-                        },
+                    // FSPP is an index, not an EventHypothesis. Native storage retains the
+                    // complete domain-separated revision; migrated roots may still name a
+                    // canonical payload or an ObjectManifest. Read that exact custody rather
+                    // than inventing probability, uncertainty, evidence or model receipts.
+                    let source = reader.read_object(
+                        objects,
+                        ev_rev.event_root,
+                        limits.max_object_bytes,
+                    )?;
+                    let revision = if let Ok(event) = EventHypothesis::from_revision_bytes(&source) {
+                        event
+                    } else if let Ok(event) = EventHypothesis::from_canonical_bytes(&source) {
+                        event
+                    } else {
+                        let manifest = ObjectManifest::from_canonical_bytes(&source).map_err(
+                            |error| corrupt(format!("{object_id}: native event root: {error}")),
+                        )?;
+                        let payload = manifest.metadata_digest()
+                            .or_else(|| manifest.children().first().copied())
+                            .ok_or_else(|| corrupt(format!("{object_id}: event root names no payload")))?;
+                        EventHypothesis::from_canonical_bytes(&reader.read_object(
+                            objects,
+                            payload,
+                            limits.max_object_bytes,
+                        )?).map_err(|error| corrupt(format!("{object_id}: native event revision: {error}")))?
                     };
-                    latest = Some((*root_digest, *witness, *sequence));
+                    revision.validate().map_err(|error| {
+                        corrupt(format!("{object_id}: invalid native event revision: {error}"))
+                    })?;
+                    let mut zones = revision.zone_ids.clone();
+                    zones.sort();
+                    zones.dedup();
+                    let mut indexed_zones = ev_rev.zones.clone();
+                    indexed_zones.sort();
+                    indexed_zones.dedup();
+                    if revision.revision_digest() != *witness
+                        || revision.revision != *generation
+                        || revision.event_id != ev_rev.event_id
+                        || revision.state != ev_rev.state
+                        || revision.kind != ev_rev.kind
+                        || revision.interval != ev_rev.interval
+                        || revision.supersedes != ev_rev.supersedes
+                        || zones != indexed_zones
+                        || (revision.state == EventState::Corroborated && !ev_rev.corroborated)
+                        || (ev_rev.corroborated && !matches!(revision.state,
+                            EventState::Corroborated | EventState::Adjudicated
+                                | EventState::AlertDelivered | EventState::Resolved))
+                    {
+                        return Err(corrupt(format!(
+                            "{object_id}: native event source differs from its committed summary or witness"
+                        )));
+                    }
+                    latest = Some((ev_rev.event_root, *witness, *sequence));
                     revisions.push(revision);
                     continue;
                 }

@@ -126,7 +126,8 @@ pub struct RetainedEvent {
     pub event: EventHypothesis,
     /// Every committed revision, oldest first.
     pub revisions: Vec<EventHypothesis>,
-    /// Published manifest root of the latest revision (the `event_revision` delta payload).
+    /// Published source root of the latest revision: a legacy manifest or the native
+    /// complete revision named by its committed `event_revision` projection wrapper.
     pub event_root: ContentDigest,
     /// Revision digest witnessed by the latest `event_revision` delta.
     pub revision_digest: ContentDigest,

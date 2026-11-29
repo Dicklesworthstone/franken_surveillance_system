@@ -570,11 +570,7 @@ impl StorageEngine {
         event.validate()?;
         // Pack keys hash the stored bytes. Preserve the domain-separated revision identity
         // already used by ledger witnesses and supersession links.
-        let mut encoder = CanonicalEncoder::new();
-        encoder.text("fss.canonical.v1");
-        encoder.text(EventHypothesis::SCHEMA);
-        event.encode_canonical(&mut encoder);
-        let revision_bytes = encoder.finish_checked()?;
+        let revision_bytes = event.to_revision_bytes()?;
         let event_root = ContentDigest::sha256(&revision_bytes);
         self.flush_event_sources(event, &sensor_ids, cx, tree)?;
         let proj_bytes = ProjectionRecordPayload::EventRevision(EventRevisionPayload {

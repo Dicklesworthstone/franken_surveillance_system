@@ -30,6 +30,8 @@ type Test<T = ()> = Result<T, Box<dyn Error>>;
 const SITE: &str = "site-native-h3";
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
+mod event_tests;
+
 struct Fixture {
     root: PathBuf,
     record: VirtualRootRecord,
@@ -130,6 +132,13 @@ impl Fixture {
         &self, object: ObjectId, family: &str, payload: ProjectionRecordPayload,
         witness: Option<ContentDigest>, extra: &[Vec<u8>],
     ) -> Test<u64> {
+        self.append_on_plane(object, family, payload, witness, extra, Plane::Authority)
+    }
+
+    fn append_on_plane(
+        &self, object: ObjectId, family: &str, payload: ProjectionRecordPayload,
+        witness: Option<ContentDigest>, extra: &[Vec<u8>], plane: Plane,
+    ) -> Test<u64> {
         let packs = PackStore::open(&self.root, PackConfig::default())?;
         let bytes = payload.encode_bytes()?;
         let digest = ContentDigest::sha256(&bytes);
@@ -144,7 +153,7 @@ impl Fixture {
             delta_id: format!("delta:native-test:{}", ledger.commit_sequence() + 1),
             family: family.to_owned(), object_id: object, prior_generation: prior,
             new_generation: generation, validity: self.import.capture_interval,
-            plane: Plane::Authority, payload_digest: digest, witness_digest: witness,
+            plane, payload_digest: digest, witness_digest: witness,
             operation_id: None,
         };
         let batch = ledger.prepare_batch(
