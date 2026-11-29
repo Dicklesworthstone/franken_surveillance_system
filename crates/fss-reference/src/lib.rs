@@ -63,6 +63,8 @@ pub mod calibrated_coverage;
 mod calibration;
 /// Calibration invalidators, cross-camera cascade, and two-phase atomic rollback (`FSS-091`).
 pub mod calibration_lifecycle;
+/// Privacy-mask reprojection with conservative uncertainty margins and fail-closed drift redaction (`FSS-092`).
+pub mod privacy_mask_reprojection;
 mod capture;
 mod clock;
 mod clock_sync;

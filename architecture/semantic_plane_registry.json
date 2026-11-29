@@ -66,6 +66,7 @@
     "crates/fss-reference/src/onvif/control/termination.rs",
     "crates/fss-reference/src/ingest/calibration_monitor.rs",
     "crates/fss-reference/src/calibration_lifecycle.rs",
+    "crates/fss-reference/src/privacy_mask_reprojection.rs",
     "crates/fss-reference/src/onvif/control/termination/attempt.rs",
     "crates/fss-reference/src/onvif/capture_operation.rs",
     "crates/fss-reference/src/onvif/capture_operation/reconciliation.rs",
@@ -1396,6 +1397,7 @@
     "crates/fss-reference/src/calibrated_coverage/tests.rs": "support",
     "crates/fss-reference/src/calibration.rs": "cognition",
     "crates/fss-reference/src/calibration_lifecycle.rs": "authority",
+    "crates/fss-reference/src/privacy_mask_reprojection.rs": "authority",
     "crates/fss-reference/src/capture.rs": "authority",
     "crates/fss-reference/src/clock.rs": "authority",
     "crates/fss-reference/src/clock/atomic_tests.rs": "support",
@@ -3366,6 +3368,11 @@
       "file": "crates/fss-reference/src/calibration_lifecycle.rs",
       "plane": "authority",
       "description": "Canonical non-secret calibration activation, multi-cause invalidation, cross-camera extrinsics cascade, and two-phase EffectCoordinator rollback receipt bound to IntrinsicsCertificate, ExtrinsicsCertificate, ClockSyncEstimate, and AppendOnlyAuditLog (FSS-091)."
+    },
+    "PrivacyMaskReprojectionReceipt": {
+      "file": "crates/fss-reference/src/privacy_mask_reprojection.rs",
+      "plane": "authority",
+      "description": "Canonical non-secret 3D-to-2D privacy-mask reprojection, conservative uncertainty margin, fail-closed full-frame drift escalation, coverage impact, and two-phase EffectCoordinator rollback receipt bound to CalibrationAuthority, PrivacyMaskPolicy, and AppendOnlyAuditLog (FSS-092)."
     }
   }
 }
