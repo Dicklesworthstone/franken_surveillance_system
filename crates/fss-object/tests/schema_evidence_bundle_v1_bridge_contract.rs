@@ -338,7 +338,23 @@ fn incident_retrieval_bridge_refuses_tampered_incomplete_local_and_secret_inputs
         Err(EvidenceBundleError::SecretLeakage(_))
     ));
 
-    // 6. Hand-crafted valid-digest receipt missing incident_root from verified_objects fails closed.
+    // 6. Hand-crafted valid-digest receipt claiming VerifiedRetrievableComplete alongside a
+    //    non-empty defect list (e.g. corrupt_digests) MUST fail closed.
+    let mut dirty_defect_receipt = good_receipt.clone();
+    dirty_defect_receipt.corrupt_digests.push(c1_digest);
+    dirty_defect_receipt.receipt_digest = dirty_defect_receipt.computed_digest();
+    assert!(matches!(
+        dirty_defect_receipt.to_evidence_bundle_v1(
+            "bundle:dirty-defect",
+            &good_sizes,
+            None,
+            sample_env(),
+            sample_replay(d("fp")),
+        ),
+        Err(EvidenceBundleError::ReplayIntegrityViolation(_))
+    ));
+
+    // 7. Hand-crafted valid-digest receipt missing incident_root from verified_objects fails closed.
     let mut missing_root_receipt = good_receipt;
     missing_root_receipt
         .verified_objects

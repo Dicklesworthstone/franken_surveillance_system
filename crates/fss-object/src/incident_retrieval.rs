@@ -23,7 +23,7 @@ use fss_core::{
     CanonicalDecode, CanonicalDecoder, CanonicalEncode, CanonicalEncoder, ContentDigest,
     ContractError, EvidenceBundleEnvironmentV1, EvidenceBundleError, EvidenceBundleObjectV1,
     EvidenceBundleReplayV1, EvidenceBundleRetentionStateV1, EvidenceBundleV1, Generation,
-    TimestampNs,
+    MAX_EVIDENCE_BUNDLE_OBJECTS, TimestampNs,
 };
 
 use crate::ObjectManifest;
@@ -333,6 +333,23 @@ impl IncidentRetrievalReceipt {
         if self.read_local_source {
             return Err(EvidenceBundleError::ReplayIntegrityViolation(
                 "incident retrieval receipt illegally read local source".to_owned(),
+            ));
+        }
+        if !self.missing_digests.is_empty()
+            || !self.corrupt_digests.is_empty()
+            || !self.below_custody_floor_digests.is_empty()
+            || !self.tombstoned_digests.is_empty()
+            || !self.indeterminate_digests.is_empty()
+            || !self.uncovered_encryption_digests.is_empty()
+        {
+            return Err(EvidenceBundleError::ReplayIntegrityViolation(
+                "cannot export EvidenceBundleV1 from incident retrieval receipt with non-empty defect lists"
+                    .to_owned(),
+            ));
+        }
+        if self.verified_objects.len() > MAX_EVIDENCE_BUNDLE_OBJECTS {
+            return Err(EvidenceBundleError::Contract(
+                ContractError::CountBoundExceeded,
             ));
         }
         if self.verified_objects.is_empty() || object_sizes.len() != self.verified_objects.len() {

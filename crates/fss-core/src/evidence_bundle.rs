@@ -399,9 +399,9 @@ impl EvidenceBundleReplayV1 {
                 MAX_EVIDENCE_BUNDLE_URI_BYTES,
                 &format!("replay.command[{idx}]"),
             )?;
-            if has_embedded_uri_credentials(arg) {
+            if has_embedded_uri_credentials(arg) || has_inline_secret_flag(arg) {
                 return Err(EvidenceBundleError::SecretLeakage(format!(
-                    "replay.command[{idx}] contains embedded authority credentials"
+                    "replay.command[{idx}] contains embedded credentials or secret parameter"
                 )));
             }
         }
@@ -965,35 +965,77 @@ fn has_forbidden_char(text: &str) -> bool {
     })
 }
 
+fn is_secret_param_key(raw_key: &str) -> bool {
+    let key = raw_key.trim().to_ascii_lowercase();
+    matches!(
+        key.as_str(),
+        "password"
+            | "passwd"
+            | "secret"
+            | "token"
+            | "access_token"
+            | "access-token"
+            | "api_key"
+            | "api-key"
+            | "apikey"
+            | "auth_token"
+            | "auth-token"
+            | "client_secret"
+            | "client-secret"
+            | "bearer"
+            | "bearer_token"
+            | "bearer-token"
+            | "aws_secret_access_key"
+            | "aws-secret-access-key"
+            | "x-amz-signature"
+            | "x-amz-security-token"
+            | "x-amz-credential"
+            | "x-goog-signature"
+            | "x-goog-credential"
+    )
+}
+
 fn has_embedded_uri_credentials(text: &str) -> bool {
-    let Some(pos) = text.find("://") else {
-        return false;
-    };
-    let rest = &text[pos + 3..];
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
-    if authority.contains('@') {
-        return true;
-    }
-    if let Some(qpos) = rest.find('?') {
-        let query = rest[qpos + 1..].split('#').next().unwrap_or("");
-        for param in query.split('&') {
-            let key = param.split('=').next().unwrap_or("").to_ascii_lowercase();
-            if matches!(
-                key.as_str(),
-                "password"
-                    | "passwd"
-                    | "secret"
-                    | "token"
-                    | "access_token"
-                    | "api_key"
-                    | "apikey"
-                    | "x-amz-signature"
-                    | "x-amz-security-token"
-                    | "x-amz-credential"
-            ) {
-                return true;
+    let mut cursor = text;
+    while let Some(pos) = cursor.find("://") {
+        let after_scheme = &cursor[pos + 3..];
+        let uri_tail = match after_scheme.find("://") {
+            Some(next_scheme) => &after_scheme[..next_scheme],
+            None => after_scheme,
+        };
+        let authority = uri_tail
+            .split(['/', '?', '#', ' ', '\t', ','])
+            .next()
+            .unwrap_or(uri_tail);
+        if authority.contains('@') {
+            return true;
+        }
+        for sep in ['?', '#'] {
+            if let Some(spos) = uri_tail.find(sep) {
+                let tail = &uri_tail[spos + 1..];
+                for part in tail.split(['?', '#']) {
+                    for param in part.split(['&', ';']) {
+                        let key = param.split('=').next().unwrap_or("");
+                        if is_secret_param_key(key) {
+                            return true;
+                        }
+                    }
+                }
             }
         }
+        cursor = after_scheme;
+    }
+    false
+}
+
+fn has_inline_secret_flag(arg: &str) -> bool {
+    let trimmed = arg.trim();
+    if let Some(flag_body) = trimmed.strip_prefix("--") {
+        let key = flag_body.split('=').next().unwrap_or("");
+        return is_secret_param_key(key);
+    }
+    if let Some((lhs, _)) = trimmed.split_once('=') {
+        return is_secret_param_key(lhs);
     }
     false
 }

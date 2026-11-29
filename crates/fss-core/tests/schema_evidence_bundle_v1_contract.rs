@@ -393,6 +393,34 @@ fn evidence_bundle_v1_enforces_replay_integrity_secrets_and_replay_ref_compatibi
         Err(EvidenceBundleError::SecretLeakage(_))
     ));
 
+    // OAuth fragment secret, multi-URI trailing credential, inline CLI secret flag,
+    // standalone secret flag, and env-style secret assignment MUST ALL fail with SecretLeakage.
+    for hostile_uri in [
+        "https://archive.example/obj#access_token=eyJabc123",
+        "https://safe.example/a,https://user:pw@evil.example/b",
+    ] {
+        let mut bad = base.clone();
+        bad.objects[2].uri_hint = Some(hostile_uri.to_owned());
+        assert!(
+            matches!(bad.validate(), Err(EvidenceBundleError::SecretLeakage(_))),
+            "hostile uri_hint '{hostile_uri}' MUST be rejected"
+        );
+    }
+    for hostile_arg in [
+        "--password=hunter2",
+        "--api-key=sk-live-secret",
+        "--token",
+        "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI",
+        "--sources=https://safe.example/a,https://archive.example/b#client_secret=xyz",
+    ] {
+        let mut bad = base.clone();
+        bad.replay.command.push(hostile_arg.to_owned());
+        assert!(
+            matches!(bad.validate(), Err(EvidenceBundleError::SecretLeakage(_))),
+            "hostile replay arg '{hostile_arg}' MUST be rejected"
+        );
+    }
+
     // 3. Decision fingerprint mismatch fails with ERR-NEG-CHECKSUM-MISMATCH-001.
     let fp_err = base
         .verify_decision_fingerprint(d("decision:fingerprint:drifted"))
