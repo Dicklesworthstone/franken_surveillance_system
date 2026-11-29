@@ -10,7 +10,7 @@ use fss_core::{
 };
 use fss_ipc::{
     BoundedControlOp, ControlOutcomeReceipt, ControlPostcondition, ManifestReloadRefusal,
-    SnapshotUnavailableReason, ProbeUnavailableReason,
+    ProbeUnavailableReason, SnapshotUnavailableReason,
 };
 use fss_projection_store::{
     CoverageStatus, ProjectionAnchor, ProjectionStore, SensorLivenessStatus,
@@ -31,6 +31,9 @@ mod manifest_reload;
 
 #[path = "camera_control.rs"]
 mod camera_control;
+
+#[path = "supervisor_privacy.rs"]
+mod supervisor_privacy;
 
 #[cfg(test)]
 #[path = "manifest_reload_tests.rs"]
@@ -121,7 +124,8 @@ impl DaemonSupervisor {
                 self.pending_scrub_operations.push(cmd.operation_id.clone());
             }
             BoundedControlOp::StopCamera => {
-                let (gaps, observed) = self.handle_stop_camera(cmd.target_camera_id.as_deref(), now)?;
+                let (gaps, observed) =
+                    self.handle_stop_camera(cmd.target_camera_id.as_deref(), now)?;
                 coverage_gaps = coverage_gaps.saturating_add(gaps);
                 postcondition = Some(observed);
             }
@@ -221,7 +225,8 @@ impl DaemonSupervisor {
         )?
         else {
             if blocked {
-                return self.snapshot_unavailable(&sid, SnapshotUnavailableReason::RetentionBlocked);
+                return self
+                    .snapshot_unavailable(&sid, SnapshotUnavailableReason::RetentionBlocked);
             }
             let head = self.storage.projection().head_anchor();
             self.broadcast_delta(
@@ -311,7 +316,8 @@ impl DaemonSupervisor {
                 ),
             );
             return Ok(ControlPostcondition::ManifestRefused {
-                active: self.manifest.digest(), candidate: None,
+                active: self.manifest.digest(),
+                candidate: None,
                 reason: ManifestReloadRefusal::OwnerUnavailable,
             });
         }
@@ -328,7 +334,8 @@ impl DaemonSupervisor {
                 ),
             );
             return Ok(ControlPostcondition::ManifestRefused {
-                active: self.manifest.digest(), candidate: None,
+                active: self.manifest.digest(),
+                candidate: None,
                 reason: ManifestReloadRefusal::SourceUnavailable,
             });
         };
@@ -347,7 +354,8 @@ impl DaemonSupervisor {
                     ),
                 );
                 return Ok(ControlPostcondition::ManifestRefused {
-                    active: self.manifest.digest(), candidate: None,
+                    active: self.manifest.digest(),
+                    candidate: None,
                     reason: ManifestReloadRefusal::InvalidSource,
                 });
             }
@@ -372,7 +380,8 @@ impl DaemonSupervisor {
                 ),
             );
             return Ok(ControlPostcondition::ManifestRefused {
-                active: active_digest, candidate: Some(candidate_digest),
+                active: active_digest,
+                candidate: Some(candidate_digest),
                 reason: ManifestReloadRefusal::GenerationChanged,
             });
         }
@@ -392,7 +401,8 @@ impl DaemonSupervisor {
                 ),
             );
             return Ok(ControlPostcondition::ManifestRefused {
-                active: active_digest, candidate: Some(candidate_digest),
+                active: active_digest,
+                candidate: Some(candidate_digest),
                 reason: ManifestReloadRefusal::RestartRequired,
             });
         }
@@ -409,7 +419,9 @@ impl DaemonSupervisor {
                     operation_id.as_str()
                 ),
             );
-            return Ok(ControlPostcondition::ManifestUnchanged { active: active_digest });
+            return Ok(ControlPostcondition::ManifestUnchanged {
+                active: active_digest,
+            });
         }
         if manifest_reload::perception_changed(&self.manifest, &reloaded)
             && let Err(err) = self.perception.reload_manifest(&reloaded)
@@ -426,7 +438,8 @@ impl DaemonSupervisor {
                 ),
             );
             return Ok(ControlPostcondition::ManifestRefused {
-                active: active_digest, candidate: Some(candidate_digest),
+                active: active_digest,
+                candidate: Some(candidate_digest),
                 reason: ManifestReloadRefusal::PerceptionFailed,
             });
         }
@@ -480,14 +493,19 @@ impl DaemonSupervisor {
         })
     }
 
-    fn handle_probe_detect(&mut self, target_camera_id: Option<&str>) -> Result<ControlPostcondition, DaemonError> {
+    fn handle_probe_detect(
+        &mut self,
+        target_camera_id: Option<&str>,
+    ) -> Result<ControlPostcondition, DaemonError> {
         let mut probe_batch = Vec::new();
         let targets: Vec<SensorId> = match target_camera_id {
             Some(raw) => match SensorId::parse(raw) {
                 Ok(sid) if self.sensors.contains_key(&sid) => vec![sid],
-                _ => return Ok(ControlPostcondition::ProbeUnavailable {
-                    reason: ProbeUnavailableReason::CameraUnavailable,
-                }),
+                _ => {
+                    return Ok(ControlPostcondition::ProbeUnavailable {
+                        reason: ProbeUnavailableReason::CameraUnavailable,
+                    });
+                }
             },
             None => self.sensors.keys().cloned().collect(),
         };
@@ -519,24 +537,18 @@ impl DaemonSupervisor {
                 reason: ProbeUnavailableReason::NoAdmissibleFrames,
             });
         }
-        let Some(outcome) = self.perception.probe_frames(&probe_batch)? else {
+        let Some(outcome) = self.run_privacy_perception(&probe_batch, true)? else {
             return Ok(ControlPostcondition::ProbeUnavailable {
                 reason: ProbeUnavailableReason::EngineUnavailable,
             });
         };
-        let total_detections: usize = outcome
-            .batch_receipt
-            .frames
-            .iter()
-            .map(|r| r.detections.len())
-            .sum();
+        let total_detections = outcome.visible_detection_count;
         let ran_ml_count = outcome
             .batch_receipt
             .frames
             .iter()
             .filter(|r| r.stage_decision.ran_ml_inference())
             .count();
-        self.commit_perception_decisions(&outcome.decisions)?;
         self.corroborated_events = self
             .corroborated_events
             .saturating_add(outcome.corroborated_count);
@@ -546,7 +558,7 @@ impl DaemonSupervisor {
         let head = self.storage.head_snapshot()?;
         self.broadcast_delta(
             head.commit_sequence,
-            outcome.batch_receipt.batch_digest,
+            outcome.receipt_digest,
             MeaningfulDeltaClass::Hypothesis,
             DeltaPriority::Normal,
             format!(
@@ -558,7 +570,7 @@ impl DaemonSupervisor {
             ),
         );
         Ok(ControlPostcondition::ProbeEvaluated {
-            batch_digest: outcome.batch_receipt.batch_digest,
+            batch_digest: outcome.receipt_digest,
             frames: probe_batch.len() as u64,
             inferred_frames: ran_ml_count as u64,
             detections: total_detections as u64,
@@ -1207,10 +1219,9 @@ impl DaemonSupervisor {
         &mut self,
         perception_batch: &[Arc<CameraFrame>],
     ) -> Result<(u64, u64, Vec<LiveCorroborationDecision>), DaemonError> {
-        let Some(outcome) = self.perception.process_frames(perception_batch)? else {
+        let Some(outcome) = self.run_privacy_perception(perception_batch, false)? else {
             return Ok((0, 0, Vec::new()));
         };
-        self.commit_perception_decisions(&outcome.decisions)?;
         Ok((
             outcome.corroborated_count,
             outcome.shared_domain_held_count,
@@ -1221,20 +1232,39 @@ impl DaemonSupervisor {
     fn commit_perception_decisions(
         &mut self,
         decisions: &[LiveCorroborationDecision],
+        bindings: &std::collections::BTreeMap<
+            SensorId,
+            fss_reference::ingest::privacy_mask::MaskBinding,
+        >,
     ) -> Result<(), DaemonError> {
+        let events: Vec<_> = decisions
+            .iter()
+            .filter_map(|decision| {
+                decision.outcome.event().map(|event| {
+                    let sensors = decision
+                        .clock_receipts
+                        .iter()
+                        .filter_map(|receipt| SensorId::parse(&receipt.sensor_id).ok())
+                        .collect();
+                    (event, sensors)
+                })
+            })
+            .collect();
+        let mut receipts = self
+            .storage
+            .commit_event_hypotheses_with_privacy(
+                &events,
+                bindings,
+                self.regions.storage_ledger_cx(),
+                self.regions.region_tree(),
+            )?
+            .into_iter();
         for decision in decisions {
             if let Some(event) = decision.outcome.event() {
-                let contributing: Vec<SensorId> = decision
-                    .clock_receipts
-                    .iter()
-                    .filter_map(|r| SensorId::parse(&r.sensor_id).ok())
-                    .collect();
-                let receipt = self.storage.commit_event_hypothesis(
-                    event,
-                    contributing,
-                    self.regions.storage_ledger_cx(),
-                    self.regions.region_tree(),
-                )?;
+                let receipt = receipts.next().ok_or_else(|| DaemonError::InvalidConfig {
+                    detail: "perception event publication returned an incomplete receipt set"
+                        .into(),
+                })?;
                 let (priority, summary) = match &decision.outcome {
                     CorroborationOutcome::Corroborated {
                         supporting_clusters,

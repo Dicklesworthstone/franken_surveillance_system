@@ -1,0 +1,118 @@
+#![forbid(unsafe_code)]
+//! Canonical privacy admission for ordinary perception and explicitly requested model probes.
+
+use std::sync::Arc;
+
+use fss_core::{DeltaPriority, MeaningfulDeltaClass, TimestampNs};
+use fss_pack::PackReadBudget;
+use fss_reference::ingest::privacy_mask::PrivacyMaskError;
+
+use crate::error::DaemonError;
+use crate::perception::PerceptionTickOutcome;
+use crate::sensor::CameraFrame;
+use crate::storage::privacy::MAX_PRIVACY_READ_BYTES;
+use crate::supervisor::DaemonSupervisor;
+
+impl DaemonSupervisor {
+    /// Both runtime paths share admission, masked execution, custody revalidation, retained
+    /// derivative proofs and event publication. Refused privacy never becomes NoPolicy.
+    pub(super) fn run_privacy_perception(
+        &mut self,
+        frames: &[Arc<CameraFrame>],
+        forced_probe: bool,
+    ) -> Result<Option<PerceptionTickOutcome>, DaemonError> {
+        if frames.is_empty() {
+            return Ok(None);
+        }
+        let sensors: Vec<_> = self.sensors.keys().cloned().collect();
+        let budget = PackReadBudget::new(MAX_PRIVACY_READ_BYTES);
+        let result: Result<Option<PerceptionTickOutcome>, DaemonError> = (|| {
+            let bindings = self.storage.resolve_privacy_bindings(
+                &sensors,
+                &budget,
+                self.regions.storage_pack_cx(),
+                self.regions.region_tree(),
+            )?;
+            self.perception.synchronize_privacy(&bindings)?;
+            let outcome = if forced_probe {
+                self.perception.probe_frames(frames)?
+            } else {
+                self.perception.process_frames(frames)?
+            };
+            let Some(outcome) = outcome else {
+                return Ok(None);
+            };
+            self.storage.revalidate_privacy_bindings(
+                &bindings,
+                &budget,
+                self.regions.storage_pack_cx(),
+                self.regions.region_tree(),
+            )?;
+            // A masked observation can join a later epoch's event even when this epoch
+            // has no decision. Retain its lineage before leaving it in the live window.
+            self.storage.retain_perception_privacy_objects(
+                &outcome.retained_privacy_objects()?,
+                &bindings,
+                self.regions.storage_pack_cx(),
+                self.regions.region_tree(),
+            )?;
+            self.commit_perception_decisions(&outcome.decisions, &bindings)?;
+            self.perception_privacy_refusal = None;
+            Ok(Some(outcome))
+        })();
+        match result {
+            Err(DaemonError::PrivacyMask(error)) => {
+                self.refuse_privacy_perception(&error)?;
+                Ok(None)
+            }
+            Err(error) => {
+                // No later event may reuse observations whose proof custody or publication
+                // failed, including non-privacy I/O and cancellation errors.
+                self.perception.invalidate_privacy()?;
+                Err(error)
+            }
+            outcome => outcome,
+        }
+    }
+
+    fn refuse_privacy_perception(&mut self, error: &PrivacyMaskError) -> Result<(), DaemonError> {
+        self.perception.invalidate_privacy()?;
+        let error_id = error.stable_id();
+        // Reassert analytic coverage on every refused epoch: a healthy unmasked camera
+        // can publish fresh physical liveness between repeated global refusals.
+        let sensors: Vec<_> = self
+            .sensors
+            .values()
+            .map(|slot| {
+                (
+                    slot.entry.sensor_id.clone(),
+                    slot.entry.primary_zone.clone(),
+                )
+            })
+            .collect();
+        self.storage.record_perception_privacy_refusal(
+            &sensors,
+            error_id,
+            TimestampNs(self.last_now_ns),
+            self.regions.storage_ledger_cx(),
+            self.regions.region_tree(),
+        )?;
+        // Only the operational notification is deduplicated, never the coverage check.
+        if self.perception_privacy_refusal != Some(error_id) {
+            let head = self.storage.head_snapshot()?;
+            self.broadcast_delta(
+                head.commit_sequence,
+                head.history_root,
+                MeaningfulDeltaClass::SensorHealth,
+                DeltaPriority::High,
+                format!("perception_privacy_refused error_id={error_id} analytics=withheld"),
+            );
+        }
+        self.perception_privacy_refusal = Some(error_id);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[path = "supervisor_privacy_tests.rs"]
+mod tests;

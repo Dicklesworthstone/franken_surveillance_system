@@ -15,8 +15,8 @@ use fss_core::{
     BudgetVector, CaptureInterval, ContentDigest, ContextAuthority, DeltaPriority,
     MeaningfulDeltaClass, OperationId, RootAuthoritySpec, SensorId, TimestampNs,
 };
-use fss_pack::{ERR_STORAGE_QUOTA_PINNED_001, ScrubVerdict};
 use fss_ipc::{ControlOutcomeReceipt, ControlPostcondition, ScrubObservationVerdict};
+use fss_pack::{ERR_STORAGE_QUOTA_PINNED_001, ScrubVerdict};
 use fss_projection_store::SensorLivenessStatus;
 use fss_vault::{
     CAP_SECRET_READ_001, LocalEncryptedVault, MAX_SECRET_BYTES, SecretAccessCx, SecretBytes,
@@ -69,6 +69,7 @@ pub struct DaemonSupervisor {
     pub(crate) regions: DaemonRegionTree,
     pub(crate) storage: StorageEngine,
     pub(crate) perception: PerceptionEngine,
+    pub(crate) perception_privacy_refusal: Option<&'static str>,
     pub(crate) sensors: BTreeMap<SensorId, CameraSlot>,
     pub(crate) control: Option<ControlPlaneServer>,
     pub(crate) control_shared: Option<Arc<ControlPlaneShared>>,
@@ -270,6 +271,7 @@ impl DaemonSupervisor {
             regions,
             storage,
             perception,
+            perception_privacy_refusal: None,
             sensors,
             control,
             control_shared: Some(shared),
@@ -383,7 +385,8 @@ impl DaemonSupervisor {
                                 },
                             })?;
                             shared.record_control_progress(
-                                operation, ControlProgress::SubsystemReturned,
+                                operation,
+                                ControlProgress::SubsystemReturned,
                             )?;
                             Ok(())
                         })();
@@ -437,6 +440,7 @@ impl DaemonSupervisor {
         self.record_telemetry_lines(&telemetry);
 
         Ok(TickReport {
+            perception_privacy_refusal: self.perception_privacy_refusal.map(str::to_owned),
             tick: self.tick_count,
             frames_received: poll.frames_received,
             frames_shed: poll.frames_shed,

@@ -14,6 +14,7 @@ use fss_projection_store::{CombinerError, ProjectionError};
 use fss_reference::ingest::live_corroborate::LiveCorroborateError;
 use fss_reference::ingest::model_pool::ModelPoolError;
 use fss_reference::ingest::osd_mask::OsdMaskError;
+use fss_reference::ingest::privacy_mask::PrivacyMaskError;
 use fss_runtime::authority::AuthorityError;
 use fss_runtime::effect_journal::EffectPersistenceError;
 use fss_vault::SecretError;
@@ -72,6 +73,8 @@ pub enum DaemonError {
     },
     /// Underlying `fss-core` contract violation.
     Contract(ContractError),
+    /// Retained privacy authority could not be resolved or safely applied to perception.
+    PrivacyMask(PrivacyMaskError),
     /// Underlying `fss-core` region tree violation.
     Region(RegionError),
     /// Underlying `fss-runtime` explicit authority violation.
@@ -175,6 +178,7 @@ impl DaemonError {
             }
             Self::Ipc(err) => err.error_id(),
             Self::ModelPool(err) => err.stable_id(),
+            Self::PrivacyMask(err) => err.stable_id(),
             Self::OsdMask(err) => err.stable_id(),
             Self::Corroborate(err) => err.stable_id(),
             Self::Vault(err) => err.error_id(),
@@ -219,6 +223,7 @@ impl fmt::Display for DaemonError {
                 "{ERR_STORAGE_QUOTA_PINNED_001}: storage ring pinned at {pinned_bytes}/{cap_bytes} bytes by active holds, obligations, or events"
             ),
             Self::Contract(err) => write!(f, "contract error: {err}"),
+            Self::PrivacyMask(err) => write!(f, "privacy enforcement: {err}"),
             Self::Region(err) => write!(f, "region tree error: {err}"),
             Self::Authority(err) => write!(f, "runtime authority error: {err}"),
             Self::Pack(err) => write!(f, "pack store error: {err}"),
@@ -302,6 +307,12 @@ impl From<ContractError> for DaemonError {
         Self::Contract(value)
     }
 }
+impl From<PrivacyMaskError> for DaemonError {
+    fn from(value: PrivacyMaskError) -> Self {
+        Self::PrivacyMask(value)
+    }
+}
+
 impl From<RegionError> for DaemonError {
     fn from(value: RegionError) -> Self {
         Self::Region(value)

@@ -14,7 +14,7 @@ use std::sync::Arc;
 use fss_core::{
     CanonicalDecode, CanonicalDecoder, CanonicalEncode, CanonicalEncoder, ContentDigest,
     ContractError, EventId, EventState, EvidenceDelta, EvidenceDeltaBatch, ObjectId, ObligationId,
-    ObligationState, OperationId, SensorId, StreamId,
+    ObligationState, OperationId, Plane, SensorId, StreamId,
 };
 
 use crate::error::ProjectionError;
@@ -22,10 +22,11 @@ use crate::payloads::{
     DeletionTarget, PayloadResolver, ProjectionRecordPayload, is_projected_family,
 };
 use crate::schema::{
-    CoverageStatus, FAMILY_DELETION_TOMBSTONE, FollowCommitSummary, FootageAdapterKind,
-    GraphEdgeKey, ProjectedCoverageState, ProjectedEventSummary, ProjectedFootageImport,
-    ProjectedHold, ProjectedIndeterminateEffect, ProjectedObligation, ProjectedPrivacyMask,
-    ProjectedRevisionRef, ProjectedSensorLiveness, SensorLivenessStatus, ZSetEdgeDelta,
+    CoverageStatus, FAMILY_DELETION_TOMBSTONE, FAMILY_PRIVACY_MASK_POLICY, FollowCommitSummary,
+    FootageAdapterKind, GraphEdgeKey, ProjectedCoverageState, ProjectedEventSummary,
+    ProjectedFootageImport, ProjectedHold, ProjectedIndeterminateEffect, ProjectedObligation,
+    ProjectedPrivacyMask, ProjectedRevisionRef, ProjectedSensorLiveness, SensorLivenessStatus,
+    ZSetEdgeDelta,
 };
 use indexes::apply_zset_edge;
 
@@ -320,6 +321,22 @@ impl ProjectionTables {
         payload: ProjectionRecordPayload,
         acc: &mut CommitAccumulator,
     ) -> Result<(), ProjectionError> {
+        // Validate authority after resolution so legacy read conversions and native FSPP
+        // payloads share the same admission boundary. An enum tag cannot promote cognition
+        // or effect evidence into a retained privacy policy.
+        let is_privacy_payload = matches!(&payload, ProjectionRecordPayload::PrivacyMask(_));
+        if (is_privacy_payload || delta.family == FAMILY_PRIVACY_MASK_POLICY)
+            && (!is_privacy_payload
+                || delta.family != FAMILY_PRIVACY_MASK_POLICY
+                || delta.plane != Plane::Authority)
+        {
+            return Err(ProjectionError::InvalidPayload {
+                family: delta.family.clone(),
+                detail:
+                    "privacy mask requires its exact family, authority plane, and privacy payload"
+                        .to_owned(),
+            });
+        }
         match payload {
             ProjectionRecordPayload::EventRevision(ev) => {
                 self.apply_event_revision(delta, seq, payload_bytes, ev, acc)?;

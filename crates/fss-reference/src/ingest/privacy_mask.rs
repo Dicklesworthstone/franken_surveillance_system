@@ -353,12 +353,19 @@ pub fn binding_digest(policy: Option<ContentDigest>) -> ContentDigest {
 /// never share an identity.
 #[must_use]
 pub fn lineage_digest(label: &str, base: ContentDigest, binding: ContentDigest) -> ContentDigest {
+    ContentDigest::sha256(&lineage_bytes(label, base, binding))
+}
+
+/// Canonical bytes behind the privacy lineage digest, for retaining a verifiable derivation
+/// link alongside the source receipt and its privacy proof. Existing digest bytes are unchanged.
+#[must_use]
+pub fn lineage_bytes(label: &str, base: ContentDigest, binding: ContentDigest) -> Vec<u8> {
     let mut e = CanonicalEncoder::new();
     e.text(MASK_LINEAGE_DOMAIN);
     e.text(label);
     e.digest(base);
     e.digest(binding);
-    ContentDigest::sha256(&e.finish())
+    e.finish()
 }
 
 /// Canonical encoding of an optional policy digest inside a receipt: tag, then digest.

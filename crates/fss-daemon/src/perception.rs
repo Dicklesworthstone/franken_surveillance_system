@@ -23,17 +23,17 @@ use fss_core::{
 };
 use fss_fusion::ScoreCalibration;
 use fss_reference::ingest::live_corroborate::{
-    ClockEstimatorConfig, ClockObservationSample, CorroborationOutcome,
-    LiveCorroborateError, LiveCorroborationConfig, LiveCorroborationDecision,
-    LiveCorroborationEngine, LiveFusionConfig, LiveObservation, SlidingWindowConfig,
+    ClockEstimatorConfig, ClockObservationSample, CorroborationOutcome, LiveCorroborateError,
+    LiveCorroborationConfig, LiveCorroborationDecision, LiveCorroborationEngine, LiveFusionConfig,
+    LiveObservation, SlidingWindowConfig,
 };
 use fss_reference::ingest::model_pool::{
     BatchBenchmarkMetrics, BatchExecutionReceipt, CameraQuotaConfig, CascadeFrameReceipt,
     CascadePolicyConfig, FairShareScheduler, ModelPoolEngine, ModelPoolError, PoolBudgetConfig,
-    ResidentModelKey,
-    ResidentModelPool, ResourcePressure, StageDecision, StreamFrameInput, StreamRegistration,
-    TwoStageCascade, WorkerPoolConfig, WorkerPoolExecutor,
+    ResidentModelKey, ResidentModelPool, ResourcePressure, StageDecision, StreamFrameInput,
+    StreamRegistration, TwoStageCascade, WorkerPoolConfig, WorkerPoolExecutor,
 };
+use fss_reference::ingest::privacy_mask::MaskBinding;
 use fss_reference::{KernelBackend, ReplayCx, ScalarExecCx};
 
 use crate::error::DaemonError;
@@ -46,6 +46,9 @@ use tracking::{LiveTracking, TrackingDetection, TrackingError, TrackingFrame, Tr
 
 const MAX_DETECTOR_PACKAGE_BYTES: u64 = 64 * 1024 * 1024;
 const DEFAULT_DETECTOR_IMPORT_WORK: u64 = 64_000_000;
+
+mod privacy;
+pub use privacy::PerceptionPrivacyReceipt;
 
 /// Configuration for [`PerceptionEngine`].
 #[derive(Clone, Debug)]
@@ -94,6 +97,13 @@ impl Default for PerceptionConfig {
 pub struct PerceptionTickOutcome {
     /// Canonical `C5` batch execution receipt (including `UnsampledGapLedger`).
     pub batch_receipt: BatchExecutionReceipt,
+    /// Exact policy generations and masked model inputs for frames with a declared mask.
+    /// Original source custody and the underlying C5 receipts remain unchanged.
+    pub privacy_receipts: Vec<PerceptionPrivacyReceipt>,
+    /// Binds the C5 batch to its privacy receipts; equals the C5 batch digest when none apply.
+    pub receipt_digest: ContentDigest,
+    /// Detector proposals with wholly unmasked pixel support, before cross-camera matching.
+    pub visible_detection_count: u64,
     /// Non-identity throughput, latency, and zero-reload metrics.
     pub metrics: BatchBenchmarkMetrics,
     /// All cross-camera corroboration decisions produced during this tick.
@@ -118,6 +128,7 @@ pub struct PerceptionEngine {
     rgb_detector_active: bool,
     model_engine: ModelPoolEngine,
     stream_registrations: Vec<StreamRegistration>,
+    privacy_bindings: BTreeMap<SensorId, MaskBinding>,
     corroborator: LiveCorroborationEngine,
     tracking: LiveTracking,
     scalar_cx: ScalarExecCx,
@@ -151,6 +162,7 @@ impl PerceptionEngine {
             rgb_detector_active,
             model_engine,
             stream_registrations: stream_registrations(manifest),
+            privacy_bindings: BTreeMap::new(),
             corroborator,
             tracking,
             scalar_cx,
@@ -184,6 +196,7 @@ impl PerceptionEngine {
         self.stream_registrations = stream_registrations(manifest);
         self.corroborator = corroborator;
         self.tracking = tracking;
+        self.privacy_bindings.clear();
         Ok(())
     }
 
@@ -244,6 +257,7 @@ impl PerceptionEngine {
         if frames.is_empty() {
             return Ok(None);
         }
+        self.preflight_privacy(frames)?;
         if !force_stage2_probe {
             let mut generations = BTreeMap::new();
             for frame in frames {
@@ -258,10 +272,9 @@ impl PerceptionEngine {
                     )
                     .map_err(tracking_error)?
                 {
-                    return Err(ModelPoolError::InvalidInput(
-                        "stale live perception source frame",
-                    )
-                    .into());
+                    return Err(
+                        ModelPoolError::InvalidInput("stale live perception source frame").into(),
+                    );
                 }
                 let identity = (frame.stream_generation, &frame.stream_id);
                 if generations
@@ -282,7 +295,12 @@ impl PerceptionEngine {
 
         let mut inputs = Vec::with_capacity(frames.len());
         let mut frame_lookup: BTreeMap<(SensorId, u64), &Arc<CameraFrame>> = BTreeMap::new();
+        let mut privacy_receipts = BTreeMap::new();
         for frame in frames {
+            let (pixels, privacy_receipt) = self.mask_frame(frame)?;
+            if let Some(receipt) = privacy_receipt {
+                privacy_receipts.insert((frame.sensor_id.clone(), frame.sequence), receipt);
+            }
             let earliest = TimestampNs(
                 frame
                     .host_receive_ns
@@ -302,7 +320,7 @@ impl PerceptionEngine {
                 source_digest: frame.source_digest,
                 dimensions: frame.dimensions,
                 is_keyframe: frame.is_keyframe,
-                pixels: frame.pixels.clone(),
+                pixels,
             });
             frame_lookup.insert((frame.sensor_id.clone(), frame.sequence), frame);
         }
@@ -332,6 +350,7 @@ impl PerceptionEngine {
         };
 
         let mut decisions = Vec::new();
+        let mut visible_detection_count = 0_u64;
         for frame_receipt in &batch_receipt.frames {
             let Some(orig_frame) = frame_lookup.get(&(
                 frame_receipt.sensor_id.clone(),
@@ -339,10 +358,19 @@ impl PerceptionEngine {
             )) else {
                 continue;
             };
+            for detection in &frame_receipt.detections {
+                if self.detection_is_visible(orig_frame, detection)? {
+                    visible_detection_count += 1;
+                }
+            }
             decisions.append(&mut self.ingest_frame_receipt(
                 frame_receipt,
                 orig_frame,
                 !force_stage2_probe,
+                privacy_receipts.get(&(
+                    frame_receipt.sensor_id.clone(),
+                    frame_receipt.frame_sequence,
+                )),
             )?);
         }
 
@@ -368,8 +396,13 @@ impl PerceptionEngine {
         }
 
         let pressure = batch_receipt.pressure;
+        let privacy_receipts: Vec<_> = privacy_receipts.into_values().collect();
+        let receipt_digest = privacy::batch_digest(batch_receipt.batch_digest, &privacy_receipts)?;
         Ok(Some(PerceptionTickOutcome {
             batch_receipt,
+            privacy_receipts,
+            receipt_digest,
+            visible_detection_count,
             metrics,
             decisions,
             pressure,
@@ -398,7 +431,10 @@ impl PerceptionEngine {
         &self.corroborator
     }
 
-    fn build_probe_engine(&self, frames: &[Arc<CameraFrame>]) -> Result<ModelPoolEngine, DaemonError> {
+    fn build_probe_engine(
+        &self,
+        frames: &[Arc<CameraFrame>],
+    ) -> Result<ModelPoolEngine, DaemonError> {
         let mut cascade = TwoStageCascade::new(self.model_engine.cascade().policy().clone())?;
         for registration in &self.stream_registrations {
             if frames
@@ -420,7 +456,9 @@ impl PerceptionEngine {
         receipt: &CascadeFrameReceipt,
         frame: &CameraFrame,
         live_frame: bool,
+        privacy_receipt: Option<&PerceptionPrivacyReceipt>,
     ) -> Result<Vec<LiveCorroborationDecision>, DaemonError> {
+        self.validate_frame_privacy_receipt(frame, privacy_receipt)?;
         if receipt.sensor_id != frame.sensor_id
             || receipt.frame_sequence != frame.sequence
             || receipt.source_digest != frame.source_digest
@@ -436,8 +474,16 @@ impl PerceptionEngine {
         if receipt.detections.len() > tracking::MAX_CAMERA_TRACKS {
             return Err(tracking_error(TrackingError::Limit));
         }
-        let detections: Vec<_> = receipt
-            .detections
+        // Refused pixel support cannot steer either association or published observations.
+        // Keep references to the admitted original rows so native assignments retain their
+        // exact detector witness after privacy filtering.
+        let mut visible_detections = Vec::with_capacity(receipt.detections.len());
+        for detection in &receipt.detections {
+            if self.detection_is_visible(frame, detection)? {
+                visible_detections.push(detection);
+            }
+        }
+        let detections: Vec<_> = visible_detections
             .iter()
             .map(|detection| TrackingDetection {
                 class_index: detection.class_index,
@@ -498,10 +544,10 @@ impl PerceptionEngine {
             corroborator.observe_clock_sample(frame.sensor_id.as_str(), clock_sample)?;
         let mut decisions = Vec::new();
         let mut next_track_id = prepared.next_track_id;
-        if !receipt.detections.is_empty() {
+        if !visible_detections.is_empty() {
             for assignment in &prepared.assignments {
-                let detection = &receipt.detections[assignment.detection_index];
-                let observation = LiveObservation::from_cascade_detection(
+                let detection = visible_detections[assignment.detection_index];
+                let mut observation = LiveObservation::from_cascade_detection(
                     receipt,
                     detection,
                     frame.stream_id.as_str(),
@@ -509,11 +555,18 @@ impl PerceptionEngine {
                     assignment.track_id,
                     bounded_capture,
                 )?;
+                if let Some(privacy) = privacy_receipt {
+                    privacy.bind_observation(&mut observation);
+                }
                 decisions.append(&mut corroborator.ingest_observation(observation)?);
             }
-        } else if receipt.stage_decision == StageDecision::MotionTriggered {
+        } else if receipt.stage_decision == StageDecision::MotionTriggered
+            && privacy_receipt.is_none()
+        {
             // Lab activity-model hints retain their explicit camera-local identity.
             // They do not create physical identity claims in production detector input.
+            // A synthetic hint has no pixel-support witness: even an unmasked foot point
+            // cannot prove it did not originate inside a private region.
             let model_digest = receipt
                 .inference_output_digest
                 .unwrap_or(receipt.receipt_digest);

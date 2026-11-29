@@ -364,3 +364,6 @@ mod head_recovery;
 
 #[path = "exact_batch_combiner_contract/sequence_lookup.rs"]
 mod sequence_lookup;
+
+#[path = "exact_batch_combiner_contract/privacy_authority.rs"]
+mod privacy_authority;

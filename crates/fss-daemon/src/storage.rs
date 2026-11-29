@@ -8,6 +8,7 @@
 pub(crate) mod forward_requests;
 mod gop;
 mod integrity;
+pub(crate) mod privacy;
 mod retention;
 mod snapshot;
 
@@ -478,6 +479,23 @@ impl StorageEngine {
         cx: &AuthorityCx,
         tree: &RegionTree,
     ) -> Result<StorageCommitReceipt, DaemonError> {
+        let gate = Arc::clone(&self.retention_gate);
+        let _guard = gate.lock().map_err(|_| DaemonError::LockPoisoned {
+            component: "retention_gate",
+        })?;
+        // Primary zones have no pixel geometry proving that a declared mask is disjoint.
+        // Preserve physical liveness while refusing a whole-zone negative-absence claim.
+        let status = if status == CoverageStatus::Covered
+            && self
+                .projection
+                .try_snapshot_latest()?
+                .get_privacy_mask(sensor_id)
+                .is_some()
+        {
+            CoverageStatus::NotObservable
+        } else {
+            status
+        };
         let now_ns = window.latest;
         let cov_bytes = ProjectionRecordPayload::CoverageWitness(CoverageWitnessPayload {
             sensor_id: sensor_id.clone(),
@@ -576,6 +594,54 @@ impl StorageEngine {
         let _guard = gate.lock().map_err(|_| DaemonError::LockPoisoned {
             component: "retention_gate",
         })?;
+        self.commit_event_hypothesis_checked(event, sensor_ids, None, cx, tree)
+    }
+
+    /// Publishes one admitted perception epoch under the same gate as forwarded privacy
+    /// declarations. A policy update cannot split its event publications across generations.
+    pub(crate) fn commit_event_hypotheses_with_privacy(
+        &mut self,
+        events: &[(&EventHypothesis, Vec<SensorId>)],
+        bindings: &BTreeMap<SensorId, fss_reference::ingest::privacy_mask::MaskBinding>,
+        cx: &AuthorityCx,
+        tree: &RegionTree,
+    ) -> Result<Vec<StorageCommitReceipt>, DaemonError> {
+        if events.len() > 8_192
+            || events
+                .iter()
+                .any(|(_, sensors)| sensors.iter().any(|sensor| !bindings.contains_key(sensor)))
+        {
+            return Err(
+                fss_reference::ingest::privacy_mask::PrivacyMaskError::InvalidRecord.into(),
+            );
+        }
+        let gate = Arc::clone(&self.retention_gate);
+        let _guard = gate.lock().map_err(|_| DaemonError::LockPoisoned {
+            component: "retention_gate",
+        })?;
+        self.require_current_privacy_bindings(bindings)?;
+        events
+            .iter()
+            .map(|(event, sensors)| {
+                self.commit_event_hypothesis_checked(
+                    event,
+                    sensors.clone(),
+                    Some(bindings),
+                    cx,
+                    tree,
+                )
+            })
+            .collect()
+    }
+
+    fn commit_event_hypothesis_checked(
+        &mut self,
+        event: &EventHypothesis,
+        sensor_ids: Vec<SensorId>,
+        bindings: Option<&BTreeMap<SensorId, fss_reference::ingest::privacy_mask::MaskBinding>>,
+        cx: &AuthorityCx,
+        tree: &RegionTree,
+    ) -> Result<StorageCommitReceipt, DaemonError> {
         if cx.is_cancel_requested(tree)? {
             return Err(fss_projection_store::CombinerError::Cancelled.into());
         }
@@ -585,6 +651,9 @@ impl StorageEngine {
         let revision_bytes = event.to_revision_bytes()?;
         let event_root = ContentDigest::sha256(&revision_bytes);
         self.flush_event_sources(event, &sensor_ids, cx, tree)?;
+        if let Some(bindings) = bindings {
+            self.require_current_privacy_bindings(bindings)?;
+        }
         let proj_bytes = ProjectionRecordPayload::EventRevision(EventRevisionPayload {
             event_id: event.event_id.clone(),
             revision: event.revision,

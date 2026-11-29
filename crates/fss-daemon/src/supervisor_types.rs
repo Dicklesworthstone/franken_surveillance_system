@@ -79,6 +79,9 @@ impl DaemonStartConfig {
 /// Complete output of one supervision tick.
 #[derive(Clone, Debug)]
 pub struct TickReport {
+    /// Privacy-admission failure withholding analytics while source custody continues.
+    /// A later successful admission clears this diagnostic, without certifying zone coverage.
+    pub perception_privacy_refusal: Option<String>,
     /// Monotonic tick ordinal (`1`-based).
     pub tick: u64,
     /// Total upstream frames received across all cameras during this tick.

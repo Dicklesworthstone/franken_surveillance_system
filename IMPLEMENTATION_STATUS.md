@@ -5,6 +5,49 @@
 **Current change qualification:** each dated section below states its exact verification boundary. Native passes for one component do not qualify other changes, and prior receipts do not qualify new bytes.
 **Release authority:** repository-owned local qualification (`scripts/qualify.sh`) and retained DSR receipts, not hosted CI
 
+## Canonical privacy authority reaches live daemon perception — 2026-11-29
+
+Ordinary perception and explicit retained-frame probes now resolve the existing
+canonical per-sensor privacy declarations from one immutable projection snapshot.
+Missing declarations produce an explicit NoPolicy binding; missing, corrupt, deleted,
+oversized, cross-sensor or resolution-mismatched policy custody refuses analytics.
+One bounded read allowance covers admission and the final custody reread, and the
+existing forwarding/retention gate checks exact policy generations again at publication.
+
+Declared regions are masked in copied luma or RGB inputs before motion baselines and
+model inference. Detector proposals touching masked pixel support are excluded before
+native tracking, and unsupported synthetic hints cannot bypass an active policy.
+Policy changes clear affected baselines, local associations and matching observations,
+including cameras absent from the current frame batch, while retaining independent
+clock evidence and stale-source watermarks. The concurrent live-tracking and isolated
+probe implementation is preserved; probes do not enter live corroboration.
+
+Canonical frame and epoch proofs bind the original source, exact policy generation
+and masked input. Model and cascade lineage objects are retained for every masked
+epoch, even when no current event exists, so later cross-camera events cannot name
+unretained privacy provenance. Any admission, proof-retention or publication failure
+invalidates cached privacy observations. Nonempty proof writes honor pinned capacity.
+The projection boundary accepts privacy authority only with its exact family,
+Authority plane and PrivacyMask payload, including legacy-resolved inputs.
+
+A declared mask conservatively prevents a whole-primary-zone Covered claim because
+the named zone lacks geometry proving disjointness. Privacy refusals publish
+NotObservable while preserving physical camera liveness, real gaps and health
+conflicts; repeated refusals reassert coverage after fresh unmasked source updates.
+Capture custody continues on privacy refusals, and tick reports and health deltas
+expose the refusal. Original encoded footage remains the immutable source.
+
+**Verification boundary:** regression suites cover actual masked model inputs, motion,
+tracking and generation resets; real canonical policy custody, restart, corruption,
+deletion, read allowances and pinned capacity; supervisor admission, retained proofs
+and refusal recovery; and wrong-plane/family projection rejection before ledger append.
+Final changed Rust sources passed pinned nightly-2026-08-31 rustfmt parsing/formatting
+and reconstructed-byte SHA-256 checks. Native compilation and execution of these tests
+remain unverified after the shared-disk floor stopped the bounded build before project
+code. No additional build was started while free disk stayed below that floor.
+This advances INV-017/INV-072 live enforcement without claiming full privacy or
+cross-platform release qualification.
+
 ## Retained native events expose privacy-screened camera images — 2026-11-29
 
 The existing H3 event request can now discover native daemon footage from the exact
