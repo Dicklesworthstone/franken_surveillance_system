@@ -345,7 +345,7 @@ pub enum InvalidationEvaluation {
 pub enum CameraCalibrationState {
     /// Never calibrated (`KnowledgeState::Unknown`).
     Uncalibrated,
-    /// Candidate prepared in two-phase coordinator; NOT YET ACTIVE (`KnowledgeState::Provisional`).
+    /// Candidate prepared in two-phase coordinator; NOT YET ACTIVE (`KnowledgeState::Estimated`).
     Staged {
         /// Digest of staged certificate.
         certificate_digest: ContentDigest,
@@ -385,7 +385,7 @@ pub enum CameraCalibrationState {
 pub enum PairExtrinsicsState {
     /// Never calibrated (`KnowledgeState::Unknown`).
     Uncalibrated,
-    /// Candidate prepared in two-phase coordinator; NOT YET ACTIVE (`KnowledgeState::Provisional`).
+    /// Candidate prepared in two-phase coordinator; NOT YET ACTIVE (`KnowledgeState::Estimated`).
     Staged {
         /// Digest of staged extrinsics certificate.
         certificate_digest: ContentDigest,
@@ -1198,7 +1198,47 @@ impl CalibrationAuthoritySnapshot {
                 detail: "calibration authority snapshot commitment digest mismatch".to_string(),
             });
         }
+        let mut seen_cam_ids = BTreeSet::new();
+        for c in &cameras {
+            if !seen_cam_ids.insert(&c.device_id) {
+                return Err(CalibrationLifecycleError::StateTampered {
+                    detail: "duplicate camera entry in snapshot".to_string(),
+                });
+            }
+            if c.tombstoned
+                && let Some(d) = c.certificate_digest
+                && !tombstoned_certificates.contains(&d)
+            {
+                return Err(CalibrationLifecycleError::StateTampered {
+                    detail: "snapshot marks camera tombstoned without matching tombstone digest"
+                        .to_string(),
+                });
+            }
+        }
+        let mut seen_pair_keys = BTreeSet::new();
+        for p in &pairs {
+            if !seen_pair_keys.insert(&p.pair) {
+                return Err(CalibrationLifecycleError::StateTampered {
+                    detail: "duplicate extrinsics pair entry in snapshot".to_string(),
+                });
+            }
+            if p.tombstoned
+                && let Some(d) = p.certificate_digest
+                && !tombstoned_certificates.contains(&d)
+            {
+                return Err(CalibrationLifecycleError::StateTampered {
+                    detail: "snapshot marks pair tombstoned without matching tombstone digest"
+                        .to_string(),
+                });
+            }
+        }
+        let mut seen_obs_ids = BTreeSet::new();
         for obs in &observed_baselines {
+            if !seen_obs_ids.insert(&obs.device_id) {
+                return Err(CalibrationLifecycleError::StateTampered {
+                    detail: "duplicate observed baseline entry in snapshot".to_string(),
+                });
+            }
             obs.validate()
                 .map_err(|_| CalibrationLifecycleError::StateTampered {
                     detail: "invalid observed baseline inside snapshot".to_string(),
@@ -1301,14 +1341,56 @@ impl CalibrationAuthority {
             mgr.observed_baselines.insert(obs.device_id.clone(), obs);
         }
 
-        let intr_by_digest: BTreeMap<ContentDigest, &IntrinsicsCertificate> = intrinsics_certs
-            .iter()
-            .map(|c| (c.certificate_digest, c))
-            .collect();
-        let ext_by_digest: BTreeMap<ContentDigest, &ExtrinsicsCertificate> = extrinsics_certs
-            .iter()
-            .map(|c| (c.certificate_digest, c))
-            .collect();
+        let mut intr_by_digest: BTreeMap<ContentDigest, &IntrinsicsCertificate> = BTreeMap::new();
+        for cert in intrinsics_certs {
+            let canonical =
+                cert.canonical_bytes()
+                    .map_err(|_| CalibrationLifecycleError::StateTampered {
+                        detail: "failed to encode supplied IntrinsicsCertificate canonically"
+                            .to_string(),
+                    })?;
+            if ContentDigest::sha256(&canonical) != cert.certificate_digest {
+                return Err(CalibrationLifecycleError::StateTampered {
+                    detail: format!(
+                        "supplied IntrinsicsCertificate '{}' digest mismatch",
+                        cert.certificate_id
+                    ),
+                });
+            }
+            if let Some(prev) = intr_by_digest.insert(cert.certificate_digest, cert)
+                && prev != cert
+            {
+                return Err(CalibrationLifecycleError::StateTampered {
+                    detail: "conflicting IntrinsicsCertificate entries for identical digest"
+                        .to_string(),
+                });
+            }
+        }
+        let mut ext_by_digest: BTreeMap<ContentDigest, &ExtrinsicsCertificate> = BTreeMap::new();
+        for cert in extrinsics_certs {
+            let canonical =
+                cert.canonical_bytes()
+                    .map_err(|_| CalibrationLifecycleError::StateTampered {
+                        detail: "failed to encode supplied ExtrinsicsCertificate canonically"
+                            .to_string(),
+                    })?;
+            if ContentDigest::sha256(&canonical) != cert.certificate_digest {
+                return Err(CalibrationLifecycleError::StateTampered {
+                    detail: format!(
+                        "supplied ExtrinsicsCertificate '{}' digest mismatch",
+                        cert.certificate_id
+                    ),
+                });
+            }
+            if let Some(prev) = ext_by_digest.insert(cert.certificate_digest, cert)
+                && prev != cert
+            {
+                return Err(CalibrationLifecycleError::StateTampered {
+                    detail: "conflicting ExtrinsicsCertificate entries for identical digest"
+                        .to_string(),
+                });
+            }
+        }
 
         for entry in snap.cameras {
             let state = match entry.state_tag {
@@ -1350,6 +1432,15 @@ impl CalibrationAuthority {
                             ),
                         });
                     };
+                    if cert.device_id != entry.device_id
+                        || entry.calibration_generation.as_ref()
+                            != Some(&cert.calibration_generation)
+                    {
+                        return Err(CalibrationLifecycleError::StateTampered {
+                            detail: "supplied active IntrinsicsCertificate disagrees with snapshot binding"
+                                .to_string(),
+                        });
+                    }
                     CameraCalibrationState::Active {
                         certificate: Box::new((*cert).clone()),
                         activated_at: entry.updated_at,
@@ -1446,6 +1537,16 @@ impl CalibrationAuthority {
                             ),
                         });
                     };
+                    if cert.source_camera != entry.pair.source_camera
+                        || cert.target_camera != entry.pair.target_camera
+                        || entry.calibration_generation.as_ref()
+                            != Some(&cert.calibration_generation)
+                    {
+                        return Err(CalibrationLifecycleError::StateTampered {
+                            detail: "supplied active ExtrinsicsCertificate disagrees with snapshot binding"
+                                .to_string(),
+                        });
+                    }
                     PairExtrinsicsState::Active {
                         certificate: Box::new((*cert).clone()),
                         activated_at: entry.updated_at,
@@ -1866,11 +1967,6 @@ impl CalibrationAuthority {
 
         let observed_at = observed.observed_at;
         if let Some(trigger) = drift_trigger {
-            // Preflight audit BEFORE updating baseline so audit failure leaves no partial mutation!
-            self.audit
-                .preflight_consequential(authority, tree, &correlation, observed_at)?;
-            self.observed_baselines
-                .insert(observed.device_id.clone(), observed);
             match self.apply_invalidator(
                 authority,
                 tree,
@@ -1879,8 +1975,16 @@ impl CalibrationAuthority {
                 None,
                 observed_at,
             )? {
-                InvalidationEvaluation::Invalidated(rec) => Ok(Some(*rec)),
-                InvalidationEvaluation::Consistent { .. } => Ok(None),
+                InvalidationEvaluation::Invalidated(rec) => {
+                    self.observed_baselines
+                        .insert(observed.device_id.clone(), observed);
+                    Ok(Some(*rec))
+                }
+                InvalidationEvaluation::Consistent { .. } => {
+                    self.observed_baselines
+                        .insert(observed.device_id.clone(), observed);
+                    Ok(None)
+                }
             }
         } else {
             self.observed_baselines
@@ -1958,18 +2062,30 @@ impl CalibrationAuthority {
         )?;
 
         let device_id = certificate.device_id.clone();
-        // Mark Uncalibrated camera as explicitly Staged (never overwriting an Active camera before commit!).
-        self.cameras
-            .entry(device_id.clone())
-            .or_insert_with(|| CameraRecord {
-                state: CameraCalibrationState::Staged {
-                    certificate_digest: certificate.certificate_digest,
-                    calibration_generation: certificate.calibration_generation.clone(),
-                    staged_at: now,
-                },
-                history: VecDeque::new(),
-                last_updated_at: now,
-            });
+        // Mark Uncalibrated camera as explicitly Staged (never overwriting an Active/Invalidated
+        // camera before commit, even after an earlier cancel_prepared reset it to Uncalibrated!).
+        let staged_state = CameraCalibrationState::Staged {
+            certificate_digest: certificate.certificate_digest,
+            calibration_generation: certificate.calibration_generation.clone(),
+            staged_at: now,
+        };
+        match self.cameras.get_mut(&device_id) {
+            None => {
+                self.cameras.insert(
+                    device_id.clone(),
+                    CameraRecord {
+                        state: staged_state,
+                        history: VecDeque::new(),
+                        last_updated_at: now,
+                    },
+                );
+            }
+            Some(rec) if matches!(rec.state, CameraCalibrationState::Uncalibrated) => {
+                rec.state = staged_state;
+                rec.last_updated_at = now;
+            }
+            Some(_) => {}
+        }
 
         Ok(PreparedIntrinsicsActivation {
             effect: prepared,
@@ -2007,6 +2123,12 @@ impl CalibrationAuthority {
             return Err(CalibrationLifecycleError::PressureShed {
                 pressure,
                 operation: CalibrationLifecycleOp::ActivateIntrinsics.as_str(),
+            });
+        }
+        if now.0.checked_add(3).is_none() {
+            return Err(CalibrationLifecycleError::InvalidInput {
+                detail: "commit timestamp too close to i128::MAX for strictly monotone lifecycle"
+                    .to_string(),
             });
         }
 
@@ -2264,17 +2386,28 @@ impl CalibrationAuthority {
             now,
         )?;
 
-        self.pairs
-            .entry(pair.clone())
-            .or_insert_with(|| PairRecord {
-                state: PairExtrinsicsState::Staged {
-                    certificate_digest: certificate.certificate_digest,
-                    calibration_generation: certificate.calibration_generation.clone(),
-                    staged_at: now,
-                },
-                history: VecDeque::new(),
-                last_updated_at: now,
-            });
+        let staged_state = PairExtrinsicsState::Staged {
+            certificate_digest: certificate.certificate_digest,
+            calibration_generation: certificate.calibration_generation.clone(),
+            staged_at: now,
+        };
+        match self.pairs.get_mut(&pair) {
+            None => {
+                self.pairs.insert(
+                    pair.clone(),
+                    PairRecord {
+                        state: staged_state,
+                        history: VecDeque::new(),
+                        last_updated_at: now,
+                    },
+                );
+            }
+            Some(rec) if matches!(rec.state, PairExtrinsicsState::Uncalibrated) => {
+                rec.state = staged_state;
+                rec.last_updated_at = now;
+            }
+            Some(_) => {}
+        }
 
         Ok(PreparedExtrinsicsActivation {
             effect: prepared,
@@ -2310,6 +2443,12 @@ impl CalibrationAuthority {
             return Err(CalibrationLifecycleError::PressureShed {
                 pressure,
                 operation: CalibrationLifecycleOp::ActivateExtrinsics.as_str(),
+            });
+        }
+        if now.0.checked_add(3).is_none() {
+            return Err(CalibrationLifecycleError::InvalidInput {
+                detail: "commit timestamp too close to i128::MAX for strictly monotone lifecycle"
+                    .to_string(),
             });
         }
 
@@ -2447,6 +2586,38 @@ impl CalibrationAuthority {
         Ok(receipt)
     }
 
+    /// Cancels a prepared extrinsics activation cleanly inside [`EffectCoordinator`] without
+    /// altering any active pair extrinsics (resetting a matching `Staged` entry to `Uncalibrated`).
+    pub fn cancel_prepared_extrinsics_activation(
+        &mut self,
+        authority: &AuthorityCx,
+        tree: &mut RegionTree,
+        coordinator: &mut EffectCoordinator,
+        prepared: PreparedExtrinsicsActivation,
+        evidence_digest: ContentDigest,
+        now: TimestampNs,
+    ) -> Result<(), CalibrationLifecycleError> {
+        let pair = prepared.pair.clone();
+        let staged_digest = prepared.certificate.certificate_digest;
+        coordinator
+            .cancel_prepared(tree, authority, prepared.effect, evidence_digest, now)
+            .map_err(|e| CalibrationLifecycleError::EffectCoordinator {
+                detail: e.error().to_string(),
+            })?;
+        if let Some(rec) = self.pairs.get_mut(&pair)
+            && matches!(
+                rec.state,
+                PairExtrinsicsState::Staged {
+                    certificate_digest, ..
+                } if certificate_digest == staged_digest
+            )
+        {
+            rec.state = PairExtrinsicsState::Uncalibrated;
+            rec.last_updated_at = now;
+        }
+        Ok(())
+    }
+
     /// Evaluates and executes a typed [`CalibrationInvalidator`].
     ///
     /// **Always permitted even under `ResourcePressure::Critical` and during cooperative
@@ -2524,15 +2695,48 @@ impl CalibrationAuthority {
                         detail: "observed crop dimensions must be strictly positive".to_string(),
                     });
                 }
-                let active_cert = self.require_active_intrinsics_ref(&device_id)?;
-                if active_cert.intrinsics.width_px == observed_width_px
-                    && active_cert.intrinsics.height_px == observed_height_px
-                {
+                let (active_digest, active_w, active_h, dev_gen, fw_gen) = {
+                    let active_cert = self.require_active_intrinsics_ref(&device_id)?;
+                    (
+                        active_cert.certificate_digest,
+                        active_cert.intrinsics.width_px,
+                        active_cert.intrinsics.height_px,
+                        active_cert.device_generation.clone(),
+                        active_cert.firmware_generation.clone(),
+                    )
+                };
+                if active_w == observed_width_px && active_h == observed_height_px {
                     return Ok(InvalidationEvaluation::Consistent {
-                        certificate_digest: active_cert.certificate_digest,
+                        certificate_digest: active_digest,
                         knowledge_state: KnowledgeState::Known,
                     });
                 }
+                if !self.observed_baselines.contains_key(&device_id)
+                    && self.observed_baselines.len() >= MAX_TRACKED_CAMERAS
+                {
+                    return Err(CalibrationLifecycleError::CapacityExceeded {
+                        table: "observed_baselines",
+                        limit: MAX_TRACKED_CAMERAS,
+                    });
+                }
+                let updated_baseline = match self.observed_baselines.get(&device_id) {
+                    Some(prev) => ObservedCameraState {
+                        device_id: device_id.clone(),
+                        device_generation: prev.device_generation.clone(),
+                        firmware_generation: prev.firmware_generation.clone(),
+                        width_px: observed_width_px,
+                        height_px: observed_height_px,
+                        observed_at: recorded_at,
+                    },
+                    None => ObservedCameraState {
+                        device_id: device_id.clone(),
+                        device_generation: dev_gen,
+                        firmware_generation: fw_gen,
+                        width_px: observed_width_px,
+                        height_px: observed_height_px,
+                        observed_at: recorded_at,
+                    },
+                };
                 let rec = self.invalidate_camera_internal(
                     authority,
                     tree,
@@ -2548,6 +2752,9 @@ impl CalibrationAuthority {
                         observed_height_px
                     ),
                 )?;
+                // Update observed baseline atomically AFTER audit + invalidation succeed so
+                // rollback can NEVER bypass a crop/resolution drift!
+                self.observed_baselines.insert(device_id, updated_baseline);
                 self.record_idempotency(idempotency_key, fingerprint, rec.clone());
                 Ok(InvalidationEvaluation::Invalidated(Box::new(rec)))
             }
@@ -2557,15 +2764,50 @@ impl CalibrationAuthority {
                 observed_firmware_generation,
                 ..
             } => {
-                let active_cert = self.require_active_intrinsics_ref(&device_id)?;
-                if active_cert.device_generation == observed_device_generation
-                    && active_cert.firmware_generation == observed_firmware_generation
+                let (active_digest, active_dev, active_fw, active_w, active_h) = {
+                    let active_cert = self.require_active_intrinsics_ref(&device_id)?;
+                    (
+                        active_cert.certificate_digest,
+                        active_cert.device_generation.clone(),
+                        active_cert.firmware_generation.clone(),
+                        active_cert.intrinsics.width_px,
+                        active_cert.intrinsics.height_px,
+                    )
+                };
+                if active_dev == observed_device_generation
+                    && active_fw == observed_firmware_generation
                 {
                     return Ok(InvalidationEvaluation::Consistent {
-                        certificate_digest: active_cert.certificate_digest,
+                        certificate_digest: active_digest,
                         knowledge_state: KnowledgeState::Known,
                     });
                 }
+                if !self.observed_baselines.contains_key(&device_id)
+                    && self.observed_baselines.len() >= MAX_TRACKED_CAMERAS
+                {
+                    return Err(CalibrationLifecycleError::CapacityExceeded {
+                        table: "observed_baselines",
+                        limit: MAX_TRACKED_CAMERAS,
+                    });
+                }
+                let updated_baseline = match self.observed_baselines.get(&device_id) {
+                    Some(prev) => ObservedCameraState {
+                        device_id: device_id.clone(),
+                        device_generation: observed_device_generation.clone(),
+                        firmware_generation: observed_firmware_generation.clone(),
+                        width_px: prev.width_px,
+                        height_px: prev.height_px,
+                        observed_at: recorded_at,
+                    },
+                    None => ObservedCameraState {
+                        device_id: device_id.clone(),
+                        device_generation: observed_device_generation.clone(),
+                        firmware_generation: observed_firmware_generation.clone(),
+                        width_px: active_w,
+                        height_px: active_h,
+                        observed_at: recorded_at,
+                    },
+                };
                 let rec = self.invalidate_camera_internal(
                     authority,
                     tree,
@@ -2581,6 +2823,9 @@ impl CalibrationAuthority {
                         observed_firmware_generation.as_str()
                     ),
                 )?;
+                // Update observed baseline atomically AFTER audit + invalidation succeed so
+                // rollback can NEVER bypass a firmware/device generation change!
+                self.observed_baselines.insert(device_id, updated_baseline);
                 self.record_idempotency(idempotency_key, fingerprint, rec.clone());
                 Ok(InvalidationEvaluation::Invalidated(Box::new(rec)))
             }
@@ -2695,12 +2940,27 @@ impl CalibrationAuthority {
                 let active_cert = self.require_active_intrinsics_ref(&device_id)?;
                 let cert_digest = active_cert.certificate_digest;
                 let cal_gen = active_cert.calibration_generation.clone();
-                match estimate.validate_sample(&sample, max_deviation_ns) {
-                    Ok(()) => Ok(InvalidationEvaluation::Consistent {
+                let in_validity = sample.reference_time >= estimate.validity.earliest
+                    && sample.reference_time <= estimate.validity.latest;
+                let drift_reason: Option<String> = if !in_validity {
+                    Some(format!(
+                        "clock_sync_estimate_validity_expired sample={} outside [{}, {}]",
+                        sample.reference_time.0,
+                        estimate.validity.earliest.0,
+                        estimate.validity.latest.0
+                    ))
+                } else {
+                    estimate
+                        .validate_sample(&sample, max_deviation_ns)
+                        .err()
+                        .map(|e| e.to_string())
+                };
+                match drift_reason {
+                    None => Ok(InvalidationEvaluation::Consistent {
                         certificate_digest: cert_digest,
                         knowledge_state: KnowledgeState::Known,
                     }),
-                    Err(drift_err) => {
+                    Some(drift_err) => {
                         self.audit.preflight_consequential(
                             authority,
                             tree,
@@ -2866,6 +3126,12 @@ impl CalibrationAuthority {
             });
         }
         authority.require_grant(RuntimeGrant::Calibrate)?;
+        if now.0.checked_add(3).is_none() {
+            return Err(CalibrationLifecycleError::InvalidInput {
+                detail: "commit timestamp too close to i128::MAX for strictly monotone lifecycle"
+                    .to_string(),
+            });
+        }
 
         let target = self.select_intrinsics_rollback_target(
             &prepared.device_id,
@@ -2942,8 +3208,28 @@ impl CalibrationAuthority {
             }
         };
 
-        // Remove target from history and install it as Active (marking rolled_back_from explicitly!).
+        // Archive superseded non-tombstoned Active cert (if rolling back directly from Active),
+        // remove target from history, and install target as Active (marking rolled_back_from).
         if let Some(rec) = self.cameras.get_mut(&prepared.device_id) {
+            if let CameraCalibrationState::Active { certificate, .. } = &rec.state
+                && certificate.certificate_digest != target.certificate_digest
+                && !self
+                    .tombstoned_certificates
+                    .contains(&certificate.certificate_digest)
+            {
+                let prior = (**certificate).clone();
+                if !rec
+                    .history
+                    .iter()
+                    .any(|c| c.certificate_digest == prior.certificate_digest)
+                {
+                    push_bounded_history(
+                        &mut rec.history,
+                        prior,
+                        MAX_CALIBRATION_HISTORY_PER_CAMERA,
+                    );
+                }
+            }
             rec.history
                 .retain(|c| c.certificate_digest != target.certificate_digest);
             rec.state = CameraCalibrationState::Active {
@@ -3003,6 +3289,24 @@ impl CalibrationAuthority {
             })?;
 
         Ok(receipt)
+    }
+
+    /// Cancels a prepared intrinsics rollback cleanly inside [`EffectCoordinator`].
+    pub fn cancel_prepared_intrinsics_rollback(
+        &mut self,
+        authority: &AuthorityCx,
+        tree: &mut RegionTree,
+        coordinator: &mut EffectCoordinator,
+        prepared: PreparedIntrinsicsRollback,
+        evidence_digest: ContentDigest,
+        now: TimestampNs,
+    ) -> Result<(), CalibrationLifecycleError> {
+        coordinator
+            .cancel_prepared(tree, authority, prepared.effect, evidence_digest, now)
+            .map_err(|e| CalibrationLifecycleError::EffectCoordinator {
+                detail: e.error().to_string(),
+            })?;
+        Ok(())
     }
 
     /// Phase 1: Prepares a safe two-phase extrinsics rollback to a non-tombstoned prior generation
@@ -3086,6 +3390,12 @@ impl CalibrationAuthority {
             });
         }
         authority.require_grant(RuntimeGrant::Calibrate)?;
+        if now.0.checked_add(3).is_none() {
+            return Err(CalibrationLifecycleError::InvalidInput {
+                detail: "commit timestamp too close to i128::MAX for strictly monotone lifecycle"
+                    .to_string(),
+            });
+        }
 
         let target = self.select_extrinsics_rollback_target(
             &prepared.pair,
@@ -3119,13 +3429,23 @@ impl CalibrationAuthority {
             })?;
 
         let resource = prepared.pair.resource_name();
+        let from_gen_str = match self.pairs.get(&prepared.pair).map(|r| &r.state) {
+            Some(PairExtrinsicsState::Active { certificate, .. }) => {
+                Some(certificate.calibration_generation.as_str().to_string())
+            }
+            Some(PairExtrinsicsState::Invalidated {
+                calibration_generation,
+                ..
+            }) => Some(calibration_generation.as_str().to_string()),
+            _ => None,
+        };
         let (audit_seq, audit_digest) = match self.commit_audit(
             authority,
             tree,
             correlation,
             AuditActionKind::GenerationActivation {
                 kind: GenerationKind::Device,
-                previous_generation: None,
+                previous_generation: from_gen_str,
                 activated_generation: target.calibration_generation.as_str().to_string(),
                 artifact_digest: target.certificate_digest,
             },
@@ -3152,6 +3472,21 @@ impl CalibrationAuthority {
         };
 
         if let Some(rec) = self.pairs.get_mut(&prepared.pair) {
+            if let PairExtrinsicsState::Active { certificate, .. } = &rec.state
+                && certificate.certificate_digest != target.certificate_digest
+                && !self
+                    .tombstoned_certificates
+                    .contains(&certificate.certificate_digest)
+            {
+                let prior = (**certificate).clone();
+                if !rec
+                    .history
+                    .iter()
+                    .any(|c| c.certificate_digest == prior.certificate_digest)
+                {
+                    push_bounded_history(&mut rec.history, prior, MAX_CALIBRATION_HISTORY_PER_PAIR);
+                }
+            }
             rec.history
                 .retain(|c| c.certificate_digest != target.certificate_digest);
             rec.state = PairExtrinsicsState::Active {
@@ -3201,6 +3536,24 @@ impl CalibrationAuthority {
             })?;
 
         Ok(receipt)
+    }
+
+    /// Cancels a prepared extrinsics rollback cleanly inside [`EffectCoordinator`].
+    pub fn cancel_prepared_extrinsics_rollback(
+        &mut self,
+        authority: &AuthorityCx,
+        tree: &mut RegionTree,
+        coordinator: &mut EffectCoordinator,
+        prepared: PreparedExtrinsicsRollback,
+        evidence_digest: ContentDigest,
+        now: TimestampNs,
+    ) -> Result<(), CalibrationLifecycleError> {
+        coordinator
+            .cancel_prepared(tree, authority, prepared.effect, evidence_digest, now)
+            .map_err(|e| CalibrationLifecycleError::EffectCoordinator {
+                detail: e.error().to_string(),
+            })?;
+        Ok(())
     }
 
     /// Read-only validity query for a camera (`RuntimeGrant::ObserveStatus`, allowed under
@@ -3489,15 +3842,17 @@ impl CalibrationAuthority {
                 detail: "cannot activate permanently tombstoned intrinsics certificate".to_string(),
             });
         }
-        if require_unseen_generation
-            && self
+        if require_unseen_generation {
+            if self
                 .seen_generations
                 .contains(cert.calibration_generation.as_str())
-        {
-            return Err(CalibrationLifecycleError::StaleGeneration {
-                expected: "strictly_new_unseen_calibration_generation".to_string(),
-                observed: cert.calibration_generation.as_str().to_string(),
-            });
+            {
+                return Err(CalibrationLifecycleError::StaleGeneration {
+                    expected: "strictly_new_unseen_calibration_generation".to_string(),
+                    observed: cert.calibration_generation.as_str().to_string(),
+                });
+            }
+            self.ensure_seen_generation_capacity(cert.calibration_generation.as_str())?;
         }
         cert.intrinsics.validate()?;
         cert.residual.validate()?;
@@ -3522,15 +3877,17 @@ impl CalibrationAuthority {
                 detail: "cannot activate permanently tombstoned extrinsics certificate".to_string(),
             });
         }
-        if require_unseen_generation
-            && self
+        if require_unseen_generation {
+            if self
                 .seen_generations
                 .contains(cert.calibration_generation.as_str())
-        {
-            return Err(CalibrationLifecycleError::StaleGeneration {
-                expected: "strictly_new_unseen_calibration_generation".to_string(),
-                observed: cert.calibration_generation.as_str().to_string(),
-            });
+            {
+                return Err(CalibrationLifecycleError::StaleGeneration {
+                    expected: "strictly_new_unseen_calibration_generation".to_string(),
+                    observed: cert.calibration_generation.as_str().to_string(),
+                });
+            }
+            self.ensure_seen_generation_capacity(cert.calibration_generation.as_str())?;
         }
         cert.transform.validate_orthogonality()?;
         cert.validate_at_time(now)?;
@@ -3739,6 +4096,40 @@ impl CalibrationAuthority {
         })
     }
 
+    fn ensure_tombstone_capacity(
+        &self,
+        digests: &[ContentDigest],
+    ) -> Result<(), CalibrationLifecycleError> {
+        let mut new_unique = BTreeSet::new();
+        for d in digests {
+            if !self.tombstoned_certificates.contains(d) {
+                new_unique.insert(*d);
+            }
+        }
+        if self.tombstoned_certificates.len() + new_unique.len() > MAX_TOMBSTONED_CERTIFICATES {
+            return Err(CalibrationLifecycleError::CapacityExceeded {
+                table: "tombstoned_certificates",
+                limit: MAX_TOMBSTONED_CERTIFICATES,
+            });
+        }
+        Ok(())
+    }
+
+    fn ensure_seen_generation_capacity(
+        &self,
+        generation: &str,
+    ) -> Result<(), CalibrationLifecycleError> {
+        if !self.seen_generations.contains(generation)
+            && self.seen_generations.len() >= MAX_SEEN_CALIBRATION_GENERATIONS
+        {
+            return Err(CalibrationLifecycleError::CapacityExceeded {
+                table: "seen_generations",
+                limit: MAX_SEEN_CALIBRATION_GENERATIONS,
+            });
+        }
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn invalidate_camera_internal(
         &mut self,
@@ -3752,6 +4143,39 @@ impl CalibrationAuthority {
         note: String,
     ) -> Result<CalibrationLifecycleReceipt, CalibrationLifecycleError> {
         let active_cert = self.require_active_intrinsics_ref(device_id)?.clone();
+
+        // Physical camera movement or optics change permanently invalidates ALL prior historical
+        // intrinsics for this camera and ALL historical extrinsics referencing this camera, so
+        // rollback can NEVER resurrect a pre-movement/pre-lens-swap calibration!
+        let invalidate_physical_history = tombstone
+            && matches!(
+                reason,
+                InvalidationReason::CameraMoved | InvalidationReason::OpticsChanged
+            );
+        let mut digests_to_tombstone = Vec::new();
+        if tombstone {
+            digests_to_tombstone.push(active_cert.certificate_digest);
+            if invalidate_physical_history && let Some(rec) = self.cameras.get(device_id) {
+                for hist in &rec.history {
+                    digests_to_tombstone.push(hist.certificate_digest);
+                }
+            }
+            for (pair, pair_rec) in &self.pairs {
+                if &pair.source_camera != device_id && &pair.target_camera != device_id {
+                    continue;
+                }
+                if let PairExtrinsicsState::Active { certificate, .. } = &pair_rec.state {
+                    digests_to_tombstone.push(certificate.certificate_digest);
+                }
+                if invalidate_physical_history {
+                    for hist in &pair_rec.history {
+                        digests_to_tombstone.push(hist.certificate_digest);
+                    }
+                }
+            }
+            self.ensure_tombstone_capacity(&digests_to_tombstone)?;
+        }
+
         self.audit
             .preflight_consequential(authority, tree, &correlation, recorded_at)?;
 
@@ -3769,9 +4193,8 @@ impl CalibrationAuthority {
             note,
         )?;
 
-        if tombstone && self.tombstoned_certificates.len() < MAX_TOMBSTONED_CERTIFICATES {
-            self.tombstoned_certificates
-                .insert(active_cert.certificate_digest);
+        for digest in digests_to_tombstone {
+            self.tombstoned_certificates.insert(digest);
         }
 
         // Cascade invalidation to all active cross-camera extrinsics referencing this camera!
@@ -3828,6 +4251,9 @@ impl CalibrationAuthority {
         note: String,
     ) -> Result<CalibrationLifecycleReceipt, CalibrationLifecycleError> {
         let active_ext = self.require_active_extrinsics_ref(pair)?.clone();
+        if tombstone {
+            self.ensure_tombstone_capacity(&[active_ext.certificate_digest])?;
+        }
         self.audit
             .preflight_consequential(authority, tree, &correlation, recorded_at)?;
 
@@ -3845,7 +4271,7 @@ impl CalibrationAuthority {
             note,
         )?;
 
-        if tombstone && self.tombstoned_certificates.len() < MAX_TOMBSTONED_CERTIFICATES {
+        if tombstone {
             self.tombstoned_certificates
                 .insert(active_ext.certificate_digest);
         }

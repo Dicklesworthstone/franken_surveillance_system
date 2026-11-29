@@ -23,10 +23,10 @@ use fss_core::{
 use fss_reference::calibration_lifecycle::{
     CalibrationAuthority, CalibrationAuthoritySnapshot, CalibrationInvalidator,
     CalibrationLifecycleOp, CameraPairKey, ERR_CAL_AUDIT_FAIL_CLOSED_001, ERR_CAL_CANCELLED_001,
-    ERR_CAL_EFFECT_CONFLICT_001, ERR_CAL_IDEMPOTENCY_CONFLICT_001, ERR_CAL_INVALIDATED_001,
-    ERR_CAL_PRESSURE_SHED_001, ERR_CAL_ROLLBACK_INCOMPATIBLE_001, ERR_CAL_ROLLBACK_TOMBSTONED_001,
-    ERR_CAL_STALE_GENERATION_001, ERR_CAL_STATE_TAMPERED_001, ERR_CAL_UNAUTHORIZED_001,
-    InvalidationEvaluation, ObservedCameraState, intrinsics_resource,
+    ERR_CAL_EFFECT_CONFLICT_001, ERR_CAL_IDEMPOTENCY_CONFLICT_001, ERR_CAL_INVALID_INPUT_001,
+    ERR_CAL_INVALIDATED_001, ERR_CAL_PRESSURE_SHED_001, ERR_CAL_ROLLBACK_INCOMPATIBLE_001,
+    ERR_CAL_ROLLBACK_TOMBSTONED_001, ERR_CAL_STALE_GENERATION_001, ERR_CAL_STATE_TAMPERED_001,
+    ERR_CAL_UNAUTHORIZED_001, InvalidationEvaluation, ObservedCameraState, intrinsics_resource,
 };
 use fss_reference::ingest::calibration_invalidation::InvalidationReason;
 use fss_reference::{
@@ -38,7 +38,7 @@ use fss_reference::{
 use fss_runtime::authority::AuthorityCx;
 use fss_runtime::effect::EffectCoordinator;
 use fss_runtime::lease::LeaseRegistry;
-use fss_runtime::observability::{AuditSinkFault, CorrelationContext};
+use fss_runtime::observability::{AuditActionKind, AuditSinkFault, CorrelationContext};
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
@@ -1366,5 +1366,516 @@ fn fss_091_crash_restart_tamper_pressure_cancellation_idempotency_and_audit_fail
     cal.redaction_gate_mut()
         .assert_binary_surface_clean("fss091_audit_wire", &audit_wire)?;
     assert!(coord.check_all_terminal(&coord_binding).is_ok());
+    Ok(())
+}
+
+/// Fresh-eyes hardening regressions for `FSS-091`:
+/// 1. `CropOrResolutionDrift` & `FirmwareOrDeviceDrift` update `observed_baselines` so rollback to
+///    incompatible history fails closed (`ERR-CAL-ROLLBACK-INCOMPATIBLE-001`).
+/// 2. `PhysicalMovement` / `OpticsChange` tombstones ALL historical intrinsics & referencing
+///    extrinsics so pre-bump calibrations can NEVER be resurrected (`ERR-CAL-ROLLBACK-TOMBSTONED-001`).
+/// 3. Cancel + re-prepare cleanly re-enters `Staged` (`KnowledgeState::Estimated`) for both
+///    intrinsics and extrinsics, and rollback cancel helpers settle cleanly.
+/// 4. `commit_extrinsics_rollback` records the true `previous_generation` in the audit trail.
+/// 5. `ClockSyncDrift` with an expired `estimate.validity` triggers `InvalidateClockSyncCascade`.
+/// 6. `restore_from_snapshot_bytes` refuses a tampered certificate whose digest mismatches canonical bytes.
+/// 7. `commit_intrinsics_activation` rejects near-`i128::MAX` timestamps before committing.
+#[test]
+fn fss_091_fresh_eyes_hardening_regressions() -> TestResult {
+    let (auth, mut tree) = open_region(
+        "region:fss091-hard",
+        &[
+            RuntimeGrant::Calibrate,
+            RuntimeGrant::RepairPrepare,
+            RuntimeGrant::RepairCommit,
+            RuntimeGrant::ObserveStatus,
+        ],
+    )?;
+    let mut leases = LeaseRegistry::new();
+    let mut coord = EffectCoordinator::new();
+    let coord_binding = coord.binding();
+    let mut cal = CalibrationAuthority::open("site:fss091-hard", "audit:fss091-hard", 512)?;
+
+    let cam1 = DeviceId::parse("dev:camera:cam-1")?;
+    let cam2 = DeviceId::parse("dev:camera:cam-2")?;
+    let cam3 = DeviceId::parse("dev:camera:cam-3")?;
+    let pair12 = CameraPairKey::new(cam1.clone(), cam2.clone())?;
+
+    let c1_v1 = build_intrinsics(
+        "cam-1",
+        "cal:hard:c1:v1",
+        "fw:gen:v1.0.0",
+        1200,
+        1920,
+        1080,
+        T_END,
+    )?;
+    let c1_v2 = build_intrinsics(
+        "cam-1",
+        "cal:hard:c1:v2",
+        "fw:gen:v1.0.0",
+        1210,
+        1920,
+        1080,
+        T_END,
+    )?;
+    let c2_v1 = build_intrinsics(
+        "cam-2",
+        "cal:hard:c2:v1",
+        "fw:gen:v1.0.0",
+        1200,
+        1920,
+        1080,
+        T_END,
+    )?;
+    let c3_v1 = build_intrinsics(
+        "cam-3",
+        "cal:hard:c3:v1",
+        "fw:gen:v1.0.0",
+        1200,
+        1920,
+        1080,
+        T_END,
+    )?;
+    let c3_v2 = build_intrinsics(
+        "cam-3",
+        "cal:hard:c3:v2",
+        "fw:gen:v1.0.0",
+        1205,
+        1920,
+        1080,
+        T_END,
+    )?;
+
+    // 1. Cancel + re-prepare cleanly transitions Uncalibrated -> Staged on second prepare!
+    let res1 = intrinsics_resource(&cam1);
+    let l1 = leases.acquire(
+        &res1,
+        auth.region().as_str(),
+        Some(60_000_000_000),
+        TimestampNs(T_START + 1_000),
+    )?;
+    let p_a = cal.prepare_intrinsics_activation(
+        &auth,
+        &mut tree,
+        &mut leases,
+        &mut coord,
+        c1_v1.clone(),
+        &OperationId::parse("op:hard:reprep-1")?,
+        IdempotencyKey::parse("idem:hard:reprep-1")?,
+        l1.fence,
+        ResourcePressure::Nominal,
+        TimestampNs(T_START + 1_000),
+    )?;
+    cal.cancel_prepared_intrinsics_activation(
+        &auth,
+        &mut tree,
+        &mut coord,
+        p_a,
+        ContentDigest::sha256(b"cancel-1"),
+        TimestampNs(T_START + 1_500),
+    )?;
+    assert_eq!(
+        cal.query_camera_validity(&auth, &tree, &cam1, TimestampNs(T_START + 1_600))?
+            .knowledge_state,
+        KnowledgeState::Unknown
+    );
+    let p_b = cal.prepare_intrinsics_activation(
+        &auth,
+        &mut tree,
+        &mut leases,
+        &mut coord,
+        c1_v1.clone(),
+        &OperationId::parse("op:hard:reprep-2")?,
+        IdempotencyKey::parse("idem:hard:reprep-2")?,
+        l1.fence,
+        ResourcePressure::Nominal,
+        TimestampNs(T_START + 2_000),
+    )?;
+    assert_eq!(
+        cal.query_camera_validity(&auth, &tree, &cam1, TimestampNs(T_START + 2_100))?
+            .knowledge_state,
+        KnowledgeState::Estimated
+    );
+    // Reject near-i128::MAX commit timestamp cleanly before committing!
+    let p_b_digest = p_b.effect.digest();
+    assert_eq!(
+        cal.commit_intrinsics_activation(
+            &auth,
+            &mut tree,
+            &mut leases,
+            &mut coord,
+            p_b,
+            p_b_digest,
+            corr("hard-overflow", auth.region())?,
+            ResourcePressure::Nominal,
+            TimestampNs(i128::MAX - 2),
+        )
+        .err()
+        .map(|e| e.error_id()),
+        Some(ERR_CAL_INVALID_INPUT_001)
+    );
+    // Reconcile p_b via cancel_prepared on coordinator so 0 unsettled obligations remain!
+    if let Some(aborted) = coord.prepared(&OperationId::parse("op:hard:reprep-2")?) {
+        coord
+            .cancel_prepared(
+                &mut tree,
+                &auth,
+                aborted,
+                ContentDigest::sha256(b"cancel-after-overflow-guard"),
+                TimestampNs(T_START + 2_500),
+            )
+            .map_err(|e| e.error().to_string())?;
+    }
+    leases.release(&l1.id)?;
+
+    // Activate cam1 v1, cam2 v1, and test extrinsics cancel + re-prepare + rollback audit previous_generation!
+    let _ = activate_intrinsics_two_phase(
+        &mut cal,
+        &auth,
+        &mut tree,
+        &mut leases,
+        &mut coord,
+        c1_v1.clone(),
+        "hard-c1-v1",
+        TimestampNs(T_START + 5_000),
+    )?;
+    let _ = activate_intrinsics_two_phase(
+        &mut cal,
+        &auth,
+        &mut tree,
+        &mut leases,
+        &mut coord,
+        c2_v1.clone(),
+        "hard-c2-v1",
+        TimestampNs(T_START + 6_000),
+    )?;
+    let ext12_v1 = build_extrinsics(&c1_v1, &c2_v1, "cal:hard:ext12:v1", 12.0)?;
+    let ext12_v2 = build_extrinsics(&c1_v1, &c2_v1, "cal:hard:ext12:v2", 14.0)?;
+
+    let res12 = pair12.resource_name();
+    let l12 = leases.acquire(
+        &res12,
+        auth.region().as_str(),
+        Some(60_000_000_000),
+        TimestampNs(T_START + 7_000),
+    )?;
+    let pe_cancel = cal.prepare_extrinsics_activation(
+        &auth,
+        &mut tree,
+        &mut leases,
+        &mut coord,
+        ext12_v1.clone(),
+        &OperationId::parse("op:hard:ext-canc-1")?,
+        IdempotencyKey::parse("idem:hard:ext-canc-1")?,
+        l12.fence,
+        ResourcePressure::Nominal,
+        TimestampNs(T_START + 7_000),
+    )?;
+    cal.cancel_prepared_extrinsics_activation(
+        &auth,
+        &mut tree,
+        &mut coord,
+        pe_cancel,
+        ContentDigest::sha256(b"cancel-ext-1"),
+        TimestampNs(T_START + 7_500),
+    )?;
+    assert_eq!(
+        cal.query_extrinsics_validity(&auth, &tree, &pair12, TimestampNs(T_START + 7_600))?
+            .knowledge_state,
+        KnowledgeState::Unknown
+    );
+    let pe_reprep = cal.prepare_extrinsics_activation(
+        &auth,
+        &mut tree,
+        &mut leases,
+        &mut coord,
+        ext12_v1.clone(),
+        &OperationId::parse("op:hard:ext-reprep")?,
+        IdempotencyKey::parse("idem:hard:ext-reprep")?,
+        l12.fence,
+        ResourcePressure::Nominal,
+        TimestampNs(T_START + 8_000),
+    )?;
+    assert_eq!(
+        cal.query_extrinsics_validity(&auth, &tree, &pair12, TimestampNs(T_START + 8_100))?
+            .knowledge_state,
+        KnowledgeState::Estimated
+    );
+    let pe_reprep_digest = pe_reprep.effect.digest();
+    let _ = cal.commit_extrinsics_activation(
+        &auth,
+        &mut tree,
+        &mut leases,
+        &mut coord,
+        pe_reprep,
+        pe_reprep_digest,
+        corr("hard-ext-v1", auth.region())?,
+        ResourcePressure::Nominal,
+        TimestampNs(T_START + 8_500),
+    )?;
+    leases.release(&l12.id)?;
+
+    // Activate ext12_v2, prepare+cancel an extrinsics rollback, then commit rollback -> verify audit records previous_generation == Some("cal:hard:ext12:v2")!
+    let _ = activate_extrinsics_two_phase(
+        &mut cal,
+        &auth,
+        &mut tree,
+        &mut leases,
+        &mut coord,
+        ext12_v2.clone(),
+        "hard-ext-v2",
+        TimestampNs(T_START + 10_000),
+    )?;
+    let l12_rb = leases.acquire(
+        &res12,
+        auth.region().as_str(),
+        Some(60_000_000_000),
+        TimestampNs(T_START + 12_000),
+    )?;
+    let prep_rbe_cancel = cal.prepare_extrinsics_rollback(
+        &auth,
+        &mut tree,
+        &mut leases,
+        &mut coord,
+        &pair12,
+        Some(&ext12_v1.calibration_generation),
+        &OperationId::parse("op:hard:rbe-canc")?,
+        IdempotencyKey::parse("idem:hard:rbe-canc")?,
+        l12_rb.fence,
+        TimestampNs(T_START + 12_000),
+    )?;
+    cal.cancel_prepared_extrinsics_rollback(
+        &auth,
+        &mut tree,
+        &mut coord,
+        prep_rbe_cancel,
+        ContentDigest::sha256(b"cancel-rbe"),
+        TimestampNs(T_START + 12_500),
+    )?;
+    let prep_rbe_ok = cal.prepare_extrinsics_rollback(
+        &auth,
+        &mut tree,
+        &mut leases,
+        &mut coord,
+        &pair12,
+        Some(&ext12_v1.calibration_generation),
+        &OperationId::parse("op:hard:rbe-ok")?,
+        IdempotencyKey::parse("idem:hard:rbe-ok")?,
+        l12_rb.fence,
+        TimestampNs(T_START + 13_000),
+    )?;
+    let prep_rbe_ok_digest = prep_rbe_ok.effect.digest();
+    let _ = cal.commit_extrinsics_rollback(
+        &auth,
+        &mut tree,
+        &mut leases,
+        &mut coord,
+        prep_rbe_ok,
+        prep_rbe_ok_digest,
+        corr("hard-rbe-ok", auth.region())?,
+        TimestampNs(T_START + 13_500),
+    )?;
+    leases.release(&l12_rb.id)?;
+    let last_audit = cal
+        .audit_log()
+        .entries()
+        .last()
+        .ok_or("expected rollback audit entry")?;
+    match &last_audit.action {
+        AuditActionKind::GenerationActivation {
+            previous_generation,
+            activated_generation,
+            ..
+        } => {
+            assert_eq!(previous_generation.as_deref(), Some("cal:hard:ext12:v2"));
+            assert_eq!(activated_generation, "cal:hard:ext12:v1");
+        }
+        other => return Err(format!("unexpected audit action {other:?}").into()),
+    }
+
+    // 2. ClockSyncDrift with expired estimate.validity MUST cascade even if residual is 0!
+    let clock_sample_base =
+        TimeSyncSample::new(1, TimestampNs(T_START), TimestampNs(T_START + 100), 50)?;
+    let expired_clock_est = ClockSyncEstimate {
+        reference_anchor: TimestampNs(T_START),
+        offset_ns: 100,
+        skew_ppm: 0,
+        residual: SyncFitResidual {
+            max_residual_ns: 0,
+            mean_squared_error_ns2: 0,
+            offset_variance_ns2: 0,
+            skew_variance_ppm2: 0,
+            sample_count: 1,
+        },
+        validity: CaptureInterval::new(TimestampNs(T_START), TimestampNs(T_START + 5_000))?,
+        sample_evidence: vec![clock_sample_base],
+        evidence_root: ContentDigest::sha256(b"clock-expired"),
+        generation: 1,
+    };
+    let post_validity_sample = TimeSyncSample::new(
+        2,
+        TimestampNs(T_START + 20_000),
+        TimestampNs(T_START + 20_100),
+        50,
+    )?;
+    let clk_exp_eval = cal.apply_invalidator(
+        &auth,
+        &tree,
+        CalibrationInvalidator::ClockSyncDrift {
+            device_id: cam1.clone(),
+            estimate: Box::new(expired_clock_est),
+            sample: post_validity_sample,
+            max_deviation_ns: 1_000_000,
+        },
+        corr("hard-clk-expired", auth.region())?,
+        None,
+        TimestampNs(T_START + 20_500),
+    )?;
+    assert!(matches!(
+        clk_exp_eval,
+        InvalidationEvaluation::Invalidated(r)
+            if r.operation == CalibrationLifecycleOp::InvalidateClockSyncCascade
+                && r.cascaded_pairs == vec![pair12.clone()]
+    ));
+
+    // 3. PhysicalMovement after v1 -> v2 MUST tombstone historical v1 AND historical ext12_v1/ext12_v2 too!
+    let _ = activate_intrinsics_two_phase(
+        &mut cal,
+        &auth,
+        &mut tree,
+        &mut leases,
+        &mut coord,
+        c1_v2.clone(),
+        "hard-c1-v2",
+        TimestampNs(T_START + 25_000),
+    )?;
+    let _ = cal.apply_invalidator(
+        &auth,
+        &tree,
+        CalibrationInvalidator::PhysicalMovement {
+            device_id: cam1.clone(),
+            shift_magnitude_milli: 20_000,
+            reason_note: "tripod knocked".to_string(),
+            evidence_digest: None,
+        },
+        corr("hard-move-c1", auth.region())?,
+        None,
+        TimestampNs(T_START + 30_000),
+    )?;
+    assert!(cal.is_tombstoned(c1_v2.certificate_digest));
+    assert!(cal.is_tombstoned(c1_v1.certificate_digest));
+    assert!(cal.is_tombstoned(ext12_v1.certificate_digest));
+    assert!(cal.is_tombstoned(ext12_v2.certificate_digest));
+    let view_c1_moved =
+        cal.query_camera_validity(&auth, &tree, &cam1, TimestampNs(T_START + 31_000))?;
+    assert!(!view_c1_moved.rollback_available);
+    let l1_tomb = leases.acquire(
+        &res1,
+        auth.region().as_str(),
+        Some(60_000_000_000),
+        TimestampNs(T_START + 32_000),
+    )?;
+    assert_eq!(
+        cal.prepare_intrinsics_rollback(
+            &auth,
+            &mut tree,
+            &mut leases,
+            &mut coord,
+            &cam1,
+            Some(&c1_v1.calibration_generation),
+            &OperationId::parse("op:hard:rb-moved")?,
+            IdempotencyKey::parse("idem:hard:rb-moved")?,
+            l1_tomb.fence,
+            TimestampNs(T_START + 32_000),
+        )
+        .err()
+        .map(|e| e.error_id()),
+        Some(ERR_CAL_ROLLBACK_TOMBSTONED_001)
+    );
+    leases.release(&l1_tomb.id)?;
+
+    // 4. CropOrResolutionDrift via apply_invalidator updates observed_baselines so rolling back to
+    //    non-tombstoned 1920x1080 c3_v1 fails closed with ERR-CAL-ROLLBACK-INCOMPATIBLE-001!
+    let _ = activate_intrinsics_two_phase(
+        &mut cal,
+        &auth,
+        &mut tree,
+        &mut leases,
+        &mut coord,
+        c3_v1.clone(),
+        "hard-c3-v1",
+        TimestampNs(T_START + 35_000),
+    )?;
+    let _ = activate_intrinsics_two_phase(
+        &mut cal,
+        &auth,
+        &mut tree,
+        &mut leases,
+        &mut coord,
+        c3_v2,
+        "hard-c3-v2",
+        TimestampNs(T_START + 36_000),
+    )?;
+    let _ = cal.apply_invalidator(
+        &auth,
+        &tree,
+        CalibrationInvalidator::CropOrResolutionDrift {
+            device_id: cam3.clone(),
+            observed_width_px: 1280,
+            observed_height_px: 720,
+            evidence_digest: None,
+        },
+        corr("hard-crop-c3", auth.region())?,
+        None,
+        TimestampNs(T_START + 40_000),
+    )?;
+    let res3 = intrinsics_resource(&cam3);
+    let l3 = leases.acquire(
+        &res3,
+        auth.region().as_str(),
+        Some(60_000_000_000),
+        TimestampNs(T_START + 41_000),
+    )?;
+    assert_eq!(
+        cal.prepare_intrinsics_rollback(
+            &auth,
+            &mut tree,
+            &mut leases,
+            &mut coord,
+            &cam3,
+            Some(&c3_v1.calibration_generation),
+            &OperationId::parse("op:hard:rb-crop")?,
+            IdempotencyKey::parse("idem:hard:rb-crop")?,
+            l3.fence,
+            TimestampNs(T_START + 41_000),
+        )
+        .err()
+        .map(|e| e.error_id()),
+        Some(ERR_CAL_ROLLBACK_INCOMPATIBLE_001)
+    );
+    leases.release(&l3.id)?;
+
+    // 5. restore_from_snapshot_bytes refuses a tampered certificate whose contents disagree with certificate_digest!
+    let snap_bytes = cal
+        .snapshot(TimestampNs(T_START + 45_000))
+        .to_canonical_bytes()?;
+    let mut tampered_c2 = c2_v1.clone();
+    tampered_c2.intrinsics.fx = Fixed64::from_integer(9999);
+    assert_eq!(
+        CalibrationAuthority::restore_from_snapshot_bytes(
+            &snap_bytes,
+            &[tampered_c2],
+            &[],
+            "audit:hard-tampered",
+            64,
+        )
+        .err()
+        .map(|e| e.error_id()),
+        Some(ERR_CAL_STATE_TAMPERED_001)
+    );
+
+    assert!(coord.check_all_terminal(&coord_binding).is_ok());
+    assert!(cal.verify_audit_chain()?.chain_verified);
     Ok(())
 }
