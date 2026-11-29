@@ -324,10 +324,23 @@ fn adapter_cert_v1_enforces_exact_tuple_and_invalidator_transitions() -> TestRes
         assert_eq!(err.recovery_class(), RecoveryClass::RebaseRequired);
     }
 
-    // Wildcard firmware/model MUST be rejected at validation time ("exact tuple only").
-    let mut wildcard_fw = cert.clone();
-    wildcard_fw.firmware_version = "gen:firmware:11-8-*".to_owned();
-    assert!(wildcard_fw.validate().is_err());
+    // Wildcards (`*`, `?`) and mutable aliases (`latest`, `any`, `gen:firmware:latest`) MUST be
+    // rejected at validation time ("exact tuple only").
+    for hostile_fw in [
+        "gen:firmware:11-8-*",
+        "gen:firmware:11-8-6?",
+        "gen:firmware:latest",
+        "latest",
+        "any",
+        "unknown",
+    ] {
+        let mut bad_fw = cert.clone();
+        bad_fw.firmware_version = hostile_fw.to_owned();
+        assert!(
+            bad_fw.validate().is_err(),
+            "mutable/wildcard firmwareVersion '{hostile_fw}' MUST fail"
+        );
+    }
 
     // Qualified without liveEvidenceRoot MUST fail closed.
     let mut qual_no_live = cert.clone();
@@ -724,12 +737,15 @@ fn adapter_cert_v1_rejects_hostile_json_missing_fields_secrets_and_bad_roots() -
         assert!(c.validate().is_err(), "bad root '{bad_root}' MUST fail");
     }
 
-    // Secret leakage in URI/fragment/inline flags MUST fail with SecretLeakage.
+    // Secret leakage in URI/fragment/inline flags/headers/PEM/semicolon-delimited params MUST fail.
     for secret in [
         "https://user:pw@vendor.example/fw",
         "https://vendor.example/cb#access_token=eyJxyz",
         "--api-key=sk-secret-123",
         "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI",
+        "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9",
+        "-----BEGIN PRIVATE KEY-----MIIEvQIBADANBg",
+        "mode=strict;password=hunter2",
     ] {
         let mut c = base.clone();
         c.limitations.push(secret.to_owned());

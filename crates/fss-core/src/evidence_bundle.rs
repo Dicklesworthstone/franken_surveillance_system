@@ -972,6 +972,12 @@ fn is_secret_param_key(raw_key: &str) -> bool {
         "password"
             | "passwd"
             | "secret"
+            | "secret_key"
+            | "secret-key"
+            | "private_key"
+            | "private-key"
+            | "session_key"
+            | "session-key"
             | "token"
             | "access_token"
             | "access-token"
@@ -996,6 +1002,14 @@ fn is_secret_param_key(raw_key: &str) -> bool {
 }
 
 fn has_embedded_uri_credentials(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    if (lower.contains("-----begin ") && lower.contains("private key"))
+        || lower.contains("authorization:")
+        || lower.contains("proxy-authorization:")
+        || lower.contains("x-api-key:")
+    {
+        return true;
+    }
     let mut cursor = text;
     while let Some(pos) = cursor.find("://") {
         let after_scheme = &cursor[pos + 3..];
@@ -1029,13 +1043,22 @@ fn has_embedded_uri_credentials(text: &str) -> bool {
 }
 
 fn has_inline_secret_flag(arg: &str) -> bool {
-    let trimmed = arg.trim();
-    if let Some(flag_body) = trimmed.strip_prefix("--") {
-        let key = flag_body.split('=').next().unwrap_or("");
-        return is_secret_param_key(key);
-    }
-    if let Some((lhs, _)) = trimmed.split_once('=') {
-        return is_secret_param_key(lhs);
+    for segment in arg.split(|c: char| c.is_whitespace() || matches!(c, ';' | ',')) {
+        let trimmed = segment.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(flag_body) = trimmed.strip_prefix("--") {
+            let key = flag_body.split('=').next().unwrap_or("");
+            if is_secret_param_key(key) {
+                return true;
+            }
+        }
+        if let Some((lhs, _)) = trimmed.split_once('=')
+            && is_secret_param_key(lhs)
+        {
+            return true;
+        }
     }
     false
 }

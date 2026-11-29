@@ -335,9 +335,20 @@ fn registered_adapters_and_sensor_capsules_bridge_to_adapter_cert_registry_and_o
     assert_eq!(drift_err.error_id(), "ERR-FIRMWARE-DRIFT-001");
 
     // 3. T3 lab_only Wyze capsule passes exact-tuple check (`verify_sensor_capsule`),
+    //    is visible via lookup_identities as LabOnly (distinguished from unregistered None),
     //    but FAILS production qualified admission (`INV-024`)!
     let wyze_capsule = build_capsule("cap:wyze:001", &wyze_adapter, &wyze_dev, 1)?;
     wyze_lab_cert.verify_sensor_capsule(&wyze_capsule, platform)?;
+    assert_eq!(
+        registry
+            .lookup_identities(&wyze_adapter, &wyze_dev, platform)?
+            .map(|c| c.status),
+        Some(AdapterCompatibilityStatusV1::LabOnly)
+    );
+    assert_eq!(
+        registry.lookup_identities(&rtsp_adapter, &drifted_dev, platform)?,
+        None
+    );
     let wyze_err = registry
         .admit_sensor_capsule_qualified(&wyze_capsule, platform)
         .err()

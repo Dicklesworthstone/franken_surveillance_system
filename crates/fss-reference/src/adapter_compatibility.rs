@@ -61,6 +61,19 @@ impl AdapterCompatibilityRegistry {
         self.active_by_tuple.get(tuple)
     }
 
+    /// Looks up the active certificate (regardless of `qualified` / `lab_only` / `degraded` /
+    /// `revoked` status) matching live [`AdapterIdentity`], [`DeviceIdentity`], and `platform`.
+    pub fn lookup_identities(
+        &self,
+        adapter: &AdapterIdentity,
+        device: &DeviceIdentity,
+        platform: &str,
+    ) -> Result<Option<&AdapterCompatibilityCertificateV1>, AdapterCompatibilityCertificateError>
+    {
+        let observed = AdapterCompatibilityTupleV1::from_identities(adapter, device, platform)?;
+        Ok(self.active_by_tuple.get(&observed))
+    }
+
     /// Iterates over all active certificates in canonical tuple order.
     pub fn certificates(&self) -> impl Iterator<Item = &AdapterCompatibilityCertificateV1> {
         self.active_by_tuple.values()

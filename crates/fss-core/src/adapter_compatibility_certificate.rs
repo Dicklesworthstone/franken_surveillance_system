@@ -1425,6 +1425,12 @@ fn is_secret_param_key(raw_key: &str) -> bool {
         "password"
             | "passwd"
             | "secret"
+            | "secret_key"
+            | "secret-key"
+            | "private_key"
+            | "private-key"
+            | "session_key"
+            | "session-key"
             | "token"
             | "access_token"
             | "access-token"
@@ -1449,6 +1455,14 @@ fn is_secret_param_key(raw_key: &str) -> bool {
 }
 
 fn has_secret_content(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    if (lower.contains("-----begin ") && lower.contains("private key"))
+        || lower.contains("authorization:")
+        || lower.contains("proxy-authorization:")
+        || lower.contains("x-api-key:")
+    {
+        return true;
+    }
     let mut cursor = text;
     while let Some(pos) = cursor.find("://") {
         let after_scheme = &cursor[pos + 3..];
@@ -1478,8 +1492,11 @@ fn has_secret_content(text: &str) -> bool {
         }
         cursor = after_scheme;
     }
-    for token in text.split_whitespace() {
+    for token in text.split(|c: char| c.is_whitespace() || matches!(c, ';' | ',')) {
         let trimmed = token.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
         if let Some(flag_body) = trimmed.strip_prefix("--") {
             let key = flag_body.split('=').next().unwrap_or("");
             if is_secret_param_key(key) {
@@ -1523,9 +1540,25 @@ fn check_exact_tuple_field(
 ) -> Result<(), AdapterCompatibilityCertificateError> {
     check_nonempty_str(val, MAX_ADAPTER_CERT_SHORT_BYTES, field)?;
     check_secret_free(val, field)?;
-    if val.contains('*') {
+    if val.contains('*') || val.contains('?') {
         return Err(AdapterCompatibilityCertificateError::MalformedPayload(
-            format!("{field} must be an exact value and cannot contain '*' wildcard"),
+            format!("{field} must be an exact value and cannot contain '*' or '?' wildcards"),
+        ));
+    }
+    let lower = val.trim().to_ascii_lowercase();
+    if matches!(lower.as_str(), "latest" | "any" | "all" | "unknown") {
+        return Err(AdapterCompatibilityCertificateError::MalformedPayload(
+            format!("{field} must name an exact generation, not '{val}'"),
+        ));
+    }
+    if matches!(field, "firmwareVersion" | "applicationVersion")
+        && (lower.ends_with(":latest")
+            || lower.ends_with("-latest")
+            || lower.ends_with("/latest")
+            || lower.ends_with("_latest"))
+    {
+        return Err(AdapterCompatibilityCertificateError::MalformedPayload(
+            format!("{field} must pin an immutable generation, not mutable alias '{val}'"),
         ));
     }
     Ok(())

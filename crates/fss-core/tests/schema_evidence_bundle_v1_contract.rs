@@ -412,6 +412,9 @@ fn evidence_bundle_v1_enforces_replay_integrity_secrets_and_replay_ref_compatibi
         "--token",
         "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI",
         "--sources=https://safe.example/a,https://archive.example/b#client_secret=xyz",
+        "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9",
+        "-----BEGIN PRIVATE KEY-----MIIEvQIBADANBg",
+        "mode=strict;password=hunter2",
     ] {
         let mut bad = base.clone();
         bad.replay.command.push(hostile_arg.to_owned());
