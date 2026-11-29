@@ -1012,6 +1012,7 @@
     "crates/fss-core/src/temporal_verifier.rs": "authority",
     "crates/fss-core/src/test_event.rs": "support",
     "crates/fss-core/src/time.rs": "support",
+    "crates/fss-core/src/transfer_receipt.rs": "authority",
     "crates/fss-core/tests/onvif_lifecycle_contract.rs": "support",
     "crates/fss-core/tests/onvif_lifecycle_wire_contract.rs": "support",
     "crates/fss-core/tests/onvif_tracklet_contract.rs": "support",

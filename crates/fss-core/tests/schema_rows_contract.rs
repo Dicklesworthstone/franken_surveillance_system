@@ -19,9 +19,9 @@ use std::error::Error;
 const SCHEMAS_MD: &str = include_str!("../../../registries/SCHEMAS.md");
 const DIGEST_DOMAINS_MD: &str = include_str!("../../../registries/DIGEST_DOMAINS.md");
 
-/// The sixteen rows this artifact anchors:
+/// The seventeen rows this artifact anchors:
 /// (row id, schema name, file, authority, distinctive compat-rule text).
-const NORMATIVE_SCHEMA_ROWS: [(&str, &str, &str, &str, &str); 16] = [
+const NORMATIVE_SCHEMA_ROWS: [(&str, &str, &str, &str, &str); 17] = [
     (
         "SCHEMA-SENSOR-CAPSULE-001",
         "fss.sensor_capsule.v1",
@@ -133,6 +133,13 @@ const NORMATIVE_SCHEMA_ROWS: [(&str, &str, &str, &str, &str); 16] = [
         "schemas/cancellation_drain_certificate.v1.json",
         "runtime evidence",
         "terminal/indeterminate outcome and outstanding effects preserved",
+    ),
+    (
+        "SCHEMA-TRANSFER-RECEIPT-001",
+        "fss.transfer_receipt.v1",
+        "schemas/transfer_receipt.v1.json",
+        "transfer evidence",
+        "path, repair, closure, publication, and retrievability states remain distinct",
     ),
 ];
 
@@ -255,6 +262,10 @@ fn rust_owner_types_declare_matching_schema_consts() {
         fss_core::CancellationDrainCertificateV1::SCHEMA,
         "fss.cancellation_drain_certificate.v1"
     );
+    assert_eq!(
+        fss_core::TransferReceiptV1::SCHEMA,
+        "fss.transfer_receipt.v1"
+    );
 }
 
 #[test]
@@ -307,5 +318,13 @@ fn digest_domains_are_registered_where_present() {
     assert!(
         DIGEST_DOMAINS_MD.contains("SCHEMA-DOMAIN-CANCELLATION-DRAIN-CERTIFICATE-001"),
         "cancellation drain certificate domain row id missing"
+    );
+    assert!(
+        DIGEST_DOMAINS_MD.contains("`fss.transfer_receipt.record.v1`"),
+        "transfer receipt digest domain unregistered"
+    );
+    assert!(
+        DIGEST_DOMAINS_MD.contains("SCHEMA-DOMAIN-TRANSFER-RECEIPT-001"),
+        "transfer receipt domain row id missing"
     );
 }

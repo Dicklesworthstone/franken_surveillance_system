@@ -16,11 +16,15 @@ pub mod crosswalk;
 pub mod journal;
 pub mod reducer;
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use fss_core::{
     CanonicalDecode, CanonicalDecoder, CanonicalEncode, CanonicalEncoder, ContentDigest,
-    ContractError, TimestampNs,
+    ContractError, TimestampNs, TransferArchiveStateV1, TransferCountersV1,
+    TransferPathStateEntryV1, TransferPathStateV1, TransferReceiptError, TransferReceiptStateV1,
+    TransferReceiptV1, TransferReconciliationObligationV1, TransferRepairV1,
+    TransferSemanticStateV1, TransferVerificationV1,
 };
 
 pub use crosswalk::{
@@ -700,6 +704,198 @@ impl LifecycleReceipt {
         }
     }
 
+    /// Projects this sealed ATP [`LifecycleReceipt`] into its canonical `fss-core`
+    /// `SCHEMA-TRANSFER-RECEIPT-001` (`fss.transfer_receipt.v1`) machine contract.
+    ///
+    /// Preserves every distinct lifecycle layer (path, repair, closure, publication, and
+    /// retrievability) and validates all schema bounds and non-collapse invariants fail-closed.
+    pub fn to_transfer_receipt_v1(
+        &self,
+        timestamps: &[(&str, i128)],
+        error_id: Option<&str>,
+    ) -> Result<TransferReceiptV1, TransferReceiptError> {
+        let state = TransferReceiptStateV1::parse(self.receipt_state_str()).ok_or_else(|| {
+            TransferReceiptError::MalformedPayload(format!(
+                "unmapped transfer receipt state '{}'",
+                self.receipt_state_str()
+            ))
+        })?;
+        let semantic_state = Some(
+            TransferSemanticStateV1::parse(self.semantic_state.canonical_id()).ok_or_else(
+                || {
+                    TransferReceiptError::MalformedPayload(format!(
+                        "unmapped semantic state '{}'",
+                        self.semantic_state.canonical_id()
+                    ))
+                },
+            )?,
+        );
+        let archive_state = match self.archive_state {
+            Some(a) => Some(
+                TransferArchiveStateV1::parse(a.canonical_id()).ok_or_else(|| {
+                    TransferReceiptError::MalformedPayload(format!(
+                        "unmapped archive state '{}'",
+                        a.canonical_id()
+                    ))
+                })?,
+            ),
+            None => None,
+        };
+
+        let mut path_states = Vec::with_capacity(self.path_states.len());
+        let mut paths = Vec::with_capacity(self.path_states.len());
+        for (pid, st, work) in &self.path_states {
+            let parsed_st = TransferPathStateV1::parse(st.canonical_id()).ok_or_else(|| {
+                TransferReceiptError::MalformedPayload(format!(
+                    "unmapped path state '{}'",
+                    st.canonical_id()
+                ))
+            })?;
+            path_states.push(TransferPathStateEntryV1 {
+                path_id: pid.clone(),
+                state: parsed_st,
+                live_work: *work,
+            });
+            paths.push(pid.clone());
+        }
+
+        let manifest_verified = self.archive_transitions.iter().any(|s| {
+            matches!(
+                s,
+                ArchivePublicationState::ManifestVerified
+                    | ArchivePublicationState::Fetching
+                    | ArchivePublicationState::Staged
+                    | ArchivePublicationState::ObjectVerified
+                    | ArchivePublicationState::GraphClosed
+                    | ArchivePublicationState::ExposureReady
+                    | ArchivePublicationState::RootPublished
+                    | ArchivePublicationState::ReplicaQualified
+                    | ArchivePublicationState::RetrievabilityVerified
+                    | ArchivePublicationState::Complete
+                    | ArchivePublicationState::Scrubbed
+                    | ArchivePublicationState::Retired
+            )
+        }) || self.semantic_transitions.iter().any(|s| {
+            matches!(
+                s,
+                SemanticTransferState::Offered
+                    | SemanticTransferState::Receiving
+                    | SemanticTransferState::ChildrenVerified
+                    | SemanticTransferState::GraphClosed
+                    | SemanticTransferState::DurabilitySatisfied
+                    | SemanticTransferState::RootCommitted
+                    | SemanticTransferState::ReceiptSealed
+                    | SemanticTransferState::Superseded
+            )
+        });
+        let quarantined = self.semantic_state == SemanticTransferState::Quarantined
+            || self.archive_state == Some(ArchivePublicationState::Quarantined);
+        let objects_verified = !quarantined
+            && self.semantic_transitions.iter().any(|s| {
+                matches!(
+                    s,
+                    SemanticTransferState::ChildrenVerified
+                        | SemanticTransferState::GraphClosed
+                        | SemanticTransferState::DurabilitySatisfied
+                        | SemanticTransferState::RootCommitted
+                        | SemanticTransferState::ReceiptSealed
+                        | SemanticTransferState::Superseded
+                )
+            });
+        let closure_verified = !quarantined
+            && self.semantic_transitions.iter().any(|s| {
+                matches!(
+                    s,
+                    SemanticTransferState::GraphClosed
+                        | SemanticTransferState::DurabilitySatisfied
+                        | SemanticTransferState::RootCommitted
+                        | SemanticTransferState::ReceiptSealed
+                        | SemanticTransferState::Superseded
+                )
+            });
+        let root_verified = !quarantined
+            && (self.commit_anchor.is_some()
+                || self.archive_state.is_some_and(|a| {
+                    matches!(
+                        a,
+                        ArchivePublicationState::RootPublished
+                            | ArchivePublicationState::ReplicaQualified
+                            | ArchivePublicationState::RetrievabilityVerified
+                            | ArchivePublicationState::Complete
+                            | ArchivePublicationState::Scrubbed
+                            | ArchivePublicationState::Retired
+                    )
+                }));
+        let retrievability = match (
+            quarantined,
+            self.archive_state,
+            self.proof_of_retrievability_digest,
+        ) {
+            (true, Some(_), _) => Some(false),
+            (true, None, _) => None,
+            (false, _, Some(_)) => Some(true),
+            (false, Some(_), None) => Some(false),
+            (false, None, None) => None,
+        };
+
+        let mut ts_map = BTreeMap::new();
+        for (k, v) in timestamps {
+            ts_map.insert((*k).to_owned(), *v);
+        }
+
+        let receipt = TransferReceiptV1 {
+            transfer_id: self.transfer_id.to_string(),
+            root_digest: self.root_digest,
+            state,
+            semantic_state,
+            archive_state,
+            path_states: Some(path_states),
+            publication_fence: Some(self.publication_fence),
+            contract_basis_digest: Some(self.contract_basis_digest),
+            counters: Some(TransferCountersV1 {
+                offered_bytes: self.counters.offered_bytes,
+                received_bytes: self.counters.received_bytes,
+                verified_bytes: self.counters.verified_bytes,
+                committed_bytes: self.counters.committed_bytes,
+                reused_bytes: self.counters.reused_bytes,
+                offered_objects: self.counters.offered_objects,
+                verified_objects: self.counters.verified_objects,
+                committed_objects: self.counters.committed_objects,
+            }),
+            provider_tuple: self.provider_tuple.clone(),
+            proof_of_retrievability: self.proof_of_retrievability_digest,
+            reconciliation_obligation: self.reconciliation_obligation.as_ref().map(|ob| {
+                TransferReconciliationObligationV1 {
+                    obligation_id: ob.obligation_id.clone(),
+                    fence: ob.fence,
+                    reason: ob.reason.clone(),
+                }
+            }),
+            source: self.source.clone(),
+            destination: self.destination.clone(),
+            bytes: self.counters.verified_bytes,
+            objects: self.counters.verified_objects,
+            paths: Some(paths),
+            repair: Some(TransferRepairV1 {
+                symbols_used: Some(self.counters.repair_symbols_used),
+                post_repair_digest: (self.counters.repair_symbols_used > 0 && objects_verified)
+                    .then_some(self.root_digest),
+            }),
+            verification: TransferVerificationV1 {
+                manifest: manifest_verified,
+                objects: objects_verified,
+                closure: closure_verified,
+                root: root_verified,
+                retrievability,
+            },
+            timestamps: ts_map,
+            journal_digest: self.journal_head_digest,
+            error_id: error_id.map(str::to_owned),
+        };
+        receipt.validate()?;
+        Ok(receipt)
+    }
+
     /// Emits a strict, secret-free JSON object conforming to `schemas/transfer_receipt.v1.json`
     /// (`additionalProperties: false`, required `verification` and `timestamps` fields).
     #[must_use]
@@ -792,10 +988,16 @@ impl LifecycleReceipt {
                             | ArchivePublicationState::Retired
                     )
                 }));
-        let retrievability_json = match (self.archive_state, self.proof_of_retrievability_digest) {
-            (_, Some(_)) => "true",
-            (Some(_), None) => "false",
-            (None, None) => "null",
+        let retrievability_json = match (
+            quarantined,
+            self.archive_state,
+            self.proof_of_retrievability_digest,
+        ) {
+            (true, Some(_), _) => "false",
+            (true, None, _) => "null",
+            (false, _, Some(_)) => "true",
+            (false, Some(_), None) => "false",
+            (false, None, None) => "null",
         };
         let ts_entries: Vec<String> = timestamps
             .iter()

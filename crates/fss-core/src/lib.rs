@@ -63,6 +63,7 @@ pub mod sensor_capsule;
 pub mod temporal_verifier;
 pub mod test_event;
 mod time;
+pub mod transfer_receipt;
 
 pub use abstraction::{
     AGENT_ABSTRACTION_FREEZE_DIGEST, AGENT_ABSTRACTION_GENERATION,
@@ -330,6 +331,14 @@ pub use projection::{
 pub use time::{
     CaptureInterval, CaptureIntervalWithBasis, IntervalContainment, IntervalUnion,
     TemporalPrecedence, TimeIntervalError, TimestampNs,
+};
+pub use transfer_receipt::{
+    MAX_TRANSFER_RECEIPT_128_BYTES, MAX_TRANSFER_RECEIPT_256_BYTES, MAX_TRANSFER_RECEIPT_512_BYTES,
+    MAX_TRANSFER_RECEIPT_PATHS, MAX_TRANSFER_RECEIPT_TIMESTAMPS, MAX_TRANSFER_RECEIPT_WIRE_BYTES,
+    TRANSFER_RECEIPT_FORMAT_VERSION, TRANSFER_RECEIPT_WIRE_MAGIC, TransferArchiveStateV1,
+    TransferCountersV1, TransferPathStateEntryV1, TransferPathStateV1, TransferReceiptError,
+    TransferReceiptStateV1, TransferReceiptV1, TransferReconciliationObligationV1,
+    TransferRepairV1, TransferSemanticStateV1, TransferVerificationV1,
 };
 
 pub use sensor_capsule::{

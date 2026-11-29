@@ -487,6 +487,80 @@ fn multi_restart_resumable_journal_matches_uninterrupted_run_and_validates_schem
     assert!(receipt_json.contains("\"timestamps\":{\"firstEventNs\":100,\"lastEventNs\":430}"));
     assert!(receipt_json.contains("\"providerTuple\":\"s3://owner-archive/fss126/gen-1\""));
 
+    // Live canonical SCHEMA-TRANSFER-RECEIPT-001 bridge verification (FSSTRR01 wire + JSON parity).
+    let typed_receipt = reloaded.to_transfer_receipt_v1(true, None)?;
+    assert!(!typed_receipt.grants_effect_authority());
+    let parsed_from_legacy_json = fss_core::TransferReceiptV1::from_json(&receipt_json)?;
+    assert_eq!(typed_receipt, parsed_from_legacy_json);
+    let wire = typed_receipt.to_canonical_bytes()?;
+    let from_wire = fss_core::TransferReceiptV1::from_canonical_bytes(&wire)?;
+    assert_eq!(from_wire, typed_receipt);
+    let canonical_json = typed_receipt.to_canonical_json()?;
+    let from_canon_json = fss_core::TransferReceiptV1::from_json(&canonical_json)?;
+    assert_eq!(from_canon_json, typed_receipt);
+    from_wire.verify_preserved_distinctions(&from_canon_json)?;
+    assert_eq!(
+        from_wire.receipt_digest()?,
+        from_canon_json.receipt_digest()?
+    );
+
+    // Post-scrub quarantine progression on a real AtpLifecycleCoordinator (`Complete -> Scrubbed ->
+    // Quarantined`): historical proofOfRetrievability is preserved while active verification bits
+    // (`objects`, `closure`, `root`, `retrievability`) are revoked to false without schema drift!
+    let mut scrubbed = reloaded;
+    scrubbed.apply_event(
+        21,
+        TimestampNs(440),
+        LifecycleEvent::ScrubArchive {
+            scrub_digest: d("scrub-pass-1"),
+        },
+        0,
+        1,
+    )?;
+    let affected = vec![spec_for(true).expected_children[0].0];
+    scrubbed.apply_event(
+        21,
+        TimestampNs(450),
+        LifecycleEvent::Quarantine {
+            reason: "post_scrub_bitrot_detected".to_owned(),
+            affected_children: affected,
+        },
+        0,
+        1,
+    )?;
+    let quar_json = scrubbed.to_transfer_receipt_v1_json(false, Some("ERR-ARCHIVE-VERIFY-001"))?;
+    assert_conforms_to_transfer_receipt_v1(&quar_json)?;
+    let quar_typed = scrubbed.to_transfer_receipt_v1(false, Some("ERR-ARCHIVE-VERIFY-001"))?;
+    assert_eq!(
+        quar_typed,
+        fss_core::TransferReceiptV1::from_json(&quar_json)?
+    );
+    assert_eq!(
+        quar_typed.state,
+        fss_core::TransferReceiptStateV1::Quarantined
+    );
+    assert_eq!(
+        quar_typed.archive_state,
+        Some(fss_core::TransferArchiveStateV1::Quarantined)
+    );
+    assert_eq!(
+        quar_typed.semantic_state,
+        Some(fss_core::TransferSemanticStateV1::ReceiptSealed)
+    );
+    assert!(!quar_typed.verification.root);
+    assert_eq!(quar_typed.verification.retrievability, Some(false));
+    assert!(quar_typed.proof_of_retrievability.is_some());
+    assert_eq!(
+        fss_core::TransferReceiptV1::from_canonical_bytes(&quar_typed.to_canonical_bytes()?)?,
+        quar_typed
+    );
+    // Quarantined receipt cannot silently regress back to Complete.
+    assert!(
+        typed_receipt
+            .verify_monotonic_progression(&quar_typed)
+            .is_err()
+    );
+
     emit_caplog(
         "fss126_multi_restart_journal_and_receipt_v1",
         "bit_identical_after_3_restarts_and_schema_valid",
@@ -628,6 +702,15 @@ fn semantic_only_and_indeterminate_receipts_conform_and_disk_faults_fail_closed(
     assert!(!sem_json.contains("\"archiveState\""));
     assert!(!sem_json.contains("\"providerTuple\""));
     assert!(sem_json.contains("\"retrievability\":null"));
+    let typed_sem = sem.to_transfer_receipt_v1(true, None)?;
+    assert_eq!(
+        typed_sem,
+        fss_core::TransferReceiptV1::from_json(&sem_json)?
+    );
+    assert_eq!(
+        fss_core::TransferReceiptV1::from_canonical_bytes(&typed_sem.to_canonical_bytes()?)?,
+        typed_sem
+    );
 
     // 2. Indeterminate terminal receipt preserves durable obligation and schema compliance.
     let ind_spec = spec_for(false);
@@ -749,6 +832,24 @@ fn semantic_only_and_indeterminate_receipts_conform_and_disk_faults_fail_closed(
     assert!(ind_json.contains("\"state\":\"indeterminate\""));
     assert!(ind_json.contains("\"obligationId\":\"obl:fss126-reconcile\""));
     assert!(ind_json.contains("\"errorId\":\"ERR-ATP-INDETERMINATE-001\""));
+    let typed_ind = ind.to_transfer_receipt_v1(false, Some("ERR-ATP-INDETERMINATE-001"))?;
+    assert_eq!(
+        typed_ind,
+        fss_core::TransferReceiptV1::from_json(&ind_json)?
+    );
+    assert_eq!(
+        fss_core::TransferReceiptV1::from_canonical_bytes(&typed_ind.to_canonical_bytes()?)?,
+        typed_ind
+    );
+    // Indeterminate receipt cannot silently rewrite into Complete under verify_monotonic_progression!
+    let mut forged_complete = typed_ind.clone();
+    forged_complete.state = fss_core::TransferReceiptStateV1::Complete;
+    forged_complete.verification.root = true;
+    assert!(
+        forged_complete
+            .verify_monotonic_progression(&typed_ind)
+            .is_err()
+    );
 
     // Oversize error_id (> 128 bytes) rejected before emitting non-conforming receipt JSON.
     let too_long_err = "E".repeat(129);

@@ -209,6 +209,34 @@ impl AtpLifecycleCoordinator {
         Self::replay(spec, authority, &records)
     }
 
+    /// Projects the coordinator's current ATP lifecycle state and journal timestamps into the
+    /// canonical `fss-core` `SCHEMA-TRANSFER-RECEIPT-001` (`fss.transfer_receipt.v1`) machine
+    /// contract.
+    pub fn to_transfer_receipt_v1(
+        &self,
+        require_committed: bool,
+        error_id: Option<&str>,
+    ) -> Result<fss_core::TransferReceiptV1, AtpLifecycleError> {
+        if let Some(eid) = error_id
+            && (eid.trim().is_empty() || eid.len() > MAX_ID_LABEL_BYTES)
+        {
+            return Err(AtpLifecycleError::InvalidInput(format!(
+                "error_id length must be within 1..={MAX_ID_LABEL_BYTES}"
+            )));
+        }
+        let receipt = self.build_receipt(require_committed)?;
+        let mut timestamps: Vec<(&str, i128)> = Vec::new();
+        if let Some(first) = self.journal.records().first() {
+            timestamps.push(("firstEventNs", first.timestamp_ns.0));
+        }
+        if let Some(last) = self.last_timestamp_ns {
+            timestamps.push(("lastEventNs", last.0));
+        }
+        receipt
+            .to_transfer_receipt_v1(&timestamps, error_id)
+            .map_err(|err| AtpLifecycleError::InvalidInput(err.to_string()))
+    }
+
     /// Builds a strict `schemas/transfer_receipt.v1.json`-conformant JSON document carrying
     /// exact timestamps derived from this coordinator's append-only journal.
     pub fn to_transfer_receipt_v1_json(
@@ -394,9 +422,12 @@ impl AtpLifecycleCoordinator {
                 live_buffers,
                 open_handles,
             } => {
-                let path = self.paths.get(path_id).ok_or_else(|| AtpLifecycleError::UnknownPath {
-                    path_id: path_id.clone(),
-                })?;
+                let path =
+                    self.paths
+                        .get(path_id)
+                        .ok_or_else(|| AtpLifecycleError::UnknownPath {
+                            path_id: path_id.clone(),
+                        })?;
                 let grows = *in_flight_ops > path.in_flight_ops
                     || *live_buffers > path.live_buffers
                     || *open_handles > path.open_handles;
@@ -977,7 +1008,8 @@ impl AtpLifecycleCoordinator {
                     && self.exposure_policy_epoch != Some(self.authority.privacy_epoch)
                 {
                     return Err(AtpLifecycleError::StaleAnchorOrGeneration {
-                        reason: "archive exposure approval predates the current privacy epoch".to_owned(),
+                        reason: "archive exposure approval predates the current privacy epoch"
+                            .to_owned(),
                     });
                 }
                 self.transition_archive(ArchivePublicationState::RootPublished)?;
