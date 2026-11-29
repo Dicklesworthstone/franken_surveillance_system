@@ -7,34 +7,43 @@ use crate::lab_cmd::VALID_SCENARIOS;
 const DEFAULT_BOUND_LEN: usize = 64;
 
 /// Known prefixes that contain sensitive values and must have their values redacted.
-const SENSITIVE_PREFIXES: [&str; 12] = [
-    "--password=",
-    "--secret=",
-    "--token=",
-    "--key=",
-    "--api-key=",
-    "--auth=",
-    "-p=",
-    "-k=",
-    "-s=",
-    "-t=",
-    "bearer ",
-    "authorization:",
-];
-
-const SENSITIVE_PREFIXES_BYTES: [&[u8]; 12] = [
+const SENSITIVE_PREFIXES_BYTES: [&[u8]; 14] = [
     b"--password=",
     b"--secret=",
     b"--token=",
     b"--key=",
     b"--api-key=",
     b"--auth=",
+    b"--bearer=",
+    b"--authorization=",
     b"-p=",
     b"-k=",
     b"-s=",
     b"-t=",
     b"bearer ",
     b"authorization:",
+];
+
+/// Delimiter-bounded bare sensitive keys and auth schemes (e.g., query parameters, env-style
+/// `password=...`, `api_key=...`, `Basic ...`, `Digest ...`).
+const SENSITIVE_BARE_KEYS_BYTES: [&[u8]; 17] = [
+    b"password=",
+    b"passwd=",
+    b"pass=",
+    b"secret=",
+    b"token=",
+    b"api_key=",
+    b"api-key=",
+    b"access_token=",
+    b"access-token=",
+    b"refresh_token=",
+    b"refresh-token=",
+    b"local_key=",
+    b"local-key=",
+    b"auth=",
+    b"key=",
+    b"basic ",
+    b"digest ",
 ];
 
 /// Known standalone sensitive flags whose following argument token carries a sensitive value.
@@ -91,63 +100,151 @@ pub fn redact_argument(input: &str) -> String {
     sanitize_and_truncate(&sanitized, DEFAULT_BOUND_LEN)
 }
 
-/// Redacts the value portion of options matching sensitive prefix patterns anywhere in the string.
-fn redact_sensitive_prefixes(input: &str) -> String {
-    let lower = input.to_ascii_lowercase();
-    let mut earliest: Option<(usize, usize)> = None;
-    for prefix in SENSITIVE_PREFIXES {
-        if let Some(pos) = lower.find(prefix) {
-            match earliest {
-                Some((best_pos, _)) if pos < best_pos => {
-                    earliest = Some((pos, prefix.len()));
-                }
-                None => {
-                    earliest = Some((pos, prefix.len()));
-                }
-                _ => {}
-            }
-        }
-    }
-    if let Some((pos, prefix_len)) = earliest {
-        let actual_prefix = &input[..pos + prefix_len];
-        return format!("{actual_prefix}[REDACTED]");
-    }
-    input.to_owned()
+fn is_uri_scheme_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.')
 }
 
-/// Redacts the sensitive value portion of raw byte slices matching known sensitive prefixes anywhere in the slice.
-#[must_use]
-pub fn redact_sensitive_bytes(bytes: &[u8]) -> Vec<u8> {
+fn is_uri_authority_terminator(b: u8) -> bool {
+    matches!(
+        b,
+        b'/' | b'?' | b'#' | b' ' | b'\t' | b'\r' | b'\n' | b'"' | b'\''
+    )
+}
+
+/// Finds `(userinfo_start, at_pos)` byte spans for embedded `scheme://userinfo@host` credentials.
+/// Both indices are guaranteed ASCII byte boundaries (`"://"` and `'@'`), so they are valid UTF-8
+/// char boundaries whenever `bytes` is valid UTF-8.
+fn find_uri_userinfo_spans(bytes: &[u8]) -> Vec<(usize, usize)> {
+    let mut spans = Vec::new();
+    let mut cursor = 0;
+    while cursor + 3 <= bytes.len() {
+        let Some(rel_sep) = bytes[cursor..].windows(3).position(|w| w == b"://") else {
+            break;
+        };
+        let sep = cursor + rel_sep;
+        let mut scheme_start = sep;
+        while scheme_start > 0 && is_uri_scheme_byte(bytes[scheme_start - 1]) {
+            scheme_start -= 1;
+        }
+        let auth_start = sep + 3;
+        let valid_scheme = scheme_start < sep && bytes[scheme_start].is_ascii_alphabetic();
+        let mut auth_end = auth_start;
+        while auth_end < bytes.len() && !is_uri_authority_terminator(bytes[auth_end]) {
+            auth_end += 1;
+        }
+        if valid_scheme
+            && let Some(rel_at) = bytes[auth_start..auth_end].iter().rposition(|&b| b == b'@')
+            && rel_at > 0
+        {
+            spans.push((auth_start, auth_start + rel_at));
+            cursor = auth_end.max(auth_start);
+        } else {
+            // Advance only past `://` so nested/smuggled `scheme://ok://user:pass@host`
+            // sequences are still scanned cleanly.
+            cursor = auth_start;
+        }
+    }
+    spans
+}
+
+fn update_earliest(earliest: &mut Option<(usize, usize)>, pos: usize, len: usize) {
+    match *earliest {
+        Some((best_pos, best_len)) if pos < best_pos || (pos == best_pos && len > best_len) => {
+            *earliest = Some((pos, len));
+        }
+        None => {
+            *earliest = Some((pos, len));
+        }
+        _ => {}
+    }
+}
+
+/// Finds the earliest `(start_pos, prefix_len)` ASCII match for any sensitive prefix or
+/// delimiter-bounded sensitive key/auth scheme.
+fn find_earliest_sensitive_prefix(bytes: &[u8]) -> Option<(usize, usize)> {
     let mut earliest: Option<(usize, usize)> = None;
     for &prefix in &SENSITIVE_PREFIXES_BYTES {
         if bytes.len() >= prefix.len() {
             for (i, window) in bytes.windows(prefix.len()).enumerate() {
-                let matches = window
+                if window
                     .iter()
                     .zip(prefix.iter())
-                    .all(|(&b, &p)| b.to_ascii_lowercase() == p);
-                if matches {
-                    match earliest {
-                        Some((best_pos, _)) if i < best_pos => {
-                            earliest = Some((i, prefix.len()));
-                        }
-                        None => {
-                            earliest = Some((i, prefix.len()));
-                        }
-                        _ => {}
-                    }
+                    .all(|(&b, &p)| b.to_ascii_lowercase() == p)
+                {
+                    update_earliest(&mut earliest, i, prefix.len());
                     break;
                 }
             }
         }
     }
+    for &key in &SENSITIVE_BARE_KEYS_BYTES {
+        if bytes.len() >= key.len() {
+            for (i, window) in bytes.windows(key.len()).enumerate() {
+                let at_boundary = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+                if at_boundary
+                    && window
+                        .iter()
+                        .zip(key.iter())
+                        .all(|(&b, &p)| b.to_ascii_lowercase() == p)
+                {
+                    update_earliest(&mut earliest, i, key.len());
+                    break;
+                }
+            }
+        }
+    }
+    earliest
+}
 
-    if let Some((pos, prefix_len)) = earliest {
-        let mut out = bytes[..pos + prefix_len].to_vec();
+/// Redacts embedded URI userinfo and the value portion of options/keys matching sensitive
+/// prefix patterns anywhere in the string.
+fn redact_sensitive_prefixes(input: &str) -> String {
+    let spans = find_uri_userinfo_spans(input.as_bytes());
+    let stage1 = if spans.is_empty() {
+        input.to_owned()
+    } else {
+        let mut out = String::with_capacity(input.len());
+        let mut cursor = 0;
+        for (start, end) in spans {
+            out.push_str(&input[cursor..start]);
+            out.push_str("[REDACTED]");
+            cursor = end;
+        }
+        out.push_str(&input[cursor..]);
+        out
+    };
+    if let Some((pos, prefix_len)) = find_earliest_sensitive_prefix(stage1.as_bytes()) {
+        let actual_prefix = &stage1[..pos + prefix_len];
+        return format!("{actual_prefix}[REDACTED]");
+    }
+    stage1
+}
+
+/// Redacts embedded URI userinfo and sensitive value portions of raw byte slices matching known
+/// sensitive prefixes or delimiter-bounded sensitive keys anywhere in the slice.
+#[must_use]
+pub fn redact_sensitive_bytes(bytes: &[u8]) -> Vec<u8> {
+    let spans = find_uri_userinfo_spans(bytes);
+    let stage1 = if spans.is_empty() {
+        bytes.to_vec()
+    } else {
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut cursor = 0;
+        for (start, end) in spans {
+            out.extend_from_slice(&bytes[cursor..start]);
+            out.extend_from_slice(b"[REDACTED]");
+            cursor = end;
+        }
+        out.extend_from_slice(&bytes[cursor..]);
+        out
+    };
+
+    if let Some((pos, prefix_len)) = find_earliest_sensitive_prefix(&stage1) {
+        let mut out = stage1[..pos + prefix_len].to_vec();
         out.extend_from_slice(b"[REDACTED]");
         return out;
     }
-    bytes.to_vec()
+    stage1
 }
 
 const FSS_COMMANDS: [&str; 5] = ["help", "version", "capabilities", "doctor", "status"];
@@ -331,5 +428,68 @@ mod tests {
         let redacted = redact_value_or_digest("my_unknown_secret");
         assert_eq!(redacted, "[redacted]");
         assert_eq!(redact_value_or_digest("status"), "status");
+    }
+
+    #[test]
+    fn uri_credentials_and_bare_sensitive_keys_are_redacted() {
+        let rtsp = redact_argument("rtsp://admin:MyCamP@ss99@192.168.1.50:554/stream");
+        assert!(!rtsp.contains("MyCamP@ss99"));
+        assert!(!rtsp.contains("admin"));
+        assert_eq!(rtsp, "rtsp://[REDACTED]@192.168.1.50:554/stream");
+
+        let rtsp_with_query = redact_argument("rtsp://admin:pass1@10.0.0.5/live?token=tok2");
+        assert!(!rtsp_with_query.contains("pass1"));
+        assert!(!rtsp_with_query.contains("tok2"));
+        assert_eq!(
+            rtsp_with_query,
+            "rtsp://[REDACTED]@10.0.0.5/live?token=[REDACTED]"
+        );
+
+        let smuggled_uri = redact_argument("http://ok://admin:hunter2@192.168.1.50/live");
+        assert!(!smuggled_uri.contains("hunter2"));
+        assert!(!smuggled_uri.contains("admin"));
+        assert_eq!(smuggled_uri, "http://ok://[REDACTED]@192.168.1.50/live");
+
+        let bare_pw = redact_argument("password=hunter2");
+        assert!(!bare_pw.contains("hunter2"));
+        assert_eq!(bare_pw, "password=[REDACTED]");
+
+        let bare_local_key = redact_argument("local_key=0123456789abcdef");
+        assert!(!bare_local_key.contains("0123456789abcdef"));
+        assert_eq!(bare_local_key, "local_key=[REDACTED]");
+
+        let basic_auth = redact_argument("Basic dXNlcjpwYXNz");
+        assert!(!basic_auth.contains("dXNlcjpwYXNz"));
+        assert_eq!(basic_auth, "Basic [REDACTED]");
+
+        let digest_auth = redact_argument("Digest username=\"cam\"");
+        assert!(!digest_auth.contains("username"));
+        assert_eq!(digest_auth, "Digest [REDACTED]");
+
+        // Path '@' and non-boundary substring like "monkey=business" are not falsely mangled.
+        assert_eq!(
+            redact_argument("https://example.com/users/@alice"),
+            "https://example.com/users/@alice"
+        );
+        assert_eq!(redact_argument("monkey=business"), "monkey=business");
+    }
+
+    #[test]
+    fn raw_bytes_uri_credentials_and_bearer_options_are_redacted() {
+        let rtsp_bytes = b"rtsp://admin:camPass\xff@192.168.1.50/live";
+        let repr = safe_os_repr(rtsp_bytes, 64);
+        assert!(!repr.contains("camPass"));
+        assert!(!repr.contains("admin"));
+        assert_eq!(repr, "rtsp://[REDACTED]@192.168.1.50/live");
+
+        let bearer_bytes = b"--bearer=jwt_secret_payload\x80";
+        let bearer_repr = safe_os_repr(bearer_bytes, 64);
+        assert!(!bearer_repr.contains("jwt_secret_payload"));
+        assert_eq!(bearer_repr, "--bearer=[REDACTED]");
+
+        let authz_bytes = b"--authorization=Basic dXNlcjpwYXNz\x80";
+        let authz_repr = safe_os_repr(authz_bytes, 64);
+        assert!(!authz_repr.contains("dXNlcjpwYXNz"));
+        assert_eq!(authz_repr, "--authorization=[REDACTED]");
     }
 }

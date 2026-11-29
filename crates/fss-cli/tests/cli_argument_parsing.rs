@@ -778,3 +778,40 @@ fn test_malformed_value_under_known_subcommand_preserves_command_identity() {
         "MalformedValue under `replay` must preserve the command name"
     );
 }
+
+#[test]
+fn test_credentialed_rtsp_uri_and_bare_secrets_are_redacted_in_diagnostics() {
+    let err = fss_cli::CliError::UnexpectedPositional {
+        argument: "rtsp://admin:MyCameraSecret99@192.168.1.50:554/stream?token=tok_secret"
+            .to_owned(),
+        index: 1,
+        command: Some("status".to_owned()),
+    };
+    let (human, json) = fss_cli::render_diagnostic(&err, "fss", None);
+    assert!(
+        !human.contains("MyCameraSecret99"),
+        "human leaked URI password: {human}"
+    );
+    assert!(
+        !json.contains("MyCameraSecret99"),
+        "json leaked URI password: {json}"
+    );
+    assert!(
+        !human.contains("tok_secret"),
+        "human leaked query token: {human}"
+    );
+    assert!(
+        !json.contains("tok_secret"),
+        "json leaked query token: {json}"
+    );
+    assert!(human.contains("[REDACTED]"));
+    assert!(json.contains("[REDACTED]"));
+
+    let non_utf8_uri = b"rtsp://admin:BinarySecret\xff@10.0.0.10/live";
+    let repr = fss_cli::safe_os_repr(non_utf8_uri, 64);
+    assert!(
+        !repr.contains("BinarySecret"),
+        "safe_os_repr leaked URI password: {repr}"
+    );
+    assert!(repr.contains("[REDACTED]"));
+}

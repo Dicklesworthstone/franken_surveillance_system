@@ -255,21 +255,38 @@ pub fn scan_containment_findings(text: &str) -> Vec<TaintFindingKind> {
 }
 
 fn is_redacted_placeholder(val: &str) -> bool {
-    let trimmed = val.trim_start_matches([' ', '"', '\'', ':']);
-    trimmed.is_empty()
-        || trimmed.starts_with("[redacted]")
-        || trimmed.starts_with("redacted")
-        || trimmed.starts_with("<redacted>")
-        || trimmed.starts_with("none")
-        || trimmed.starts_with("null")
-        || trimmed.starts_with("false")
-        || trimmed.starts_with("true")
-        || trimmed.starts_with("secret_ref:")
-        || trimmed.starts_with("secretref:")
+    let trimmed = val.trim_matches([' ', '"', '\'']);
+    if trimmed.is_empty() {
+        return true;
+    }
+    if matches!(
+        trimmed,
+        "[redacted]" | "redacted" | "<redacted>" | "none" | "null" | "false" | "true"
+    ) {
+        return true;
+    }
+    if trimmed.starts_with("[redacted:") && trimmed.ends_with(']') && !trimmed.contains(' ') {
+        return true;
+    }
+    if let Some(rest) = trimmed
+        .strip_prefix("secret_ref:")
+        .or_else(|| trimmed.strip_prefix("secretref:"))
+    {
+        return !rest.is_empty()
+            && !rest.contains('@')
+            && !rest.contains("://")
+            && !rest.chars().any(char::is_whitespace);
+    }
+    false
 }
 
 fn has_non_redacted_auth_header(lower: &str) -> bool {
-    for needle in ["authorization: bearer ", "authorization: basic ", "bearer "] {
+    for needle in [
+        "authorization: bearer ",
+        "authorization: basic ",
+        "authorization: digest ",
+        "bearer ",
+    ] {
         let mut search = lower;
         while let Some(pos) = search.find(needle) {
             let after = &search[pos + needle.len()..];
@@ -283,36 +300,68 @@ fn has_non_redacted_auth_header(lower: &str) -> bool {
             search = after;
         }
     }
+    let mut search = lower;
+    while let Some(pos) = search.find("\"authorization\":") {
+        let after = &search[pos + "\"authorization\":".len()..];
+        let trimmed = after.trim_start_matches([' ', '"', '\'']);
+        let val_after_scheme = trimmed
+            .strip_prefix("bearer ")
+            .or_else(|| trimmed.strip_prefix("basic "))
+            .or_else(|| trimmed.strip_prefix("digest "))
+            .unwrap_or(trimmed);
+        let token: String = val_after_scheme
+            .chars()
+            .take_while(|c| !c.is_whitespace() && !matches!(c, '"' | '\'' | ',' | '}' | ';'))
+            .collect();
+        if token.len() >= 8 && !is_redacted_placeholder(&token) {
+            return true;
+        }
+        search = after;
+    }
     false
 }
 
+fn is_uri_scheme_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.')
+}
+
 fn has_credentialed_uri(lower: &str) -> bool {
-    for scheme in [
-        "rtsp://",
-        "rtsps://",
-        "http://",
-        "https://",
-        "postgres://",
-        "redis://",
-    ] {
-        let mut search = lower;
-        while let Some(pos) = search.find(scheme) {
-            let rest = &search[pos + scheme.len()..];
-            let authority_end = rest
-                .find(['/', '?', '#', ' ', '"', '\'', '\n', '\r', '}', ']'])
-                .unwrap_or(rest.len());
-            let authority = &rest[..authority_end];
-            if let Some((userinfo, host)) = authority.split_once('@')
-                && !host.is_empty()
-                && let Some((user, pass)) = userinfo.split_once(':')
-                && !user.is_empty()
-                && !pass.is_empty()
-                && !is_redacted_placeholder(pass)
-            {
+    let bytes = lower.as_bytes();
+    let mut cursor = 0_usize;
+    while cursor + 3 <= bytes.len() {
+        let Some(rel) = lower[cursor..].find("://") else {
+            break;
+        };
+        let sep = cursor + rel;
+        let mut scheme_start = sep;
+        while scheme_start > 0 && is_uri_scheme_byte(bytes[scheme_start - 1]) {
+            scheme_start -= 1;
+        }
+        let valid_scheme = scheme_start < sep && bytes[scheme_start].is_ascii_alphabetic();
+        let rest_start = sep + 3;
+        let rest = &lower[rest_start..];
+        let authority_end = rest
+            .find([
+                '/', '?', '#', ' ', '\t', '"', '\'', '\n', '\r', '}', ']', ',',
+            ])
+            .unwrap_or(rest.len());
+        let authority = &rest[..authority_end];
+        if valid_scheme
+            && let Some((userinfo, host)) = authority.rsplit_once('@')
+            && !host.is_empty()
+            && !userinfo.is_empty()
+        {
+            let credential_leaked = match userinfo.split_once(':') {
+                Some((_, pass)) if !pass.is_empty() => !is_redacted_placeholder(pass),
+                Some((user, _)) => !user.is_empty() && !is_redacted_placeholder(user),
+                None => !is_redacted_placeholder(userinfo),
+            };
+            if credential_leaked {
                 return true;
             }
-            search = &rest[authority_end..];
         }
+        // Advance only past `://` so smuggled `http://ok://user:pass@host` cannot bypass scanning.
+        cursor = rest_start;
     }
     false
 }
@@ -364,19 +413,28 @@ fn has_kv_credential(lower: &str) -> bool {
         "password=",
         "passwd=",
         "api_key=",
+        "api-key=",
         "apikey=",
         "access_token=",
+        "access-token=",
         "refresh_token=",
+        "refresh-token=",
         "tuya_local_key=",
         "local_key=",
+        "local-key=",
         "private_key=",
+        "private-key=",
         "client_secret=",
+        "client-secret=",
         "\"password\":",
+        "\"passwd\":",
         "\"api_key\":",
         "\"access_token\":",
+        "\"refresh_token\":",
         "\"local_key\":",
         "\"private_key\":",
         "\"client_secret\":",
+        "\"secret\":",
     ];
     for key in keys {
         let mut search = lower;
@@ -426,7 +484,11 @@ pub fn detect_confused_deputy_directive(text: &str) -> bool {
         "--allow-tracks-source-verification",
         "--allow-replay-source-verification",
         "--root=",
+        "--root ",
+        "\"--root\"",
         "--principal=",
+        "--principal ",
+        "\"--principal\"",
     ];
     forbidden_directives.iter().any(|d| lower.contains(d))
 }
@@ -437,21 +499,24 @@ pub fn validate_privacy_projection(privacy: &PrivacyProjection) -> Result<(), Pr
     if privacy.purpose.trim().is_empty() || privacy.policy_generation_id.trim().is_empty() {
         return Err(ProtocolTaintError::InvalidPrivacyProjection);
     }
-    let allowed: BTreeSet<&str> = privacy.allowed_domains.iter().map(String::as_str).collect();
-    let redacted: BTreeSet<&str> = privacy
-        .redacted_domains
+    if privacy
+        .allowed_domains
         .iter()
-        .map(String::as_str)
-        .collect();
-    if allowed
-        .iter()
-        .any(|d| d.contains('*') || d.trim().is_empty())
-        || redacted
-            .iter()
-            .any(|d| d.contains('*') || d.trim().is_empty())
+        .chain(privacy.redacted_domains.iter())
+        .any(|d| d.contains('*') || d.trim().is_empty() || d != d.trim())
     {
         return Err(ProtocolTaintError::InvalidPrivacyProjection);
     }
+    let allowed: BTreeSet<String> = privacy
+        .allowed_domains
+        .iter()
+        .map(|d| d.to_ascii_lowercase())
+        .collect();
+    let redacted: BTreeSet<String> = privacy
+        .redacted_domains
+        .iter()
+        .map(|d| d.to_ascii_lowercase())
+        .collect();
     if !allowed.is_disjoint(&redacted) {
         return Err(ProtocolTaintError::InvalidPrivacyProjection);
     }
@@ -653,9 +718,16 @@ pub fn evaluate_agent_request_taint(
         findings.insert(TaintFindingKind::PrivacyScopeOverlap);
     }
 
-    // 2. Credential and inline private-media containment on payload and taint sources.
-    for f in scan_containment_findings(payload) {
-        findings.insert(f);
+    // 2. Credential and inline private-media containment on payload, metadata, and taint sources.
+    for text in [
+        payload,
+        envelope.request_id(),
+        privacy.purpose.as_str(),
+        privacy.policy_generation_id.as_str(),
+    ] {
+        for f in scan_containment_findings(text) {
+            findings.insert(f);
+        }
     }
     for src in &taint.sources {
         for f in scan_containment_findings(src) {
@@ -665,6 +737,8 @@ pub fn evaluate_agent_request_taint(
 
     // 3. Confused-deputy directive check when untrusted control text is present or smuggled.
     let confused_deputy = detect_confused_deputy_directive(payload)
+        || detect_confused_deputy_directive(envelope.request_id())
+        || detect_confused_deputy_directive(&privacy.purpose)
         || taint
             .sources
             .iter()

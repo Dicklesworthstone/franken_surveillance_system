@@ -516,3 +516,73 @@ fn fss_179_live_mcp_subprocess_confused_deputy_and_redaction_conformance() -> Te
     );
     Ok(())
 }
+
+#[test]
+fn fss_179_regression_placeholder_prefix_uri_variants_json_auth_and_case_overlap() -> Test {
+    // 1. Secrets starting with placeholder prefixes (`none...`, `null...`, `true...`, `redacted...`,
+    //    `[redacted]...`) MUST NOT bypass containment!
+    for bypass in [
+        r#"{"password":"none12345secret"}"#,
+        r#"{"password":"null_real_password"}"#,
+        r#"{"password":"trueSecret2026"}"#,
+        r#"{"password":"[redacted]leakedpass"}"#,
+        r#"{"auth":"Bearer redacted_real_jwt_token_99"}"#,
+        r#"{"authorization":"Basic dXNlcjpwYXNzMTIz"}"#,
+        r#"{"cfg":"api-key=real_hyphen_api_key_99"}"#,
+    ] {
+        assert!(
+            verify_protocol_egress_clean(bypass).is_err(),
+            "expected containment refusal for {bypass}"
+        );
+    }
+
+    // 2. Token-only userinfo, empty-user password URIs (Redis/RTSP), unencoded '@' in password,
+    //    smuggled `scheme://ok://user:pass@host`, and additional URI schemes (wss/mqtt) MUST fail!
+    for uri_bypass in [
+        r#"{"uri":"rtsp://secret_token_99@10.0.0.42:554/live"}"#,
+        r#"{"uri":"redis://:myRedisSecretPass@127.0.0.1:6379/0"}"#,
+        r#"{"uri":"rtsp://admin:redacted@RealPass99@10.0.0.42/live"}"#,
+        r#"{"uri":"http://ok://admin:hunter2@10.0.0.42/live"}"#,
+        r#"{"uri":"wss://ops:RelaySecret99@relay.example/ws"}"#,
+    ] {
+        let findings = scan_containment_findings(uri_bypass);
+        assert!(
+            findings.contains(&TaintFindingKind::CredentialedUri),
+            "expected CredentialedUri for {uri_bypass}, got {findings:?}"
+        );
+    }
+
+    // 3. Space-separated and JSON-array launcher flag smuggling MUST be caught.
+    for smuggled in [
+        r#"{"args":["--root","/etc"]}"#,
+        r#"{"cmd":"status --principal admin"}"#,
+    ] {
+        assert!(
+            detect_confused_deputy_directive(smuggled),
+            "expected confused-deputy refusal for {smuggled}"
+        );
+    }
+
+    // 4. Case-differing or whitespace-padded domain overlap MUST be refused fail-closed.
+    let case_overlap = PrivacyProjection {
+        purpose: "case-overlap".to_owned(),
+        policy_generation_id: "policy:1".to_owned(),
+        allowed_domains: vec!["zone:bedroom_window".to_owned()],
+        redacted_domains: vec!["ZONE:BEDROOM_WINDOW".to_owned()],
+    };
+    assert_eq!(
+        validate_privacy_projection(&case_overlap),
+        Err(ProtocolTaintError::InvalidPrivacyProjection)
+    );
+    let padded_domain = PrivacyProjection {
+        purpose: "padded".to_owned(),
+        policy_generation_id: "policy:1".to_owned(),
+        allowed_domains: vec![" zone:driveway ".to_owned()],
+        redacted_domains: vec![],
+    };
+    assert_eq!(
+        validate_privacy_projection(&padded_domain),
+        Err(ProtocolTaintError::InvalidPrivacyProjection)
+    );
+    Ok(())
+}
