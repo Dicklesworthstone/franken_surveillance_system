@@ -19,9 +19,9 @@ use std::error::Error;
 const SCHEMAS_MD: &str = include_str!("../../../registries/SCHEMAS.md");
 const DIGEST_DOMAINS_MD: &str = include_str!("../../../registries/DIGEST_DOMAINS.md");
 
-/// The thirteen rows this artifact anchors:
+/// The fourteen rows this artifact anchors:
 /// (row id, schema name, file, authority, distinctive compat-rule text).
-const NORMATIVE_SCHEMA_ROWS: [(&str, &str, &str, &str, &str); 13] = [
+const NORMATIVE_SCHEMA_ROWS: [(&str, &str, &str, &str, &str); 14] = [
     (
         "SCHEMA-SENSOR-CAPSULE-001",
         "fss.sensor_capsule.v1",
@@ -112,6 +112,13 @@ const NORMATIVE_SCHEMA_ROWS: [(&str, &str, &str, &str, &str); 13] = [
         "schemas/agent_contract_basis.v1.json",
         "semantic compatibility",
         "protocol, schema/ontology/operation/view/capability/error/cost registry digests, producer release, and accepted nightly remain exact",
+    ),
+    (
+        "SCHEMA-MODEL-RECEIPT-001",
+        "fss.model_execution_receipt.v1",
+        "schemas/model_execution_receipt.v1.json",
+        "derived/model evidence",
+        "input/model/plan/backend/numeric/budget/outcome and output identities preserved",
     ),
 ];
 
@@ -222,6 +229,10 @@ fn rust_owner_types_declare_matching_schema_consts() {
         fss_core::ContractBasis::SCHEMA,
         "fss.agent_contract_basis.v1"
     );
+    assert_eq!(
+        fss_core::ModelExecutionReceiptV1::SCHEMA,
+        "fss.model_execution_receipt.v1"
+    );
 }
 
 #[test]
@@ -250,5 +261,13 @@ fn digest_domains_are_registered_where_present() {
     assert!(
         DIGEST_DOMAINS_MD.contains("SCHEMA-DOMAIN-CALIBRATION-CERTIFICATE-001"),
         "calibration certificate domain row id missing"
+    );
+    assert!(
+        DIGEST_DOMAINS_MD.contains("`fss.model_execution_receipt.receipt.v1`"),
+        "model execution receipt digest domain unregistered"
+    );
+    assert!(
+        DIGEST_DOMAINS_MD.contains("SCHEMA-DOMAIN-MODEL-EXECUTION-RECEIPT-001"),
+        "model execution receipt domain row id missing"
     );
 }

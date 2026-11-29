@@ -622,3 +622,66 @@ fn unbindable_completed_runs_fail_the_invocation_with_an_error_receipt()
     }
     Ok(())
 }
+
+#[test]
+fn scalar_executor_receipts_bridge_losslessly_to_fss_core_schema_contract()
+-> Result<(), Box<dyn Error>> {
+    use fss_core::ModelExecutionReceiptV1;
+
+    let g = test_gen();
+    let graph = build_simple_relu_graph(g)?;
+    let inputs = vec![(
+        "x",
+        Tensor::from_values(Shape::new(vec![1, 3])?, &[-1.5_f32, 0.0, 2.5], g)?,
+    )];
+
+    // 1. Live Ok execution receipt
+    let intact = ScalarExecutor::run(
+        &graph,
+        &inputs,
+        ExecBudget::unlimited(),
+        &ScalarExecCx::new(),
+    )?;
+    let (ok_res, ok_receipt) = record_run_receipt(
+        &graph,
+        &inputs,
+        ExecBudget::unlimited(),
+        binding_context("job:bridge:ok"),
+        Ok(intact),
+    );
+    assert!(ok_res.is_ok());
+
+    let core_from_method = ok_receipt.to_schema_receipt()?;
+    let ref_json = ok_receipt.to_json_canonical();
+    let core_from_json = ModelExecutionReceiptV1::from_json(&ref_json)?;
+    assert_eq!(core_from_method, core_from_json);
+    assert_eq!(
+        core_from_method.is_reference_only(),
+        ok_receipt.is_reference_only()
+    );
+    assert!(!core_from_method.grants_effect_authority());
+
+    // Wire FSSMER01 round-trip + preserved-identity check
+    let wire = core_from_method.to_canonical_bytes()?;
+    let core_from_wire = ModelExecutionReceiptV1::from_canonical_bytes(&wire)?;
+    assert_eq!(core_from_wire, core_from_method);
+    core_from_wire.verify_preserved_identity(&core_from_json)?;
+
+    // 2. Live Error execution receipt (unbindable output)
+    let bad_outcome = ExecOutcome::new(std::collections::BTreeMap::new(), 0, 0, 0);
+    let (err_res, err_receipt) = record_run_receipt(
+        &graph,
+        &inputs,
+        ExecBudget::unlimited(),
+        binding_context("job:bridge:err"),
+        Ok(bad_outcome),
+    );
+    assert!(err_res.is_err());
+    let err_core = err_receipt.to_schema_receipt()?;
+    let err_parsed = ModelExecutionReceiptV1::from_json(&err_receipt.to_json_canonical())?;
+    assert_eq!(err_core, err_parsed);
+    assert_eq!(err_core.output_root, None);
+    assert!(err_core.error_id.is_some());
+
+    Ok(())
+}

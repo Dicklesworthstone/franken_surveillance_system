@@ -51,6 +51,7 @@ mod ids;
 pub mod json_input;
 /// Cross-kernel media contracts and limits (FSS-052).
 pub mod media_kernel;
+pub mod model_execution_receipt;
 pub mod negative_evidence;
 mod outcome;
 pub mod pricing;
@@ -278,6 +279,15 @@ pub use ids::{
     SchemaEpoch, SchemaId, SearchGeneration, SensorId, SessionId, SourceId, StreamGeneration,
     StreamId, TombstoneId, TombstoneReason, TombstoneRecord, TombstoneRegistry, TrackId,
     WorkspaceId, validate_id,
+};
+pub use model_execution_receipt::{
+    MAX_MODEL_RECEIPT_FEATURES, MAX_MODEL_RECEIPT_INPUT_ROOTS, MAX_MODEL_RECEIPT_JOB_ID_BYTES,
+    MAX_MODEL_RECEIPT_LONG_STR_BYTES, MAX_MODEL_RECEIPT_MEDIUM_STR_BYTES,
+    MAX_MODEL_RECEIPT_SHADOW_METRICS, MAX_MODEL_RECEIPT_SHORT_STR_BYTES,
+    MAX_MODEL_RECEIPT_WIRE_BYTES, MODEL_EXECUTION_RECEIPT_FORMAT_VERSION,
+    MODEL_EXECUTION_RECEIPT_WIRE_MAGIC, ModelBackendDescriptorV1, ModelBatchDescriptorV1,
+    ModelExecutionOutcomeV1, ModelExecutionReceiptError, ModelExecutionReceiptV1,
+    ModelReceiptDigest, ModelResourceCountersV1, ModelShadowComparisonV1,
 };
 pub use negative_evidence::*;
 

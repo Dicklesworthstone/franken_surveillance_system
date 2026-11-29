@@ -20,7 +20,10 @@
 use std::fmt::{self, Write as _};
 
 use fss_core::CanonicalEncoder;
-use fss_core::{ContentDigest, ContractError, Generation};
+use fss_core::{
+    ContentDigest, ContractError, Generation, ModelBackendDescriptorV1, ModelExecutionOutcomeV1,
+    ModelExecutionReceiptV1, ModelReceiptDigest, ModelResourceCountersV1,
+};
 use fss_model_ir::{
     ModelIrError, ModelIrGraph, compute_model_ir_digest, compute_operator_table_digest_for_version,
     verify_operator_table_frozen_for_version,
@@ -35,7 +38,7 @@ use crate::scalar_executor::{
 };
 
 /// Canonical digest domain for model execution receipts.
-pub const MODEL_EXECUTION_RECEIPT_DOMAIN: &str = "fss.model_execution_receipt.receipt.v1";
+pub const MODEL_EXECUTION_RECEIPT_DOMAIN: &str = ModelExecutionReceiptV1::DIGEST_DOMAIN;
 
 /// Error type emitted during receipt construction, digest parsing, or verification.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -580,9 +583,9 @@ impl ModelInvocationReceipt {
         expected_generation: Generation,
         expected_digest: &ContentDigest,
     ) -> Result<(), ReceiptVerificationError> {
-        if self.schema != "fss.model_execution_receipt.v1" {
+        if self.schema != ModelExecutionReceiptV1::SCHEMA {
             return Err(ReceiptVerificationError::SchemaConstMismatch {
-                expected: "fss.model_execution_receipt.v1".to_string(),
+                expected: ModelExecutionReceiptV1::SCHEMA.to_string(),
                 actual: self.schema.clone(),
             });
         }
@@ -688,7 +691,9 @@ impl ModelInvocationReceipt {
         s.push('{');
 
         // 1. schema
-        s.push_str(r#""schema":"fss.model_execution_receipt.v1","#);
+        s.push_str(r#""schema":""#);
+        s.push_str(ModelExecutionReceiptV1::SCHEMA);
+        s.push_str(r#"","#);
 
         // 2. jobId
         s.push_str(r#""jobId":""#);
@@ -837,6 +842,82 @@ impl ModelInvocationReceipt {
 
         s.push('}');
         s
+    }
+
+    /// Projects this live scalar-executor invocation receipt into the canonical `fss-core`
+    /// `SCHEMA-MODEL-RECEIPT-001` (`fss.model_execution_receipt.v1`) contract type.
+    pub fn to_schema_receipt(&self) -> Result<ModelExecutionReceiptV1, ReceiptVerificationError> {
+        if self.schema != ModelExecutionReceiptV1::SCHEMA {
+            return Err(ReceiptVerificationError::SchemaConstMismatch {
+                expected: ModelExecutionReceiptV1::SCHEMA.to_string(),
+                actual: self.schema.clone(),
+            });
+        }
+        let map_digest =
+            |d: &ReceiptDigest| -> Result<ModelReceiptDigest, ReceiptVerificationError> {
+                ModelReceiptDigest::parse(&d.to_text()).map_err(|_| {
+                    ReceiptVerificationError::InvalidDigestFormat { text: d.to_text() }
+                })
+            };
+        let mut input_roots = Vec::with_capacity(self.input_roots.len());
+        for root in &self.input_roots {
+            input_roots.push(map_digest(root)?);
+        }
+        let outcome = match self.outcome {
+            ReceiptOutcome::Ok => ModelExecutionOutcomeV1::Ok,
+            ReceiptOutcome::Error => ModelExecutionOutcomeV1::Error,
+            ReceiptOutcome::Cancelled => ModelExecutionOutcomeV1::Cancelled,
+            ReceiptOutcome::BudgetExhausted => ModelExecutionOutcomeV1::BudgetExhausted,
+        };
+        let receipt = ModelExecutionReceiptV1 {
+            job_id: self.job_id.clone(),
+            input_roots,
+            model_package_root: map_digest(&self.model_package_root)?,
+            activation_generation: map_digest(&self.activation_generation)?,
+            preprocess_program: map_digest(&self.preprocess_program)?,
+            postprocess_program: map_digest(&self.postprocess_program)?,
+            operator_registry_generation: map_digest(&self.operator_registry_generation)?,
+            execution_plan_digest: map_digest(&self.execution_plan_digest)?,
+            backend: ModelBackendDescriptorV1 {
+                id: self.backend.id.clone(),
+                implementation: self.backend.implementation.clone(),
+                hardware: self.backend.hardware.clone(),
+                feature_set: self.backend.feature_set.clone(),
+            },
+            batch: None,
+            numeric_policy_digest: map_digest(&self.numeric_policy_digest)?,
+            budget: ModelResourceCountersV1 {
+                input_bytes: self.budget.input_bytes as u64,
+                output_bytes: self.budget.output_bytes as u64,
+                peak_bytes: self.budget.peak_bytes as u64,
+                work_units: self.budget.work_units,
+                wall_ns: self.budget.wall_ns,
+            },
+            usage: ModelResourceCountersV1 {
+                input_bytes: self.usage.input_bytes as u64,
+                output_bytes: self.usage.output_bytes as u64,
+                peak_bytes: self.usage.peak_bytes as u64,
+                work_units: self.usage.work_units,
+                wall_ns: self.usage.wall_ns,
+            },
+            outcome,
+            cancel_reason: self.cancel_reason.clone(),
+            error_id: self.error_id.clone(),
+            output_root: self.output_root.as_ref().map(map_digest).transpose()?,
+            operator_trace_digest: self
+                .operator_trace_digest
+                .as_ref()
+                .map(map_digest)
+                .transpose()?,
+            decision_path_digest: map_digest(&self.decision_path_digest)?,
+            shadow_comparison: None,
+        };
+        receipt
+            .validate()
+            .map_err(|err| ReceiptVerificationError::InconsistentOutcome {
+                reason: err.to_string(),
+            })?;
+        Ok(receipt)
     }
 }
 
@@ -1461,7 +1542,7 @@ fn assemble_receipt(
 ) -> ModelInvocationReceipt {
     let (outcome, cancel_reason, error_id, output_root, operator_trace_digest, usage) = fields;
     ModelInvocationReceipt {
-        schema: "fss.model_execution_receipt.v1".to_string(),
+        schema: ModelExecutionReceiptV1::SCHEMA.to_string(),
         job_id: job_id.to_string(),
         input_roots: common.input_roots,
         model_package_root: common.model_package_root,

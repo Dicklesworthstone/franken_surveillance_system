@@ -1000,6 +1000,7 @@
     "crates/fss-core/src/json_input.rs": "support",
     "crates/fss-core/src/lib.rs": "support",
     "crates/fss-core/src/media_kernel.rs": "support",
+    "crates/fss-core/src/model_execution_receipt.rs": "cognition",
     "crates/fss-core/src/negative_evidence.rs": "authority",
     "crates/fss-core/src/outcome.rs": "support",
     "crates/fss-core/src/pricing.rs": "support",
