@@ -1017,21 +1017,45 @@ impl AtpLifecycleCoordinator {
                     ));
                 }
                 for digest in affected_children {
+                    if !self.children.contains_key(digest) {
+                        return Err(AtpLifecycleError::UndeclaredChild { child: *digest });
+                    }
+                }
+                let can_quarantine_semantic = !self.semantic_state.is_terminal()
+                    && self
+                        .semantic_state
+                        .can_transition_to(SemanticTransferState::Quarantined);
+                if let Some(arch) = self.archive_state
+                    && !arch.is_terminal()
+                    && !arch.can_transition_to(ArchivePublicationState::Quarantined)
+                {
+                    return Err(AtpLifecycleError::SkippedTransition {
+                        layer: LifecycleLayer::ArchivePublication,
+                        from: arch.canonical_id(),
+                        to: ArchivePublicationState::Quarantined.canonical_id(),
+                    });
+                }
+                let can_quarantine_archive = self.archive_state.is_some_and(|arch| {
+                    !arch.is_terminal()
+                        && arch.can_transition_to(ArchivePublicationState::Quarantined)
+                });
+                if !can_quarantine_semantic && !can_quarantine_archive {
+                    return Err(AtpLifecycleError::SkippedTransition {
+                        layer: LifecycleLayer::SemanticTransfer,
+                        from: self.semantic_state.canonical_id(),
+                        to: SemanticTransferState::Quarantined.canonical_id(),
+                    });
+                }
+                for digest in affected_children {
                     if let Some(child) = self.children.get_mut(digest) {
                         child.disposition = StagedChildDisposition::Quarantined;
                         child.verified = false;
                     }
                 }
-                if !self.semantic_state.is_terminal()
-                    && self
-                        .semantic_state
-                        .can_transition_to(SemanticTransferState::Quarantined)
-                {
+                if can_quarantine_semantic {
                     self.transition_semantic(SemanticTransferState::Quarantined)?;
                 }
-                if let Some(arch) = self.archive_state
-                    && !arch.is_terminal()
-                {
+                if can_quarantine_archive {
                     self.transition_archive(ArchivePublicationState::Quarantined)?;
                 }
                 self.terminal_reason = Some(reason.clone());

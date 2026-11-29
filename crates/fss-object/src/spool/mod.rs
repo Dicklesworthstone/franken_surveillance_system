@@ -1099,6 +1099,9 @@ impl StagingSpool {
             }
             if let Some(indexed) = self.index.get_mut(&digest) {
                 indexed.hold = Hold::None;
+                if indexed.state == SpoolObjectState::Verified {
+                    indexed.state = SpoolObjectState::Staged;
+                }
             }
         }
         let path = self.object_path(digest);
@@ -1791,6 +1794,14 @@ pub fn read_verified_payload(
     max_payload: usize,
     io: &dyn SpoolIo,
 ) -> Result<Vec<u8>, SpoolError> {
+    if max_payload > crate::MAX_OBJECT_BYTES {
+        return Err(SpoolError::InvalidLimits(
+            SpoolLimitViolation::ObjectBoundAboveFormatMaximum {
+                requested: max_payload,
+                maximum: crate::MAX_OBJECT_BYTES,
+            },
+        ));
+    }
     let objects_dir = root.as_ref().join(SPOOL_OBJECTS_DIR);
     if !directory_present(io, &objects_dir)? {
         return Err(SpoolError::Missing(digest));
@@ -1950,7 +1961,9 @@ fn read_object_file(
         }
     };
     let file_len = metadata.len();
-    let bound = (SPOOL_OBJECT_HEADER_LEN + max_payload) as u64 + 1;
+    let bound = (SPOOL_OBJECT_HEADER_LEN as u64)
+        .saturating_add(max_payload as u64)
+        .saturating_add(1);
     let mut raw = io
         .read_bounded(&mut file, bound)
         .map_err(|error| ReadFailure::Io {
@@ -1994,4 +2007,22 @@ fn parse_staging_name(name: &OsStr) -> Option<ContentDigest> {
         return None;
     }
     parse_object_name(OsStr::new(hex))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_verified_payload_refuses_usize_max_without_overflow() {
+        let io = capability::HostSpoolIo;
+        let digest = ContentDigest::sha256(b"overflow-guard");
+        let err = read_verified_payload(Path::new("."), digest, usize::MAX, &io);
+        assert!(matches!(
+            err,
+            Err(SpoolError::InvalidLimits(
+                SpoolLimitViolation::ObjectBoundAboveFormatMaximum { .. }
+            ))
+        ));
+    }
 }

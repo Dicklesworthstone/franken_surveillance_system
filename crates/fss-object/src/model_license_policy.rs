@@ -920,7 +920,9 @@ impl ModelLicensePolicy {
                 if self.allowed_licenses.contains(&full) {
                     self.check_license_profile_compatibility(&full)
                 } else {
-                    self.check_single_license(license)
+                    Err(ModelLicensePolicyError::UnknownLicense {
+                        spdx_or_identity: full,
+                    })
                 }
             }
             SpdxExpr::And(items) => {
@@ -1253,5 +1255,48 @@ fn parse_spdx(input: &str) -> Option<SpdxExpr> {
         Some(expr)
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_with_exception_fails_closed_unless_explicitly_allowlisted()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut policy =
+            ModelLicensePolicy::default_for_profile(ModelUseProfile::CommercialProduction);
+        let unknown_exc = ModelLicenseRecord::new(
+            "Apache-2.0 WITH Custom-Surveillance-Restriction",
+            None,
+            true,
+            Vec::new(),
+            "https://example.invalid/model",
+            Vec::new(),
+            None,
+        )?;
+        assert!(matches!(
+            policy.check_license(&unknown_exc),
+            Err(ModelLicensePolicyError::UnknownLicense { .. })
+        ));
+
+        let llvm_exc = ModelLicenseRecord::new(
+            "Apache-2.0 WITH LLVM-exception",
+            None,
+            true,
+            Vec::new(),
+            "https://example.invalid/model",
+            Vec::new(),
+            None,
+        )?;
+        assert!(matches!(
+            policy.check_license(&llvm_exc),
+            Err(ModelLicensePolicyError::UnknownLicense { .. })
+        ));
+        policy.allow_license("Apache-2.0 WITH LLVM-exception")?;
+        let decision = policy.check_license(&llvm_exc)?;
+        assert_eq!(decision.admitted_spdx(), "Apache-2.0 WITH LLVM-exception");
+        Ok(())
     }
 }

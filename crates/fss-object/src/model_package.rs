@@ -487,8 +487,22 @@ impl ModelPackage {
 
         let mut manifest_bytes: Option<Vec<u8>> = None;
         let mut artifact_entries: Vec<(String, Vec<u8>)> = Vec::new();
+        let mut scanned_entries: usize = 0;
+        let max_scanned_entries = limits
+            .max_artifacts_count
+            .saturating_mul(4)
+            .saturating_add(64);
+        let mut cumulative_bytes: u64 = 0;
 
         while let Some(entry_res) = io.next_dir_entry(&mut read_dir) {
+            scanned_entries = scanned_entries.saturating_add(1);
+            if scanned_entries > max_scanned_entries {
+                return Err(ModelPackageError::BoundExceeded {
+                    bound: "directory_entries",
+                    limit: max_scanned_entries as u64,
+                    actual: scanned_entries as u64,
+                });
+            }
             let entry = entry_res.map_err(|e| io_failure("next_dir_entry", dir_path, &e))?;
             let file_type = io
                 .entry_file_type(&entry)
@@ -506,33 +520,61 @@ impl ModelPackage {
             let file_path = entry.path();
             let is_manifest =
                 file_name == PACKAGE_MANIFEST_BIN || file_name == PACKAGE_MANIFEST_JSON;
-            let (bound_name, bound) = if is_manifest {
-                ("manifest_bytes", limits.max_manifest_bytes as u64)
-            } else {
-                ("artifact_bytes", limits.max_artifact_bytes)
-            };
-
-            let mut file = io
-                .open_read(&file_path)
-                .map_err(|e| io_failure("open_read", &file_path, &e))?;
-            // Read up to bound + 1 so an over-limit file is detected rather than truncated.
-            let content = io
-                .read_bounded(&mut file, bound.saturating_add(1))
-                .map_err(|e| io_failure("read_bounded", &file_path, &e))?;
-            if content.len() as u64 > bound {
-                return Err(ModelPackageError::BoundExceeded {
-                    bound: bound_name,
-                    limit: bound,
-                    actual: content.len() as u64,
-                });
-            }
-
             if is_manifest {
                 if manifest_bytes.is_some() {
                     return Err(ModelPackageError::CorruptArchive {
                         detail: "multiple manifest files found in directory".to_string(),
                     });
                 }
+            } else {
+                validate_artifact_name(&file_name)?;
+                if artifact_entries.len() >= limits.max_artifacts_count {
+                    return Err(ModelPackageError::BoundExceeded {
+                        bound: "artifact_count",
+                        limit: limits.max_artifacts_count as u64,
+                        actual: (artifact_entries.len() + 1) as u64,
+                    });
+                }
+            }
+            let (bound_name, bound) = if is_manifest {
+                ("manifest_bytes", limits.max_manifest_bytes as u64)
+            } else {
+                ("artifact_bytes", limits.max_artifact_bytes)
+            };
+            let remaining_total = limits
+                .max_package_total_bytes
+                .saturating_sub(cumulative_bytes);
+            let read_limit = bound.min(remaining_total);
+
+            let mut file = io
+                .open_read(&file_path)
+                .map_err(|e| io_failure("open_read", &file_path, &e))?;
+            // Read up to read_limit + 1 so an over-limit file is detected rather than truncated
+            // or buffered past the cumulative package byte budget.
+            let content = io
+                .read_bounded(&mut file, read_limit.saturating_add(1))
+                .map_err(|e| io_failure("read_bounded", &file_path, &e))?;
+            let content_len = content.len() as u64;
+            if content_len > bound {
+                return Err(ModelPackageError::BoundExceeded {
+                    bound: bound_name,
+                    limit: bound,
+                    actual: content_len,
+                });
+            }
+            let next_total = cumulative_bytes
+                .checked_add(content_len)
+                .ok_or(ModelPackageError::AccountingOverflow)?;
+            if next_total > limits.max_package_total_bytes {
+                return Err(ModelPackageError::BoundExceeded {
+                    bound: "package_total_bytes",
+                    limit: limits.max_package_total_bytes,
+                    actual: next_total,
+                });
+            }
+            cumulative_bytes = next_total;
+
+            if is_manifest {
                 manifest_bytes = Some(content);
             } else {
                 artifact_entries.push((file_name, content));

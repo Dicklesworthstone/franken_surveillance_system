@@ -862,12 +862,22 @@ impl RemoteProviderSimulator {
 
         // Check hard limits before mutating state.
         let replaced_bytes = existing_live.map_or(0, |e| e.size_bytes);
+        let adding_new_live = existing_live.is_none();
+
+        // Prune expired tombstones so repeated create/delete cycles cannot accumulate unbounded
+        // dead keys while preserving active ghosts within `ghost_retention_steps`.
+        let ghost_retention = self.schedule.ghost_retention_steps;
+        let current_epoch = self.epoch;
+        self.keyspace.retain(|_, obj| {
+            obj.deleted_at_epoch
+                .is_none_or(|d| current_epoch < d.saturating_add(ghost_retention))
+        });
+
         let live_object_count = self
             .keyspace
             .values()
             .filter(|e| e.deleted_at_epoch.is_none())
             .count();
-        let adding_new_live = existing_live.is_none();
         if adding_new_live
             && live_object_count + self.provider_meta.len() >= self.limits.max_objects
         {
@@ -1143,7 +1153,7 @@ impl RemoteProviderSimulator {
             });
         }
         let freed = entry.size_bytes;
-        entry.bytes.clear();
+        entry.bytes = Vec::new();
         entry.deleted_at_epoch = Some(self.epoch);
         self.keyspace_live_bytes = self.keyspace_live_bytes.saturating_sub(freed);
 
@@ -1727,7 +1737,8 @@ impl RemoteProviderSimulator {
             return;
         }
         let bounded_target = if target.len() > 160 {
-            target[..160].to_owned()
+            let cut = target.floor_char_boundary(160);
+            target[..cut].to_owned()
         } else {
             target.to_owned()
         };
@@ -2844,5 +2855,38 @@ impl MultipartTransport for RemoteProviderSimulator {
             intent_digest: intent.digest(),
             state,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn record_trace_truncates_multibyte_utf8_and_delete_releases_buffer()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut sim = RemoteProviderSimulator::clean(1)?;
+        // 159 ASCII bytes followed by a 4-byte emoji straddling byte index 160.
+        let mut multibyte_target = "a".repeat(159);
+        multibyte_target.push('\u{1F4F7}');
+        sim.record_trace(FaultOperation::HeadObject, &multibyte_target, None, "ok", 0);
+        let entry = sim.trace.last().ok_or("missing trace entry")?;
+        assert!(entry.target.len() <= 160);
+        assert_eq!(entry.target.len(), 159);
+
+        let payload = vec![0xABu8; 4096];
+        sim.put_object_conditional(
+            "obj/reclaim-test",
+            &payload,
+            ConditionalPrecondition::IfNoneMatchAny,
+        )?;
+        sim.delete_object_key("obj/reclaim-test", ConditionalPrecondition::None)?;
+        let tombstone = sim
+            .keyspace
+            .get("obj/reclaim-test")
+            .ok_or("missing tombstone")?;
+        assert!(tombstone.deleted_at_epoch.is_some());
+        assert_eq!(tombstone.bytes.capacity(), 0);
+        Ok(())
     }
 }
