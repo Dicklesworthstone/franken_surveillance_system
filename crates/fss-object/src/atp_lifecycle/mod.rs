@@ -21,7 +21,7 @@ use std::fmt;
 
 use fss_core::{
     CanonicalDecode, CanonicalDecoder, CanonicalEncode, CanonicalEncoder, ContentDigest,
-    ContractError, TimestampNs, TransferArchiveStateV1, TransferCountersV1,
+    ContractError, TimestampNs, TransferArchiveStateV1, TransferCountersV1, TransferManifestV1,
     TransferPathStateEntryV1, TransferPathStateV1, TransferReceiptError, TransferReceiptStateV1,
     TransferReceiptV1, TransferReconciliationObligationV1, TransferRepairV1,
     TransferSemanticStateV1, TransferVerificationV1,
@@ -170,6 +170,74 @@ impl TransferSpec {
             self.contract_basis_digest,
             self.transfer_policy_digest,
         )
+    }
+
+    /// Constructs a validated [`TransferSpec`] directly from a self-verified `fss-core`
+    /// `SCHEMA-TRANSFER-MANIFEST-001` ([`TransferManifestV1`]) contract, pinning its immutable
+    /// `rootId`, every declared `(child_digest, length)`, and a canonical policy digest derived
+    /// from `(chunkingPolicy, repairPolicy, encryptionContext, closureDigest)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_transfer_manifest_v1(
+        manifest: &TransferManifestV1,
+        protocol_generation: u64,
+        sender: impl Into<String>,
+        receiver: impl Into<String>,
+        session_nonce: u64,
+        contract_basis_digest: ContentDigest,
+        expected_authority_generation: u64,
+        initial_fence: u64,
+        archive_enabled: bool,
+        required_failure_domains: u32,
+        max_journal_records: usize,
+    ) -> Result<Self, AtpLifecycleError> {
+        manifest
+            .verify_closure_digest()
+            .map_err(|err| AtpLifecycleError::InvalidInput(err.to_string()))?;
+        let manifest_root = ContentDigest::parse(&manifest.root_id).map_err(|_| {
+            AtpLifecycleError::InvalidInput(format!(
+                "transfer manifest rootId '{}' is not a canonical ContentDigest",
+                manifest.root_id
+            ))
+        })?;
+        let mut expected_children = Vec::with_capacity(manifest.children.len());
+        for child in &manifest.children {
+            let digest = ContentDigest::parse(&child.id).map_err(|_| {
+                AtpLifecycleError::InvalidInput(format!(
+                    "transfer manifest child id '{}' is not a canonical ContentDigest",
+                    child.id
+                ))
+            })?;
+            expected_children.push((digest, child.length));
+        }
+
+        let mut policy_enc = CanonicalEncoder::new();
+        policy_enc.text("fss.canonical.v1");
+        policy_enc.text(TransferManifestV1::DIGEST_DOMAIN);
+        policy_enc.text(&manifest.chunking_policy);
+        policy_enc.text(&manifest.repair_policy);
+        policy_enc.text(&manifest.encryption_context);
+        policy_enc.text(&manifest.closure_digest);
+        let transfer_policy_digest = ContentDigest::sha256(&policy_enc.finish());
+
+        let spec = Self {
+            format_version: ATP_LIFECYCLE_FORMAT_VERSION,
+            protocol_generation,
+            sender: sender.into(),
+            receiver: receiver.into(),
+            session_nonce,
+            manifest_root,
+            contract_basis_digest,
+            transfer_policy_digest,
+            expected_authority_generation,
+            initial_fence,
+            archive_enabled,
+            required_failure_domains,
+            expected_children,
+            max_journal_records,
+            unknown_critical_extensions: Vec::new(),
+        };
+        spec.validate()?;
+        Ok(spec)
     }
 }
 

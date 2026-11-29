@@ -19,9 +19,9 @@ use std::error::Error;
 const SCHEMAS_MD: &str = include_str!("../../../registries/SCHEMAS.md");
 const DIGEST_DOMAINS_MD: &str = include_str!("../../../registries/DIGEST_DOMAINS.md");
 
-/// The seventeen rows this artifact anchors:
+/// The eighteen rows this artifact anchors:
 /// (row id, schema name, file, authority, distinctive compat-rule text).
-const NORMATIVE_SCHEMA_ROWS: [(&str, &str, &str, &str, &str); 17] = [
+const NORMATIVE_SCHEMA_ROWS: [(&str, &str, &str, &str, &str); 18] = [
     (
         "SCHEMA-SENSOR-CAPSULE-001",
         "fss.sensor_capsule.v1",
@@ -140,6 +140,13 @@ const NORMATIVE_SCHEMA_ROWS: [(&str, &str, &str, &str, &str); 17] = [
         "schemas/transfer_receipt.v1.json",
         "transfer evidence",
         "path, repair, closure, publication, and retrievability states remain distinct",
+    ),
+    (
+        "SCHEMA-TRANSFER-MANIFEST-001",
+        "fss.transfer_manifest.v1",
+        "schemas/transfer_manifest.v1.json",
+        "authority/transfer",
+        "root-last; object and closure identities immutable",
     ),
 ];
 
@@ -266,6 +273,10 @@ fn rust_owner_types_declare_matching_schema_consts() {
         fss_core::TransferReceiptV1::SCHEMA,
         "fss.transfer_receipt.v1"
     );
+    assert_eq!(
+        fss_core::TransferManifestV1::SCHEMA,
+        "fss.transfer_manifest.v1"
+    );
 }
 
 #[test]
@@ -326,5 +337,13 @@ fn digest_domains_are_registered_where_present() {
     assert!(
         DIGEST_DOMAINS_MD.contains("SCHEMA-DOMAIN-TRANSFER-RECEIPT-001"),
         "transfer receipt domain row id missing"
+    );
+    assert!(
+        DIGEST_DOMAINS_MD.contains("`fss.transfer_manifest.record.v1`"),
+        "transfer manifest digest domain unregistered"
+    );
+    assert!(
+        DIGEST_DOMAINS_MD.contains("SCHEMA-DOMAIN-TRANSFER-MANIFEST-001"),
+        "transfer manifest domain row id missing"
     );
 }

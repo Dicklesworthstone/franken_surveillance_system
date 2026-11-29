@@ -63,6 +63,7 @@ pub mod sensor_capsule;
 pub mod temporal_verifier;
 pub mod test_event;
 mod time;
+pub mod transfer_manifest;
 pub mod transfer_receipt;
 
 pub use abstraction::{
@@ -331,6 +332,12 @@ pub use projection::{
 pub use time::{
     CaptureInterval, CaptureIntervalWithBasis, IntervalContainment, IntervalUnion,
     TemporalPrecedence, TimeIntervalError, TimestampNs,
+};
+pub use transfer_manifest::{
+    MAX_TRANSFER_MANIFEST_CHILDREN, MAX_TRANSFER_MANIFEST_STR_BYTES,
+    MAX_TRANSFER_MANIFEST_WIRE_BYTES, MIN_TRANSFER_MANIFEST_ID_BYTES,
+    TRANSFER_MANIFEST_FORMAT_VERSION, TRANSFER_MANIFEST_WIRE_MAGIC, TransferManifestChildV1,
+    TransferManifestError, TransferManifestV1,
 };
 pub use transfer_receipt::{
     MAX_TRANSFER_RECEIPT_128_BYTES, MAX_TRANSFER_RECEIPT_256_BYTES, MAX_TRANSFER_RECEIPT_512_BYTES,
