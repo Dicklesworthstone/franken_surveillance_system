@@ -1137,7 +1137,6 @@ impl ServiceDaemonController {
         auth: &ServiceCommandAuthority,
         spec: ServiceInstallSpec,
     ) -> Result<(ServiceLifecycleReceipt, RenderedPlatformUnit), ServiceLifecycleError> {
-        self.check_clock(auth.now_ns)?;
         require_grant(
             auth,
             RuntimeGrant::RepairPrepare,
@@ -1173,16 +1172,17 @@ impl ServiceDaemonController {
             auth.expected_config_generation,
         );
         if let Some(replayed) = self.check_idempotency(&auth.idempotency_key, &req_fp)? {
-            let unit = self
-                .rendered_unit
-                .clone()
-                .ok_or_else(|| ServiceLifecycleError::IllegalStateTransition {
+            if self.rendered_unit.is_none() {
+                return Err(ServiceLifecycleError::IllegalStateTransition {
                     from: self.state,
                     command: ServiceCommandKind::Install,
                     guidance: "service descriptor absent after prior uninstall; install with a new idempotency key".to_owned(),
-                })?;
+                });
+            }
+            let unit = render_platform_unit(&spec)?;
             return Ok((replayed, unit));
         }
+        self.check_clock(auth.now_ns)?;
 
         if !matches!(
             self.state,
@@ -1259,7 +1259,6 @@ impl ServiceDaemonController {
         } else {
             ServiceCommandKind::Start
         };
-        self.check_clock(auth.now_ns)?;
         require_grant(
             auth,
             RuntimeGrant::RepairCommit,
@@ -1282,6 +1281,7 @@ impl ServiceDaemonController {
         if let Some(replayed) = self.check_idempotency(&auth.idempotency_key, &req_fp)? {
             return Ok(replayed);
         }
+        self.check_clock(auth.now_ns)?;
 
         match self.state {
             ServiceState::InstalledStopped => {}
@@ -1924,7 +1924,6 @@ impl ServiceDaemonController {
         &mut self,
         auth: &ServiceCommandAuthority,
     ) -> Result<ServiceLifecycleReceipt, ServiceLifecycleError> {
-        self.check_clock(auth.now_ns)?;
         require_grant(
             auth,
             RuntimeGrant::RepairPrepare,
@@ -1952,6 +1951,7 @@ impl ServiceDaemonController {
         if let Some(replayed) = self.check_idempotency(&auth.idempotency_key, &req_fp)? {
             return Ok(replayed);
         }
+        self.check_clock(auth.now_ns)?;
 
         if !matches!(
             self.state,
@@ -2022,7 +2022,6 @@ impl ServiceDaemonController {
         auth: &ServiceCommandAuthority,
         batch: &LogWriteBatch,
     ) -> Result<(ServiceLifecycleReceipt, LogRotationState), ServiceLifecycleError> {
-        self.check_clock(auth.now_ns)?;
         require_grant(
             auth,
             RuntimeGrant::RepairCommit,
@@ -2050,6 +2049,7 @@ impl ServiceDaemonController {
         if let Some(replayed) = self.check_idempotency(&auth.idempotency_key, &req_fp)? {
             return Ok((replayed, self.log_state.clone()));
         }
+        self.check_clock(auth.now_ns)?;
 
         self.ensure_receipt_capacity(1)?;
         self.debit_budget(15, 8_192, 2)?;
@@ -2219,13 +2219,14 @@ impl ServiceDaemonController {
             new_spec.config_generation,
         );
         if let Some(replayed) = self.check_idempotency(&auth.idempotency_key, &req_fp)? {
-            let unit = self.rendered_unit.clone().ok_or_else(|| {
-                ServiceLifecycleError::IllegalStateTransition {
+            if self.rendered_unit.is_none() {
+                return Err(ServiceLifecycleError::IllegalStateTransition {
                     from: self.state,
                     command: ServiceCommandKind::MigrateConfig,
                     guidance: "rendered unit unavailable".to_owned(),
-                }
-            })?;
+                });
+            }
+            let unit = render_platform_unit(&new_spec)?;
             return Ok((replayed, unit));
         }
         self.check_clock(auth.now_ns)?;
@@ -2289,7 +2290,6 @@ impl ServiceDaemonController {
         &mut self,
         auth: &ServiceCommandAuthority,
     ) -> Result<ServiceLifecycleReceipt, ServiceLifecycleError> {
-        self.check_clock(auth.now_ns)?;
         require_grant(
             auth,
             RuntimeGrant::RepairCommit,
@@ -2307,6 +2307,7 @@ impl ServiceDaemonController {
         if let Some(replayed) = self.check_idempotency(&auth.idempotency_key, &req_fp)? {
             return Ok(replayed);
         }
+        self.check_clock(auth.now_ns)?;
 
         if self.state != ServiceState::InstalledStopped {
             return Err(ServiceLifecycleError::IllegalStateTransition {

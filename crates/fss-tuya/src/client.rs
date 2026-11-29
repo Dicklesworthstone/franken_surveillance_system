@@ -164,7 +164,7 @@ impl TuyaClient {
                 if self.v35_local_key_ivs.contains(&iv) {
                     return Err(ClientError::NonceReuse);
                 }
-            } else if self.v35_outbound_ivs.contains(&iv) {
+            } else if self.v35_outbound_ivs.contains(&iv) || self.v35_inbound_ivs.contains(&iv) {
                 return Err(ClientError::NonceReuse);
             }
         }
@@ -214,17 +214,16 @@ impl TuyaClient {
         client_nonce: [u8; 16],
         iv: [u8; 12],
     ) -> Result<Vec<u8>, ClientError> {
+        let mut derived_iv = [0u8; 12];
+        derived_iv.copy_from_slice(&client_nonce[..12]);
+        if self.proto == Proto::V35 && iv == derived_iv {
+            return Err(ClientError::NonceReuse);
+        }
         self.v35_local_key_ivs.clear();
         self.v35_outbound_ivs.clear();
         self.v35_inbound_ivs.clear();
-        let mut derived_iv = [0u8; 12];
-        derived_iv.copy_from_slice(&client_nonce[..12]);
         if self.proto == Proto::V35 {
             self.v35_local_key_ivs.push(derived_iv);
-            if iv == derived_iv {
-                self.state = State::Idle;
-                return Err(ClientError::NonceReuse);
-            }
         }
         let key = self.local_key;
         let frame = self.try_pack(cmd::SESS_KEY_NEG_START, &key, &client_nonce, iv, true)?;
@@ -253,13 +252,25 @@ impl TuyaClient {
             _ => return Err(ClientError::NoPendingNegotiation),
         };
         let key = self.local_key;
-        let msg = match self.proto {
-            Proto::V35 => wire::unpack_6699_mode(resp_frame, &key, wire::RetcodeMode::Present)?,
+        let (msg, resp_iv) = match self.proto {
+            Proto::V35 => {
+                let m = wire::unpack_6699_mode(resp_frame, &key, wire::RetcodeMode::Present)?;
+                let mut r_iv = [0u8; 12];
+                if let Some(slice) = resp_frame.get(18..30) {
+                    r_iv.copy_from_slice(slice);
+                } else {
+                    return Err(ClientError::Wire(wire::WireError::ShortBody));
+                }
+                if self.v35_local_key_ivs.contains(&r_iv) {
+                    return Err(ClientError::ReplayedOrReflectedFrame);
+                }
+                (m, Some(r_iv))
+            }
             Proto::V34 => {
                 let mut m = wire::unpack_55aa(resp_frame, Some(&key), false)?;
                 m.payload = crypto::aes128_ecb_decrypt_pkcs7(&key, &m.payload)
                     .ok_or(wire::WireError::DecryptFailed)?;
-                m
+                (m, None)
             }
         };
         if msg.cmd != cmd::SESS_KEY_NEG_RESP {
@@ -300,8 +311,16 @@ impl TuyaClient {
                 }
             }
         };
+        if let Some(r_iv) = resp_iv
+            && iv == r_iv
+        {
+            return Err(ClientError::NonceReuse);
+        }
         let finish = crypto::hmac_sha256(&self.local_key, &device_nonce);
         let frame = self.try_pack(cmd::SESS_KEY_NEG_FINISH, &key, &finish, iv, true)?;
+        if let Some(r_iv) = resp_iv {
+            self.v35_local_key_ivs.push(r_iv);
+        }
         self.v35_outbound_ivs.clear();
         self.v35_inbound_ivs.clear();
         self.state = State::Established { session_key };
