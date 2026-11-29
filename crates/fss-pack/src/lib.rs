@@ -118,7 +118,7 @@ pub use retention::{
 };
 pub use scrubber::{
     BackgroundScrubber, MAX_VERIFIED_FRACTION_PPM, PACK_SCRUB_REPORT_DOMAIN, PackScrubReport,
-    ScrubBudget, ScrubCursor, ScrubFailureKind, ScrubFinding, ScrubVerdict,
+    ScrubBudget, ScrubCursor, ScrubFailureKind, ScrubFinding, ScrubVerdict, ScrubWork,
 };
 pub use store::{
     GraphPublishReceipt, PackReadBudget, PackReader, PackStore, PackTelemetrySnapshot,

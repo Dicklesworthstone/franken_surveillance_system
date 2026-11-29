@@ -5,6 +5,29 @@
 **Current change qualification:** each dated section below states its exact verification boundary. Native passes for one component do not qualify other changes, and prior receipts do not qualify new bytes.
 **Release authority:** repository-owned local qualification (`scripts/qualify.sh`) and retained DSR receipts, not hosted CI
 
+## Streaming scrubber makes bounded progress over real pack sizes — 2026-11-28
+
+Background scrubbing now resumes inside physical record headers, payloads, CRCs and
+footer fields. A record larger than one tick's allowance no longer stalls a sweep.
+Each requested read is charged before I/O, including failed reads; footer validation
+and the whole-pack hash share the sequential byte budget instead of rereading the
+pack outside it. Exact footer entries must form the canonical physical inventory.
+
+A sweep preserves its first defect across later passes, so a later healthy pack
+cannot erase an earlier failure. File identity and metadata are checked across
+continuations and against the final pathname; changed inventory forces degraded
+coverage. Cancellation is checked during streaming and after final observations.
+The existing report v1 bytes remain unchanged. New `last_pass_work()` accounting
+separates actual attempted work from integrity checks completed in that pass.
+
+**Verification boundary:** focused streaming, corruption, cancellation, file replacement
+and inventory-drift regressions are authored and independently source/API reviewed.
+Native execution and pinned formatting remain unverified: the build host killed the
+pinned compiler in unchanged `nix`, reset, and subsequently exhausted shared disk.
+No test pass or release qualification is claimed for these new source bytes. This
+advances WP-070 / `fss-x4a.13`; archive repair, replication and field qualification
+remain open. See [streaming scrubber](docs/PACK_STREAMING_SCRUBBER.md).
+
 ## Camera stop verifies acquisition closure and retains the final GOP — 2026-11-28
 
 The original local camera-stop executor now checks that the driver has no active

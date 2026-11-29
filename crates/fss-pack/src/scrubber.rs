@@ -1,45 +1,43 @@
 #![forbid(unsafe_code)]
 //! Rate-limited incremental background doctor scrubber for sealed packfiles
-//! (`COMPREHENSIVE_PLAN §13.9`).
+//! (COMPREHENSIVE_PLAN §13.9).
 //!
-//! Verifies bounded byte, object, and pack budgets per pass across immutable sealed packfiles
-//! (checking `FSSF`..`FSSE` footer framing, `FSSP` record magic/headers, Castagnoli CRC32C,
-//! per-object SHA-256 content digests, and whole-pack footer SHA-256) while maintaining a
-//! deterministic cursor across passes and emitting canonical digest-bound [`PackScrubReport`]s
-//! aligned with `DoctorScrubReceipt` semantics.
+//! Every physical record and footer byte is read once per sweep, with resumable hash state
+//! across passes. Charged work includes unsuccessful reads; verified counts describe completed
+//! integrity checks. A clean receipt requires a complete, stable inventory and no earlier defect.
 
 mod report;
+mod streaming;
 
 use std::collections::BTreeSet;
-use std::fs::File;
+use std::fs::{File, Metadata};
+use std::path::PathBuf;
+use std::time::SystemTime;
 
 use fss_core::{ContentDigest, RegionTree, TimestampNs};
 use fss_runtime::authority::AuthorityCx;
 
-use crate::error::PackError;
-use crate::format::{
-    PACK_RECORD_HEADER_LEN, PACK_RECORD_OVERHEAD_LEN, PackId, decode_record_header,
-    read_exact_at_bounded, verify_record_slice,
-};
-use crate::packfile::{read_sealed_footer_from_file, verify_sealed_pack};
+use crate::error::{PackError, PackIoOperation};
+use crate::format::{PackId, read_exact_at_bounded};
 use crate::store::PackStore;
 
 use report::finalize_report;
 pub use report::{PackScrubReport, ScrubFailureKind, ScrubFinding, ScrubVerdict};
+use streaming::PackScan;
 
-/// Canonical digest domain for [`PackScrubReport::report_digest`].
+/// Canonical digest domain for [PackScrubReport::report_digest].
 pub const PACK_SCRUB_REPORT_DOMAIN: &str = "fss.pack.scrub_report.v1";
-/// Maximum verified fraction in parts per million (`100% = 1_000_000`).
+/// Maximum verified fraction in parts per million (100% = 1_000_000).
 pub const MAX_VERIFIED_FRACTION_PPM: u32 = 1_000_000;
 
 /// Per-pass resource ceilings bounding I/O and CPU consumption during incremental scrubbing.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ScrubBudget {
-    /// Maximum framed object bytes to read and hash during one scrub pass.
+    /// Maximum requested file bytes, including framing, footer, and unsuccessful reads.
     pub max_bytes: u64,
     /// Maximum sealed packfiles to inspect during one scrub pass.
     pub max_packs: usize,
-    /// Maximum individual objects to verify during one scrub pass.
+    /// Maximum record or footer-entry work units, including partially processed continuations.
     pub max_objects: u64,
 }
 
@@ -69,9 +67,9 @@ impl ScrubBudget {
 /// Deterministic resume position maintained across incremental scrub passes.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct ScrubCursor {
-    /// Next sealed packfile to inspect, or `None` when positioned at the start of a new sweep.
+    /// Next sealed packfile to inspect, or None when positioned at the start of a new sweep.
     pub next_pack_id: Option<PackId>,
-    /// Next footer entry index within `next_pack_id`.
+    /// Completed physical records within next_pack_id; partial field/hash state is retained internally.
     pub next_entry_index: usize,
     /// Completed full-corpus sweep counter.
     pub completed_cycles: u64,
@@ -83,14 +81,84 @@ pub struct ScrubCursor {
     pub cycle_verified_bytes: u64,
 }
 
+/// Actual resource reservations for the latest pass, distinct from successfully verified bytes.
+/// Available even when cancellation or a resource error prevents issuing a report.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ScrubWork {
+    /// File bytes requested, charged before I/O so failed reads cannot bypass the limit.
+    pub charged_bytes: u64,
+    /// Record/footer-entry work units attempted, including continuations and failures.
+    pub charged_objects: u64,
+    /// Packfiles examined, including missing or unreadable files.
+    pub examined_packs: usize,
+}
+
+#[derive(Default)]
+struct PassState {
+    work: ScrubWork,
+    verified_packs: u64,
+    verified_objects: u64,
+    verified_bytes: u64,
+    findings: Vec<ScrubFinding>,
+}
+
+/// Bind a resumable hash to the same immutable file, including same-length replacements.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct FileObservation {
+    len: u64,
+    modified: SystemTime,
+    created: Option<SystemTime>,
+    #[cfg(unix)]
+    identity: (u64, u64),
+    #[cfg(unix)]
+    changed: (i64, i64),
+}
+
+impl FileObservation {
+    fn from_metadata(metadata: Metadata) -> Result<Self, PackError> {
+        if !metadata.is_file() {
+            return Err(PackError::io(
+                PackIoOperation::Metadata,
+                std::io::Error::new(std::io::ErrorKind::InvalidData, "sealed pack is not a regular file"),
+            ));
+        }
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Ok(Self {
+            len: metadata.len(),
+            modified: metadata.modified().map_err(|error| PackError::io(PackIoOperation::Metadata, error))?,
+            created: metadata.created().ok(),
+            #[cfg(unix)]
+            identity: (metadata.dev(), metadata.ino()),
+            #[cfg(unix)]
+            changed: (metadata.ctime(), metadata.ctime_nsec()),
+        })
+    }
+}
+
+#[derive(Clone, Debug)]
+struct ActiveScan {
+    observation: FileObservation,
+    scan: PackScan,
+}
+
 /// Deterministic, rate-limited incremental background doctor scrubber over sealed packfiles.
 #[derive(Clone, Debug, Default)]
 pub struct BackgroundScrubber {
     cursor: ScrubCursor,
+    store_root: Option<PathBuf>,
+    inventory: Option<Vec<PackId>>,
+    next_pack: usize,
+    active: Option<ActiveScan>,
+    // A single bounded witness keeps an earlier failure visible without accumulating every
+    // failed object in an arbitrarily large corpus.
+    cycle_failure: Option<ScrubFinding>,
+    inventory_changed: bool,
+    last_work: ScrubWork,
 }
 
 impl BackgroundScrubber {
-    /// Creates a new [`BackgroundScrubber`] positioned at the beginning of cycle 1.
+    /// Creates a new scrubber positioned at the beginning of cycle 1.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
@@ -102,16 +170,29 @@ impl BackgroundScrubber {
         self.cursor
     }
 
-    /// Resets the cursor back to the first sealed packfile without changing `completed_cycles`.
+    /// Returns charged work from the latest attempted pass, including a cancelled pass.
+    #[must_use]
+    pub const fn last_pass_work(&self) -> ScrubWork {
+        self.last_work
+    }
+
+    /// Resets the current sweep and streaming hashes without changing completed_cycles.
     pub fn reset_cycle(&mut self) {
         self.cursor.next_pack_id = None;
         self.cursor.next_entry_index = 0;
         self.cursor.cycle_verified_packs = 0;
         self.cursor.cycle_verified_objects = 0;
         self.cursor.cycle_verified_bytes = 0;
+        self.store_root = None;
+        self.inventory = None;
+        self.next_pack = 0;
+        self.active = None;
+        self.cycle_failure = None;
+        self.inventory_changed = false;
     }
 
-    /// Executes one bounded scrub pass after checking caller [`AuthorityCx`] cancellation.
+    /// Executes one bounded pass, checking authority cancellation at each streaming boundary
+    /// and again after the final file and corpus observations before publishing a receipt.
     pub fn scrub_pass_with_authority(
         &mut self,
         store: &PackStore,
@@ -120,301 +201,234 @@ impl BackgroundScrubber {
         budget: ScrubBudget,
         now_ns: TimestampNs,
     ) -> Result<PackScrubReport, PackError> {
-        if cx.is_cancel_requested(tree)? {
-            return Err(PackError::Cancelled);
-        }
-        self.scrub_pass(store, budget, now_ns)
+        self.scrub_pass_inner(store, budget, now_ns, &mut || {
+            if cx.is_cancel_requested(tree)? {
+                Err(PackError::Cancelled)
+            } else {
+                Ok(())
+            }
+        })
     }
 
-    /// Executes one rate-limited incremental scrub pass across sealed packfiles under `budget`.
+    /// Executes one bounded pass under the store's already-admitted filesystem authority.
     pub fn scrub_pass(
         &mut self,
         store: &PackStore,
         budget: ScrubBudget,
         now_ns: TimestampNs,
     ) -> Result<PackScrubReport, PackError> {
+        self.scrub_pass_inner(store, budget, now_ns, &mut || Ok(()))
+    }
+
+    fn retain_failure_and_work(&mut self, pass: &PassState) {
+        if self.cycle_failure.is_none() {
+            self.cycle_failure = pass.findings.first().cloned();
+        }
+        self.last_work = pass.work;
+    }
+
+    fn advance_pack(&mut self) {
+        self.active = None;
+        self.next_pack += 1;
+        self.cursor.next_entry_index = 0;
+    }
+
+    fn scrub_pass_inner(
+        &mut self,
+        store: &PackStore,
+        budget: ScrubBudget,
+        now_ns: TimestampNs,
+        checkpoint: &mut impl FnMut() -> Result<(), PackError>,
+    ) -> Result<PackScrubReport, PackError> {
+        self.last_work = ScrubWork::default();
+        checkpoint()?;
         let budget = budget.validate()?;
+        if self.store_root.as_deref().is_some_and(|root| root != store.root_dir()) {
+            return Err(PackError::InvalidConfig {
+                detail: "reset the scrub cycle before using a different pack store".to_owned(),
+            });
+        }
         let _epoch_guard = store.pin_reader_epoch()?;
-
-        let sealed_packs = store.sealed_pack_ids()?;
-        let total_sealed_packs = sealed_packs.len() as u64;
+        checkpoint()?;
+        let observed = store.sealed_pack_ids()?;
+        checkpoint()?;
+        if self.inventory.is_none() {
+            self.store_root = Some(store.root_dir().to_owned());
+            self.inventory = Some(observed.clone());
+        }
+        if self.inventory.as_ref() != Some(&observed) {
+            self.inventory_changed = true;
+        }
         let cycle_number = self.cursor.completed_cycles.saturating_add(1);
+        let mut pass = PassState::default();
 
-        if sealed_packs.is_empty() {
-            self.reset_cycle();
-            return finalize_report(
-                now_ns,
-                cycle_number,
-                false,
-                0,
-                0,
-                0,
-                0,
-                0,
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-                ScrubVerdict::Degraded,
-            );
-        }
-
-        let start_pos = match self.cursor.next_pack_id {
-            Some(target) => match sealed_packs.binary_search(&target) {
-                Ok(pos) => pos,
-                Err(insert_pos) => {
-                    self.cursor.next_entry_index = 0;
-                    if insert_pos >= sealed_packs.len() {
-                        0
-                    } else {
-                        insert_pos
-                    }
-                }
-            },
-            None => {
-                self.cursor.next_entry_index = 0;
-                0
-            }
-        };
-
-        let mut pass_packs_touched = 0_usize;
-        let mut pass_verified_packs = 0_u64;
-        let mut pass_verified_objects = 0_u64;
-        let mut pass_verified_bytes = 0_u64;
-        let mut findings: Vec<ScrubFinding> = Vec::new();
-        let mut corrupt_set: BTreeSet<ContentDigest> = BTreeSet::new();
-        let mut missing_set: BTreeSet<PackId> = BTreeSet::new();
-        let mut paused_mid_cycle = false;
-        let mut budget_clamped = false;
-
-        let packs_dir = store.packs_dir();
-        let mut idx = start_pos;
-        while idx < sealed_packs.len() {
-            if pass_packs_touched >= budget.max_packs || pass_verified_objects >= budget.max_objects
+        while let Some(pack_id) = self.inventory.as_ref().and_then(|ids| ids.get(self.next_pack)).copied() {
+            checkpoint()?;
+            if pass.work.examined_packs >= budget.max_packs
+                || pass.work.charged_bytes >= budget.max_bytes
+                || pass.work.charged_objects >= budget.max_objects
             {
-                self.cursor.next_pack_id = Some(sealed_packs[idx]);
-                paused_mid_cycle = true;
                 break;
             }
+            self.cursor.next_pack_id = Some(pack_id);
+            pass.work.examined_packs += 1;
+            self.last_work = pass.work;
 
-            let pack_id = sealed_packs[idx];
-            let pack_path = packs_dir.join(pack_id.file_name());
-            pass_packs_touched += 1;
-
-            let file = match File::open(&pack_path) {
-                Ok(f) => f,
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                    missing_set.insert(pack_id);
-                    findings.push(ScrubFinding {
-                        pack_id,
-                        digest: None,
-                        offset: 0,
-                        kind: ScrubFailureKind::MissingPackFile,
-                        detail: format!("sealed packfile {} missing on disk", pack_id.file_name()),
-                    });
-                    self.cursor.next_entry_index = 0;
-                    idx += 1;
-                    continue;
-                }
-                Err(err) => {
-                    findings.push(ScrubFinding {
-                        pack_id,
-                        digest: None,
-                        offset: 0,
-                        kind: ScrubFailureKind::IoError,
-                        detail: format!("failed to open sealed pack {pack_id}: {err}"),
-                    });
-                    self.cursor.next_entry_index = 0;
-                    idx += 1;
-                    continue;
-                }
-            };
-
-            let file_len = match file.metadata() {
-                Ok(m) => m.len(),
-                Err(err) => {
-                    findings.push(ScrubFinding {
-                        pack_id,
-                        digest: None,
-                        offset: 0,
-                        kind: ScrubFailureKind::IoError,
-                        detail: format!("failed to stat sealed pack {pack_id}: {err}"),
-                    });
-                    self.cursor.next_entry_index = 0;
-                    idx += 1;
-                    continue;
-                }
-            };
-
-            let footer = match read_sealed_footer_from_file(&file, pack_id, file_len) {
-                Ok(f) => f,
-                Err(err) => {
-                    findings.push(ScrubFinding {
-                        pack_id,
-                        digest: None,
-                        offset: 0,
-                        kind: ScrubFailureKind::CorruptFooter,
-                        detail: err.to_string(),
-                    });
-                    self.cursor.next_entry_index = 0;
-                    idx += 1;
-                    continue;
-                }
-            };
-
-            let mut entry_idx = self.cursor.next_entry_index.min(footer.entries.len());
-            let mut pack_paused = false;
-            let mut pack_had_defect = false;
-
-            while entry_idx < footer.entries.len() {
-                let entry = footer.entries[entry_idx];
-                let rec_len_u64 = entry
-                    .len
-                    .checked_add(PACK_RECORD_OVERHEAD_LEN as u64)
-                    .ok_or(PackError::ArithmeticOverflow)?;
-                if pass_verified_objects >= budget.max_objects {
-                    pack_paused = true;
-                    break;
-                }
-                if pass_verified_bytes.saturating_add(rec_len_u64) > budget.max_bytes {
-                    if pass_verified_objects == 0 && rec_len_u64 > budget.max_bytes {
-                        budget_clamped = true;
-                    }
-                    pack_paused = true;
-                    break;
-                }
-
-                let rec_len =
-                    usize::try_from(rec_len_u64).map_err(|_| PackError::ArithmeticOverflow)?;
-                let mut buf = vec![0_u8; rec_len];
-                let expected_digest = entry.digest();
-
-                if let Err(err) = read_exact_at_bounded(&file, entry.offset, &mut buf) {
-                    pack_had_defect = true;
-                    corrupt_set.insert(expected_digest);
-                    findings.push(ScrubFinding {
-                        pack_id,
-                        digest: Some(expected_digest),
-                        offset: entry.offset,
-                        kind: ScrubFailureKind::IoError,
-                        detail: err.to_string(),
-                    });
-                } else if let Err(err) = decode_record_header(
-                    pack_id,
-                    entry.offset,
-                    buf[..PACK_RECORD_HEADER_LEN]
-                        .try_into()
-                        .map_err(|_| PackError::ArithmeticOverflow)?,
-                ) {
-                    pack_had_defect = true;
-                    corrupt_set.insert(expected_digest);
-                    findings.push(ScrubFinding {
-                        pack_id,
-                        digest: Some(expected_digest),
-                        offset: entry.offset,
-                        kind: ScrubFailureKind::InvalidRecordHeader,
-                        detail: err.to_string(),
-                    });
-                } else if let Err(err) =
-                    verify_record_slice(pack_id, entry.offset, &buf, Some(expected_digest))
-                {
-                    pack_had_defect = true;
-                    corrupt_set.insert(expected_digest);
-                    let kind = match err {
-                        PackError::CrcMismatch { .. } => ScrubFailureKind::CrcMismatch,
-                        PackError::DigestMismatch { .. } => ScrubFailureKind::ObjectDigestMismatch,
-                        _ => ScrubFailureKind::InvalidRecordHeader,
-                    };
-                    findings.push(ScrubFinding {
-                        pack_id,
-                        digest: Some(expected_digest),
-                        offset: entry.offset,
-                        kind,
-                        detail: err.to_string(),
-                    });
-                } else {
-                    pass_verified_objects = pass_verified_objects.saturating_add(1);
-                    pass_verified_bytes = pass_verified_bytes.saturating_add(rec_len_u64);
-                    self.cursor.cycle_verified_objects =
-                        self.cursor.cycle_verified_objects.saturating_add(1);
-                    self.cursor.cycle_verified_bytes =
-                        self.cursor.cycle_verified_bytes.saturating_add(rec_len_u64);
-                }
-
-                entry_idx += 1;
+            // Compaction may retire a pack between passes. Inventory drift forbids a clean
+            // verdict; it does not misclassify an intentionally retired pack as missing.
+            if observed.binary_search(&pack_id).is_err() {
+                self.advance_pack();
+                continue;
             }
-
-            if pack_paused {
-                self.cursor.next_pack_id = Some(pack_id);
-                self.cursor.next_entry_index = entry_idx;
-                paused_mid_cycle = true;
-                break;
-            }
-
-            // All objects in this pack scanned: also verify whole-pack footer SHA-256.
-            if let Err(err) = verify_sealed_pack(packs_dir, pack_id) {
-                pack_had_defect = true;
-                let kind = match err {
-                    PackError::DigestMismatch { .. } => ScrubFailureKind::WholePackDigestMismatch,
-                    _ => ScrubFailureKind::CorruptFooter,
-                };
-                findings.push(ScrubFinding {
-                    pack_id,
-                    digest: None,
-                    offset: footer.footer_offset,
-                    kind,
-                    detail: err.to_string(),
+            let path = store.packs_dir().join(pack_id.file_name());
+            let file = match File::open(&path) {
+                Ok(file) => file,
+                Err(error) => {
+                    pass.findings.push(ScrubFinding {
+                        pack_id,
+                        digest: None,
+                        offset: 0,
+                        kind: if error.kind() == std::io::ErrorKind::NotFound {
+                            ScrubFailureKind::MissingPackFile
+                        } else {
+                            ScrubFailureKind::IoError
+                        },
+                        detail: format!("failed to open sealed pack {pack_id}: {error}"),
+                    });
+                    self.retain_failure_and_work(&pass);
+                    self.advance_pack();
+                    continue;
+                }
+            };
+            let observation = match file.metadata()
+                .map_err(|error| PackError::io(PackIoOperation::Metadata, error))
+                .and_then(FileObservation::from_metadata)
+            {
+                Ok(observation) => observation,
+                Err(error) => {
+                    pass.findings.push(ScrubFinding {
+                        pack_id, digest: None, offset: 0,
+                        kind: ScrubFailureKind::IoError, detail: error.to_string(),
+                    });
+                    self.retain_failure_and_work(&pass);
+                    self.advance_pack();
+                    continue;
+                }
+            };
+            if self.active.as_ref().is_some_and(|active| active.observation != observation) {
+                pass.findings.push(ScrubFinding {
+                    pack_id, digest: None,
+                    offset: self.active.as_ref().map_or(0, |active| active.scan.offset()),
+                    kind: ScrubFailureKind::IoError,
+                    detail: "sealed pack changed between incremental observations".to_owned(),
                 });
+                self.retain_failure_and_work(&pass);
+                self.advance_pack();
+                continue;
             }
+            let active = self.active.get_or_insert_with(|| ActiveScan {
+                scan: PackScan::new(pack_id, observation.len),
+                observation: observation.clone(),
+            });
+            let previous_objects = pass.verified_objects;
+            let previous_bytes = pass.verified_bytes;
+            let advanced = active.scan.advance(
+                &mut |offset, bytes| read_exact_at_bounded(&file, offset, bytes),
+                budget,
+                &mut pass,
+                checkpoint,
+            );
+            self.cursor.next_entry_index = active.scan.completed_records();
+            self.cursor.cycle_verified_objects = self.cursor.cycle_verified_objects
+                .saturating_add(pass.verified_objects - previous_objects);
+            self.cursor.cycle_verified_bytes = self.cursor.cycle_verified_bytes
+                .saturating_add(pass.verified_bytes - previous_bytes);
+            self.retain_failure_and_work(&pass);
+            let mut complete = advanced?;
+            checkpoint()?;
 
-            if !pack_had_defect {
-                pass_verified_packs = pass_verified_packs.saturating_add(1);
-                self.cursor.cycle_verified_packs =
-                    self.cursor.cycle_verified_packs.saturating_add(1);
+            // Check both the open handle and the current pathname so replacement/unlink
+            // during this pass cannot leave a clean claim about a stale file descriptor.
+            let final_handle = file.metadata()
+                .map_err(|error| PackError::io(PackIoOperation::Metadata, error))
+                .and_then(FileObservation::from_metadata);
+            let final_path = std::fs::metadata(&path)
+                .map_err(|error| PackError::io(PackIoOperation::Metadata, error))
+                .and_then(FileObservation::from_metadata);
+            let stable = matches!((&final_handle, &final_path), (Ok(handle), Ok(path))
+                if handle == &observation && path == &observation);
+            if !stable {
+                pass.findings.push(ScrubFinding {
+                    pack_id, digest: None,
+                    offset: self.active.as_ref().map_or(0, |active| active.scan.offset()),
+                    kind: ScrubFailureKind::IoError,
+                    detail: "sealed pack changed or became unavailable during verification".to_owned(),
+                });
+                self.retain_failure_and_work(&pass);
+                complete = true;
             }
-
-            self.cursor.next_entry_index = 0;
-            idx += 1;
+            checkpoint()?;
+            if !complete {
+                break;
+            }
+            if stable && self.active.as_ref().is_some_and(|active| !active.scan.failed()) {
+                pass.verified_packs += 1;
+                self.cursor.cycle_verified_packs += 1;
+            }
+            self.advance_pack();
         }
 
-        let cycle_completed = !paused_mid_cycle && idx >= sealed_packs.len();
-        let verified_fraction_ppm = if total_sealed_packs == 0 {
+        self.retain_failure_and_work(&pass);
+        checkpoint()?;
+        let final_inventory = store.sealed_pack_ids()?;
+        checkpoint()?;
+        if self.inventory.as_ref() != Some(&final_inventory) {
+            self.inventory_changed = true;
+        }
+        let inventory_len = self.inventory.as_ref().map_or(0, Vec::len);
+        let cycle_completed = inventory_len != 0 && self.next_pack >= inventory_len;
+        let verified_fraction_ppm = if inventory_len == 0 || self.inventory_changed {
             0
         } else {
-            let raw = (u128::from(self.cursor.cycle_verified_packs) * 1_000_000)
-                / u128::from(total_sealed_packs);
-            u32::try_from(raw.min(u128::from(MAX_VERIFIED_FRACTION_PPM)))
-                .unwrap_or(MAX_VERIFIED_FRACTION_PPM)
+            ((u128::from(self.cursor.cycle_verified_packs)
+                * u128::from(MAX_VERIFIED_FRACTION_PPM)) / inventory_len as u128) as u32
         };
-
-        if cycle_completed {
-            self.cursor.completed_cycles = self.cursor.completed_cycles.saturating_add(1);
-            self.reset_cycle();
-        }
-
-        let verdict = if !findings.is_empty() {
+        self.cursor.next_pack_id = self.inventory.as_ref().and_then(|ids| ids.get(self.next_pack)).copied();
+        let verdict = if self.cycle_failure.is_some() {
             ScrubVerdict::Failed
-        } else if cycle_completed
-            && !budget_clamped
+        } else if cycle_completed && !self.inventory_changed
             && verified_fraction_ppm == MAX_VERIFIED_FRACTION_PPM
         {
             ScrubVerdict::Clean
         } else {
             ScrubVerdict::Degraded
         };
+        if pass.findings.is_empty()
+            && let Some(finding) = &self.cycle_failure
+        {
+            pass.findings.push(finding.clone());
+        }
+        let corrupt_digests: BTreeSet<ContentDigest> = pass.findings.iter()
+            .filter_map(|finding| finding.digest).collect();
+        let missing_packs: BTreeSet<PackId> = pass.findings.iter()
+            .filter(|finding| finding.kind == ScrubFailureKind::MissingPackFile)
+            .map(|finding| finding.pack_id).collect();
+        if cycle_completed {
+            self.cursor.completed_cycles = self.cursor.completed_cycles.saturating_add(1);
+            self.reset_cycle();
+        } else if inventory_len == 0 {
+            self.reset_cycle();
+        }
 
         finalize_report(
-            now_ns,
-            cycle_number,
-            cycle_completed,
-            pass_verified_packs,
-            pass_verified_objects,
-            pass_verified_bytes,
-            total_sealed_packs,
-            verified_fraction_ppm,
-            corrupt_set.into_iter().collect(),
-            missing_set.into_iter().collect(),
-            findings,
-            verdict,
+            now_ns, cycle_number, cycle_completed,
+            pass.verified_packs, pass.verified_objects, pass.verified_bytes,
+            final_inventory.len() as u64, verified_fraction_ppm,
+            corrupt_digests.into_iter().collect(), missing_packs.into_iter().collect(),
+            pass.findings, verdict,
         )
     }
 }
+
+#[cfg(test)]
+mod tests;

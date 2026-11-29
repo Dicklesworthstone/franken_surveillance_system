@@ -1345,7 +1345,8 @@ fn property_retention_10x_overflow_pressure_ladder_quota_pinned_and_compacted_sc
             .all(|r| matches!(r.action, PackCompactionAction::RewrittenAndUnlinked { .. }))
     );
 
-    // Run tight-budget incremental scrubber (1 pack per pass) to complete full cycle over compacted packs!
+    // Two work units admit the physical record and footer framing in the first pass;
+    // the footer entry and whole-pack hash finish in the second pass for each pack.
     let mut scrubber = BackgroundScrubber::new();
     let tight_budget = ScrubBudget {
         max_bytes: 2_048,
@@ -1362,6 +1363,10 @@ fn property_retention_10x_overflow_pressure_ladder_quota_pinned_and_compacted_sc
             TimestampNs(10_000 + i128::from(passes)),
         )?;
         rep.verify_digest()?;
+        let work = scrubber.last_pass_work();
+        assert!(work.charged_bytes <= tight_budget.max_bytes);
+        assert!(work.charged_objects <= tight_budget.max_objects);
+        assert!(work.examined_packs <= tight_budget.max_packs);
         total_verified_objects += rep.verified_objects;
         if rep.cycle_completed {
             assert_eq!(rep.verdict, ScrubVerdict::Clean);
@@ -1375,7 +1380,7 @@ fn property_retention_10x_overflow_pressure_ladder_quota_pinned_and_compacted_sc
             "scrubber failed to converge over compacted packs"
         );
     }
-    assert_eq!(passes, 4);
+    assert_eq!(passes, 8);
     assert_eq!(total_verified_objects, 4);
     assert_eq!(scrubber.cursor().completed_cycles, 1);
 
@@ -1390,6 +1395,7 @@ fn property_retention_10x_overflow_pressure_ladder_quota_pinned_and_compacted_sc
     fs::write(&target_pack_path, &raw)?;
 
     let mut caught = None;
+    let mut saw_whole_pack_digest_mismatch = false;
     for step in 0..8_u64 {
         let rep = scrubber.scrub_pass(
             &scrub_store,
@@ -1397,8 +1403,18 @@ fn property_retention_10x_overflow_pressure_ladder_quota_pinned_and_compacted_sc
             TimestampNs(20_000 + i128::from(step)),
         )?;
         rep.verify_digest()?;
-        if rep.verdict == ScrubVerdict::Failed {
+        let work = scrubber.last_pass_work();
+        assert!(work.charged_bytes <= tight_budget.max_bytes);
+        assert!(work.charged_objects <= tight_budget.max_objects);
+        assert!(work.examined_packs <= tight_budget.max_packs);
+        saw_whole_pack_digest_mismatch |= rep.findings.iter().any(|finding| {
+            finding.pack_id == target_loc.pack_id
+                && finding.kind == ScrubFailureKind::WholePackDigestMismatch
+        });
+        if rep.verdict == ScrubVerdict::Failed && caught.is_none() {
             caught = Some(rep);
+        }
+        if caught.is_some() && saw_whole_pack_digest_mismatch {
             break;
         }
     }
@@ -1413,9 +1429,10 @@ fn property_retention_10x_overflow_pressure_ladder_quota_pinned_and_compacted_sc
                 ScrubFailureKind::CrcMismatch | ScrubFailureKind::ObjectDigestMismatch
             )
     }));
-    assert!(failed_rep.findings.iter().any(|f| {
-        f.pack_id == target_loc.pack_id && f.kind == ScrubFailureKind::WholePackDigestMismatch
-    }));
+    assert!(
+        saw_whole_pack_digest_mismatch,
+        "bounded footer continuation must also detect the whole-pack hash mismatch"
+    );
 
     emit_jsonl(&JsonlLogEntry {
         test_name: "property_retention_10x_overflow_pressure_ladder_quota_pinned_and_compacted_scrubber",

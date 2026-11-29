@@ -11,11 +11,11 @@ use super::PACK_SCRUB_REPORT_DOMAIN;
 /// Explicit integrity verdict reported by a doctor scrub pass (matching `DoctorScrubReceipt`).
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum ScrubVerdict {
-    /// Full corpus sweep completed with zero cryptographic or missing-pack defects.
+    /// Complete, stable inventory sweep finished with no observed defects.
     Clean,
-    /// Zero corruption detected, but verification covered a bounded partial subset or hit budget clamp.
+    /// No defect observed, but coverage is partial, empty, or the inventory changed during the sweep.
     Degraded,
-    /// Cryptographic corruption or missing canonical packfile detected (`requires_obligation == true`).
+    /// Corruption, unavailable files, or file mutation observed in the sweep (`requires_obligation == true`).
     Failed,
 }
 
@@ -115,27 +115,30 @@ pub struct PackScrubReport {
     pub scrubbed_at_ns: TimestampNs,
     /// Current sweep cycle ordinal (`1`-based).
     pub cycle_number: u64,
-    /// True if this pass reached the end of the sealed pack corpus.
+    /// True if this pass reached the end of the inventory captured at sweep start.
+    /// Inventory drift still produces a degraded verdict and zero coverage.
     pub cycle_completed: bool,
     /// Sealed packfiles fully verified during this pass.
     pub verified_packs: u64,
     /// Individual objects verified during this pass.
     pub verified_objects: u64,
-    /// Framed object bytes verified during this pass.
+    /// Framed bytes of objects whose integrity checks completed during this pass.
+    /// An object may span multiple passes; use the scrubber's last_pass_work for I/O charges.
     pub verified_bytes: u64,
-    /// Total sealed packfiles present in the store when this pass ran.
+    /// Total sealed packfiles in the final inventory observation for this pass.
     pub total_sealed_packs: u64,
-    /// Verified corpus fraction in parts per million (`0..=1_000_000`).
+    /// Verified corpus fraction in parts per million (`0..=1_000_000`), or zero on inventory drift.
     pub verified_fraction_ppm: u32,
-    /// Sorted, deduplicated digests of every corrupt object detected during this pass.
+    /// Sorted, deduplicated affected object digests from this report's findings.
     pub corrupt_digests: Vec<ContentDigest>,
-    /// Sorted, deduplicated IDs of every missing sealed packfile detected during this pass.
+    /// Sorted, deduplicated missing pack IDs from this report's findings.
     pub missing_packs: Vec<PackId>,
-    /// Detailed forensic findings emitted during this pass.
+    /// Findings observed in this pass. When a later pass has no new finding, its first
+    /// earlier sweep failure is retained so a failed sweep cannot silently become clean.
     pub findings: Vec<ScrubFinding>,
     /// Explicit scrub verdict (`Clean`, `Degraded`, or `Failed`).
     pub verdict: ScrubVerdict,
-    /// True whenever any corruption or missing packfile requires creating a repair obligation.
+    /// True whenever an observed verification failure requires a repair obligation.
     pub requires_obligation: bool,
     /// Domain-separated SHA-256 digest under [`PACK_SCRUB_REPORT_DOMAIN`].
     pub report_digest: ContentDigest,
