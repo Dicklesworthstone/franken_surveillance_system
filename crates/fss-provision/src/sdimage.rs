@@ -156,6 +156,8 @@ impl SdImagePlan {
 pub enum SdImageError {
     /// The release handle is empty.
     EmptyRelease,
+    /// The release handle is padded, oversized, uses control characters, or names `latest`.
+    InvalidRelease,
     /// The card capacity is outside the admitted range.
     BadCapacity {
         /// The rejected card capacity in bytes.
@@ -180,6 +182,9 @@ impl fmt::Display for SdImageError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::EmptyRelease => f.write_str("release handle is empty"),
+            Self::InvalidRelease => f.write_str(
+                "release handle must be trimmed, bounded, control-free, and never 'latest'",
+            ),
             Self::BadCapacity { capacity_bytes } => {
                 write!(f, "card capacity {capacity_bytes} outside admitted range")
             }
@@ -242,6 +247,17 @@ impl SdImageBuilder {
         let release = release.into();
         if release.trim().is_empty() {
             return Err(SdImageError::EmptyRelease);
+        }
+        if release != release.trim()
+            || release.len() > fss_core::MAX_CANONICAL_TEXT_BYTES
+            || release.bytes().any(|b| b < 0x20 || b == 0x7f)
+            || release
+                .split(|c: char| {
+                    matches!(c, ':' | '/' | '-' | '_' | '.' | '@' | '+') || c.is_whitespace()
+                })
+                .any(|token| token.eq_ignore_ascii_case("latest"))
+        {
+            return Err(SdImageError::InvalidRelease);
         }
 
         let mut entries: Vec<ImageEntry> = Vec::with_capacity(bundle.components().len());
@@ -390,6 +406,19 @@ mod tests {
             builder.build(CameraFamily::Yi, "   \t ", &yi_bundle()),
             Err(SdImageError::EmptyRelease)
         ));
+        assert_eq!(
+            builder.build(CameraFamily::Yi, " rel-1 ", &yi_bundle()),
+            Err(SdImageError::InvalidRelease)
+        );
+        assert_eq!(
+            builder.build(CameraFamily::Yi, "yihack:latest", &yi_bundle()),
+            Err(SdImageError::InvalidRelease)
+        );
+        let oversized_release = "r".repeat(fss_core::MAX_CANONICAL_TEXT_BYTES + 1);
+        assert_eq!(
+            builder.build(CameraFamily::Yi, oversized_release, &yi_bundle()),
+            Err(SdImageError::InvalidRelease)
+        );
 
         let colliding_bundle = crate::bundle::AgentBundleBuilder::new("fss-agent/1")?
             .add_component(ComponentKind::RustAgent, "agent.bin", b"lower")?

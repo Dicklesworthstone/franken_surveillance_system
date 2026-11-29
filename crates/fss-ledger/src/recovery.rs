@@ -110,12 +110,24 @@ pub fn inspect(path: impl AsRef<Path>) -> Result<RecoveryReport, JournalError> {
         .into());
     }
     let mut file = OpenOptions::new().read(true).open(path)?;
-    if !file.metadata()?.file_type().is_file() {
+    let fd_meta = file.metadata()?;
+    if !fd_meta.file_type().is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "journal handle must be a regular file",
         )
         .into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if link_meta.dev() != fd_meta.dev() || link_meta.ino() != fd_meta.ino() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "journal path changed while opening",
+            )
+            .into());
+        }
     }
     file.seek(SeekFrom::Start(0))?;
     let mut bytes = Vec::new();

@@ -608,7 +608,7 @@ impl LedgerClaim {
     }
 
     fn is_retracted(&self) -> bool {
-        self.family == ROOT_RETRACTION_FAMILY
+        self.family == ROOT_RETRACTION_FAMILY && self.plane == Plane::Authority
     }
 }
 
@@ -1344,6 +1344,16 @@ mod tests {
         });
         assert!(report.unbacked_ledger_claims.is_empty());
         assert!(report.conflicts.is_empty());
+
+        // A non-Authority retraction family claim must NOT be treated as a valid retraction.
+        let mut non_auth_claim = claim.cloned().ok_or("missing claim")?;
+        non_auth_claim.plane = Plane::Cognition;
+        assert_eq!(
+            classify_view(None, None, false, &slot, Some(&non_auth_claim)),
+            RootLedgerState::LedgerWithoutDurableRoot {
+                ledgered_root: retracted_root,
+            }
+        );
         Ok(())
     }
 }

@@ -70,7 +70,7 @@ impl Journal {
         tail_policy: IncompleteTailPolicy,
     ) -> Result<Self, JournalError> {
         let path = path.as_ref().to_path_buf();
-        let existed_before = match fs::symlink_metadata(&path) {
+        let existing_meta = match fs::symlink_metadata(&path) {
             Ok(meta) => {
                 if meta.file_type().is_symlink() || !meta.file_type().is_file() {
                     return Err(io::Error::new(
@@ -79,25 +79,40 @@ impl Journal {
                     )
                     .into());
                 }
-                true
+                Some(meta)
             }
-            Err(err) if err.kind() == io::ErrorKind::NotFound => false,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => None,
             Err(err) => return Err(err.into()),
         };
-        let mut file = OpenOptions::new()
-            .create(true)
-            .read(true)
-            .write(true)
-            .truncate(false)
-            .open(&path)?;
-        if !file.metadata()?.file_type().is_file() {
+        let mut file = if existing_meta.is_some() {
+            OpenOptions::new().read(true).write(true).open(&path)?
+        } else {
+            OpenOptions::new()
+                .create_new(true)
+                .read(true)
+                .write(true)
+                .open(&path)?
+        };
+        let fd_meta = file.metadata()?;
+        if !fd_meta.file_type().is_file() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "journal handle must be a regular file",
             )
             .into());
         }
-        if !existed_before {
+        #[cfg(unix)]
+        if let Some(ref link_meta) = existing_meta {
+            use std::os::unix::fs::MetadataExt;
+            if link_meta.dev() != fd_meta.dev() || link_meta.ino() != fd_meta.ino() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "journal path changed while opening",
+                )
+                .into());
+            }
+        }
+        if existing_meta.is_none() {
             file.sync_all()?;
             let parent = path
                 .parent()
@@ -398,7 +413,34 @@ impl Journal {
                 sequence: pending.record.sequence,
             });
         }
+        let link_meta = fs::symlink_metadata(&self.path)?;
+        if link_meta.file_type().is_symlink() || !link_meta.file_type().is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "journal path must be a regular file",
+            )
+            .into());
+        }
         let mut file = OpenOptions::new().read(true).open(&self.path)?;
+        let fd_meta = file.metadata()?;
+        if !fd_meta.file_type().is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "journal handle must be a regular file",
+            )
+            .into());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if link_meta.dev() != fd_meta.dev() || link_meta.ino() != fd_meta.ino() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "journal path changed while verifying",
+                )
+                .into());
+            }
+        }
         check_committed_tail(&mut file, self.committed_len, &self.last_root)
     }
 
@@ -554,6 +596,21 @@ mod unix_symlink_tests {
 
         let mut real = Journal::open(&target, IncompleteTailPolicy::Reject)?;
         real.append(1, b"hello")?;
+        real.verify_committed_tail()?;
+
+        // Replacing the live journal path with a symlink to a copy must be refused by verify_committed_tail.
+        let copy = base.with_extension("copy.jrn");
+        let _ = fs::remove_file(&copy);
+        fs::copy(&target, &copy)?;
+        fs::remove_file(&target)?;
+        symlink(&copy, &target)?;
+        let verify_res = real.verify_committed_tail();
+        assert!(matches!(
+            verify_res,
+            Err(JournalError::Io(ref err)) if err.kind() == io::ErrorKind::InvalidInput
+        ));
+        fs::remove_file(&target)?;
+        fs::rename(&copy, &target)?;
         drop(real);
 
         symlink(&target, &link)?;

@@ -33,6 +33,7 @@ fn validate_component_name(name: &str) -> Result<(), BundleError> {
         return Err(BundleError::EmptyName);
     }
     if name != name.trim()
+        || name.len() > fss_core::MAX_CANONICAL_TEXT_BYTES
         || name == "."
         || name == ".."
         || name.ends_with('.')
@@ -301,7 +302,12 @@ impl CanonicalEncode for AgentBundle {
 impl CanonicalDecode for AgentBundle {
     fn decode_canonical(decoder: &mut CanonicalDecoder<'_>) -> Result<Self, ContractError> {
         let generation = decoder.text()?.to_owned();
-        if generation.trim().is_empty() || is_latest_generation(&generation) {
+        if generation.trim().is_empty()
+            || generation != generation.trim()
+            || generation.len() > fss_core::MAX_CANONICAL_TEXT_BYTES
+            || generation.bytes().any(|b| b < 0x20 || b == 0x7f)
+            || is_latest_generation(&generation)
+        {
             return Err(ContractError::InvalidIdentifier);
         }
         let count = decoder.u32()? as usize;
@@ -364,6 +370,12 @@ impl AgentBundleBuilder {
         }
         if is_latest_generation(&generation) {
             return Err(BundleError::LatestGeneration);
+        }
+        if generation != generation.trim()
+            || generation.len() > fss_core::MAX_CANONICAL_TEXT_BYTES
+            || generation.bytes().any(|b| b < 0x20 || b == 0x7f)
+        {
+            return Err(BundleError::Canonical(ContractError::InvalidIdentifier));
         }
         Ok(Self {
             generation,

@@ -251,7 +251,10 @@ impl StandardsEndpoint {
         if uri.trim().is_empty() {
             return Err(AgentError::EmptyEndpointUri);
         }
-        if uri != uri.trim() || uri.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        if uri != uri.trim()
+            || uri.len() > fss_core::MAX_CANONICAL_TEXT_BYTES
+            || uri.bytes().any(|b| b < 0x20 || b == 0x7f)
+        {
             return Err(AgentError::Canonical(ContractError::InvalidIdentifier));
         }
         Ok(Self { protocol, uri })
@@ -317,6 +320,7 @@ impl CameraAgentReport {
             return Err(AgentError::LatestGeneration);
         }
         if agent_generation != agent_generation.trim()
+            || agent_generation.len() > fss_core::MAX_CANONICAL_TEXT_BYTES
             || agent_generation.bytes().any(|b| b < 0x20 || b == 0x7f)
         {
             return Err(AgentError::Canonical(ContractError::InvalidIdentifier));

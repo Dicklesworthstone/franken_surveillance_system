@@ -524,8 +524,10 @@ impl RenditionPolicy {
                 .any(|b| b < 0x20 || b == 0x7f)
             || self
                 .policy_generation_id
-                .trim()
-                .eq_ignore_ascii_case("latest")
+                .split(|c: char| {
+                    matches!(c, ':' | '/' | '-' | '_' | '.' | '@' | '+') || c.is_whitespace()
+                })
+                .any(|token| token.eq_ignore_ascii_case("latest"))
         {
             return Err(RenditionError::InvalidPolicy {
                 field: "policy_generation_id",

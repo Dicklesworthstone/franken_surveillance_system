@@ -1065,6 +1065,16 @@ fn verify_existing_quarantine_file(
             expected_digest,
         });
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if link_meta.dev() != fd_meta.dev() || link_meta.ino() != fd_meta.ino() {
+            return Err(RepairError::QuarantineFileConflict {
+                path: quarantine_path.to_path_buf(),
+                expected_digest,
+            });
+        }
+    }
     let mut existing_bytes = Vec::with_capacity(expected_bytes.len());
     (&file)
         .take((expected_bytes.len() as u64).saturating_add(1))
