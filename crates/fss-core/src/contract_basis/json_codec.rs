@@ -306,7 +306,7 @@ fn req_digest(
     let raw = req_str(obj, key)?;
     ContentDigest::parse(raw).map_err(|_| {
         ContractBasisError::MalformedPayload(format!(
-            "contractBasis.{key} must be a canonical sha256:<64 lower-hex> digest"
+            "contractBasis.{key} must be a canonical sha256/blake3:<64 lower-hex> digest"
         ))
     })
 }

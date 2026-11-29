@@ -157,7 +157,7 @@ fn agent_contract_basis_v1_identity_wire_json_and_all_golden_fixtures() -> TestR
         assert_eq!(ContractBasis::from_json(&rt_json)?, expected);
     }
 
-    let superseded_fixtures: [(&str, &[u8]); 5] = [
+    let superseded_fixtures: [(&str, &[u8]); 7] = [
         (
             "contract_basis_v1.bin",
             include_bytes!("../../../tests/fixtures/contract_basis_v1.bin"),
@@ -177,6 +177,14 @@ fn agent_contract_basis_v1_identity_wire_json_and_all_golden_fixtures() -> TestR
         (
             "contract_basis_event_hydration_v1.bin",
             include_bytes!("../../../tests/fixtures/contract_basis_event_hydration_v1.bin"),
+        ),
+        (
+            "contract_basis_probe_v1.bin",
+            include_bytes!("../../../tests/fixtures/contract_basis_probe_v1.bin"),
+        ),
+        (
+            "contract_basis_probe_v2.bin",
+            include_bytes!("../../../tests/fixtures/contract_basis_probe_v2.bin"),
         ),
     ];
     let tombstones = superseded_registry_digests();
@@ -634,5 +642,59 @@ fn agent_contract_basis_v1_emitted_json_validates_against_draft_2020_12_schema_v
         );
     }
     let _ = std::fs::remove_dir(&tmp_dir);
+    Ok(())
+}
+
+#[test]
+fn agent_contract_basis_v1_fresh_eyes_hardening_regressions() -> TestResult {
+    // 1. Direct ContractBasis::validate() MUST enforce exact schema identifier, nightly, and
+    //    control/bidi invariants (not merely non-empty whitespace).
+    for mutate in [
+        (|b: &mut ContractBasis| b.producer_release_id = "-leading-hyphen".to_owned())
+            as fn(&mut ContractBasis),
+        |b| b.ontology_generation_id = "ontology with spaces".to_owned(),
+        |b| b.producer_release_id = "fss:rel\u{202E}spoof".to_owned(),
+        |b| b.accepted_nightly = Some(String::new()),
+        |b| b.accepted_nightly = Some("nightly\u{200B}hidden".to_owned()),
+        |b| b.accepted_nightly = Some("n".repeat(MAX_ACCEPTED_NIGHTLY_LEN + 1)),
+        |b| b.semantic_protocol = String::new(),
+        |b| b.semantic_protocol = "fss/1\u{202E}".to_owned(),
+    ] {
+        let mut basis = reference_contract_basis();
+        mutate(&mut basis);
+        assert_eq!(basis.validate(), Err(ContractError::InvalidIdentifier));
+    }
+
+    // 2. Direct check_compatibility() MUST refuse malformed candidate.accepted_nightly even when
+    //    server expected.accepted_nightly is None (never returns CompatibleWithNotes).
+    let server = reference_contract_basis();
+    for bad_nightly in ["", "nightly with space", "nightly\u{202E}spoof"] {
+        let mut candidate = server.clone();
+        candidate.accepted_nightly = Some(bad_nightly.to_owned());
+        assert!(
+            matches!(
+                check_compatibility(&server, &candidate),
+                CompatibilityResult::Incompatible(ContractBasisRefusal::IncompatibleNightly { .. })
+            ),
+            "malformed accepted_nightly '{bad_nightly}' must be refused"
+        );
+    }
+
+    // 3. Direct check_compatibility() MUST refuse malformed ontology or non-fss/1 protocol even
+    //    when expected == candidate.
+    let mut bad_ont = server.clone();
+    bad_ont.ontology_generation_id = "-bad-ontology".to_owned();
+    assert!(matches!(
+        check_compatibility(&bad_ont, &bad_ont),
+        CompatibilityResult::Incompatible(ContractBasisRefusal::IncompatibleOntology { .. })
+    ));
+
+    let mut bad_proto = server;
+    bad_proto.semantic_protocol = "fss/99".to_owned();
+    assert!(matches!(
+        check_compatibility(&bad_proto, &bad_proto),
+        CompatibilityResult::Incompatible(ContractBasisRefusal::IncompatibleProtocol { .. })
+    ));
+
     Ok(())
 }

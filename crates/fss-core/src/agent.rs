@@ -125,10 +125,15 @@ impl ContractBasis {
 
     /// Validates that required identity invariants are satisfied.
     pub fn validate(&self) -> Result<(), ContractError> {
-        if self.producer_release_id.trim().is_empty()
-            || self.ontology_generation_id.trim().is_empty()
-            || !crate::hydration::valid_text(&self.producer_release_id)
-            || !crate::hydration::valid_text(&self.ontology_generation_id)
+        if self.semantic_protocol.is_empty()
+            || self.semantic_protocol.len() > crate::contract_basis::MAX_IDENTIFIER_LEN
+            || crate::contract_basis::has_forbidden_char(&self.semantic_protocol)
+            || !crate::contract_basis::valid_basis_identifier(&self.producer_release_id)
+            || !crate::contract_basis::valid_basis_identifier(&self.ontology_generation_id)
+            || self
+                .accepted_nightly
+                .as_deref()
+                .is_some_and(|nightly| !crate::contract_basis::valid_accepted_nightly(nightly))
         {
             return Err(ContractError::InvalidIdentifier);
         }

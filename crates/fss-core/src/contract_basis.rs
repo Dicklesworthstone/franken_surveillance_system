@@ -1015,16 +1015,24 @@ pub fn check_compatibility(
     expected: &ContractBasis,
     candidate: &ContractBasis,
 ) -> CompatibilityResult {
-    // 1. Semantic protocol must match exactly ("fss/1")
-    if candidate.semantic_protocol != expected.semantic_protocol {
+    // 1. Semantic protocol must be canonical ("fss/1") and match expected exactly
+    if candidate.semantic_protocol != CANONICAL_SEMANTIC_PROTOCOL
+        || candidate.semantic_protocol != expected.semantic_protocol
+    {
         return CompatibilityResult::Incompatible(ContractBasisRefusal::IncompatibleProtocol {
-            expected: expected.semantic_protocol.clone(),
+            expected: if expected.semantic_protocol == CANONICAL_SEMANTIC_PROTOCOL {
+                expected.semantic_protocol.clone()
+            } else {
+                CANONICAL_SEMANTIC_PROTOCOL.to_owned()
+            },
             actual: candidate.semantic_protocol.clone(),
         });
     }
 
-    // 2. Ontology generation must match
-    if candidate.ontology_generation_id != expected.ontology_generation_id {
+    // 2. Ontology generation must be syntactically valid and match
+    if !valid_basis_identifier(&candidate.ontology_generation_id)
+        || candidate.ontology_generation_id != expected.ontology_generation_id
+    {
         return CompatibilityResult::Incompatible(ContractBasisRefusal::IncompatibleOntology {
             expected: expected.ontology_generation_id.clone(),
             actual: candidate.ontology_generation_id.clone(),
@@ -1094,8 +1102,19 @@ pub fn check_compatibility(
         });
     }
 
-    // 10. Check nightly compatibility: when the server pins an accepted nightly, a client
-    //     omitting `accepted_nightly` MUST NOT bypass the requirement (F3).
+    // 10. Check nightly syntax and compatibility: malformed candidate nightly is never accepted,
+    //     and when the server pins an accepted nightly, omitting it MUST NOT bypass (F3).
+    if let Some(candidate_nightly) = &candidate.accepted_nightly
+        && !valid_accepted_nightly(candidate_nightly)
+    {
+        return CompatibilityResult::Incompatible(ContractBasisRefusal::IncompatibleNightly {
+            required: expected
+                .accepted_nightly
+                .clone()
+                .unwrap_or_else(|| "valid-nightly-identifier".to_owned()),
+            actual: Some(candidate_nightly.clone()),
+        });
+    }
     match (&expected.accepted_nightly, &candidate.accepted_nightly) {
         (Some(expected_nightly), Some(candidate_nightly))
             if expected_nightly != candidate_nightly =>
