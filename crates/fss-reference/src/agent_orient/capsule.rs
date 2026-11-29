@@ -115,6 +115,9 @@ pub(super) fn compile_capsule(
         proof_roots.insert(snapshot.ledger_root);
         snapshot.ledger_root
     };
+    let has_canonical_obligations = snapshot
+        .family_counts
+        .contains_key(fss_projection_store::FAMILY_OBLIGATION);
     // Facts derived from published events cite the record root of the last event-bearing batch,
     // and the unobserved-activity residual cites the last batch that retained source evidence or
     // coverage: each root chains every earlier record it rests on and stays put when an unrelated
@@ -198,7 +201,20 @@ pub(super) fn compile_capsule(
         )?,
         cell(KnowledgeCellParams {
             claim_id: CLAIM_EFFECT_JOURNAL.to_owned(),
-            statement: if snapshot.effect_journal_present {
+            statement: if has_canonical_obligations && snapshot.effect_journal_present {
+                format!(
+                    "Committed authority and effect history record {} and {} ({} open).",
+                    plural(snapshot.operations.len(), "operation", "operations"),
+                    plural(snapshot.obligations.len(), "obligation", "obligations"),
+                    snapshot.open_obligations().len()
+                )
+            } else if has_canonical_obligations {
+                format!(
+                    "Authority history retains {} ({} open). Effect journal unavailable; additional effects and obligations remain unknown.",
+                    plural(snapshot.obligations.len(), "obligation", "obligations"),
+                    snapshot.open_obligations().len()
+                )
+            } else if snapshot.effect_journal_present {
                 format!(
                     "The durable effect journal holds {} and {} ({} open).",
                     plural(snapshot.operations.len(), "operation", "operations"),
@@ -218,7 +234,11 @@ pub(super) fn compile_capsule(
             },
             provenance: ProvenanceClass::Derived,
             hypothesis: None,
-            evidence: if snapshot.effect_journal_present {
+            evidence: if has_canonical_obligations && snapshot.effect_journal_present {
+                vec![ledger_evidence, snapshot.effect_journal_digest]
+            } else if has_canonical_obligations {
+                vec![ledger_evidence]
+            } else if snapshot.effect_journal_present {
                 vec![snapshot.effect_journal_digest]
             } else {
                 Vec::new()
@@ -316,7 +336,11 @@ pub(super) fn compile_capsule(
         nominal.insert(CLAIM_EFFECT_JOURNAL.to_owned());
     } else {
         if !heartbeat {
-            unknown.push("Prior effects and outstanding obligations cannot be determined without their durable journal.".to_owned());
+            unknown.push(if has_canonical_obligations {
+                "Additional effects and obligations beyond the retained authority records cannot be determined without their durable effect journal.".to_owned()
+            } else {
+                "Prior effects and outstanding obligations cannot be determined without their durable journal.".to_owned()
+            });
             at_risk.push("Durable effect history is unavailable; restore or reconcile that history before preparing or resending effects.".to_owned());
         }
         degradation.push("The effect journal is unavailable at this anchor; empty operation lists are not evidence of no prior effects.".to_owned());

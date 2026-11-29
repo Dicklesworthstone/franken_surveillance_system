@@ -223,7 +223,8 @@ pub struct DeploymentSnapshot {
     pub effect_journal_root: ContentDigest,
     /// Whether the effect journal file ends with an incomplete or foreign tail, as read now.
     pub effect_tail_uncommitted: bool,
-    /// Durable obligations in journal order.
+    /// Canonical-ledger and effect-journal obligations in stable obligation-ID order.
+    /// Exact mirrors deduplicate; conflicting committed records refuse the snapshot.
     pub obligations: Vec<Obligation>,
     /// Durable operation receipts in journal order.
     pub operations: Vec<OperationReceipt>,

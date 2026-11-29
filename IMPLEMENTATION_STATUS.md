@@ -5,6 +5,33 @@
 **Current change qualification:** each dated section below states its exact verification boundary. Native passes for one component do not qualify other changes, and prior receipts do not qualify new bytes.
 **Release authority:** repository-owned local qualification (`scripts/qualify.sh`) and retained DSR receipts, not hosted CI
 
+## Canonical repair debt reaches agent deployment views — 2026-11-28
+
+Cold deployment reads now merge canonical obligation records with the requested
+effect-journal prefix. Existing orientation, status, attention and explanation
+views can therefore expose storage repair debt after restart. Historical reads
+use only their requested committed prefixes; missing effect history preserves
+known canonical debt while leaving additional effects and obligations unknown.
+
+Every obligation revision is rehashed and decoded under the existing cancellation
+and metadata allowance, with additional finite identity, revision and byte bounds.
+Object, obligation, operation and terminal-predicate bindings cannot change across
+generations. Exact mirrors deduplicate; conflicting histories, unavailable payloads,
+terminal-state changes or replacement terminal proofs explicitly refuse the read.
+Native FSPP and legacy obligation encodings are supported without a new transport
+or receipt vocabulary.
+
+**Verification boundary:** six reader regressions are authored against real
+committed deployment histories. Independent source/API review, pinned nightly
+format checks for the six bridge files and three new daemon files, and changed
+range checks passed. Native integration tests have not run: earlier pinned builds
+were SIGKILLed in unchanged dependencies, and the recovered host's daemon check
+was deliberately stopped while unchanged `asupersync` consumed most available
+memory. A separate unchanged `fss-core` build passed, but does not qualify these
+features. Full feature and release qualification remain pending.
+See [storage integrity obligations](docs/STORAGE_INTEGRITY_OBLIGATIONS.md).
+
+
 ## H2/H3 enforce admitted sessions and actual descriptor pins — 2026-11-28
 
 The bounded analytic and visual hydration paths now admit every supplied session
@@ -47,9 +74,12 @@ catalog revalidation also detects tombstones added during processing.
 
 **Verification boundary:** the narrow fix and one new repeated-frame/no-mutation
 regression passed independent source/API review and exact blob/manifest checks.
-The regression and pinned formatting have not run since the execution host
-outage; no native or release qualification is claimed. The independently published
-native hydration feature and its current receipt encodings are preserved.
+Pinned nightly syntax parsing subsequently passed for the three changed native
+files. The regression first asserts successful hydration of both frame positions,
+then verifies deletion refusals without storage mutation. Native test execution and
+format compliance remain unverified; no native or release qualification is claimed.
+The independently published native hydration feature and its current receipt
+encodings are preserved.
 See [native visual hydration](docs/NATIVE_VISUAL_HYDRATION.md).
 
 ## Scrub failures retain canonical repair obligations — 2026-11-28
@@ -70,11 +100,12 @@ with unverified newly sealed packs remains Running rather than Completed.
 
 **Verification boundary:** independent source/API review and exact blob/manifest
 hash checks completed. Five repair-debt regressions and one live-sealing IPC
-regression are authored against real storage. The execution host became
-unavailable after pinned Cargo attempts were killed in unchanged dependencies;
-these tests and pinned formatting have not run. Existing maintenance errors remain
-errors after diagnosis, and this change does not implement automatic repair,
-global retention quarantine or physical-media qualification.
+regression are authored against real storage. Pinned nightly format checks now
+pass for the three new daemon files. Native tests remain unrun after pinned Cargo
+attempts were killed in unchanged dependencies and the recovered host's next
+daemon check was stopped to avoid another memory outage. Existing maintenance
+errors remain errors after diagnosis, and this change does not implement automatic
+repair, global retention quarantine or physical-media qualification.
 See [storage integrity obligations](docs/STORAGE_INTEGRITY_OBLIGATIONS.md).
 
 ## Native recorded footage supports privacy-screened H3 viewing — 2026-11-28

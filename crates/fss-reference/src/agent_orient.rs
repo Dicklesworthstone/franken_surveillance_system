@@ -58,6 +58,7 @@ use crate::deployment_session::trauma_guard::AntiPatternWarning;
 #[cfg(test)]
 use crate::doctor::DoctorVerdict;
 
+mod canonical_obligations;
 mod capsule;
 mod constants;
 pub mod coverage;

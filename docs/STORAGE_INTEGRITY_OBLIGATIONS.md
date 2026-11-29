@@ -62,6 +62,30 @@ Canonical repair debt survives normal restart and projection rebuild. Full
 recovery still requires readable canonical history; recording a diagnosis cannot
 repair an already unreadable ledger or replace unavailable storage hardware.
 
+## Cold orientation and historical reads
+
+The deployment snapshot reader merges canonical `FAMILY_OBLIGATION` records with
+the obligations in the requested effect-journal prefix. This makes repair debt
+available to existing orientation, status and attention views after a cold read,
+including when no effect journal was present at the requested position. Missing
+effect history remains explicit uncertainty about additional debt.
+
+Only the requested authority-ledger prefix participates. Both native `FSPP`
+obligation payloads and the legacy core encoding are rehashed and decoded. Every
+revision preserves the canonical object, obligation, operation and terminal
+predicate bindings. Exact terminal repeats are allowed; reopening a terminal
+record or replacing its proof refuses the snapshot. Distinct canonical owners of
+one obligation, or differing obligation facts across the two requested journal
+prefixes, also refuse rather than inventing a precedence rule. Exact mirrors
+deduplicate in stable obligation-ID order.
+
+The reader admits at most 16,384 canonical obligation identities, 65,536 revisions,
+4 KiB per payload and 64 MiB of obligation metadata in total, in addition to the
+caller's existing object, cancellation and metadata-read limits. Exceeding a bound
+or losing a required historical payload refuses the read; it never produces a
+truncated list that could hide repair debt. These reads require diagnosis metadata,
+not the damaged source media.
+
 ## Regression coverage and execution status
 
 Five new storage contracts cover stable identity, durable debt and deduplication,
@@ -70,13 +94,22 @@ publication failure preserving Failed IPC, and heavy corruption exceeding one
 combiner proposal. A separate live-sealing regression exercises the actual
 scrubber-to-IPC status boundary.
 
-Source/API review and exact integrity hashes completed. Pinned native builds were
-SIGKILLed in unchanged fss-core/asupersync and the execution host then became
-unavailable. The new tests and pinned formatting remain unexecuted:
+Source/API review and exact integrity hashes completed. Pinned nightly format
+checks passed for the three new daemon files and six reader files. Native builds
+were SIGKILLed in unchanged fss-core/asupersync; after the host recovered, another
+daemon check was stopped while unchanged asupersync exhausted available memory.
+A separate unchanged fss-core build passed, but does not qualify these features.
+The following new regression suites remain unexecuted:
 
 ```sh
 cargo +nightly-2026-08-31 test --locked --offline -p fss-daemon --lib storage::integrity::tests
 cargo +nightly-2026-08-31 test --locked --offline -p fss-daemon --lib storage_types::scrub_tests
+cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --lib agent_orient::canonical_obligations::tests
 ```
+
+Six reader contracts additionally cover cold orientation, exact historical and
+terminal states, absent effect journals, duplicate/conflicting histories,
+canonical ownership changes, corrupt payload/read bounds and terminal-proof
+conservation. Native execution of these reader contracts is still pending.
 
 Repository-owned `scripts/qualify.sh` remains the broader qualification authority.

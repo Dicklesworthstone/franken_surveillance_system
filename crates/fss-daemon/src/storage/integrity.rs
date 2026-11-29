@@ -13,8 +13,8 @@ use fss_core::{
 };
 use fss_pack::{PACK_KIND_METADATA, PackScrubReport, ScrubFinding};
 use fss_projection_store::{
-    CommitProposal, DEFAULT_MAX_DELTAS_PER_BATCH, DEFAULT_MAX_OBJECTS_PER_BATCH,
-    FAMILY_OBLIGATION, ObligationPayload, OwnedPackObject, ProjectionRecordPayload, ProjectionStore,
+    CommitProposal, DEFAULT_MAX_DELTAS_PER_BATCH, DEFAULT_MAX_OBJECTS_PER_BATCH, FAMILY_OBLIGATION,
+    ObligationPayload, OwnedPackObject, ProjectionRecordPayload, ProjectionStore,
 };
 use fss_runtime::authority::AuthorityCx;
 
@@ -73,8 +73,9 @@ impl StorageEngine {
                     || existing.terminal_predicate != terminal_predicate
                 {
                     return Err(DaemonError::InvalidConfig {
-                        detail: "storage repair obligation identity conflicts with canonical history"
-                            .to_owned(),
+                        detail:
+                            "storage repair obligation identity conflicts with canonical history"
+                                .to_owned(),
                     });
                 }
                 continue;
@@ -128,15 +129,26 @@ impl StorageEngine {
             generations.push((object_id, new_generation));
             if deltas.len() >= max_findings {
                 published += self.publish_scrub_obligation_batch(
-                    report.report_digest, chunk_seq, &mut objects, &mut deltas, &mut generations,
-                    cx, tree,
+                    report.report_digest,
+                    chunk_seq,
+                    &mut objects,
+                    &mut deltas,
+                    &mut generations,
+                    cx,
+                    tree,
                 )?;
                 seq = None;
             }
         }
         if let Some(seq) = seq {
             published += self.publish_scrub_obligation_batch(
-                report.report_digest, seq, &mut objects, &mut deltas, &mut generations, cx, tree,
+                report.report_digest,
+                seq,
+                &mut objects,
+                &mut deltas,
+                &mut generations,
+                cx,
+                tree,
             )?;
         }
         Ok(published)
@@ -202,10 +214,9 @@ fn finding_identity(
 }
 
 fn repair_predicate(finding: &ScrubFinding) -> String {
-    let object = finding.digest.map_or_else(
-        || "unattributed".to_owned(),
-        |digest| digest.to_text(),
-    );
+    let object = finding
+        .digest
+        .map_or_else(|| "unattributed".to_owned(), |digest| digest.to_text());
     format!(
         "Commit proof of verified repair or explicit irrecoverable custody disposition for sealed pack {}:{} at offset {} (failure_kind={}, object={object}).",
         finding.pack_id.epoch,

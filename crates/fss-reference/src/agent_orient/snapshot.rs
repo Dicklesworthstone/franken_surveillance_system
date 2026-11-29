@@ -486,6 +486,24 @@ impl DeploymentHistory {
             |digest, max| reader.read_object(objects, digest, max),
         )?;
 
+        // Canonical repair debt is independent of the effect journal. Use only this requested
+        // ledger prefix, retaining its exact latest lifecycle state and rejecting conflicts
+        // with the separately requested effect-journal prefix. Read no damaged source bytes.
+        let obligations = super::canonical_obligations::read_and_merge(
+            batches,
+            obligations,
+            limits.max_object_bytes,
+            |digest, maximum| {
+                if deletions.object(digest).is_some() {
+                    return Err(DeploymentReadError::Unreadable {
+                        reason: "canonical obligation payload was deleted; its lifecycle state is unavailable"
+                            .to_owned(),
+                    });
+                }
+                reader.read_object(objects, digest, maximum)
+            },
+        )?;
+
         let has_v2_fspp_liveness = batches.iter().any(|batch| {
             batch.deltas.iter().any(|delta| {
                 delta.family == crate::discovery::retained_liveness::FAMILY_SENSOR_LIVENESS

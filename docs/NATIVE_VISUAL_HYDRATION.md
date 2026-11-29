@@ -124,8 +124,10 @@ are both refused.
 
 The existing final catalog-byte observation includes the tombstone log, so a
 deletion appended during processing still invalidates the result. The new
-regression covers a pre-existing logical-frame tombstone and verifies that both
-read refusals leave storage unchanged. It has received independent source/API
-review; native execution and pinned formatting remain pending after the host
-outage. This check changes no receipt encoding or accepted codec profile.
+regression first verifies successful hydration of both positions, then covers a
+logical-frame tombstone and verifies that both read refusals leave storage
+unchanged. It has received independent source/API review and pinned nightly syntax
+parsing for the three changed native files. Native test execution and format
+compliance remain unverified after dependency builds exhausted host memory.
+This check changes no receipt encoding or accepted codec profile.
 
