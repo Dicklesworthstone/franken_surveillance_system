@@ -16,6 +16,8 @@ use super::{
 
 const DOMAIN: &str = "fss.runtime_effect_pin_keeper.v1";
 const MAX_RECORD_BYTES: usize = 256;
+/// Bootstrap record plus up to [`MAX_EFFECT_HISTORY_RECORDS`] retained pins.
+const MAX_KEEPER_RECORDS: usize = MAX_EFFECT_HISTORY_RECORDS + 1;
 
 fn valid_digest(digest: ContentDigest) -> bool {
     digest.algorithm() == DigestAlgorithm::Sha256
@@ -146,7 +148,7 @@ impl JournalPinRetainer {
             || !valid_digest(minimum.root)
             || !store.contains(minimum)
             || store.records().is_empty()
-            || store.records().len() > MAX_EFFECT_HISTORY_RECORDS
+            || store.records().len() > MAX_KEEPER_RECORDS
         {
             return Err(EffectPersistenceError::PinMismatch);
         }
@@ -241,6 +243,15 @@ impl EffectPinRetainer for JournalPinRetainer {
         if self.poisoned {
             return Err(EffectPersistenceError::Poisoned);
         }
+        if self
+            .store
+            .records()
+            .len()
+            .checked_add(additional_pins)
+            .is_none_or(|total| total > MAX_KEEPER_RECORDS)
+        {
+            return Err(EffectPersistenceError::Capacity);
+        }
         self.store
             .reserve_capacity(additional_pins, MAX_RECORD_BYTES)
     }
@@ -265,7 +276,7 @@ impl EffectPinRetainer for JournalPinRetainer {
             return Err(EffectPersistenceError::PinMismatch);
         }
         let bytes = encode(self.scope, Some(next))?;
-        self.store.reserve_capacity(1, MAX_RECORD_BYTES)?;
+        self.reserve_capacity(1)?;
         let result = self.store.append(Some(self.anchor), &bytes);
         match result {
             Ok(anchor)

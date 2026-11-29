@@ -1397,7 +1397,6 @@ impl ServiceDaemonController {
         auth: &ServiceCommandAuthority,
         schedule: &DrainSchedule,
     ) -> Result<ServiceLifecycleReceipt, ServiceLifecycleError> {
-        self.check_clock(auth.now_ns)?;
         require_grant(
             auth,
             RuntimeGrant::AgentCancel,
@@ -1420,6 +1419,7 @@ impl ServiceDaemonController {
         if let Some(replayed) = self.check_idempotency(&auth.idempotency_key, &req_fp)? {
             return Ok(replayed);
         }
+        self.check_clock(auth.now_ns)?;
 
         if !matches!(
             self.state,
@@ -1577,11 +1577,21 @@ impl ServiceDaemonController {
                 });
             }
 
-            self.leases.release(&active.lease_id).map_err(|e| {
-                ServiceLifecycleError::LeaseConflict {
-                    detail: e.to_string(),
+            match self.leases.get(&active.lease_id) {
+                Some(lease) if lease.state == crate::lease::LeaseState::Active => {
+                    self.leases.release(&active.lease_id).map_err(|e| {
+                        ServiceLifecycleError::LeaseConflict {
+                            detail: e.to_string(),
+                        }
+                    })?;
                 }
-            })?;
+                Some(_) => {}
+                None => {
+                    return Err(ServiceLifecycleError::LeaseConflict {
+                        detail: format!("unknown active lease '{}'", active.lease_id),
+                    });
+                }
+            }
 
             let qp_hex = format_digest_hex(root_proof.proof_digest);
             self.state = ServiceState::InstalledStopped;
@@ -1639,12 +1649,22 @@ impl ServiceDaemonController {
                     detail: e.to_string(),
                 })?;
 
-            // Immediately revoke the lease fence so any zombie worker is permanently fenced out!
-            self.leases.revoke(&active.lease_id).map_err(|e| {
-                ServiceLifecycleError::LeaseConflict {
-                    detail: e.to_string(),
+            // Immediately revoke the lease fence if still active so any zombie worker is permanently fenced out!
+            match self.leases.get(&active.lease_id) {
+                Some(lease) if lease.state == crate::lease::LeaseState::Active => {
+                    self.leases.revoke(&active.lease_id).map_err(|e| {
+                        ServiceLifecycleError::LeaseConflict {
+                            detail: e.to_string(),
+                        }
+                    })?;
                 }
-            })?;
+                Some(_) => {}
+                None => {
+                    return Err(ServiceLifecycleError::LeaseConflict {
+                        detail: format!("unknown active lease '{}'", active.lease_id),
+                    });
+                }
+            }
 
             self.crashed_lease_id = Some(active.lease_id.clone());
             self.crashed_fence = Some(active.lease_fence);
@@ -1683,7 +1703,6 @@ impl ServiceDaemonController {
         auth: &ServiceCommandAuthority,
         schedule: &DrainSchedule,
     ) -> Result<ServiceLifecycleReceipt, ServiceLifecycleError> {
-        self.check_clock(auth.now_ns)?;
         require_grant(
             auth,
             RuntimeGrant::AgentCancel,
@@ -1711,6 +1730,7 @@ impl ServiceDaemonController {
         if let Some(replayed) = self.check_idempotency(&auth.idempotency_key, &req_fp)? {
             return Ok(replayed);
         }
+        self.check_clock(auth.now_ns)?;
 
         if !matches!(
             self.state,
@@ -2153,7 +2173,6 @@ impl ServiceDaemonController {
         auth: &ServiceCommandAuthority,
         new_spec: ServiceInstallSpec,
     ) -> Result<(ServiceLifecycleReceipt, RenderedPlatformUnit), ServiceLifecycleError> {
-        self.check_clock(auth.now_ns)?;
         require_grant(
             auth,
             RuntimeGrant::RepairPrepare,
@@ -2174,13 +2193,6 @@ impl ServiceDaemonController {
                     "migration cannot rename stable instance_id '{}' to '{}'",
                     current.instance_id, new_spec.instance_id
                 ),
-            });
-        }
-        if new_spec.config_generation <= current.config_generation {
-            return Err(ServiceLifecycleError::GenerationMismatch {
-                expected: current.config_generation.saturating_add(1),
-                presented: new_spec.config_generation,
-                guidance: "config migration requires strictly increasing immutable config_generation; rollbacks must mint a new forward generation".to_owned(),
             });
         }
         if auth.expected_config_generation != new_spec.config_generation {
@@ -2215,6 +2227,15 @@ impl ServiceDaemonController {
                 }
             })?;
             return Ok((replayed, unit));
+        }
+        self.check_clock(auth.now_ns)?;
+
+        if new_spec.config_generation <= current.config_generation {
+            return Err(ServiceLifecycleError::GenerationMismatch {
+                expected: current.config_generation.saturating_add(1),
+                presented: new_spec.config_generation,
+                guidance: "config migration requires strictly increasing immutable config_generation; rollbacks must mint a new forward generation".to_owned(),
+            });
         }
 
         if self.state != ServiceState::InstalledStopped {
