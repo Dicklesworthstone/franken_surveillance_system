@@ -86,18 +86,22 @@ pub fn is_registered_public_option_with_value(opt_name: &str, val: &str) -> bool
 /// For any unknown option containing '=', redacts the value part unconditionally.
 #[must_use]
 pub fn redact_argument(input: &str) -> String {
+    redact_argument_bounded(input, DEFAULT_BOUND_LEN)
+}
+
+fn redact_argument_bounded(input: &str, max_len: usize) -> String {
     let sanitized = redact_sensitive_prefixes(input);
     if sanitized != input {
-        return sanitize_and_truncate(&sanitized, DEFAULT_BOUND_LEN);
+        return sanitize_and_truncate(&sanitized, max_len);
     }
     if (input.starts_with("--") || input.starts_with('-'))
         && let Some((opt_name, val)) = input.split_once('=')
         && !is_registered_public_option_with_value(opt_name, val)
     {
         let redacted_opt = format!("{opt_name}=[redacted]");
-        return sanitize_and_truncate(&redacted_opt, DEFAULT_BOUND_LEN);
+        return sanitize_and_truncate(&redacted_opt, max_len);
     }
-    sanitize_and_truncate(&sanitized, DEFAULT_BOUND_LEN)
+    sanitize_and_truncate(&sanitized, max_len)
 }
 
 fn is_uri_scheme_byte(b: u8) -> bool {
@@ -371,6 +375,24 @@ pub fn safe_os_repr(bytes: &[u8], max_len: usize) -> String {
     out
 }
 
+/// Renders a safe representation of arbitrary UTF-16 code units (for example Windows `OsString`
+/// arguments containing unpaired surrogates), redacting embedded credentials and sensitive
+/// options BEFORE applying the `max_len` truncation bound.
+#[must_use]
+pub fn safe_utf16_repr(wide: &[u16], max_len: usize) -> String {
+    use std::fmt::Write as _;
+
+    let mut escaped = String::with_capacity(wide.len());
+    for &unit in wide {
+        if (0x20..=0x7E).contains(&unit) && unit != b'\\' as u16 && unit != b'"' as u16 {
+            escaped.push(unit as u8 as char);
+        } else {
+            let _ = write!(escaped, "\\u{{{unit:04x}}}");
+        }
+    }
+    redact_argument_bounded(&escaped, max_len)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -491,5 +513,51 @@ mod tests {
         let authz_repr = safe_os_repr(authz_bytes, 64);
         assert!(!authz_repr.contains("dXNlcjpwYXNz"));
         assert_eq!(authz_repr, "--authorization=[REDACTED]");
+    }
+
+    #[test]
+    fn utf16_repr_redacts_before_truncating_long_credentials_and_surrogates() {
+        // Long RTSP URI (> 32 UTF-16 code units before '@') with unpaired surrogate in password:
+        // redaction MUST run before max_len truncation so the password prefix never leaks.
+        let mut rtsp_wide: Vec<u16> = "rtsp://admin:VeryLongCamSecretPassword99999999"
+            .encode_utf16()
+            .collect();
+        rtsp_wide.push(0xD800); // unpaired high surrogate
+        rtsp_wide.extend("@192.168.1.50:554/live".encode_utf16());
+        let rtsp_repr = safe_utf16_repr(&rtsp_wide, 32);
+        assert!(!rtsp_repr.contains("VeryLongCamSecret"));
+        assert!(!rtsp_repr.contains("admin"));
+        assert!(rtsp_repr.starts_with("rtsp://[REDACTED]@"));
+
+        let mut pw_wide: Vec<u16> = "--password=TopSecretValue1234567890"
+            .encode_utf16()
+            .collect();
+        pw_wide.push(0xDC00);
+        let pw_repr = safe_utf16_repr(&pw_wide, 32);
+        assert!(!pw_repr.contains("TopSecretValue"));
+        assert_eq!(pw_repr, "--password=[REDACTED]");
+
+        let mut unknown_secret_wide: Vec<u16> = "--custom-secret=HiddenValue9999999999"
+            .encode_utf16()
+            .collect();
+        unknown_secret_wide.push(0xD801);
+        let secret_flag_repr = safe_utf16_repr(&unknown_secret_wide, 32);
+        assert!(!secret_flag_repr.contains("HiddenValue"));
+        assert_eq!(secret_flag_repr, "--custom-secret=[REDACTED]");
+
+        let mut unknown_flag_wide: Vec<u16> = "--custom-flag=HiddenValue9999999999"
+            .encode_utf16()
+            .collect();
+        unknown_flag_wide.push(0xD802);
+        let flag_repr = safe_utf16_repr(&unknown_flag_wide, 32);
+        assert!(!flag_repr.contains("HiddenValue"));
+        assert_eq!(flag_repr, "--custom-flag=[redacted]");
+
+        let mut benign_wide: Vec<u16> = "prefix_text_".encode_utf16().collect();
+        benign_wide.push(0xD800);
+        benign_wide.extend("_012345678901234567890123456789".encode_utf16());
+        let benign_repr = safe_utf16_repr(&benign_wide, 32);
+        assert!(benign_repr.contains("\\u{d800}"));
+        assert!(benign_repr.ends_with("...[truncated]"));
     }
 }

@@ -99,26 +99,11 @@ where
                 let (byte_length, redacted_repr) = {
                     use std::os::windows::ffi::OsStrExt;
                     let wide: Vec<u16> = os_arg.encode_wide().collect();
-                    let byte_length = wide.len() * 2;
+                    let byte_length = wide.len().saturating_mul(2);
                     if is_sensitive_value {
                         (byte_length, "[redacted]".to_owned())
                     } else {
-                        let mut repr = String::new();
-                        for &unit in wide.iter().take(32) {
-                            if (0x20..=0x7E).contains(&unit)
-                                && unit != b'\\' as u16
-                                && unit != b'"' as u16
-                            {
-                                repr.push(unit as u8 as char);
-                            } else {
-                                use std::fmt::Write;
-                                let _ = write!(repr, "\\u{{{unit:04x}}}");
-                            }
-                        }
-                        if wide.len() > 32 {
-                            repr.push_str("...[truncated]");
-                        }
-                        (byte_length, redact_argument(&repr))
+                        (byte_length, crate::redact::safe_utf16_repr(&wide, 32))
                     }
                 };
                 #[cfg(all(not(unix), not(windows)))]
@@ -127,7 +112,7 @@ where
                     if is_sensitive_value {
                         (lossy.len(), "[redacted]".to_owned())
                     } else {
-                        (lossy.len(), redact_argument(&lossy))
+                        (lossy.len(), crate::redact::redact_argument(&lossy))
                     }
                 };
 

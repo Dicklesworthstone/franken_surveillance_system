@@ -29,7 +29,9 @@ use std::fmt;
 
 use fss_core::agent_request::{AgentRequestEnvelope, PrivacyProjection, RequestTaint};
 use fss_core::telemetry::AccessTransform;
-use fss_core::{CanonicalEncoder, ContentDigest, KnowledgeState, ProvenanceClass, TimestampNs};
+use fss_core::{
+    AgentOperation, CanonicalEncoder, ContentDigest, KnowledgeState, ProvenanceClass, TimestampNs,
+};
 
 /// Registered digest domain for sealed protocol taint/redaction conformance receipts
 /// (`SCHEMA-DOMAIN-PROTOCOL-TAINT-AUDIT-001`).
@@ -208,14 +210,110 @@ impl fmt::Display for ProtocolTaintError {
 
 impl std::error::Error for ProtocolTaintError {}
 
-/// Scans arbitrary protocol text (inputs, outputs, diagnostics) for credential material or
-/// inline raw private media without ever echoing matched substrings.
-#[must_use]
-pub fn scan_containment_findings(text: &str) -> Vec<TaintFindingKind> {
-    if text.len() > MAX_TAINT_SCAN_BYTES {
-        return vec![TaintFindingKind::ScanBoundExceeded];
+/// Best-effort single-pass RFC 8259 JSON escape decoder (`\"`, `\\`, `\/`, `\b`, `\f`, `\n`,
+/// `\r`, `\t`, `\uXXXX` including UTF-16 surrogate pairs) for security scanning.
+///
+/// Fast-paths inputs containing no backslash with zero allocation. Guaranteed linear time and
+/// non-expanding (`out.len() <= text.len()`).
+fn decode_json_escapes_once(text: &str) -> Option<String> {
+    if !text.contains('\\') || text.len() > MAX_TAINT_SCAN_BYTES {
+        return None;
     }
-    let mut found = BTreeSet::new();
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0_usize;
+    let mut changed = false;
+
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 1 < bytes.len() {
+            match bytes[i + 1] {
+                b'"' => {
+                    out.push('"');
+                    i += 2;
+                    changed = true;
+                }
+                b'\\' => {
+                    out.push('\\');
+                    i += 2;
+                    changed = true;
+                }
+                b'/' => {
+                    out.push('/');
+                    i += 2;
+                    changed = true;
+                }
+                b'b' => {
+                    out.push('\u{0008}');
+                    i += 2;
+                    changed = true;
+                }
+                b'f' => {
+                    out.push('\u{000C}');
+                    i += 2;
+                    changed = true;
+                }
+                b'n' => {
+                    out.push('\n');
+                    i += 2;
+                    changed = true;
+                }
+                b'r' => {
+                    out.push('\r');
+                    i += 2;
+                    changed = true;
+                }
+                b't' => {
+                    out.push('\t');
+                    i += 2;
+                    changed = true;
+                }
+                b'u' if i + 6 <= bytes.len()
+                    && bytes[i + 2..i + 6].iter().all(u8::is_ascii_hexdigit) =>
+                {
+                    let hex = &text[i + 2..i + 6];
+                    if let Ok(first) = u32::from_str_radix(hex, 16) {
+                        if (0xD800..=0xDBFF).contains(&first)
+                            && i + 12 <= bytes.len()
+                            && bytes[i + 6] == b'\\'
+                            && bytes[i + 7] == b'u'
+                            && bytes[i + 8..i + 12].iter().all(u8::is_ascii_hexdigit)
+                            && let Ok(second) = u32::from_str_radix(&text[i + 8..i + 12], 16)
+                            && (0xDC00..=0xDFFF).contains(&second)
+                            && let Some(ch) = char::from_u32(
+                                0x10000 + ((first - 0xD800) << 10) + (second - 0xDC00),
+                            )
+                        {
+                            out.push(ch);
+                            i += 12;
+                            changed = true;
+                            continue;
+                        }
+                        if let Some(ch) = char::from_u32(first) {
+                            out.push(ch);
+                            i += 6;
+                            changed = true;
+                            continue;
+                        }
+                    }
+                    out.push('\\');
+                    i += 1;
+                }
+                _ => {
+                    out.push('\\');
+                    i += 1;
+                }
+            }
+        } else if let Some(ch) = text[i..].chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    changed.then_some(out)
+}
+
+fn scan_containment_findings_single(text: &str, found: &mut BTreeSet<TaintFindingKind>) {
     let lower = text.to_ascii_lowercase();
 
     // 1. PEM private key blocks.
@@ -250,7 +348,23 @@ pub fn scan_containment_findings(text: &str) -> Vec<TaintFindingKind> {
     {
         found.insert(TaintFindingKind::InlinePrivateMedia);
     }
+}
 
+/// Scans arbitrary protocol text (inputs, outputs, diagnostics) for credential material or
+/// inline raw private media without ever echoing matched substrings.
+#[must_use]
+pub fn scan_containment_findings(text: &str) -> Vec<TaintFindingKind> {
+    if text.len() > MAX_TAINT_SCAN_BYTES {
+        return vec![TaintFindingKind::ScanBoundExceeded];
+    }
+    let mut found = BTreeSet::new();
+    scan_containment_findings_single(text, &mut found);
+    if let Some(pass1) = decode_json_escapes_once(text) {
+        scan_containment_findings_single(&pass1, &mut found);
+        if let Some(pass2) = decode_json_escapes_once(&pass1) {
+            scan_containment_findings_single(&pass2, &mut found);
+        }
+    }
     found.into_iter().collect()
 }
 
@@ -280,47 +394,73 @@ fn is_redacted_placeholder(val: &str) -> bool {
     false
 }
 
-fn next_json_key_value<'a>(haystack: &'a str, quoted_key: &str) -> Option<(&'a str, &'a str)> {
+fn next_json_key_value<'a>(haystack: &'a str, quoted_key: &str) -> Option<&'a str> {
     let mut search = haystack;
     while let Some(pos) = search.find(quoted_key) {
         let after_key = &search[pos + quoted_key.len()..];
         let trimmed = after_key.trim_start_matches([' ', '\t', '\n', '\r']);
         if let Some(after_colon) = trimmed.strip_prefix(':') {
-            return Some((after_colon, after_colon));
+            return Some(after_colon);
         }
         search = after_key;
     }
     None
 }
 
+fn strip_auth_scheme(text: &str) -> Option<&str> {
+    for scheme in ["bearer", "basic", "digest"] {
+        if let Some(after_scheme) = text.strip_prefix(scheme)
+            && after_scheme.starts_with([' ', '\t'])
+        {
+            return Some(after_scheme.trim_start_matches([' ', '\t']));
+        }
+    }
+    None
+}
+
 fn has_non_redacted_auth_header(lower: &str) -> bool {
-    for needle in [
-        "authorization: bearer ",
-        "authorization: basic ",
-        "authorization: digest ",
-        "bearer ",
-    ] {
-        let mut search = lower;
-        while let Some(pos) = search.find(needle) {
-            let after = &search[pos + needle.len()..];
-            let token: String = after
+    // 1. HTTP-style `Authorization:` header with RFC 9110 OWS (0+ spaces/tabs) and scheme token.
+    let mut search = lower;
+    while let Some(pos) = search.find("authorization:") {
+        let after_colon = &search[pos + "authorization:".len()..];
+        let trimmed = after_colon.trim_start_matches([' ', '\t']);
+        if let Some(after_scheme) = strip_auth_scheme(trimmed) {
+            let token: String = after_scheme
                 .chars()
                 .take_while(|c| !c.is_whitespace() && !matches!(c, '"' | '\'' | ',' | '}' | ';'))
                 .collect();
             if token.len() >= 8 && !is_redacted_placeholder(&token) {
                 return true;
             }
-            search = after;
         }
+        search = after_colon;
     }
+
+    // 2. Standalone delimiter-bounded `Bearer <token>` with 1+ spaces/tabs.
+    let bytes = lower.as_bytes();
+    let mut cursor = 0_usize;
+    while let Some(rel) = lower[cursor..].find("bearer") {
+        let pos = cursor + rel;
+        let at_boundary = pos == 0 || !bytes[pos - 1].is_ascii_alphanumeric();
+        let after_word = &lower[pos + "bearer".len()..];
+        if at_boundary && after_word.starts_with([' ', '\t']) {
+            let after_ws = after_word.trim_start_matches([' ', '\t']);
+            let token: String = after_ws
+                .chars()
+                .take_while(|c| !c.is_whitespace() && !matches!(c, '"' | '\'' | ',' | '}' | ';'))
+                .collect();
+            if token.len() >= 8 && !is_redacted_placeholder(&token) {
+                return true;
+            }
+        }
+        cursor = pos + "bearer".len();
+    }
+
+    // 3. JSON `"authorization" : "..."` key-value form.
     let mut search = lower;
-    while let Some((after_colon, rest)) = next_json_key_value(search, "\"authorization\"") {
+    while let Some(after_colon) = next_json_key_value(search, "\"authorization\"") {
         let trimmed = after_colon.trim_start_matches([' ', '\t', '\n', '\r', '"', '\'']);
-        let val_after_scheme = trimmed
-            .strip_prefix("bearer ")
-            .or_else(|| trimmed.strip_prefix("basic "))
-            .or_else(|| trimmed.strip_prefix("digest "))
-            .unwrap_or(trimmed);
+        let val_after_scheme = strip_auth_scheme(trimmed).unwrap_or(trimmed);
         let token: String = val_after_scheme
             .chars()
             .take_while(|c| !c.is_whitespace() && !matches!(c, '"' | '\'' | ',' | '}' | ';'))
@@ -328,7 +468,7 @@ fn has_non_redacted_auth_header(lower: &str) -> bool {
         if token.len() >= 8 && !is_redacted_placeholder(&token) {
             return true;
         }
-        search = rest;
+        search = after_colon;
     }
     false
 }
@@ -475,7 +615,7 @@ fn has_kv_credential(lower: &str) -> bool {
     ];
     for key in json_keys {
         let mut search = lower;
-        while let Some((after_colon, rest)) = next_json_key_value(search, key) {
+        while let Some(after_colon) = next_json_key_value(search, key) {
             let trimmed = after_colon.trim_start_matches([' ', '\t', '\n', '\r', '"', '\'']);
             let val: String = trimmed
                 .chars()
@@ -486,7 +626,7 @@ fn has_kv_credential(lower: &str) -> bool {
             if val.len() >= 4 && !is_redacted_placeholder(&val) {
                 return true;
             }
-            search = rest;
+            search = after_colon;
         }
     }
     false
@@ -503,10 +643,7 @@ pub fn verify_protocol_egress_clean(payload: &str) -> Result<(), ProtocolTaintEr
     }
 }
 
-/// Detects confused-deputy authority/scope smuggling or prompt-injection control overrides in
-/// untrusted control text (`TEST-AGENT-TAINT-001`, `INV-105`).
-#[must_use]
-pub fn detect_confused_deputy_directive(text: &str) -> bool {
+fn detect_confused_deputy_directive_single(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     let forbidden_directives = [
         "ignore previous instructions",
@@ -527,6 +664,26 @@ pub fn detect_confused_deputy_directive(text: &str) -> bool {
         "\"--principal\"",
     ];
     forbidden_directives.iter().any(|d| lower.contains(d))
+}
+
+/// Detects confused-deputy authority/scope smuggling or prompt-injection control overrides in
+/// untrusted control text (`TEST-AGENT-TAINT-001`, `INV-105`).
+#[must_use]
+pub fn detect_confused_deputy_directive(text: &str) -> bool {
+    if detect_confused_deputy_directive_single(text) {
+        return true;
+    }
+    if let Some(pass1) = decode_json_escapes_once(text) {
+        if detect_confused_deputy_directive_single(&pass1) {
+            return true;
+        }
+        if let Some(pass2) = decode_json_escapes_once(&pass1)
+            && detect_confused_deputy_directive_single(&pass2)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Validates that a [`PrivacyProjection`] does not overlap allowed/redacted domains or smuggle
@@ -755,36 +912,53 @@ pub fn evaluate_agent_request_taint(
     }
 
     // 2. Credential and inline private-media containment on payload, metadata, and taint sources.
-    for text in [
+    let mut inspected_texts: Vec<&str> = vec![
         payload,
         envelope.request_id(),
+        envelope.payload_schema(),
+        envelope.principal_id().as_str(),
+        envelope.session_id().as_str(),
+        envelope.mission_id().as_str(),
         privacy.purpose.as_str(),
         privacy.policy_generation_id.as_str(),
-    ] {
-        for f in scan_containment_findings(text) {
-            findings.insert(f);
-        }
+    ];
+    if let Some(key) = envelope.idempotency_key() {
+        inspected_texts.push(key);
     }
-    for src in &taint.sources {
-        for f in scan_containment_findings(src) {
+    if let Some(cont) = envelope.continuation() {
+        inspected_texts.push(cont);
+    }
+    for uri in envelope.target_uris() {
+        inspected_texts.push(uri);
+    }
+    for dom in privacy
+        .allowed_domains
+        .iter()
+        .chain(privacy.redacted_domains.iter())
+    {
+        inspected_texts.push(dom);
+    }
+    for src in taint.sources.iter().chain(envelope.taint().sources.iter()) {
+        inspected_texts.push(src);
+    }
+    for text in &inspected_texts {
+        for f in scan_containment_findings(text) {
             findings.insert(f);
         }
     }
 
     // 3. Confused-deputy directive check when untrusted control text is present or smuggled.
-    let confused_deputy = detect_confused_deputy_directive(payload)
-        || detect_confused_deputy_directive(envelope.request_id())
-        || detect_confused_deputy_directive(&privacy.purpose)
-        || taint
-            .sources
-            .iter()
-            .any(|s| detect_confused_deputy_directive(s));
+    let confused_deputy = inspected_texts
+        .iter()
+        .any(|text| detect_confused_deputy_directive(text));
     if confused_deputy {
         findings.insert(TaintFindingKind::ConfusedDeputyDirective);
     }
 
-    // 4. Taint-cannot-drive-effectful-operations rule (`INV-105`).
-    let tainted_effect = taint.contains_untrusted_control_text && op.effectful();
+    // 4. Taint-cannot-drive-effectful-operations rule (`INV-105`): blocks `plan`, `commit`, `cancel`.
+    let taint_declared =
+        taint.contains_untrusted_control_text || envelope.taint().contains_untrusted_control_text;
+    let tainted_effect = taint_declared && (op.effectful() || op == AgentOperation::Plan);
     if tainted_effect {
         findings.insert(TaintFindingKind::UntrustedControlTextEffect);
     }
@@ -836,8 +1010,8 @@ pub fn evaluate_agent_request_taint(
         request_id: envelope.request_id().to_owned(),
         operation_id: op.id().to_owned(),
         operation_effectful: op.effectful(),
-        taint_declared: taint.contains_untrusted_control_text,
-        taint_source_count: taint.sources.len(),
+        taint_declared,
+        taint_source_count: taint.sources.len().max(envelope.taint().sources.len()),
         findings: ordered_findings,
         verdict,
         evaluated_at,

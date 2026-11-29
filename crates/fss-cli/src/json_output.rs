@@ -51,7 +51,7 @@ pub fn array(items: &[String]) -> String {
     format!("[{}]", items.join(","))
 }
 
-/// A JSON object from trusted field names and already-rendered values, in the given order.
+/// A JSON object from field names and already-rendered values, in the given order.
 #[must_use]
 pub fn object(fields: &[(&str, String)]) -> String {
     let mut out = String::from("{");
@@ -59,8 +59,21 @@ pub fn object(fields: &[(&str, String)]) -> String {
         if index > 0 {
             out.push(',');
         }
-        let _ = write!(out, "\"{key}\":{value}");
+        let _ = write!(out, "\"{}\":{value}", escape_json_str(key));
     }
     out.push('}');
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn object_escapes_hostile_field_names_as_valid_json() {
+        let rendered = object(&[("bad\"key\\with\nctrl", string("ok"))]);
+        assert_eq!(rendered, "{\"bad\\\"key\\\\with\\nctrl\":\"ok\"}");
+        let parsed = crate::json_input::parse(&rendered);
+        assert!(parsed.is_ok());
+    }
 }
