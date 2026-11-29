@@ -35,9 +35,10 @@ use std::path::{Component, Path, PathBuf};
 
 use fss_core::{
     ContentDigest, ContractError, DigestAlgorithm, ModelGeneration, ModelPackageGraphV1,
-    ModelPackageLicenseV1, ModelPackageManifestV1, ModelPackageNumericPolicyV1,
-    ModelPackageOperatorRegistryV1, ModelPackageQualificationV1, ModelPackageResourceEnvelopeV1,
-    ModelPackageSourceV1, ModelPackageTensorV1, ModelTensorDtypeV1, TimestampNs,
+    ModelPackageLicenseV1, ModelPackageManifestError, ModelPackageManifestV1,
+    ModelPackageNumericPolicyV1, ModelPackageOperatorRegistryV1, ModelPackageQualificationV1,
+    ModelPackageResourceEnvelopeV1, ModelPackageSourceV1, ModelPackageTensorV1, ModelTensorDtypeV1,
+    TimestampNs,
 };
 
 use crate::model_license_policy::{ModelLicensePolicy, ModelLicensePolicyError, ModelUseProfile};
@@ -513,9 +514,13 @@ impl ModelPackage {
             output_schema: self.manifest.output_schema().as_str().to_owned(),
             qualification: spec.qualification,
         };
-        exported
-            .validate()
-            .map_err(|_| ModelPackageError::Contract(ContractError::InvalidIdentifier))?;
+        exported.validate().map_err(|err| match err {
+            ModelPackageManifestError::LatestAliasForbidden(_) => {
+                ModelPackageError::LatestNotResolvable
+            }
+            ModelPackageManifestError::Contract(ce) => ModelPackageError::from(ce),
+            _ => ModelPackageError::Contract(ContractError::InvalidIdentifier),
+        })?;
         Ok(exported)
     }
 

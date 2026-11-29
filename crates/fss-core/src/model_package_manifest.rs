@@ -429,7 +429,7 @@ impl CanonicalEncode for ModelPackageSourceV1 {
 impl CanonicalDecode for ModelPackageSourceV1 {
     fn decode_canonical(decoder: &mut CanonicalDecoder<'_>) -> Result<Self, ContractError> {
         let id_str = decoder.text()?;
-        if id_str.is_empty() || id_str.len() > MAX_MODEL_PACKAGE_512_BYTES {
+        if id_str.trim().is_empty() || id_str.len() > MAX_MODEL_PACKAGE_512_BYTES {
             return Err(ContractError::InvalidIdentifier);
         }
         let identity = id_str.to_owned();
@@ -523,7 +523,7 @@ impl CanonicalEncode for ModelPackageLicenseV1 {
 impl CanonicalDecode for ModelPackageLicenseV1 {
     fn decode_canonical(decoder: &mut CanonicalDecoder<'_>) -> Result<Self, ContractError> {
         let spdx = decoder.text()?;
-        if spdx.is_empty() || spdx.len() > MAX_MODEL_PACKAGE_256_BYTES {
+        if spdx.trim().is_empty() || spdx.len() > MAX_MODEL_PACKAGE_256_BYTES {
             return Err(ContractError::InvalidIdentifier);
         }
         let spdx_or_identity = spdx.to_owned();
@@ -730,7 +730,10 @@ impl ModelPackageTensorV1 {
                 ));
             }
             for (k, v) in qmap {
-                if k.is_empty() || k.len() > MAX_MODEL_PACKAGE_128_BYTES || has_forbidden_char(k) {
+                if k.trim().is_empty()
+                    || k.len() > MAX_MODEL_PACKAGE_128_BYTES
+                    || has_forbidden_char(k)
+                {
                     return Err(ModelPackageManifestError::MalformedPayload(format!(
                         "tensor '{}' quantization key '{k}' violates bounds",
                         self.name
@@ -771,7 +774,7 @@ impl CanonicalEncode for ModelPackageTensorV1 {
 impl CanonicalDecode for ModelPackageTensorV1 {
     fn decode_canonical(decoder: &mut CanonicalDecoder<'_>) -> Result<Self, ContractError> {
         let name_str = decoder.text()?;
-        if name_str.is_empty() || name_str.len() > MAX_MODEL_PACKAGE_512_BYTES {
+        if name_str.trim().is_empty() || name_str.len() > MAX_MODEL_PACKAGE_512_BYTES {
             return Err(ContractError::InvalidIdentifier);
         }
         let name = name_str.to_owned();
@@ -787,7 +790,7 @@ impl CanonicalDecode for ModelPackageTensorV1 {
             shape.push(decoder.u64()?);
         }
         let layout_str = decoder.text()?;
-        if layout_str.is_empty() || layout_str.len() > MAX_MODEL_PACKAGE_LAYOUT_BYTES {
+        if layout_str.trim().is_empty() || layout_str.len() > MAX_MODEL_PACKAGE_LAYOUT_BYTES {
             return Err(ContractError::InvalidIdentifier);
         }
         let layout = layout_str.to_owned();
@@ -804,7 +807,7 @@ impl CanonicalDecode for ModelPackageTensorV1 {
             let mut prev_k: Option<String> = None;
             for _ in 0..qcount {
                 let k_str = decoder.text()?;
-                if k_str.is_empty() || k_str.len() > MAX_MODEL_PACKAGE_128_BYTES {
+                if k_str.trim().is_empty() || k_str.len() > MAX_MODEL_PACKAGE_128_BYTES {
                     return Err(ContractError::InvalidIdentifier);
                 }
                 let k = k_str.to_owned();
@@ -1497,7 +1500,7 @@ impl CanonicalDecode for ModelPackageManifestV1 {
         }
         let model_id = model_id_str.to_owned();
         let family_str = decoder.text()?;
-        if family_str.is_empty() || family_str.len() > MAX_MODEL_PACKAGE_256_BYTES {
+        if family_str.trim().is_empty() || family_str.len() > MAX_MODEL_PACKAGE_256_BYTES {
             return Err(ContractError::InvalidIdentifier);
         }
         let model_family = family_str.to_owned();
@@ -1521,7 +1524,7 @@ impl CanonicalDecode for ModelPackageManifestV1 {
         let numeric_policy = ModelPackageNumericPolicyV1::decode_canonical(decoder)?;
         let resource_envelope = ModelPackageResourceEnvelopeV1::decode_canonical(decoder)?;
         let out_schema_str = decoder.text()?;
-        if out_schema_str.is_empty() || out_schema_str.len() > MAX_MODEL_PACKAGE_256_BYTES {
+        if out_schema_str.trim().is_empty() || out_schema_str.len() > MAX_MODEL_PACKAGE_256_BYTES {
             return Err(ContractError::InvalidIdentifier);
         }
         let output_schema = out_schema_str.to_owned();
@@ -1651,7 +1654,7 @@ fn decode_bounded_names(decoder: &mut CanonicalDecoder<'_>) -> Result<Vec<String
     let mut out = Vec::with_capacity(count);
     for _ in 0..count {
         let s = decoder.text()?;
-        if s.is_empty() || s.len() > MAX_MODEL_PACKAGE_256_BYTES {
+        if s.trim().is_empty() || s.len() > MAX_MODEL_PACKAGE_256_BYTES {
             return Err(ContractError::InvalidIdentifier);
         }
         out.push(s.to_owned());

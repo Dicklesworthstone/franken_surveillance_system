@@ -1650,5 +1650,35 @@ fn model_package_exports_verified_schema_model_package_manifest_v1() -> TestResu
     assert_ne!(exported_v2.package_root, exported.package_root);
     exported_v2.verify_successor(&exported)?;
 
+    // Explicit custom tensors with quantization metadata pass through intact, while invalid specs
+    // fail closed without losing typed error identity.
+    let mut custom_spec = spec();
+    let mut q = std::collections::BTreeMap::new();
+    q.insert(
+        "scale".to_owned(),
+        fss_core::ModelQuantizationParamV1::Float(0.0625),
+    );
+    custom_spec.tensors = vec![fss_core::ModelPackageTensorV1 {
+        name: "stem.weight".to_owned(),
+        digest: pkg_v1.manifest.weights_digest(),
+        dtype: fss_core::ModelTensorDtypeV1::I8,
+        shape: vec![1, 28],
+        layout: "row_major".to_owned(),
+        byte_length: 28,
+        quantization: Some(q),
+    }];
+    let custom_exported = pkg_v1.export_package_manifest_v1(custom_spec)?;
+    assert_eq!(custom_exported.tensors.len(), 1);
+    assert_eq!(custom_exported.tensors[0].name, "stem.weight");
+
+    let mut invalid_spec = spec();
+    invalid_spec.model_family = "   ".to_owned();
+    assert!(matches!(
+        pkg_v1.export_package_manifest_v1(invalid_spec),
+        Err(ModelPackageError::Contract(
+            fss_core::ContractError::InvalidIdentifier
+        ))
+    ));
+
     Ok(())
 }

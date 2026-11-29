@@ -722,6 +722,12 @@ fn model_package_manifest_v1_hardening_float_roundtrip_whitespace_and_decode_bou
     ws_num.numeric_policy.rounding = " \t ".to_owned();
     assert!(ws_num.validate().is_err());
 
+    let mut ws_qkey = full_manifest();
+    let mut bad_q = BTreeMap::new();
+    bad_q.insert("   ".to_owned(), ModelQuantizationParamV1::Integer(1));
+    ws_qkey.tensors[0].quantization = Some(bad_q);
+    assert!(ws_qkey.validate().is_err());
+
     // 3. Direct CanonicalDecode on oversized numericPolicy fields MUST fail before validation.
     let mut enc = CanonicalEncoder::new();
     enc.text(&"x".repeat(200));
