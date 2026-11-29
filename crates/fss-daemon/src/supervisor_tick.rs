@@ -10,7 +10,7 @@ use fss_core::{
 };
 use fss_ipc::{
     BoundedControlOp, ControlOutcomeReceipt, ControlPostcondition, ManifestReloadRefusal,
-    SnapshotUnavailableReason,
+    SnapshotUnavailableReason, ProbeUnavailableReason,
 };
 use fss_projection_store::{
     CoverageStatus, ProjectionAnchor, ProjectionStore, SensorLivenessStatus,
@@ -139,7 +139,8 @@ impl DaemonSupervisor {
                 postcondition = Some(self.observe_control_outcome(result)?);
             }
             BoundedControlOp::ProbeDetect => {
-                self.handle_probe_detect(cmd.target_camera_id.as_deref())?;
+                let outcome = self.handle_probe_detect(cmd.target_camera_id.as_deref())?;
+                postcondition = Some(self.observe_control_outcome(outcome)?);
             }
         }
         Ok((coverage_gaps, postcondition))
@@ -479,12 +480,14 @@ impl DaemonSupervisor {
         })
     }
 
-    fn handle_probe_detect(&mut self, target_camera_id: Option<&str>) -> Result<(), DaemonError> {
+    fn handle_probe_detect(&mut self, target_camera_id: Option<&str>) -> Result<ControlPostcondition, DaemonError> {
         let mut probe_batch = Vec::new();
         let targets: Vec<SensorId> = match target_camera_id {
             Some(raw) => match SensorId::parse(raw) {
                 Ok(sid) if self.sensors.contains_key(&sid) => vec![sid],
-                _ => return Ok(()),
+                _ => return Ok(ControlPostcondition::ProbeUnavailable {
+                    reason: ProbeUnavailableReason::CameraUnavailable,
+                }),
             },
             None => self.sensors.keys().cloned().collect(),
         };
@@ -512,10 +515,14 @@ impl DaemonSupervisor {
                     "probe_detect_unavailable target={label} reason=no_admissible_buffered_frames"
                 ),
             );
-            return Ok(());
+            return Ok(ControlPostcondition::ProbeUnavailable {
+                reason: ProbeUnavailableReason::NoAdmissibleFrames,
+            });
         }
         let Some(outcome) = self.perception.probe_frames(&probe_batch)? else {
-            return Ok(());
+            return Ok(ControlPostcondition::ProbeUnavailable {
+                reason: ProbeUnavailableReason::EngineUnavailable,
+            });
         };
         let total_detections: usize = outcome
             .batch_receipt
@@ -550,7 +557,13 @@ impl DaemonSupervisor {
                 outcome.decisions.len()
             ),
         );
-        Ok(())
+        Ok(ControlPostcondition::ProbeEvaluated {
+            batch_digest: outcome.batch_receipt.batch_digest,
+            frames: probe_batch.len() as u64,
+            inferred_frames: ran_ml_count as u64,
+            detections: total_detections as u64,
+            decisions: outcome.decisions.len() as u64,
+        })
     }
 
     pub(crate) fn poll_all_cameras_step(

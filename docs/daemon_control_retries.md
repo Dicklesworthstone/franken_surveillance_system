@@ -158,6 +158,22 @@ not a fresh scan or an assertion that later packs have been verified. The
 control journal retains the report identity and bounded summary, not the
 complete physical scan payload or any lifetime guarantee of healthy storage.
 
+A `probe_detect` command now records the exact original perception-owner result
+before marking its control as returned. An evaluated bounded batch retains its
+model batch-receipt digest, admitted frame count, frames for which the ML stage
+ran, detection-proposal count and decisions handed through the existing
+canonical commit boundary. This is proof of model work and its acknowledged
+commit boundary, not proof that any proposed physical event occurred:
+`physical_event_verified: false` remains explicit.
+
+A target camera absent from the owner, a selected ring with no admissible frame,
+or a perception engine declining a result produce distinct
+`probe_unavailable` historical refusals. The optional target scope is bound
+to the original request; an all-camera probe has null target. Failures after
+partial decision publication remain indeterminate and cannot be silently
+redispatched. Exact keyed retries replay the same original model receipt or
+refusal, without re-running inference against changed frames.
+
 The operational result includes `semanticOutcomeKnown`, `semanticCompletionProved`,
 `outcomeReceipt` and `outcomeReceiptDigest`. A known refusal sets the first flag true
 and the second false. Missing receipts set both false. The original input anchor and

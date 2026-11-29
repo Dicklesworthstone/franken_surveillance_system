@@ -8,7 +8,7 @@ use fss_core::{
 use fss_ipc::{
     BoundedControlOp, ControlOutcomeReceipt, ControlPostcondition, IpcResponse,
     ManifestReloadRefusal, RetainedControlProgress, SnapshotUnavailableReason,
-    ScrubObservationVerdict,
+    ScrubObservationVerdict, ProbeUnavailableReason,
 };
 
 type Test = Result<(), Box<dyn std::error::Error>>;
@@ -88,9 +88,20 @@ fn outcomes_round_trip_and_only_verified_manifest_postconditions_prove_success()
         verified_objects: 2,
         findings: 2,
     });
+    outcomes.push(ControlPostcondition::ProbeEvaluated {
+        batch_digest: ContentDigest::sha256(b"exact model batch receipt"),
+        frames: 2,
+        inferred_frames: 1,
+        detections: 3,
+        decisions: 1,
+    });
+    for reason in [ProbeUnavailableReason::CameraUnavailable,
+        ProbeUnavailableReason::NoAdmissibleFrames, ProbeUnavailableReason::EngineUnavailable] {
+        outcomes.push(ControlPostcondition::ProbeUnavailable { reason });
+    }
     for (index, postcondition) in outcomes.into_iter().enumerate() {
         let observed = receipt(postcondition)?;
-        assert_eq!(observed.is_verified_success(), index < 2 || index == 11 || index == 14);
+        assert_eq!(observed.is_verified_success(), index < 2 || index == 11 || index == 14 || index == 17);
         let canonical = observed.try_canonical_bytes()?;
         assert_eq!(ControlOutcomeReceipt::from_canonical_bytes(&canonical)?, observed);
         for progress in [RetainedControlProgress::DispatchStarted, RetainedControlProgress::SubsystemReturned] {
@@ -272,5 +283,32 @@ fn scrub_receipts_reject_false_clean_and_unattributed_failure() -> Test {
         findings: 0,
     };
     assert!(outcome.try_canonical_bytes().is_err());
+    Ok(())
+}
+
+#[test]
+fn probe_receipts_reject_unbound_or_impossible_model_observations() -> Test {
+    let mut candidate = receipt(ControlPostcondition::ProbeEvaluated {
+        batch_digest: ContentDigest::sha256(b"real batch"),
+        frames: 0,
+        inferred_frames: 0,
+        detections: 0,
+        decisions: 0,
+    })?;
+    assert!(candidate.try_canonical_bytes().is_err());
+    candidate.postcondition = ControlPostcondition::ProbeEvaluated {
+        batch_digest: ContentDigest::sha256(b"real batch"),
+        frames: 1,
+        inferred_frames: 2,
+        detections: 0,
+        decisions: 0,
+    };
+    assert!(candidate.try_canonical_bytes().is_err());
+    candidate.postcondition = ControlPostcondition::ProbeUnavailable {
+        reason: ProbeUnavailableReason::NoAdmissibleFrames,
+    };
+    candidate.target_camera_id = Some("sensor:front".to_owned());
+    assert!(candidate.try_canonical_bytes().is_ok());
+    assert_eq!(ControlOutcomeReceipt::from_canonical_bytes(&candidate.try_canonical_bytes()?)?, candidate);
     Ok(())
 }

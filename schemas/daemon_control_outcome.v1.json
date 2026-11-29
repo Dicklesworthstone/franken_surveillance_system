@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://franken-surveillance-system.invalid/schemas/daemon_control_outcome.v1.json",
   "title": "Original daemon control outcome receipt",
-  "description": "Immutable observation by the original executor, bound to its admitted operation and approval. The anchor identifies the canonical head observed with the postcondition; it does not claim that the effect committed into that head. Native validation also enforces operation/target agreement, exact original approval and manifest generation binding. Recovered owners cannot manufacture these receipts from present state. Snapshot retention additionally binds the source sensor to the original target and requires its canonical import to precede or equal the observation anchor; native validation enforces these cross-field relations. Camera-stop success proves drained local acquisition and an offline canonical liveness payload at the retained observation, not physical power state or future availability. Native validation requires that payload commit to precede or equal the observation anchor. Camera-start success certifies one observed local acquisition session and an existing canonical liveness row, not frame continuity or physical camera health. A pending start is explicitly unsuccessful and may be followed by separate automatic reconnect attempts. A scrub_pass_observed receipt binds the exact original native bounded-pass report digest, sweep ordinal, finite coverage and verdict; a partial or failed pass never proves a clean corpus.",
+  "description": "Immutable observation by the original executor, bound to its admitted operation and approval. The anchor identifies the canonical head observed with the postcondition; it does not claim that the effect committed into that head. Native validation also enforces operation/target agreement, exact original approval and manifest generation binding. Recovered owners cannot manufacture these receipts from present state. Snapshot retention additionally binds the source sensor to the original target and requires its canonical import to precede or equal the observation anchor; native validation enforces these cross-field relations. Camera-stop success proves drained local acquisition and an offline canonical liveness payload at the retained observation, not physical power state or future availability. Native validation requires that payload commit to precede or equal the observation anchor. Camera-start success certifies one observed local acquisition session and an existing canonical liveness row, not frame continuity or physical camera health. A pending start is explicitly unsuccessful and may be followed by separate automatic reconnect attempts. A scrub_pass_observed receipt binds the exact original native bounded-pass report digest, sweep ordinal, finite coverage and verdict; a partial or failed pass never proves a clean corpus. Probe-evaluated receipts bind native model-batch provenance and counts but never certify a physical event or an effect. Probe-unavailable is a known non-successful outcome.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -85,6 +85,12 @@
         },
         {
           "$ref": "#/$defs/scrub_pass_observed"
+        },
+        {
+          "$ref": "#/$defs/probe_evaluated"
+        },
+        {
+          "$ref": "#/$defs/probe_unavailable"
         }
       ]
     }
@@ -116,13 +122,6 @@
             "type": "string"
           }
         }
-      },
-      "else": {
-        "properties": {
-          "target_camera_id": {
-            "type": "null"
-          }
-        }
       }
     },
     {
@@ -151,6 +150,31 @@
             "not": {
               "const": "daemon:all"
             }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "postcondition": {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "manifest_applied",
+                  "manifest_unchanged",
+                  "manifest_refused",
+                  "scrub_pass_observed"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "target_camera_id": {
+            "type": "null"
           }
         }
       }
@@ -585,6 +609,70 @@
           }
         }
       ]
+    },
+    "probe_evaluated": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "batch_digest",
+        "frames",
+        "inferred_frames",
+        "detections",
+        "decisions",
+        "physical_event_verified"
+      ],
+      "properties": {
+        "kind": {
+          "const": "probe_evaluated"
+        },
+        "batch_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "frames": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4096
+        },
+        "inferred_frames": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4096
+        },
+        "detections": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709552000
+        },
+        "decisions": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709552000
+        },
+        "physical_event_verified": {
+          "const": false
+        }
+      }
+    },
+    "probe_unavailable": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "reason"
+      ],
+      "properties": {
+        "kind": {
+          "const": "probe_unavailable"
+        },
+        "reason": {
+          "enum": [
+            "camera_unavailable",
+            "no_admissible_frames",
+            "engine_unavailable"
+          ]
+        }
+      }
     }
   }
 }

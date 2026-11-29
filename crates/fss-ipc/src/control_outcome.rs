@@ -92,6 +92,35 @@ impl ScrubObservationVerdict {
     }
 }
 
+/// Closed non-disclosing reason that a model probe produced no bounded receipt.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProbeUnavailableReason {
+    /// Explicit selected camera was not registered.
+    CameraUnavailable,
+    /// No selected ring contained an admissible source frame.
+    NoAdmissibleFrames,
+    /// Perception owner declined to produce a batch receipt.
+    EngineUnavailable,
+}
+impl ProbeUnavailableReason {
+    /// Stable reason label.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::CameraUnavailable => "camera_unavailable",
+            Self::NoAdmissibleFrames => "no_admissible_frames",
+            Self::EngineUnavailable => "engine_unavailable",
+        }
+    }
+    const fn tag(self) -> u8 {
+        match self {
+            Self::CameraUnavailable => 1,
+            Self::NoAdmissibleFrames => 2,
+            Self::EngineUnavailable => 3,
+        }
+    }
+}
+
 /// An explicitly observed postcondition. Current state alone cannot create these receipts.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ControlPostcondition {
@@ -159,6 +188,22 @@ pub enum ControlPostcondition {
     /// The original command entered or observed bounded reconnect backoff, but did not
     /// establish a local session. Future automatic retries do not revise this receipt.
     CameraStartPending,
+    /// Original model owner processed a bounded source-backed probe batch. Detections
+    /// are hypotheses, not authenticated physical event or effect authority.
+    ProbeEvaluated {
+        /// Original model batch receipt digest.
+        batch_digest: ContentDigest,
+        /// Count of admitted source frames.
+        frames: u64,
+        /// Count of source frames submitted through ML inference.
+        inferred_frames: u64,
+        /// Model detection proposal count, not ground truth.
+        detections: u64,
+        /// Number of decisions handed to the existing canonical commit boundary.
+        decisions: u64,
+    },
+    /// Original request produced no admitted perception result.
+    ProbeUnavailable { reason: ProbeUnavailableReason },
     /// Original owner's verified bounded scrub observation, not proof that every pack
     /// was checked or repaired. The report digest identifies the native finding set.
     ScrubPassObserved {
@@ -197,6 +242,9 @@ impl ControlPostcondition {
             | Self::CameraStartUnavailable
             | Self::CameraStartPending => BoundedControlOp::StartCamera,
             Self::ScrubPassObserved { .. } => BoundedControlOp::TriggerScrub,
+            Self::ProbeEvaluated { .. } | Self::ProbeUnavailable { .. } => {
+                BoundedControlOp::ProbeDetect
+            }
         }
     }
 
@@ -215,6 +263,8 @@ impl ControlPostcondition {
             Self::CameraStartUnavailable => "camera_start_unavailable",
             Self::CameraStartPending => "camera_start_pending",
             Self::ScrubPassObserved { .. } => "scrub_pass_observed",
+            Self::ProbeEvaluated { .. } => "probe_evaluated",
+            Self::ProbeUnavailable { .. } => "probe_unavailable",
         }
     }
 
@@ -236,6 +286,7 @@ impl ControlPostcondition {
                 | Self::SnapshotRetained { .. }
                 | Self::CameraStopped { .. }
                 | Self::CameraStartConnected { .. }
+                | Self::ProbeEvaluated { .. }
         )
     }
 
@@ -296,6 +347,13 @@ impl ControlPostcondition {
                     return Err(ContractError::InvalidIdentifier);
                 }
                 check_digest(*liveness_digest)?;
+            }
+            Self::ProbeUnavailable { .. } => {}
+            Self::ProbeEvaluated { batch_digest, frames, inferred_frames, .. } => {
+                check_digest(*batch_digest)?;
+                if *frames == 0 || *frames > 4_096 || *inferred_frames > *frames {
+                    return Err(ContractError::InvalidIdentifier);
+                }
             }
             Self::ScrubPassObserved {
                 report_digest, cycle_number, cycle_completed,
@@ -390,7 +448,8 @@ impl ControlOutcomeReceipt {
         {
             return Err(ContractError::InvalidIdentifier);
         }
-        if self.postcondition.operation().requires_camera_id() != self.target_camera_id.is_some()
+        if (self.postcondition.operation() != BoundedControlOp::ProbeDetect
+            && self.postcondition.operation().requires_camera_id() != self.target_camera_id.is_some())
             || self.target_camera_id.as_deref().is_some_and(|target| {
                 target.is_empty()
                     || target.len() > MAX_CAMERA_ID_BYTES
@@ -466,6 +525,15 @@ impl ControlOutcomeReceipt {
             ControlPostcondition::CameraStartPending => {
                 "\"reason\":\"reconnect_not_established\"".to_owned()
             }
+            ControlPostcondition::ProbeUnavailable { reason } => {
+                format!("\"reason\":\"{}\"", reason.as_str())
+            }
+            ControlPostcondition::ProbeEvaluated {
+                batch_digest, frames, inferred_frames, detections, decisions,
+            } => format!(
+                "\"batch_digest\":\"{}\",\"frames\":{frames},\"inferred_frames\":{inferred_frames},\"detections\":{detections},\"decisions\":{decisions},\"physical_event_verified\":false",
+                batch_digest.to_text()
+            ),
             ControlPostcondition::ScrubPassObserved {
                 report_digest, cycle_number, cycle_completed, verified_fraction_ppm,
                 verdict, verified_objects, findings,
@@ -579,6 +647,20 @@ impl CanonicalEncode for ControlOutcomeReceipt {
             }
             ControlPostcondition::CameraStartUnavailable => encoder.tag(9),
             ControlPostcondition::CameraStartPending => encoder.tag(10),
+            ControlPostcondition::ProbeEvaluated {
+                batch_digest, frames, inferred_frames, detections, decisions,
+            } => {
+                encoder.tag(12);
+                encoder.digest(*batch_digest);
+                encoder.u64(*frames);
+                encoder.u64(*inferred_frames);
+                encoder.u64(*detections);
+                encoder.u64(*decisions);
+            }
+            ControlPostcondition::ProbeUnavailable { reason } => {
+                encoder.tag(13);
+                encoder.tag(reason.tag());
+            }
             ControlPostcondition::ScrubPassObserved {
                 report_digest, cycle_number, cycle_completed, verified_fraction_ppm,
                 verdict, verified_objects, findings,
@@ -678,6 +760,21 @@ impl CanonicalDecode for ControlOutcomeReceipt {
             },
             9 => ControlPostcondition::CameraStartUnavailable,
             10 => ControlPostcondition::CameraStartPending,
+            12 => ControlPostcondition::ProbeEvaluated {
+                batch_digest: decoder.digest()?,
+                frames: decoder.u64()?,
+                inferred_frames: decoder.u64()?,
+                detections: decoder.u64()?,
+                decisions: decoder.u64()?,
+            },
+            13 => ControlPostcondition::ProbeUnavailable {
+                reason: match decoder.tag()? {
+                    1 => ProbeUnavailableReason::CameraUnavailable,
+                    2 => ProbeUnavailableReason::NoAdmissibleFrames,
+                    3 => ProbeUnavailableReason::EngineUnavailable,
+                    _ => return Err(ContractError::InvalidIdentifier),
+                },
+            },
             11 => {
                 let report_digest = decoder.digest()?;
                 let cycle_number = decoder.u64()?;

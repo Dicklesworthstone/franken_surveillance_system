@@ -453,3 +453,46 @@ fn forced_scrub_retains_one_exact_pass_outcome_and_replays_without_redoing_work(
     supervisor.shutdown_graceful()?;
     Ok(())
 }
+
+#[test]
+fn original_probe_unavailable_is_durable_and_keyed_retries_do_not_run_detection() -> TestResult {
+    use fss_ipc::{ControlPostcondition, ProbeUnavailableReason, RetainedControlProgress};
+    let dir = TempDir::new()?;
+    let (mut supervisor, _) = start_supervisor(&dir, 4)?;
+    let mut client = connect(&dir.0)?;
+    let key = ContentDigest::sha256(b"original no-frame probe");
+    let approval = control_op_approval_digest(SITE_ID, BoundedControlOp::ProbeDetect, Some("sensor:a"));
+    let submit = |client: &mut IpcClient| {
+        let id = client.next_request_id();
+        client.submit_idempotent_control(
+            id, key, BoundedControlOp::ProbeDetect, Some("sensor:a".to_owned()), approval,
+        )
+    };
+    assert!(matches!(submit(&mut client)?, IpcResponse::ControlAccepted { .. }));
+    // Direct control turn occurs before the first sensor poll; no source frame exists.
+    supervisor.process_control_commands_step(START_NS + 1, TimestampNs(START_NS + 1))?;
+    let first = match submit(&mut client)? {
+        IpcResponse::ControlReplayedWithOutcome {
+            progress: RetainedControlProgress::SubsystemReturned, outcome, ..
+        } => outcome,
+        other => return Err(format!("probe refusal lost its owner result: {other:?}").into()),
+    };
+    assert!(matches!(first.postcondition, ControlPostcondition::ProbeUnavailable {
+        reason: ProbeUnavailableReason::NoAdmissibleFrames,
+    }));
+    assert!(!first.is_verified_success());
+    let head = supervisor.control_shared.as_ref().ok_or("owner")?
+        .control_history(1)?.ok_or("history")?.head;
+    // Even if future ticks fill the ring, a keyed retry remains the original no-frame result.
+    supervisor.step_tick(START_NS + 100_000_000)?;
+    let second = match submit(&mut client)? {
+        IpcResponse::ControlReplayedWithOutcome { outcome, .. } => outcome,
+        other => return Err(format!("probe replay missing outcome: {other:?}").into()),
+    };
+    assert_eq!(first, second);
+    assert_eq!(supervisor.control_shared.as_ref().ok_or("owner")?
+        .control_history(1)?.ok_or("history")?.head, head);
+    drop(client);
+    supervisor.shutdown_graceful()?;
+    Ok(())
+}
