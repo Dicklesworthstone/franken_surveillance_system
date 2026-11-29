@@ -124,6 +124,12 @@ impl SequentialEProcess {
         if self.supporting_domain_components.is_empty() && self.accumulated_llr.lo() > 0 {
             return Err(Error::InvalidState);
         }
+        if self.config.floor_mban == 0
+            && self.accumulated_llr.lo() == 0
+            && !self.supporting_domain_components.is_empty()
+        {
+            return Err(Error::InvalidState);
+        }
         if self.supporting_domain_components.len() > sources {
             return Err(Error::Limit);
         }

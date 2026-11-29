@@ -483,6 +483,18 @@ fn supporting_domains_must_remain_disjoint_ordered_and_source_bounded() -> TestR
     let mut bad_domain = body.clone();
     bad_domain[b] = 0;
     refuses(&bad_domain);
+
+    // Forged checkpoint with floor_mban == 0 and accumulated_llr.lo == 0 must not carry
+    // pre-seeded supporting clusters that would fabricate corroboration on resume.
+    let mut zero_lo_with_support = body;
+    // Locate accumulated_llr.lo == 1400_i128 (700 + 700) in the encoded inner state and zero it.
+    let target_lo = 1_400_i128.to_be_bytes();
+    let lo_offset = zero_lo_with_support
+        .windows(16)
+        .position(|w| w == target_lo)
+        .ok_or("accumulated_llr.lo bytes missing")?;
+    zero_lo_with_support[lo_offset..lo_offset + 16].copy_from_slice(&0_i128.to_be_bytes());
+    refuses(&zero_lo_with_support);
     Ok(())
 }
 

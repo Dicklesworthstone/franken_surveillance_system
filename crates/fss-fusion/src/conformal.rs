@@ -49,7 +49,7 @@ impl ConformalPValue {
     /// (`|{i : s_i >= s_test}|`) and calibration sample count `n`.
     #[must_use]
     pub fn from_counts(exceedances: u64, n: u64) -> Self {
-        let numerator = exceedances.saturating_add(1);
+        let numerator = exceedances.min(n).saturating_add(1);
         let denominator = n.saturating_add(1);
         let scaled = u128::from(numerator) * u128::from(PPM_SCALE);
         let den = u128::from(denominator);
@@ -400,6 +400,11 @@ mod tests {
         let p_third = cal3.p_value(300_000)?;
         assert_eq!((p_third.numerator, p_third.denominator), (1, 3));
         assert_eq!((p_third.lo_ppm, p_third.hi_ppm), (333_333, 333_334));
+
+        // Direct caller passing exceedances > n must remain bounded by 1..=denominator.
+        let clamped = ConformalPValue::from_counts(50, 9);
+        assert_eq!((clamped.numerator, clamped.denominator), (10, 10));
+        assert_eq!((clamped.lo_ppm, clamped.hi_ppm), (1_000_000, 1_000_000));
         Ok(())
     }
 

@@ -632,4 +632,63 @@ mod tests {
         assert!(!reset.crossed_alert_threshold);
         Ok(())
     }
+
+    #[test]
+    fn cusum_floor_regeneration_does_not_retain_cancelled_same_step_supporter()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // Case 1: net negative step hitting CUSUM floor 0 with a same-step weak supporter must NOT
+        // let that cancelled supporter survive to corroborate a lone camera on the next step.
+        let mut ep = SequentialEProcess::new("hyp:entry-door", EProcessConfig::default())?;
+        let (_, s0) = ep.observe_step(&base_query(vec![calibrated_item(
+            "obs:prior:0",
+            "south",
+            100,
+            150,
+        )?])?)?;
+        assert_eq!(s0.accumulated_llr.lo(), 100);
+        assert_eq!(s0.independent_supporting_clusters, 1);
+
+        let (_, s1) = ep.observe_step(&base_query(vec![
+            calibrated_item("obs:east:1", "east", 200, 250)?,
+            calibrated_item("obs:west:1", "west", -500, -400)?,
+        ])?)?;
+        assert_eq!(s1.accumulated_llr.lo(), 0);
+        assert_eq!(
+            s1.independent_supporting_clusters, 0,
+            "same-step supporter refuted into CUSUM floor 0 must not survive regeneration"
+        );
+
+        let (_, s2) = ep.observe_step(&base_query(vec![calibrated_item(
+            "obs:north:2",
+            "north",
+            1_800,
+            2_000,
+        )?])?)?;
+        assert_eq!(s2.accumulated_llr.lo(), 1_800);
+        assert_eq!(s2.independent_supporting_clusters, 1);
+        assert!(
+            !s2.crossed_alert_threshold,
+            "lone camera after CUSUM regeneration must never fabricate corroboration (NEG-004)"
+        );
+
+        // Case 2: exact cancellation at CUSUM floor 0 (`delta_lo == 0`, `next_lo == 0`) must also
+        // retain zero supporting clusters.
+        let mut ep_tie = SequentialEProcess::new("hyp:entry-door", EProcessConfig::default())?;
+        let (_, tie) = ep_tie.observe_step(&base_query(vec![
+            calibrated_item("obs:east:0", "east", 200, 200)?,
+            calibrated_item("obs:west:0", "west", -200, -200)?,
+        ])?)?;
+        assert_eq!(tie.accumulated_llr.lo(), 0);
+        assert_eq!(tie.independent_supporting_clusters, 0);
+
+        let (_, lone) = ep_tie.observe_step(&base_query(vec![calibrated_item(
+            "obs:north:1",
+            "north",
+            1_800,
+            2_000,
+        )?])?)?;
+        assert_eq!(lone.independent_supporting_clusters, 1);
+        assert!(!lone.crossed_alert_threshold);
+        Ok(())
+    }
 }
