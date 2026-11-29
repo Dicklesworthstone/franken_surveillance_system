@@ -325,9 +325,10 @@ pub fn k_challenge_response(
     enr: &str,
 ) -> Result<[u8; 16], AvError> {
     let mode = match status {
+        1 => xxtea::ChallengeKey::Default,
         3 => xxtea::ChallengeKey::Enr,
         6 => xxtea::ChallengeKey::EnrDouble,
-        _ => xxtea::ChallengeKey::Default,
+        _ => return Err(AvError::Malformed("unsupported K10001 status")),
     };
     let out = xxtea::challenge_response(mode, challenge, enr)?;
     let mut resp = [0u8; 16];

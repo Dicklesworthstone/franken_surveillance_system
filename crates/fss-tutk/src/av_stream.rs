@@ -185,7 +185,7 @@ impl AvStreamParser {
                 }
             }
             m if m == 0x000C || m == MAGIC_IOCTRL => {
-                if view.len() < 48 {
+                if view.len() < 49 {
                     return Dispatch::NeedMore;
                 }
                 match self.find_hl(32) {
@@ -213,6 +213,9 @@ impl AvStreamParser {
                     return Dispatch::NeedMore;
                 }
                 if view[16] == 0 {
+                    if view.len() < 52 {
+                        return Dispatch::NeedMore;
+                    }
                     match self.find_hl(36) {
                         Scan::Found(hl_off, total) => {
                             let view = self.view();
@@ -481,6 +484,43 @@ mod tests {
         assert_eq!(msgs.len(), 1);
         assert!(matches!(msgs[0], StreamMsg::Ack(_)));
         assert_eq!(p.dropped_bytes(), 20);
+        Ok(())
+    }
+
+    #[test]
+    fn fragmented_0x1000_hl_and_offset48_ioctrl_preserve_frames_across_boundaries() -> TestResult {
+        // Case A: 0x1000 frame with view[16]==0 and "HL" at offset 36 split right at byte 36.
+        let mut f1 = [0u8; 56];
+        f1[0..2].copy_from_slice(&0x1000u16.to_le_bytes());
+        f1[4..6].copy_from_slice(&7u16.to_le_bytes());
+        f1[16] = 0;
+        f1[36..38].copy_from_slice(b"HL");
+        f1[40..42].copy_from_slice(&10003u16.to_le_bytes());
+        f1[42..44].copy_from_slice(&4u16.to_le_bytes());
+        f1[52..56].copy_from_slice(b"ping");
+        let mut p1 = AvStreamParser::new();
+        assert!(p1.feed(&f1[..36])?.is_empty());
+        assert_eq!(p1.dropped_bytes(), 0);
+        let msgs1 = p1.feed(&f1[36..])?;
+        assert_eq!(msgs1.len(), 1);
+        assert!(matches!(&msgs1[0], StreamMsg::Ioctrl(10003, payload, 7) if payload == b"ping"));
+        assert_eq!(p1.dropped_bytes(), 0);
+
+        // Case B: 0x7000 IOCTRL with "HL" at offset 48 split right at byte 48.
+        let mut f2 = [0u8; 68];
+        f2[0..2].copy_from_slice(&MAGIC_IOCTRL.to_le_bytes());
+        f2[4..6].copy_from_slice(&9u16.to_le_bytes());
+        f2[48..50].copy_from_slice(b"HL");
+        f2[52..54].copy_from_slice(&10011u16.to_le_bytes());
+        f2[54..56].copy_from_slice(&4u16.to_le_bytes());
+        f2[64..68].copy_from_slice(b"pong");
+        let mut p2 = AvStreamParser::new();
+        assert!(p2.feed(&f2[..48])?.is_empty());
+        assert_eq!(p2.dropped_bytes(), 0);
+        let msgs2 = p2.feed(&f2[48..])?;
+        assert_eq!(msgs2.len(), 1);
+        assert!(matches!(&msgs2[0], StreamMsg::Ioctrl(10011, payload, 9) if payload == b"pong"));
+        assert_eq!(p2.dropped_bytes(), 0);
         Ok(())
     }
 }

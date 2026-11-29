@@ -18,8 +18,13 @@
 //! harness per INTEROPERABILITY_LAB §5; the owned-device differential
 //! comparison lands with LAB-AOSU-2 once the owner extracts the local_key).
 
+use std::collections::VecDeque;
+
 use crate::crypto;
 use crate::wire::{self, cmd};
+
+/// Bounded history of V35 GCM IVs tracked per session for reflection, replay, and nonce-reuse guards.
+const MAX_TRACKED_V35_IVS: usize = 2048;
 
 /// Protocol generation to speak.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,6 +53,10 @@ pub enum ClientError {
     NoSession,
     /// `negotiate_finish` called without a pending negotiation.
     NoPendingNegotiation,
+    /// Caller supplied a duplicate or key-derivation-colliding V35 GCM IV.
+    NonceReuse,
+    /// Inbound V35 frame replayed a prior device IV or reflected a client outbound IV.
+    ReplayedOrReflectedFrame,
 }
 
 impl core::fmt::Display for ClientError {
@@ -60,6 +69,10 @@ impl core::fmt::Display for ClientError {
             ClientError::DeviceProofInvalid => write!(f, "device key proof invalid"),
             ClientError::NoSession => write!(f, "no established session"),
             ClientError::NoPendingNegotiation => write!(f, "no pending negotiation"),
+            ClientError::NonceReuse => write!(f, "duplicate or colliding V35 GCM nonce refused"),
+            ClientError::ReplayedOrReflectedFrame => {
+                write!(f, "replayed or reflected V35 frame refused")
+            }
         }
     }
 }
@@ -96,6 +109,16 @@ pub struct TuyaClient {
     proto: Proto,
     state: State,
     seq: u32,
+    v35_local_key_ivs: Vec<[u8; 12]>,
+    v35_outbound_ivs: VecDeque<[u8; 12]>,
+    v35_inbound_ivs: VecDeque<[u8; 12]>,
+}
+
+fn push_bounded_iv(queue: &mut VecDeque<[u8; 12]>, iv: [u8; 12]) {
+    if queue.len() >= MAX_TRACKED_V35_IVS {
+        queue.pop_front();
+    }
+    queue.push_back(iv);
 }
 
 impl TuyaClient {
@@ -108,6 +131,9 @@ impl TuyaClient {
             proto,
             state: State::Idle,
             seq: 0,
+            v35_local_key_ivs: Vec::new(),
+            v35_outbound_ivs: VecDeque::new(),
+            v35_inbound_ivs: VecDeque::new(),
         }
     }
 
@@ -120,6 +146,9 @@ impl TuyaClient {
     /// Drops the session (device reboot, transport error, explicit close).
     pub fn reset(&mut self) {
         self.state = State::Idle;
+        self.v35_local_key_ivs.clear();
+        self.v35_outbound_ivs.clear();
+        self.v35_inbound_ivs.clear();
     }
 
     fn try_pack(
@@ -128,7 +157,17 @@ impl TuyaClient {
         key: &[u8; 16],
         plaintext: &[u8],
         iv: [u8; 12],
+        use_local_key: bool,
     ) -> Result<Vec<u8>, ClientError> {
+        if self.proto == Proto::V35 {
+            if use_local_key {
+                if self.v35_local_key_ivs.contains(&iv) {
+                    return Err(ClientError::NonceReuse);
+                }
+            } else if self.v35_outbound_ivs.contains(&iv) {
+                return Err(ClientError::NonceReuse);
+            }
+        }
         let next_seq = self.seq.wrapping_add(1);
         let frame = match self.proto {
             Proto::V35 => wire::pack_6699(next_seq, cmd_word, None, plaintext, key, iv)?,
@@ -150,6 +189,13 @@ impl TuyaClient {
                 wire::pack_55aa(next_seq, cmd_word, None, &sealed, Some(key))?
             }
         };
+        if self.proto == Proto::V35 {
+            if use_local_key {
+                self.v35_local_key_ivs.push(iv);
+            } else {
+                push_bounded_iv(&mut self.v35_outbound_ivs, iv);
+            }
+        }
         self.seq = next_seq;
         Ok(frame)
     }
@@ -161,14 +207,36 @@ impl TuyaClient {
         }
     }
 
+    /// Fallible session negotiation start; rejects V35 `iv == client_nonce[..12]`
+    /// (which would collide with `derive_session_key_35`'s GCM IV under `local_key`).
+    pub fn try_start_session(
+        &mut self,
+        client_nonce: [u8; 16],
+        iv: [u8; 12],
+    ) -> Result<Vec<u8>, ClientError> {
+        self.v35_local_key_ivs.clear();
+        self.v35_outbound_ivs.clear();
+        self.v35_inbound_ivs.clear();
+        let mut derived_iv = [0u8; 12];
+        derived_iv.copy_from_slice(&client_nonce[..12]);
+        if self.proto == Proto::V35 {
+            self.v35_local_key_ivs.push(derived_iv);
+            if iv == derived_iv {
+                self.state = State::Idle;
+                return Err(ClientError::NonceReuse);
+            }
+        }
+        let key = self.local_key;
+        let frame = self.try_pack(cmd::SESS_KEY_NEG_START, &key, &client_nonce, iv, true)?;
+        self.state = State::AwaitingNegResp { client_nonce };
+        Ok(frame)
+    }
+
     /// Begins session negotiation: emits the cmd-3 frame carrying
     /// `client_nonce` (caller-supplied, MUST be fresh per negotiation).
     /// Invalidates any previous session.
     pub fn start_session(&mut self, client_nonce: [u8; 16], iv: [u8; 12]) -> Vec<u8> {
-        self.state = State::AwaitingNegResp { client_nonce };
-        let key = self.local_key;
-        self.try_pack(cmd::SESS_KEY_NEG_START, &key, &client_nonce, iv)
-            .unwrap_or_default()
+        self.try_start_session(client_nonce, iv).unwrap_or_default()
     }
 
     /// Completes negotiation: consumes the device's cmd-4 response, verifies
@@ -233,7 +301,9 @@ impl TuyaClient {
             }
         };
         let finish = crypto::hmac_sha256(&self.local_key, &device_nonce);
-        let frame = self.try_pack(cmd::SESS_KEY_NEG_FINISH, &key, &finish, iv)?;
+        let frame = self.try_pack(cmd::SESS_KEY_NEG_FINISH, &key, &finish, iv, true)?;
+        self.v35_outbound_ivs.clear();
+        self.v35_inbound_ivs.clear();
         self.state = State::Established { session_key };
         Ok(frame)
     }
@@ -241,7 +311,7 @@ impl TuyaClient {
     /// Emits a heartbeat frame; `Err(NoSession)` without a session.
     pub fn heartbeat(&mut self, iv: [u8; 12]) -> Result<Vec<u8>, ClientError> {
         let key = self.session_key()?;
-        self.try_pack(cmd::HEART_BEAT, &key, b"", iv)
+        self.try_pack(cmd::HEART_BEAT, &key, b"", iv, false)
     }
 
     /// Emits a dp_query frame: DP_QUERY_NEW (0x10) with an empty JSON
@@ -249,7 +319,7 @@ impl TuyaClient {
     /// is in the header-exempt command set, so no version header).
     pub fn dp_query(&mut self, iv: [u8; 12]) -> Result<Vec<u8>, ClientError> {
         let key = self.session_key()?;
-        self.try_pack(cmd::DP_QUERY_NEW, &key, b"{}", iv)
+        self.try_pack(cmd::DP_QUERY_NEW, &key, b"{}", iv, false)
     }
 
     /// Emits a control frame writing the given dps JSON payload.
@@ -287,7 +357,7 @@ impl TuyaClient {
         let mut payload = Vec::with_capacity(plain_len);
         payload.extend_from_slice(&header);
         payload.extend_from_slice(dps_json);
-        self.try_pack(cmd::CONTROL_NEW, &key, &payload, iv)
+        self.try_pack(cmd::CONTROL_NEW, &key, &payload, iv, false)
     }
 
     /// Consumes one inbound session-traffic frame (heartbeats, status
@@ -296,17 +366,29 @@ impl TuyaClient {
     /// here is an [`ClientError::UnexpectedFrame`].
     pub fn handle(&mut self, frame: &[u8]) -> Result<Inbound, ClientError> {
         let session_key = self.session_key()?;
-        let msg = match self.proto {
+        let (msg, inbound_v35_iv) = match self.proto {
             // Device→client 6699 responses always embed a leading retcode
             // (the oracle's default strips it unconditionally); using the
             // content heuristic here would misread a retcode-only heartbeat
             // ACK (4 raw bytes) as payload.
-            Proto::V35 => wire::unpack_6699_mode(frame, &session_key, wire::RetcodeMode::Present)?,
+            Proto::V35 => {
+                let m = wire::unpack_6699_mode(frame, &session_key, wire::RetcodeMode::Present)?;
+                let mut iv = [0u8; 12];
+                if let Some(slice) = frame.get(18..30) {
+                    iv.copy_from_slice(slice);
+                } else {
+                    return Err(ClientError::Wire(wire::WireError::ShortBody));
+                }
+                if self.v35_outbound_ivs.contains(&iv) || self.v35_inbound_ivs.contains(&iv) {
+                    return Err(ClientError::ReplayedOrReflectedFrame);
+                }
+                (m, Some(iv))
+            }
             Proto::V34 => {
                 let mut m = wire::unpack_55aa(frame, Some(&session_key), false)?;
                 m.payload = crypto::aes128_ecb_decrypt_pkcs7(&session_key, &m.payload)
                     .ok_or(wire::WireError::DecryptFailed)?;
-                m
+                (m, None)
             }
         };
         // Header-emitting devices prepend the 15-byte version header inside
@@ -320,11 +402,16 @@ impl TuyaClient {
                     cmd: msg.cmd,
                 })
             }
-            _ => Ok(Inbound {
-                cmd: msg.cmd,
-                payload,
-                retcode: msg.retcode,
-            }),
+            _ => {
+                if let Some(iv) = inbound_v35_iv {
+                    push_bounded_iv(&mut self.v35_inbound_ivs, iv);
+                }
+                Ok(Inbound {
+                    cmd: msg.cmd,
+                    payload,
+                    retcode: msg.retcode,
+                })
+            }
         }
     }
 }
@@ -351,5 +438,66 @@ mod tests {
             );
             assert_eq!(client.seq, 0, "over-bound control must not advance seq");
         }
+    }
+
+    #[test]
+    fn v35_blocks_reflection_replay_and_nonce_reuse() -> Result<(), Box<dyn std::error::Error>> {
+        let local_key = *b"0123456789abcdef";
+        let nonce = *b"abcdefghijklmnop";
+        let mut colliding_iv = [0u8; 12];
+        colliding_iv.copy_from_slice(&nonce[..12]);
+        let mut client = TuyaClient::new(local_key, Proto::V35);
+        assert_eq!(
+            client.try_start_session(nonce, colliding_iv),
+            Err(ClientError::NonceReuse)
+        );
+        assert_eq!(wire::version_prefix(b"3.5"), None);
+
+        let mut sim = crate::sim::HomebaseSim::new(crate::sim::SimConfig {
+            local_key,
+            ..crate::sim::SimConfig::v35_homebase()
+        });
+        assert!(
+            !format!("{:?}", crate::sim::SimConfig::v35_homebase()).contains("fss_sim_test_key")
+        );
+
+        let iv1 = *b"iv_start_001";
+        let iv2 = *b"iv_finish_02";
+        let start = client.try_start_session(nonce, iv1)?;
+        let resp = sim.handle(&start);
+        assert_eq!(resp.len(), 1);
+        // Reusing start's IV or client_nonce[..12] in negotiate_finish under local_key must fail.
+        assert_eq!(
+            client.negotiate_finish(&resp[0], iv1),
+            Err(ClientError::NonceReuse)
+        );
+        assert_eq!(
+            client.negotiate_finish(&resp[0], colliding_iv),
+            Err(ClientError::NonceReuse)
+        );
+        let fin = client.negotiate_finish(&resp[0], iv2)?;
+        assert!(sim.handle(&fin).is_empty());
+        assert!(client.is_established());
+
+        let iv3 = *b"iv_ctl_00003";
+        let ctl = client.control(b"{\"dps\":{\"101\":\"disarmed\"}}", iv3)?;
+        // Reusing an outbound session IV must fail closed.
+        assert_eq!(client.heartbeat(iv3), Err(ClientError::NonceReuse));
+        // Reflecting the client's own outbound CONTROL_NEW frame back into handle() must fail closed.
+        assert_eq!(
+            client.handle(&ctl),
+            Err(ClientError::ReplayedOrReflectedFrame)
+        );
+
+        // Genuine device ACK succeeds once, then replaying it is refused.
+        let ack = sim.handle(&ctl);
+        assert_eq!(ack.len(), 1);
+        let inbound = client.handle(&ack[0])?;
+        assert_eq!(inbound.cmd, cmd::CONTROL_NEW);
+        assert_eq!(
+            client.handle(&ack[0]),
+            Err(ClientError::ReplayedOrReflectedFrame)
+        );
+        Ok(())
     }
 }

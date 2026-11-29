@@ -36,6 +36,8 @@ pub const ACK_TICKER_NS: u64 = 100_000_000;
 pub const LOGIN2_DELAY_NS: u64 = 10_000_000;
 /// Cap on queued events awaiting the owner.
 pub const EVENT_QUEUE_MAX: usize = 1024;
+/// Cap on queued outbound UDP datagrams awaiting `poll_send`.
+pub const OUTGOING_QUEUE_MAX: usize = 256;
 /// Cap on incomplete frames held by the reassembler.
 pub const PENDING_FRAMES_MAX: usize = 64;
 /// Mid-stream silence budget: no datagram of ANY kind for this long while
@@ -47,7 +49,7 @@ pub const STREAM_SILENCE_TIMEOUT_NS: u64 = 10_000_000_000;
 pub const DEFAULT_AUDIO_ENCODERS: [u32; 3] = [137, 138, 140];
 
 /// Owner-supplied session configuration.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SessionConfig {
     /// 20-character device UID.
     pub uid: String,
@@ -73,6 +75,21 @@ pub struct SessionConfig {
     /// failure, and NO stream-start is ever dispatched. An empty list refuses
     /// every camera (default-deny).
     pub known_tuples: Vec<(String, String)>,
+}
+
+impl core::fmt::Debug for SessionConfig {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("SessionConfig")
+            .field("uid", &self.uid)
+            .field("enr", &"<redacted>")
+            .field("mac", &self.mac)
+            .field("audio", &self.audio)
+            .field("psk_truncated", &self.psk_truncated)
+            .field("seed", &self.seed)
+            .field("entropy", &self.entropy.as_ref().map(|_| "<redacted>"))
+            .field("known_tuples", &self.known_tuples)
+            .finish()
+    }
 }
 
 /// A reassembled access unit with receive timing and continuity context.
@@ -419,7 +436,7 @@ impl TutkSession {
                         return;
                     }
                     if let Ok(pkt) = self.proto.build_discovery(0, 0, &self.session_id) {
-                        self.outgoing.push_back(pkt.to_vec());
+                        self.push_outgoing(pkt.to_vec());
                     }
                     self.discovery_attempts += 1;
                     self.discovery_next_ns = now_ns.saturating_add(DISCOVERY_INTERVAL_NS);
@@ -450,8 +467,11 @@ impl TutkSession {
                     }
                     let (ticket, sid) = (self.ticket, self.session_id);
                     for dgram in self.dtls_flight.clone() {
-                        let wrapped = self.proto.wrap_dtls(&dgram, ticket, &sid, CHANNEL_MAIN);
-                        self.outgoing.push_back(wrapped);
+                        if let Ok(wrapped) =
+                            self.proto.try_wrap_dtls(&dgram, ticket, &sid, CHANNEL_MAIN)
+                        {
+                            self.push_outgoing(wrapped);
+                        }
                     }
                     self.dtls_flight_retries += 1;
                     self.dtls_flight_next_ns = Some(now_ns.saturating_add(DTLS_RESEND_INTERVAL_NS));
@@ -465,7 +485,7 @@ impl TutkSession {
                 if let (Some(frame), Some(next)) = (self.resend_frame.clone(), self.resend_next_ns)
                     && now_ns >= next
                 {
-                    self.send_appdata(&frame);
+                    let _ = self.send_appdata(&frame);
                     self.resend_next_ns = Some(now_ns.saturating_add(RESEND_INTERVAL_NS));
                 }
             }
@@ -520,9 +540,10 @@ impl TutkSession {
     }
 
     fn send_hl_raw(&mut self, frame: &[u8]) {
-        self.send_appdata(frame);
-        self.resend_frame = Some(frame.to_vec());
-        self.resend_next_ns = Some(self.now_ns.saturating_add(RESEND_INTERVAL_NS));
+        if self.send_appdata(frame) {
+            self.resend_frame = Some(frame.to_vec());
+            self.resend_next_ns = Some(self.now_ns.saturating_add(RESEND_INTERVAL_NS));
+        }
     }
 
     /// Send raw application data (already DTLS-wrapped by the session).
@@ -557,7 +578,7 @@ impl TutkSession {
             (0, 1) => {
                 self.ticket = resp.ticket;
                 if let Ok(pkt) = self.proto.build_discovery(2, self.ticket, &self.session_id) {
-                    self.outgoing.push_back(pkt.to_vec());
+                    self.push_outgoing(pkt.to_vec());
                 }
                 self.discovery_seq = 2;
                 self.phase_deadline =
@@ -603,7 +624,7 @@ impl TutkSession {
     }
 
     fn feed_dtls(&mut self, data: &[u8], now_ns: u64) {
-        let (payload, _auth_ok, _chan) = match self.proto.unwrap_dtls(data, true) {
+        let unwrapped = match self.proto.unwrap_dtls_meta(data, true) {
             Ok(v) => v,
             Err(ProtoError::AuthMismatch) => {
                 self.stats.outer_auth_dropped = self.stats.outer_auth_dropped.saturating_add(1);
@@ -611,12 +632,20 @@ impl TutkSession {
             }
             Err(_) => return,
         };
+        if unwrapped.channel != CHANNEL_MAIN
+            || unwrapped.ticket != self.ticket
+            || unwrapped.session_id != self.session_id
+        {
+            return;
+        }
         let dtls = match self.dtls.as_mut() {
             Some(d) => d,
             None => return,
         };
-        if let Err(e) = dtls.feed_datagram(payload) {
-            self.fail("dtls", &format!("{e:?}"));
+        if let Err(e) = dtls.feed_datagram(unwrapped.payload) {
+            if dtls.is_failed() {
+                self.fail("dtls", &format!("{e:?}"));
+            }
             return;
         }
         self.last_recv_ns = Some(now_ns);
@@ -631,8 +660,15 @@ impl TutkSession {
         }
     }
 
+    fn push_outgoing(&mut self, frame: Vec<u8>) {
+        if self.outgoing.len() < OUTGOING_QUEUE_MAX {
+            self.outgoing.push_back(frame);
+        }
+    }
+
     fn drain_dtls_out(&mut self) {
         let (ticket, sid) = (self.ticket, self.session_id);
+        let mut to_wrap = Vec::new();
         if let Some(d) = self.dtls.as_mut() {
             let mut flight = Vec::new();
             while let Some(dgram) = d.poll_send() {
@@ -645,9 +681,11 @@ impl TutkSession {
                 self.dtls_flight_next_ns =
                     Some(self.now_ns.saturating_add(DTLS_RESEND_INTERVAL_NS));
             }
-            for dgram in flight {
-                let wrapped = self.proto.wrap_dtls(&dgram, ticket, &sid, CHANNEL_MAIN);
-                self.outgoing.push_back(wrapped);
+            to_wrap = flight;
+        }
+        for dgram in to_wrap {
+            if let Ok(wrapped) = self.proto.try_wrap_dtls(&dgram, ticket, &sid, CHANNEL_MAIN) {
+                self.push_outgoing(wrapped);
             }
         }
     }
@@ -673,7 +711,7 @@ impl TutkSession {
             }
             return;
         }
-        let (payload, _auth, _chan) = match self.proto.unwrap_dtls(data, true) {
+        let unwrapped = match self.proto.unwrap_dtls_meta(data, true) {
             Ok(v) => v,
             Err(ProtoError::AuthMismatch) => {
                 self.stats.outer_auth_dropped = self.stats.outer_auth_dropped.saturating_add(1);
@@ -681,12 +719,18 @@ impl TutkSession {
             }
             Err(_) => return,
         };
+        if unwrapped.channel != CHANNEL_MAIN
+            || unwrapped.ticket != self.ticket
+            || unwrapped.session_id != self.session_id
+        {
+            return;
+        }
         let msgs = {
             let dtls = match self.dtls.as_mut() {
                 Some(d) => d,
                 None => return,
             };
-            match dtls.recv_appdata(payload) {
+            match dtls.recv_appdata(unwrapped.payload) {
                 Ok(plain) => plain,
                 Err(e) => {
                     if !dtls.established() {
@@ -707,16 +751,25 @@ impl TutkSession {
                 return;
             }
         };
+        let mut pending_ack = false;
         for msg in parsed {
-            self.handle_msg(msg, now_ns);
+            self.handle_msg_inner(msg, now_ns, Some(&mut pending_ack));
             if self.phase == Phase::Terminal {
                 return;
             }
         }
+        if pending_ack && self.phase != Phase::Terminal {
+            self.send_ack();
+        }
         self.stats.resync_bytes = self.parser.dropped_bytes();
     }
 
+    #[cfg(test)]
     fn handle_msg(&mut self, msg: StreamMsg, now_ns: u64) {
+        self.handle_msg_inner(msg, now_ns, None);
+    }
+
+    fn handle_msg_inner(&mut self, msg: StreamMsg, now_ns: u64, pending_ack: Option<&mut bool>) {
         match msg {
             StreamMsg::Ack(_) => {}
             StreamMsg::LoginResp(resp) => {
@@ -742,15 +795,30 @@ impl TutkSession {
             }
             StreamMsg::Ioctrl(cmd, payload, wseq) => {
                 self.track_rx(wseq);
-                self.send_ack();
+                if let Some(flag) = pending_ack {
+                    *flag = true;
+                } else {
+                    self.send_ack();
+                }
                 match self.phase {
+                    Phase::Login => {}
                     Phase::KAuth => self.handle_kauth(cmd, &payload, now_ns),
                     Phase::StreamStart => self.handle_stream_start(cmd, &payload, now_ns),
-                    _ => self.events.push_back(SessionEvent::Ioctl { cmd, payload }),
+                    _ => {
+                        if self.events.len() >= EVENT_QUEUE_MAX {
+                            self.stats.events_dropped = self.stats.events_dropped.saturating_add(1);
+                        } else {
+                            self.events.push_back(SessionEvent::Ioctl { cmd, payload });
+                        }
+                    }
                 }
             }
             StreamMsg::ChanMsg(_, _wseq) => {
-                self.send_ack();
+                if let Some(flag) = pending_ack {
+                    *flag = true;
+                } else {
+                    self.send_ack();
+                }
             }
             StreamMsg::Packet(pkt) => self.handle_packet(pkt, now_ns),
         }
@@ -794,10 +862,19 @@ impl TutkSession {
                         return;
                     }
                 };
-                if !json_connection_res_ok(&info) {
-                    let res = extract_json_field(&info, "connectionRes").unwrap_or_default();
+                let parsed = match parse_k10003_auth_fields(&info) {
+                    Some(v) => v,
+                    None => {
+                        self.events.push_back(SessionEvent::KAuthRejected {
+                            connection_res: String::new(),
+                        });
+                        self.fail("kauth", "malformed K10003 JSON");
+                        return;
+                    }
+                };
+                if parsed.connection_res.as_deref() != Some("1") {
                     self.events.push_back(SessionEvent::KAuthRejected {
-                        connection_res: res,
+                        connection_res: parsed.connection_res.unwrap_or_default(),
                     });
                     self.fail("kauth", "authentication failed");
                     return;
@@ -807,8 +884,8 @@ impl TutkSession {
                 // cameraInfo.type field is codec info on live firmware
                 // (e.g. "H264"), NOT a health signal; the tuple allowlist is
                 // the quarantine mechanism.
-                let model = extract_json_field(&info, "model").unwrap_or_default();
-                let firmware = extract_json_field(&info, "firmware").unwrap_or_default();
+                let model = parsed.model.unwrap_or_default();
+                let firmware = parsed.firmware.unwrap_or_default();
                 let known = self
                     .cfg
                     .known_tuples
@@ -978,38 +1055,46 @@ impl TutkSession {
         }
     }
 
-    fn send_appdata(&mut self, data: &[u8]) {
-        if let Some(d) = self.dtls.as_mut()
-            && d.send_appdata(data).is_ok()
-        {
-            self.drain_dtls_out();
+    fn send_appdata(&mut self, data: &[u8]) -> bool {
+        let Some(d) = self.dtls.as_mut() else {
+            return true;
+        };
+        match d.send_appdata(data) {
+            Ok(()) => {
+                self.drain_dtls_out();
+                true
+            }
+            Err(e) => {
+                if !d.established() {
+                    self.fail("dtls", &format!("{e:?}"));
+                }
+                false
+            }
         }
     }
 
     fn send_ack(&mut self) {
-        self.ack_flags = self.ack_flags.wrapping_add(1);
+        let next_flags = self.ack_flags.wrapping_add(1);
         let ts_ms = (self.now_ns / 1_000_000) as u16;
-        let avseq = self.next_avseq();
-        let frame = av::build_ack(
-            avseq,
-            self.rx_seq_start,
-            self.rx_seq_end,
-            self.ack_flags,
-            ts_ms,
-        );
-        self.send_appdata(&frame);
+        let avseq = self.avseq;
+        let frame = av::build_ack(avseq, self.rx_seq_start, self.rx_seq_end, next_flags, ts_ms);
+        if !self.send_appdata(&frame) {
+            return;
+        }
+        self.ack_flags = next_flags;
+        let _ = self.next_avseq();
         if self.rx_seq_init {
             self.rx_seq_start = self.rx_seq_end;
         }
         self.rx_seq_init = true;
-        self.stats.acks_sent += 1;
+        self.stats.acks_sent = self.stats.acks_sent.saturating_add(1);
     }
 
     fn send_login1(&mut self) {
         let mut rid = [0u8; 4];
         self.drbg.fill(b"tutk.av_login1_rid.v1", &mut rid);
         let login1 = av::build_av_login1(&self.cfg.enr, rid);
-        self.send_appdata(&login1);
+        let _ = self.send_appdata(&login1);
     }
 
     fn send_login2(&mut self) {
@@ -1017,14 +1102,18 @@ impl TutkSession {
         self.drbg.fill(b"tutk.av_login2_rid.v1", &mut rid);
         let login1 = av::build_av_login1(&self.cfg.enr, rid);
         let login2 = av::build_av_login2(&login1);
-        self.send_appdata(&login2);
+        let _ = self.send_appdata(&login2);
     }
 
     fn send_hl(&mut self, hl_msg: Vec<u8>) {
-        let avseq = self.next_avseq();
-        let sub = self.next_subchannel();
+        let avseq = self.avseq;
+        let sub = self.subchannel;
         let frame = av::build_ioctrl(avseq, sub, &hl_msg);
-        self.send_appdata(&frame);
+        if !self.send_appdata(&frame) {
+            return;
+        }
+        let _ = self.next_avseq();
+        let _ = self.next_subchannel();
         self.resend_frame = Some(frame);
         self.resend_next_ns = Some(self.now_ns.saturating_add(RESEND_INTERVAL_NS));
     }
@@ -1046,14 +1135,317 @@ impl TutkSession {
     }
 }
 
-/// `connectionRes == "1"` in the K10003 JSON (verbatim compare, no parser).
+#[derive(Debug, Default, PartialEq, Eq)]
+struct K10003AuthFields {
+    connection_res: Option<String>,
+    model: Option<String>,
+    firmware: Option<String>,
+}
+
+const K10003_MAX_JSON_DEPTH: usize = 16;
+
+struct K10003JsonParser<'a> {
+    input: &'a str,
+    bytes: &'a [u8],
+    pos: usize,
+    connection_res: Option<String>,
+    basic_model: Option<String>,
+    basic_firmware: Option<String>,
+    top_model: Option<String>,
+    top_firmware: Option<String>,
+}
+
+impl<'a> K10003JsonParser<'a> {
+    fn new(input: &'a str) -> Self {
+        Self {
+            input,
+            bytes: input.as_bytes(),
+            pos: 0,
+            connection_res: None,
+            basic_model: None,
+            basic_firmware: None,
+            top_model: None,
+            top_firmware: None,
+        }
+    }
+
+    fn skip_ws(&mut self) {
+        while self.pos < self.bytes.len()
+            && matches!(self.bytes[self.pos], b' ' | b'\t' | b'\r' | b'\n')
+        {
+            self.pos += 1;
+        }
+    }
+
+    fn parse_hex4(&mut self) -> Option<u16> {
+        let end = self.pos.checked_add(4)?;
+        let slice = self.bytes.get(self.pos..end)?;
+        if !slice.iter().all(u8::is_ascii_hexdigit) {
+            return None;
+        }
+        let s = core::str::from_utf8(slice).ok()?;
+        let code = u16::from_str_radix(s, 16).ok()?;
+        self.pos = end;
+        Some(code)
+    }
+
+    fn parse_string(&mut self) -> Option<String> {
+        if self.bytes.get(self.pos) != Some(&b'"') {
+            return None;
+        }
+        self.pos += 1;
+        let mut out = String::new();
+        while self.pos < self.bytes.len() {
+            match self.bytes[self.pos] {
+                b'"' => {
+                    self.pos += 1;
+                    return Some(out);
+                }
+                b'\\' => {
+                    self.pos += 1;
+                    let esc = *self.bytes.get(self.pos)?;
+                    self.pos += 1;
+                    match esc {
+                        b'"' => out.push('"'),
+                        b'\\' => out.push('\\'),
+                        b'/' => out.push('/'),
+                        b'b' => out.push('\u{0008}'),
+                        b'f' => out.push('\u{000C}'),
+                        b'n' => out.push('\n'),
+                        b'r' => out.push('\r'),
+                        b't' => out.push('\t'),
+                        b'u' => {
+                            let code = self.parse_hex4()?;
+                            if (0xD800..=0xDBFF).contains(&code) {
+                                if self.bytes.get(self.pos..self.pos + 2) != Some(b"\\u") {
+                                    return None;
+                                }
+                                self.pos += 2;
+                                let low = self.parse_hex4()?;
+                                if !(0xDC00..=0xDFFF).contains(&low) {
+                                    return None;
+                                }
+                                let cp = 0x10000
+                                    + ((u32::from(code) - 0xD800) << 10)
+                                    + (u32::from(low) - 0xDC00);
+                                out.push(char::from_u32(cp)?);
+                            } else if (0xDC00..=0xDFFF).contains(&code) {
+                                return None;
+                            } else {
+                                out.push(char::from_u32(u32::from(code))?);
+                            }
+                        }
+                        _ => return None,
+                    }
+                }
+                b if b < 0x20 => return None,
+                _ => {
+                    let ch = self.input.get(self.pos..)?.chars().next()?;
+                    out.push(ch);
+                    self.pos += ch.len_utf8();
+                }
+            }
+        }
+        None
+    }
+
+    fn parse_primitive(&mut self) -> Option<String> {
+        let start = self.pos;
+        match *self.bytes.get(self.pos)? {
+            b't' => {
+                if self.bytes.get(self.pos..self.pos + 4) == Some(b"true") {
+                    self.pos += 4;
+                    Some("true".to_owned())
+                } else {
+                    None
+                }
+            }
+            b'f' => {
+                if self.bytes.get(self.pos..self.pos + 5) == Some(b"false") {
+                    self.pos += 5;
+                    Some("false".to_owned())
+                } else {
+                    None
+                }
+            }
+            b'n' => {
+                if self.bytes.get(self.pos..self.pos + 4) == Some(b"null") {
+                    self.pos += 4;
+                    Some("null".to_owned())
+                } else {
+                    None
+                }
+            }
+            b'-' | b'0'..=b'9' => {
+                if self.bytes[self.pos] == b'-' {
+                    self.pos += 1;
+                }
+                let digits_start = self.pos;
+                while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_digit() {
+                    self.pos += 1;
+                }
+                if self.pos == digits_start {
+                    return None;
+                }
+                if self.bytes.get(self.pos) == Some(&b'.') {
+                    self.pos += 1;
+                    let frac_start = self.pos;
+                    while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_digit() {
+                        self.pos += 1;
+                    }
+                    if self.pos == frac_start {
+                        return None;
+                    }
+                }
+                if matches!(self.bytes.get(self.pos), Some(b'e' | b'E')) {
+                    self.pos += 1;
+                    if matches!(self.bytes.get(self.pos), Some(b'+' | b'-')) {
+                        self.pos += 1;
+                    }
+                    let exp_start = self.pos;
+                    while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_digit() {
+                        self.pos += 1;
+                    }
+                    if self.pos == exp_start {
+                        return None;
+                    }
+                }
+                Some(self.input.get(start..self.pos)?.to_owned())
+            }
+            _ => None,
+        }
+    }
+
+    fn parse_value(&mut self, path: &mut Vec<String>, depth: usize) -> Option<Option<String>> {
+        if depth > K10003_MAX_JSON_DEPTH {
+            return None;
+        }
+        self.skip_ws();
+        match *self.bytes.get(self.pos)? {
+            b'"' => Some(Some(self.parse_string()?)),
+            b'{' => {
+                self.parse_object(path, depth + 1)?;
+                Some(None)
+            }
+            b'[' => {
+                self.parse_array(path, depth + 1)?;
+                Some(None)
+            }
+            _ => Some(Some(self.parse_primitive()?)),
+        }
+    }
+
+    fn parse_array(&mut self, path: &mut Vec<String>, depth: usize) -> Option<()> {
+        if depth > K10003_MAX_JSON_DEPTH || self.bytes.get(self.pos) != Some(&b'[') {
+            return None;
+        }
+        self.pos += 1;
+        self.skip_ws();
+        if self.bytes.get(self.pos) == Some(&b']') {
+            self.pos += 1;
+            return Some(());
+        }
+        loop {
+            path.push(String::new());
+            let parsed = self.parse_value(path, depth);
+            path.pop();
+            parsed?;
+            self.skip_ws();
+            match *self.bytes.get(self.pos)? {
+                b',' => {
+                    self.pos += 1;
+                }
+                b']' => {
+                    self.pos += 1;
+                    return Some(());
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    fn parse_object(&mut self, path: &mut Vec<String>, depth: usize) -> Option<()> {
+        if depth > K10003_MAX_JSON_DEPTH || self.bytes.get(self.pos) != Some(&b'{') {
+            return None;
+        }
+        self.pos += 1;
+        self.skip_ws();
+        if self.bytes.get(self.pos) == Some(&b'}') {
+            self.pos += 1;
+            return Some(());
+        }
+        let mut seen_keys = std::collections::BTreeSet::new();
+        loop {
+            self.skip_ws();
+            let key = self.parse_string()?;
+            if !seen_keys.insert(key.clone()) {
+                return None;
+            }
+            self.skip_ws();
+            if self.bytes.get(self.pos) != Some(&b':') {
+                return None;
+            }
+            self.pos += 1;
+            path.push(key);
+            let scalar = self.parse_value(path, depth)?;
+            if let Some(val) = scalar {
+                let path_refs: Vec<&str> = path.iter().map(String::as_str).collect();
+                match path_refs.as_slice() {
+                    ["connectionRes"] => self.connection_res = Some(val),
+                    ["model"] => self.top_model = Some(val),
+                    ["firmware"] => self.top_firmware = Some(val),
+                    ["cameraInfo", "basicInfo", "model"] => self.basic_model = Some(val),
+                    ["cameraInfo", "basicInfo", "firmware"] => self.basic_firmware = Some(val),
+                    _ => {}
+                }
+            }
+            path.pop();
+            self.skip_ws();
+            match *self.bytes.get(self.pos)? {
+                b',' => {
+                    self.pos += 1;
+                }
+                b'}' => {
+                    self.pos += 1;
+                    return Some(());
+                }
+                _ => return None,
+            }
+        }
+    }
+}
+
+/// Strict, depth-aware RFC 8259 parser for K10003 authentication & quarantine JSON.
+/// Reads top-level `connectionRes` and `cameraInfo.basicInfo.{model,firmware}`
+/// (falling back to top-level `{model,firmware}` only when `basicInfo` omits them).
+fn parse_k10003_auth_fields(json: &str) -> Option<K10003AuthFields> {
+    let mut parser = K10003JsonParser::new(json);
+    parser.skip_ws();
+    let mut path = Vec::new();
+    parser.parse_object(&mut path, 0)?;
+    parser.skip_ws();
+    if parser.pos != parser.bytes.len() {
+        return None;
+    }
+    Some(K10003AuthFields {
+        connection_res: parser.connection_res,
+        model: parser.basic_model.or(parser.top_model),
+        firmware: parser.basic_firmware.or(parser.top_firmware),
+    })
+}
+
+/// `connectionRes == "1"` in the K10003 JSON (verbatim compare).
+#[cfg(test)]
 fn json_connection_res_ok(json: &str) -> bool {
-    extract_json_field(json, "connectionRes").is_some_and(|v| v == "1")
+    parse_k10003_auth_fields(json)
+        .and_then(|f| f.connection_res)
+        .is_some_and(|v| v == "1")
 }
 
 /// Extract a `"field":"value"` string/primitive value from K10003 JSON,
 /// scanning quoted JSON keys (ignoring escaped quotes and values that happen
 /// to contain the field name) and requiring a `:` key separator.
+#[cfg(test)]
 fn extract_json_field(json: &str, field: &str) -> Option<String> {
     let bytes = json.as_bytes();
     let mut i = 0_usize;
@@ -1500,6 +1892,73 @@ mod tests {
 
         // Near-u64::MAX timestamps must saturate instead of panicking/wrapping.
         s.advance(u64::MAX - 10);
+        Ok(())
+    }
+
+    #[test]
+    fn session_config_redacts_secrets_dtls_ignores_transient_and_k10003_enforces_paths()
+    -> TestResult {
+        let cfg = test_cfg();
+        let dbg = format!("{cfg:?}");
+        assert!(!dbg.contains("sim-enr-16byte!!"));
+        assert!(!dbg.contains("165, 165, 165"));
+        assert!(dbg.contains("<redacted>"));
+
+        // Transient malformed DTLS payload and wrong-channel/wrong-ticket packets must NOT kill the session.
+        let (mut s, _) = session_in_dtls()?;
+        let bad_payload = s.proto.wrap_dtls(
+            &[0x16, 0xfe, 0xfd, 0, 0, 0xFF],
+            0x42,
+            &s.session_id,
+            CHANNEL_MAIN,
+        );
+        s.feed_datagram(&bad_payload, 300_000_000);
+        assert_eq!(s.phase(), PhaseName::Dtls);
+        let wrong_chan = s.proto.wrap_dtls(
+            &[0x15, 0xfe, 0xfd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 2, 40],
+            0x42,
+            &s.session_id,
+            1,
+        );
+        s.feed_datagram(&wrong_chan, 310_000_000);
+        assert_eq!(s.phase(), PhaseName::Dtls);
+        let wrong_ticket = s.proto.wrap_dtls(
+            &[0x15, 0xfe, 0xfd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 2, 40],
+            0x99,
+            &s.session_id,
+            CHANNEL_MAIN,
+        );
+        s.feed_datagram(&wrong_ticket, 320_000_000);
+        assert_eq!(s.phase(), PhaseName::Dtls);
+
+        // Nested shadowed model/firmware under cameraInfo.note must not bypass cameraInfo.basicInfo.
+        let shadowed = r#"{"connectionRes":"1","cameraInfo":{"note":{"model":"SIM-CAM","firmware":"9.99.0.SIM"},"basicInfo":{"model":"DRIFTED","firmware":"9.99.1"}}}"#;
+        let parsed = parse_k10003_auth_fields(shadowed).ok_or("valid json")?;
+        assert_eq!(parsed.connection_res.as_deref(), Some("1"));
+        assert_eq!(parsed.model.as_deref(), Some("DRIFTED"));
+        assert_eq!(parsed.firmware.as_deref(), Some("9.99.1"));
+
+        // Escaped key names must decode properly and duplicate keys must fail closed.
+        let escaped = r#"{"connectionRes":"1","cameraInfo":{"basicInfo":{"\u006dodel":"ESC-CAM","firmware":"1.0"}}}"#;
+        let parsed_esc = parse_k10003_auth_fields(escaped).ok_or("escaped json")?;
+        assert_eq!(parsed_esc.model.as_deref(), Some("ESC-CAM"));
+        let dup_key = r#"{"connectionRes":"1","connectionRes":"0"}"#;
+        assert!(parse_k10003_auth_fields(dup_key).is_none());
+
+        // Ioctl event queue must stay bounded by EVENT_QUEUE_MAX and ignore pre-KAuth Login Ioctls.
+        let mut s2 = TutkSession::new(test_cfg()).ok_or("valid session")?;
+        s2.phase = Phase::Login;
+        s2.handle_msg(StreamMsg::Ioctrl(9999, b"pre-auth".to_vec(), 1), 100);
+        assert!(s2.events.is_empty());
+        s2.phase = Phase::Streaming;
+        for i in 0..(EVENT_QUEUE_MAX + 5) {
+            s2.handle_msg(
+                StreamMsg::Ioctrl(9999, vec![i as u8], i as u16),
+                200 + i as u64,
+            );
+        }
+        assert_eq!(s2.events.len(), EVENT_QUEUE_MAX);
+        assert_eq!(s2.stats().events_dropped, 5);
         Ok(())
     }
 }

@@ -81,10 +81,14 @@ impl std::error::Error for ProtoError {}
 /// `+`→`Z`, `/`→`9`, `=`→`A` (reference doc §15.3; validated live).
 #[must_use]
 pub fn auth_key(enr: &str, mac: &str) -> [u8; 8] {
-    let mut input = String::with_capacity(enr.len() + mac.len());
-    input.push_str(enr);
-    input.push_str(&mac.to_uppercase());
-    let hash = Sha256::digest(input.as_bytes());
+    let mut input = Vec::with_capacity(enr.len() + mac.len());
+    input.extend_from_slice(enr.as_bytes());
+    for b in mac.bytes() {
+        if b != b':' && b != b'-' {
+            input.push(b.to_ascii_uppercase());
+        }
+    }
+    let hash = Sha256::digest(&input);
     // standard base64 of 6 bytes = 8 chars (2 groups of 3 bytes -> 2 x 4 chars)
     let mut b64 = [0u8; 8];
     encode_b64_triple(&hash[0..3], &mut b64[0..4]);
@@ -151,7 +155,22 @@ fn get_u16(data: &[u8]) -> u16 {
     data[0] as u16 | ((data[1] as u16) << 8)
 }
 
-/// Parsed discovery packet fields.
+/// Decoded `0x1502` DTLS envelope fields returned by [`NewProto::unwrap_dtls_meta`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnwrappedDtls<'a> {
+    /// DTLS record bytes inside the `0x1502` wrapper.
+    pub payload: &'a [u8],
+    /// Whether the 20-byte header HMAC-SHA1 verified.
+    pub auth_ok: bool,
+    /// Outer TUTK channel index (`CHANNEL_MAIN` = 0).
+    pub channel: u16,
+    /// Outer discovery-assigned session ticket.
+    pub ticket: u16,
+    /// Outer 8-byte session identifier.
+    pub session_id: [u8; 8],
+}
+
+/// Decoded `0x1500` discovery handshake packet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiscoveryPacket {
     /// Direction field (`0x0000` request / `0xFFFF` response).
@@ -283,20 +302,34 @@ impl NewProto {
         })
     }
 
-    /// Wrap one DTLS record in a `0x1502` frame. Returns header+payload+auth.
-    #[must_use]
-    pub fn wrap_dtls(
+    /// Fallibly wrap one DTLS record in a `0x1502` frame, rejecting channel or
+    /// payload lengths that would silently truncate on the wire.
+    pub fn try_wrap_dtls(
         &self,
         dtls_payload: &[u8],
         ticket: u16,
         session_id: &[u8; 8],
         channel: u16,
-    ) -> Vec<u8> {
+    ) -> Result<Vec<u8>, ProtoError> {
+        if channel > 0xFF {
+            return Err(ProtoError::BadField("channel"));
+        }
+        let psize = 16usize
+            .checked_add(dtls_payload.len())
+            .and_then(|n| n.checked_add(AUTH_SIZE))
+            .ok_or(ProtoError::BadLength {
+                what: "dtls payload",
+                got: dtls_payload.len(),
+            })?;
+        let psize_u16 = u16::try_from(psize).map_err(|_| ProtoError::BadLength {
+            what: "dtls payload",
+            got: dtls_payload.len(),
+        })?;
         let mut hdr = [0u8; DTLS_HEADER_SIZE];
         put_u16(&mut hdr[0..2], MAGIC_NEWPROTO);
         put_u16(&mut hdr[2..4], 0);
         put_u16(&mut hdr[4..6], CMD_DTLS);
-        put_u16(&mut hdr[6..8], (16 + dtls_payload.len() + AUTH_SIZE) as u16);
+        put_u16(&mut hdr[6..8], psize_u16);
         put_u16(&mut hdr[8..10], DIR_REQUEST);
         put_u16(&mut hdr[10..12], 0);
         put_u16(&mut hdr[12..14], DTLS_SEQ | (channel << 8));
@@ -308,16 +341,29 @@ impl NewProto {
         out.extend_from_slice(&hdr);
         out.extend_from_slice(dtls_payload);
         out.extend_from_slice(&auth);
-        out
+        Ok(out)
     }
 
-    /// Extract (payload, auth_ok, channel) from a `0x1502` frame.
+    /// Wrap one DTLS record in a `0x1502` frame. Returns header+payload+auth.
+    #[must_use]
+    pub fn wrap_dtls(
+        &self,
+        dtls_payload: &[u8],
+        ticket: u16,
+        session_id: &[u8; 8],
+        channel: u16,
+    ) -> Vec<u8> {
+        self.try_wrap_dtls(dtls_payload, ticket, session_id, channel)
+            .unwrap_or_default()
+    }
+
+    /// Extract payload and outer header metadata from a `0x1502` frame.
     /// `strict=true` turns an HMAC mismatch into an error.
-    pub fn unwrap_dtls<'a>(
+    pub fn unwrap_dtls_meta<'a>(
         &self,
         data: &'a [u8],
         strict: bool,
-    ) -> Result<(&'a [u8], bool, u16), ProtoError> {
+    ) -> Result<UnwrappedDtls<'a>, ProtoError> {
         if data.len() < DTLS_HEADER_SIZE + AUTH_SIZE {
             return Err(ProtoError::BadLength {
                 what: "dtls frame",
@@ -335,6 +381,9 @@ impl NewProto {
             return Err(ProtoError::BadField("payload size"));
         }
         let channel = get_u16(&data[12..14]) >> 8;
+        let ticket = get_u16(&data[14..16]);
+        let mut session_id = [0u8; 8];
+        session_id.copy_from_slice(&data[16..24]);
         let expected_auth = hmac_sha1(&self.key, &data[..DTLS_HEADER_SIZE]);
         let actual_auth = &data[data.len() - AUTH_SIZE..];
         let mut diff = 0u8;
@@ -345,11 +394,24 @@ impl NewProto {
         if strict && !auth_ok {
             return Err(ProtoError::AuthMismatch);
         }
-        Ok((
-            &data[DTLS_HEADER_SIZE..data.len() - AUTH_SIZE],
+        Ok(UnwrappedDtls {
+            payload: &data[DTLS_HEADER_SIZE..data.len() - AUTH_SIZE],
             auth_ok,
             channel,
-        ))
+            ticket,
+            session_id,
+        })
+    }
+
+    /// Extract (payload, auth_ok, channel) from a `0x1502` frame.
+    /// `strict=true` turns an HMAC mismatch into an error.
+    pub fn unwrap_dtls<'a>(
+        &self,
+        data: &'a [u8],
+        strict: bool,
+    ) -> Result<(&'a [u8], bool, u16), ProtoError> {
+        let meta = self.unwrap_dtls_meta(data, strict)?;
+        Ok((meta.payload, meta.auth_ok, meta.channel))
     }
 
     /// Parse a `0x1202` keepalive. Returns (counter, session_id, auth_ok).
@@ -405,5 +467,43 @@ impl NewProto {
             return None;
         }
         Some(get_u16(&data[4..6]))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auth_key_normalizes_colon_and_hyphen_macs_and_try_wrap_dtls_bounds_inputs()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let plain = auth_key("sim-enr-16byte!!", "00AA11BB22CC");
+        assert_eq!(plain, auth_key("sim-enr-16byte!!", "00:aa:11:bb:22:cc"));
+        assert_eq!(plain, auth_key("sim-enr-16byte!!", "00-aa-11-bb-22-cc"));
+
+        let proto = NewProto::new(
+            "SIMCAMSIMCAMSIMCAM11",
+            "sim-enr-16byte!!",
+            "00:aa:11:bb:22:cc",
+        )
+        .ok_or("valid proto")?;
+        let sid = new_session_id([0x12, 0x34]);
+        assert_eq!(
+            proto.try_wrap_dtls(b"abc", 0x42, &sid, 0x100),
+            Err(ProtoError::BadField("channel"))
+        );
+        let huge = vec![0u8; 65_500];
+        assert!(matches!(
+            proto.try_wrap_dtls(&huge, 0x42, &sid, CHANNEL_MAIN),
+            Err(ProtoError::BadLength { .. })
+        ));
+        let wrapped = proto.try_wrap_dtls(b"hello", 0x42, &sid, CHANNEL_MAIN)?;
+        let unwrapped = proto.unwrap_dtls_meta(&wrapped, true)?;
+        assert_eq!(unwrapped.payload, b"hello");
+        assert!(unwrapped.auth_ok);
+        assert_eq!(unwrapped.channel, CHANNEL_MAIN);
+        assert_eq!(unwrapped.ticket, 0x42);
+        assert_eq!(unwrapped.session_id, sid);
+        Ok(())
     }
 }

@@ -66,9 +66,7 @@ impl ModelFixture {
     #[must_use]
     pub const fn event_json(self) -> &'static str {
         match self {
-            ModelFixture::AosuHomebase => {
-                "{\"dps\":{\"104\":\"motion\",\"115\":1}}"
-            }
+            ModelFixture::AosuHomebase => "{\"dps\":{\"104\":\"motion\",\"115\":1}}",
             ModelFixture::GenericSwitch => "{\"dps\":{\"1\":false}}",
         }
     }
@@ -89,7 +87,7 @@ pub enum MalformedMode {
 
 /// Simulator configuration. `local_key` is a TEST fixture; the type-level
 /// contract of this crate forbids real device keys in lab artifacts.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SimConfig {
     /// Test local_key fixture (16 bytes).
     pub local_key: [u8; 16],
@@ -103,6 +101,19 @@ pub struct SimConfig {
     pub offline_for_msgs: u32,
     /// Malformed injection applied to the next response frame.
     pub malformed: MalformedMode,
+}
+
+impl core::fmt::Debug for SimConfig {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("SimConfig")
+            .field("local_key", &"<redacted>")
+            .field("proto", &self.proto)
+            .field("model", &self.model)
+            .field("session_ttl_msgs", &self.session_ttl_msgs)
+            .field("offline_for_msgs", &self.offline_for_msgs)
+            .field("malformed", &self.malformed)
+            .finish()
+    }
 }
 
 impl SimConfig {
@@ -238,7 +249,9 @@ impl HomebaseSim {
         self.counter += 1;
         let mut seed = b"fss-tuya-sim-nonce".to_vec();
         seed.extend_from_slice(&self.counter.to_be_bytes());
-        fss_core::sha256(&seed)[..16].try_into().unwrap_or([0u8; 16])
+        fss_core::sha256(&seed)[..16]
+            .try_into()
+            .unwrap_or([0u8; 16])
     }
 
     fn announcement_json(&self) -> String {
@@ -281,7 +294,7 @@ impl HomebaseSim {
     pub fn event_motion_status(&mut self) -> Option<Vec<u8>> {
         let key = self.session_key()?;
         let json = self.config.model.event_json();
-        let frame = self.respond(cmd::STATUS, &key, json.as_bytes());
+        let frame = self.respond(cmd::STATUS, &key, json.as_bytes())?;
         self.events.push(SimEvent::EventReported);
         Some(frame)
     }
@@ -315,7 +328,7 @@ impl HomebaseSim {
         }
     }
 
-    fn respond(&mut self, cmd_word: u32, key: &[u8; 16], plaintext: &[u8]) -> Vec<u8> {
+    fn respond(&mut self, cmd_word: u32, key: &[u8; 16], plaintext: &[u8]) -> Option<Vec<u8>> {
         let seq = self.next_seq();
         // Device-faithful per the oracle: 3.4/3.5 responses to non-exempt
         // commands carry the 15-byte version header inside the payload.
@@ -345,14 +358,15 @@ impl HomebaseSim {
         };
         let frame = match self.config.proto {
             Proto::V35 => {
-                wire::pack_6699(seq, cmd_word, Some(0), plaintext, key, self.next_iv()).unwrap_or_default()
+                let iv = self.next_iv();
+                wire::pack_6699(seq, cmd_word, Some(0), plaintext, key, iv).ok()?
             }
             Proto::V34 => {
                 let sealed = crypto::aes128_ecb_encrypt_pkcs7(key, plaintext);
-                wire::pack_55aa(seq, cmd_word, Some(0), &sealed, Some(key)).unwrap_or_default()
+                wire::pack_55aa(seq, cmd_word, Some(0), &sealed, Some(key)).ok()?
             }
         };
-        self.maybe_corrupt(frame)
+        Some(self.maybe_corrupt(frame))
     }
 
     /// Handles one inbound frame; returns zero or more response frames.
@@ -379,7 +393,8 @@ impl HomebaseSim {
                 msg_cmd_is_negotiation = true;
                 wire::RetcodeMode::Absent
             }
-            Ok(_) => wire::RetcodeMode::Auto,
+            // Client->device requests never carry a retcode (consistent with V34).
+            Ok(_) => wire::RetcodeMode::Absent,
             Err(_) => {
                 self.events.push(SimEvent::MalformedInput);
                 return Vec::new();
@@ -487,7 +502,10 @@ impl HomebaseSim {
         let mut proof = Vec::with_capacity(48);
         proof.extend_from_slice(&device_nonce);
         proof.extend_from_slice(&crypto::hmac_sha256(&local_key, &client_nonce));
-        let out = self.respond(cmd::SESS_KEY_NEG_RESP, &local_key, &proof);
+        let Some(out) = self.respond(cmd::SESS_KEY_NEG_RESP, &local_key, &proof) else {
+            self.events.push(SimEvent::MalformedInput);
+            return Vec::new();
+        };
         self.session = Session::AwaitingFinish {
             client_nonce,
             device_nonce,
@@ -521,7 +539,9 @@ impl HomebaseSim {
             return Vec::new();
         }
         let key = match self.config.proto {
-            Proto::V35 => wire::derive_session_key_35(&self.config.local_key, &client_nonce, &device_nonce),
+            Proto::V35 => {
+                wire::derive_session_key_35(&self.config.local_key, &client_nonce, &device_nonce)
+            }
             Proto::V34 => match wire::derive_session_key_34(
                 &self.config.local_key,
                 &client_nonce,
@@ -563,9 +583,12 @@ impl HomebaseSim {
             self.events.push(SimEvent::SessionExpired);
             return Vec::new();
         }
+        let Some(out) = self.respond(resp_cmd, &key, resp_payload) else {
+            self.events.push(SimEvent::MalformedInput);
+            return Vec::new();
+        };
         self.session = Session::Established { key, seen };
         self.events.push(event);
-        let out = self.respond(resp_cmd, &key, resp_payload);
         vec![out]
     }
 }

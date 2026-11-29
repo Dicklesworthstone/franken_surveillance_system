@@ -337,6 +337,7 @@ pub struct DtlsClient {
     seen_server_seqs: std::collections::BTreeSet<u16>,
     server_flight_msgs: std::collections::BTreeMap<u16, (u8, Vec<u8>)>,
     server_flight_bytes: usize,
+    client_msg_seq: u16,
     hvr_retries: u8,
     server_hello_done: bool,
     recv_replay_max: Option<u64>,
@@ -415,6 +416,7 @@ impl DtlsClient {
             seen_server_seqs: std::collections::BTreeSet::new(),
             server_flight_msgs: std::collections::BTreeMap::new(),
             server_flight_bytes: 0,
+            client_msg_seq: 0,
             hvr_retries: 0,
             server_hello_done: false,
             recv_replay_max: None,
@@ -432,12 +434,18 @@ impl DtlsClient {
         self.state == State::Established
     }
 
+    /// Whether the client entered a terminal failure state.
+    #[must_use]
+    pub fn is_failed(&self) -> bool {
+        self.state == State::Failed
+    }
+
     /// Take the next outgoing datagram, if any.
     pub fn poll_send(&mut self) -> Option<Vec<u8>> {
         self.outgoing.pop_front()
     }
 
-    fn client_hello(&self, cookie: &[u8]) -> Vec<u8> {
+    fn client_hello(&self, cookie: &[u8], message_seq: u16) -> Vec<u8> {
         let mut exts = Vec::new();
         exts.extend_from_slice(&0x000Au16.to_be_bytes()); // supported_groups
         exts.extend_from_slice(&4u16.to_be_bytes());
@@ -457,11 +465,13 @@ impl DtlsClient {
         body.extend_from_slice(&[1, 0]); // compression: null
         body.extend_from_slice(&(exts.len() as u16).to_be_bytes());
         body.extend_from_slice(&exts);
-        pack_handshake(HT_CLIENT_HELLO, 0, &body)
+        pack_handshake(HT_CLIENT_HELLO, message_seq, &body)
     }
 
     fn send_client_hello(&mut self, cookie: &[u8]) {
-        let msg = self.client_hello(cookie);
+        let mseq = self.client_msg_seq;
+        self.client_msg_seq = self.client_msg_seq.wrapping_add(1);
+        let msg = self.client_hello(cookie, mseq);
         self.transcript.clear();
         self.transcript.extend_from_slice(&msg);
         let rec = pack_record(CT_HANDSHAKE, 0, self.epoch0_seq, &msg);
@@ -711,8 +721,10 @@ impl DtlsClient {
                         "server handshake flight exceeds limits",
                     ));
                 }
-                self.seen_server_seqs.insert(mseq);
                 match mtype {
+                    HT_CLIENT_HELLO => {
+                        return Err(DtlsError::Malformed("unexpected ClientHello from server"));
+                    }
                     HT_SERVER_HELLO => {
                         if self.server_hello.is_some() {
                             return Err(DtlsError::Malformed("duplicate ServerHello"));
@@ -736,6 +748,7 @@ impl DtlsClient {
                     }
                     _ => {}
                 }
+                self.seen_server_seqs.insert(mseq);
                 self.server_flight_bytes += body.len();
                 self.server_flight_msgs.insert(mseq, (mtype, body));
                 if self.server_hello_done
@@ -765,6 +778,7 @@ impl DtlsClient {
             None => return Err(DtlsError::Malformed("no ServerKeyExchange in flight")),
         };
         if sh.cipher != CIPHER_ECDHE_PSK_CHACHA20_POLY1305 {
+            self.state = State::Failed;
             return Err(DtlsError::Unsupported("cipher"));
         }
         if self.epoch0_seq > MAX_DTLS_SEQ - 2 {
@@ -802,7 +816,9 @@ impl DtlsClient {
         cke_body.push(32u8);
         let client_pub = x25519_base(&self.eph_secret);
         cke_body.extend_from_slice(&client_pub);
-        let cke_msg = pack_handshake(HT_CLIENT_KEY_EXCHANGE, 1, &cke_body);
+        let cke_seq = self.client_msg_seq;
+        self.client_msg_seq = self.client_msg_seq.wrapping_add(1);
+        let cke_msg = pack_handshake(HT_CLIENT_KEY_EXCHANGE, cke_seq, &cke_body);
         self.transcript.extend_from_slice(&cke_msg);
 
         let client_verify = prf(
@@ -811,7 +827,9 @@ impl DtlsClient {
             &Sha256::digest(&self.transcript),
             12,
         );
-        let fin_msg = pack_handshake(HT_FINISHED, 2, &client_verify);
+        let fin_seq = self.client_msg_seq;
+        self.client_msg_seq = self.client_msg_seq.wrapping_add(1);
+        let fin_msg = pack_handshake(HT_FINISHED, fin_seq, &client_verify);
 
         let cke_rec = pack_record(CT_HANDSHAKE, 0, self.epoch0_seq, &cke_msg);
         let ccs_rec = pack_record(CT_CHANGE_CIPHER_SPEC, 0, self.epoch0_seq + 1, &[1]);
@@ -911,11 +929,18 @@ impl DtlsClient {
         for rec in parse_records(datagram)? {
             match rec.content_type {
                 CT_APPLICATION_DATA if rec.epoch == 1 => {
-                    app.extend_from_slice(&self.decrypt_checked(
-                        CT_APPLICATION_DATA,
-                        rec.seq,
-                        &rec.payload,
-                    )?);
+                    match self.decrypt_checked(CT_APPLICATION_DATA, rec.seq, &rec.payload) {
+                        Ok(plain) => app.extend_from_slice(&plain),
+                        Err(e) => {
+                            // RFC 6347 §4.1.2.7: if an earlier record in this coalesced datagram
+                            // already authenticated and advanced the replay window, preserve its
+                            // plaintext and discard the invalid trailing record rather than losing
+                            // already-consumed authenticated data.
+                            if app.is_empty() {
+                                return Err(e);
+                            }
+                        }
+                    }
                 }
                 // Once established, ignore unauthenticated epoch-0 alerts (RFC 6347 §4.1.2.7).
                 CT_ALERT if rec.epoch == 1 => {
@@ -1275,6 +1300,22 @@ mod reassembler_tests {
             Err(DtlsError::Malformed("too many HelloVerifyRequest messages"))
         );
         assert_eq!(hvr_client.state, State::Failed);
+
+        // HVR must advance client handshake message_seq (0 -> HVR -> 1) per RFC 6347 §4.2.2,
+        // and reflected ClientHello / malformed ServerHello must not poison seen_server_seqs.
+        let mut seq_client =
+            DtlsClient::new(b"test-psk", [0x11; 32], [0x22; 32]).ok_or("valid dtls client")?;
+        seq_client.start();
+        let ch0 = seq_client.poll_send().ok_or("initial ClientHello")?;
+        assert_eq!(u16::from_be_bytes([ch0[17], ch0[18]]), 0);
+        // Reflected ClientHello at mseq=0 is rejected without poisoning seen_server_seqs[0].
+        assert!(seq_client.feed_datagram(&ch0).is_err());
+        assert!(!seq_client.is_failed());
+        assert!(!seq_client.seen_server_seqs.contains(&0));
+        // Valid HVR causes second ClientHello with message_seq == 1.
+        seq_client.feed_datagram(&pack_record(CT_HANDSHAKE, 0, 1, &good_hvr))?;
+        let ch1 = seq_client.poll_send().ok_or("cookie ClientHello")?;
+        assert_eq!(u16::from_be_bytes([ch1[17], ch1[18]]), 1);
         Ok(())
     }
 }

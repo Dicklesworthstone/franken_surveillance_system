@@ -84,7 +84,7 @@ pub const PROTOCOL_VERSION_HEADER_35: [u8; 15] =
 /// (`b"3.4"` / `b"3.5"`), for prefix detection on inbound payloads.
 #[must_use]
 pub fn version_prefix(payload: &[u8]) -> Option<usize> {
-    if payload.starts_with(b"3.4") || payload.starts_with(b"3.5") {
+    if payload.len() >= 15 && (payload.starts_with(b"3.4") || payload.starts_with(b"3.5")) {
         Some(15)
     } else {
         None
