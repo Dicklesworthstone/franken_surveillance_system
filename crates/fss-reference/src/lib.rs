@@ -61,6 +61,8 @@ mod bundle;
 /// Full-camera screened, per-zone coverage proposals; no effect authority.
 pub mod calibrated_coverage;
 mod calibration;
+/// Calibration invalidators, cross-camera cascade, and two-phase atomic rollback (`FSS-091`).
+pub mod calibration_lifecycle;
 mod capture;
 mod clock;
 mod clock_sync;
