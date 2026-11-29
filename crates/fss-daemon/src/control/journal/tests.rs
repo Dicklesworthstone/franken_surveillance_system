@@ -436,7 +436,7 @@ fn lost_append_acknowledgement_fences_owner_and_never_resurrects_live_work() -> 
 #[test]
 fn admission_reserves_remaining_boundaries_before_accepting_more_work() -> Test {
     let mut journal =
-        DurableControlJournal::from_store(scope(), Box::new(MemoryStore::new(4, None)), true)?;
+        DurableControlJournal::from_store(scope(), Box::new(MemoryStore::new(5, None)), true)?;
     let first = admit(&mut journal, BoundedControlOp::StopCamera)?;
     let head = journal.inspect(1)?.head;
     assert!(admit(&mut journal, BoundedControlOp::StartCamera).is_err());
@@ -445,6 +445,43 @@ fn admission_reserves_remaining_boundaries_before_accepting_more_work() -> Test 
     journal.transition(&first.operation_id, ControlProgress::DispatchStarted)?;
     journal.transition(&first.operation_id, ControlProgress::SubsystemReturned)?;
     assert_eq!(journal.inspect(1)?.head.sequence, 4);
+    Ok(())
+}
+
+#[test]
+fn camera_stop_reserves_a_scoped_owner_receipt_before_dispatch() -> Test {
+    let mut too_small = DurableControlJournal::from_store(
+        scope(), Box::new(MemoryStore::new(4, None)), true,
+    )?;
+    let initial = too_small.inspect(1)?.head;
+    assert!(admit(&mut too_small, BoundedControlOp::StopCamera).is_err());
+    assert_eq!(too_small.inspect(1)?.head, initial);
+    assert!(!too_small.is_poisoned());
+
+    let mut journal = DurableControlJournal::from_store(
+        scope(), Box::new(MemoryStore::new(5, None)), true,
+    )?;
+    let command = admit(&mut journal, BoundedControlOp::StopCamera)?;
+    journal.transition(&command.operation_id, ControlProgress::DispatchStarted)?;
+    let outcome = ControlOutcomeReceipt {
+        operation_id: command.operation_id.clone(),
+        approval_digest: command.approval_digest,
+        target_camera_id: Some(CAMERA.to_owned()),
+        observed_commit_sequence: 9,
+        observed_history_root: ContentDigest::sha256(b"stopped camera history"),
+        observed_state_root: ContentDigest::sha256(b"stopped camera state"),
+        postcondition: ControlPostcondition::CameraStopped {
+            stream_generation: 2,
+            already_stopped: false,
+            liveness_digest: ContentDigest::sha256(b"offline liveness"),
+            liveness_commit_sequence: 9,
+        },
+    };
+    journal.record_outcome(outcome.clone())?;
+    journal.transition(&command.operation_id, ControlProgress::SubsystemReturned)?;
+    let retained = journal.inspect(1)?;
+    assert_eq!(retained.head.sequence, 5);
+    assert_eq!(retained.entries[0].outcome.as_ref(), Some(&outcome));
     Ok(())
 }
 

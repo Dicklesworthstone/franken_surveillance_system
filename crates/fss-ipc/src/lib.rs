@@ -45,6 +45,7 @@ pub mod transport;
 
 pub use cancel::{CancelReason, RequestCancelToken};
 pub use client::{DeltaSubscription, DeltaSubscriptionItem, IpcClient, IpcClientConfig};
+pub use control::DAEMON_STOP_TARGET;
 pub use control_outcome::{
     CONTROL_OUTCOME_DIGEST_DOMAIN, ControlOutcomeReceipt, ControlPostcondition,
     MAX_SNAPSHOT_ROOT_ID_BYTES, ManifestReloadRefusal, SnapshotSourceReceipt,

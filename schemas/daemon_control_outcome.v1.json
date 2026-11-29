@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://franken-surveillance-system.invalid/schemas/daemon_control_outcome.v1.json",
   "title": "Original daemon control outcome receipt",
-  "description": "Immutable observation by the original executor, bound to its admitted operation and approval. The anchor identifies the canonical head observed with the postcondition; it does not claim that the effect committed into that head. Native validation also enforces operation/target agreement, exact original approval and manifest generation binding. Recovered owners cannot manufacture these receipts from present state. Snapshot retention additionally binds the source sensor to the original target and requires its canonical import to precede or equal the observation anchor; native validation enforces these cross-field relations.",
+  "description": "Immutable observation by the original executor, bound to its admitted operation and approval. The anchor identifies the canonical head observed with the postcondition; it does not claim that the effect committed into that head. Native validation also enforces operation/target agreement, exact original approval and manifest generation binding. Recovered owners cannot manufacture these receipts from present state. Snapshot retention additionally binds the source sensor to the original target and requires its canonical import to precede or equal the observation anchor; native validation enforces these cross-field relations. Camera-stop success proves drained local acquisition and an offline canonical liveness payload at the retained observation, not physical power state or future availability. Native validation requires that payload commit to precede or equal the observation anchor.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -67,6 +67,12 @@
         },
         {
           "$ref": "#/$defs/snapshot_retained"
+        },
+        {
+          "$ref": "#/$defs/camera_stopped"
+        },
+        {
+          "$ref": "#/$defs/camera_stop_unavailable"
         }
       ]
     }
@@ -80,7 +86,9 @@
               "kind": {
                 "enum": [
                   "snapshot_unavailable",
-                  "snapshot_retained"
+                  "snapshot_retained",
+                  "camera_stopped",
+                  "camera_stop_unavailable"
                 ]
               }
             }
@@ -98,6 +106,33 @@
         "properties": {
           "target_camera_id": {
             "type": "null"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "postcondition": {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "camera_stopped",
+                  "camera_stop_unavailable"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "target_camera_id": {
+            "type": "string",
+            "maxLength": 128,
+            "not": {
+              "const": "daemon:all"
+            }
           }
         }
       }
@@ -325,6 +360,54 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 18446744073709551615
+        }
+      }
+    },
+    "camera_stopped": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "stream_generation",
+        "already_stopped",
+        "liveness_digest",
+        "liveness_commit_sequence"
+      ],
+      "properties": {
+        "kind": {
+          "const": "camera_stopped"
+        },
+        "stream_generation": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 18446744073709551615
+        },
+        "already_stopped": {
+          "type": "boolean"
+        },
+        "liveness_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "liveness_commit_sequence": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 18446744073709551615
+        }
+      }
+    },
+    "camera_stop_unavailable": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "reason"
+      ],
+      "properties": {
+        "kind": {
+          "const": "camera_stop_unavailable"
+        },
+        "reason": {
+          "const": "camera_unavailable"
         }
       }
     }

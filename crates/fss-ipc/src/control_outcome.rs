@@ -106,6 +106,21 @@ pub enum ControlPostcondition {
         /// Closed unavailability reason.
         reason: SnapshotUnavailableReason,
     },
+    /// The original owner observed no active local acquisition session or sensor work
+    /// and read back its canonical offline liveness record. This does not power off
+    /// the physical camera or claim a future recording prohibition.
+    CameraStopped {
+        /// Last stream generation owned by the stopped acquisition slot.
+        stream_generation: u64,
+        /// True when this command found an already stopped and drained slot.
+        already_stopped: bool,
+        /// Exact canonical offline liveness payload observed by the owner.
+        liveness_digest: ContentDigest,
+        /// Commit that published that liveness payload.
+        liveness_commit_sequence: u64,
+    },
+    /// The addressed camera was absent when the original stop command executed.
+    CameraStopUnavailable,
 }
 
 impl ControlPostcondition {
@@ -119,6 +134,9 @@ impl ControlPostcondition {
             Self::SnapshotRetained { .. } | Self::SnapshotUnavailable { .. } => {
                 BoundedControlOp::SnapshotCamera
             }
+            Self::CameraStopped { .. } | Self::CameraStopUnavailable => {
+                BoundedControlOp::StopCamera
+            }
         }
     }
 
@@ -131,6 +149,8 @@ impl ControlPostcondition {
             Self::ManifestRefused { .. } => "manifest_refused",
             Self::SnapshotRetained { .. } => "snapshot_retained",
             Self::SnapshotUnavailable { .. } => "snapshot_unavailable",
+            Self::CameraStopped { .. } => "camera_stopped",
+            Self::CameraStopUnavailable => "camera_stop_unavailable",
         }
     }
 
@@ -142,6 +162,7 @@ impl ControlPostcondition {
             Self::ManifestApplied { .. }
                 | Self::ManifestUnchanged { .. }
                 | Self::SnapshotRetained { .. }
+                | Self::CameraStopped { .. }
         )
     }
 
@@ -178,6 +199,18 @@ impl ControlPostcondition {
             }
             Self::SnapshotRetained { source } => source.validate()?,
             Self::SnapshotUnavailable { .. } => {}
+            Self::CameraStopped {
+                stream_generation,
+                liveness_digest,
+                liveness_commit_sequence,
+                ..
+            } => {
+                if *stream_generation == 0 || *liveness_commit_sequence == 0 {
+                    return Err(ContractError::InvalidIdentifier);
+                }
+                check_digest(*liveness_digest)?;
+            }
+            Self::CameraStopUnavailable => {}
         }
         Ok(())
     }
@@ -232,6 +265,27 @@ impl ControlOutcomeReceipt {
         if let ControlPostcondition::SnapshotRetained { source } = &self.postcondition
             && (self.target_camera_id.as_deref() != Some(source.sensor_id.as_str())
                 || source.import_commit_sequence > self.observed_commit_sequence)
+        {
+            return Err(ContractError::InvalidIdentifier);
+        }
+        if let ControlPostcondition::CameraStopped {
+            liveness_commit_sequence,
+            ..
+        } = &self.postcondition
+            && *liveness_commit_sequence > self.observed_commit_sequence
+        {
+            return Err(ContractError::InvalidIdentifier);
+        }
+        if matches!(
+            self.postcondition,
+            ControlPostcondition::CameraStopped { .. }
+                | ControlPostcondition::CameraStopUnavailable
+        ) && self
+            .target_camera_id
+            .as_deref()
+            .filter(|target| *target != crate::DAEMON_STOP_TARGET)
+            .and_then(|target| fss_core::SensorId::parse(target).ok())
+            .is_none()
         {
             return Err(ContractError::InvalidIdentifier);
         }
@@ -292,6 +346,20 @@ impl ControlOutcomeReceipt {
             }
             ControlPostcondition::SnapshotUnavailable { reason } => {
                 format!("\"reason\":\"{}\"", reason.as_str())
+            }
+            ControlPostcondition::CameraStopped {
+                stream_generation,
+                already_stopped,
+                liveness_digest,
+                liveness_commit_sequence,
+            } => {
+                format!(
+                    "\"stream_generation\":{stream_generation},\"already_stopped\":{already_stopped},\"liveness_digest\":\"{}\",\"liveness_commit_sequence\":{liveness_commit_sequence}",
+                    liveness_digest.to_text()
+                )
+            }
+            ControlPostcondition::CameraStopUnavailable => {
+                "\"reason\":\"camera_unavailable\"".to_owned()
             }
         };
         format!(
@@ -369,6 +437,19 @@ impl CanonicalEncode for ControlOutcomeReceipt {
                     SnapshotUnavailableReason::RetentionBlocked => 3,
                 });
             }
+            ControlPostcondition::CameraStopped {
+                stream_generation,
+                already_stopped,
+                liveness_digest,
+                liveness_commit_sequence,
+            } => {
+                encoder.tag(6);
+                encoder.u64(*stream_generation);
+                encoder.bool(*already_stopped);
+                encoder.digest(*liveness_digest);
+                encoder.u64(*liveness_commit_sequence);
+            }
+            ControlPostcondition::CameraStopUnavailable => encoder.tag(7),
         }
     }
 
@@ -440,6 +521,13 @@ impl CanonicalDecode for ControlOutcomeReceipt {
                     _ => return Err(ContractError::InvalidIdentifier),
                 },
             },
+            6 => ControlPostcondition::CameraStopped {
+                stream_generation: decoder.u64()?,
+                already_stopped: decoder.bool()?,
+                liveness_digest: decoder.digest()?,
+                liveness_commit_sequence: decoder.u64()?,
+            },
+            7 => ControlPostcondition::CameraStopUnavailable,
             _ => return Err(ContractError::InvalidIdentifier),
         };
         let result = Self {

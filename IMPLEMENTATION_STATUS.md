@@ -5,6 +5,31 @@
 **Current change qualification:** each dated section below states its exact verification boundary. Native passes for one component do not qualify other changes, and prior receipts do not qualify new bytes.
 **Release authority:** repository-owned local qualification (`scripts/qualify.sh`) and retained DSR receipts, not hosted CI
 
+## Camera stop verifies acquisition closure and retains the final GOP — 2026-11-28
+
+The original local camera-stop executor now checks that the driver has no active
+session, drains sensor work and the admitted bounded source ring, publishes its final
+partial GOP, and observes canonical offline liveness before retaining a successful
+historical outcome. The receipt binds stream generation, already-stopped status,
+liveness digest and commit sequence to the original observation anchor. A disconnect
+that returns with a live session cannot publish success. Partial failures remain
+indeterminate, and unavailable cameras produce a known unsuccessful outcome.
+
+Admission reserves the extra durable receipt before the effect can start. Exact keyed
+retries and restart recovery replay that original observation without stopping a
+reopened camera. A new stop of an already stopped camera settles pending source without
+adding another coverage gap. Existing IPC/journal bytes stay unchanged; new outcome
+postcondition tags are additive. This advances `fss-x4a.30.1.7` / INV-007; it does not
+claim camera power control, daemon-wide shutdown verification, other control-family
+postconditions, physical-camera validation or release qualification.
+
+**Verification boundary:** focused IPC and daemon fault/restart/source-tail regressions
+are authored. The revised outcome schema passed the repository schema validator and
+changed-range checks passed. The first pinned native build was killed in unchanged
+`nix` before reaching these changes; native verification is pending restoration of
+the resource-constrained execution host. See [control retries](docs/daemon_control_retries.md)
+for exact scope and compatibility.
+
 ## Catalog replay rejects invalid lifecycle transitions — 2026-11-28
 
 Catalog recovery now enforces writer lifecycle constraints: publication cannot reuse

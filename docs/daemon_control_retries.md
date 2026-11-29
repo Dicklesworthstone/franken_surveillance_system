@@ -101,8 +101,26 @@ index, source length and digests, original import sequence, and the exact observ
 anchor. Repeated identical frame bytes cannot substitute another sequence. This is
 historical encoded-source custody, without a future retention hold, image rendering,
 or new physical camera capture claim. See [snapshot custody](DAEMON_SNAPSHOT_CUSTODY.md)
-for verification bounds and refusal cases. Other control families continue to expose
-dispatch progress until their own postconditions are implemented.
+for verification bounds and refusal cases.
+
+A local `stop_camera` now records `camera_stopped` only after its driver reports no
+active acquisition session, sensor work has drained, the bounded pending source
+ring has passed through its existing ingestion cursor, the final partial GOP has
+been published, and a canonical offline liveness row is visible. The receipt binds
+the original stream generation, whether the camera was already stopped, the exact
+liveness record digest and its commit sequence within the observation anchor.
+Disconnect returning alone is insufficient. A missing camera records the known
+unsuccessful `camera_stop_unavailable` result; failure after a partial stop retains
+dispatch uncertainty without inventing a successful receipt.
+
+An independently approved stop of an already stopped camera settles any pending
+source tail without inventing another coverage gap. An exact keyed retry instead
+replays the immutable original receipt and performs no new work. After restart that
+historical receipt cannot stop a reopened camera or certify its present state. This
+contract covers the daemon's local acquisition session, not camera power, a physical
+device command, a future recording prohibition, or the `daemon:all` shutdown scope.
+Start, probe, scrub and whole-daemon shutdown controls continue to expose dispatch
+progress until their own semantic postconditions are implemented.
 
 The operational result includes `semanticOutcomeKnown`, `semanticCompletionProved`,
 `outcomeReceipt` and `outcomeReceiptDigest`. A known refusal sets the first flag true
@@ -132,6 +150,9 @@ tag-9 replay bytes remain unchanged. Durable outcome records use additive journa
 tag 6. History inspection adds an optional nullable `outcome`, preserving older
 diagnostic objects that omit it. Use a matching binary to read new outcome records;
 older readers must refuse unsupported records instead of discarding them.
+Within the outcome payload, additive postcondition tags 6 and 7 encode verified
+camera stop and camera unavailability. Existing postcondition tags 1–5 retain their
+canonical bytes.
 
 An older binary cannot decode new keyed history records. Treat rollback and journal
 migration as explicit custody work; do not delete the journal, discard its pin, or

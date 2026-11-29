@@ -11,6 +11,9 @@ use crate::handshake::MAX_REASON_BYTES;
 /// Canonical digest domain for [`DeltaEventSummary`].
 pub const IPC_DELTA_SUMMARY_DIGEST_DOMAIN: &str = "fss.ipc.delta_summary.v1";
 
+/// Closed `StopCamera` target for graceful daemon shutdown, never a camera readback scope.
+pub const DAEMON_STOP_TARGET: &str = "daemon:all";
+
 /// Strictly closed set of supervisor control operations (zero arbitrary shell escapes).
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum BoundedControlOp {

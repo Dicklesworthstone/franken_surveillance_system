@@ -55,7 +55,7 @@ pub const DAEMON_RUNTIME_DESCRIPTOR_SCHEMA: &str = "fss.daemon_runtime_descripto
 /// Non-secret owner-only runtime metadata filename inside `<root>/run/`.
 pub const DAEMON_RUNTIME_META_FILENAME: &str = "daemon.meta.json";
 /// Closed target sentinel for `BoundedControlOp::StopCamera` requesting graceful daemon shutdown.
-pub const DAEMON_STOP_TARGET: &str = "daemon:all";
+pub use fss_ipc::DAEMON_STOP_TARGET;
 
 pub(crate) const CAP_OBSERVE_STATUS: &str = "CAP-OBSERVE-STATUS-001";
 

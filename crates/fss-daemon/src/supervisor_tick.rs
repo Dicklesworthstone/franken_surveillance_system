@@ -29,6 +29,9 @@ const MAX_POLLS_PER_CAMERA_PER_TICK: usize = 128;
 #[path = "manifest_reload.rs"]
 mod manifest_reload;
 
+#[path = "camera_control.rs"]
+mod camera_control;
+
 #[cfg(test)]
 #[path = "manifest_reload_tests.rs"]
 mod manifest_reload_tests;
@@ -118,45 +121,9 @@ impl DaemonSupervisor {
                 self.pending_scrub_operations.push(cmd.operation_id.clone());
             }
             BoundedControlOp::StopCamera => {
-                if let Some(target) = cmd.target_camera_id.as_deref()
-                    && let Ok(sid) = SensorId::parse(target)
-                    && let Some(slot) = self.sensors.get_mut(&sid)
-                {
-                    slot.driver.disconnect();
-                    slot.state = SensorState::Stopped;
-                    slot.previous_frame = None;
-                    slot.continuity_frames = 0;
-                    if let Some(health) = &mut slot.health {
-                        health.reset();
-                    }
-                    self.perception.invalidate_sensor(&slot.entry)?;
-                    slot.active_gaps = slot.active_gaps.saturating_add(1);
-                    let zone = slot.entry.primary_zone.clone();
-                    let since = TimestampNs(slot.session_progress_ns);
-                    let _ = self.regions.drain_failed_sensor_region(
-                        &sid,
-                        SensorDisconnectReason::OperatorStopped.as_str(),
-                        now,
-                    )?;
-                    let receipt = self.storage.commit_recorder_boundary(
-                        &sid,
-                        &zone,
-                        SensorLivenessStatus::Offline,
-                        slot.active_gaps,
-                        CaptureInterval::new(since.min(now), now)?,
-                        slot.last_observation,
-                        self.regions.storage_ledger_cx(),
-                        self.regions.region_tree(),
-                    )?;
-                    self.broadcast_delta(
-                        receipt.commit_sequence,
-                        receipt.batch_digest,
-                        MeaningfulDeltaClass::CoverageLoss,
-                        DeltaPriority::High,
-                        format!("camera_stopped sensor={target}"),
-                    );
-                    coverage_gaps = coverage_gaps.saturating_add(1);
-                }
+                let (gaps, observed) = self.handle_stop_camera(cmd.target_camera_id.as_deref(), now)?;
+                coverage_gaps = coverage_gaps.saturating_add(gaps);
+                postcondition = Some(observed);
             }
             BoundedControlOp::StartCamera => {
                 if let Some(target) = cmd.target_camera_id.as_deref()

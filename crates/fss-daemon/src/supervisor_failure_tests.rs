@@ -21,6 +21,9 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 const START_NS: i128 = 1_700_000_000_000_000_000;
 const SITE_ID: &str = "site-control-disposition";
 
+#[path = "camera_stop_tests.rs"]
+mod camera_stop_tests;
+
 struct TempDir(PathBuf);
 
 impl TempDir {
