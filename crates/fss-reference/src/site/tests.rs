@@ -942,3 +942,21 @@ fn utc_window_uncertainty_only_widens_the_already_corrected_anchor() -> Test {
     }
     Ok(())
 }
+
+#[test]
+fn presentation_and_route_reject_signed_percent_hex() -> Test {
+    assert_eq!(
+        presentation_identity("/cam/stream%2d1")?,
+        "/cam/stream-1".to_owned()
+    );
+    assert!(matches!(
+        presentation_identity("/cam/stream%+a"),
+        Err(SiteError::InvalidField("presentation"))
+    ));
+    assert!(route("192.168.1.10:554", "/cam/stream%2d1?fmt=h264", "/cam").is_ok());
+    assert!(matches!(
+        route("192.168.1.10:554", "/cam/stream?fmt%+a=1", "/cam"),
+        Err(SiteError::InvalidField("presentation"))
+    ));
+    Ok(())
+}

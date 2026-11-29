@@ -382,6 +382,28 @@ fn slo_alert_001_never_drops_nominal_failures_and_reports_delivery_separately() 
         Err(Gate060SloAlertRejection::LatencyTargetBreached)
     );
 
+    // Log-space binomial UCB must not underflow at n>=250 and must fail closed on NaN/negative inputs.
+    let s300: Vec<f64> = (1..=300).map(|i| i as f64).collect();
+    assert_eq!(
+        fss_reference::slo_alert_001::alert_binomial_p95_ucb_95_ms(&s300),
+        292.0
+    );
+    let s15k: Vec<f64> = (1..=15_000).map(|i| i as f64).collect();
+    assert_eq!(
+        fss_reference::slo_alert_001::alert_binomial_p95_ucb_95_ms(&s15k),
+        14_295.0
+    );
+    let mut with_nan = vec![10.0; 100];
+    with_nan[99] = f64::NAN;
+    assert_eq!(
+        fss_reference::slo_alert_001::alert_binomial_p95_ucb_95_ms(&with_nan),
+        f64::INFINITY
+    );
+    assert_eq!(
+        fss_reference::slo_alert_001::alert_nearest_rank_percentile_ms(&with_nan, 0.95),
+        f64::INFINITY
+    );
+
     emit_caplog(
         "slo_alert_001_never_drops_nominal_failures_and_reports_delivery_separately",
         start,

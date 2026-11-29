@@ -52,7 +52,10 @@ pub fn validated_uri_parts(uri: &str) -> Result<(&str, &str), UriScopeError> {
     let raw = path.as_bytes();
     while at < raw.len() {
         if raw[at] == b'%' {
-            let hex = path.get(at + 1..at + 3).ok_or(UriScopeError)?;
+            let hex = path
+                .get(at + 1..at + 3)
+                .filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit()))
+                .ok_or(UriScopeError)?;
             let decoded = u8::from_str_radix(hex, 16).map_err(|_| UriScopeError)?;
             if decoded <= 32 || b"./\\@#%".contains(&decoded) || decoded == 127 {
                 return Err(UriScopeError);
@@ -63,4 +66,21 @@ pub fn validated_uri_parts(uri: &str) -> Result<(&str, &str), UriScopeError> {
         }
     }
     Ok((authority, path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validated_uri_parts_rejects_signed_percent_hex() {
+        assert_eq!(
+            validated_uri_parts("rtsp://192.168.1.10:554/stream%2d1"),
+            Ok(("192.168.1.10:554", "/stream%2d1"))
+        );
+        assert_eq!(
+            validated_uri_parts("rtsp://192.168.1.10:554/stream%+a"),
+            Err(UriScopeError)
+        );
+    }
 }

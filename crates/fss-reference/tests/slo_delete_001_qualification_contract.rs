@@ -363,6 +363,22 @@ fn slo_delete_001_never_drops_deadline_breaches_and_segregates_remote_backends()
     assert!(degraded.statistics.p95_closure_ms.is_infinite());
     assert!(verify_gate_120_slo_delete_001(&degraded, &expected_scope, VERIFY_NOW_NS).is_err());
 
+    // Log-space binomial UCB must not underflow at n>=250 and preserves the n>=60 floor.
+    assert_eq!(
+        fss_reference::slo_delete_001::binomial_p95_ucb_95(&vec![1.0; 59]),
+        f64::INFINITY
+    );
+    let s300: Vec<f64> = (1..=300).map(|i| i as f64).collect();
+    assert_eq!(
+        fss_reference::slo_delete_001::binomial_p95_ucb_95(&s300),
+        292.0
+    );
+    let s15k: Vec<f64> = (1..=15_000).map(|i| i as f64).collect();
+    assert_eq!(
+        fss_reference::slo_delete_001::binomial_p95_ucb_95(&s15k),
+        14_295.0
+    );
+
     emit_caplog(
         "slo_delete_001_never_drops_deadline_breaches_and_segregates_remote_backends",
         start,

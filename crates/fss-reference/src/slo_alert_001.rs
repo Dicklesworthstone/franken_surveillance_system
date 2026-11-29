@@ -856,10 +856,15 @@ pub struct Gate060SloAlertVerdict {
 /// Exact nearest-rank percentile (`ceil(p * n)`, 1-indexed) over latency samples.
 ///
 /// Failed/timed-out nominal trials MUST be included as `f64::INFINITY` so failures are never
-/// dropped to improve latency percentiles.
+/// dropped to improve latency percentiles. Any `NaN` or negative sample fails closed with
+/// `f64::INFINITY`.
 #[must_use]
 pub fn alert_nearest_rank_percentile_ms(samples: &[f64], percentile: f64) -> f64 {
-    if samples.is_empty() || !(0.0..=1.0).contains(&percentile) {
+    if samples.is_empty()
+        || !percentile.is_finite()
+        || !(0.0..=1.0).contains(&percentile)
+        || samples.iter().any(|x| x.is_nan() || *x < 0.0)
+    {
         return f64::INFINITY;
     }
     let mut sorted = samples.to_vec();
@@ -869,34 +874,42 @@ pub fn alert_nearest_rank_percentile_ms(samples: &[f64], percentile: f64) -> f64
     sorted[idx]
 }
 
-/// Exact nonparametric binomial 95% upper confidence bound for the 95th percentile.
+/// Exact nonparametric binomial 95% upper confidence bound for the 95th percentile, evaluated in
+/// log-space to avoid floating-point underflow for large `n`.
 ///
 /// Finds the smallest order statistic `k` (1-indexed, `1..=n`) such that
-/// `P(Binomial(n, 0.95) <= k - 1) >= 0.95`. For `n < 59`, no finite order statistic achieves 95%
-/// coverage, so this returns `f64::INFINITY` (fail-closed!).
+/// `P(Binomial(n, 0.95) <= k - 1) >= 0.95`. For `n < 59` or any `NaN`/negative sample, returns
+/// `f64::INFINITY` (fail-closed!).
 #[must_use]
 pub fn alert_binomial_p95_ucb_95_ms(samples: &[f64]) -> f64 {
     let n = samples.len();
-    if n < 59 {
+    if n < 59 || samples.iter().any(|x| x.is_nan() || *x < 0.0) {
         return f64::INFINITY;
+    }
+    let ln_p = 0.95_f64.ln();
+    let ln_q_over_p = (0.05_f64 / 0.95_f64).ln();
+    let ln_alpha = 0.05_f64.ln();
+    let mut ln_pmf = (n as f64) * ln_p;
+    if ln_pmf > ln_alpha {
+        return f64::INFINITY;
+    }
+    let mut ln_tail = ln_pmf;
+    let mut best_k = n;
+    for k in (1..n).rev() {
+        ln_pmf += (((k + 1) as f64) / ((n - k) as f64)).ln() + ln_q_over_p;
+        let hi = ln_tail.max(ln_pmf);
+        let lo = ln_tail.min(ln_pmf);
+        let next_ln_tail = hi + (lo - hi).exp().ln_1p();
+        if next_ln_tail <= ln_alpha {
+            ln_tail = next_ln_tail;
+            best_k = k;
+        } else {
+            break;
+        }
     }
     let mut sorted = samples.to_vec();
     sorted.sort_by(f64::total_cmp);
-
-    let p = 0.95_f64;
-    let q = 0.05_f64;
-    let mut term = q.powi(n as i32);
-    let mut cdf = term;
-    for k in 1..=n {
-        if cdf >= 0.95 {
-            return sorted[k - 1];
-        }
-        if k < n {
-            term *= ((n - k + 1) as f64 / (k as f64)) * (p / q);
-            cdf += term;
-        }
-    }
-    sorted[n - 1]
+    sorted[best_k - 1]
 }
 
 /// Exact Wilson 95% lower confidence bound for binomial proportion `successes / total`.

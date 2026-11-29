@@ -941,14 +941,20 @@ impl Gate115OrientVerdict {
 // Exact nonparametric percentile, binomial 95% UCB, and Wilson 95% LCB math
 // ---------------------------------------------------------------------------
 
-/// Computes exact nearest-rank percentile (`p` in `(0.0, 1.0]`). Empty slice yields `+inf` (fail closed).
+/// Computes exact nearest-rank percentile (`p` in `(0.0, 1.0]`). Empty slice or `NaN`/negative
+/// samples yield `+inf` (fail closed).
 #[must_use]
 pub fn orient_nearest_rank_percentile(values: &[f64], p: f64) -> f64 {
-    if values.is_empty() || !(0.0..=1.0).contains(&p) || p == 0.0 {
+    if values.is_empty()
+        || !p.is_finite()
+        || !(0.0..=1.0).contains(&p)
+        || p == 0.0
+        || values.iter().any(|x| x.is_nan() || *x < 0.0)
+    {
         return f64::INFINITY;
     }
     let mut sorted = values.to_vec();
-    sorted.sort_by(|a, b| a.total_cmp(b));
+    sorted.sort_by(f64::total_cmp);
     let rank = ((p * (sorted.len() as f64)).ceil() as usize).clamp(1, sorted.len());
     sorted[rank - 1]
 }
@@ -956,35 +962,39 @@ pub fn orient_nearest_rank_percentile(values: &[f64], p: f64) -> f64 {
 /// Computes exact nonparametric binomial 95% upper confidence bound on the 95th percentile.
 ///
 /// Finds the smallest order statistic `k` (`1..=n`) such that `P(Binomial(n, 0.95) <= k - 1) >= 0.95`,
-/// equivalently `P(Binomial(n, 0.95) >= k) <= 0.05`. Summing from the upper tail `j = n` downward
-/// avoids `f64` underflow across all admissible sample sizes (`59..=512`).
-/// Requires `n >= 59` (since `0.95^59 = 0.0485 < 0.05`); returns `+inf` for `n < 59` (fail closed).
+/// equivalently `P(Binomial(n, 0.95) >= k) <= 0.05`. Evaluated in log-space from `j = n` downward
+/// so there is no `f64` underflow for arbitrarily large `n`.
+/// Requires `n >= 59` (since `0.95^59 = 0.0485 < 0.05`); returns `+inf` for `n < 59` or any
+/// `NaN`/negative sample (fail closed).
 #[must_use]
 pub fn orient_binomial_p95_ucb_95(values: &[f64]) -> f64 {
     let n = values.len();
-    if n < 59 {
+    if n < 59 || values.iter().any(|x| x.is_nan() || *x < 0.0) {
         return f64::INFINITY;
     }
-    let mut sorted = values.to_vec();
-    sorted.sort_by(|a, b| a.total_cmp(b));
-    let p = 0.95_f64;
-    let q = 1.0 - p;
-    let mut term = p.powi(n as i32); // P(X = n)
-    let mut upper_tail = term; // P(X >= n)
-    if upper_tail > 0.05 {
+    let ln_p = 0.95_f64.ln();
+    let ln_q_over_p = (0.05_f64 / 0.95_f64).ln();
+    let ln_alpha = 0.05_f64.ln();
+    let mut ln_pmf = (n as f64) * ln_p;
+    if ln_pmf > ln_alpha {
         return f64::INFINITY;
     }
-    let mut best_k = n; // 1-based order statistic index
+    let mut ln_tail = ln_pmf;
+    let mut best_k = n;
     for j in (1..n).rev() {
-        // P(X = j) = P(X = j + 1) * (j + 1) / (n - j) * (q / p)
-        term *= ((j + 1) as f64 / ((n - j) as f64)) * (q / p);
-        if upper_tail + term <= 0.05 {
-            upper_tail += term;
+        ln_pmf += (((j + 1) as f64) / ((n - j) as f64)).ln() + ln_q_over_p;
+        let hi = ln_tail.max(ln_pmf);
+        let lo = ln_tail.min(ln_pmf);
+        let next_ln_tail = hi + (lo - hi).exp().ln_1p();
+        if next_ln_tail <= ln_alpha {
+            ln_tail = next_ln_tail;
             best_k = j;
         } else {
             break;
         }
     }
+    let mut sorted = values.to_vec();
+    sorted.sort_by(f64::total_cmp);
     sorted[best_k - 1]
 }
 

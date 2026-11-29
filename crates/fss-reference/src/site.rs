@@ -577,6 +577,7 @@ fn presentation_identity(presentation: &str) -> Result<String, SiteError> {
         }
         let digits = presentation
             .get(at + 1..at + 3)
+            .filter(|d| d.bytes().all(|b| b.is_ascii_hexdigit()))
             .ok_or(SiteError::InvalidField("presentation"))?;
         let decoded =
             u8::from_str_radix(digits, 16).map_err(|_| SiteError::InvalidField("presentation"))?;
@@ -1005,6 +1006,7 @@ fn route(authority_text: &str, presentation: &str, root: &str) -> Result<(), Sit
                 if key.as_bytes()[i] == b'%' {
                     let digits = key
                         .get(i + 1..i + 3)
+                        .filter(|d| d.bytes().all(|b| b.is_ascii_hexdigit()))
                         .ok_or(SiteError::InvalidField("presentation"))?;
                     decoded.push(
                         u8::from_str_radix(digits, 16)
