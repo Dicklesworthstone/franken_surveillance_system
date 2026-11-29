@@ -274,15 +274,31 @@ fn release_stage_v1_enforces_exact_stage_equivalence_and_stage_sha256sums() -> T
         Err(ReleaseStageVerificationError::StageDrift { path, .. }) if path == "bin/rogue"
     ));
 
-    // Leftover atomic temp file in observed stage bytes MUST fail with LeftoverAtomicTempFile.
-    let mut leftover = obs;
-    leftover.insert("bin/.fss.tmp.deadbeef".to_owned(), (b"partial", false));
+    // Leftover atomic temp file (both `/` and `\` separators) in observed stage bytes MUST fail
+    // with LeftoverAtomicTempFile.
+    for temp_rel in ["bin/.fss.tmp.deadbeef", "bin\\.fss.tmp.deadbeef"] {
+        let mut leftover = obs.clone();
+        leftover.insert(temp_rel.to_owned(), (b"partial", false));
+        assert_eq!(
+            base.verify_observed_stage_bytes(&leftover),
+            Err(ReleaseStageVerificationError::LeftoverAtomicTempFile {
+                path: temp_rel.to_owned(),
+            })
+        );
+    }
+
+    // Deterministic sorted diagnostic order even when receipt.files was deserialized unsorted!
+    let mut reversed_receipt = base.clone();
+    reversed_receipt.files.reverse();
+    let empty_obs: BTreeMap<String, (&[u8], bool)> = BTreeMap::new();
     assert_eq!(
-        base.verify_observed_stage_bytes(&leftover),
-        Err(ReleaseStageVerificationError::LeftoverAtomicTempFile {
-            path: "bin/.fss.tmp.deadbeef".to_owned(),
-        })
+        base.verify_observed_stage_bytes(&empty_obs),
+        reversed_receipt.verify_observed_stage_bytes(&empty_obs)
     );
+    assert!(matches!(
+        reversed_receipt.verify_observed_stage_bytes(&empty_obs),
+        Err(ReleaseStageVerificationError::StageDrift { path, .. }) if path == "bin/fss"
+    ));
 
     // Version, target, and sourceDateEpoch drift MUST fail with CompatibilityViolation.
     let mut diff_ver = base.clone();

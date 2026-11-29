@@ -495,19 +495,19 @@ impl SourceManifestV1 {
             ));
         }
 
-        let mut expected_paths = BTreeSet::new();
-        for exp in &self.files {
-            expected_paths.insert(exp.path.as_str());
-            let Some(&(raw_bytes, obs_exec)) = observed.get(&exp.path) else {
+        let expected_map: BTreeMap<&str, &SourceManifestFileV1> =
+            self.files.iter().map(|f| (f.path.as_str(), f)).collect();
+        for (path, exp) in &expected_map {
+            let Some(&(raw_bytes, obs_exec)) = observed.get(*path) else {
                 return Err(SourceManifestError::SourceDrift {
-                    path: exp.path.clone(),
+                    path: (*path).to_owned(),
                     detail: "tracked file missing from observed bytes".to_owned(),
                 });
             };
             let obs_len = raw_bytes.len() as u64;
             if obs_len != exp.bytes {
                 return Err(SourceManifestError::SourceDrift {
-                    path: exp.path.clone(),
+                    path: (*path).to_owned(),
                     detail: format!(
                         "byte length drifted (expected {}, observed {obs_len})",
                         exp.bytes
@@ -519,7 +519,7 @@ impl SourceManifestV1 {
             let obs_hex = lower_hex_32(&hasher.finalize()?);
             if obs_hex != exp.sha256 {
                 return Err(SourceManifestError::SourceDrift {
-                    path: exp.path.clone(),
+                    path: (*path).to_owned(),
                     detail: format!(
                         "sha256 drifted (expected '{}', observed '{obs_hex}')",
                         exp.sha256
@@ -528,7 +528,7 @@ impl SourceManifestV1 {
             }
             if obs_exec != exp.executable {
                 return Err(SourceManifestError::ExecutableBitDrift {
-                    path: exp.path.clone(),
+                    path: (*path).to_owned(),
                     expected: exp.executable,
                     observed: obs_exec,
                 });
@@ -536,7 +536,7 @@ impl SourceManifestV1 {
         }
 
         for path in observed.keys() {
-            if !expected_paths.contains(path.as_str()) {
+            if !expected_map.contains_key(path.as_str()) {
                 return Err(SourceManifestError::SourceDrift {
                     path: path.clone(),
                     detail: "unexpected untracked file present in observed bytes".to_owned(),

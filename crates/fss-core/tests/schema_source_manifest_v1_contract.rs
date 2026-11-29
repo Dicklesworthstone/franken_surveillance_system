@@ -221,6 +221,19 @@ fn source_manifest_v1_enforces_clean_tracked_equivalence_and_executable_bits() -
         Err(SourceManifestError::SourceDrift { path, .. }) if path == "untracked/sneaky.txt"
     ));
 
+    // Deterministic sorted diagnostic order even when manifest.files is reversed.
+    let mut reversed = base.clone();
+    reversed.files.reverse();
+    let empty_obs: BTreeMap<String, (&[u8], bool)> = BTreeMap::new();
+    assert_eq!(
+        base.verify_observed_bytes(&empty_obs),
+        reversed.verify_observed_bytes(&empty_obs)
+    );
+    assert!(matches!(
+        reversed.verify_observed_bytes(&empty_obs),
+        Err(SourceManifestError::SourceDrift { path, .. }) if path == "Cargo.toml"
+    ));
+
     // 5. Source commit or sourceDateEpoch drift MUST fail with CompatibilityViolation!
     let mut diff_commit = base.clone();
     diff_commit.source_commit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned();

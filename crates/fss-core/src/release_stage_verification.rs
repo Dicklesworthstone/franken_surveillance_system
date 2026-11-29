@@ -568,26 +568,26 @@ impl ReleaseStageVerificationV1 {
 
         // Preflight any observed path for leftover atomic temp names before diffing.
         for path in observed.keys() {
-            if path.split('/').any(is_atomic_temp_name) {
+            if path.split(['/', '\\']).any(is_atomic_temp_name) {
                 return Err(ReleaseStageVerificationError::LeftoverAtomicTempFile {
                     path: path.clone(),
                 });
             }
         }
 
-        let mut expected_paths = BTreeSet::new();
-        for exp in &self.files {
-            expected_paths.insert(exp.path.as_str());
-            let Some(&(raw_bytes, obs_exec)) = observed.get(&exp.path) else {
+        let expected_map: BTreeMap<&str, &ReleaseStageFileV1> =
+            self.files.iter().map(|f| (f.path.as_str(), f)).collect();
+        for (path, exp) in &expected_map {
+            let Some(&(raw_bytes, obs_exec)) = observed.get(*path) else {
                 return Err(ReleaseStageVerificationError::StageDrift {
-                    path: exp.path.clone(),
+                    path: (*path).to_owned(),
                     detail: "staged file missing from observed bytes".to_owned(),
                 });
             };
             let obs_len = raw_bytes.len() as u64;
             if obs_len != exp.bytes {
                 return Err(ReleaseStageVerificationError::StageDrift {
-                    path: exp.path.clone(),
+                    path: (*path).to_owned(),
                     detail: format!(
                         "byte length drifted (expected {}, observed {obs_len})",
                         exp.bytes
@@ -599,7 +599,7 @@ impl ReleaseStageVerificationV1 {
             let obs_hex = lower_hex_32(&hasher.finalize()?);
             if obs_hex != exp.sha256 {
                 return Err(ReleaseStageVerificationError::StageDrift {
-                    path: exp.path.clone(),
+                    path: (*path).to_owned(),
                     detail: format!(
                         "sha256 drifted (expected '{}', observed '{obs_hex}')",
                         exp.sha256
@@ -608,7 +608,7 @@ impl ReleaseStageVerificationV1 {
             }
             if obs_exec != exp.executable {
                 return Err(ReleaseStageVerificationError::ExecutableBitDrift {
-                    path: exp.path.clone(),
+                    path: (*path).to_owned(),
                     expected: exp.executable,
                     observed: obs_exec,
                 });
@@ -616,7 +616,7 @@ impl ReleaseStageVerificationV1 {
         }
 
         for path in observed.keys() {
-            if !expected_paths.contains(path.as_str()) {
+            if !expected_map.contains_key(path.as_str()) {
                 return Err(ReleaseStageVerificationError::StageDrift {
                     path: path.clone(),
                     detail: "unexpected extra file present in observed stage".to_owned(),
@@ -678,7 +678,7 @@ impl ReleaseStageVerificationV1 {
             .map_err(|_| ReleaseStageVerificationError::ChecksumListMismatch {
                 detail: format!("line {line_no} contains invalid sha256 '{digest_hex}'"),
             })?;
-            if rel_path.split('/').any(is_atomic_temp_name) {
+            if rel_path.split(['/', '\\']).any(is_atomic_temp_name) {
                 return Err(ReleaseStageVerificationError::LeftoverAtomicTempFile {
                     path: rel_path.to_owned(),
                 });
