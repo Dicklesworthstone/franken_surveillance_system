@@ -1,0 +1,6 @@
+# Cloudflare reads this file from the deployed folder and does not serve it.
+# Everything under /_next/static is named by its content, so a name never points at other bytes:
+# browsers may keep it for a year without asking again. Pages, pictures and films keep the default
+# (asked again on every visit), since their names stay the same when they change.
+/_next/static/*
+  Cache-Control: public, max-age=31536000, immutable

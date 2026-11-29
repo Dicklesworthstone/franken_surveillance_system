@@ -7,7 +7,7 @@ import { verifyRenderedTake } from "../lib/watch/retained.mjs";
 import { readDeliveryDropout } from "../lib/watch/delivery-dropout.mjs";
 import assert from "node:assert/strict";
 const web = fileURLToPath(new URL("../", import.meta.url));
-const live = new Set(["watch"]);
+const live = new Set(["watch", "_headers"]); // the media the page plays, and Cloudflare's cache rules
 const out = join(web, "out");
 const take = join(out, "watch", "intrusion");
 const verified = verifyWatchTake(take);
