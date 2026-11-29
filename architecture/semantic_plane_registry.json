@@ -751,6 +751,7 @@
     "crates/fss-cli/src/query_cmd/hydration/h3_media.rs": "cognition",
     "crates/fss-cli/src/query_cmd/hydration/mod.rs": "cognition",
     "crates/fss-cli/src/query_cmd/hydration/native_tests.rs": "support",
+    "crates/fss-cli/src/query_cmd/hydration/native_tests/event_tests.rs": "support",
     "crates/fss-cli/src/query_cmd/hydration/render_json.rs": "support",
     "crates/fss-cli/src/query_cmd/hydration/tests.rs": "support",
     "crates/fss-cli/src/query_cmd/ops_targets/cameras.rs": "cognition",
