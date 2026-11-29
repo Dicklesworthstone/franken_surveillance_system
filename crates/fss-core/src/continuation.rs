@@ -308,6 +308,9 @@ impl ContinuationCursor {
             || self.resume_anchor.state_root.is_laboratory()
             || self.source_digest.is_laboratory()
             || self.selection_witness.is_laboratory()
+            || self
+                .predecessor_digest
+                .is_some_and(ContentDigest::is_laboratory)
         {
             return Err(ContractError::InvalidDigest.into());
         }
@@ -629,6 +632,15 @@ impl ContinuationStream {
     }
 
     fn validate_body(&self) -> Result<(), ContinuationError> {
+        if self.anchor.state_root.is_laboratory()
+            || self.selection_witness.is_laboratory()
+            || self
+                .entries
+                .iter()
+                .any(|entry| entry.payload_digest.is_laboratory())
+        {
+            return Err(ContractError::InvalidDigest.into());
+        }
         if self.stream_id.is_empty()
             || self.view_id.is_empty()
             || self.contract_basis.semantic_protocol != "fss/1"

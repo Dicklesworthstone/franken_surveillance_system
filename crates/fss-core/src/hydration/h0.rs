@@ -326,9 +326,12 @@ impl H0Identity {
             return Err(ContractError::InvertedTimeInterval.into());
         }
 
-        // Anchor check: site_lineage must be valid bounded text and non-empty
+        // Anchor check: site_lineage must be valid bounded text and non-empty, and state_root non-lab
         if !valid_text(&self.anchor.site_lineage) || self.anchor.site_lineage.trim().is_empty() {
             return Err(ContractError::InvalidIdentifier.into());
+        }
+        if self.anchor.state_root.is_laboratory() {
+            return Err(ContractError::InvalidDigest.into());
         }
 
         // Estimated cost check

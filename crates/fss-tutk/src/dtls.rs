@@ -944,14 +944,27 @@ impl DtlsClient {
                 }
                 // Once established, ignore unauthenticated epoch-0 alerts (RFC 6347 §4.1.2.7).
                 CT_ALERT if rec.epoch == 1 => {
-                    let payload = self.decrypt_checked(CT_ALERT, rec.seq, &rec.payload)?;
+                    let payload = match self.decrypt_checked(CT_ALERT, rec.seq, &rec.payload) {
+                        Ok(p) => p,
+                        Err(e) => {
+                            if app.is_empty() {
+                                return Err(e);
+                            }
+                            continue;
+                        }
+                    };
                     if payload.len() >= 2 {
                         if payload[0] == 2 || (payload[0] == 1 && payload[1] == 0) {
                             self.state = State::Failed;
                         }
-                        return Err(DtlsError::Alert(payload[0], payload[1]));
+                        if app.is_empty() {
+                            return Err(DtlsError::Alert(payload[0], payload[1]));
+                        }
+                        break;
                     }
-                    return Err(DtlsError::Malformed("alert"));
+                    if app.is_empty() {
+                        return Err(DtlsError::Malformed("alert"));
+                    }
                 }
                 _ => {}
             }

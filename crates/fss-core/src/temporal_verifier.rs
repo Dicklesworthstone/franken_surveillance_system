@@ -1176,7 +1176,9 @@ fn check_witness_anchor_and_generation(
         || witness.authorized_generation != window.expected_generation
         || witness.observed_generation != window.observed_generation
     {
-        let actual = if witness.observed_generation != window.expected_generation {
+        let actual = if window.observed_generation != window.expected_generation {
+            window.observed_generation
+        } else if witness.observed_generation != window.expected_generation {
             witness.observed_generation
         } else {
             witness.authorized_generation

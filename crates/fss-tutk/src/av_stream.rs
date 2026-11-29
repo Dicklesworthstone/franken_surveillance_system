@@ -185,7 +185,7 @@ impl AvStreamParser {
                 }
             }
             m if m == 0x000C || m == MAGIC_IOCTRL => {
-                if view.len() < 49 {
+                if view.len() < 48 {
                     return Dispatch::NeedMore;
                 }
                 match self.find_hl(32) {
@@ -200,7 +200,7 @@ impl AvStreamParser {
                     }
                     Scan::Incomplete => Dispatch::NeedMore,
                     Scan::Absent => {
-                        if self.tail_could_start_hl(32) {
+                        if view.len() <= 48 || self.tail_could_start_hl(32) {
                             Dispatch::NeedMore
                         } else {
                             Dispatch::Resync

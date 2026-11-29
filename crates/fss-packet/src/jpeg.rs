@@ -564,10 +564,10 @@ impl JpegDepacketizer {
         frame.scan_len = scan_len;
         frame.fragments += 1;
         frame.last_sequence = sequence;
-        if let Some(entry) = new_quantizer_entry {
-            self.quantizers.push(entry);
-        }
         if !packet.marker() {
+            if let Some(entry) = new_quantizer_entry {
+                self.quantizers.push(entry);
+            }
             return Ok(None);
         }
         let has_eoi = headers::validate_scan(
@@ -595,6 +595,9 @@ impl JpegDepacketizer {
         }
         if at < frame.bytes.len() {
             frame.generated.push(at..frame.bytes.len());
+        }
+        if let Some(entry) = new_quantizer_entry {
+            self.quantizers.push(entry);
         }
         Ok(self.pending.take())
     }

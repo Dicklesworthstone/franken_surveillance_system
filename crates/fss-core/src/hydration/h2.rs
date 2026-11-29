@@ -1473,14 +1473,25 @@ impl H2DecisionArtifact {
             || !valid_text(&self.applied_redaction_transform)
             || !valid_text(&self.authorization_grant_id)
             || !valid_text(&self.anchor.site_lineage)
-            || !valid_text(&self.contract_basis.semantic_protocol)
+            || self.contract_basis.semantic_protocol != "fss/1"
         {
             return Err(ContractError::InvalidIdentifier.into());
         }
 
-        // Subject digest must not be zeroed
-        if self.subject_digest.bytes().iter().all(|&b| b == 0) {
+        // Subject digest, anchor state_root, and proof_roots must not be zeroed or laboratory
+        if self.subject_digest.bytes().iter().all(|&b| b == 0)
+            || self.subject_digest.is_laboratory()
+            || self.anchor.state_root.is_laboratory()
+            || self
+                .proof_roots
+                .iter()
+                .any(|r| r.is_laboratory() || r.bytes().iter().all(|&b| b == 0))
+        {
             return Err(ContractError::InvalidDigest.into());
+        }
+
+        if let Err(err) = self.estimated_cost.validate() {
+            return Err(ContractError::InvalidBudget(err).into());
         }
 
         // Payload checks: capped at <= MAX_CANONICAL_BYTES_LEN
