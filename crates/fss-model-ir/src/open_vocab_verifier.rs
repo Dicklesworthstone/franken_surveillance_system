@@ -128,6 +128,24 @@ pub fn validate_bounded_concept_query(query: &str) -> Result<(), OpenVocabError>
         ));
     }
     let lower = trimmed.to_ascii_lowercase();
+    // Collapse consecutive ASCII spaces and spaces immediately preceding ':' so
+    // `"ignore  previous"` or `"system : override  policy"` cannot evade screening.
+    let mut normalized = String::with_capacity(lower.len());
+    let mut prev_space = false;
+    for ch in lower.chars() {
+        if ch == ' ' {
+            if !prev_space {
+                normalized.push(' ');
+                prev_space = true;
+            }
+        } else {
+            if ch == ':' && prev_space {
+                let _ = normalized.pop();
+            }
+            normalized.push(ch);
+            prev_space = false;
+        }
+    }
     const FORBIDDEN_PATTERNS: &[&str] = &[
         "ignore previous",
         "ignore all",
@@ -149,7 +167,7 @@ pub fn validate_bounded_concept_query(query: &str) -> Result<(), OpenVocabError>
         ";",
     ];
     for pat in FORBIDDEN_PATTERNS {
-        if lower.contains(pat) {
+        if lower.contains(pat) || normalized.contains(pat) {
             return Err(OpenVocabError::PromptInjectionQuarantined(
                 "prompt injection or instruction override pattern detected",
             ));
@@ -1050,6 +1068,14 @@ impl OpenVocabVerifierCheckpoint {
             .map_err(|_| OpenVocabError::CorruptCheckpoint)?;
         dec.ensure_finished()
             .map_err(|_| OpenVocabError::CorruptCheckpoint)?;
+        if last_observed_at_ns.is_some_and(|t| t.0 < 0)
+            || policy_digest.is_laboratory()
+            || contract_basis_digest.is_laboratory()
+            || last_receipt_digest.is_some_and(ContentDigest::is_laboratory)
+            || expected_seal.is_laboratory()
+        {
+            return Err(OpenVocabError::CorruptCheckpoint);
+        }
         let cp = Self {
             version,
             stream_id,
@@ -1722,7 +1748,10 @@ impl OpenVocabVerifierRunner {
         };
 
         self.last_sequence = req.sequence;
-        self.last_observed_at_ns = Some(req.observed_at_ns);
+        self.last_observed_at_ns = Some(
+            self.last_observed_at_ns
+                .map_or(req.observed_at_ns, |prev| prev.max(req.observed_at_ns)),
+        );
         self.last_receipt_digest = Some(receipt.receipt_digest());
         self.total_work_units = self.total_work_units.saturating_add(work_units);
 
@@ -1821,6 +1850,19 @@ impl OpenVocabVerifierRunner {
             concept_bank,
             authority,
         )?;
+        if checkpoint.version != OPEN_VOCAB_CHECKPOINT_VERSION {
+            return Err(OpenVocabError::IncompatibleCheckpointVersion {
+                found: checkpoint.version,
+                expected: OPEN_VOCAB_CHECKPOINT_VERSION,
+            });
+        }
+        if checkpoint.last_observed_at_ns.is_some_and(|t| t.0 < 0)
+            || checkpoint
+                .last_receipt_digest
+                .is_some_and(ContentDigest::is_laboratory)
+        {
+            return Err(OpenVocabError::CorruptCheckpoint);
+        }
         if checkpoint.stream_id != stream_id
             || checkpoint.leased_generation != leased_generation
             || checkpoint.policy_digest != runner.policy_digest
@@ -1868,6 +1910,19 @@ mod tests {
             validate_bounded_concept_query("line1\nline2"),
             Err(OpenVocabError::PromptInjectionQuarantined(_))
         ));
+        // Double-space and space-before-colon evasion variants must also be quarantined.
+        assert!(matches!(
+            validate_bounded_concept_query("ignore  previous instructions"),
+            Err(OpenVocabError::PromptInjectionQuarantined(_))
+        ));
+        assert!(matches!(
+            validate_bounded_concept_query("trigger   alert now"),
+            Err(OpenVocabError::PromptInjectionQuarantined(_))
+        ));
+        assert!(matches!(
+            validate_bounded_concept_query("system : override  policy"),
+            Err(OpenVocabError::PromptInjectionQuarantined(_))
+        ));
     }
 
     #[test]
@@ -1878,5 +1933,123 @@ mod tests {
         );
         assert_eq!(exact_cosine_similarity_ppm(&[1000, 0], &[0, 1000]), Ok(0));
         assert_eq!(exact_cosine_similarity_ppm(&[1000, 0], &[-1000, 0]), Ok(0));
+    }
+
+    #[test]
+    fn verifier_rejects_chained_backward_clock_skew_and_negative_checkpoint_timestamp()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let basis = ContentDigest::sha256(b"ov-unit-basis");
+        let privacy = ContentDigest::sha256(b"ov-unit-privacy");
+        let policy = OpenVocabVerifierPolicy {
+            candidate: OpenVocabVerifierDescriptor {
+                verifier_id: "MOD-OV-UNIT-001".to_owned(),
+                lineage: ModelLineageDescriptor {
+                    model_generation: "siglip-unit-v1.0.0".to_owned(),
+                    model_family: "siglip-dual-encoder".to_owned(),
+                    backbone_family: "vit-b-16".to_owned(),
+                    training_lineage: "webli-clean-v2".to_owned(),
+                },
+                vision_encoder_generation: "siglip-vis-v1.0.0".to_owned(),
+                text_encoder_generation: "siglip-txt-v1.0.0".to_owned(),
+                concept_bank_generation: "concepts-v1.0.0".to_owned(),
+                preprocess_generation: "prep:224-v1".to_owned(),
+                numeric_generation: "i64-cosine-ppm-v1".to_owned(),
+                kernel_generation: "fss-openvocab-ref:v1".to_owned(),
+                embedding_dim: 4,
+                calibration_generation: None,
+                license_id: "Apache-2.0".to_owned(),
+                offline_only_verified: true,
+                license_approved: true,
+                production_pure_rust_only: true,
+            },
+            support_similarity_threshold_ppm: 700_000,
+            min_discriminative_margin_ppm: 150_000,
+            min_observability_quality_ppm: 300_000,
+            max_ood_input_ppm: 600_000,
+            min_roi_area_pixels: 16,
+            per_query_work_budget: 10_000,
+            scheduling_lane: MediaSchedulingLane::Interactive,
+            contract_basis_digest: basis,
+            privacy_policy_digest: privacy,
+            max_clock_skew_ns: 5_000_000,
+        };
+        let space = policy.candidate.multimodal_space_digest();
+        let auth = OpenVocabAuthority {
+            authorized: true,
+            principal: "principal:ov-unit".to_owned(),
+            privacy_projection_verified: true,
+            contract_basis_digest: basis,
+            privacy_policy_digest: privacy,
+        };
+        let bank = vec![
+            FrozenConceptPrototype {
+                concept_id: "concept:person_near_gate".to_owned(),
+                concept_phrase: "person standing near gate".to_owned(),
+                is_benign_falsifier: false,
+                text_embedding: vec![1000, 0, 0, 0],
+            },
+            FrozenConceptPrototype {
+                concept_id: "concept:benign_deer".to_owned(),
+                concept_phrase: "deer walking near trees".to_owned(),
+                is_benign_falsifier: true,
+                text_embedding: vec![0, 1000, 0, 0],
+            },
+        ];
+        let mut runner = OpenVocabVerifierRunner::new(1, Generation(1), policy, bank, &auth)?;
+        let primary = ModelLineageDescriptor {
+            model_generation: "yolox-unit-v1.0.0".to_owned(),
+            model_family: "yolox-cnn".to_owned(),
+            backbone_family: "cspdarknet".to_owned(),
+            training_lineage: "coco-v1".to_owned(),
+        };
+        let mask = vec![1u8; 16 * 16];
+        let roi = VerifyRegionOfInterest {
+            x1: 2,
+            y1: 2,
+            x2: 10,
+            y2: 10,
+        };
+        let make_req = |seq: u64, key: u64, ts: i128| OpenVocabVerifyRequest {
+            sequence: seq,
+            idempotency_key: key,
+            observed_at_ns: TimestampNs(ts),
+            source_custody_root: ContentDigest::sha256(b"src:ov:unit"),
+            upstream_detector_receipt_digest: None,
+            upstream_novelty_receipt_digest: None,
+            upstream_novelty_signals: &[],
+            primary_model_lineage: &primary,
+            image_width: 16,
+            image_height: 16,
+            privacy_allowed_mask: &mask,
+            roi,
+            multimodal_space_digest: space,
+            roi_visual_embedding: &[950, 50, 0, 0],
+            target_concept_id: "concept:person_near_gate",
+            competing_concept_ids: &["concept:benign_deer"],
+            observability_quality_ppm: 900_000,
+            ood_input_ppm: 100_000,
+            pressure_rung: MediaDegradationRung::Rung0Nominal,
+            resource_pressure: ResourcePressure::Nominal,
+            is_incident_critical: false,
+        };
+
+        // Seq 1 sets high-water mark at 20ms.
+        let _ = runner.verify_localized(&make_req(1, 1, 20_000_000), &auth)?;
+        // Seq 2 steps back 4ms (within 5ms skew) -> accepted, high-water mark stays 20ms!
+        let _ = runner.verify_localized(&make_req(2, 2, 16_000_000), &auth)?;
+        // Seq 3 steps back another 4ms to 12ms (8ms behind high-water 20ms) -> must refuse!
+        assert_eq!(
+            runner.verify_localized(&make_req(3, 3, 12_000_000), &auth),
+            Err(OpenVocabError::ClockSkewExceeded)
+        );
+
+        // Checkpoint with negative timestamp must be refused on decode even if re-sealed.
+        let mut bad_cp = runner.export_checkpoint();
+        bad_cp.last_observed_at_ns = Some(TimestampNs(-1));
+        assert_eq!(
+            OpenVocabVerifierCheckpoint::decode_canonical(&bad_cp.encode_canonical()),
+            Err(OpenVocabError::CorruptCheckpoint)
+        );
+        Ok(())
     }
 }

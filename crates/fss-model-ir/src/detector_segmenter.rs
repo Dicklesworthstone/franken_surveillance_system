@@ -955,19 +955,40 @@ impl DetectorCandidateCheckpoint {
         let total_work_units = dec.u64().map_err(|_| DetectorError::CorruptCheckpoint)?;
         let last_receipt_digest = dec.digest().map_err(|_| DetectorError::CorruptCheckpoint)?;
         let count = dec.u32().map_err(|_| DetectorError::CorruptCheckpoint)? as usize;
-        if count > MAX_DETECTOR_IDEMPOTENCY_ENTRIES {
+        // Each encoded idempotency entry is u64 (8) + 2 * digest (1 tag + 32 bytes each) = 74 bytes.
+        const IDEMPOTENCY_ENTRY_WIRE_BYTES: usize = 8 + 33 + 33;
+        if count > MAX_DETECTOR_IDEMPOTENCY_ENTRIES
+            || count > dec.remaining() / IDEMPOTENCY_ENTRY_WIRE_BYTES
+        {
             return Err(DetectorError::CorruptCheckpoint);
         }
         let mut idempotency_entries = Vec::with_capacity(count);
+        let mut prev_key: Option<u64> = None;
         for _ in 0..count {
             let key = dec.u64().map_err(|_| DetectorError::CorruptCheckpoint)?;
+            if prev_key.is_some_and(|p| p >= key) {
+                return Err(DetectorError::CorruptCheckpoint);
+            }
+            prev_key = Some(key);
             let inp = dec.digest().map_err(|_| DetectorError::CorruptCheckpoint)?;
             let rcpt = dec.digest().map_err(|_| DetectorError::CorruptCheckpoint)?;
+            if inp.is_laboratory() || rcpt.is_laboratory() {
+                return Err(DetectorError::CorruptCheckpoint);
+            }
             idempotency_entries.push((key, inp, rcpt));
         }
         let stored_seal = dec.digest().map_err(|_| DetectorError::CorruptCheckpoint)?;
         dec.ensure_finished()
             .map_err(|_| DetectorError::CorruptCheckpoint)?;
+        if leased_generation.get() == 0
+            || last_observed_at_ns.0 < 0
+            || policy_digest.is_laboratory()
+            || contract_basis_digest.is_laboratory()
+            || last_receipt_digest.is_laboratory()
+            || stored_seal.is_laboratory()
+        {
+            return Err(DetectorError::CorruptCheckpoint);
+        }
         let cp = Self {
             version,
             stream_id,
@@ -1205,6 +1226,12 @@ impl DetectorSegmenterRunner {
         policy: DetectorCandidatePolicy,
         ir_graph: Option<&ModelIrGraph>,
     ) -> Result<Self, DetectorError> {
+        if leased_generation.get() == 0 {
+            return Err(DetectorError::StaleGeneration {
+                leased: leased_generation,
+                current: leased_generation,
+            });
+        }
         policy.validate(ir_graph)?;
         authority.validate_against(&policy)?;
         let policy_digest = policy.policy_digest();
@@ -1252,6 +1279,13 @@ impl DetectorSegmenterRunner {
         let expected_digest = policy.policy_digest();
         if checkpoint.policy_digest != expected_digest
             || checkpoint.contract_basis_digest != policy.contract_basis_digest
+            || checkpoint.last_observed_at_ns.0 < 0
+            || checkpoint.last_receipt_digest.is_laboratory()
+            || checkpoint.idempotency_entries.len() > MAX_DETECTOR_IDEMPOTENCY_ENTRIES
+            || checkpoint
+                .idempotency_entries
+                .iter()
+                .any(|(_, inp, rcpt)| inp.is_laboratory() || rcpt.is_laboratory())
         {
             return Err(DetectorError::CorruptCheckpoint);
         }
@@ -1322,6 +1356,7 @@ impl DetectorSegmenterRunner {
                 entries.push((key, *inp, rcpt.receipt_digest()));
             }
         }
+        entries.sort_by_key(|&(key, _, _)| key);
         if entries.len() > MAX_DETECTOR_IDEMPOTENCY_ENTRIES {
             let drain = entries.len() - MAX_DETECTOR_IDEMPOTENCY_ENTRIES;
             entries.drain(..drain);
@@ -1578,6 +1613,14 @@ impl DetectorSegmenterRunner {
             let raw_y1 = (cy - half_h).floor();
             let raw_x2 = (cx + half_w).ceil();
             let raw_y2 = (cy + half_h).ceil();
+            if !raw_x1.is_finite()
+                || !raw_y1.is_finite()
+                || !raw_x2.is_finite()
+                || !raw_y2.is_finite()
+            {
+                self.state = DetectorRunnerState::Quarantined;
+                return Err(DetectorError::NonFiniteModelOutputQuarantined);
+            }
             if raw_x2 <= 0.0 || raw_x1 >= iw as f32 || raw_y2 <= 0.0 || raw_y1 >= ih as f32 {
                 continue;
             }
@@ -2040,4 +2083,138 @@ fn escape_json(input: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fss_tensor::{Shape, Tensor};
+
+    fn unit_policy() -> DetectorCandidatePolicy {
+        DetectorCandidatePolicy {
+            candidate: DetectorSegmenterCandidate {
+                model_id: "MOD-DET-UNIT-001".to_owned(),
+                model_generation: "yolox-unit-v1.0.0".to_owned(),
+                capability: CandidateCapabilityKind::BoxDetector,
+                package_root: ContentDigest::sha256(b"det-unit-pkg"),
+                ir_digest: ContentDigest::sha256(b"det-unit-ir"),
+                preprocess_generation: "prep:rgb-64-v1".to_owned(),
+                numeric_generation: "f32-ref-v1".to_owned(),
+                kernel_generation: "fss-det-ref:v1".to_owned(),
+                memory_plan_digest: ContentDigest::sha256(b"det-unit-mem"),
+                calibration_generation: None,
+                license_id: "Apache-2.0".to_owned(),
+                offline_only_verified: true,
+                license_approved: true,
+                production_pure_rust_only: true,
+                class_labels: vec!["person".to_owned()],
+            },
+            score_threshold_ppm: 500_000,
+            nms_iou_threshold_ppm: 450_000,
+            mask_threshold_ppm: 500_000,
+            max_detections_per_frame: 16,
+            allow_explicit_bounded_truncation: true,
+            per_frame_work_budget: 10_000,
+            scheduling_lane: MediaSchedulingLane::Interactive,
+            contract_basis_digest: ContentDigest::sha256(b"det-unit-basis"),
+            privacy_policy_digest: ContentDigest::sha256(b"det-unit-privacy"),
+            max_clock_skew_ns: 5_000_000,
+        }
+    }
+
+    fn unit_auth(policy: &DetectorCandidatePolicy) -> DetectorAuthority {
+        DetectorAuthority {
+            authorized: true,
+            principal: "principal:det-unit".to_owned(),
+            privacy_mask_applied_before_inference: true,
+            contract_basis_digest: policy.contract_basis_digest,
+            privacy_policy_digest: policy.privacy_policy_digest,
+        }
+    }
+
+    #[test]
+    fn finite_box_overflow_quarantines_and_checkpoint_merges_keys_sorted()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let policy = unit_policy();
+        let auth = unit_auth(&policy);
+        let mask = vec![1u8; 16 * 16];
+
+        // 1. Finite cx/bw whose sum overflows f32 to +Inf must quarantine instead of clamping.
+        let mut runner =
+            DetectorSegmenterRunner::new(&auth, 7, Generation(1), policy.clone(), None)?;
+        let overflow_head = Tensor::from_values(
+            Shape::new(vec![1, 6])?,
+            &[f32::MAX, 8.0, f32::MAX, 4.0, 0.95, 0.95],
+            Generation::GENESIS,
+        )?;
+        let overflow_req = DetectorFrameRequest {
+            sequence: 1,
+            idempotency_key: 100,
+            observed_at_ns: TimestampNs(1_000_000),
+            source_custody_root: ContentDigest::sha256(b"src:ovf"),
+            input_tensor_digest: ContentDigest::sha256(b"in:ovf"),
+            image_width: 16,
+            image_height: 16,
+            privacy_allowed_mask: &mask,
+            dense_head: &overflow_head,
+            mask_tensors: None,
+            pressure_rung: MediaDegradationRung::Rung0Nominal,
+            resource_pressure: ResourcePressure::Nominal,
+            is_incident_critical: false,
+        };
+        assert_eq!(
+            runner.execute_frame(&auth, &overflow_req, || Generation(1), || false),
+            Err(DetectorError::NonFiniteModelOutputQuarantined)
+        );
+        assert_eq!(runner.state(), DetectorRunnerState::Quarantined);
+
+        // 2. Resuming with high idempotency key (200) and then executing a lower key (50) must
+        // emit canonically sorted entries that round-trip through decode_canonical().
+        let mut r1 = DetectorSegmenterRunner::new(&auth, 8, Generation(1), policy.clone(), None)?;
+        let ok_head = Tensor::from_values(
+            Shape::new(vec![1, 6])?,
+            &[8.0_f32, 8.0, 4.0, 4.0, 0.9, 0.9],
+            Generation::GENESIS,
+        )?;
+        let req_high = DetectorFrameRequest {
+            sequence: 1,
+            idempotency_key: 200,
+            observed_at_ns: TimestampNs(1_000_000),
+            source_custody_root: ContentDigest::sha256(b"src:1"),
+            input_tensor_digest: ContentDigest::sha256(b"in:1"),
+            image_width: 16,
+            image_height: 16,
+            privacy_allowed_mask: &mask,
+            dense_head: &ok_head,
+            mask_tensors: None,
+            pressure_rung: MediaDegradationRung::Rung0Nominal,
+            resource_pressure: ResourcePressure::Nominal,
+            is_incident_critical: false,
+        };
+        let _ = r1.execute_frame(&auth, &req_high, || Generation(1), || false)?;
+        let cp1 =
+            DetectorCandidateCheckpoint::decode_canonical(&r1.checkpoint().encode_canonical())?;
+        let mut r2 = DetectorSegmenterRunner::resume_from_checkpoint(&auth, policy, None, &cp1)?;
+        let mut req_low = req_high;
+        req_low.sequence = 2;
+        req_low.idempotency_key = 50;
+        req_low.observed_at_ns = TimestampNs(2_000_000);
+        let _ = r2.execute_frame(&auth, &req_low, || Generation(1), || false)?;
+        let cp2 = r2.checkpoint();
+        assert_eq!(cp2.idempotency_entries.len(), 2);
+        assert_eq!(cp2.idempotency_entries[0].0, 50);
+        assert_eq!(cp2.idempotency_entries[1].0, 200);
+        let decoded2 = DetectorCandidateCheckpoint::decode_canonical(&cp2.encode_canonical())?;
+        assert_eq!(decoded2, cp2);
+
+        // 3. Truncated wire with oversized count must be rejected before pre-allocation.
+        let mut raw = cp2.encode_canonical();
+        // Truncate midway so count cannot be satisfied by remaining wire bytes.
+        raw.truncate(raw.len() - 40);
+        assert_eq!(
+            DetectorCandidateCheckpoint::decode_canonical(&raw),
+            Err(DetectorError::CorruptCheckpoint)
+        );
+        Ok(())
+    }
 }

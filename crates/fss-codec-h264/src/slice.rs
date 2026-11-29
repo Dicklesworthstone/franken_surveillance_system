@@ -288,7 +288,7 @@ pub fn parse_slice_header(
         2 => SliceKind::I,
         _ => return Err(DecodeError::Unsupported(UnsupportedFeature::SwitchingSlice)),
     };
-    if idr && kind != SliceKind::I {
+    if idr && (kind != SliceKind::I || nal_ref_idc == 0) {
         return Err(DecodeError::Malformed);
     }
     if first_mb >= sps.mbs() {
@@ -400,4 +400,86 @@ pub fn parse_slice_header(
         filter_offset_a,
         filter_offset_b,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rbsp::NalHeader;
+
+    fn minimal_sps_pps() -> (SeqParams, PicParams) {
+        let sps = SeqParams {
+            id: 0,
+            profile_idc: 66,
+            constraint_set3: false,
+            level_idc: 30,
+            log2_max_frame_num: 4,
+            poc_type: 2,
+            log2_max_poc_lsb: 4,
+            delta_pic_order_always_zero: true,
+            offset_for_non_ref_pic: 0,
+            offset_for_top_to_bottom_field: 0,
+            offset_for_ref_frame: Vec::new(),
+            max_num_ref_frames: 1,
+            gaps_in_frame_num_allowed: false,
+            width_mbs: 1,
+            height_mbs: 1,
+            direct_8x8_inference: true,
+            crop: [0; 4],
+            scaling: None,
+            video_signal: None,
+            max_num_reorder_frames: None,
+            max_dec_frame_buffering: None,
+        };
+        let pps = PicParams {
+            id: 0,
+            sps_id: 0,
+            entropy_coding_mode: false,
+            bottom_field_pic_order_present: false,
+            num_ref_idx_l0_default: 1,
+            num_ref_idx_l1_default: 1,
+            weighted_pred: false,
+            weighted_bipred_idc: 0,
+            pic_init_qp: 26,
+            chroma_qp_index_offset: 0,
+            second_chroma_qp_index_offset: 0,
+            deblocking_filter_control_present: false,
+            constrained_intra_pred: false,
+            redundant_pic_cnt_present: false,
+            transform_8x8_mode: false,
+            scaling: None,
+        };
+        (sps, pps)
+    }
+
+    #[test]
+    fn idr_slice_with_zero_nal_ref_idc_is_malformed() {
+        let (sps, pps) = minimal_sps_pps();
+        let prefix = SlicePrefix {
+            first_mb: 0,
+            slice_type: 2, // I slice
+            pps_id: 0,
+        };
+        // Bit payload after prefix: frame_num(4 bits)=0, idr_pic_id=ue(0)='1',
+        // no_output_of_prior_pics=0, long_term_ref=0, slice_qp_delta=se(0)='1'
+        // Bits: 0000_1_0_0_1 = 0x09.
+        let payload = [0x09_u8, 0x80];
+
+        let mut bad_reader = BitReader::new(&payload, payload.len() * 8);
+        let bad_nal = NalHeader {
+            ref_idc: 0,
+            unit_type: 5,
+        };
+        assert_eq!(
+            parse_slice_header(&mut bad_reader, bad_nal, prefix, &sps, &pps),
+            Err(DecodeError::Malformed)
+        );
+
+        let mut ok_reader = BitReader::new(&payload, payload.len() * 8);
+        let ok_nal = NalHeader {
+            ref_idc: 3,
+            unit_type: 5,
+        };
+        assert!(parse_slice_header(&mut ok_reader, ok_nal, prefix, &sps, &pps).is_ok());
+    }
 }

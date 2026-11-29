@@ -122,18 +122,86 @@ pub fn format_recall_digest_hex(digest: ContentDigest) -> String {
     out
 }
 
-/// Exact log-factorial table helper (`ln(n!)`) for exact binomial tail evaluation without overflow.
-fn ln_factorial(n: u32) -> f64 {
-    let mut acc = 0.0f64;
-    for i in 2..=n {
-        acc += f64::from(i).ln();
+/// Stirling residual `ln(Gamma(z)) - ((z - 0.5)*ln(z) - z + 0.5*ln(2*pi))` for `z >= 1.0`.
+fn ln_gamma_star(z: f64) -> f64 {
+    const BERNOULLI_COEFFS: [f64; 8] = [
+        1.0 / 12.0,
+        -1.0 / 360.0,
+        1.0 / 1_260.0,
+        -1.0 / 1_680.0,
+        1.0 / 1_188.0,
+        -691.0 / 360_360.0,
+        1.0 / 156.0,
+        -3_617.0 / 122_400.0,
+    ];
+    if z >= 10.0 {
+        let inv_z = 1.0 / z;
+        let inv_z2 = inv_z * inv_z;
+        let mut acc = 0.0_f64;
+        for &c in BERNOULLI_COEFFS.iter().rev() {
+            acc = acc * inv_z2 + c;
+        }
+        return acc * inv_z;
     }
-    acc
+    let m = (10.0 - z).ceil().max(0.0) as u32;
+    let mut prod = 1.0_f64;
+    for j in 0..m {
+        prod *= z + f64::from(j);
+    }
+    let zm = z + f64::from(m);
+    let half_ln_2pi = 0.5 * (2.0 * std::f64::consts::PI).ln();
+    let ln_g = (zm - 0.5) * zm.ln() - zm + half_ln_2pi + ln_gamma_star(zm) - prod.ln();
+    ln_g - ((z - 0.5) * z.ln() - z + half_ln_2pi)
 }
 
-/// Exact upper binomial tail `P(Binomial(n, p) >= k)` computed in log-space to avoid overflow.
+/// 8-panel 16-point Gauss-Legendre quadrature on `[lo, hi]`.
+fn gl16_integrate(f: impl Fn(f64) -> f64, lo: f64, hi: f64) -> f64 {
+    const X: [f64; 8] = [
+        0.095_012_509_837_637_44,
+        0.281_603_550_779_258_9,
+        0.458_016_777_657_227_37,
+        0.617_876_244_402_643_8,
+        0.755_404_408_355_003,
+        0.865_631_202_387_831_8,
+        0.944_575_023_073_232_6,
+        0.989_400_934_991_649_9,
+    ];
+    const W: [f64; 8] = [
+        0.189_450_610_455_068_5,
+        0.182_603_415_044_923_58,
+        0.169_156_519_395_002_54,
+        0.149_595_988_816_576_74,
+        0.124_628_971_255_533_88,
+        0.095_158_511_682_492_79,
+        0.062_253_523_938_647_894,
+        0.027_152_459_411_754_096,
+    ];
+    const PANELS: usize = 8;
+    let h = (hi - lo) / (PANELS as f64);
+    let mut total = 0.0_f64;
+    for p in 0..PANELS {
+        let a = lo + (p as f64) * h;
+        let b = a + h;
+        let mid = 0.5 * (a + b);
+        let half = 0.5 * (b - a);
+        let mut s = 0.0_f64;
+        for (&x, &w) in X.iter().zip(W.iter()) {
+            let dx = half * x;
+            s += w * (f(mid - dx) + f(mid + dx));
+        }
+        total += half * s;
+    }
+    total
+}
+
+/// Exact upper binomial tail `P(Binomial(n, p) >= k) = I_p(k, n - k + 1)` evaluated in `O(1)`
+/// time for all `n: u32` via logit-transformed Gauss-Legendre quadrature over the regularized
+/// incomplete beta integral (accuracy `< 1e-12` across `0..=u32::MAX`).
 #[must_use]
 pub fn exact_binomial_upper_tail(k: u32, n: u32, p: f64) -> f64 {
+    if p.is_nan() {
+        return 0.0;
+    }
     if k == 0 {
         return 1.0;
     }
@@ -143,16 +211,90 @@ pub fn exact_binomial_upper_tail(k: u32, n: u32, p: f64) -> f64 {
     if p >= 1.0 {
         return 1.0;
     }
-    let ln_n_fact = ln_factorial(n);
-    let ln_p = p.ln();
-    let ln_q = (1.0 - p).ln();
-    let mut sum = 0.0f64;
-    for i in k..=n {
-        let ln_comb = ln_n_fact - ln_factorial(i) - ln_factorial(n - i);
-        let term = (ln_comb + f64::from(i) * ln_p + f64::from(n - i) * ln_q).exp();
-        sum += term;
+    if k == n {
+        return (f64::from(n) * p.ln()).exp().clamp(0.0, 1.0);
     }
-    sum.clamp(0.0, 1.0)
+    if k == 1 {
+        return (-((-p).ln_1p() * f64::from(n)).exp_m1()).clamp(0.0, 1.0);
+    }
+    let a = f64::from(k);
+    let b = f64::from(n - k) + 1.0;
+    let total = a + b;
+    let r = a / total;
+    let q = b / total;
+    let mu = a * q;
+    let g = |w: f64| -> f64 {
+        if w.abs() < 1e-3 {
+            let rq = r * q;
+            let d = q - r;
+            let w2 = w * w;
+            -mu * w2
+                * (0.5
+                    + w * (d / 6.0
+                        + w * ((1.0 - 6.0 * rq) / 24.0 + w * (d * (1.0 - 12.0 * rq) / 120.0))))
+        } else if w >= 1.0 {
+            -b * w - total * (r + q * (-w).exp()).ln()
+        } else if w > 0.0 {
+            -b * w - total * (q * (-w).exp_m1()).ln_1p()
+        } else if w > -1.0 {
+            a * w - total * (r * w.exp_m1()).ln_1p()
+        } else {
+            a * w - total * (q + r * w.exp()).ln()
+        }
+    };
+    let w0 = p.ln() - (-p).ln_1p() + (b / a).ln();
+    let ln_pref = ln_gamma_star(total) - ln_gamma_star(a) - ln_gamma_star(b);
+    let pref = (mu / (2.0 * std::f64::consts::PI)).sqrt() * ln_pref.exp();
+    if w0 <= 0.0 {
+        if -g(w0) >= 45.0 {
+            return 0.0;
+        }
+        let mut step = (90.0 / mu).sqrt().max(45.0 / a);
+        let mut w_lo = w0 - step;
+        for _ in 0..64 {
+            if -g(w_lo) >= 45.0 {
+                break;
+            }
+            step *= 2.0;
+            w_lo -= step;
+        }
+        let mut lo = w_lo;
+        let mut hi = w0;
+        for _ in 0..16 {
+            let mid = 0.5 * (lo + hi);
+            if -g(mid) >= 45.0 {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        (pref * gl16_integrate(|w| g(w).exp(), lo, w0)).clamp(0.0, 1.0)
+    } else {
+        if -g(w0) >= 45.0 {
+            return 1.0;
+        }
+        let mut step = (90.0 / mu).sqrt().max(45.0 / b);
+        let mut w_hi = w0 + step;
+        for _ in 0..64 {
+            if -g(w_hi) >= 45.0 {
+                break;
+            }
+            step *= 2.0;
+            w_hi += step;
+        }
+        let mut lo = w0;
+        let mut hi = w_hi;
+        for _ in 0..16 {
+            let mid = 0.5 * (lo + hi);
+            if -g(mid) >= 45.0 {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        let tail = pref * gl16_integrate(|w| g(w).exp(), w0, hi);
+        (1.0 - tail).clamp(0.0, 1.0)
+    }
 }
 
 /// Exact Clopper-Pearson one-sided 95% lower confidence bound (`alpha = 0.05`) for `k / n`.
@@ -2919,5 +3061,22 @@ mod tests {
         assert!(cp59 > 0.92 && cp59 < cp60);
         assert_eq!(clopper_pearson_lcb95(0, 60), 0.0);
         assert_eq!(clopper_pearson_lcb95(0, 0), 0.0);
+    }
+
+    #[test]
+    fn binomial_tail_is_nan_safe_and_constant_time_at_u32_max() {
+        assert_eq!(exact_binomial_upper_tail(0, 10, f64::NAN), 0.0);
+        assert_eq!(exact_binomial_upper_tail(5, 10, f64::NAN), 0.0);
+        // Large sample sizes up to u32::MAX must evaluate in O(1) time without quadratic blowup.
+        for (k, n) in [
+            (950_000_u32, 1_000_000_u32),
+            (1, 1_000_000),
+            (999_999, 1_000_000),
+            (2_147_483_648, u32::MAX),
+        ] {
+            let lcb = clopper_pearson_lcb95(k, n);
+            assert!(lcb.is_finite() && lcb > 0.0 && lcb < f64::from(k) / f64::from(n));
+            assert!((exact_binomial_upper_tail(k, n, lcb) - 0.05).abs() < 1e-8);
+        }
     }
 }

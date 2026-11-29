@@ -190,8 +190,10 @@ impl TensorView {
         };
 
         let old_stride = self.strides.as_slice()[dim];
-        let (new_offset_bytes, new_stride) = if new_dim_size == 0 {
-            // Empty slice contains zero elements: never advance offset past storage bounds.
+        let (new_offset_bytes, new_stride) = if new_dim_size == 0 || self.shape.dims().contains(&0)
+        {
+            // Empty view contains zero elements: never advance offset past storage bounds
+            // or fail on stride step overflow.
             (self.offset_bytes, old_stride)
         } else {
             let added_elem_offset =
@@ -468,6 +470,23 @@ mod tests {
         let single = view.slice(0, 1, 2, usize::MAX)?;
         assert_eq!(single.shape().dims(), &[1]);
         assert_eq!(single.read_element::<f32>(&[0])?, 0.0);
+
+        // Slicing a non-zero dimension of an already-empty tensor backed by 0-byte storage
+        // must not advance offset past storage length or fail on stride step overflow.
+        let zero_storage = Arc::new(TensorStorage::zeros(0, Generation::GENESIS)?);
+        let empty_2d = TensorView::new(
+            zero_storage,
+            0,
+            DType::F32,
+            Shape::new(vec![0, 5])?,
+            Strides::new(vec![5, 1]),
+            Generation::GENESIS,
+        )?;
+        let sliced_empty = empty_2d.slice(1, 2, 4, 1)?;
+        assert_eq!(sliced_empty.shape().dims(), &[0, 2]);
+        assert_eq!(sliced_empty.offset_bytes(), 0);
+        let huge_step_empty = empty_2d.slice(1, 0, 5, usize::MAX)?;
+        assert_eq!(huge_step_empty.shape().dims(), &[0, 1]);
         Ok(())
     }
 }

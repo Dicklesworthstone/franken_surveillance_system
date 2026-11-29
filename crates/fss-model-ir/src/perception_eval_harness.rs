@@ -762,10 +762,13 @@ impl PerceptionEvalCheckpoint {
         let rejections_count = dec.u64().map_err(|_| EvalError::CorruptCheckpoint)?;
         let obs_len = usize::try_from(dec.u32().map_err(|_| EvalError::CorruptCheckpoint)?)
             .map_err(|_| EvalError::CorruptCheckpoint)?;
-        if obs_len > MAX_EVAL_CLIPS {
+        // Each HeldOutClipObservation encodes >= 200 wire bytes (4 digests + 3 strings + timestamp + scalars).
+        const MIN_EVAL_OBS_WIRE_BYTES: usize = 200;
+        if obs_len > MAX_EVAL_CLIPS || obs_len > dec.remaining() / MIN_EVAL_OBS_WIRE_BYTES {
             return Err(EvalError::CorruptCheckpoint);
         }
         let mut observations = Vec::with_capacity(obs_len);
+        let mut prev_clip_id: Option<String> = None;
         for _ in 0..obs_len {
             let clip_id = dec
                 .text()
@@ -775,6 +778,19 @@ impl PerceptionEvalCheckpoint {
                 .text()
                 .map_err(|_| EvalError::CorruptCheckpoint)?
                 .to_owned();
+            if clip_id.trim().is_empty()
+                || clip_id != clip_id.trim()
+                || clip_id.len() > MAX_EVAL_ID_BYTES
+                || session_id.trim().is_empty()
+                || session_id != session_id.trim()
+                || session_id.len() > MAX_EVAL_ID_BYTES
+                || prev_clip_id
+                    .as_deref()
+                    .is_some_and(|prev| prev >= clip_id.as_str())
+            {
+                return Err(EvalError::CorruptCheckpoint);
+            }
+            prev_clip_id = Some(clip_id.clone());
             let scene_signature_digest = dec.digest().map_err(|_| EvalError::CorruptCheckpoint)?;
             let split = match dec.u8().map_err(|_| EvalError::CorruptCheckpoint)? {
                 1 => DatasetSplit::Dev,
@@ -832,6 +848,16 @@ impl PerceptionEvalCheckpoint {
                 .try_into()
                 .map_err(|_| EvalError::CorruptCheckpoint)?;
             let evaluated_at_ns = TimestampNs(i128::from_be_bytes(ts_arr));
+            if split != DatasetSplit::HeldOutSealed
+                || predicted_score_ppm > SCORE_PPM_SCALE
+                || evaluated_at_ns.0 < 0
+                || scene_signature_digest.is_laboratory()
+                || score_space_digest.is_laboratory()
+                || source_custody_root.is_laboratory()
+                || cascade_receipt_digest.is_laboratory()
+            {
+                return Err(EvalError::CorruptCheckpoint);
+            }
             observations.push(HeldOutClipObservation {
                 clip_id,
                 session_id,
@@ -854,6 +880,12 @@ impl PerceptionEvalCheckpoint {
         let expected_seal = dec.digest().map_err(|_| EvalError::CorruptCheckpoint)?;
         dec.ensure_finished()
             .map_err(|_| EvalError::CorruptCheckpoint)?;
+        if policy_digest.is_laboratory()
+            || contract_basis_digest.is_laboratory()
+            || expected_seal.is_laboratory()
+        {
+            return Err(EvalError::CorruptCheckpoint);
+        }
         let cp = Self {
             version,
             policy_digest,
@@ -1482,6 +1514,12 @@ impl PerceptionEvalHarness {
         checkpoint: &PerceptionEvalCheckpoint,
     ) -> Result<Self, EvalError> {
         let mut harness = Self::new(policy, non_held_out_provenance, authority)?;
+        if checkpoint.version != PERCEPTION_EVAL_CHECKPOINT_VERSION {
+            return Err(EvalError::IncompatibleCheckpointVersion {
+                found: checkpoint.version,
+                expected: PERCEPTION_EVAL_CHECKPOINT_VERSION,
+            });
+        }
         if checkpoint.policy_digest != harness.policy_digest
             || checkpoint.contract_basis_digest != harness.policy.contract_basis_digest
         {
@@ -1521,5 +1559,90 @@ mod tests {
 
         assert!(wilson_ucb95(0, 100) < 0.04);
         assert_eq!(wilson_ucb95(0, 0), 1.0);
+    }
+
+    #[test]
+    fn eval_checkpoint_decode_rejects_oversized_count_and_malformed_observations() {
+        // 1. Pre-allocation DoS guard: truncated wire claiming MAX_EVAL_CLIPS entries must fail.
+        let mut enc = CanonicalEncoder::new();
+        enc.bytes(&PERCEPTION_EVAL_CHECKPOINT_MAGIC);
+        enc.u32(u32::from(PERCEPTION_EVAL_CHECKPOINT_VERSION));
+        enc.digest(ContentDigest::sha256(b"pol"));
+        enc.digest(ContentDigest::sha256(b"basis"));
+        enc.u64(0);
+        enc.u32(MAX_EVAL_CLIPS as u32);
+        assert_eq!(
+            PerceptionEvalCheckpoint::decode_canonical(&enc.finish()),
+            Err(EvalError::CorruptCheckpoint)
+        );
+
+        let make_valid_obs = |clip_id: &str| HeldOutClipObservation {
+            clip_id: clip_id.to_owned(),
+            session_id: format!("sess-{clip_id}"),
+            scene_signature_digest: ContentDigest::sha256(b"scene"),
+            split: DatasetSplit::HeldOutSealed,
+            slice: EvalScenarioSlice::DaylightStagedThreat,
+            ground_truth: ClipGroundTruth::ObservableThreat,
+            score_space_digest: ContentDigest::sha256(b"space"),
+            source_custody_root: ContentDigest::sha256(b"src"),
+            cascade_receipt_digest: ContentDigest::sha256(b"rcpt"),
+            decision_stage: CascadeDecisionStage::EvaluatedHypothesisScore,
+            predicted_score_ppm: 750_000,
+            knowledge_state: KnowledgeState::Estimated,
+            exposure_duration_secs: 60,
+            work_units_charged: 10,
+            model_calls: 1,
+            evaluated_at_ns: TimestampNs(1_000),
+        };
+        let base_cp = |observations: Vec<HeldOutClipObservation>| PerceptionEvalCheckpoint {
+            version: PERCEPTION_EVAL_CHECKPOINT_VERSION,
+            policy_digest: ContentDigest::sha256(b"pol"),
+            contract_basis_digest: ContentDigest::sha256(b"basis"),
+            observations,
+            rejections_count: 0,
+        };
+
+        // Valid sorted held-out checkpoint round-trips cleanly.
+        let ok_cp = base_cp(vec![make_valid_obs("clip-a"), make_valid_obs("clip-b")]);
+        assert_eq!(
+            PerceptionEvalCheckpoint::decode_canonical(&ok_cp.encode_canonical()),
+            Ok(ok_cp)
+        );
+
+        // Unsorted / duplicate clip_id refused.
+        let unsorted = base_cp(vec![make_valid_obs("clip-b"), make_valid_obs("clip-a")]);
+        assert_eq!(
+            PerceptionEvalCheckpoint::decode_canonical(&unsorted.encode_canonical()),
+            Err(EvalError::CorruptCheckpoint)
+        );
+        let dup = base_cp(vec![make_valid_obs("clip-a"), make_valid_obs("clip-a")]);
+        assert_eq!(
+            PerceptionEvalCheckpoint::decode_canonical(&dup.encode_canonical()),
+            Err(EvalError::CorruptCheckpoint)
+        );
+
+        // Non-held-out split, score > SCORE_PPM_SCALE, and negative timestamp all refused.
+        let mut bad_split = make_valid_obs("clip-a");
+        bad_split.split = DatasetSplit::Dev;
+        assert_eq!(
+            PerceptionEvalCheckpoint::decode_canonical(
+                &base_cp(vec![bad_split]).encode_canonical()
+            ),
+            Err(EvalError::CorruptCheckpoint)
+        );
+        let mut bad_score = make_valid_obs("clip-a");
+        bad_score.predicted_score_ppm = SCORE_PPM_SCALE + 1;
+        assert_eq!(
+            PerceptionEvalCheckpoint::decode_canonical(
+                &base_cp(vec![bad_score]).encode_canonical()
+            ),
+            Err(EvalError::CorruptCheckpoint)
+        );
+        let mut bad_ts = make_valid_obs("clip-a");
+        bad_ts.evaluated_at_ns = TimestampNs(-5);
+        assert_eq!(
+            PerceptionEvalCheckpoint::decode_canonical(&base_cp(vec![bad_ts]).encode_canonical()),
+            Err(EvalError::CorruptCheckpoint)
+        );
     }
 }

@@ -85,8 +85,9 @@ fn is_valid_non_latest_id(s: &str) -> bool {
     if trimmed.is_empty() || s.len() > MAX_NOVELTY_ID_BYTES || s.chars().any(char::is_control) {
         return false;
     }
-    let lower = trimmed.to_ascii_lowercase();
-    !(lower == "latest" || lower.ends_with(":latest") || lower.ends_with("/latest"))
+    !trimmed
+        .split(|c: char| matches!(c, ':' | '/' | '-' | '_' | '.' | '@' | '+') || c.is_whitespace())
+        .any(|token| token.eq_ignore_ascii_case("latest"))
 }
 
 /// Property- and mode-scoped embedding/baseline generation identity (`MODEL-INV-006`).
@@ -1090,6 +1091,7 @@ impl OpenSetNoveltyCheckpoint {
             || policy_digest.is_laboratory()
             || contract_basis_digest.is_laboratory()
             || last_receipt_digest.is_laboratory()
+            || expected_seal.is_laboratory()
             || drift_distance_sum_ppm
                 > drift_sample_count.saturating_mul(u64::from(MAX_COSINE_DISTANCE_PPM))
         {
@@ -1543,6 +1545,12 @@ impl OpenSetNoveltyEngine {
                 found: input.sequence,
             });
         }
+        if input.observed_at_ns.0 < 0 {
+            return Err(NoveltyError::ClockRegression {
+                last_ns: self.last_observed_at_ns.0,
+                found_ns: input.observed_at_ns.0,
+            });
+        }
         if self.last_sequence > 0
             && input.observed_at_ns.0
                 < self
@@ -1565,7 +1573,7 @@ impl OpenSetNoveltyEngine {
             );
         if critical_shed {
             self.last_sequence = input.sequence;
-            self.last_observed_at_ns = input.observed_at_ns;
+            self.last_observed_at_ns = self.last_observed_at_ns.max(input.observed_at_ns);
             self.candidates_pressure_abstained =
                 self.candidates_pressure_abstained.saturating_add(1);
             let work = 1;
@@ -1754,7 +1762,7 @@ impl OpenSetNoveltyEngine {
         };
 
         self.last_sequence = input.sequence;
-        self.last_observed_at_ns = input.observed_at_ns;
+        self.last_observed_at_ns = self.last_observed_at_ns.max(input.observed_at_ns);
         self.candidates_evaluated = self.candidates_evaluated.saturating_add(1);
         self.total_work_units = self.total_work_units.saturating_add(work_required);
         if actions.contains(&NoveltyEscalationAction::CreateUnknownObjectHypothesis) {
@@ -2073,6 +2081,94 @@ mod tests {
         );
         big_a[0] = i32::MIN;
         assert_eq!(exact_cosine_distance_ppm(&big_a, &big_a)?, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn novelty_engine_refuses_negative_initial_timestamp_and_chained_clock_skew()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let basis = ContentDigest::sha256(b"nov-unit-basis");
+        let privacy = ContentDigest::sha256(b"nov-unit-privacy");
+        let dep_cfg = ContentDigest::sha256(b"nov-unit-dep");
+        let policy = OpenSetNoveltyPolicy {
+            baseline: NoveltyBaselineIdentity {
+                embedding_model_id: "MOD-EMB-UNIT-001".to_owned(),
+                embedding_model_generation: "emb-v1.0.0".to_owned(),
+                index_generation: "idx-v1.0.0".to_owned(),
+                baseline_generation: "base-v1.0.0".to_owned(),
+                property_id: "prop-unit".to_owned(),
+                privacy_domain: "priv-unit".to_owned(),
+                deployment_mode: "armed_night".to_owned(),
+                environment_bucket: "night_ir".to_owned(),
+                embedding_dim: 4,
+                calibration_generation: None,
+                deployment_config_digest: dep_cfg,
+                privacy_ttl_expires_at_ns: TimestampNs(1_000_000_000),
+            },
+            object_novelty_threshold_ppm: 500_000,
+            hard_negative_match_threshold_ppm: 250_000,
+            behavior_novelty_threshold_ppm: 600_000,
+            ood_input_threshold_ppm: 600_000,
+            min_observability_quality_ppm: 300_000,
+            model_disagreement_threshold_ppm: 600_000,
+            drift_warning_ppm: 700_000,
+            drift_invalidation_ppm: 900_000,
+            max_nearest_handles: 4,
+            per_candidate_work_budget: 10_000,
+            scheduling_lane: MediaSchedulingLane::Interactive,
+            contract_basis_digest: basis,
+            privacy_policy_digest: privacy,
+            max_clock_skew_ns: 5_000_000,
+        };
+        let space = policy.baseline.embedding_space_digest();
+        let auth = NoveltyAuthority {
+            authorized: true,
+            principal: "principal:nov-unit".to_owned(),
+            property_id: "prop-unit".to_owned(),
+            privacy_domain: "priv-unit".to_owned(),
+            contract_basis_digest: basis,
+            privacy_policy_digest: privacy,
+        };
+        let exemplars = vec![BaselineExemplar {
+            evidence_handle_digest: ContentDigest::sha256(b"nov-unit-ex1"),
+            is_hard_negative: false,
+            category_hint: "baseline:porch".to_owned(),
+            embedding: vec![1000, 0, 0, 0],
+        }];
+        let mut engine = OpenSetNoveltyEngine::new(1, Generation(1), policy, exemplars, &auth)?;
+        let make_input = |seq: u64, key: u64, ts: i128| NoveltyCandidateInput {
+            sequence: seq,
+            idempotency_key: key,
+            observed_at_ns: TimestampNs(ts),
+            source_custody_root: ContentDigest::sha256(b"src:nov"),
+            embedding_space_digest: space,
+            current_deployment_config_digest: dep_cfg,
+            current_deployment_mode: "armed_night",
+            current_environment_bucket: "night_ir",
+            embedding: &[1000, 0, 0, 0],
+            behavior_novelty_ppm: 100_000,
+            ood_input_ppm: 100_000,
+            observability_quality_ppm: 900_000,
+            model_disagreement_ppm: 100_000,
+            pressure_rung: MediaDegradationRung::Rung0Nominal,
+            resource_pressure: ResourcePressure::Nominal,
+            is_incident_critical: false,
+        };
+
+        // Negative timestamp on sequence 1 must be refused immediately.
+        assert!(matches!(
+            engine.evaluate_candidate(&make_input(1, 1, -1), &auth),
+            Err(NoveltyError::ClockRegression { .. })
+        ));
+        // Sequence 1 at 20ms sets high-water mark; sequence 2 at 16ms (-4ms) succeeds;
+        // sequence 3 at 12ms (-8ms behind high-water 20ms) must be refused!
+        let _ = engine.evaluate_candidate(&make_input(1, 2, 20_000_000), &auth)?;
+        let _ = engine.evaluate_candidate(&make_input(2, 3, 16_000_000), &auth)?;
+        assert!(matches!(
+            engine.evaluate_candidate(&make_input(3, 4, 12_000_000), &auth),
+            Err(NoveltyError::ClockRegression { .. })
+        ));
+        assert!(!is_valid_non_latest_id("emb-latest-v1"));
         Ok(())
     }
 }

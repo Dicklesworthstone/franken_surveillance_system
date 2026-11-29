@@ -629,17 +629,25 @@ impl Decoder {
                 let offset = if header.idr {
                     0
                 } else if self.prev_frame_num > header.frame_num {
-                    self.prev_frame_num_offset + max_frame_num
+                    self.prev_frame_num_offset
+                        .checked_add(max_frame_num)
+                        .ok_or(DecodeError::Limit)?
                 } else {
                     self.prev_frame_num_offset
                 };
-                let absolute = offset + i64::from(header.frame_num);
+                i32::try_from(offset).map_err(|_| DecodeError::Limit)?;
+                let absolute = offset
+                    .checked_add(i64::from(header.frame_num))
+                    .ok_or(DecodeError::Limit)?;
                 let poc = if header.idr {
                     0
                 } else if header.nal_ref_idc == 0 {
-                    2 * absolute - 1
+                    absolute
+                        .checked_mul(2)
+                        .and_then(|value| value.checked_sub(1))
+                        .ok_or(DecodeError::Limit)?
                 } else {
-                    2 * absolute
+                    absolute.checked_mul(2).ok_or(DecodeError::Limit)?
                 };
                 Ok((
                     i32::try_from(poc).map_err(|_| DecodeError::Limit)?,
@@ -1162,5 +1170,77 @@ impl<'a> Iterator for AnnexBUnits<'a> {
                 return Some(unit);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::slice::RefPicMarking;
+
+    #[test]
+    fn poc_type_2_overflow_fails_closed_with_limit() -> Result<(), DecodeError> {
+        let mut decoder = Decoder::new(DecoderLimits::default())?;
+        decoder.prev_frame_num = 1;
+        decoder.prev_frame_num_offset = i64::MAX - 8;
+        let sps = SeqParams {
+            id: 0,
+            profile_idc: 66,
+            constraint_set3: false,
+            level_idc: 30,
+            log2_max_frame_num: 4,
+            poc_type: 2,
+            log2_max_poc_lsb: 4,
+            delta_pic_order_always_zero: true,
+            offset_for_non_ref_pic: 0,
+            offset_for_top_to_bottom_field: 0,
+            offset_for_ref_frame: Vec::new(),
+            max_num_ref_frames: 1,
+            gaps_in_frame_num_allowed: false,
+            width_mbs: 1,
+            height_mbs: 1,
+            direct_8x8_inference: true,
+            crop: [0; 4],
+            scaling: None,
+            video_signal: None,
+            max_num_reorder_frames: None,
+            max_dec_frame_buffering: None,
+        };
+        let header = SliceHeader {
+            idr: false,
+            nal_ref_idc: 2,
+            first_mb: 0,
+            kind: SliceKind::I,
+            pps_id: 0,
+            frame_num: 0,
+            idr_pic_id: 0,
+            poc_lsb: 0,
+            delta_poc_bottom: 0,
+            delta_poc: [0; 2],
+            redundant_pic_cnt: 0,
+            direct_spatial: false,
+            num_ref_idx_l0_active: 0,
+            num_ref_idx_l1_active: 0,
+            modifications: [Vec::new(), Vec::new()],
+            weights: None,
+            marking: RefPicMarking::SlidingWindow,
+            cabac_init_idc: 0,
+            qp: 26,
+            disable_deblocking_filter_idc: 0,
+            filter_offset_a: 0,
+            filter_offset_b: 0,
+        };
+        assert_eq!(
+            decoder.picture_order_count(&header, &sps),
+            Err(DecodeError::Limit)
+        );
+
+        // Also reject offset > i32::MAX cleanly via Limit instead of wrapping/panicking.
+        decoder.prev_frame_num_offset = i64::from(i32::MAX) + 16;
+        assert_eq!(
+            decoder.picture_order_count(&header, &sps),
+            Err(DecodeError::Limit)
+        );
+        Ok(())
     }
 }

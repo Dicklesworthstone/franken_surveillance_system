@@ -104,8 +104,9 @@ fn is_valid_non_latest_id(s: &str) -> bool {
     if trimmed.is_empty() || s.len() > MAX_TRACKER_ID_BYTES || s.chars().any(char::is_control) {
         return false;
     }
-    let lower = trimmed.to_ascii_lowercase();
-    !(lower == "latest" || lower.ends_with(":latest") || lower.ends_with("/latest"))
+    !trimmed
+        .split(|c: char| matches!(c, ':' | '/' | '-' | '_' | '.' | '@' | '+') || c.is_whitespace())
+        .any(|token| token.eq_ignore_ascii_case("latest"))
 }
 
 impl TrackerCandidateDescriptor {
@@ -1008,7 +1009,11 @@ impl TrackerCandidateCheckpoint {
             .map_err(|_| TrackerError::CorruptCheckpoint)?;
         let last_observed_at_ns = TimestampNs(i128::from_be_bytes(ts_arr));
         let track_count = dec.u32().map_err(|_| TrackerError::CorruptCheckpoint)? as usize;
-        if track_count > MAX_ACTIVE_TRACKS {
+        // Minimum wire size of TrackStateRecord (excluding optional mask digest) is 107 bytes.
+        const MIN_TRACK_STATE_WIRE_BYTES: usize = 107;
+        if track_count > MAX_ACTIVE_TRACKS
+            || track_count > dec.remaining() / MIN_TRACK_STATE_WIRE_BYTES
+        {
             return Err(TrackerError::CorruptCheckpoint);
         }
         let mut active_tracks = Vec::with_capacity(track_count);
@@ -1040,7 +1045,11 @@ impl TrackerCandidateCheckpoint {
         let total_work_units = dec.u64().map_err(|_| TrackerError::CorruptCheckpoint)?;
         let last_receipt_digest = dec.digest().map_err(|_| TrackerError::CorruptCheckpoint)?;
         let idem_count = dec.u32().map_err(|_| TrackerError::CorruptCheckpoint)? as usize;
-        if idem_count > MAX_TRACKER_IDEMPOTENCY_ENTRIES {
+        // Each idempotency entry is u64 (8) + 2 * digest (1 tag + 32 bytes each) = 74 bytes.
+        const IDEMPOTENCY_ENTRY_WIRE_BYTES: usize = 8 + 33 + 33;
+        if idem_count > MAX_TRACKER_IDEMPOTENCY_ENTRIES
+            || idem_count > dec.remaining() / IDEMPOTENCY_ENTRY_WIRE_BYTES
+        {
             return Err(TrackerError::CorruptCheckpoint);
         }
         let mut idempotency_entries = Vec::with_capacity(idem_count);
@@ -1061,8 +1070,7 @@ impl TrackerCandidateCheckpoint {
         let expected_seal = dec.digest().map_err(|_| TrackerError::CorruptCheckpoint)?;
         dec.ensure_finished()
             .map_err(|_| TrackerError::CorruptCheckpoint)?;
-        if stream_id == 0
-            || leased_generation.get() == 0
+        if leased_generation.get() == 0
             || next_track_id == 0
             || last_observed_at_ns.0 < 0
             || policy_digest.is_laboratory()
@@ -1300,6 +1308,9 @@ impl TrackerCandidateRunner {
         policy: TrackerCandidatePolicy,
         authority: &TrackerAuthority,
     ) -> Result<Self, TrackerError> {
+        if leased_generation.get() == 0 {
+            return Err(TrackerError::StaleGeneration);
+        }
         policy.validate()?;
         authority.validate_against(&policy)?;
         let policy_digest = policy.policy_digest();
@@ -1437,6 +1448,12 @@ impl TrackerCandidateRunner {
                 found: det_rcpt.sequence,
             });
         }
+        if det_rcpt.observed_at_ns.0 < 0 {
+            return Err(TrackerError::ClockRegression {
+                last_ns: self.last_observed_at_ns.0,
+                found_ns: det_rcpt.observed_at_ns.0,
+            });
+        }
         if self.last_sequence > 0
             && det_rcpt.observed_at_ns.0
                 < self
@@ -1492,7 +1509,7 @@ impl TrackerCandidateRunner {
                 tr.knowledge_state = KnowledgeState::NotObservable;
             }
             self.last_sequence = det_rcpt.sequence;
-            self.last_observed_at_ns = det_rcpt.observed_at_ns;
+            self.last_observed_at_ns = self.last_observed_at_ns.max(det_rcpt.observed_at_ns);
             self.frames_detector_gap_preserved =
                 self.frames_detector_gap_preserved.saturating_add(1);
             self.total_work_units = self.total_work_units.saturating_add(work);
@@ -1532,7 +1549,7 @@ impl TrackerCandidateRunner {
                 tr.knowledge_state = KnowledgeState::NotObservable;
             }
             self.last_sequence = det_rcpt.sequence;
-            self.last_observed_at_ns = det_rcpt.observed_at_ns;
+            self.last_observed_at_ns = self.last_observed_at_ns.max(det_rcpt.observed_at_ns);
             self.frames_pressure_abstained = self.frames_pressure_abstained.saturating_add(1);
             let work = 1;
             self.total_work_units = self.total_work_units.saturating_add(work);
@@ -1793,7 +1810,7 @@ impl TrackerCandidateRunner {
         }
 
         self.last_sequence = det_rcpt.sequence;
-        self.last_observed_at_ns = det_rcpt.observed_at_ns;
+        self.last_observed_at_ns = self.last_observed_at_ns.max(det_rcpt.observed_at_ns);
         self.total_work_units = self.total_work_units.saturating_add(work_required);
 
         let (outcome, completeness) = if primary_only {
@@ -2178,5 +2195,129 @@ mod tests {
         // Regression: iou_matrix with more rows than track_ids must not panic OOB.
         let truncated = greedy_canonical_match(&[10, 20], &iou_matrix, 200_000);
         assert_eq!(truncated.len(), 2);
+    }
+
+    #[test]
+    fn tracker_rejects_negative_ts_chained_skew_and_truncated_checkpoint_counts()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let basis = ContentDigest::sha256(b"trk-unit-basis");
+        let privacy = ContentDigest::sha256(b"trk-unit-privacy");
+        let det_pol = ContentDigest::sha256(b"trk-unit-det-pol");
+        let score_space = ContentDigest::sha256(b"trk-unit-score-space");
+        let policy = TrackerCandidatePolicy {
+            candidate: TrackerCandidateDescriptor {
+                tracker_id: "MOD-TRK-UNIT-001".to_owned(),
+                tracker_generation: "bytetrack-unit-v1.0.0".to_owned(),
+                bound_detector_policy_digest: det_pol,
+                bound_score_space_digest: score_space,
+                preprocess_generation: "prep:rgb-v1".to_owned(),
+                numeric_generation: "i64-qpixel-v1".to_owned(),
+                kernel_generation: "fss-tracker-ref:v1".to_owned(),
+                calibration_generation: None,
+                license_id: "Apache-2.0".to_owned(),
+                offline_only_verified: true,
+                license_approved: true,
+                production_pure_rust_only: true,
+            },
+            high_score_threshold_ppm: 600_000,
+            low_score_threshold_ppm: 250_000,
+            first_stage_min_iou_ppm: 300_000,
+            second_stage_min_iou_ppm: 200_000,
+            new_track_min_score_ppm: 650_000,
+            confirm_hits: 2,
+            max_missed_frames: 5,
+            require_same_class_match: true,
+            max_active_tracks: 16,
+            per_frame_work_budget: 10_000,
+            scheduling_lane: MediaSchedulingLane::Interactive,
+            contract_basis_digest: basis,
+            privacy_policy_digest: privacy,
+            max_clock_skew_ns: 5_000_000,
+        };
+        let auth = TrackerAuthority {
+            authorized: true,
+            principal: "principal:trk-unit".to_owned(),
+            privacy_projection_verified: true,
+            contract_basis_digest: basis,
+            privacy_policy_digest: privacy,
+        };
+        let mut runner = TrackerCandidateRunner::new(1, Generation(1), policy, &auth)?;
+        let make_det = |seq: u64, key: u64, ts: i128| DetectorCandidateReceipt {
+            sequence: seq,
+            idempotency_key: key,
+            stream_id: 1,
+            leased_generation: Generation(1),
+            principal: "principal:det-unit".to_owned(),
+            contract_basis_digest: basis,
+            policy_digest: det_pol,
+            privacy_policy_digest: privacy,
+            score_space_digest: score_space,
+            source_custody_root: ContentDigest::sha256(b"src:trk"),
+            input_tensor_digest: ContentDigest::sha256(b"in:trk"),
+            privacy_mask_digest: ContentDigest::sha256(b"mask:trk"),
+            observed_at_ns: TimestampNs(ts),
+            outcome: DetectorExecutionOutcome::Completed,
+            detections: Vec::new(),
+            privacy_suppressed_candidates: 0,
+            overflow_truncated_count: 0,
+            work_units_charged: 1,
+            pressure_rung: MediaDegradationRung::Rung0Nominal,
+            resource_pressure: ResourcePressure::Nominal,
+            is_calibrated: false,
+            knowledge_state: KnowledgeState::Estimated,
+            provenance_class: ProvenanceClass::Derived,
+            completeness: Completeness::Complete,
+            may_claim_source_evidence: false,
+            grants_effect_authority: false,
+            certifies_object_absence: false,
+            establishes_person_identity: false,
+            production_pure_rust_only: true,
+        };
+        fn make_in(det: &DetectorCandidateReceipt) -> TrackerFrameInput<'_> {
+            TrackerFrameInput {
+                detector_receipt: det,
+                image_width: 64,
+                image_height: 64,
+                pressure_rung: MediaDegradationRung::Rung0Nominal,
+                resource_pressure: ResourcePressure::Nominal,
+                is_incident_critical: false,
+            }
+        }
+
+        // Negative timestamp on sequence 1 must be refused immediately.
+        let neg = make_det(1, 1, -1);
+        assert!(matches!(
+            runner.step_frame(&make_in(&neg), &auth),
+            Err(TrackerError::ClockRegression { .. })
+        ));
+        // Sequence 1 at 20ms sets high-water mark; sequence 2 at 16ms (-4ms) succeeds;
+        // sequence 3 at 12ms (-8ms behind high-water 20ms) must be refused!
+        let f1 = make_det(1, 2, 20_000_000);
+        let f2 = make_det(2, 3, 16_000_000);
+        let f3 = make_det(3, 4, 12_000_000);
+        let _ = runner.step_frame(&make_in(&f1), &auth)?;
+        let _ = runner.step_frame(&make_in(&f2), &auth)?;
+        assert!(matches!(
+            runner.step_frame(&make_in(&f3), &auth),
+            Err(TrackerError::ClockRegression { .. })
+        ));
+
+        // Truncated wire claiming MAX_ACTIVE_TRACKS entries must fail before allocating.
+        let mut enc = CanonicalEncoder::new();
+        enc.bytes(&TRACKER_CHECKPOINT_MAGIC);
+        enc.u32(u32::from(TRACKER_CHECKPOINT_VERSION));
+        enc.u64(1);
+        enc.u64(1);
+        enc.digest(ContentDigest::sha256(b"p"));
+        enc.digest(basis);
+        enc.u64(1);
+        enc.u64(1);
+        enc.bytes(&0_i128.to_be_bytes());
+        enc.u32(MAX_ACTIVE_TRACKS as u32);
+        assert_eq!(
+            TrackerCandidateCheckpoint::decode_canonical(&enc.finish()),
+            Err(TrackerError::CorruptCheckpoint)
+        );
+        Ok(())
     }
 }

@@ -263,6 +263,9 @@ impl<'a> MpegTsVideo<'a> {
                     inspect_section(&mut psi_sections, limits)?;
                     let table = parse_pat(section, selection)?;
                     remember_table(&mut pat_section, section)?;
+                    if pat.is_none() && first_payload[usize::from(table.pmt_pid)] != usize::MAX {
+                        return Err(TsError::MissingTables);
+                    }
                     pat = Some(table);
                     Ok(())
                 })?;
@@ -1359,6 +1362,11 @@ mod tests {
             parse(&original[2 * TS_PACKET_BYTES..]).err(),
             Some(TsError::MissingTables)
         );
+        // Selected PMT arriving before the first PAT must also be refused fail-closed.
+        let mut pmt_before_pat = original[TS_PACKET_BYTES..2 * TS_PACKET_BYTES].to_vec();
+        pmt_before_pat.extend_from_slice(&original[..TS_PACKET_BYTES]);
+        pmt_before_pat.extend_from_slice(&original[TS_PACKET_BYTES..]);
+        assert_eq!(parse(&pmt_before_pat).err(), Some(TsError::MissingTables));
         let mut missing_start = original;
         missing_start[2 * TS_PACKET_BYTES + 1] &= !0x40;
         assert_eq!(parse(&missing_start).err(), Some(TsError::Pes));
