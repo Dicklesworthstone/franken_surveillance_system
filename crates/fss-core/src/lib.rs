@@ -63,6 +63,7 @@ mod projection;
 pub mod region;
 pub mod release_qualification_receipt;
 pub mod sensor_capsule;
+pub mod source_manifest;
 pub mod temporal_verifier;
 pub mod test_event;
 mod time;
@@ -356,6 +357,12 @@ pub use release_qualification_receipt::{
     ReleaseQualificationAggregationBasisV1, ReleaseQualificationCommandV1,
     ReleaseQualificationReceiptError, ReleaseQualificationReceiptV1, ReleaseQualificationStatusV1,
     ReleaseQualificationTimestampV1, aggregate_release_qualification_receipts,
+};
+pub use source_manifest::{
+    EMPTY_FILE_SHA256_HEX, MAX_SOURCE_MANIFEST_FILES, MAX_SOURCE_MANIFEST_PATH_BYTES,
+    MAX_SOURCE_MANIFEST_VERSION_BYTES, MAX_SOURCE_MANIFEST_WIRE_BYTES,
+    SOURCE_MANIFEST_FORMAT_VERSION, SOURCE_MANIFEST_WIRE_MAGIC, SourceManifestError,
+    SourceManifestFileV1, SourceManifestV1,
 };
 pub use time::{
     CaptureInterval, CaptureIntervalWithBasis, IntervalContainment, IntervalUnion,

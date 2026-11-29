@@ -19,9 +19,9 @@ use std::error::Error;
 const SCHEMAS_MD: &str = include_str!("../../../registries/SCHEMAS.md");
 const DIGEST_DOMAINS_MD: &str = include_str!("../../../registries/DIGEST_DOMAINS.md");
 
-/// The twenty rows this artifact anchors:
+/// The twenty-one rows this artifact anchors:
 /// (row id, schema name, file, authority, distinctive compat-rule text).
-const NORMATIVE_SCHEMA_ROWS: [(&str, &str, &str, &str, &str); 20] = [
+const NORMATIVE_SCHEMA_ROWS: [(&str, &str, &str, &str, &str); 21] = [
     (
         "SCHEMA-SENSOR-CAPSULE-001",
         "fss.sensor_capsule.v1",
@@ -162,6 +162,13 @@ const NORMATIVE_SCHEMA_ROWS: [(&str, &str, &str, &str, &str); 20] = [
         "release custody",
         "same source/sibling/toolchain identity required for aggregation",
     ),
+    (
+        "SCHEMA-SOURCE-MANIFEST-001",
+        "fss.source_manifest.v1",
+        "schemas/source_manifest.v1.json",
+        "source custody",
+        "clean tracked source identity and executable bits preserved",
+    ),
 ];
 
 #[test]
@@ -300,6 +307,7 @@ fn rust_owner_types_declare_matching_schema_consts() {
         fss_core::ReleaseQualificationReceiptV1::SCHEMA,
         "fss.release_qualification_receipt.v1"
     );
+    assert_eq!(fss_core::SourceManifestV1::SCHEMA, "fss.source_manifest.v1");
 }
 
 #[test]
@@ -392,5 +400,13 @@ fn digest_domains_are_registered_where_present() {
     assert!(
         DIGEST_DOMAINS_MD.contains("SCHEMA-DOMAIN-RELEASE-QUALIFICATION-RECEIPT-001"),
         "release qualification receipt domain row id missing"
+    );
+    assert!(
+        DIGEST_DOMAINS_MD.contains("`fss.source_manifest.record.v1`"),
+        "source manifest digest domain unregistered"
+    );
+    assert!(
+        DIGEST_DOMAINS_MD.contains("SCHEMA-DOMAIN-SOURCE-MANIFEST-001"),
+        "source manifest domain row id missing"
     );
 }
