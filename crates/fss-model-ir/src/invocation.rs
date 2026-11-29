@@ -346,8 +346,27 @@ pub fn execute_with_admission(
     admission: &KernelAdmission,
 ) -> Result<ModelReceipt, InvocationError> {
     let invocation = prepared.spec.digest()?;
-    // Re-validate: the receipt records quarantine honestly.
+    if graph.generation() != prepared.ir_generation {
+        return Err(InvocationError::StaleGeneration {
+            name: graph.id().to_owned(),
+            bound: prepared.ir_generation,
+            required: graph.generation(),
+        });
+    }
+    // Re-validate: the receipt records quarantine honestly, but only for the exact graph
+    // that was prepared (preventing an unrelated invalid graph from stealing a valid reservation).
     if let Err(e) = graph.validate() {
+        let quarantine_digest = match compute_model_ir_digest(graph) {
+            Ok(digest) => digest,
+            Err(_) => ContentDigest::sha256(
+                format!("quarantine:{}:gen:{}", graph.id(), graph.generation().get()).as_bytes(),
+            ),
+        };
+        if quarantine_digest != prepared.ir_digest {
+            return Err(InvocationError::Digest(
+                "supplied invalid ModelIrGraph does not match prepared invocation".to_owned(),
+            ));
+        }
         return Ok(ModelReceipt {
             invocation,
             ir_digest: prepared.ir_digest,
@@ -356,13 +375,6 @@ pub fn execute_with_admission(
             outcome: InvocationOutcome::Quarantined {
                 reason: format!("{e}"),
             },
-        });
-    }
-    if graph.generation() != prepared.ir_generation {
-        return Err(InvocationError::StaleGeneration {
-            name: graph.id().to_owned(),
-            bound: prepared.ir_generation,
-            required: graph.generation(),
         });
     }
     let current_ir_digest =
@@ -616,6 +628,32 @@ mod regression_tests {
         assert!(matches!(
             execute(&g2, &prepared),
             Err(InvocationError::Digest(_))
+        ));
+
+        // Substituting an unrelated invalid graph must return Err(Digest), never Ok(Quarantined).
+        let bad_port =
+            |name: &str| TensorPort::new(name, DType::F32, Shape::new([1])?, Generation::GENESIS);
+        let bad_node = GraphNode::new(
+            "n0",
+            OpCode::Relu,
+            "relu",
+            vec!["x".to_owned()],
+            vec!["dangling".to_owned()],
+            Default::default(),
+        )?;
+        let bad_graph = ModelIrGraph::builder("g:invalid", Generation::GENESIS)
+            .add_input(bad_port("x")?)
+            .add_output(bad_port("y")?)
+            .add_node(bad_node)
+            .build()?;
+        assert!(matches!(
+            execute(&bad_graph, &prepared),
+            Err(InvocationError::Digest(_))
+        ));
+        let bad_prepared = prepare(&bad_graph, &valid_spec)?;
+        assert!(matches!(
+            execute(&bad_graph, &bad_prepared)?.outcome,
+            InvocationOutcome::Quarantined { .. }
         ));
         Ok(())
     }

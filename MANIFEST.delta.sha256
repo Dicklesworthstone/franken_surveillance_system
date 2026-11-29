@@ -617,7 +617,7 @@ af9e770cc99499f125fe774f89b7de099c9b8a05dcf93363648e4459f018e34c  crates/fss-led
 0b1789a03501be5335131087bf53d346f2cd68ee188050e4c2b34a2ec33ff2bf  crates/fss-model-ir/src/accelerator.rs
 1be51da163a7b577b5ede2f42ee117bdc69fd579d7d1f20e3f615c690f73eecf  crates/fss-model-ir/src/detector_segmenter.rs
 c9a4bb12c66fcd81ce4771d39171c88510de1477b944103b1af1d7181ce47190  crates/fss-model-ir/src/differential.rs
-94c95eec7048ec1ef1f35bf1545bfc04d621cf0a7e4929baa5fde7e34d1f94cc  crates/fss-model-ir/src/invocation.rs
+1c26cdb68e4eee21fd7dd496670fe54acd65d050a353853930635743fbb38ec4  crates/fss-model-ir/src/invocation.rs
 1c3fa70cd23c41f0bca5d3b8790540e9da9fab02b97576255047408a6c7842d3  crates/fss-model-ir/src/lib.rs
 651b0d04398141190a284d22b8d6b119d384aeadf8adf3716ba7bb093607c5b8  crates/fss-model-ir/src/lifecycle.rs
 b611df4618de30a736620437735e0c49430c09e1b30a212aec72c78ba17f5c85  crates/fss-model-ir/src/onnx.rs
