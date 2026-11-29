@@ -126,14 +126,10 @@ impl DaemonSupervisor {
                 postcondition = Some(observed);
             }
             BoundedControlOp::StartCamera => {
-                if let Some(target) = cmd.target_camera_id.as_deref()
-                    && let Ok(sid) = SensorId::parse(target)
-                    && let Some(slot) = self.sensors.get_mut(&sid)
-                    && slot.state == SensorState::Stopped
-                {
-                    slot.state = SensorState::GapBackoff;
-                    slot.next_reconnect_ns = now_ns;
-                }
+                let (gaps, observed) =
+                    self.handle_start_camera(cmd.target_camera_id.as_deref(), now_ns, now)?;
+                coverage_gaps = coverage_gaps.saturating_add(gaps);
+                postcondition = Some(observed);
             }
             BoundedControlOp::SnapshotCamera => {
                 postcondition = self.handle_snapshot_camera(cmd.target_camera_id.as_deref())?;

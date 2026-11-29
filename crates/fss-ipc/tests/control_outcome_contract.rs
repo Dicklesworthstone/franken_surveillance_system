@@ -52,9 +52,17 @@ fn outcomes_round_trip_and_only_verified_manifest_postconditions_prove_success()
         SnapshotUnavailableReason::RetentionBlocked] {
         outcomes.push(ControlPostcondition::SnapshotUnavailable { reason });
     }
+    outcomes.push(ControlPostcondition::CameraStartConnected {
+        stream_generation: 9,
+        already_active: false,
+        liveness_digest: ContentDigest::sha256(b"connecting camera liveness"),
+        liveness_commit_sequence: 6,
+    });
+    outcomes.push(ControlPostcondition::CameraStartPending);
+    outcomes.push(ControlPostcondition::CameraStartUnavailable);
     for (index, postcondition) in outcomes.into_iter().enumerate() {
         let observed = receipt(postcondition)?;
-        assert_eq!(observed.is_verified_success(), index < 2);
+        assert_eq!(observed.is_verified_success(), index < 2 || index == 11);
         let canonical = observed.try_canonical_bytes()?;
         assert_eq!(ControlOutcomeReceipt::from_canonical_bytes(&canonical)?, observed);
         for progress in [RetainedControlProgress::DispatchStarted, RetainedControlProgress::SubsystemReturned] {
@@ -185,5 +193,31 @@ fn malformed_receipts_cannot_cross_the_wire_or_claim_snapshot_custody() -> Test 
     let mut unknown_reason = snapshot.try_canonical_bytes()?;
     *unknown_reason.last_mut().ok_or("empty snapshot receipt")? = 255;
     assert!(ControlOutcomeReceipt::from_canonical_bytes(&unknown_reason).is_err());
+    Ok(())
+}
+
+#[test]
+fn start_receipt_rejects_false_connection_and_future_liveness_proof() -> Test {
+    let mut candidate = receipt(ControlPostcondition::CameraStartConnected {
+        stream_generation: 1,
+        already_active: false,
+        liveness_digest: ContentDigest::sha256(b"local connecting record"),
+        liveness_commit_sequence: 7,
+    })?;
+    assert!(candidate.try_canonical_bytes().is_ok());
+    candidate.postcondition = ControlPostcondition::CameraStartConnected {
+        stream_generation: 0,
+        already_active: false,
+        liveness_digest: ContentDigest::sha256(b"local connecting record"),
+        liveness_commit_sequence: 7,
+    };
+    assert!(candidate.try_canonical_bytes().is_err());
+    candidate.postcondition = ControlPostcondition::CameraStartConnected {
+        stream_generation: 1,
+        already_active: false,
+        liveness_digest: ContentDigest::sha256(b"local connecting record"),
+        liveness_commit_sequence: 8,
+    };
+    assert!(candidate.try_canonical_bytes().is_err());
     Ok(())
 }

@@ -121,6 +121,23 @@ pub enum ControlPostcondition {
     },
     /// The addressed camera was absent when the original stop command executed.
     CameraStopUnavailable,
+    /// The original owner observed one active local acquisition session after starting or
+    /// inspecting this camera. Continuity and physical camera readiness remain unproven.
+    CameraStartConnected {
+        /// Exact current stream generation read from the connected owner.
+        stream_generation: u64,
+        /// True when the acquisition session already existed before this command.
+        already_active: bool,
+        /// Exact canonical liveness row observed alongside the local driver session.
+        liveness_digest: ContentDigest,
+        /// Commit carrying that row; it may still report unknown or degraded coverage.
+        liveness_commit_sequence: u64,
+    },
+    /// The original owner did not find this camera in its current manifest.
+    CameraStartUnavailable,
+    /// The original command entered or observed bounded reconnect backoff, but did not
+    /// establish a local session. Future automatic retries do not revise this receipt.
+    CameraStartPending,
 }
 
 impl ControlPostcondition {
@@ -137,6 +154,9 @@ impl ControlPostcondition {
             Self::CameraStopped { .. } | Self::CameraStopUnavailable => {
                 BoundedControlOp::StopCamera
             }
+            Self::CameraStartConnected { .. }
+            | Self::CameraStartUnavailable
+            | Self::CameraStartPending => BoundedControlOp::StartCamera,
         }
     }
 
@@ -151,6 +171,9 @@ impl ControlPostcondition {
             Self::SnapshotUnavailable { .. } => "snapshot_unavailable",
             Self::CameraStopped { .. } => "camera_stopped",
             Self::CameraStopUnavailable => "camera_stop_unavailable",
+            Self::CameraStartConnected { .. } => "camera_start_connected",
+            Self::CameraStartUnavailable => "camera_start_unavailable",
+            Self::CameraStartPending => "camera_start_pending",
         }
     }
 
@@ -163,6 +186,7 @@ impl ControlPostcondition {
                 | Self::ManifestUnchanged { .. }
                 | Self::SnapshotRetained { .. }
                 | Self::CameraStopped { .. }
+                | Self::CameraStartConnected { .. }
         )
     }
 
@@ -210,7 +234,20 @@ impl ControlPostcondition {
                 }
                 check_digest(*liveness_digest)?;
             }
-            Self::CameraStopUnavailable => {}
+            Self::CameraStopUnavailable
+            | Self::CameraStartUnavailable
+            | Self::CameraStartPending => {}
+            Self::CameraStartConnected {
+                stream_generation,
+                liveness_digest,
+                liveness_commit_sequence,
+                ..
+            } => {
+                if *stream_generation == 0 || *liveness_commit_sequence == 0 {
+                    return Err(ContractError::InvalidIdentifier);
+                }
+                check_digest(*liveness_digest)?;
+            }
         }
         Ok(())
     }
@@ -268,10 +305,9 @@ impl ControlOutcomeReceipt {
         {
             return Err(ContractError::InvalidIdentifier);
         }
-        if let ControlPostcondition::CameraStopped {
-            liveness_commit_sequence,
-            ..
-        } = &self.postcondition
+        if let ControlPostcondition::CameraStopped { liveness_commit_sequence, .. }
+            | ControlPostcondition::CameraStartConnected { liveness_commit_sequence, .. } =
+                &self.postcondition
             && *liveness_commit_sequence > self.observed_commit_sequence
         {
             return Err(ContractError::InvalidIdentifier);
@@ -280,6 +316,9 @@ impl ControlOutcomeReceipt {
             self.postcondition,
             ControlPostcondition::CameraStopped { .. }
                 | ControlPostcondition::CameraStopUnavailable
+                | ControlPostcondition::CameraStartConnected { .. }
+                | ControlPostcondition::CameraStartUnavailable
+                | ControlPostcondition::CameraStartPending
         ) && self
             .target_camera_id
             .as_deref()
@@ -358,9 +397,19 @@ impl ControlOutcomeReceipt {
                     liveness_digest.to_text()
                 )
             }
-            ControlPostcondition::CameraStopUnavailable => {
+            ControlPostcondition::CameraStopUnavailable
+            | ControlPostcondition::CameraStartUnavailable => {
                 "\"reason\":\"camera_unavailable\"".to_owned()
             }
+            ControlPostcondition::CameraStartPending => {
+                "\"reason\":\"reconnect_not_established\"".to_owned()
+            }
+            ControlPostcondition::CameraStartConnected {
+                stream_generation, already_active, liveness_digest, liveness_commit_sequence,
+            } => format!(
+                "\"stream_generation\":{stream_generation},\"already_active\":{already_active},\"liveness_digest\":\"{}\",\"liveness_commit_sequence\":{liveness_commit_sequence},\"continuity_verified\":false",
+                liveness_digest.to_text()
+            ),
         };
         format!(
             concat!(
@@ -450,6 +499,17 @@ impl CanonicalEncode for ControlOutcomeReceipt {
                 encoder.u64(*liveness_commit_sequence);
             }
             ControlPostcondition::CameraStopUnavailable => encoder.tag(7),
+            ControlPostcondition::CameraStartConnected {
+                stream_generation, already_active, liveness_digest, liveness_commit_sequence,
+            } => {
+                encoder.tag(8);
+                encoder.u64(*stream_generation);
+                encoder.bool(*already_active);
+                encoder.digest(*liveness_digest);
+                encoder.u64(*liveness_commit_sequence);
+            }
+            ControlPostcondition::CameraStartUnavailable => encoder.tag(9),
+            ControlPostcondition::CameraStartPending => encoder.tag(10),
         }
     }
 
@@ -528,6 +588,14 @@ impl CanonicalDecode for ControlOutcomeReceipt {
                 liveness_commit_sequence: decoder.u64()?,
             },
             7 => ControlPostcondition::CameraStopUnavailable,
+            8 => ControlPostcondition::CameraStartConnected {
+                stream_generation: decoder.u64()?,
+                already_active: decoder.bool()?,
+                liveness_digest: decoder.digest()?,
+                liveness_commit_sequence: decoder.u64()?,
+            },
+            9 => ControlPostcondition::CameraStartUnavailable,
+            10 => ControlPostcondition::CameraStartPending,
             _ => return Err(ContractError::InvalidIdentifier),
         };
         let result = Self {

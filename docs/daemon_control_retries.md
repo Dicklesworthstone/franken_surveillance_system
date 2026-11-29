@@ -119,7 +119,25 @@ replays the immutable original receipt and performs no new work. After restart t
 historical receipt cannot stop a reopened camera or certify its present state. This
 contract covers the daemon's local acquisition session, not camera power, a physical
 device command, a future recording prohibition, or the `daemon:all` shutdown scope.
-Start, probe, scrub and whole-daemon shutdown controls continue to expose dispatch
+A local `start_camera` now executes one bounded attempt through the existing
+sensor reconnect/poll owner rather than merely queuing a deferred reconnect. It
+retains `camera_start_connected` only if that owner reports exactly one active
+acquisition session and reads an existing, non-offline canonical liveness row.
+The receipt binds stream generation, whether acquisition was already active, the
+liveness digest and its commit sequence. This is local transport admission only:
+`continuity_verified: false` is explicit, and the normal two-frame readiness and
+health checks still determine when coverage can be called streaming.
+
+If the camera is absent, the original command records the known unsuccessful
+`camera_start_unavailable`. If its bounded reconnect attempt does not establish
+a session, it records the unsuccessful `camera_start_pending`; automatic backoff
+may subsequently reconnect but cannot retroactively rewrite the original receipt.
+A distinct start against an already active camera does not allocate a new stream
+generation. Exact keyed replays—including after restart—perform no connection,
+retry or present-state inspection. A partial failure before owner readback remains
+indeterminate and fences blind redispatch.
+
+Probe, scrub and whole-daemon shutdown controls continue to expose dispatch
 progress until their own semantic postconditions are implemented.
 
 The operational result includes `semanticOutcomeKnown`, `semanticCompletionProved`,

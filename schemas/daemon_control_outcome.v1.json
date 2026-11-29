@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://franken-surveillance-system.invalid/schemas/daemon_control_outcome.v1.json",
   "title": "Original daemon control outcome receipt",
-  "description": "Immutable observation by the original executor, bound to its admitted operation and approval. The anchor identifies the canonical head observed with the postcondition; it does not claim that the effect committed into that head. Native validation also enforces operation/target agreement, exact original approval and manifest generation binding. Recovered owners cannot manufacture these receipts from present state. Snapshot retention additionally binds the source sensor to the original target and requires its canonical import to precede or equal the observation anchor; native validation enforces these cross-field relations. Camera-stop success proves drained local acquisition and an offline canonical liveness payload at the retained observation, not physical power state or future availability. Native validation requires that payload commit to precede or equal the observation anchor.",
+  "description": "Immutable observation by the original executor, bound to its admitted operation and approval. The anchor identifies the canonical head observed with the postcondition; it does not claim that the effect committed into that head. Native validation also enforces operation/target agreement, exact original approval and manifest generation binding. Recovered owners cannot manufacture these receipts from present state. Snapshot retention additionally binds the source sensor to the original target and requires its canonical import to precede or equal the observation anchor; native validation enforces these cross-field relations. Camera-stop success proves drained local acquisition and an offline canonical liveness payload at the retained observation, not physical power state or future availability. Native validation requires that payload commit to precede or equal the observation anchor. Camera-start success certifies one observed local acquisition session and an existing canonical liveness row, not frame continuity or physical camera health. A pending start is explicitly unsuccessful and may be followed by separate automatic reconnect attempts.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -43,7 +43,7 @@
     "observed_commit_sequence": {
       "type": "integer",
       "minimum": 0,
-      "maximum": 18446744073709551615
+      "maximum": 18446744073709552000
     },
     "observed_history_root": {
       "$ref": "#/$defs/digest"
@@ -73,6 +73,15 @@
         },
         {
           "$ref": "#/$defs/camera_stop_unavailable"
+        },
+        {
+          "$ref": "#/$defs/camera_start_connected"
+        },
+        {
+          "$ref": "#/$defs/camera_start_unavailable"
+        },
+        {
+          "$ref": "#/$defs/camera_start_pending"
         }
       ]
     }
@@ -88,7 +97,10 @@
                   "snapshot_unavailable",
                   "snapshot_retained",
                   "camera_stopped",
-                  "camera_stop_unavailable"
+                  "camera_stop_unavailable",
+                  "camera_start_connected",
+                  "camera_start_unavailable",
+                  "camera_start_pending"
                 ]
               }
             }
@@ -118,7 +130,10 @@
               "kind": {
                 "enum": [
                   "camera_stopped",
-                  "camera_stop_unavailable"
+                  "camera_stop_unavailable",
+                  "camera_start_connected",
+                  "camera_start_unavailable",
+                  "camera_start_pending"
                 ]
               }
             }
@@ -335,12 +350,12 @@
         "stream_generation": {
           "type": "integer",
           "minimum": 1,
-          "maximum": 18446744073709551615
+          "maximum": 18446744073709552000
         },
         "sequence": {
           "type": "integer",
           "minimum": 1,
-          "maximum": 18446744073709551615
+          "maximum": 18446744073709552000
         },
         "host_receive_ns": {
           "type": "string",
@@ -354,12 +369,12 @@
         "source_bytes": {
           "type": "integer",
           "minimum": 1,
-          "maximum": 18446744073709551615
+          "maximum": 18446744073709552000
         },
         "import_commit_sequence": {
           "type": "integer",
           "minimum": 1,
-          "maximum": 18446744073709551615
+          "maximum": 18446744073709552000
         }
       }
     },
@@ -380,7 +395,7 @@
         "stream_generation": {
           "type": "integer",
           "minimum": 1,
-          "maximum": 18446744073709551615
+          "maximum": 18446744073709552000
         },
         "already_stopped": {
           "type": "boolean"
@@ -391,7 +406,7 @@
         "liveness_commit_sequence": {
           "type": "integer",
           "minimum": 1,
-          "maximum": 18446744073709551615
+          "maximum": 18446744073709552000
         }
       }
     },
@@ -408,6 +423,74 @@
         },
         "reason": {
           "const": "camera_unavailable"
+        }
+      }
+    },
+    "camera_start_connected": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "stream_generation",
+        "already_active",
+        "liveness_digest",
+        "liveness_commit_sequence",
+        "continuity_verified"
+      ],
+      "properties": {
+        "kind": {
+          "const": "camera_start_connected"
+        },
+        "stream_generation": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 18446744073709552000
+        },
+        "already_active": {
+          "type": "boolean"
+        },
+        "liveness_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "liveness_commit_sequence": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 18446744073709552000
+        },
+        "continuity_verified": {
+          "const": false
+        }
+      }
+    },
+    "camera_start_unavailable": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "reason"
+      ],
+      "properties": {
+        "kind": {
+          "const": "camera_start_unavailable"
+        },
+        "reason": {
+          "const": "camera_unavailable"
+        }
+      }
+    },
+    "camera_start_pending": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "reason"
+      ],
+      "properties": {
+        "kind": {
+          "const": "camera_start_pending"
+        },
+        "reason": {
+          "const": "reconnect_not_established"
         }
       }
     }

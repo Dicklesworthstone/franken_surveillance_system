@@ -14,6 +14,74 @@ use crate::supervisor::DaemonSupervisor;
 use super::ObservedControlOutcome;
 
 impl DaemonSupervisor {
+
+    /// An explicit start drives the existing one-session reconnect path in this control
+    /// turn. Returning from a queued request is not a connection proof: the owner must
+    /// observe exactly one live transport and a canonical liveness row. A failed
+    /// attempt remains pending for ordinary automatic backoff, without claiming success.
+    pub(super) fn handle_start_camera(
+        &mut self,
+        target: Option<&str>,
+        now_ns: i128,
+        now: TimestampNs,
+    ) -> Result<(u64, ObservedControlOutcome), DaemonError> {
+        let Some(sid) = target
+            .and_then(|raw| SensorId::parse(raw).ok())
+            .filter(|sid| self.sensors.contains_key(sid))
+        else {
+            return Ok((0, self.observe_control_outcome(
+                ControlPostcondition::CameraStartUnavailable,
+            )?));
+        };
+        let already_active = {
+            let slot = self.sensors.get(&sid).ok_or_else(start_unverified)?;
+            matches!(slot.state, SensorState::Connecting | SensorState::Streaming)
+                && slot.driver.active_session_count() == 1
+        };
+        let stopped = self.sensors.get(&sid)
+            .is_some_and(|slot| slot.state == SensorState::Stopped);
+        let mut gaps = 0;
+        if stopped {
+            let slot = self.sensors.get_mut(&sid).ok_or_else(start_unverified)?;
+            if slot.driver.active_session_count() != 0 {
+                return Err(start_unverified());
+            }
+            slot.state = SensorState::GapBackoff;
+            slot.next_reconnect_ns = now_ns;
+            // The normal poller owns generation reservation, region creation,
+            // canonical connection boundary, source continuity and failures.
+            // Never invent an alternative fast-path transport transition here.
+            let counters = self.poll_all_cameras_step(&[sid.clone()], now_ns, now)?;
+            gaps = counters.coverage_gaps_emitted;
+        }
+        let slot = self.sensors.get(&sid).ok_or_else(start_unverified)?;
+        if !matches!(slot.state, SensorState::Connecting | SensorState::Streaming)
+            || slot.driver.active_session_count() != 1
+        {
+            return Ok((gaps, self.observe_control_outcome(
+                ControlPostcondition::CameraStartPending,
+            )?));
+        }
+        let generation = slot.stream_generation;
+        let observed = self.storage.projection().try_snapshot_latest()?;
+        let liveness = observed.get_sensor_liveness(&sid).ok_or_else(start_unverified)?;
+        // A streaming session may be degraded while health/continuity is withheld.
+        // Offline would contradict the executing owner's connected state.
+        if liveness.state == SensorLivenessStatus::Offline
+            || generation == 0
+        {
+            return Err(start_unverified());
+        }
+        Ok((gaps, ObservedControlOutcome {
+            postcondition: ControlPostcondition::CameraStartConnected {
+                stream_generation: generation,
+                already_active,
+                liveness_digest: liveness.record_digest,
+                liveness_commit_sequence: liveness.committed_sequence,
+            },
+            anchor: observed.anchor(),
+        }))
+    }
     pub(super) fn handle_stop_camera(
         &mut self,
         target: Option<&str>,
@@ -147,6 +215,13 @@ impl DaemonSupervisor {
 fn stop_unverified() -> DaemonError {
     DaemonError::InvalidConfig {
         detail: "camera stop postcondition could not be verified; reconcile original operation"
+            .to_owned(),
+    }
+}
+
+fn start_unverified() -> DaemonError {
+    DaemonError::InvalidConfig {
+        detail: "camera start postcondition could not be verified; reconcile original operation"
             .to_owned(),
     }
 }

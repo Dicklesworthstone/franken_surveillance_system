@@ -300,3 +300,78 @@ fn partial_stop_failure_keeps_missing_outcome_instead_of_inventing_success() -> 
     supervisor.shutdown_graceful()?;
     Ok(())
 }
+
+fn keyed_start(
+    client: &mut IpcClient,
+    key: ContentDigest,
+) -> Result<IpcResponse, Box<dyn std::error::Error>> {
+    let id = client.next_request_id();
+    Ok(client.submit_idempotent_control(
+        id,
+        key,
+        BoundedControlOp::StartCamera,
+        Some("sensor:a".to_owned()),
+        control_op_approval_digest(SITE_ID, BoundedControlOp::StartCamera, Some("sensor:a")),
+    )?)
+}
+
+#[test]
+fn start_receipt_verifies_live_transport_and_replays_without_reconnecting() -> TestResult {
+    let dir = TempDir::new()?;
+    let (mut supervisor, controls) = start_supervisor(&dir, 4)?;
+    let sid = SensorId::parse("sensor:a")?;
+    let mut client = connect(&dir.0)?;
+    let stop_key = ContentDigest::sha256(b"stop before verified start");
+    keyed_stop(&mut client, stop_key)?;
+    supervisor.process_control_commands_step(START_NS + 1, TimestampNs(START_NS + 1))?;
+    assert_eq!(controls[0].active_session_count(), 0);
+    let key = ContentDigest::sha256(b"start verified transport");
+    assert!(matches!(keyed_start(&mut client, key)?, IpcResponse::ControlAccepted { .. }));
+    supervisor.process_control_commands_step(START_NS + 2, TimestampNs(START_NS + 2))?;
+    assert_eq!(controls[0].active_session_count(), 1);
+    let outcome = replayed(keyed_start(&mut client, key)?, false)?;
+    let ControlPostcondition::CameraStartConnected {
+        stream_generation, already_active: false,
+        liveness_digest, liveness_commit_sequence,
+    } = outcome.postcondition else {
+        return Err("expected verified local connection, not a source continuity claim".into());
+    };
+    assert!(stream_generation > 0);
+    let live = supervisor.storage.projection().try_snapshot_latest()?
+        .get_sensor_liveness(&sid).ok_or("missing connection boundary")?.clone();
+    assert_eq!(live.record_digest, liveness_digest);
+    assert_eq!(live.committed_sequence, liveness_commit_sequence);
+    assert_ne!(live.state, fss_projection_store::SensorLivenessStatus::Offline);
+    let before_connections = controls[0].total_connections();
+    let history_head = supervisor.control_shared.as_ref().ok_or("owner")?
+        .control_history(2)?.ok_or("history")?.head;
+    let again = replayed(keyed_start(&mut client, key)?, false)?;
+    assert!(matches!(again.postcondition, ControlPostcondition::CameraStartConnected { .. }));
+    assert_eq!(controls[0].total_connections(), before_connections);
+    assert_eq!(supervisor.control_shared.as_ref().ok_or("owner")?
+        .control_history(2)?.ok_or("history")?.head, history_head);
+    drop(client);
+    supervisor.shutdown_graceful()?;
+    Ok(())
+}
+
+#[test]
+fn already_active_start_is_idempotent_without_new_generation() -> TestResult {
+    let dir = TempDir::new()?;
+    let (mut supervisor, controls) = start_supervisor(&dir, 4)?;
+    let mut client = connect(&dir.0)?;
+    let connections = controls[0].total_connections();
+    let generation = supervisor.sensors.get(&SensorId::parse("sensor:a")?)
+        .ok_or("camera")?.stream_generation;
+    let key = ContentDigest::sha256(b"already active start");
+    keyed_start(&mut client, key)?;
+    supervisor.process_control_commands_step(START_NS + 1, TimestampNs(START_NS + 1))?;
+    let observed = replayed(keyed_start(&mut client, key)?, false)?;
+    assert!(matches!(observed.postcondition, ControlPostcondition::CameraStartConnected {
+        stream_generation, already_active: true, ..
+    } if stream_generation == generation));
+    assert_eq!(controls[0].total_connections(), connections);
+    drop(client);
+    supervisor.shutdown_graceful()?;
+    Ok(())
+}
