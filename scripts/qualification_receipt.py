@@ -182,6 +182,17 @@ def _discard_temp(temp_path: Path) -> None:
 
 def atomic_write_bytes(output_path: Path | str, data: bytes, mode: int = 0o644) -> Path:
     """Durably and atomically replaces ``output_path`` with ``data`` (see module docstring)."""
+    raw_str = os.fspath(output_path)
+    if isinstance(raw_str, bytes):
+        raw_str = os.fsdecode(raw_str)
+    if (
+        not raw_str
+        or raw_str.endswith(("/", "\\"))
+        or raw_str in (".", "..")
+        or raw_str.endswith(("/.", "/..", "\\.", "\\.."))
+        or "\x00" in raw_str
+    ):
+        raise OSError(errno.EINVAL, "refusing atomic write to empty or directory-only target", raw_str)
     raw_target = Path(output_path)
     if raw_target.name in ("", ".", ".."):
         raise OSError(errno.EINVAL, "refusing atomic write to empty or directory-only target", os.fspath(raw_target))

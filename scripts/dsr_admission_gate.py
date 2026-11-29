@@ -577,9 +577,17 @@ def verify_production_absence(repo_root: Path) -> dict[str, Any]:
     if crates_dir.is_symlink():
         missing.append("crates")
     elif crates_dir.is_dir():
-        for manifest in sorted(crates_dir.glob("*/Cargo.toml")):
+        for entry in sorted(crates_dir.iterdir()):
+            if entry.is_symlink():
+                missing.append(entry.relative_to(repo_root).as_posix())
+                continue
+            if not entry.is_dir():
+                continue
+            manifest = entry / "Cargo.toml"
             if manifest.is_symlink():
                 missing.append(manifest.relative_to(repo_root).as_posix())
+                continue
+            if not manifest.exists():
                 continue
             try:
                 text = manifest.read_text(encoding="utf-8", errors="replace")

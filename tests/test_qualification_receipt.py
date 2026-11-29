@@ -153,6 +153,12 @@ class TestHonestyDowngrades(unittest.TestCase):
                 qr.atomic_write_bytes(Path("."), b"overwrite")
             with self.assertRaises(OSError):
                 qr.atomic_write_bytes(Path(td) / "..", b"overwrite")
+            with self.assertRaises(OSError):
+                qr.atomic_write_bytes(f"{td}/.", b"overwrite")
+            with self.assertRaises(OSError):
+                qr.atomic_write_bytes(f"{td}/", b"overwrite")
+            with self.assertRaises(OSError):
+                qr.atomic_write_bytes("", b"overwrite")
 
             receipt = qr.build_receipt(**_receipt_kwargs(Path(td), [GOOD_COMMAND], status="bogus"))
             self.assertEqual(receipt["status"], "failed")

@@ -149,6 +149,17 @@ class TestIntDsr001Qualification(unittest.TestCase):
             self.assertFalse(prod_sym["ok"])
             self.assertIn("crates", prod_sym["missing"])
 
+            # Symlinked crate subdirectory MUST also fail closed even when Cargo.toml inside it is regular.
+            (empty / "crates").unlink()
+            (empty / "crates").mkdir()
+            ext_crate = Path(td) / "ext_crate"
+            ext_crate.mkdir()
+            (ext_crate / "Cargo.toml").write_text("[package]\nname = \"ext\"\n", encoding="utf-8")
+            (empty / "crates" / "ext_crate").symlink_to(ext_crate)
+            prod_sub_sym = dsr_admission_gate.verify_production_absence(empty)
+            self.assertFalse(prod_sub_sym["ok"])
+            self.assertIn("crates/ext_crate", prod_sub_sym["missing"])
+
 
 if __name__ == "__main__":
     unittest.main()
