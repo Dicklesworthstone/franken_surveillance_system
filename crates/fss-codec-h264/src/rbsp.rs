@@ -81,6 +81,9 @@ pub fn rbsp_from_ebsp(ebsp: &[u8], max_rbsp_bytes: usize) -> Result<Vec<u8>, Dec
                 return Err(DecodeError::Malformed);
             }
             rbsp.push(0);
+        } else if zeros == 2 && byte < 3 {
+            // H.264 7.4.1: `00 00 01` and `00 00 02` are forbidden inside a NAL unit.
+            return Err(DecodeError::Malformed);
         } else if byte == 3 && zeros == 2 {
             // Emulation byte: drop it, collapse the two zeros' run, and
             // require at least one more byte (the escaped one) to exist.
@@ -210,6 +213,23 @@ mod tests {
         assert_eq!(
             rbsp_from_ebsp(&[0x00, 0x00, 0x03], 64).unwrap_err(),
             DecodeError::Malformed
+        );
+    }
+
+    #[test]
+    fn forbidden_start_code_sequences_inside_nal_are_refused() {
+        // H.264 7.4.1 forbids raw 00 00 01 and 00 00 02 inside a NAL unit.
+        assert_eq!(
+            rbsp_from_ebsp(&[0x00, 0x00, 0x01], 64),
+            Err(DecodeError::Malformed)
+        );
+        assert_eq!(
+            rbsp_from_ebsp(&[0x00, 0x00, 0x02], 64),
+            Err(DecodeError::Malformed)
+        );
+        assert_eq!(
+            rbsp_from_ebsp(&[0x00, 0x00, 0x03, 0x00], 64),
+            Ok(vec![0x00, 0x00, 0x00])
         );
     }
 

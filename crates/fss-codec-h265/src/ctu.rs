@@ -533,6 +533,17 @@ impl<'a, 'b> SliceDecoder<'a, 'b> {
     }
 
     fn advance_tile_substream(&mut self) -> Result<(), DecodeError> {
+        if self.entry_boundaries.is_empty() {
+            // H.265 Clause 7.4.7.1: entry_point_offset_minus1[] is optional even on multi-tile
+            // slices; each internal tile boundary still terminates with end_of_subset_one_bit
+            // followed by zero byte-alignment bits before reinitializing the CABAC engine.
+            while !self.cabac.reader.byte_aligned() {
+                if self.cabac.reader.flag()? {
+                    return Err(DecodeError::Malformed);
+                }
+            }
+            return self.cabac.restart_engine();
+        }
         let boundary = *self
             .entry_boundaries
             .get(self.next_entry)

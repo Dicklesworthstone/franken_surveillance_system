@@ -201,7 +201,7 @@ impl BoundedH265Engine {
     /// Active immutable decoder generation identity pinned to this session's observed profile.
     #[must_use]
     pub const fn active_decoder_generation(&self) -> &'static str {
-        if self.admit_tiles && self.observed_tiles {
+        if self.admit_tiles && (self.observed_tiles || self.decoder.used_tile_generation()) {
             H265_SCALAR_DECODER_GENERATION_V2
         } else {
             H265_SCALAR_DECODER_GENERATION_V1

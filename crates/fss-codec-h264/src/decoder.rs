@@ -118,6 +118,7 @@ impl DpbFrame {
 struct Pending {
     first: SliceHeader,
     sps: SeqParams,
+    pps: PicParams,
     frame: Frame,
     infos: Vec<MbInfo>,
     slices: Vec<SliceInfo>,
@@ -236,6 +237,19 @@ impl Decoder {
     /// # Errors
     /// Any [`DecodeError`]; see the type-level error discipline.
     pub fn decode_nal(&mut self, nal: &[u8]) -> Result<Option<Picture>, DecodeError> {
+        let in_picture = self.pending.is_some();
+        let result = self.decode_nal_inner(nal);
+        if result.is_err() && in_picture {
+            // Size, NAL-header, parameter-set, and data-partitioning errors occur
+            // before the VCL branch below. They must not leave a partial picture
+            // active for later NAL units to resume.
+            self.pending = None;
+            self.need_idr = true;
+        }
+        result
+    }
+
+    fn decode_nal_inner(&mut self, nal: &[u8]) -> Result<Option<Picture>, DecodeError> {
         if nal.len() > self.limits.max_nal_bytes {
             return Err(DecodeError::Limit);
         }
@@ -375,7 +389,7 @@ impl Decoder {
             if self.pending.is_some() {
                 return Err(DecodeError::IncompletePicture);
             }
-            self.start_picture(&header, &sps)?;
+            self.start_picture(&header, &sps, &pps)?;
         }
         let pending = self.pending.as_mut().ok_or(DecodeError::Unsupported(
             UnsupportedFeature::ArbitrarySliceOrder,
@@ -389,7 +403,9 @@ impl Decoder {
             || header.delta_poc_bottom != first.delta_poc_bottom
             || header.delta_poc != first.delta_poc
             || header.marking != first.marking
+            || header.pps_id != first.pps_id
             || pending.sps != sps
+            || pending.pps != pps
         {
             return Err(DecodeError::Malformed);
         }
@@ -457,7 +473,12 @@ impl Decoder {
         self.finish_picture(pending)
     }
 
-    fn start_picture(&mut self, header: &SliceHeader, sps: &SeqParams) -> Result<(), DecodeError> {
+    fn start_picture(
+        &mut self,
+        header: &SliceHeader,
+        sps: &SeqParams,
+        pps: &PicParams,
+    ) -> Result<(), DecodeError> {
         if self.pictures >= self.limits.max_pictures {
             return Err(DecodeError::Limit);
         }
@@ -520,6 +541,7 @@ impl Decoder {
         self.pending = Some(Pending {
             first: header.clone(),
             sps: sps.clone(),
+            pps: pps.clone(),
             frame,
             infos,
             slices: Vec::new(),
@@ -546,7 +568,11 @@ impl Decoder {
                 let (prev_msb, prev_lsb) = (self.prev_poc_msb, self.prev_poc_lsb);
                 // Checked: a hostile stream can walk the MSB towards i32
                 // overflow in ~2^15 pictures; that is refused, not wrapped.
-                let msb = if lsb < prev_lsb && prev_lsb - lsb >= max_lsb / 2 {
+                // H.264 8.2.1.1: an IDR picture anchors PicOrderCntMsb at 0 without
+                // wrapping against a synthetic prev_poc_lsb = 0.
+                let msb = if header.idr {
+                    Some(0)
+                } else if lsb < prev_lsb && prev_lsb - lsb >= max_lsb / 2 {
                     prev_msb.checked_add(max_lsb)
                 } else if lsb > prev_lsb && lsb - prev_lsb > max_lsb / 2 {
                     prev_msb.checked_sub(max_lsb)
@@ -1241,6 +1267,143 @@ mod tests {
             decoder.picture_order_count(&header, &sps),
             Err(DecodeError::Limit)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn poc_type_0_idr_keeps_msb_zero_without_negative_wrap() -> Result<(), DecodeError> {
+        let decoder = Decoder::new(DecoderLimits::default())?;
+        let sps = SeqParams {
+            id: 0,
+            profile_idc: 66,
+            constraint_set3: false,
+            level_idc: 30,
+            log2_max_frame_num: 4,
+            poc_type: 0,
+            log2_max_poc_lsb: 4,
+            delta_pic_order_always_zero: true,
+            offset_for_non_ref_pic: 0,
+            offset_for_top_to_bottom_field: 0,
+            offset_for_ref_frame: Vec::new(),
+            max_num_ref_frames: 1,
+            gaps_in_frame_num_allowed: false,
+            width_mbs: 1,
+            height_mbs: 1,
+            direct_8x8_inference: true,
+            crop: [0; 4],
+            scaling: None,
+            video_signal: None,
+            max_num_reorder_frames: None,
+            max_dec_frame_buffering: None,
+        };
+        let mut header = SliceHeader {
+            idr: true,
+            nal_ref_idc: 3,
+            first_mb: 0,
+            kind: SliceKind::I,
+            pps_id: 0,
+            frame_num: 0,
+            idr_pic_id: 0,
+            poc_lsb: 12,
+            delta_poc_bottom: 0,
+            delta_poc: [0; 2],
+            redundant_pic_cnt: 0,
+            direct_spatial: false,
+            num_ref_idx_l0_active: 0,
+            num_ref_idx_l1_active: 0,
+            modifications: [Vec::new(), Vec::new()],
+            weights: None,
+            marking: RefPicMarking::SlidingWindow,
+            cabac_init_idc: 0,
+            qp: 26,
+            disable_deblocking_filter_idc: 0,
+            filter_offset_a: 0,
+            filter_offset_b: 0,
+        };
+        assert_eq!(decoder.picture_order_count(&header, &sps), Ok((12, 0, 0)));
+        header.poc_lsb = 0;
+        assert_eq!(decoder.picture_order_count(&header, &sps), Ok((0, 0, 0)));
+        Ok(())
+    }
+
+    #[test]
+    fn non_vcl_error_mid_picture_discards_pending_and_requires_idr() -> Result<(), DecodeError> {
+        let mut decoder = Decoder::new(DecoderLimits::default())?;
+        let sps = SeqParams {
+            id: 0,
+            profile_idc: 66,
+            constraint_set3: false,
+            level_idc: 30,
+            log2_max_frame_num: 4,
+            poc_type: 0,
+            log2_max_poc_lsb: 4,
+            delta_pic_order_always_zero: true,
+            offset_for_non_ref_pic: 0,
+            offset_for_top_to_bottom_field: 0,
+            offset_for_ref_frame: Vec::new(),
+            max_num_ref_frames: 1,
+            gaps_in_frame_num_allowed: false,
+            width_mbs: 1,
+            height_mbs: 1,
+            direct_8x8_inference: true,
+            crop: [0; 4],
+            scaling: None,
+            video_signal: None,
+            max_num_reorder_frames: None,
+            max_dec_frame_buffering: None,
+        };
+        let pps = PicParams {
+            id: 0,
+            sps_id: 0,
+            entropy_coding_mode: false,
+            bottom_field_pic_order_present: false,
+            num_ref_idx_l0_default: 1,
+            num_ref_idx_l1_default: 1,
+            weighted_pred: false,
+            weighted_bipred_idc: 0,
+            pic_init_qp: 26,
+            chroma_qp_index_offset: 0,
+            second_chroma_qp_index_offset: 0,
+            deblocking_filter_control_present: false,
+            constrained_intra_pred: false,
+            redundant_pic_cnt_present: false,
+            transform_8x8_mode: false,
+            scaling: None,
+        };
+        let header = SliceHeader {
+            idr: true,
+            nal_ref_idc: 3,
+            first_mb: 0,
+            kind: SliceKind::I,
+            pps_id: 0,
+            frame_num: 0,
+            idr_pic_id: 0,
+            poc_lsb: 0,
+            delta_poc_bottom: 0,
+            delta_poc: [0; 2],
+            redundant_pic_cnt: 0,
+            direct_spatial: false,
+            num_ref_idx_l0_active: 0,
+            num_ref_idx_l1_active: 0,
+            modifications: [Vec::new(), Vec::new()],
+            weights: None,
+            marking: RefPicMarking::SlidingWindow,
+            cabac_init_idc: 0,
+            qp: 26,
+            disable_deblocking_filter_idc: 0,
+            filter_offset_a: 0,
+            filter_offset_b: 0,
+        };
+        decoder.start_picture(&header, &sps, &pps)?;
+        assert!(decoder.has_incomplete_picture());
+        assert!(!decoder.need_idr);
+        // Inject an invalid NAL header (forbidden_zero_bit set) while a picture is pending.
+        assert_eq!(
+            decoder.decode_nal(&[0x80, 0x00]),
+            Err(DecodeError::Malformed)
+        );
+        assert!(!decoder.has_incomplete_picture());
+        assert!(decoder.need_idr);
         Ok(())
     }
 }

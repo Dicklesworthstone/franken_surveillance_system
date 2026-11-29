@@ -405,27 +405,25 @@ impl MvContext<'_> {
                 .find(|&l| field.uses(l) && poc_of(l, field) == Some(target_poc))
                 .map(|l| field.mv[l])
         };
-        // Same long-term-ness, scaled when both are short-term.
+        // Scaled spatial candidate: ITU-T H.265 Clause 8.5.3.2.6 only scales when both the
+        // target reference and the neighbor reference are short-term.
         let scaled = |field: &MvField| {
+            if target_lt {
+                return None;
+            }
             [list, other]
                 .into_iter()
-                .find(|&l| field.uses(l) && lt_of(l, field) == Some(target_lt))
-                .map(|l| {
+                .find(|&l| field.uses(l) && lt_of(l, field) == Some(false))
+                .and_then(|l| {
                     let mv = field.mv[l];
-                    let ref_poc = poc_of(l, field).unwrap_or(target_poc);
-                    if target_lt || ref_poc == target_poc {
-                        mv
-                    } else {
-                        let td = match (i64::from(self.poc) - i64::from(ref_poc)).clamp(-128, 127)
-                            as i32
-                        {
+                    let ref_poc = poc_of(l, field)?;
+                    let td =
+                        match (i64::from(self.poc) - i64::from(ref_poc)).clamp(-128, 127) as i32 {
                             0 => 1,
                             d => d,
                         };
-                        let tb =
-                            (i64::from(self.poc) - i64::from(target_poc)).clamp(-128, 127) as i32;
-                        scale_mv(mv, td, tb)
-                    }
+                    let tb = (i64::from(self.poc) - i64::from(target_poc)).clamp(-128, 127) as i32;
+                    Some(scale_mv(mv, td, tb))
                 })
         };
         let a = [neighbour(xi - 1, yi + h), neighbour(xi - 1, yi + h - 1)];
@@ -891,5 +889,85 @@ mod tests {
         assert!(CHROMA_FILTER.iter().all(|f| f.iter().sum::<i32>() == 64));
         assert_eq!(LUMA_FILTER[2], [-1, 4, -11, 40, 40, -11, 4, -1]);
         assert_eq!(CHROMA_FILTER[4], [-4, 36, 36, -4]);
+    }
+
+    #[test]
+    fn amvp_scaling_forbids_long_term_target_and_long_term_neighbor() {
+        let pb = PbGeometry {
+            x: 16,
+            y: 16,
+            w: 8,
+            h: 8,
+            part_idx: 0,
+            cu_x: 16,
+            cu_y: 16,
+            cu_log2: 3,
+            part_mode: PartMode::Part2Nx2N,
+        };
+        let neigh_ref1 = MvField {
+            pred: 1,
+            mv: [[20, 0], [0, 0]],
+            ref_idx: [1, -1],
+        };
+        let neigh_a = |x: isize, y: isize| match (x, y) {
+            (15, 24) => Some(neigh_ref1),
+            _ => None,
+        };
+
+        // Case 1: both target and neighbor are short-term -> scales 20 * (4/8) = 10.
+        let refs_st = [
+            RefList {
+                pocs: vec![8, 4],
+                long_term: vec![false, false],
+                frames: Vec::new(),
+            },
+            RefList::default(),
+        ];
+        let ctx_st = MvContext {
+            poc: 12,
+            slice_type: SliceType::P,
+            refs: &refs_st,
+            col: None,
+            temporal_mvp: false,
+            collocated_from_l0: true,
+            max_num_merge_cand: 5,
+            num_ref_idx: [2, 0],
+            log2_parallel_merge_level: 2,
+            width: 64,
+            height: 64,
+            ctb_log2: 4,
+            w4: 16,
+        };
+        assert_eq!(ctx_st.amvp(&pb, 0, 0, 0, neigh_a), [10, 0]);
+
+        // Case 2: long-term target (target_lt == true) must never scale a short-term neighbor.
+        let refs_lt_target = [
+            RefList {
+                pocs: vec![8, 4],
+                long_term: vec![true, false],
+                frames: Vec::new(),
+            },
+            RefList::default(),
+        ];
+        let ctx_lt_target = MvContext {
+            refs: &refs_lt_target,
+            ..ctx_st
+        };
+        assert_eq!(ctx_lt_target.amvp(&pb, 0, 0, 0, neigh_a), [0, 0]);
+
+        // Case 3: short-term target must never scale a long-term neighbor.
+        let refs_lt_neigh = [
+            RefList {
+                pocs: vec![8, 4],
+                long_term: vec![false, true],
+                frames: Vec::new(),
+            },
+            RefList::default(),
+        ];
+        let ctx_lt_neigh = MvContext {
+            refs: &refs_lt_neigh,
+            ..ctx_st
+        };
+        assert_eq!(ctx_lt_neigh.amvp(&pb, 0, 0, 0, neigh_a), [0, 0]);
     }
 }
