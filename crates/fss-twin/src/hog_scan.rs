@@ -385,6 +385,10 @@ fn encode_source(bytes: &mut Vec<u8>, source: ForegroundSource) {
         put(bytes, n);
     }
 }
+fn canonical_f64_bits(value: f64) -> u64 {
+    if value == 0.0 { 0 } else { value.to_bits() }
+}
+
 fn generation(
     model: &HogModel,
     levels: &[ScanLevel],
@@ -398,7 +402,7 @@ fn generation(
     for n in [
         u64::from(p.stride[0]),
         u64::from(p.stride[1]),
-        p.minimum_margin.to_bits(),
+        canonical_f64_bits(p.minimum_margin),
         u64::from(p.suppression_iou_ppm),
         p.maximum_windows as u64,
         p.maximum_candidates as u64,
@@ -444,7 +448,7 @@ fn report_digest(report: &HogScan, budget: &mut WorkBudget<'_>) -> Result<[u8; 3
         }
         bytes.push(u8::from(window.margin.is_some()));
         if let Some(value) = window.margin {
-            put(&mut bytes, value.to_bits());
+            put(&mut bytes, canonical_f64_bits(value));
         }
         match window.disposition {
             WindowDisposition::Unobservable => bytes.push(0),

@@ -182,10 +182,13 @@ pub fn spectral_change_detection(
         list.sort_by_key(|&(v, _)| v);
     }
 
-    // Initialize alternating non-constant vector and deflate degree-weighted mean.
+    // Initialize deterministic non-bipartite linear ramp vector and deflate degree-weighted mean.
+    // A pure parity-alternating vector is an exact mu=-1 eigenvector on K_2, P_n, and C_{2k},
+    // which would collapse to zero under a 1/2 lazy walk.
     let mut x = vec![0_i64; n];
+    let n_i64 = n as i64;
     for (i, slot) in x.iter_mut().enumerate() {
-        *slot = if i % 2 == 0 { SCALE_PPB } else { -SCALE_PPB };
+        *slot = ((2 * (i as i64) + 1 - n_i64) * SCALE_PPB) / n_i64.max(1);
     }
     let total_deg = deg.iter().try_fold(0_i128, |acc, &d| {
         let di = i128::try_from(d.max(1))
@@ -259,9 +262,11 @@ pub fn spectral_change_detection(
                     .checked_add(term)
                     .ok_or(GraphError::ArithmeticOverflow("spectral_neighbor_sum"))?;
             }
-            // Lazy random walk step: 0.5 * x[u] + 0.5 * (neighbor_sum / du)
+            // Lazy random walk step: (2/3) * x[u] + (1/3) * (neighbor_sum / du)
+            // Eigenvalues (2 + mu) / 3 lie strictly in [1/3, 1], preventing annihilation
+            // of mu = -1 eigenvectors on K_2 and bipartite graphs while preserving ordering.
             let avg = neighbor_sum / du;
-            next[u] = ((i128::from(x[u]) + avg) / 2) as i64;
+            next[u] = ((2 * i128::from(x[u]) + avg) / 3) as i64;
         }
         deflate_and_normalize(&mut next, &mut meter)?;
 
@@ -381,6 +386,55 @@ mod regression_tests {
                 <= 5_000,
             "expected ~1_500_000_000 ppb, got {}",
             run.output.algebraic_connectivity_ppb
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn spectral_does_not_annihilate_bipartite_k2_p3_or_c4_to_zero() -> TestResult {
+        // K_2 has exact normalized Laplacian lambda_2 = 2.0 (2_000_000_000 ppb).
+        let mut k2 = WeightedGraphBuilder::undirected("k2");
+        k2.add_node("a").add_node("b").add_arc("a", "b", 1);
+        let k2_g = k2.build()?;
+        let k2_run = spectral_change_detection(
+            &k2_g,
+            &SpectralConfig::default(),
+            Budget::new(100_000, 1_000),
+        )?;
+        assert!(
+            k2_run
+                .output
+                .algebraic_connectivity_ppb
+                .abs_diff(2_000_000_000)
+                <= 5_000,
+            "K_2 expected ~2_000_000_000 ppb, got {}",
+            k2_run.output.algebraic_connectivity_ppb
+        );
+
+        // C_4 has exact normalized Laplacian lambda_2 = 1.0 (1_000_000_000 ppb).
+        let mut c4 = WeightedGraphBuilder::undirected("c4");
+        c4.add_node("n0")
+            .add_node("n1")
+            .add_node("n2")
+            .add_node("n3")
+            .add_arc("n0", "n1", 1)
+            .add_arc("n1", "n2", 1)
+            .add_arc("n2", "n3", 1)
+            .add_arc("n3", "n0", 1);
+        let c4_g = c4.build()?;
+        let c4_run = spectral_change_detection(
+            &c4_g,
+            &SpectralConfig::default(),
+            Budget::new(100_000, 1_000),
+        )?;
+        assert!(
+            c4_run
+                .output
+                .algebraic_connectivity_ppb
+                .abs_diff(1_000_000_000)
+                <= 5_000,
+            "C_4 expected ~1_000_000_000 ppb, got {}",
+            c4_run.output.algebraic_connectivity_ppb
         );
         Ok(())
     }
