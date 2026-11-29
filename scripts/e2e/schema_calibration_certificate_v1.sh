@@ -30,8 +30,7 @@ e2e_expect_exit "schema_rows_contract" 0
 
 e2e_step "calibration_authority_live_export_bridge" -- \
   env CARGO_NET_OFFLINE=true RUSTUP_AUTO_INSTALL=0 RCH_SHIM_LOCAL_IDE="${RCH_SHIM_LOCAL_IDE:-1}" \
-  "${RUN[@]}" cargo --offline test --locked -q -p fss-reference --test fss_091_calibration_invalidators_rollback_contract -- \
-  fss_091_exports_canonical_calibration_certificate_v1_and_enforces_invalidation_transitions --exact --nocapture
+  "${RUN[@]}" cargo --offline test --locked -q -p fss-reference --test fss_091_calibration_invalidators_rollback_contract -- --nocapture
 e2e_expect_exit "calibration_authority_live_export_bridge" 0
 
 e2e_step "schema_constitution_and_owner_check" -- \

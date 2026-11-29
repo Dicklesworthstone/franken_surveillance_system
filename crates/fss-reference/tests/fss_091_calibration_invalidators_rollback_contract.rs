@@ -2030,9 +2030,11 @@ fn fss_091_exports_canonical_calibration_certificate_v1_and_enforces_invalidatio
         cert_g1.sensor(cam2.as_str()).map(|s| s.intrinsics_digest()),
         Some(c2_v1.certificate_digest)
     );
-    assert_eq!(
-        cert_g1.sensor(cam2.as_str()).map(|s| s.time_offset_ns()),
-        Some(-42_000.0)
+    assert!(
+        cert_g1
+            .sensor(cam2.as_str())
+            .is_some_and(|s| (s.time_offset_ns() - (-41_999.985)).abs() < 1e-9),
+        "expected skew-propagated offset -41999.985 ns (dt=5000ns * 3ppm = +0.015ns)"
     );
 
     // Canonical binary wire and JSON round-trip identically across producer -> consumer boundary.
@@ -2152,6 +2154,216 @@ fn fss_091_exports_canonical_calibration_certificate_v1_and_enforces_invalidatio
     assert_eq!(
         cert_g2.sensor(cam2.as_str()).map(|s| s.intrinsics_digest()),
         Some(c2_v2.certificate_digest)
+    );
+
+    assert!(coord.check_all_terminal(&coord_binding).is_ok());
+    assert!(cal.verify_audit_chain()?.chain_verified);
+    Ok(())
+}
+
+#[test]
+fn fss_091_export_fresh_eyes_clock_skew_inverse_cov_and_asymmetric_invalidation() -> TestResult {
+    use std::collections::BTreeMap;
+
+    use fss_core::CalibrationCoverageV1;
+    use fss_reference::calibration_lifecycle::CalibrationCertificateExportRequest;
+
+    let (auth, mut tree) = open_region(
+        "region:export-fresh",
+        &[
+            RuntimeGrant::Calibrate,
+            RuntimeGrant::RepairPrepare,
+            RuntimeGrant::RepairCommit,
+            RuntimeGrant::ObserveStatus,
+        ],
+    )?;
+    let mut leases = LeaseRegistry::new();
+    let mut coord = EffectCoordinator::new();
+    let coord_binding = coord.binding();
+    let mut cal = CalibrationAuthority::open("site:export-fresh", "audit:export-fresh", 128)?;
+
+    let cam1 = DeviceId::parse("dev:camera:ref")?;
+    let cam2 = DeviceId::parse("dev:camera:side")?;
+
+    let c1 = build_intrinsics("ref", "cal:ref:v1", "fw:gen:v1.0.0", 920, 1920, 1080, T_END)?;
+    let c2 = build_intrinsics(
+        "side",
+        "cal:side:v1",
+        "fw:gen:v1.0.0",
+        900,
+        1920,
+        1080,
+        T_END,
+    )?;
+    // Activate ONLY the reverse pair (ref -> side) so export must invert it and propagate lever-arm covariance!
+    let ext_rev = build_extrinsics(&c1, &c2, "cal:ext:ref2side:v1", 25.0)?;
+
+    activate_intrinsics_two_phase(
+        &mut cal,
+        &auth,
+        &mut tree,
+        &mut leases,
+        &mut coord,
+        c1.clone(),
+        "fresh-c1",
+        TimestampNs(T_START + 1_000),
+    )?;
+    activate_intrinsics_two_phase(
+        &mut cal,
+        &auth,
+        &mut tree,
+        &mut leases,
+        &mut coord,
+        c2.clone(),
+        "fresh-c2",
+        TimestampNs(T_START + 2_000),
+    )?;
+    activate_extrinsics_two_phase(
+        &mut cal,
+        &auth,
+        &mut tree,
+        &mut leases,
+        &mut coord,
+        ext_rev.clone(),
+        "fresh-ext-rev",
+        TimestampNs(T_START + 3_000),
+    )?;
+
+    // Clock sync with +50 ppm skew and 100 ppm^2 skew variance evaluated at +10 seconds!
+    let clock_side = ClockSyncEstimate {
+        reference_anchor: TimestampNs(T_START),
+        offset_ns: 10_000,
+        skew_ppm: 50,
+        residual: SyncFitResidual {
+            max_residual_ns: 100_000, // 0.1 ms baseline
+            mean_squared_error_ns2: 5_000_000_000,
+            offset_variance_ns2: 2_000_000,
+            skew_variance_ppm2: 100, // sigma = 10 ppm -> over 10s, 2-sigma = 0.2 ms
+            sample_count: 8,
+        },
+        validity: CaptureInterval::new(TimestampNs(T_START), TimestampNs(T_END))?,
+        sample_evidence: vec![TimeSyncSample::new(
+            1,
+            TimestampNs(T_START),
+            TimestampNs(T_START + 10_000),
+            50_000,
+        )?],
+        evidence_root: ContentDigest::sha256(b"clock:side:v1"),
+        generation: 1,
+    };
+    let mut clocks = BTreeMap::new();
+    clocks.insert(cam2.clone(), clock_side);
+    let coverage = CalibrationCoverageV1::new(
+        ContentDigest::sha256(b"pv:fresh"),
+        0.88,
+        ContentDigest::sha256(b"bs:fresh"),
+    )?;
+
+    let query_t = TimestampNs(T_START + 10_000_000_000); // +10s after reference_anchor
+    let cert_inv = cal.export_calibration_certificate_v1(&CalibrationCertificateExportRequest {
+        certificate_id: "cert:fresh:rev:g1".to_owned(),
+        generation: 1,
+        world_frame: "site:fresh:ref-m".to_owned(),
+        reference_camera: cam1.clone(),
+        cameras: vec![cam1.clone(), cam2.clone()],
+        clock_estimates: clocks.clone(),
+        coverage: coverage.clone(),
+        invalidators: vec![],
+        now: query_t,
+    })?;
+
+    let side_entry = cert_inv
+        .sensor(cam2.as_str())
+        .ok_or("missing inverted side sensor")?;
+    // 1. Linear clock skew propagation: 10_000 + (10s * 50 ppm) = 10_000 + 500_000 = 510_000 ns!
+    assert!(
+        (side_entry.time_offset_ns() - 510_000.0).abs() < 1e-6,
+        "expected skew-propagated offset 510000 ns, got {}",
+        side_entry.time_offset_ns()
+    );
+    // 2. Time alignment p95 includes 0.1 ms baseline + 0.2 ms 2-sigma skew drift = 0.3 ms!
+    assert!(
+        (cert_inv.residuals().time_alignment_p95_ms() - 0.3).abs() < 1e-6,
+        "expected timeAlignmentP95Ms 0.3, got {}",
+        cert_inv.residuals().time_alignment_p95_ms()
+    );
+    // 3. Lever-arm translation variance propagation on inverted extrinsics:
+    //    sum of inverted translation variances MUST strictly exceed sum of raw translation variances
+    //    because rotation variance couples through non-zero translation lever arm (~0.4 m)!
+    let raw_t_sum: f64 = ext_rev
+        .residual
+        .covariance
+        .translation_variance_umm2
+        .iter()
+        .map(|&v| v as f64 * 1e-18)
+        .sum();
+    let inv_t_sum: f64 = side_entry.uncertainty()[3..6].iter().sum();
+    let raw_r_sum: f64 = ext_rev
+        .residual
+        .covariance
+        .rotation_variance_urad2
+        .iter()
+        .map(|&v| v as f64 * 1e-12)
+        .sum();
+    if raw_r_sum > 0.0 {
+        assert!(
+            inv_t_sum > raw_t_sum,
+            "inverted translation variance sum ({inv_t_sum}) must exceed raw ({raw_t_sum}) due to lever-arm coupling"
+        );
+    }
+
+    // 4. Asymmetric invalidation: activate forward pair (side -> ref), then contradict
+    //    ONLY reverse pair (ref -> side) -> export MUST still fail closed!
+    let ext_fwd = build_extrinsics(&c2, &c1, "cal:ext:side2ref:v1", -25.0)?;
+    activate_extrinsics_two_phase(
+        &mut cal,
+        &auth,
+        &mut tree,
+        &mut leases,
+        &mut coord,
+        ext_fwd,
+        "fresh-ext-fwd",
+        TimestampNs(T_START + 11_000_000_000),
+    )?;
+    let bad_corr = ExtrinsicsCorrespondence::new(
+        999,
+        9999,
+        [200, 100, 2000],
+        [-500, -500, 3500],
+        (1_000_000_000, 540_000_000),
+        (50_000_000, 50_000_000),
+        TimestampNs(T_START + 12_000_000_000),
+    )?;
+    let _ = cal.apply_invalidator(
+        &auth,
+        &tree,
+        CalibrationInvalidator::ExtrinsicsContradiction {
+            source_camera: cam1.clone(),
+            target_camera: cam2.clone(),
+            correspondence: Box::new(bad_corr),
+            tolerance_upx: 500_000,
+        },
+        corr("fresh-asym-inv", auth.region())?,
+        None,
+        TimestampNs(T_START + 12_000_000_000),
+    )?;
+    let asym_res = cal.export_calibration_certificate_v1(&CalibrationCertificateExportRequest {
+        certificate_id: "cert:fresh:asym:g2".to_owned(),
+        generation: 2,
+        world_frame: "site:fresh:ref-m".to_owned(),
+        reference_camera: cam1,
+        cameras: vec![
+            DeviceId::parse("dev:camera:ref")?,
+            DeviceId::parse("dev:camera:side")?,
+        ],
+        clock_estimates: clocks,
+        coverage,
+        invalidators: vec![],
+        now: TimestampNs(T_START + 13_000_000_000),
+    });
+    assert_eq!(
+        asym_res.err().map(|e| e.error_id()),
+        Some(ERR_CAL_INVALIDATED_001)
     );
 
     assert!(coord.check_all_terminal(&coord_binding).is_ok());

@@ -3882,18 +3882,30 @@ impl CalibrationAuthority {
                 (identity, diag)
             } else {
                 let fwd_key = CameraPairKey::new(cam.clone(), req.reference_camera.clone())?;
+                let rev_key = CameraPairKey::new(req.reference_camera.clone(), cam.clone())?;
                 let has_fwd_binding = self
                     .pairs
                     .get(&fwd_key)
                     .is_some_and(|rec| !matches!(rec.state, PairExtrinsicsState::Uncalibrated));
-                let (transform, ext_cert, dir_tag) = if has_fwd_binding {
+                let rev_explicitly_invalidated = self.pairs.get(&rev_key).is_some_and(|rec| {
+                    matches!(rec.state, PairExtrinsicsState::Invalidated { .. })
+                });
+                if rev_explicitly_invalidated {
+                    return Err(CalibrationLifecycleError::CalibrationInvalidated {
+                        detail: format!(
+                            "reverse extrinsics pair {}->{} is invalidated; refusing asymmetric export",
+                            rev_key.source_camera.as_str(),
+                            rev_key.target_camera.as_str()
+                        ),
+                    });
+                }
+                let (transform, ext_cert, dir_tag, is_inverted) = if has_fwd_binding {
                     let ext = self.require_valid_extrinsics(&fwd_key, req.now)?;
-                    (ext.transform.clone(), ext, 1_u8)
+                    (ext.transform.clone(), ext, 1_u8, false)
                 } else {
-                    let rev_key = CameraPairKey::new(req.reference_camera.clone(), cam.clone())?;
                     let ext = self.require_valid_extrinsics(&rev_key, req.now)?;
                     let inv = ext.transform.inverse()?;
-                    (inv, ext, 2_u8)
+                    (inv, ext, 2_u8, true)
                 };
                 issued_max = Some(issued_max.map_or(ext_cert.validity.earliest.0, |v| {
                     v.max(ext_cert.validity.earliest.0)
@@ -3912,33 +3924,80 @@ impl CalibrationAuthority {
 
                 let r = &transform.rotation;
                 let t = &transform.translation_mm;
-                let mat = [
-                    r[0][0].to_f64(),
-                    r[0][1].to_f64(),
-                    r[0][2].to_f64(),
+                let r_f64 = [
+                    [r[0][0].to_f64(), r[0][1].to_f64(), r[0][2].to_f64()],
+                    [r[1][0].to_f64(), r[1][1].to_f64(), r[1][2].to_f64()],
+                    [r[2][0].to_f64(), r[2][1].to_f64(), r[2][2].to_f64()],
+                ];
+                let t_m = [
                     t[0].to_f64() / 1000.0,
-                    r[1][0].to_f64(),
-                    r[1][1].to_f64(),
-                    r[1][2].to_f64(),
                     t[1].to_f64() / 1000.0,
-                    r[2][0].to_f64(),
-                    r[2][1].to_f64(),
-                    r[2][2].to_f64(),
                     t[2].to_f64() / 1000.0,
+                ];
+                let mat = [
+                    r_f64[0][0],
+                    r_f64[0][1],
+                    r_f64[0][2],
+                    t_m[0],
+                    r_f64[1][0],
+                    r_f64[1][1],
+                    r_f64[1][2],
+                    t_m[1],
+                    r_f64[2][0],
+                    r_f64[2][1],
+                    r_f64[2][2],
+                    t_m[2],
                     0.0,
                     0.0,
                     0.0,
                     1.0,
                 ];
                 let cov = &ext_cert.residual.covariance;
-                let diag = vec![
+                let var_r_src = [
                     cov.rotation_variance_urad2[0] as f64 * 1e-12,
                     cov.rotation_variance_urad2[1] as f64 * 1e-12,
                     cov.rotation_variance_urad2[2] as f64 * 1e-12,
+                ];
+                let var_t_src = [
                     cov.translation_variance_umm2[0] as f64 * 1e-18,
                     cov.translation_variance_umm2[1] as f64 * 1e-18,
                     cov.translation_variance_umm2[2] as f64 * 1e-18,
                 ];
+                let diag = if is_inverted {
+                    // Propagate covariance through inverse rigid transform (R^T, -R^T t),
+                    // including first-order lever-arm coupling (t_inv x delta_theta).
+                    let mut var_r_inv = [0.0_f64; 3];
+                    let mut var_t_base = [0.0_f64; 3];
+                    for i in 0..3 {
+                        for k in 0..3 {
+                            let w = r_f64[i][k] * r_f64[i][k];
+                            var_r_inv[i] += w * var_r_src[k];
+                            var_t_base[i] += w * var_t_src[k];
+                        }
+                    }
+                    let lever = [
+                        t_m[2] * t_m[2] * var_r_inv[1] + t_m[1] * t_m[1] * var_r_inv[2],
+                        t_m[0] * t_m[0] * var_r_inv[2] + t_m[2] * t_m[2] * var_r_inv[0],
+                        t_m[1] * t_m[1] * var_r_inv[0] + t_m[0] * t_m[0] * var_r_inv[1],
+                    ];
+                    vec![
+                        var_r_inv[0],
+                        var_r_inv[1],
+                        var_r_inv[2],
+                        var_t_base[0] + lever[0],
+                        var_t_base[1] + lever[1],
+                        var_t_base[2] + lever[2],
+                    ]
+                } else {
+                    vec![
+                        var_r_src[0],
+                        var_r_src[1],
+                        var_r_src[2],
+                        var_t_src[0],
+                        var_t_src[1],
+                        var_t_src[2],
+                    ]
+                };
                 (mat, diag)
             };
 
@@ -3952,17 +4011,54 @@ impl CalibrationAuthority {
                         ),
                     });
                 }
+                let dt_ns = req
+                    .now
+                    .0
+                    .checked_sub(clock.reference_anchor.0)
+                    .ok_or_else(|| CalibrationLifecycleError::InvalidInput {
+                        detail: format!(
+                            "clock reference_anchor delta overflow for camera '{}'",
+                            cam.as_str()
+                        ),
+                    })?;
+                let skew_delta_ns =
+                    dt_ns
+                        .checked_mul(i128::from(clock.skew_ppm))
+                        .ok_or_else(|| CalibrationLifecycleError::InvalidInput {
+                            detail: format!(
+                                "clock skew propagation overflow for camera '{}'",
+                                cam.as_str()
+                            ),
+                        })? as f64
+                        / 1_000_000.0;
+                let effective_offset_ns = (clock.offset_ns as f64) + skew_delta_ns;
+                if !effective_offset_ns.is_finite() {
+                    return Err(CalibrationLifecycleError::InvalidInput {
+                        detail: format!(
+                            "non-finite effective clock offset for camera '{}'",
+                            cam.as_str()
+                        ),
+                    });
+                }
                 issued_max = Some(issued_max.map_or(clock.validity.earliest.0, |v| {
                     v.max(clock.validity.earliest.0)
                 }));
                 expires_min = Some(
                     expires_min.map_or(clock.validity.latest.0, |v| v.min(clock.validity.latest.0)),
                 );
-                max_time_align_ms =
-                    max_time_align_ms.max(clock.residual.max_residual_ns as f64 / 1_000_000.0);
+                let dt_ms = dt_ns.unsigned_abs() as f64 / 1_000_000.0;
+                let drift_2sigma_ms =
+                    2.0 * dt_ms * (clock.residual.skew_variance_ppm2 as f64).sqrt() / 1_000_000.0;
+                let clock_p95_ms =
+                    (clock.residual.max_residual_ns as f64 / 1_000_000.0) + drift_2sigma_ms;
+                max_time_align_ms = max_time_align_ms.max(clock_p95_ms);
                 ev_enc.tag(1);
+                ev_enc.i128(clock.reference_anchor.0);
+                ev_enc.i128(i128::from(clock.offset_ns));
+                ev_enc.i128(i128::from(clock.skew_ppm));
+                ev_enc.u64(clock.generation);
                 ev_enc.digest(clock.evidence_root);
-                clock.offset_ns as f64
+                effective_offset_ns
             } else if cam == &req.reference_camera {
                 ev_enc.tag(0);
                 0.0

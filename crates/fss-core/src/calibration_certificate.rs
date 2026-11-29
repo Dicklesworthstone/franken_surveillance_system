@@ -1213,9 +1213,9 @@ fn validate_identifier(
             "{field} must not have leading or trailing whitespace"
         )));
     }
-    if value.chars().any(char::is_control) {
+    if value.chars().any(is_forbidden_identifier_char) {
         return Err(CalibrationCertificateCodecError::MalformedPayload(format!(
-            "{field} must not contain control characters"
+            "{field} must not contain control or invisible/bidi formatting characters"
         )));
     }
     if forbid_latest
@@ -1229,6 +1229,17 @@ fn validate_identifier(
         )));
     }
     Ok(())
+}
+
+fn is_forbidden_identifier_char(ch: char) -> bool {
+    ch.is_control()
+        || matches!(
+            ch,
+            '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{2069}'
+                | '\u{FEFF}'
+        )
 }
 
 fn normalize_finite_f64(value: f64, field: &str) -> Result<f64, CalibrationCertificateCodecError> {
@@ -1341,7 +1352,9 @@ fn validate_and_normalize_uncertainty(
                     )));
                 }
             }
+            let mut mat = [[0.0_f64; 6]; 6];
             for r in 0..6 {
+                mat[r][r] = out[diag_idx[r]];
                 for c in (r + 1)..6 {
                     let pos = diag_idx[r] + (c - r);
                     let cov = out[pos];
@@ -1351,10 +1364,18 @@ fn validate_and_normalize_uncertainty(
                             "packed 6x6 covariance violates Cauchy-Schwarz bound at ({r},{c})"
                         )));
                     }
+                    mat[r][c] = cov;
+                    mat[c][r] = cov;
                 }
+            }
+            if !is_symmetric_6x6_psd(&mat) {
+                return Err(CalibrationCertificateCodecError::MalformedPayload(
+                    "packed 6x6 covariance matrix is not positive semidefinite".to_owned(),
+                ));
             }
         }
         36 => {
+            let mut mat = [[0.0_f64; 6]; 6];
             for i in 0..6 {
                 let diag = out[i * 6 + i];
                 if diag < 0.0 {
@@ -1362,6 +1383,7 @@ fn validate_and_normalize_uncertainty(
                         "covariance diagonal ({i},{i}) must be >= 0"
                     )));
                 }
+                mat[i][i] = diag;
             }
             for r in 0..6 {
                 for c in (r + 1)..6 {
@@ -1379,12 +1401,81 @@ fn validate_and_normalize_uncertainty(
                             "6x6 covariance violates Cauchy-Schwarz bound at ({r},{c})"
                         )));
                     }
+                    let sym = 0.5 * (a + b);
+                    mat[r][c] = sym;
+                    mat[c][r] = sym;
                 }
+            }
+            if !is_symmetric_6x6_psd(&mat) {
+                return Err(CalibrationCertificateCodecError::MalformedPayload(
+                    "6x6 covariance matrix is not positive semidefinite".to_owned(),
+                ));
             }
         }
         _ => {}
     }
     Ok(out)
+}
+
+/// Complete-diagonal-pivoting Cholesky positive-semidefinite check for symmetric 6x6 covariance.
+fn is_symmetric_6x6_psd(m: &[[f64; 6]; 6]) -> bool {
+    let mut a = *m;
+    let mut max_diag = 0.0_f64;
+    for (i, row) in a.iter().enumerate() {
+        if row[i] < 0.0 || !row[i].is_finite() {
+            return false;
+        }
+        max_diag = max_diag.max(row[i]);
+    }
+    let tol = 1e-9 * (1.0 + max_diag);
+    let residual_tol = 1e-6 * (1.0 + max_diag);
+    let mut active = [true; 6];
+    for _ in 0..6 {
+        let mut pivot_idx = None;
+        let mut pivot_val = f64::NEG_INFINITY;
+        for (i, row) in a.iter().enumerate() {
+            if active[i] && row[i] > pivot_val {
+                pivot_val = row[i];
+                pivot_idx = Some(i);
+            }
+        }
+        let Some(p) = pivot_idx else {
+            break;
+        };
+        if !pivot_val.is_finite() || pivot_val < -tol {
+            return false;
+        }
+        if pivot_val <= tol {
+            for i in 0..6 {
+                if !active[i] {
+                    continue;
+                }
+                if !a[i][i].is_finite() || a[i][i] < -tol {
+                    return false;
+                }
+                for j in 0..6 {
+                    if active[j] && (!a[i][j].is_finite() || a[i][j].abs() > residual_tol) {
+                        return false;
+                    }
+                }
+            }
+            break;
+        }
+        active[p] = false;
+        for i in 0..6 {
+            if !active[i] {
+                continue;
+            }
+            let factor = a[i][p] / pivot_val;
+            for j in 0..6 {
+                if !active[j] {
+                    continue;
+                }
+                a[i][j] -= factor * a[p][j];
+            }
+        }
+    }
+    true
 }
 
 fn parse_sensor_entry(

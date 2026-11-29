@@ -830,3 +830,181 @@ fn calibration_certificate_v1_deterministic_property_sweep_across_32_multi_senso
 
     Ok(())
 }
+
+#[test]
+fn calibration_certificate_v1_fresh_eyes_psd_unicode_capacity_and_schema_parity_regressions()
+-> TestResult {
+    // 1. Indefinite 6x6 covariance that satisfies EVERY pairwise Cauchy-Schwarz bound
+    //    ([[1, 0.8, 0.8], [0.8, 1, -0.8], [0.8, -0.8, 1]] has eigenvalue -0.6) MUST fail
+    //    for BOTH full 36-element and packed 21-element encodings.
+    let mut indefinite36 = vec![0.0_f64; 36];
+    for i in 0..6 {
+        indefinite36[i * 6 + i] = 1.0;
+    }
+    indefinite36[1] = 0.8;
+    indefinite36[6] = 0.8;
+    indefinite36[2] = 0.8;
+    indefinite36[12] = 0.8;
+    indefinite36[8] = -0.8;
+    indefinite36[13] = -0.8;
+    assert!(
+        CalibrationSensorEntryV1::new(CalibrationSensorEntryV1Params {
+            sensor_id: "sensor:indef36".to_owned(),
+            intrinsics_digest: ContentDigest::sha256(b"intr:indef36"),
+            extrinsics: identity_4x4(),
+            time_offset_ns: 0.0,
+            uncertainty: indefinite36,
+        })
+        .is_err(),
+        "non-PSD 36-element covariance must be rejected"
+    );
+
+    let mut indefinite21 = vec![0.0_f64; 21];
+    for &d in &[0_usize, 6, 11, 15, 18, 20] {
+        indefinite21[d] = 1.0;
+    }
+    indefinite21[1] = 0.8; // (0,1)
+    indefinite21[2] = 0.8; // (0,2)
+    indefinite21[7] = -0.8; // (1,2)
+    assert!(
+        CalibrationSensorEntryV1::new(CalibrationSensorEntryV1Params {
+            sensor_id: "sensor:indef21".to_owned(),
+            intrinsics_digest: ContentDigest::sha256(b"intr:indef21"),
+            extrinsics: identity_4x4(),
+            time_offset_ns: 0.0,
+            uncertainty: indefinite21,
+        })
+        .is_err(),
+        "non-PSD packed 21-element covariance must be rejected"
+    );
+
+    // 2. Valid rank-1 PSD covariance v*v^T MUST be accepted.
+    let v = [0.2_f64, -0.3, 0.0, 0.5, 0.0, 0.1];
+    let mut rank1_36 = vec![0.0_f64; 36];
+    for r in 0..6 {
+        for c in 0..6 {
+            rank1_36[r * 6 + c] = v[r] * v[c];
+        }
+    }
+    assert!(
+        CalibrationSensorEntryV1::new(CalibrationSensorEntryV1Params {
+            sensor_id: "sensor:rank1".to_owned(),
+            intrinsics_digest: ContentDigest::sha256(b"intr:rank1"),
+            extrinsics: identity_4x4(),
+            time_offset_ns: 0.0,
+            uncertainty: rank1_36,
+        })
+        .is_ok()
+    );
+
+    // 3. Invisible/bidi Trojan-Source Unicode chars refused across all identifier fields.
+    for bad in ["cam\u{200B}1", "cam\u{202E}1", "cam\u{FEFF}1"] {
+        assert!(
+            CalibrationSensorEntryV1::new(CalibrationSensorEntryV1Params {
+                sensor_id: bad.to_owned(),
+                intrinsics_digest: ContentDigest::sha256(b"intr:bidi"),
+                extrinsics: identity_4x4(),
+                time_offset_ns: 0.0,
+                uncertainty: vec![1e-6; 6],
+            })
+            .is_err()
+        );
+        assert!(CalibrationValidityV1::new(100, 200, vec![bad.to_owned()]).is_err());
+    }
+
+    // 4. Maximal bounded 128-sensor 36-element covariance certificate fits in MAX_CALIBRATION_CERT_WIRE_BYTES.
+    let mut max_sensors = Vec::with_capacity(MAX_CALIBRATION_CERT_SENSORS);
+    let mut diag36 = vec![0.0_f64; 36];
+    for i in 0..6 {
+        diag36[i * 6 + i] = 1e-5;
+    }
+    for idx in 0..MAX_CALIBRATION_CERT_SENSORS {
+        max_sensors.push(CalibrationSensorEntryV1::new(
+            CalibrationSensorEntryV1Params {
+                sensor_id: format!("sensor:max:{idx:03}:{}", "x".repeat(64)),
+                intrinsics_digest: ContentDigest::sha256(format!("intr:max:{idx}").as_bytes()),
+                extrinsics: identity_4x4(),
+                time_offset_ns: idx as f64,
+                uncertainty: diag36.clone(),
+            },
+        )?);
+    }
+    let max_cert = CalibrationCertificateV1::new(CalibrationCertificateV1Params {
+        certificate_id: "cert:max-128:g1".to_owned(),
+        generation: 1,
+        world_frame: "site:max-128".to_owned(),
+        sensors: max_sensors,
+        coverage: CalibrationCoverageV1::new(
+            ContentDigest::sha256(b"pv-max"),
+            0.99,
+            ContentDigest::sha256(b"bs-max"),
+        )?,
+        residuals: CalibrationResidualsV1::new(0.1, 0.2, 0.5)?,
+        validity: CalibrationValidityV1::new(1_000, 2_000, vec!["camera_moved".to_owned()])?,
+        evidence_root: ContentDigest::sha256(b"ev-max"),
+    })?;
+    let max_wire = max_cert.to_canonical_bytes()?;
+    assert!(max_wire.len() <= MAX_CALIBRATION_CERT_WIRE_BYTES);
+    assert_eq!(
+        CalibrationCertificateV1::from_canonical_bytes(&max_wire)?,
+        max_cert
+    );
+
+    // 5. Direct property-set parity check against schemas/calibration_certificate.v1.json.
+    let schema_doc = fss_core::json_input::parse(include_str!(
+        "../../../schemas/calibration_certificate.v1.json"
+    ))
+    .map_err(|e| e.to_string())?;
+    let cert = reference_cert("cert:schema-parity:g1", 1)?;
+    let emitted =
+        fss_core::json_input::parse(&cert.to_canonical_json()).map_err(|e| e.to_string())?;
+    let schema_obj = schema_doc.object().ok_or("schema root object")?;
+    let emitted_obj = emitted.object().ok_or("emitted root object")?;
+    let schema_props = schema_obj
+        .get("properties")
+        .and_then(|v| v.object())
+        .ok_or("schema root properties")?;
+    assert_eq!(
+        emitted_obj.keys().collect::<Vec<_>>(),
+        schema_props.keys().collect::<Vec<_>>(),
+        "emitted root JSON keys must match schemas/calibration_certificate.v1.json 1:1"
+    );
+    for nested in ["coverage", "residuals", "validity"] {
+        let s_nested = schema_props
+            .get(nested)
+            .and_then(|v| v.object())
+            .and_then(|o| o.get("properties"))
+            .and_then(|v| v.object())
+            .ok_or("nested schema properties")?;
+        let e_nested = emitted_obj
+            .get(nested)
+            .and_then(|v| v.object())
+            .ok_or("nested emitted object")?;
+        assert_eq!(
+            e_nested.keys().collect::<Vec<_>>(),
+            s_nested.keys().collect::<Vec<_>>(),
+            "nested '{nested}' keys must match schema 1:1"
+        );
+    }
+    let s_sensor = schema_props
+        .get("sensors")
+        .and_then(|v| v.object())
+        .and_then(|o| o.get("items"))
+        .and_then(|v| v.object())
+        .and_then(|o| o.get("properties"))
+        .and_then(|v| v.object())
+        .ok_or("sensor item schema properties")?;
+    let e_sensor = emitted_obj
+        .get("sensors")
+        .and_then(|v| v.array())
+        .and_then(|a| a.first())
+        .and_then(|v| v.object())
+        .ok_or("emitted sensor[0] object")?;
+    assert_eq!(
+        e_sensor.keys().collect::<Vec<_>>(),
+        s_sensor.keys().collect::<Vec<_>>(),
+        "sensors[0] keys must match schema 1:1"
+    );
+
+    Ok(())
+}
