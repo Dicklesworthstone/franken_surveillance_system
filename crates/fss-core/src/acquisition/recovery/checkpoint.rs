@@ -527,7 +527,8 @@ fn decode_session(bytes: &[u8]) -> Result<AcquisitionSession, ContractError> {
     if count == 0 || count > MAX_HISTORY_LEN {
         return Err(ContractError::NonCanonicalOrdering);
     }
-    let mut history = Vec::with_capacity(count);
+    // Each AcquisitionTransitionRecord encodes at least 4 text headers (32B) + timestamp (16B) + digest (33B) > 64 bytes.
+    let mut history = Vec::with_capacity(count.min(decoder.remaining() / 64));
     for _ in 0..count {
         history.push(AcquisitionTransitionRecord::decode_canonical(&mut decoder)?);
     }

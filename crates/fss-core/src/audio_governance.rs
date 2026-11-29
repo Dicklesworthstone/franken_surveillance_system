@@ -1534,7 +1534,8 @@ impl AudioGovernanceCheckpoint {
             return Err(AudioGovernanceError::CorruptCheckpoint);
         }
         let mut seen_keys = std::collections::BTreeSet::new();
-        let mut idempotency_entries = Vec::with_capacity(count);
+        // Each entry encodes u64 (8) + u8 (1) + digest (33) + digest (33) = 75 wire bytes.
+        let mut idempotency_entries = Vec::with_capacity(count.min(dec.remaining() / 75));
         for _ in 0..count {
             let key = dec
                 .u64()

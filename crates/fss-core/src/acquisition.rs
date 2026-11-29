@@ -1784,7 +1784,8 @@ impl CanonicalDecode for DegradationEvidence {
         if dim_count > MAX_LOST_DIMENSIONS {
             return Err(ContractError::NonCanonicalOrdering);
         }
-        let mut lost_dimensions = Vec::with_capacity(dim_count);
+        // Each text field encodes at least an 8-byte canonical length prefix.
+        let mut lost_dimensions = Vec::with_capacity(dim_count.min(decoder.remaining() / 8));
         for _ in 0..dim_count {
             lost_dimensions.push(decoder.text()?.to_string());
         }
@@ -1792,7 +1793,8 @@ impl CanonicalDecode for DegradationEvidence {
         if claim_count > MAX_INVALIDATED_CLAIMS {
             return Err(ContractError::NonCanonicalOrdering);
         }
-        let mut invalidated_negative_claims = Vec::with_capacity(claim_count);
+        let mut invalidated_negative_claims =
+            Vec::with_capacity(claim_count.min(decoder.remaining() / 8));
         for _ in 0..claim_count {
             invalidated_negative_claims.push(decoder.text()?.to_string());
         }
@@ -2231,7 +2233,8 @@ impl CanonicalDecode for IndeterminateWitness {
         if obl_count > MAX_OBLIGATIONS {
             return Err(ContractError::NonCanonicalOrdering);
         }
-        let mut unresolved_obligations = Vec::with_capacity(obl_count);
+        // Each text field encodes at least an 8-byte canonical length prefix.
+        let mut unresolved_obligations = Vec::with_capacity(obl_count.min(decoder.remaining() / 8));
         for _ in 0..obl_count {
             unresolved_obligations.push(decoder.text()?.to_string());
         }

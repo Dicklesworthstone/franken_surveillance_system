@@ -2499,10 +2499,16 @@ impl EventHypothesis {
             None
         };
 
-        let zone_count = decoder.u64().map_err(|_| EventDecodeError::Truncated {
+        let zone_count_raw = decoder.u64().map_err(|_| EventDecodeError::Truncated {
             expected_min: 8,
             actual: 0,
-        })? as usize;
+        })?;
+        let zone_count =
+            usize::try_from(zone_count_raw).map_err(|_| EventDecodeError::OverLimitLength {
+                field: "zoneIds",
+                limit: MAX_ZONES_COUNT,
+                actual: usize::MAX,
+            })?;
         if zone_count > MAX_ZONES_COUNT {
             return Err(EventDecodeError::OverLimitLength {
                 field: "zoneIds",
@@ -2510,7 +2516,7 @@ impl EventHypothesis {
                 actual: zone_count,
             });
         }
-        let mut zone_ids = Vec::with_capacity(zone_count);
+        let mut zone_ids = Vec::with_capacity(zone_count.min(decoder.remaining() / 8));
         for _ in 0..zone_count {
             let zone = decoder.text().map_err(|_| EventDecodeError::Truncated {
                 expected_min: 1,
@@ -2526,10 +2532,16 @@ impl EventHypothesis {
             zone_ids.push(zone.to_string());
         }
 
-        let track_count = decoder.u64().map_err(|_| EventDecodeError::Truncated {
+        let track_count_raw = decoder.u64().map_err(|_| EventDecodeError::Truncated {
             expected_min: 8,
             actual: 0,
-        })? as usize;
+        })?;
+        let track_count =
+            usize::try_from(track_count_raw).map_err(|_| EventDecodeError::OverLimitLength {
+                field: "trackIds",
+                limit: MAX_TRACKS_COUNT,
+                actual: usize::MAX,
+            })?;
         if track_count > MAX_TRACKS_COUNT {
             return Err(EventDecodeError::OverLimitLength {
                 field: "trackIds",
@@ -2537,7 +2549,7 @@ impl EventHypothesis {
                 actual: track_count,
             });
         }
-        let mut track_ids = Vec::with_capacity(track_count);
+        let mut track_ids = Vec::with_capacity(track_count.min(decoder.remaining() / 8));
         for _ in 0..track_count {
             let track = decoder.text().map_err(|_| EventDecodeError::Truncated {
                 expected_min: 1,
@@ -2578,10 +2590,16 @@ impl EventHypothesis {
             calibration_generation,
         };
 
-        let evidence_count = decoder.u64().map_err(|_| EventDecodeError::Truncated {
+        let evidence_count_raw = decoder.u64().map_err(|_| EventDecodeError::Truncated {
             expected_min: 8,
             actual: 0,
-        })? as usize;
+        })?;
+        let evidence_count =
+            usize::try_from(evidence_count_raw).map_err(|_| EventDecodeError::OverLimitLength {
+                field: "evidence",
+                limit: MAX_EVIDENCE_COUNT,
+                actual: usize::MAX,
+            })?;
         if evidence_count > MAX_EVIDENCE_COUNT {
             return Err(EventDecodeError::OverLimitLength {
                 field: "evidence",
@@ -2589,7 +2607,8 @@ impl EventHypothesis {
                 actual: evidence_count,
             });
         }
-        let mut evidence = Vec::with_capacity(evidence_count);
+        // Each EventEvidence encodes at least digest(33)+u8(1)+text(8)+bool(1)+u8(1)+bool(1)+bool(1)=46 bytes.
+        let mut evidence = Vec::with_capacity(evidence_count.min(decoder.remaining() / 46));
         for _ in 0..evidence_count {
             let digest = decoder.digest().map_err(EventDecodeError::Contract)?;
             let class =
@@ -2650,10 +2669,16 @@ impl EventHypothesis {
             });
         }
 
-        let receipt_count = decoder.u64().map_err(|_| EventDecodeError::Truncated {
+        let receipt_count_raw = decoder.u64().map_err(|_| EventDecodeError::Truncated {
             expected_min: 8,
             actual: 0,
-        })? as usize;
+        })?;
+        let receipt_count =
+            usize::try_from(receipt_count_raw).map_err(|_| EventDecodeError::OverLimitLength {
+                field: "modelReceipts",
+                limit: MAX_MODEL_RECEIPTS_COUNT,
+                actual: usize::MAX,
+            })?;
         if receipt_count > MAX_MODEL_RECEIPTS_COUNT {
             return Err(EventDecodeError::OverLimitLength {
                 field: "modelReceipts",
@@ -2661,7 +2686,8 @@ impl EventHypothesis {
                 actual: receipt_count,
             });
         }
-        let mut model_receipts = Vec::with_capacity(receipt_count);
+        // Each ContentDigest encodes as 1-byte algorithm tag + 32-byte digest = 33 bytes.
+        let mut model_receipts = Vec::with_capacity(receipt_count.min(decoder.remaining() / 33));
         for _ in 0..receipt_count {
             model_receipts.push(decoder.digest().map_err(EventDecodeError::Contract)?);
         }
@@ -4451,10 +4477,16 @@ impl EvidenceGraph {
 
         let root_digest = decoder.digest().map_err(EventDecodeError::Contract)?;
 
-        let node_count = decoder.u64().map_err(|_| EventDecodeError::Truncated {
+        let node_count_raw = decoder.u64().map_err(|_| EventDecodeError::Truncated {
             expected_min: 8,
             actual: 0,
-        })? as usize;
+        })?;
+        let node_count =
+            usize::try_from(node_count_raw).map_err(|_| EventDecodeError::OverLimitLength {
+                field: "nodes",
+                limit: MAX_NODES_COUNT,
+                actual: usize::MAX,
+            })?;
         if node_count > MAX_NODES_COUNT {
             return Err(EventDecodeError::OverLimitLength {
                 field: "nodes",
@@ -4462,7 +4494,8 @@ impl EvidenceGraph {
                 actual: node_count,
             });
         }
-        let mut nodes = Vec::with_capacity(node_count);
+        // Each EvidenceNode encodes at least digest(33)+u8(1)+text(8)+text(8)=50 bytes.
+        let mut nodes = Vec::with_capacity(node_count.min(decoder.remaining() / 50));
         for _ in 0..node_count {
             let digest = decoder.digest().map_err(EventDecodeError::Contract)?;
             let kind = EvidenceNodeKind::from_u8(decoder.u8().map_err(|_| {
@@ -4507,10 +4540,16 @@ impl EvidenceGraph {
             });
         }
 
-        let edge_count = decoder.u64().map_err(|_| EventDecodeError::Truncated {
+        let edge_count_raw = decoder.u64().map_err(|_| EventDecodeError::Truncated {
             expected_min: 8,
             actual: 0,
-        })? as usize;
+        })?;
+        let edge_count =
+            usize::try_from(edge_count_raw).map_err(|_| EventDecodeError::OverLimitLength {
+                field: "edges",
+                limit: MAX_EDGES_COUNT,
+                actual: usize::MAX,
+            })?;
         if edge_count > MAX_EDGES_COUNT {
             return Err(EventDecodeError::OverLimitLength {
                 field: "edges",
@@ -4518,7 +4557,8 @@ impl EvidenceGraph {
                 actual: edge_count,
             });
         }
-        let mut edges = Vec::with_capacity(edge_count);
+        // Each EventEvidence edge encodes at least digest(33)+u8(1)+text(8)+bool(1)+u8(1)+bool(1)+bool(1)=46 bytes.
+        let mut edges = Vec::with_capacity(edge_count.min(decoder.remaining() / 46));
         for _ in 0..edge_count {
             let digest = decoder.digest().map_err(EventDecodeError::Contract)?;
             let class =
@@ -5630,5 +5670,57 @@ mod b8eoo_tests {
             "a truncated revision must surface as the typed malformed-revision error"
         );
         Ok(())
+    }
+
+    #[test]
+    fn checked_wire_decoders_reject_u64_count_overflow_and_truncated_max_counts() {
+        let mut graph_over = CanonicalEncoder::new();
+        graph_over.text(EvidenceGraph::SCHEMA);
+        graph_over.text("graph:count-check");
+        graph_over.text("event:count-check");
+        graph_over.u64(1);
+        graph_over.digest(ContentDigest::sha256(b"root"));
+        graph_over.u64((1_u64 << 32) + 1);
+        let over_bytes = graph_over.finish();
+        let mut over_dec = CanonicalDecoder::new(&over_bytes);
+        assert!(matches!(
+            EvidenceGraph::decode_canonical_checked(&mut over_dec),
+            Err(EventDecodeError::OverLimitLength { field: "nodes", .. })
+        ));
+
+        let mut graph_trunc = CanonicalEncoder::new();
+        graph_trunc.text(EvidenceGraph::SCHEMA);
+        graph_trunc.text("graph:count-trunc");
+        graph_trunc.text("event:count-trunc");
+        graph_trunc.u64(1);
+        graph_trunc.digest(ContentDigest::sha256(b"root"));
+        graph_trunc.u64(MAX_NODES_COUNT as u64);
+        let trunc_bytes = graph_trunc.finish();
+        let mut trunc_dec = CanonicalDecoder::new(&trunc_bytes);
+        assert!(EvidenceGraph::decode_canonical_checked(&mut trunc_dec).is_err());
+
+        let mut hyp_over = CanonicalEncoder::new();
+        hyp_over.text(EventHypothesis::SCHEMA);
+        hyp_over.text("event:zone-count-over");
+        hyp_over.u64(1);
+        hyp_over.bool(false);
+        hyp_over.u8(EventState::Hypothesized.to_u8());
+        hyp_over.u8(EventKind::PerimeterBreach.to_u8());
+        let interval = CaptureInterval {
+            earliest: TimestampNs(1_000),
+            latest: TimestampNs(2_000),
+        };
+        interval.encode_canonical(&mut hyp_over);
+        hyp_over.bool(false);
+        hyp_over.u64(u64::MAX);
+        let hyp_bytes = hyp_over.finish();
+        let mut hyp_dec = CanonicalDecoder::new(&hyp_bytes);
+        assert!(matches!(
+            EventHypothesis::decode_canonical_checked(&mut hyp_dec),
+            Err(EventDecodeError::OverLimitLength {
+                field: "zoneIds",
+                ..
+            })
+        ));
     }
 }
