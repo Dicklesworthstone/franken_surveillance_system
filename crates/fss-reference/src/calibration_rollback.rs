@@ -367,7 +367,8 @@ impl CanonicalDecode for CalibrationGenerationSpec {
         if ext_len > MAX_BOUND_EXTRINSICS {
             return Err(ContractError::InvalidIdentifier);
         }
-        let mut bound_extrinsics = Vec::with_capacity(ext_len);
+        // Each BoundExtrinsicsRef encodes generation text (>=8) + digest (33) + device text (>=8) >= 49 bytes.
+        let mut bound_extrinsics = Vec::with_capacity(ext_len.min(decoder.remaining() / 49));
         for _ in 0..ext_len {
             bound_extrinsics.push(BoundExtrinsicsRef::decode_canonical(decoder)?);
         }
@@ -1302,7 +1303,8 @@ impl CanonicalDecode for CalibrationJournalEvent {
                 if n > MAX_BOUND_EXTRINSICS {
                     return Err(ContractError::InvalidIdentifier);
                 }
-                let mut cascaded_extrinsics = Vec::with_capacity(n);
+                // Each CalibrationGeneration encodes canonical text (>= 8 bytes).
+                let mut cascaded_extrinsics = Vec::with_capacity(n.min(decoder.remaining() / 8));
                 for _ in 0..n {
                     cascaded_extrinsics.push(CalibrationGeneration::decode_canonical(decoder)?);
                 }

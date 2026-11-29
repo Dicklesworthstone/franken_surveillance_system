@@ -296,7 +296,8 @@ impl BackupManifest {
         if count > limits.max_files {
             return Err(BackupError::Limit("inventory_files"));
         }
-        let mut files: Vec<BackupFile> = Vec::with_capacity(count);
+        // Each BackupFile encodes text (>=8) + u64 (8) + digest (33) = at least 49 bytes.
+        let mut files: Vec<BackupFile> = Vec::with_capacity(count.min(d.remaining() / 49));
         let mut total = 0_u64;
         for _ in 0..count {
             let path = d.text()?;

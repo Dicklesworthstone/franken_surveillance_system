@@ -447,7 +447,10 @@ fn parse_transport_ssrc(raw_transport: &str) -> Result<Option<u32>, RtspTranscri
             && k.trim().eq_ignore_ascii_case("ssrc")
         {
             let trimmed = v.trim();
-            if trimmed.is_empty() || trimmed.len() > 8 {
+            if trimmed.is_empty()
+                || trimmed.len() > 8
+                || !trimmed.bytes().all(|b| b.is_ascii_hexdigit())
+            {
                 return Err(RtspTranscriptError::Protocol("invalid_transport_ssrc"));
             }
             let parsed = u32::from_str_radix(trimmed, 16)
@@ -1545,5 +1548,16 @@ mod tests {
         assert!(!loss_receipt.absence_certifiable);
         let _ = std::fs::remove_dir_all(&dir_loss);
         Ok(())
+    }
+
+    #[test]
+    fn transport_ssrc_rejects_signed_or_non_hex_values() {
+        assert!(matches!(
+            parse_transport_ssrc("RTP/AVP/TCP;unicast;ssrc=1a2B3c4D"),
+            Ok(Some(0x1a2b_3c4d))
+        ));
+        assert!(parse_transport_ssrc("RTP/AVP/TCP;unicast;ssrc=+1234").is_err());
+        assert!(parse_transport_ssrc("RTP/AVP/TCP;unicast;ssrc=-1").is_err());
+        assert!(parse_transport_ssrc("RTP/AVP/TCP;unicast;ssrc=0x1234").is_err());
     }
 }

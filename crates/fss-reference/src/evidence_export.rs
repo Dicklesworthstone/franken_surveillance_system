@@ -264,7 +264,8 @@ impl EventExportRecord {
         if evidence_len > fss_core::MAX_EVIDENCE_COUNT {
             return Err(ExportError::Limit);
         }
-        let mut evidence = Vec::with_capacity(evidence_len);
+        // Each EvidenceSummary encodes digest(33)+u8(1)+u8(1)+bool(1)+digest(33) = 69 bytes.
+        let mut evidence = Vec::with_capacity(evidence_len.min(d.remaining() / 69));
         for _ in 0..evidence_len {
             evidence.push(EvidenceSummary {
                 digest: d.digest()?,
@@ -278,7 +279,8 @@ impl EventExportRecord {
         if model_len > fss_core::MAX_MODEL_RECEIPTS_COUNT {
             return Err(ExportError::Limit);
         }
-        let mut model_receipts = Vec::with_capacity(model_len);
+        // Each ContentDigest encodes 1-byte algorithm tag + 32-byte digest = 33 bytes.
+        let mut model_receipts = Vec::with_capacity(model_len.min(d.remaining() / 33));
         for _ in 0..model_len {
             model_receipts.push(d.digest()?);
         }

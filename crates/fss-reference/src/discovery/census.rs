@@ -138,7 +138,7 @@ impl OuiTable {
 
 fn hex_prefix(s: &str) -> Result<[u8; 3], ()> {
     let b = s.as_bytes();
-    if b.len() != 6 {
+    if b.len() != 6 || !b.iter().all(u8::is_ascii_hexdigit) {
         return Err(());
     }
     let mut out = [0u8; 3];
@@ -843,5 +843,14 @@ mod tests {
         sorted.sort_unstable();
         assert_eq!(sorted, REGISTERED_PORTS, "must be compiled ascending");
         assert!(REGISTERED_PORTS.len() <= 32);
+    }
+
+    #[test]
+    fn hex_prefix_rejects_signed_prefixes() {
+        assert_eq!(hex_prefix("80482c"), Ok([0x80, 0x48, 0x2c]));
+        assert_eq!(hex_prefix("80482C"), Ok([0x80, 0x48, 0x2c]));
+        assert_eq!(hex_prefix("+12345"), Err(()));
+        assert_eq!(hex_prefix("-12345"), Err(()));
+        assert_eq!(hex_prefix("80+82c"), Err(()));
     }
 }

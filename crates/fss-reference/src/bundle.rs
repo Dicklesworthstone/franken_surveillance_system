@@ -204,7 +204,8 @@ impl ReplayBundle {
         if directive_count > crate::MAX_DELIVERY_DIRECTIVES {
             return Err(ReplayBundleError::BoundExceeded("delivery_directives"));
         }
-        let mut directives = Vec::with_capacity(directive_count);
+        // Each DeliveryDirective encodes u64 sequence (8) + u8 mutation tag (1) = 9 bytes.
+        let mut directives = Vec::with_capacity(directive_count.min(reader.remaining() / 9));
         for _ in 0..directive_count {
             let source_sequence = reader.u64()?;
             let mutation = match reader.u8()? {
@@ -369,6 +370,10 @@ impl<'a> Reader<'a> {
         Self { bytes, offset: 0 }
     }
 
+    const fn remaining(&self) -> usize {
+        self.bytes.len().saturating_sub(self.offset)
+    }
+
     fn finish(&self) -> Result<(), ReplayBundleError> {
         if self.offset == self.bytes.len() {
             Ok(())
@@ -428,5 +433,35 @@ impl<'a> Reader<'a> {
 
     fn usize_u32(&mut self, field: &'static str) -> Result<usize, ReplayBundleError> {
         usize::try_from(self.u32()?).map_err(|_| ReplayBundleError::BoundExceeded(field))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncated_bundle_with_max_directive_count_fails_closed_with_eof() {
+        let mut body = Vec::new();
+        body.extend_from_slice(&MAGIC);
+        body.extend_from_slice(&VERSION.to_be_bytes());
+        text(&mut body, "site:test");
+        text(&mut body, "capsule:cap-01");
+        text(&mut body, "sensor:cam-01");
+        body.extend_from_slice(&1_u64.to_be_bytes()); // seed
+        body.extend_from_slice(&1_u32.to_be_bytes()); // packet_count
+        body.extend_from_slice(&64_u32.to_be_bytes()); // packet_bytes
+        body.extend_from_slice(&1_000_i128.to_be_bytes()); // start_ns
+        body.extend_from_slice(&33_000_000_u64.to_be_bytes()); // period_ns
+        body.extend_from_slice(&1_000_u64.to_be_bytes()); // uncertainty_ns
+        body.extend_from_slice(&(crate::MAX_DELIVERY_DIRECTIVES as u32).to_be_bytes());
+        // Intentionally omit all 262,144 directives (only seal the truncated body).
+        let digest = ContentDigest::sha256(&body);
+        body.extend_from_slice(&digest.bytes());
+
+        assert!(matches!(
+            ReplayBundle::from_bytes(&body),
+            Err(ReplayBundleError::UnexpectedEof)
+        ));
     }
 }
