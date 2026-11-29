@@ -658,10 +658,22 @@ impl PictureProfile for AvcPictureGroup {
                 return Err(ChunkerError::SourceOrder);
             }
             for src in nal.sources() {
-                if src.wire_range.start >= src.wire_range.end {
+                let (wire_start, valid_span) = match &src.fragment_header_range {
+                    Some(hdr) => (
+                        hdr.start,
+                        hdr.start < hdr.end
+                            && hdr.end == src.wire_range.start
+                            && src.wire_range.start <= src.wire_range.end,
+                    ),
+                    None => (
+                        src.wire_range.start,
+                        src.wire_range.start < src.wire_range.end,
+                    ),
+                };
+                if !valid_span {
                     return Err(ChunkerError::SourceOrder);
                 }
-                let start = (src.sequence, src.wire_range.start);
+                let start = (src.sequence, wire_start);
                 let end = (src.sequence, src.wire_range.end);
                 if last_source.is_some_and(|prev| start < prev) {
                     return Err(ChunkerError::SourceOrder);
@@ -760,11 +772,19 @@ impl PictureProfile for HevcPictureGroup {
                 return Err(ChunkerError::SourceOrder);
             }
             for src in nal.sources() {
-                let wire_start = src
-                    .fragment_header_range
-                    .as_ref()
-                    .map_or(src.wire_range.start, |h| h.start);
-                if src.wire_range.start >= src.wire_range.end {
+                let (wire_start, valid_span) = match &src.fragment_header_range {
+                    Some(hdr) => (
+                        hdr.start,
+                        hdr.start < hdr.end
+                            && hdr.end == src.wire_range.start
+                            && src.wire_range.start <= src.wire_range.end,
+                    ),
+                    None => (
+                        src.wire_range.start,
+                        src.wire_range.start < src.wire_range.end,
+                    ),
+                };
+                if !valid_span {
                     return Err(ChunkerError::SourceOrder);
                 }
                 let start = (src.sequence, wire_start);

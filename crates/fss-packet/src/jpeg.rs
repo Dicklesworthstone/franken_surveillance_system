@@ -446,15 +446,28 @@ impl JpegDepacketizer {
         let payload = packet.payload();
         let header = headers::parse(payload, self.limits.max_dimension)?;
         let wire = packet.payload_range().start;
+        let scan = &payload[header.payload_start..];
+        let mut new_quantizer_entry: Option<(u8, Quantizers)> = None;
         if header.offset == 0 {
             if !packet.marker() {
                 now_ns
                     .checked_add(self.limits.max_pending_age_ns)
                     .ok_or(JpegError::Limit)?;
             }
-            let quantizers = self.tables(sequence, wire, payload, &header)?;
+            if scan.is_empty() {
+                return Err(JpegError::Malformed);
+            }
+            if scan.len() > MAX_FRAME_BYTES || self.limits.max_fragment_packets == 0 {
+                return Err(JpegError::Limit);
+            }
+            let (quantizers, pending_cache) =
+                self.prepare_tables(sequence, wire, payload, &header)?;
             let (bytes, table_ranges) = headers::build(header.parameters, &quantizers.bytes)?;
-            if bytes.len() > self.limits.max_frame_bytes {
+            let total_with_scan = bytes
+                .len()
+                .checked_add(scan.len())
+                .ok_or(JpegError::Limit)?;
+            if total_with_scan > self.limits.max_frame_bytes {
                 return Err(JpegError::Limit);
             }
             let mut sources = Vec::new();
@@ -476,6 +489,15 @@ impl JpegDepacketizer {
                     });
                 }
             }
+            if pending_cache.is_some() {
+                let count = self.quantizers.len() + 1;
+                reserve(
+                    &mut self.quantizers,
+                    count,
+                    self.limits.max_cached_quantizers,
+                )?;
+            }
+            new_quantizer_entry = pending_cache;
             *discarded = discarded
                 .take()
                 .or_else(|| self.discard(JpegError::Interrupted));
@@ -502,7 +524,6 @@ impl JpegDepacketizer {
         if header.offset != frame.scan_len {
             return Err(JpegError::Malformed);
         }
-        let scan = &payload[header.payload_start..];
         if scan.is_empty() {
             return Err(JpegError::Malformed);
         }
@@ -543,6 +564,9 @@ impl JpegDepacketizer {
         frame.scan_len = scan_len;
         frame.fragments += 1;
         frame.last_sequence = sequence;
+        if let Some(entry) = new_quantizer_entry {
+            self.quantizers.push(entry);
+        }
         if !packet.marker() {
             return Ok(None);
         }
@@ -575,19 +599,22 @@ impl JpegDepacketizer {
         Ok(self.pending.take())
     }
 
-    fn tables(
-        &mut self,
+    fn prepare_tables(
+        &self,
         sequence: u64,
         wire: usize,
         payload: &[u8],
         header: &headers::Header,
-    ) -> Result<Quantizers, JpegError> {
+    ) -> Result<(Quantizers, Option<(u8, Quantizers)>), JpegError> {
         let q = header.parameters.quality;
         if q < 128 {
-            return Ok(Quantizers {
-                bytes: headers::quantizers(q),
-                source: None,
-            });
+            return Ok((
+                Quantizers {
+                    bytes: headers::quantizers(q),
+                    source: None,
+                },
+                None,
+            ));
         }
         let cached = self
             .quantizers
@@ -595,7 +622,10 @@ impl JpegDepacketizer {
             .find(|(value, _)| *value == q)
             .map(|(_, t)| t);
         let Some(start) = header.quantizers else {
-            return cached.cloned().ok_or(JpegError::MissingQuantizers);
+            return cached
+                .cloned()
+                .map(|tables| (tables, None))
+                .ok_or(JpegError::MissingQuantizers);
         };
         let bytes: [u8; 128] = payload[start..start + 128]
             .try_into()
@@ -615,16 +645,16 @@ impl JpegDepacketizer {
             if previous.bytes != bytes {
                 return Err(JpegError::QuantizerConflict);
             }
+            Ok((tables, None))
         } else if q != 255 {
             let count = self.quantizers.len() + 1;
-            reserve(
-                &mut self.quantizers,
-                count,
-                self.limits.max_cached_quantizers,
-            )?;
-            self.quantizers.push((q, tables.clone()));
+            if count > self.limits.max_cached_quantizers {
+                return Err(JpegError::Limit);
+            }
+            Ok((tables.clone(), Some((q, tables))))
+        } else {
+            Ok((tables, None))
         }
-        Ok(tables)
     }
 }
 
@@ -645,4 +675,45 @@ fn reserve<T>(values: &mut Vec<T>, needed: usize, limit: usize) -> Result<(), Jp
             .map_err(|_| JpegError::Allocation)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::PacketLimits;
+
+    #[test]
+    fn malformed_empty_scan_first_packet_does_not_poison_quantizer_cache()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let key = StreamKey {
+            ingress: 1,
+            generation: 1,
+            ssrc: 0x0102_0304,
+        };
+        let mut depack =
+            JpegDepacketizer::new(key, 26, JpegLimits::default()).map_err(|e| format!("{e:?}"))?;
+        // 12-byte RTP header (V=2, PT=26, seq=1, ts=90000, SSRC=0x01020304)
+        let mut rtp = vec![
+            0x80, 26, 0x00, 0x01, 0x00, 0x01, 0x5F, 0x90, 0x01, 0x02, 0x03, 0x04,
+        ];
+        // 8-byte RFC 2435 main JPEG header: type_spec=0, offset=0, type=0, Q=128, W=2(16px), H=2(16px)
+        rtp.extend_from_slice(&[0, 0, 0, 0, 0, 128, 2, 2]);
+        // 4-byte quantizer table header: MBZ=0, precision=0, length=128
+        rtp.extend_from_slice(&[0, 0, 0, 128]);
+        // 128 non-zero quantizer bytes, followed by ZERO scan bytes (malformed).
+        rtp.extend_from_slice(&[16u8; 128]);
+
+        let packet = RtpPacket::parse(&rtp, PacketLimits::default())?;
+        let err = depack.push(key, 1, packet, 1_000);
+        assert!(matches!(
+            err,
+            Err(JpegFailure {
+                reason: JpegError::Malformed,
+                ..
+            })
+        ));
+        assert_eq!(depack.cached_quantizers(), 0);
+        assert_eq!(depack.pending_bytes(), 0);
+        Ok(())
+    }
 }
