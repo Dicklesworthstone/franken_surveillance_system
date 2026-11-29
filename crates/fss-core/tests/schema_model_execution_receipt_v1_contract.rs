@@ -775,3 +775,57 @@ fn model_execution_receipt_v1_emitted_json_validates_against_draft_2020_12_schem
     let _ = std::fs::remove_dir(&tmp_dir);
     Ok(())
 }
+
+#[test]
+fn model_execution_receipt_v1_fresh_eyes_hardening_regressions() -> TestResult {
+    // 1. outcome == Ok with a `fss-na:` sentinel as outputRoot MUST fail closed.
+    let mut fake_ok = ok_receipt_full();
+    fake_ok.output_root = Some(ModelReceiptDigest::not_applicable_sentinel(
+        "outputRoot",
+        "laundered",
+    ));
+    assert!(matches!(
+        fake_ok.validate(),
+        Err(ModelExecutionReceiptError::InconsistentOutcome(_))
+    ));
+    assert!(fake_ok.to_canonical_bytes().is_err());
+    assert!(fake_ok.to_canonical_json().is_err());
+
+    // 2. Preserved-identity compatibility MUST detect drift in batch, errorId, and cancelReason.
+    let base = ok_receipt_full();
+    let mut drifted_batch = base.clone();
+    if let Some(b) = &mut drifted_batch.batch {
+        b.size = Some(8);
+    }
+    assert_eq!(
+        drifted_batch
+            .verify_preserved_identity(&base)
+            .err()
+            .map(|e| e.error_id()),
+        Some("ERR-MODEL-GENERATION-001")
+    );
+
+    let err_base = receipt_for_outcome(ModelExecutionOutcomeV1::Error);
+    let mut err_drift = err_base.clone();
+    err_drift.error_id = Some("ERR-MODEL-UNAVAILABLE-001".to_owned());
+    assert_eq!(
+        err_drift
+            .verify_preserved_identity(&err_base)
+            .err()
+            .map(|e| e.error_id()),
+        Some("ERR-MODEL-GENERATION-001")
+    );
+
+    let cancel_base = receipt_for_outcome(ModelExecutionOutcomeV1::Cancelled);
+    let mut cancel_drift = cancel_base.clone();
+    cancel_drift.cancel_reason = Some("different_cancellation_stage".to_owned());
+    assert_eq!(
+        cancel_drift
+            .verify_preserved_identity(&cancel_base)
+            .err()
+            .map(|e| e.error_id()),
+        Some("ERR-MODEL-GENERATION-001")
+    );
+
+    Ok(())
+}

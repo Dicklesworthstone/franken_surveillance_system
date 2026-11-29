@@ -873,10 +873,19 @@ impl ModelExecutionReceiptV1 {
         // Strict seven-state outcome consistency invariants:
         match self.outcome {
             ModelExecutionOutcomeV1::Ok => {
-                if self.output_root.is_none() {
-                    return Err(ModelExecutionReceiptError::InconsistentOutcome(
-                        "outputRoot must be present when outcome is ok".to_owned(),
-                    ));
+                match &self.output_root {
+                    None => {
+                        return Err(ModelExecutionReceiptError::InconsistentOutcome(
+                            "outputRoot must be present when outcome is ok".to_owned(),
+                        ));
+                    }
+                    Some(ModelReceiptDigest::NotApplicableSentinel(_)) => {
+                        return Err(ModelExecutionReceiptError::InconsistentOutcome(
+                            "outputRoot must be an authentic content digest (not fss-na: sentinel) when outcome is ok"
+                                .to_owned(),
+                        ));
+                    }
+                    Some(ModelReceiptDigest::Content(_)) => {}
                 }
                 if self.error_id.is_some() {
                     return Err(ModelExecutionReceiptError::InconsistentOutcome(
@@ -975,6 +984,11 @@ impl ModelExecutionReceiptV1 {
                 "backend descriptor drifted".to_owned(),
             ));
         }
+        if self.batch != prior.batch {
+            return Err(ModelExecutionReceiptError::CompatibilityViolation(
+                "batch descriptor drifted".to_owned(),
+            ));
+        }
         if self.numeric_policy_digest != prior.numeric_policy_digest {
             return Err(ModelExecutionReceiptError::CompatibilityViolation(
                 "numericPolicyDigest drifted".to_owned(),
@@ -986,12 +1000,14 @@ impl ModelExecutionReceiptV1 {
             ));
         }
         if self.outcome != prior.outcome
+            || self.error_id != prior.error_id
+            || self.cancel_reason != prior.cancel_reason
             || self.output_root != prior.output_root
             || self.operator_trace_digest != prior.operator_trace_digest
             || self.decision_path_digest != prior.decision_path_digest
         {
             return Err(ModelExecutionReceiptError::CompatibilityViolation(
-                "outcome, outputRoot, operatorTraceDigest, or decisionPathDigest drifted"
+                "outcome, errorId, cancelReason, outputRoot, operatorTraceDigest, or decisionPathDigest drifted"
                     .to_owned(),
             ));
         }
@@ -1386,7 +1402,11 @@ impl CanonicalDecode for ModelExecutionReceiptV1 {
         if schema != Self::SCHEMA {
             return Err(ContractError::InvalidIdentifier);
         }
-        let job_id = decoder.text()?.to_owned();
+        let job_id_str = decoder.text()?;
+        if job_id_str.is_empty() || job_id_str.len() > MAX_MODEL_RECEIPT_JOB_ID_BYTES {
+            return Err(ContractError::InvalidIdentifier);
+        }
+        let job_id = job_id_str.to_owned();
         let root_count =
             usize::try_from(decoder.u64()?).map_err(|_| ContractError::CountBoundExceeded)?;
         if root_count == 0
@@ -1416,12 +1436,20 @@ impl CanonicalDecode for ModelExecutionReceiptV1 {
         let usage = ModelResourceCountersV1::decode_canonical(decoder)?;
         let outcome = ModelExecutionOutcomeV1::decode_canonical(decoder)?;
         let cancel_reason = if decoder.bool()? {
-            Some(decoder.text()?.to_owned())
+            let s = decoder.text()?;
+            if s.is_empty() || s.len() > MAX_MODEL_RECEIPT_LONG_STR_BYTES {
+                return Err(ContractError::InvalidIdentifier);
+            }
+            Some(s.to_owned())
         } else {
             None
         };
         let error_id = if decoder.bool()? {
-            Some(decoder.text()?.to_owned())
+            let s = decoder.text()?;
+            if s.is_empty() || s.len() > MAX_MODEL_RECEIPT_SHORT_STR_BYTES {
+                return Err(ContractError::InvalidIdentifier);
+            }
+            Some(s.to_owned())
         } else {
             None
         };
