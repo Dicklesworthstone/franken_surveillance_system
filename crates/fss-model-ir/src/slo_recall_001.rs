@@ -1142,6 +1142,28 @@ impl fmt::Display for SloRecall001Error {
 
 impl std::error::Error for SloRecall001Error {}
 
+fn lower_bound_rate_to_ppm(rate: f64) -> u32 {
+    if !rate.is_finite() || rate <= 0.0 {
+        return 0;
+    }
+    (rate.min(1.0) * f64::from(SCORE_PPM_SCALE)).floor() as u32
+}
+
+fn upper_bound_ratio_ppm(numerator: u32, denominator: u32) -> u32 {
+    if denominator == 0 {
+        return u32::MAX;
+    }
+    let scaled = u64::from(numerator) * u64::from(SCORE_PPM_SCALE);
+    u32::try_from(scaled.div_ceil(u64::from(denominator))).unwrap_or(u32::MAX)
+}
+
+fn upper_bound_checked_ratio_ppm(rate: f64, numerator: u32, denominator: u32) -> u32 {
+    if !rate.is_finite() || rate < 0.0 || rate > 1.0 {
+        return u32::MAX;
+    }
+    upper_bound_ratio_ppm(numerator, denominator)
+}
+
 /// Standalone `GATE-080` verifier for a sealed `SLO-RECALL-001` manifest.
 ///
 /// Independently verifies root digest, registry identity, pre-registered frozen threshold,
@@ -1355,7 +1377,8 @@ pub fn verify_gate_080_slo_recall_001(
         &manifest.held_out_trials,
         &manifest.fault_trials,
     )?;
-    let approx_eq_finite = |a: f64, b: f64| a.is_finite() && b.is_finite() && (a - b).abs() <= 1e-12;
+    let approx_eq_finite =
+        |a: f64, b: f64| a.is_finite() && b.is_finite() && (a - b).abs() <= 1e-12;
     if recomputed.total_held_out_clips != manifest.statistics.total_held_out_clips
         || recomputed.total_observable_threats != manifest.statistics.total_observable_threats
         || recomputed.true_positives != manifest.statistics.true_positives
@@ -1407,10 +1430,8 @@ pub fn verify_gate_080_slo_recall_001(
     }
 
     // Normative LCB95 recall bound check (enforcing BOTH exact Clopper-Pearson AND Wilson!).
-    let cp_lcb_ppm =
-        (recomputed.recall_clopper_pearson_lcb95 * f64::from(SCORE_PPM_SCALE)).floor() as u32;
-    let wilson_lcb_ppm =
-        (recomputed.recall_wilson_lcb95 * f64::from(SCORE_PPM_SCALE)).floor() as u32;
+    let cp_lcb_ppm = lower_bound_rate_to_ppm(recomputed.recall_clopper_pearson_lcb95);
+    let wilson_lcb_ppm = lower_bound_rate_to_ppm(recomputed.recall_wilson_lcb95);
     if cp_lcb_ppm < manifest.release_contract.min_recall_lcb95_ppm
         || wilson_lcb_ppm < manifest.release_contract.min_recall_lcb95_ppm
     {
@@ -1421,10 +1442,12 @@ pub fn verify_gate_080_slo_recall_001(
         });
     }
 
-    // RISK-007 cheap-stage miss-rate check.
-    let cheap_miss_rate_ppm =
-        ((u64::from(recomputed.cheap_stage_missed_threats) * u64::from(SCORE_PPM_SCALE))
-            / u64::from(recomputed.total_observable_threats.max(1))) as u32;
+    // RISK-007 cheap-stage miss-rate check (exact integer ceiling: any fractional breach above
+    // the declared ppm ceiling fails closed rather than rounding down via integer truncation).
+    let cheap_miss_rate_ppm = upper_bound_ratio_ppm(
+        recomputed.cheap_stage_missed_threats,
+        recomputed.total_observable_threats,
+    );
     if cheap_miss_rate_ppm > manifest.release_contract.max_cheap_stage_miss_rate_ppm {
         return Err(SloRecall001Error::CheapStageMissRateBreached {
             missed: recomputed.cheap_stage_missed_threats,
@@ -1438,14 +1461,17 @@ pub fn verify_gate_080_slo_recall_001(
             "zero benign clips present to guard against always-alert recall hacking",
         ));
     }
-    let benign_far_ppm =
-        (recomputed.benign_false_alert_rate * f64::from(SCORE_PPM_SCALE)).ceil() as u32;
+    let benign_far_ppm = upper_bound_checked_ratio_ppm(
+        recomputed.benign_false_alert_rate,
+        recomputed.benign_false_alerts,
+        recomputed.total_benign_clips,
+    );
     if benign_far_ppm > manifest.release_contract.max_benign_false_alert_rate_ppm {
         return Err(SloRecall001Error::TrivialAlwaysAlertGuardBreached(
             "benign false-alert rate exceeds anti-trivial-classifier specificity ceiling",
         ));
     }
-    let auprc_ppm = (recomputed.event_auprc * f64::from(SCORE_PPM_SCALE)).floor() as u32;
+    let auprc_ppm = lower_bound_rate_to_ppm(recomputed.event_auprc);
     if auprc_ppm < manifest.release_contract.min_event_auprc_ppm {
         return Err(SloRecall001Error::TrivialAlwaysAlertGuardBreached(
             "event AUPRC below anti-trivial-classifier ranking floor",
@@ -3078,5 +3104,32 @@ mod tests {
             assert!(lcb.is_finite() && lcb > 0.0 && lcb < f64::from(k) / f64::from(n));
             assert!((exact_binomial_upper_tail(k, n, lcb) - 0.05).abs() < 1e-8);
         }
+    }
+
+    #[test]
+    fn ppm_rate_helpers_fail_closed_on_non_finite_negative_and_fractional_breaches() {
+        assert_eq!(lower_bound_rate_to_ppm(f64::NAN), 0);
+        assert_eq!(lower_bound_rate_to_ppm(f64::NEG_INFINITY), 0);
+        assert_eq!(lower_bound_rate_to_ppm(f64::INFINITY), 0);
+        assert_eq!(lower_bound_rate_to_ppm(-0.25), 0);
+        assert_eq!(lower_bound_rate_to_ppm(1.5), SCORE_PPM_SCALE);
+        assert_eq!(lower_bound_rate_to_ppm(0.85), 850_000);
+
+        // Fractional miss rate 1/60 = 16_666.66... ppm must exceed a 16_666 ppm ceiling.
+        assert_eq!(upper_bound_ratio_ppm(1, 60), 16_667);
+        assert_eq!(upper_bound_ratio_ppm(3, 60), 50_000);
+        assert_eq!(upper_bound_ratio_ppm(0, 60), 0);
+        assert_eq!(upper_bound_ratio_ppm(1, 0), u32::MAX);
+
+        // Exact rational rates must not suffer floating-point ceiling over-count (7/100 == 70_000).
+        assert_eq!(upper_bound_checked_ratio_ppm(7.0 / 100.0, 7, 100), 70_000);
+        // Non-finite, negative, or >1.0 rates must fail closed to u32::MAX rather than 0.
+        assert_eq!(upper_bound_checked_ratio_ppm(f64::NAN, 0, 24), u32::MAX);
+        assert_eq!(upper_bound_checked_ratio_ppm(-0.01, 0, 24), u32::MAX);
+        assert_eq!(
+            upper_bound_checked_ratio_ppm(f64::INFINITY, 0, 24),
+            u32::MAX
+        );
+        assert_eq!(upper_bound_checked_ratio_ppm(1.01, 0, 24), u32::MAX);
     }
 }

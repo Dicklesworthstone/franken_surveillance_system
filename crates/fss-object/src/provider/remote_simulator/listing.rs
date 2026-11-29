@@ -194,12 +194,13 @@ pub(crate) fn decode_continuation_token(token: &str) -> Result<(u64, String), St
     let cursor_hex = parts
         .next()
         .ok_or_else(|| "missing continuation cursor".to_owned())?;
+    let is_lower_hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
     if epoch_hex.len() != 16
         || checksum_hex.len() != 16
         || !cursor_hex.len().is_multiple_of(2)
-        || !epoch_hex.bytes().all(|b| b.is_ascii_hexdigit())
-        || !checksum_hex.bytes().all(|b| b.is_ascii_hexdigit())
-        || !cursor_hex.bytes().all(|b| b.is_ascii_hexdigit())
+        || !epoch_hex.bytes().all(is_lower_hex)
+        || !checksum_hex.bytes().all(is_lower_hex)
+        || !cursor_hex.bytes().all(is_lower_hex)
     {
         return Err("malformed continuation token fields".to_owned());
     }
@@ -256,6 +257,28 @@ mod tests {
         assert!(decode_continuation_token(&plus_epoch).is_err());
         let plus_cursor = format!("{TOKEN_PREFIX}0000000000000001:0123456789abcdef:+1");
         assert!(decode_continuation_token(&plus_cursor).is_err());
+
+        // Uppercase hex mutations must be rejected to prevent continuation-token malleability.
+        let valid_hex = encode_continuation_token(0x0a, "obj/key-01");
+        let rest = valid_hex.strip_prefix(TOKEN_PREFIX).unwrap_or_default();
+        let parts: Vec<&str> = rest.splitn(3, ':').collect();
+        assert_eq!(parts.len(), 3);
+        let upper_epoch = format!(
+            "{TOKEN_PREFIX}{}:{}:{}",
+            parts[0].to_ascii_uppercase(),
+            parts[1],
+            parts[2]
+        );
+        assert_ne!(upper_epoch, valid_hex);
+        assert!(decode_continuation_token(&upper_epoch).is_err());
+        let upper_cursor = format!(
+            "{TOKEN_PREFIX}{}:{}:{}",
+            parts[0],
+            parts[1],
+            parts[2].to_ascii_uppercase()
+        );
+        assert_ne!(upper_cursor, valid_hex);
+        assert!(decode_continuation_token(&upper_cursor).is_err());
 
         // Oversized cursor_hex must be rejected before pre-allocating cursor bytes.
         let huge_hex = "61".repeat(MAX_KEY_BYTES + 1);

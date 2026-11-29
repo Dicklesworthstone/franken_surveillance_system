@@ -461,12 +461,29 @@ impl PrivacyExclusionVolumeMm {
     }
 
     fn contains_metres(&self, xyz_m: [f64; 3]) -> bool {
-        let mm = [
-            (xyz_m[0] * 1000.0).round() as i64,
-            (xyz_m[1] * 1000.0).round() as i64,
-            (xyz_m[2] * 1000.0).round() as i64,
-        ];
-        (0..3).all(|i| mm[i] >= self.min_xyz_mm[i] && mm[i] <= self.max_xyz_mm[i])
+        // 2^63 is the exact float value above i64::MAX; anything >= this or < i64::MIN as f64
+        // lies strictly outside any i64 bounding box and must not saturate into extreme bounds.
+        const I64_MIN_F64: f64 = -9_223_372_036_854_775_808.0;
+        const I64_MAX_EXCLUSIVE_F64: f64 = 9_223_372_036_854_775_808.0;
+
+        let mut rounded = [0.0_f64; 3];
+        for axis in 0..3 {
+            let scaled = xyz_m[axis] * 1000.0;
+            // Fail closed on any non-finite or overflowing coordinate so NaN/Inf cannot bypass
+            // an INV-054 privacy exclusion volume by saturating to 0 or an extreme endpoint.
+            if !xyz_m[axis].is_finite() || !scaled.is_finite() {
+                return true;
+            }
+            rounded[axis] = scaled.round();
+        }
+        (0..3).all(|axis| {
+            let r = rounded[axis];
+            if !(I64_MIN_F64..I64_MAX_EXCLUSIVE_F64).contains(&r) {
+                return false;
+            }
+            let mm = r as i64;
+            mm >= self.min_xyz_mm[axis] && mm <= self.max_xyz_mm[axis]
+        })
     }
 }
 
@@ -1089,4 +1106,44 @@ fn compute_lab_recon_receipt_digest(r: &LabReconstructionReceipt) -> ContentDige
     e.bool(r.grants_world_publication_authority);
     e.bool(r.certifies_coverage);
     ContentDigest::sha256(&e.finish())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn privacy_exclusion_contains_metres_fails_closed_on_non_finite_and_avoids_i64_saturation() {
+        let origin_box = PrivacyExclusionVolumeMm {
+            zone_id: "zone:neighbor-window".to_owned(),
+            min_xyz_mm: [-1_000, -1_000, -1_000],
+            max_xyz_mm: [1_000, 1_000, 1_000],
+        };
+        assert!(origin_box.contains_metres([0.5, -0.5, 1.0]));
+        assert!(!origin_box.contains_metres([1.001, 0.0, 0.0]));
+
+        // Non-finite or *1000.0 overflowing coordinates fail closed (excluded), even when other
+        // axes lie outside the box or far beyond i64::MAX.
+        assert!(origin_box.contains_metres([f64::NAN, 100.0, 100.0]));
+        assert!(origin_box.contains_metres([1e20, f64::INFINITY, 0.0]));
+        assert!(origin_box.contains_metres([0.0, f64::NEG_INFINITY, 0.0]));
+        assert!(origin_box.contains_metres([f64::MAX, 0.0, 0.0]));
+
+        // Extreme finite coordinates outside i64 range must not saturate onto i64::MAX / i64::MIN
+        // and falsely collide with extreme bounding boxes.
+        let extreme_max_box = PrivacyExclusionVolumeMm {
+            zone_id: "zone:extreme-max".to_owned(),
+            min_xyz_mm: [i64::MAX - 10, -10, -10],
+            max_xyz_mm: [i64::MAX, 10, 10],
+        };
+        assert!(!extreme_max_box.contains_metres([1e18, 0.0, 0.0]));
+        assert!(!extreme_max_box.contains_metres([9.223_372_036_854_776e15, 0.0, 0.0]));
+
+        let extreme_min_box = PrivacyExclusionVolumeMm {
+            zone_id: "zone:extreme-min".to_owned(),
+            min_xyz_mm: [i64::MIN, -10, -10],
+            max_xyz_mm: [i64::MIN + 10, 10, 10],
+        };
+        assert!(!extreme_min_box.contains_metres([-1e18, 0.0, 0.0]));
+    }
 }
