@@ -19,11 +19,17 @@ use fss_codec_jpeg_encode::{EncodeBudget, EncodeConfig, EncodeLimits, PixelForma
 use fss_codec_mjpeg::{ComponentInterpretation, DecodeBudget, DecodeLimits, decode_luma_v1};
 use fss_core::json_input::{Value, parse_mcp_reply};
 use fss_core::{
-    BudgetVector, ContentDigest, ContextAuthority, OperationId, RootAuthoritySpec, SensorId,
-    StreamId, TimestampNs,
+    AgentView, BudgetVector, ContentDigest, ContextAuthority, HydrationLevel, OperationId,
+    PrincipalId, RootAuthoritySpec, SensorId, StreamId, TimestampNs,
 };
-use fss_reference::agent_follow::snapshot_anchor_token;
+use fss_reference::agent_follow::{AnchorToken, snapshot_anchor_token};
 use fss_reference::agent_orient::{OrientLimits, read_deployment};
+use fss_reference::deployment_session::{
+    OpenSessionRequest, SESSION_LEASE_NS, open_session,
+};
+use fss_reference::deployment_session::evidence_hydration::{
+    EvidenceHydrationRequest, hydrate_event_evidence,
+};
 use fss_reference::ingest::file_adapter::{FileIngestAdapter, FileIngestRequest};
 use fss_reference::ingest::privacy_mask::{
     MASK_FILL_LUMA, PrivacyMaskPolicy, declare_mask, preview_mask,
@@ -72,11 +78,7 @@ fn authority_snapshot(root: &Path) -> Test<BTreeMap<PathBuf, Vec<u8>>> {
             for entry in fs::read_dir(&path)? {
                 stack.push(entry?.path());
             }
-        } else if meta.is_file()
-            && ["ledger", "effects", "objects", "LAYOUT"]
-                .iter()
-                .any(|p| rel.starts_with(p))
-        {
+        } else if meta.is_file() {
             out.insert(rel, fs::read(&path)?);
         }
     }
@@ -124,6 +126,12 @@ fn encode_scene_frame(frame_idx: u32) -> Test<Vec<u8>> {
     .into_bytes())
 }
 
+#[derive(Clone, Copy)]
+enum SessionClock {
+    Evidence,
+    Runtime,
+}
+
 struct E2eFixture {
     dir: PathBuf,
     root: PathBuf,
@@ -133,7 +141,7 @@ struct E2eFixture {
     policy_digest: ContentDigest,
     anchor: String,
     session_id: String,
-    descriptor_digest: String,
+    descriptor_digest: Option<String>,
 }
 
 impl Drop for E2eFixture {
@@ -143,7 +151,7 @@ impl Drop for E2eFixture {
 }
 
 impl E2eFixture {
-    fn build(tag: &str) -> Test<Self> {
+    fn build(tag: &str, clock: SessionClock) -> Test<Self> {
         let seq = SEQ.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
             "fss-hydration-e2e-{tag}-{}-{seq}",
@@ -235,47 +243,80 @@ impl E2eFixture {
         let revision_digest = retained_event.revision_digest;
         let anchor = snapshot_anchor_token(&snapshot);
 
-        // 4. Open a durable session and run H0 to discover the exact descriptor_digest.
-        let open_out = Command::new(env!("CARGO_BIN_EXE_fss"))
-            .args([
-                "session",
-                "open",
-                "--json",
-                "--root",
-                root.to_str().ok_or("utf8 root")?,
-                "--principal",
-                PRINCIPAL,
-                "--mission-text",
-                "Investigate entry_zone motion with H2/H3 hydration",
-                "--objective",
-                "Verify track trajectory and privacy-masked keyframe",
-                "--budget-tokens",
-                "100000",
-            ])
-            .output()?;
-        assert_eq!(open_out.status.code(), Some(0));
-        let open_json = parse_mcp_reply(&String::from_utf8(open_out.stdout)?)?;
-        let session_id = text(&open_json, "sessionId")?.to_owned();
+        drop(deployment);
 
-        // Compute the exact H0 descriptor digest at this anchor (using latest_evidence_time + 1h
-        // because privacy mask policies span [0, i64::MAX] in authority history).
-        let orientation = fss_reference::agent_orient::orient_deployment(
-            &snapshot,
-            &fss_reference::agent_orient::OrientRequest {
-                view: fss_core::AgentView::Brief,
-                principal: fss_core::PrincipalId::parse(PRINCIPAL)?,
-                budget_tokens: None,
-            },
-            &OrientLimits::default(),
-        )?;
-        let catalog = fss_reference::agent_event_hydration::build_event_hydration_catalog(
-            &snapshot,
-            &orientation,
-            &retained_event.event.event_id,
-            revision_digest,
-            TimestampNs(snapshot.latest_evidence_time.0 + 3_600_000_000_000),
-        )?;
-        let descriptor_digest = catalog.descriptor.descriptor_digest.to_text();
+        // 4. The success contract discovers its actual H0 descriptor through the native
+        // evidence-clock owner. Descriptor expiry comes from the real seven-day session.
+        // A separate runtime-clock fixture exercises the explicit read-only refusal below.
+        let (session_id, descriptor_digest) = match clock {
+            SessionClock::Evidence => {
+                let principal = PrincipalId::parse(PRINCIPAL)?;
+                let opened = open_session(
+                    &root,
+                    &OpenSessionRequest {
+                        mission: "Investigate entry_zone motion with H2/H3 hydration".into(),
+                        objective: "Verify track trajectory and privacy-masked keyframe".into(),
+                        principal: principal.clone(),
+                        view: AgentView::Brief,
+                        token_budget: 100_000,
+                    },
+                )?;
+                assert_eq!(
+                    opened.session.expires_at_ns - opened.session.created_at_ns,
+                    SESSION_LEASE_NS
+                );
+                let h0 = hydrate_event_evidence(
+                    &root,
+                    &EvidenceHydrationRequest {
+                        session_id: opened.session.session_id.clone(),
+                        principal,
+                        generation: opened.session.symbol_table_generation,
+                        event_id: retained_event.event.event_id.clone(),
+                        expected_revision: revision_digest,
+                        expected_anchor: AnchorToken::parse(&anchor).ok_or("fixture anchor")?,
+                        expected_descriptor: None,
+                        level: HydrationLevel::H0,
+                        budget_tokens: 5_000,
+                        continuation: None,
+                    },
+                    &|| false,
+                )?;
+                h0.response.validate_for(&h0.request, &h0.descriptor)?;
+                assert_eq!(h0.session.expires_at_ns, opened.session.expires_at_ns);
+                (
+                    h0.session.session_id.as_str().to_owned(),
+                    Some(h0.descriptor.descriptor_digest.to_text()),
+                )
+            }
+            SessionClock::Runtime => {
+                // This is the real CLI runtime owner, not a fabricated clock or descriptor.
+                let output = Command::new(env!("CARGO_BIN_EXE_fss"))
+                    .args([
+                        "session",
+                        "open",
+                        "--json",
+                        "--root",
+                        root.to_str().ok_or("utf8 root")?,
+                        "--principal",
+                        PRINCIPAL,
+                        "--mission-text",
+                        "Inspect explicit runtime-session hydration refusal",
+                        "--objective",
+                        "Withhold media when read-only session admission is unavailable",
+                        "--budget-tokens",
+                        "100000",
+                    ])
+                    .output()?;
+                assert_eq!(
+                    output.status.code(),
+                    Some(0),
+                    "runtime session open failed: {}",
+                    String::from_utf8_lossy(&output.stdout)
+                );
+                let opened = parse_mcp_reply(&String::from_utf8(output.stdout)?)?;
+                (text(&opened, "sessionId")?.to_owned(), None)
+            }
+        };
 
         Ok(Self {
             dir,
@@ -361,7 +402,8 @@ fn assert_masked_luma(jpeg_bytes: &[u8], expected_dims: [u32; 2], mask_w: usize,
 
 #[test]
 fn h2_and_h3_end_to_end_cli_mcp_and_adversarial_privacy_audit() -> Test {
-    let f = E2eFixture::build("contract")?;
+    let f = E2eFixture::build("contract", SessionClock::Evidence)?;
+    let descriptor = f.descriptor_digest.as_deref().ok_or("real H0 descriptor")?;
     let before_authority = authority_snapshot(&f.root)?;
 
     // 1. H2 structured analytic hydration over CLI on the real published watch event.
@@ -382,7 +424,7 @@ fn h2_and_h3_end_to_end_cli_mcp_and_adversarial_privacy_audit() -> Test {
             "--revision-digest",
             &f.revision_digest.to_text(),
             "--descriptor-digest",
-            &f.descriptor_digest,
+            descriptor,
             "--anchor",
             &f.anchor,
             "--level",
@@ -425,7 +467,7 @@ fn h2_and_h3_end_to_end_cli_mcp_and_adversarial_privacy_audit() -> Test {
         quote(&f.session_id),
         quote(&f.event_id),
         quote(&f.revision_digest.to_text()),
-        quote(&f.descriptor_digest),
+        quote(descriptor),
         quote(&f.anchor),
     );
     let mcp_h3 = f.call_mcp(
@@ -555,5 +597,53 @@ fn h2_and_h3_end_to_end_cli_mcp_and_adversarial_privacy_audit() -> Test {
 
     // 5. Authority tree must remain strictly unchanged (read-only invariant).
     assert_eq!(authority_snapshot(&f.root)?, before_authority);
+    Ok(())
+}
+
+#[test]
+fn runtime_cli_session_refuses_readonly_h2_h3_without_media_or_writes() -> Test {
+    let f = E2eFixture::build("runtime-refusal", SessionClock::Runtime)?;
+    assert!(f.descriptor_digest.is_none(), "no H0 descriptor is fabricated");
+    let before = authority_snapshot(&f.root)?;
+
+    // The explicit capability cannot bypass admission of a supplied runtime session.
+    let h2 = Command::new(env!("CARGO_BIN_EXE_fss"))
+        .args([
+            "query", "--json", "--target", "evidence-hydration",
+            "--root", f.root.to_str().ok_or("utf8 root")?,
+            "--principal", PRINCIPAL,
+            "--session", &f.session_id,
+            "--import-id", &f.import_id.to_text(),
+            "--level", "H2",
+            "--capability", CAP_AGENT_HYDRATE_H2,
+        ])
+        .output()?;
+    assert!(!h2.status.success(), "runtime-only session must not be admitted by the read-only path");
+    let h2_text = String::from_utf8(h2.stdout)?;
+    let h2_envelope = parse_mcp_reply(&h2_text)?;
+    assert_eq!(text(&h2_envelope, "outcome")?, "refused");
+    assert!(matches!(field(&h2_envelope, "payload")?, Value::Null));
+    assert!(h2_text.contains("runtime-only sessions"));
+    assert_eq!(authority_snapshot(&f.root)?, before);
+
+    let h3_args = format!(
+        r#"{{"target":"evidence-hydration","level":"H3","session":{},"import_id":{},"segment_indices":[0]}}"#,
+        quote(&f.session_id),
+        quote(&f.import_id.to_text()),
+    );
+    let reply = f.call_mcp(
+        &["--allow-visual-hydration", "--grant-capability", CAP_AGENT_HYDRATE_H3],
+        &h3_args,
+    )?;
+    let result = field(&reply, "result")?;
+    assert_eq!(field(result, "isError")?.boolean(), Some(true));
+    assert!(result.object().is_some_and(|fields| !fields.contains_key("structuredContent")));
+    let content = array(result, "content")?;
+    assert!(!content.is_empty());
+    for block in content {
+        assert_eq!(text(block, "type")?, "text", "refusal must contain no image block");
+    }
+    assert!(text(&content[0], "text")?.contains("runtime-only sessions"));
+    assert_eq!(authority_snapshot(&f.root)?, before);
     Ok(())
 }

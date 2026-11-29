@@ -23,13 +23,14 @@ use fss_reference::agent_orient::{OrientLimits, OrientRequest, RetainedEvent, or
 use fss_reference::retained_source::ImmutableRetainedSource;
 
 use super::budget::{HydrationBudgetReport, HydrationCostInputs, PricingProfile, compute_budget};
+use super::descriptor::{self, DescriptorScope};
 use super::h2_provenance::{
     build_failure_domains, build_import_h2, extract_event_provenance, seal_h2_receipt,
 };
 use super::render_json::render_h2_answer_json;
 use super::{
     CAP_AGENT_HYDRATE_H2, CapabilityGrantContext, HydrationError, HydrationTarget,
-    build_readonly_cx, is_valid_sha256, open_readonly_source, resolve_effective_capabilities,
+    build_readonly_cx, is_valid_sha256, open_readonly_source,
 };
 
 const DEFAULT_RETENTION_HORIZON_NS: i128 = 3_600_000_000_000;
@@ -47,7 +48,7 @@ pub struct H2HydrationRequest {
     pub expected_anchor: Option<AnchorToken>,
     /// Optional H0 descriptor digest pin.
     pub expected_descriptor: Option<ContentDigest>,
-    /// Optional existing session identity whose stored capabilities are inspected read-only.
+    /// Optional existing session admitted from its pinned journal and evidence clock.
     pub session_id: Option<SessionId>,
     /// Optional expected session symbol-table generation.
     pub session_generation: Option<u64>,
@@ -224,16 +225,17 @@ pub fn hydrate_h2(
     if cancelled() {
         return Err(HydrationError::Cancelled);
     }
-    let effective_caps = resolve_effective_capabilities(
+    if request.session_id.is_none() {
+        request
+            .capabilities
+            .require_h2(&request.capabilities.granted_capabilities)?;
+    }
+
+    let cx = build_readonly_cx(
         &request.root,
         &request.principal,
-        request.session_id.as_ref(),
-        request.session_generation,
         &request.capabilities.granted_capabilities,
     )?;
-    request.capabilities.require_h2(&effective_caps)?;
-
-    let cx = build_readonly_cx(&request.root, &request.principal, &effective_caps)?;
     let owner = open_readonly_source(&request.root, &cx, cancelled)?;
     let snapshot = owner.snapshot();
     let anchor_token = snapshot_anchor_token(snapshot);
@@ -244,6 +246,19 @@ pub fn hydrate_h2(
             "deployment anchor changed; refresh anchor before H2 hydration".into(),
         ));
     }
+
+    let descriptor = descriptor::admit(
+        &owner,
+        DescriptorScope {
+            principal: &request.principal,
+            target: &request.target,
+            expected_descriptor: request.expected_descriptor,
+            session_id: request.session_id.as_ref(),
+            session_generation: request.session_generation,
+            required_capability: CAP_AGENT_HYDRATE_H2,
+            explicit_capabilities: &request.capabilities.granted_capabilities,
+        },
+    )?;
 
     let mut answer = match &request.target {
         HydrationTarget::Event {
@@ -288,6 +303,7 @@ pub fn hydrate_h2(
     owner.revalidate().map_err(|error| {
         HydrationError::CustodyFailure(format!("final H2 custody revalidation failed: {error}"))
     })?;
+    descriptor.revalidate(&owner)?;
     let usage = owner.usage();
     let preliminary_bytes = answer.to_json().len();
     let budget = compute_budget(

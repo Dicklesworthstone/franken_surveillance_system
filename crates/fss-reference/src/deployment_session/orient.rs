@@ -242,6 +242,7 @@ pub(super) fn with_admitted_session_read_cancellable<T>(
         principal,
         session_id,
         |root, limits| DeploymentHistory::read_cancellable(root, limits, cancelled),
+        None,
         cancelled,
         observed,
         read,
@@ -267,17 +268,76 @@ pub(super) fn with_admitted_session_metadata_read<T>(
         |root, limits| {
             DeploymentHistory::read_metadata_cancellable(root, limits, budget, cancelled)
         },
+        None,
         cancelled,
         observed,
         read,
     )
 }
 
+/// Observe the authority needed for read-only session grants and event descriptor pins.
+/// All journal, pin and canonical metadata payloads consume the immutable source owner's
+/// shared allowance, admitted before I/O. A plain path selects
+/// read-only evidence-clock admission, so no runtime watermark writer can be constructed.
+pub(crate) fn observe_session_metadata(
+    root: &Path,
+    principal: &PrincipalId,
+    session_id: &SessionId,
+    budget: &crate::agent_orient::MetadataReadBudget,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<crate::retained_source::RetainedSessionObservation, DeploymentSessionError> {
+    let (mut observation, read_bytes, read_objects) = with_admitted_session_history(
+        root,
+        principal,
+        session_id,
+        |root, limits| {
+            DeploymentHistory::read_metadata_cancellable(root, limits, budget, cancelled)
+        },
+        Some(budget),
+        cancelled,
+        |_| {},
+        |read| {
+            // Ordinary orientation can describe an uncertain tail, but a hydration guard
+            // cannot discard that fresh uncertainty after its source owner has closed.
+            if read.head.ledger_tail_uncommitted || read.head.effect_tail_uncommitted {
+                return Err(DeploymentSessionError::StoreInvalid(
+                    "hydration session metadata has an uncommitted authority or effect tail".into(),
+                ));
+            }
+            // Descriptor compilation needs the complete canonical basis, not unrelated
+            // session plan/mission publications. This compiler is pure and performs no I/O.
+            let orientation = crate::agent_orient::orient_deployment(
+                read.head,
+                &OrientRequest {
+                    view: AgentView::Brief,
+                    principal: principal.clone(),
+                    budget_tokens: None,
+                },
+                &OrientLimits::default(),
+            )?;
+            Ok(crate::retained_source::RetainedSessionObservation {
+                session: read.session.clone(),
+                workspace_revision: read.revision.digest(),
+                journal_root: read.store.root(),
+                pinned_root: read.pinned_root,
+                orientation,
+                anchor_moved: read.anchor_moved,
+                journal_read_usage: crate::retained_source::RetainedReadUsage::default(),
+            })
+        },
+    )?;
+    observation.journal_read_usage =
+        crate::retained_source::RetainedReadUsage { read_bytes, read_objects };
+    Ok(observation)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn with_admitted_session_history<T>(
     root: impl SessionRoot,
     principal: &PrincipalId,
     session_id: &SessionId,
     history: impl FnOnce(&Path, &OrientLimits) -> Result<DeploymentHistory, DeploymentReadError>,
+    session_budget: Option<&crate::agent_orient::MetadataReadBudget>,
     cancelled: &dyn Fn() -> bool,
     observed: impl FnOnce(&DeploymentSnapshot),
     read: impl FnOnce(&AdmittedSessionRead<'_>) -> Result<T, DeploymentSessionError>,
@@ -288,6 +348,24 @@ fn with_admitted_session_history<T>(
         } else {
             Ok(())
         }
+    };
+    // The immutable retained-source adapter shares its actual remaining allowance with
+    // every journal/pin read. Existing native session callers keep their established
+    // accounting; none receive a fresh allowance through this optional adapter.
+    let read_session_file = |path: &Path, maximum: usize| -> io::Result<Option<Vec<u8>>> {
+        let Some(budget) = session_budget else {
+            return read_bounded(path, maximum);
+        };
+        let result = (|| {
+            let allowance = budget.allowance(maximum)?;
+            let bytes = read_bounded(path, allowance)?;
+            budget.charge(bytes.as_ref().map_or(0, Vec::len))?;
+            Ok(bytes)
+        })();
+        if result.is_err() {
+            budget.fail();
+        }
+        result
     };
     checkpoint()?;
     let context = root.session_context();
@@ -317,7 +395,7 @@ fn with_admitted_session_history<T>(
     ensure_agent_writable(&root)?;
     checkpoint()?;
     let pin_path = directory.join(SESSION_ROOT_PIN_FILE);
-    let mut pin_bytes = read_bounded(&pin_path, MAX_PIN_BYTES)
+    let mut pin_bytes = read_session_file(&pin_path, MAX_PIN_BYTES)
         .map_err(|error| io_failure("session root pin", &error))?
         .ok_or_else(|| {
             DeploymentSessionError::StoreInvalid(
@@ -333,7 +411,7 @@ fn with_admitted_session_history<T>(
             DeploymentSessionError::StoreInvalid("the pinned session root is malformed".to_owned())
         })?;
     let journal_path = directory.join(SESSION_JOURNAL_FILE);
-    let mut bytes = read_bounded(&journal_path, MAX_SESSION_JOURNAL_BYTES)
+    let mut bytes = read_session_file(&journal_path, MAX_SESSION_JOURNAL_BYTES)
         .map_err(|error| io_failure("session journal", &error))?
         .ok_or_else(|| {
             DeploymentSessionError::StoreInvalid("the pinned session journal is missing".to_owned())
@@ -386,13 +464,13 @@ fn with_admitted_session_history<T>(
         checkpoint()?;
         admission_read_bytes = bytes.len() as u64 + pin_bytes.len() as u64;
         pin = journal.store.committed_root();
-        pin_bytes = read_bounded(&pin_path, MAX_PIN_BYTES)
+        pin_bytes = read_session_file(&pin_path, MAX_PIN_BYTES)
             .map_err(|error| io_failure("runtime session pin", &error))?
             .ok_or_else(|| {
                 DeploymentSessionError::StoreInvalid("session pin disappeared".into())
             })?;
         checkpoint()?;
-        bytes = read_bounded(&journal_path, MAX_SESSION_JOURNAL_BYTES)
+        bytes = read_session_file(&journal_path, MAX_SESSION_JOURNAL_BYTES)
             .map_err(|error| io_failure("runtime session journal", &error))?
             .ok_or_else(|| {
                 DeploymentSessionError::StoreInvalid("session journal disappeared".into())
@@ -493,10 +571,10 @@ fn with_admitted_session_history<T>(
         // during metadata/custody reads must still withhold the answer rather than mix prefixes.
         ensure_agent_writable(&root)?;
         checkpoint()?;
-        let verified_journal = read_bounded(&journal_path, MAX_SESSION_JOURNAL_BYTES)
+        let verified_journal = read_session_file(&journal_path, MAX_SESSION_JOURNAL_BYTES)
             .map_err(|error| io_failure("session journal verification", &error))?;
         checkpoint()?;
-        let verified_pin = read_bounded(&pin_path, MAX_PIN_BYTES)
+        let verified_pin = read_session_file(&pin_path, MAX_PIN_BYTES)
             .map_err(|error| io_failure("session root pin verification", &error))?;
         checkpoint()?;
         if verified_journal.as_deref() != Some(bytes.as_slice())

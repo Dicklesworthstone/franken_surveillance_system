@@ -30,15 +30,16 @@ use fss_reference::retained_source::native::{NativeFrameProvenance, NativeRetain
 use fss_reference::ingest::recorded_decode::RecordedDecodeError;
 
 use super::budget::{HydrationBudgetReport, HydrationCostInputs, PricingProfile, compute_budget};
+use super::descriptor::{self, DescriptorScope};
 use super::h3_media::{
     crop_rgb_and_mask, decode_segment_rgb, downscale_rgb_masked, resolve_h3_target,
     seal_h3_frame_receipt,
 };
 use super::render_json::{render_h3_answer_json, render_h3_frame_receipt_json};
 use super::{
-    CapabilityGrantContext, CropBox, DEFAULT_H3_JPEG_QUALITY, H3_RECEIPT_DOMAIN, H3Limits,
-    HydrationError, HydrationTarget, build_readonly_cx, encode_base64, open_readonly_source,
-    resolve_effective_capabilities,
+    CAP_AGENT_HYDRATE_H3, CapabilityGrantContext, CropBox, DEFAULT_H3_JPEG_QUALITY,
+    H3_RECEIPT_DOMAIN, H3Limits, HydrationError, HydrationTarget, build_readonly_cx,
+    encode_base64, open_readonly_source,
 };
 
 /// Explicit request for H3 privacy-masked visual keyframe/crop hydration.
@@ -184,14 +185,11 @@ pub fn hydrate_h3(
                 .to_owned(),
         ));
     }
-    let effective_caps = resolve_effective_capabilities(
-        &request.root,
-        &request.principal,
-        request.session_id.as_ref(),
-        request.session_generation,
-        &request.capabilities.granted_capabilities,
-    )?;
-    request.capabilities.require_h3(&effective_caps)?;
+    // A session grant is considered only after native session admission below. Without
+    // a session, missing explicit capability refuses before the deployment is opened.
+    if request.session_id.is_none() {
+        request.capabilities.require_h3(&request.capabilities.granted_capabilities)?;
+    }
 
     request.limits.validate()?;
     let quality = if request.jpeg_quality == 0 {
@@ -220,7 +218,8 @@ pub fn hydrate_h3(
         }
     }
 
-    let cx = build_readonly_cx(&request.root, &request.principal, &effective_caps)?;
+    let cx = build_readonly_cx(&request.root, &request.principal,
+        &request.capabilities.granted_capabilities)?;
     let owner = open_readonly_source(&request.root, &cx, cancelled)?;
     let snapshot = owner.snapshot();
     let anchor_token = snapshot_anchor_token(snapshot);
@@ -231,6 +230,16 @@ pub fn hydrate_h3(
             "deployment anchor changed; refresh anchor before H3 hydration".into(),
         ));
     }
+
+    let descriptor = descriptor::admit(&owner, DescriptorScope {
+        principal: &request.principal,
+        target: &request.target,
+        expected_descriptor: request.expected_descriptor,
+        session_id: request.session_id.as_ref(),
+        session_generation: request.session_generation,
+        required_capability: CAP_AGENT_HYDRATE_H3,
+        explicit_capabilities: &request.capabilities.granted_capabilities,
+    })?;
 
     let (import_id, selected_segments, target_label) = resolve_h3_target(&owner, request)?;
     if selected_segments.is_empty() || selected_segments.len() > request.limits.max_h3_frames {
@@ -243,11 +252,6 @@ pub fn hydrate_h3(
 
     let read_limits = RetainedReadLimits::default();
     let native = NativeRetainedImport::open(&owner, import_id).map_err(native_h3_error)?;
-    if native.is_some() && request.expected_descriptor.is_some() {
-        return Err(HydrationError::InvalidRequest(
-            "native H3 cannot verify an H0 descriptor pin; use the exact expected_anchor precondition".into(),
-        ));
-    }
     let retained = if native.is_none() { Some(
         RetainedFileImport::open(&owner, import_id, read_limits, &cx).map_err(|err| {
             if err.stable_id() == Some("ERR-EVIDENCE-DELETED-001") {
@@ -450,6 +454,8 @@ pub fn hydrate_h3(
     owner.revalidate().map_err(|err| {
         HydrationError::CustodyFailure(format!("final H3 custody revalidation failed: {err}"))
     })?;
+    // Session re-admission is context-only: no caller callback may run after source closure.
+    descriptor.revalidate(&owner)?;
 
     let mut agg = CanonicalEncoder::new();
     agg.text(H3_RECEIPT_DOMAIN);

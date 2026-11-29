@@ -5,6 +5,37 @@
 **Current change qualification:** each dated section below states its exact verification boundary. Native passes for one component do not qualify other changes, and prior receipts do not qualify new bytes.
 **Release authority:** repository-owned local qualification (`scripts/qualify.sh`) and retained DSR receipts, not hosted CI
 
+## H2/H3 enforce admitted sessions and actual descriptor pins — 2026-11-28
+
+The bounded analytic and visual hydration paths now admit every supplied session
+through its native read-only owner before trusting its capabilities. Admission checks
+the principal, lifetime, current read grants, workspace, journal and independent ROOT
+pin. Explicit grants cannot resurrect an inadmissible supplied session. Optional
+generation and complete current-anchor preconditions are enforced.
+
+Event descriptor pins are reconstructed by the actual H0 compiler using the admitted
+session expiry and exact retained revision. A mismatched pin refuses before selected
+provenance or media access. Import descriptor pins explicitly refuse because no native
+H0 import descriptor contract exists. Direct import hydration with explicit operator
+grants and no session remains supported.
+
+Final session observation follows source closure without another caller callback.
+It binds the full session, workspace revision, journal tip and actual retained ROOT
+pin, including changes between valid ancestor pins. Newly incomplete authority or
+effect tails withhold the answer. Journal and ROOT reads share the source owner's
+cumulative allowance, checked before I/O, with failed owners permanently invalidated.
+
+**Verification boundary:** 17 focused regressions are authored and independently
+source/API reviewed. The CLI/MCP contract uses a real evidence-clock session and H0
+delivery, with a separate runtime-session refusal/no-write case. Native compilation,
+test execution and pinned formatting remain unverified after execution-host resource
+failures. Runtime-only sessions that this read-only evidence-clock owner cannot admit
+refuse explicitly. This validates preconditions for the separate bounded H2/H3 profile;
+native descriptor expansion, durable disclosure receipts, lifetime session-token
+charging and full runtime-session integration remain open. See
+[hydration descriptor binding](docs/HYDRATION_DESCRIPTOR_BINDING.md). This advances
+`fss-x4a.5.34` and `fss-x4a.30.3.28` / INV-086 without closing those broad beads.
+
 ## Native hydration refuses deleted logical frame members — 2026-11-28
 
 Native visual hydration now checks the selected FSMC member's encoded-frame
@@ -144,8 +175,8 @@ repository contracts and corruption/lifecycle cases. The recovered source patch 
 reviewed through GitHub, but native formatting, Cargo and integration could not be
 rerun. Pinned builds were SIGKILLed in unchanged asupersync before changed native APIs.
 See [catalog observation](docs/CATALOG_CUSTODY_OBSERVATION.md) for exact scope and
-[continuation notes](docs/SESSION_CONTINUATION_2026-11-28.md) for the unpublished
-streaming scrubber and native H3 work. Those larger features are not claimed as landed.
+[continuation notes](docs/SESSION_CONTINUATION_2026-11-28.md) for the outage history
+and subsequent recovery of the streaming scrubber and native H3 work documented above.
 
 ## Snapshot controls verify exact retained source — 2026-11-28
 

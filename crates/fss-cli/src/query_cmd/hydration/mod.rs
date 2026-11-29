@@ -9,19 +9,13 @@
 
 use std::collections::BTreeSet;
 use std::fmt;
-use std::fs;
 use std::path::Path;
 
 use fss_core::{
     BudgetVector, ContentDigest, ContextAuthority, DigestAlgorithm, EventId, OperationId,
-    PrincipalId, RootAuthoritySpec, SessionId,
+    PrincipalId, RootAuthoritySpec,
 };
 use fss_reference::agent_orient::OrientLimits;
-use fss_reference::agent_session::checkpoint::journal::{
-    DurableSessionLimits, inspect_session_bytes,
-};
-use fss_reference::agent_session::work_claims::WorkClaimLimits;
-use fss_reference::deployment_session::{SESSION_JOURNAL_FILE, SESSIONS_RELPATH};
 use fss_reference::retained_source::{ImmutableRetainedReadLimits, ImmutableRetainedSource};
 use fss_reference::{ADP_REPLAY_ROW_ID, ReplayCx};
 
@@ -31,6 +25,7 @@ use crate::json_output::object;
 mod base64;
 /// Payload-proportional token, byte, and storage-operation budget pricing for H0..=H3.
 pub mod budget;
+mod descriptor;
 mod envelope;
 /// H2 structured analytic hydration (tracks, model receipts, failure-domain clusters, graph).
 pub mod h2;
@@ -346,54 +341,6 @@ impl fmt::Display for HydrationError {
 }
 
 impl std::error::Error for HydrationError {}
-
-/// Resolves effective capabilities by merging explicit operator grants with optional retained
-/// session capabilities verified read-only from `<root>/agent/sessions/journal.fssj`.
-pub(crate) fn resolve_effective_capabilities(
-    root: &Path,
-    principal: &PrincipalId,
-    session_id: Option<&SessionId>,
-    expected_generation: Option<u64>,
-    explicit: &BTreeSet<String>,
-) -> Result<BTreeSet<String>, HydrationError> {
-    let mut effective = explicit.clone();
-    if let Some(session_id) = session_id {
-        let journal_path = root.join(SESSIONS_RELPATH).join(SESSION_JOURNAL_FILE);
-        let bytes = fs::read(&journal_path).map_err(|_| {
-            HydrationError::CustodyFailure(
-                "retained session journal is unavailable for capability resolution".into(),
-            )
-        })?;
-        let state = inspect_session_bytes(
-            &bytes,
-            DurableSessionLimits::default(),
-            WorkClaimLimits::default(),
-        )
-        .map_err(|_| {
-            HydrationError::CustodyFailure("retained session journal failed verification".into())
-        })?;
-        let entry = state
-            .sessions
-            .iter()
-            .find(|entry| {
-                entry.session.session_id == *session_id && entry.session.principal_id == *principal
-            })
-            .ok_or_else(|| {
-                HydrationError::CapabilityDenied(
-                    "session is unknown or not owned by the requesting principal".into(),
-                )
-            })?;
-        if let Some(generation) = expected_generation
-            && entry.session.symbol_table_generation != generation
-        {
-            return Err(HydrationError::AnchorMismatch(
-                "session symbol_table_generation mismatch".into(),
-            ));
-        }
-        effective.extend(entry.session.capabilities.iter().cloned());
-    }
-    Ok(effective)
-}
 
 /// Builds a bounded read-only `ReplayCx` over `root`.
 pub(crate) fn build_readonly_cx(

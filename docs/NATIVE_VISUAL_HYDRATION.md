@@ -32,6 +32,15 @@ published H0 descriptor contract, and neither its chunk digest nor a source revi
 can substitute for one. Native event-to-source discovery is not added here; event
 targets retain the existing capsule/file-import resolver.
 
+Every supplied session must pass native read-only admission, including its current
+grants, lifetime, workspace and complete anchor. A runtime-only session that cannot
+be admitted in the evidence-clock domain refuses explicitly. Native import viewing
+with explicit operator grants and no session remains supported. The final session
+and ROOT-pin observation follows source closure without invoking caller callbacks.
+These checks validate projection preconditions; they do not provide native durable
+H2/H3 disclosure receipts or lifetime session-token charging. See
+[session and descriptor binding](HYDRATION_DESCRIPTOR_BINDING.md) for exact scope.
+
 ## Source and privacy checks
 
 A native source must close over all of the following:

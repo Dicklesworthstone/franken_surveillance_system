@@ -60,6 +60,28 @@ pub struct RetainedReadUsage {
     pub read_objects: u64,
 }
 
+/// Exact existing-session authority for read-only grants and event descriptor preconditions.
+/// Canonical deployment, session-journal and root-pin payloads share the source owner's
+/// cumulative allowance, including both admission and final verification reads.
+/// This internal-basis projection does not replace the protected session-orientation response.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RetainedSessionObservation {
+    /// Unchanged admitted session, including principal, generation, expiry and exact anchor.
+    pub session: fss_core::AgentSession,
+    /// Exact immutable workspace revision admitted alongside the session.
+    pub workspace_revision: ContentDigest,
+    /// Verified current session-journal root.
+    pub journal_root: ContentDigest,
+    /// Independently pinned ROOT value, including an admitted ancestor of the journal tip.
+    pub pinned_root: ContentDigest,
+    /// Pure deployment basis used by the native H0 descriptor compiler.
+    pub orientation: crate::agent_orient::DeploymentOrientation,
+    /// Whether the admitted workspace has moved relative to the current complete anchor.
+    pub anchor_moved: bool,
+    /// Session-journal and root-pin portion of the owner's already charged payload I/O.
+    pub journal_read_usage: RetainedReadUsage,
+}
+
 /// Borrowed committed authority. No journal handle or mutation method escapes this facade.
 #[derive(Clone, Copy, Debug)]
 pub struct RetainedLedger<'a> {
@@ -385,6 +407,42 @@ impl<'a> ImmutableRetainedSource<'a> {
             ));
         }
         Ok(())
+    }
+
+    /// Observe an existing session through metadata-only native admission without writing.
+    ///
+    /// Canonical deployment, session-journal and root-pin payloads share this owner's
+    /// non-replenishing byte/object allowance. The existing session lock covers admission
+    /// and final journal verification, but does not escape this method.
+    /// Only this retained context's cancellation state is consulted: no caller callback runs,
+    /// so this observation can follow final source-custody revalidation without reopening it.
+    /// Evidence-clock admission refuses sessions that cannot be reconstructed in that domain.
+    pub fn observe_session_metadata(
+        &self,
+        principal: &fss_core::PrincipalId,
+        session_id: &fss_core::SessionId,
+    ) -> Result<RetainedSessionObservation, crate::deployment_session::DeploymentSessionError> {
+        use crate::deployment_session::{DeploymentSessionError, SessionTimeError};
+        if self.cx.checkpoint(STAGE).is_err() {
+            self.budget.fail();
+            return Err(SessionTimeError::Cancelled.into());
+        }
+        self.budget.ensure_valid().map_err(|_| {
+            DeploymentSessionError::StoreInvalid(
+                "immutable retained read allowance is no longer usable".to_owned(),
+            )
+        })?;
+        let observed = crate::deployment_session::orient::observe_session_metadata(
+            &self.root,
+            principal,
+            session_id,
+            &self.budget,
+            &|| self.cx.checkpoint(STAGE).is_err(),
+        );
+        if observed.is_err() {
+            self.budget.fail();
+        }
+        observed
     }
 
     /// Aggregate successful payload bytes and attempted payload reads.
