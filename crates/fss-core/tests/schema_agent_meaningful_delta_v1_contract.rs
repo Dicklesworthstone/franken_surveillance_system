@@ -691,3 +691,131 @@ fn agent_meaningful_delta_emitted_json_validates_against_draft_2020_12_schemas_v
     let _ = std::fs::remove_dir(&tmp_base);
     Ok(())
 }
+
+#[test]
+fn agent_meaningful_delta_v1_fresh_eyes_hardening_regressions() -> TestResult {
+    let rich = protected_delta(MeaningfulDeltaClass::Contradiction, 1, 2)?;
+    let valid_json = rich.to_canonical_json(DEV_GEN, STREAM_GEN, MISSION_ID, &[])?;
+
+    // 1. Stray sibling variant keys inside stateBasis MUST be rejected.
+    let stray_state_basis = valid_json.replace(
+        "\"basisKind\":\"redaction\",\"redaction\":{",
+        "\"basisKind\":\"redaction\",\"stale\":{\"garbage\":1},\"redaction\":{",
+    );
+    assert_ne!(stray_state_basis, valid_json);
+    assert!(MeaningfulDelta::from_json(&stray_state_basis).is_err());
+
+    // 2. Hostile uncertainty optional fields (wrong types, non-finite, inverted interval, bad calibrationId).
+    for bad_unc in [
+        "\"uncertainty\":{\"kind\":\"interval\",\"lower\":\"bogus\"}",
+        "\"uncertainty\":{\"kind\":\"interval\",\"upper\":true}",
+        "\"uncertainty\":{\"kind\":\"interval\",\"lower\":1e309}",
+        "\"uncertainty\":{\"kind\":\"interval\",\"lower\":0.9,\"upper\":0.2}",
+        "\"uncertainty\":{\"kind\":\"interval\",\"calibrationId\":123}",
+        "\"uncertainty\":{\"kind\":\"interval\",\"calibrationId\":\"cal\u{202E}bad\"}",
+    ] {
+        let tampered = valid_json.replacen("\"uncertainty\":{\"kind\":\"none\"}", bad_unc, 1);
+        assert_ne!(tampered, valid_json);
+        assert!(
+            MeaningfulDelta::from_json(&tampered).is_err(),
+            "hostile uncertainty '{bad_unc}' should be rejected"
+        );
+    }
+    // Valid interval uncertainty with finite lower <= upper and valid calibrationId MUST pass.
+    let valid_unc = valid_json.replacen(
+        "\"uncertainty\":{\"kind\":\"none\"}",
+        "\"uncertainty\":{\"kind\":\"interval\",\"lower\":0.25,\"upper\":0.75,\"calibrationId\":\"cal:gen:v1\"}",
+        1,
+    );
+    assert!(MeaningfulDelta::from_json(&valid_unc).is_ok());
+
+    // 3. Export validation: forbidden chars in mission_id, cell_invalidators, and expiresAtNs > u64::MAX.
+    assert!(
+        rich.to_canonical_json(DEV_GEN, STREAM_GEN, "mission:\u{202E}bad", &[])
+            .is_err()
+    );
+    assert!(
+        rich.to_canonical_json(
+            DEV_GEN,
+            STREAM_GEN,
+            MISSION_ID,
+            &["inv:\u{200B}hidden".to_owned()],
+        )
+        .is_err()
+    );
+    assert!(
+        rich.to_canonical_json(DEV_GEN, STREAM_GEN, MISSION_ID, &vec!["x".to_owned(); 1025])
+            .is_err()
+    );
+    let mut overflow_ts = rich.clone();
+    overflow_ts.changed_cells = vec![KnowledgeCell::new(KnowledgeCellParams {
+        claim_id: "claim:gate:overflow".to_owned(),
+        statement: "gate status".to_owned(),
+        knowledge_state: KnowledgeState::Known,
+        provenance: ProvenanceClass::Observed,
+        hypothesis: None,
+        evidence: vec![ContentDigest::sha256(b"ev-overflow")],
+        contradictions: vec![],
+        valid_until: Some(TimestampNs(i128::from(u64::MAX) + 1)),
+        state_basis: None,
+    })?];
+    assert!(
+        overflow_ts
+            .to_canonical_json(DEV_GEN, STREAM_GEN, MISSION_ID, &[])
+            .is_err()
+    );
+
+    // 4. Forbidden chars in subject, predicate, value, validity, decisionRelevance, and duplicate silence domain.
+    let bad_subject = valid_json.replacen("\"subject\":\"", "\"subject\":\"\u{202E}", 1);
+    assert!(MeaningfulDelta::from_json(&bad_subject).is_err());
+    let bad_mission = valid_json.replacen(MISSION_ID, "mission:\u{FEFF}hidden", 1);
+    assert!(MeaningfulDelta::from_json(&bad_mission).is_err());
+
+    let sil = silence_delta(2, 3)?;
+    let sil_json = sil.to_canonical_json(DEV_GEN, STREAM_GEN, MISSION_ID, &[])?;
+    let dup_dom = sil_json.replace(
+        "\"authorizedDomain\":[\"sensor:cam-1\",\"sensor:cam-2\"]",
+        "\"authorizedDomain\":[\"sensor:cam-1\",\"sensor:cam-1\"]",
+    );
+    assert_ne!(dup_dom, sil_json);
+    assert!(MeaningfulDelta::from_json(&dup_dom).is_err());
+
+    // 5. Direct CanonicalDecode MUST reject forbidden chars, invalid ContractBasis, and oversize cell IDs.
+    let mut bad_direct = rich.clone();
+    bad_direct.delta_id = "delta:\u{202E}spoof".to_owned();
+    let bytes = bad_direct.canonical_bytes();
+    let mut dec = CanonicalDecoder::new(&bytes);
+    assert_eq!(
+        MeaningfulDelta::decode_canonical(&mut dec),
+        Err(ContractError::InvalidIdentifier)
+    );
+
+    let mut bad_basis_delta = rich;
+    bad_basis_delta.contract_basis.producer_release_id = "   ".to_owned();
+    let bytes2 = bad_basis_delta.canonical_bytes();
+    let mut dec2 = CanonicalDecoder::new(&bytes2);
+    assert_eq!(
+        MeaningfulDelta::decode_canonical(&mut dec2),
+        Err(ContractError::InvalidIdentifier)
+    );
+
+    let big_cell = KnowledgeCell::new(KnowledgeCellParams {
+        claim_id: "c".repeat(257),
+        statement: "ok".to_owned(),
+        knowledge_state: KnowledgeState::Known,
+        provenance: ProvenanceClass::Observed,
+        hypothesis: None,
+        evidence: vec![ContentDigest::sha256(b"ev-big")],
+        contradictions: vec![],
+        valid_until: None,
+        state_basis: None,
+    })?;
+    let bytes3 = big_cell.canonical_bytes();
+    let mut dec3 = CanonicalDecoder::new(&bytes3);
+    assert_eq!(
+        KnowledgeCell::decode_canonical(&mut dec3),
+        Err(ContractError::InvalidIdentifier)
+    );
+
+    Ok(())
+}

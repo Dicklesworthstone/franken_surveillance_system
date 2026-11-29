@@ -1272,8 +1272,16 @@ impl CanonicalEncode for KnowledgeCell {
 impl CanonicalDecode for KnowledgeCell {
     fn decode_canonical(decoder: &mut CanonicalDecoder<'_>) -> Result<Self, ContractError> {
         const MAX_CELL_LIST: usize = 4096;
+        const MAX_CELL_ID_BYTES: usize = 256;
+        const MAX_CELL_STATEMENT_BYTES: usize = 4096;
         let claim_id = decoder.text()?.to_owned();
+        if claim_id.len() > MAX_CELL_ID_BYTES {
+            return Err(ContractError::InvalidIdentifier);
+        }
         let statement = decoder.text()?.to_owned();
+        if statement.len() > MAX_CELL_STATEMENT_BYTES {
+            return Err(ContractError::InvalidIdentifier);
+        }
         let knowledge_state = KnowledgeState::from_name(decoder.text()?)?;
         let provenance = ProvenanceClass::from_code(decoder.u8()?)?;
         let hypothesis = if decoder.bool()? {

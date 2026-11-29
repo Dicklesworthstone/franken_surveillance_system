@@ -179,7 +179,7 @@ impl CanonicalDecode for SilenceCertificate {
         let mut prev: Option<String> = None;
         for _ in 0..dom_count {
             let item = decoder.text()?.to_owned();
-            if item.is_empty() || item.len() > MAX_DELTA_ITEM_BYTES {
+            if item.is_empty() || item.len() > MAX_DELTA_ITEM_BYTES || has_forbidden_char(&item) {
                 return Err(ContractError::InvalidIdentifier);
             }
             if prev.as_deref().is_some_and(|p| p >= item.as_str()) {
@@ -190,7 +190,11 @@ impl CanonicalDecode for SilenceCertificate {
         }
         let authorized_generation = decoder.text()?.to_owned();
         let reason = decoder.text()?.to_owned();
-        if authorized_generation.len() > MAX_DELTA_ID_BYTES || reason.len() > MAX_DELTA_ITEM_BYTES {
+        if authorized_generation.len() > MAX_DELTA_ID_BYTES
+            || reason.len() > MAX_DELTA_ITEM_BYTES
+            || has_forbidden_char(&authorized_generation)
+            || has_forbidden_char(&reason)
+        {
             return Err(ContractError::InvalidIdentifier);
         }
         let cert = Self {
@@ -271,8 +275,23 @@ impl CanonicalDecode for MeaningfulDelta {
             || basis_frame_id.len() > MAX_DELTA_ID_BYTES
             || result_frame_id.len() > MAX_DELTA_ID_BYTES
             || continuation.len() > MAX_DELTA_ID_BYTES
+            || has_forbidden_char(&delta_id)
+            || has_forbidden_char(session_id.as_str())
+            || has_forbidden_char(&basis_frame_id)
+            || has_forbidden_char(&result_frame_id)
+            || has_forbidden_char(&continuation)
         {
             return Err(ContractError::InvalidIdentifier);
+        }
+        validate_contract_basis(&contract_basis).map_err(|_| ContractError::InvalidIdentifier)?;
+        for cell in &changed_cells {
+            if cell.claim_id().len() > MAX_DELTA_ID_BYTES
+                || has_forbidden_char(cell.claim_id())
+                || cell.disclosable_statement().len() > MAX_DELTA_ITEM_BYTES
+                || has_forbidden_char(cell.disclosable_statement())
+            {
+                return Err(ContractError::InvalidIdentifier);
+            }
         }
 
         let delta = Self {
@@ -313,7 +332,7 @@ fn decode_sorted_text_vector(
     let mut out = Vec::with_capacity(count);
     for _ in 0..count {
         let item = decoder.text()?.to_owned();
-        if item.is_empty() || item.len() > MAX_DELTA_ITEM_BYTES {
+        if item.is_empty() || item.len() > MAX_DELTA_ITEM_BYTES || has_forbidden_char(&item) {
             return Err(ContractError::InvalidIdentifier);
         }
         if out.last().is_some_and(|prev: &String| prev >= &item) {
@@ -525,10 +544,25 @@ impl MeaningfulDelta {
                 "continuation does not match ^[a-z0-9][a-z0-9:+._-]{7,255}$".to_owned(),
             ));
         }
-        if mission_id.is_empty() || mission_id.len() > MAX_DELTA_ITEM_BYTES {
+        if mission_id.is_empty()
+            || mission_id.len() > MAX_DELTA_ITEM_BYTES
+            || has_forbidden_char(mission_id)
+        {
             return Err(MeaningfulDeltaCodecError::MalformedPayload(
-                "mission_id must be within 1..=4096 bytes".to_owned(),
+                "mission_id must be within 1..=4096 bytes without forbidden characters".to_owned(),
             ));
+        }
+        if cell_invalidators.len() > 1024 {
+            return Err(MeaningfulDeltaCodecError::Contract(
+                ContractError::CountBoundExceeded,
+            ));
+        }
+        for (idx, item) in cell_invalidators.iter().enumerate() {
+            if item.len() > MAX_DELTA_ITEM_BYTES || has_forbidden_char(item) {
+                return Err(MeaningfulDeltaCodecError::MalformedPayload(format!(
+                    "cell_invalidators[{idx}] violates length or character bounds"
+                )));
+            }
         }
         let basis_anchor_rec = EvidenceAnchorRecordV1::from_ledger_anchor(
             &self.basis_anchor,
@@ -875,6 +909,57 @@ fn validate_delta_bounds(delta: &MeaningfulDelta) -> Result<(), MeaningfulDeltaC
             }
         }
     }
+    for (idx, cell) in delta.changed_cells.iter().enumerate() {
+        if cell.claim_id().len() > MAX_DELTA_ID_BYTES || has_forbidden_char(cell.claim_id()) {
+            return Err(MeaningfulDeltaCodecError::MalformedPayload(format!(
+                "changedCells[{idx}].cellId violates length or character bounds"
+            )));
+        }
+        if cell.disclosable_statement().len() > MAX_DELTA_ITEM_BYTES
+            || has_forbidden_char(cell.disclosable_statement())
+        {
+            return Err(MeaningfulDeltaCodecError::MalformedPayload(format!(
+                "changedCells[{idx}].value violates length or character bounds"
+            )));
+        }
+        if cell.evidence().len() > MAX_DELTA_LIST_ITEMS
+            || cell.contradictions().len() > MAX_DELTA_LIST_ITEMS
+        {
+            return Err(MeaningfulDeltaCodecError::Contract(
+                ContractError::CountBoundExceeded,
+            ));
+        }
+    }
+    if let Some(cert) = &delta.silence_certificate {
+        if cert.authorized_domain.len() > MAX_DELTA_LIST_ITEMS {
+            return Err(MeaningfulDeltaCodecError::Contract(
+                ContractError::CountBoundExceeded,
+            ));
+        }
+        for item in &cert.authorized_domain {
+            if item.is_empty() || item.len() > MAX_DELTA_ITEM_BYTES || has_forbidden_char(item) {
+                return Err(MeaningfulDeltaCodecError::MalformedPayload(
+                    "silenceCertificate.authorizedDomain entry violates bounds".to_owned(),
+                ));
+            }
+        }
+        if cert.authorized_generation.is_empty()
+            || cert.authorized_generation.len() > MAX_DELTA_ID_BYTES
+            || has_forbidden_char(&cert.authorized_generation)
+        {
+            return Err(MeaningfulDeltaCodecError::MalformedPayload(
+                "silenceCertificate.authorizedGeneration violates bounds".to_owned(),
+            ));
+        }
+        if cert.reason.is_empty()
+            || cert.reason.len() > MAX_DELTA_ITEM_BYTES
+            || has_forbidden_char(&cert.reason)
+        {
+            return Err(MeaningfulDeltaCodecError::MalformedPayload(
+                "silenceCertificate.reason violates bounds".to_owned(),
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -993,12 +1078,13 @@ fn write_knowledge_cell_json(
     match cell.valid_until() {
         None => out.push_str("null"),
         Some(ts) => {
-            if ts.0 < 0 {
-                return Err(MeaningfulDeltaCodecError::MalformedPayload(
-                    "cell expiresAtNs must be >= 0 per agent_knowledge_cell.v1.json".to_owned(),
-                ));
-            }
-            out.push_str(&ts.0.to_string());
+            let ns = u64::try_from(ts.0).map_err(|_| {
+                MeaningfulDeltaCodecError::MalformedPayload(
+                    "cell expiresAtNs must fit in 0..=u64::MAX per agent_knowledge_cell.v1.json"
+                        .to_owned(),
+                )
+            })?;
+            out.push_str(&ns.to_string());
         }
     }
     if let Some(disposition) = cell.hypothesis() {
@@ -1291,9 +1377,9 @@ fn parse_contract_basis_json(val: &Value) -> Result<ContractBasis, MeaningfulDel
                     "compatibilityNotes items must be strings".to_owned(),
                 )
             })?;
-            if s.is_empty() || s.len() > 1024 {
+            if s.is_empty() || s.len() > 1024 || has_forbidden_char(s) {
                 return Err(MeaningfulDeltaCodecError::MalformedPayload(
-                    "compatibilityNotes item length out of 1..=1024".to_owned(),
+                    "compatibilityNotes item violates length or character bounds".to_owned(),
                 ));
             }
         }
@@ -1382,14 +1468,26 @@ fn parse_knowledge_cell_json(
     let claim_id = req_bounded_id(obj, "cellId")?;
     let subject = req_str(obj, "subject")?;
     let predicate = req_str(obj, "predicate")?;
-    if subject.is_empty() || subject.len() > 1024 || predicate.is_empty() || predicate.len() > 1024
+    if subject.is_empty()
+        || subject.len() > 1024
+        || has_forbidden_char(subject)
+        || predicate.is_empty()
+        || predicate.len() > 1024
+        || has_forbidden_char(predicate)
     {
         return Err(MeaningfulDeltaCodecError::MalformedPayload(format!(
-            "{ctx} subject/predicate length out of 1..=1024"
+            "{ctx} subject/predicate violates length or character bounds"
         )));
     }
     let statement = match obj.get("value") {
-        Some(Value::Text(s)) => s.clone(),
+        Some(Value::Text(s)) => {
+            if s.len() > MAX_DELTA_ITEM_BYTES || has_forbidden_char(s) {
+                return Err(MeaningfulDeltaCodecError::MalformedPayload(format!(
+                    "{ctx}.value violates length or character bounds"
+                )));
+            }
+            s.clone()
+        }
         Some(_) => {
             return Err(MeaningfulDeltaCodecError::MalformedPayload(format!(
                 "{ctx}.value must be a statement string"
@@ -1560,9 +1658,9 @@ fn validate_cell_validity(val: &Value, ctx: &str) -> Result<(), MeaningfulDeltaC
                     "{ctx}.validity.{req} items must be string"
                 ))
             })?;
-            if s.len() > MAX_DELTA_ITEM_BYTES {
+            if s.len() > MAX_DELTA_ITEM_BYTES || has_forbidden_char(s) {
                 return Err(MeaningfulDeltaCodecError::MalformedPayload(format!(
-                    "{ctx}.validity.{req} item exceeds 4096 bytes"
+                    "{ctx}.validity.{req} item violates length or character bounds"
                 )));
             }
         }
@@ -1584,9 +1682,9 @@ fn validate_cell_validity(val: &Value, ctx: &str) -> Result<(), MeaningfulDeltaC
                     "{ctx}.validity.invalidators items must be string"
                 ))
             })?;
-            if s.len() > MAX_DELTA_ITEM_BYTES {
+            if s.len() > MAX_DELTA_ITEM_BYTES || has_forbidden_char(s) {
                 return Err(MeaningfulDeltaCodecError::MalformedPayload(format!(
-                    "{ctx}.validity.invalidators item exceeds 4096 bytes"
+                    "{ctx}.validity.invalidators item violates length or character bounds"
                 )));
             }
         }
@@ -1607,7 +1705,58 @@ fn validate_cell_uncertainty(val: &Value, ctx: &str) -> Result<(), MeaningfulDel
             "{ctx}.uncertainty.kind '{kind}' invalid"
         )));
     }
+    let lower = parse_opt_finite_f64(obj.get("lower"), &format!("{ctx}.uncertainty.lower"))?;
+    let upper = parse_opt_finite_f64(obj.get("upper"), &format!("{ctx}.uncertainty.upper"))?;
+    if let (Some(lo), Some(hi)) = (lower, upper)
+        && lo > hi
+    {
+        return Err(MeaningfulDeltaCodecError::MalformedPayload(format!(
+            "{ctx}.uncertainty lower ({lo}) exceeds upper ({hi})"
+        )));
+    }
+    if let Some(cal_val) = obj.get("calibrationId") {
+        match cal_val {
+            Value::Null => {}
+            Value::Text(s) => {
+                if s.len() > MAX_DELTA_ID_BYTES || has_forbidden_char(s) {
+                    return Err(MeaningfulDeltaCodecError::MalformedPayload(format!(
+                        "{ctx}.uncertainty.calibrationId violates length or character bounds"
+                    )));
+                }
+            }
+            _ => {
+                return Err(MeaningfulDeltaCodecError::MalformedPayload(format!(
+                    "{ctx}.uncertainty.calibrationId must be string or null"
+                )));
+            }
+        }
+    }
     Ok(())
+}
+
+fn parse_opt_finite_f64(
+    val: Option<&Value>,
+    field: &str,
+) -> Result<Option<f64>, MeaningfulDeltaCodecError> {
+    match val {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(raw)) => {
+            let n = raw.parse::<f64>().map_err(|_| {
+                MeaningfulDeltaCodecError::MalformedPayload(format!(
+                    "{field} must be a valid JSON number"
+                ))
+            })?;
+            if !n.is_finite() {
+                return Err(MeaningfulDeltaCodecError::MalformedPayload(format!(
+                    "{field} must be finite"
+                )));
+            }
+            Ok(Some(n))
+        }
+        Some(_) => Err(MeaningfulDeltaCodecError::MalformedPayload(format!(
+            "{field} must be number or null"
+        ))),
+    }
 }
 
 fn validate_cell_completeness(val: &str, ctx: &str) -> Result<(), MeaningfulDeltaCodecError> {
@@ -1640,9 +1789,11 @@ fn validate_cell_decision_relevance(
         ));
     }
     for m in missions {
-        if m.text().is_none_or(|s| s.len() > MAX_DELTA_ITEM_BYTES) {
+        if m.text()
+            .is_none_or(|s| s.len() > MAX_DELTA_ITEM_BYTES || has_forbidden_char(s))
+        {
             return Err(MeaningfulDeltaCodecError::MalformedPayload(format!(
-                "{ctx}.decisionRelevance.missions items must be string <= 4096 bytes"
+                "{ctx}.decisionRelevance.missions items must be string <= 4096 bytes without forbidden characters"
             )));
         }
     }
@@ -1667,9 +1818,9 @@ fn validate_cell_decision_relevance(
                 "{ctx}.decisionRelevance.reason must be string"
             ))
         })?;
-        if r.is_empty() || r.len() > MAX_DELTA_ITEM_BYTES {
+        if r.is_empty() || r.len() > MAX_DELTA_ITEM_BYTES || has_forbidden_char(r) {
             return Err(MeaningfulDeltaCodecError::MalformedPayload(format!(
-                "{ctx}.decisionRelevance.reason length out of 1..=4096"
+                "{ctx}.decisionRelevance.reason violates length or character bounds"
             )));
         }
     }
@@ -1692,6 +1843,11 @@ fn parse_state_basis_json(
     })?;
     reject_unknown_keys(obj, ALLOWED, &format!("{ctx}.stateBasis"))?;
     let kind = req_str(obj, "basisKind")?;
+    if obj.len() != 2 || !obj.contains_key(kind) {
+        return Err(MeaningfulDeltaCodecError::MalformedPayload(format!(
+            "{ctx}.stateBasis must contain only 'basisKind' and the matching '{kind}' payload"
+        )));
+    }
     match kind {
         "redaction" => {
             let sub = obj
@@ -1853,7 +2009,11 @@ fn parse_silence_certificate_json(
                 "invalid silenceCertificate.authorizedDomain entry".to_owned(),
             ));
         }
-        authorized_domain.insert(s.to_owned());
+        if !authorized_domain.insert(s.to_owned()) {
+            return Err(MeaningfulDeltaCodecError::MalformedPayload(format!(
+                "duplicate silenceCertificate.authorizedDomain entry '{s}'"
+            )));
+        }
     }
     let authorized_generation = req_bounded_id(obj, "authorizedGeneration")?;
     let reason = req_str(obj, "reason")?.to_owned();
