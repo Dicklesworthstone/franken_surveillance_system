@@ -387,14 +387,15 @@ impl SequentialEProcess {
             .max(next_lo);
         self.accumulated_llr = LlrInterval::unchecked(next_lo, next_hi);
 
-        // CUSUM regeneration at the floor clears prior supporting clusters when evidence drops back to <= 0.
-        if self.config.floor_mban == 0 && next_lo == 0 && delta_lo < 0 {
+        // CUSUM regeneration at the floor clears prior supporting clusters when net evidence
+        // drops back to <= 0, and must not retain supporting domains from a zeroed/refuted step.
+        if self.config.floor_mban == 0 && next_lo == 0 {
             self.supporting_domain_components.clear();
-        }
-
-        for cluster in &outcome.clusters {
-            if cluster.direction == ClusterDirection::Supports {
-                self.merge_supporting_domains(&cluster.failure_domains);
+        } else {
+            for cluster in &outcome.clusters {
+                if cluster.direction == ClusterDirection::Supports {
+                    self.merge_supporting_domains(&cluster.failure_domains);
+                }
             }
         }
 
