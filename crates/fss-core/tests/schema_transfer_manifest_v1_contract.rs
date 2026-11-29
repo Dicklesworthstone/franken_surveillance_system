@@ -137,6 +137,8 @@ fn transfer_manifest_v1_roundtrips_wire_json_and_closure_digest() -> TestResult 
     let full = full_sealed_manifest()?;
     assert!(!full.grants_effect_authority());
     full.verify_closure_digest()?;
+    // Prefix-free domain separation: closureDigest and full manifest_digest are strictly distinct.
+    assert_ne!(full.closure_digest, full.manifest_digest()?.to_text());
 
     let wire = full.to_canonical_bytes()?;
     assert_eq!(&wire[..8], &TRANSFER_MANIFEST_WIRE_MAGIC);

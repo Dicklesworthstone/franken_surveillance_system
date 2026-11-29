@@ -264,6 +264,11 @@ impl ObjectManifest {
         manifest: &TransferManifestV1,
     ) -> Result<(), TransferManifestError> {
         manifest.verify_closure_digest()?;
+        if self.computed_root() != self.root {
+            return Err(TransferManifestError::CompatibilityViolation(
+                "ObjectManifest root does not match recomputed canonical bytes".to_owned(),
+            ));
+        }
         let expected_root = self.root.to_text();
         if manifest.root_id != expected_root {
             return Err(TransferManifestError::CompatibilityViolation(format!(

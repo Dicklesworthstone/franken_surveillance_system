@@ -267,12 +267,14 @@ impl TransferManifestV1 {
     }
 
     /// Computes the deterministic canonical SHA-256 closure digest over all body fields (excluding
-    /// `closure_digest` itself) under `SCHEMA-DOMAIN-TRANSFER-MANIFEST-001`.
+    /// `closure_digest` itself) under `SCHEMA-DOMAIN-TRANSFER-MANIFEST-001` with disjoint
+    /// `"closure"` sub-domain framing.
     pub fn compute_closure_digest(&self) -> Result<ContentDigest, TransferManifestError> {
         self.validate_body()?;
         let mut encoder = CanonicalEncoder::new();
         encoder.text("fss.canonical.v1");
         encoder.text(Self::DIGEST_DOMAIN);
+        encoder.text("closure");
         self.encode_body_canonical(&mut encoder);
         Ok(ContentDigest::sha256(&encoder.finish()))
     }
@@ -614,7 +616,10 @@ impl TransferManifestV1 {
     /// `schemas/transfer_manifest.v1.json`.
     pub fn to_canonical_json(&self) -> Result<String, TransferManifestError> {
         self.validate()?;
-        let mut out = String::with_capacity(512 + self.children.len().saturating_mul(128));
+        let cap = 512usize
+            .saturating_add(self.children.len().saturating_mul(128))
+            .min(64 * 1024);
+        let mut out = String::with_capacity(cap);
         out.push('{');
 
         // Strictly alphabetical root key emission matching `schemas/transfer_manifest.v1.json`:

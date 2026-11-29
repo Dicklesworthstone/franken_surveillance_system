@@ -462,5 +462,34 @@ fn object_manifest_bridge_refuses_missing_lengths_tampered_closure_and_role_drif
         .is_err()
     );
 
+    // Empty-children manifest is valid as TransferManifestV1, yet rejected fast before
+    // pre-allocation by TransferSpec::from_transfer_manifest_v1 (requires >= 1 child).
+    let empty_obj = ObjectManifest::new("empty_bridge_v1", [], None)?;
+    let empty_tm = empty_obj.to_transfer_manifest_v1(
+        &BTreeMap::new(),
+        "none",
+        "none",
+        "aead:v1",
+        None,
+        None,
+    )?;
+    empty_obj.verify_transfer_manifest_v1(&empty_tm)?;
+    assert!(
+        TransferSpec::from_transfer_manifest_v1(
+            &empty_tm,
+            1,
+            "sender",
+            "receiver",
+            1,
+            d("basis"),
+            1,
+            1,
+            false,
+            1,
+            32,
+        )
+        .is_err()
+    );
+
     Ok(())
 }

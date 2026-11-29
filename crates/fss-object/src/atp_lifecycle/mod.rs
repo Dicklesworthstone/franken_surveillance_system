@@ -193,6 +193,12 @@ impl TransferSpec {
         manifest
             .verify_closure_digest()
             .map_err(|err| AtpLifecycleError::InvalidInput(err.to_string()))?;
+        if manifest.children.is_empty() || manifest.children.len() > MAX_TRANSFER_CHILDREN {
+            return Err(AtpLifecycleError::InvalidInput(format!(
+                "transfer manifest child count ({}) must be within 1..={MAX_TRANSFER_CHILDREN}",
+                manifest.children.len()
+            )));
+        }
         let manifest_root = ContentDigest::parse(&manifest.root_id).map_err(|_| {
             AtpLifecycleError::InvalidInput(format!(
                 "transfer manifest rootId '{}' is not a canonical ContentDigest",
@@ -213,6 +219,7 @@ impl TransferSpec {
         let mut policy_enc = CanonicalEncoder::new();
         policy_enc.text("fss.canonical.v1");
         policy_enc.text(TransferManifestV1::DIGEST_DOMAIN);
+        policy_enc.text("transfer_policy");
         policy_enc.text(&manifest.chunking_policy);
         policy_enc.text(&manifest.repair_policy);
         policy_enc.text(&manifest.encryption_context);
