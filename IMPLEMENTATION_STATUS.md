@@ -5,6 +5,22 @@
 **Current change qualification:** each dated section below states its exact verification boundary. Native passes for one component do not qualify other changes, and prior receipts do not qualify new bytes.
 **Release authority:** repository-owned local qualification (`scripts/qualify.sh`) and retained DSR receipts, not hosted CI
 
+## Native hydration refuses deleted logical frame members — 2026-11-28
+
+Native visual hydration now checks the selected FSMC member's encoded-frame
+digest against canonical and permanent object-deletion authority before frame
+verification or decoding. Checking only the containing chunk was insufficient:
+a chunk could survive after one of its logical frames was tombstoned. Repeated
+positions containing the same deleted bytes are both refused. Existing final
+catalog revalidation also detects tombstones added during processing.
+
+**Verification boundary:** the narrow fix and one new repeated-frame/no-mutation
+regression passed independent source/API review and exact blob/manifest checks.
+The regression and pinned formatting have not run since the execution host
+outage; no native or release qualification is claimed. The independently published
+native hydration feature and its current receipt encodings are preserved.
+See [native visual hydration](docs/NATIVE_VISUAL_HYDRATION.md).
+
 ## Scrub failures retain canonical repair obligations — 2026-11-28
 
 Daemon maintenance now performs its bounded integrity observation before retention

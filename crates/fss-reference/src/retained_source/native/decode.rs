@@ -42,6 +42,7 @@ impl NativeRetainedImport<'_, '_> {
         check()?;
         let media = MediaChunkView::parse(&self.source).map_err(|_| corrupt("native chunk is invalid"))?;
         let entry = media.frame_entry(index).map_err(|_| corrupt("native frame index is unavailable"))?;
+        self.owner.check_native_digest_available(entry.digest, true)?;
         let encoded = media.frame_bytes_verified(index)
             .map_err(|_| RecordedDecodeError::CustodyMismatch)?;
         if encoded.len() > 16 * 1024 * 1024 { return Err(RecordedDecodeError::Limit); }

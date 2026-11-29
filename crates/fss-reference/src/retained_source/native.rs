@@ -110,6 +110,30 @@ impl ImmutableRetainedSource<'_> {
         Ok(())
     }
 
+    /// Logical frame digests live inside FSMC rather than as separate pack records.
+    /// Their permanent deletion authority must still be checked before decoding.
+    fn check_native_digest_available(
+        &self,
+        digest: ContentDigest,
+        caller_probe: bool,
+    ) -> Result<(), FileIngestError> {
+        self.ensure_native_catalog(caller_probe)?;
+        if self.snapshot.deletions.object(digest).is_some() {
+            self.budget.fail();
+            return Err(corrupt("native source has committed deletion authority"));
+        }
+        let reason = self.native.catalog.borrow().as_ref()
+            .and_then(|catalog| catalog.deletion_reason(digest));
+        if let Some(reason) = reason {
+            self.budget.fail();
+            return Err(FileIngestError::EvidenceDeleted {
+                import_identity: digest,
+                plan_digest: reason,
+            });
+        }
+        Ok(())
+    }
+
     fn read_native_object(
         &self,
         digest: ContentDigest,
@@ -126,20 +150,7 @@ impl ImmutableRetainedSource<'_> {
         maximum: usize,
         caller_probe: bool,
     ) -> Result<Vec<u8>, FileIngestError> {
-        self.ensure_native_catalog(caller_probe)?;
-        if self.snapshot.deletions.object(digest).is_some() {
-            self.budget.fail();
-            return Err(corrupt("native source has committed deletion authority"));
-        }
-        let reason = self.native.catalog.borrow().as_ref()
-            .and_then(|catalog| catalog.deletion_reason(digest));
-        if let Some(reason) = reason {
-            self.budget.fail();
-            return Err(FileIngestError::EvidenceDeleted {
-                import_identity: digest,
-                plan_digest: reason,
-            });
-        }
+        self.check_native_digest_available(digest, caller_probe)?;
         let cancelled = || {
             if caller_probe {
                 self.admission_cancelled()

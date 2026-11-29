@@ -103,3 +103,20 @@ Pre-existing broad v2 cold epoch/header scans remain outside the new payload wor
 accounting claim. Mixed migrated legacy projection metadata, native inter-picture
 reconstruction, native event-source discovery, complete descriptor integration and
 cross-surface H0–H4 qualification remain separate work.
+
+## Logical-frame deletion enforcement
+
+An encoded frame can be permanently tombstoned by its own content digest while
+the containing FSMC chunk remains retained. Native H3 checks that selected member
+digest against canonical deletion authority and the permanent object-tombstone
+log before frame verification or decoding. A surviving chunk does not authorize
+the deleted frame. Repeated frame positions containing the same encoded bytes
+are both refused.
+
+The existing final catalog-byte observation includes the tombstone log, so a
+deletion appended during processing still invalidates the result. The new
+regression covers a pre-existing logical-frame tombstone and verifies that both
+read refusals leave storage unchanged. It has received independent source/API
+review; native execution and pinned formatting remain pending after the host
+outage. This check changes no receipt encoding or accepted codec profile.
+

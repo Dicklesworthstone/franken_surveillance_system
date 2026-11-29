@@ -553,3 +553,31 @@ fn native_h3_video_masks_shared_chroma_before_any_rgb_or_crop() -> Test {
     }
     Ok(())
 }
+
+#[test]
+fn native_h3_preexisting_logical_frame_tombstone_refuses_surviving_chunk_bytes() -> Test {
+    let fixture = Fixture::new(MediaCodec::Mjpeg, jpeg()?, true, 2)?;
+    // Establish that this exact source and both requested coordinates are accessible.
+    // A later refusal must be caused by deletion, not a broken fixture or admission gate.
+    for index in [0, 1] {
+        let answer = hydrate_h3(&fixture.request(vec![index])?, &|| false)?;
+        assert_eq!(answer.frames.len(), 1);
+        let source = answer.frames[0].receipt.native_source.as_ref().ok_or("native provenance")?;
+        assert_eq!(source.frame_index, index);
+        assert_eq!(source.source_digest, fixture.encoded_digest);
+    }
+    // The frame is an FSMC member, not a standalone pack object. Its content deletion
+    // still forbids hydration, even though the chunk's own digest remains available.
+    let path = fixture.root.join("objects/roots/object-tombstones.fssr");
+    let mut log = ObjectTombstoneLog::open(&path, DurabilityMode::Fsync)?;
+    let reason = ContentDigest::sha256(b"delete exact encoded frame");
+    let _ = log.append_batch(&[(fixture.encoded_digest, reason)])?;
+    drop(log);
+    let before = files(&fixture.root)?;
+    for index in [0, 1] {
+        assert!(hydrate_h3(&fixture.request(vec![index])?, &|| false).is_err(),
+            "a surviving chunk must not bypass its selected frame's tombstone");
+    }
+    assert_eq!(files(&fixture.root)?, before, "read refusal must not repair or mutate custody");
+    Ok(())
+}
