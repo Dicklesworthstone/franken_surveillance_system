@@ -840,7 +840,11 @@ impl LifecycleReceipt {
 
         let mut ts_map = BTreeMap::new();
         for (k, v) in timestamps {
-            ts_map.insert((*k).to_owned(), *v);
+            if ts_map.insert((*k).to_owned(), *v).is_some() {
+                return Err(TransferReceiptError::MalformedPayload(format!(
+                    "duplicate timestamp key '{k}'"
+                )));
+            }
         }
 
         let receipt = TransferReceiptV1 {

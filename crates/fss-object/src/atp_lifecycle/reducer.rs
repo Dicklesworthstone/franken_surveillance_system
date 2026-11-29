@@ -245,7 +245,7 @@ impl AtpLifecycleCoordinator {
         error_id: Option<&str>,
     ) -> Result<String, AtpLifecycleError> {
         if let Some(eid) = error_id
-            && (eid.is_empty() || eid.len() > MAX_ID_LABEL_BYTES)
+            && (eid.trim().is_empty() || eid.len() > MAX_ID_LABEL_BYTES)
         {
             return Err(AtpLifecycleError::InvalidInput(format!(
                 "error_id length must be within 1..={MAX_ID_LABEL_BYTES}"

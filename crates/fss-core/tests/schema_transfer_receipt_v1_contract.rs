@@ -366,6 +366,57 @@ fn transfer_receipt_v1_rejects_every_wire_byte_tamper_and_non_canonical_decode()
         Err(ContractError::InvalidIdentifier)
     );
 
+    // Checksum-valid FSSTRR01 wire envelope with wrong schema MUST preserve SchemaMismatch
+    // (ERR-SCHEMA-UNSUPPORTED-001) rather than flattening to ContractError.
+    let mut bad_schema_enc = CanonicalEncoder::new();
+    bad_schema_enc.text("fss.transfer_receipt.v99");
+    let bad_schema_payload = bad_schema_enc.finish();
+    let mut bad_schema_wire = Vec::new();
+    bad_schema_wire.extend_from_slice(&TRANSFER_RECEIPT_WIRE_MAGIC);
+    bad_schema_wire.extend_from_slice(&TRANSFER_RECEIPT_FORMAT_VERSION.to_be_bytes());
+    bad_schema_wire.extend_from_slice(&(bad_schema_payload.len() as u32).to_be_bytes());
+    bad_schema_wire.extend_from_slice(&bad_schema_payload);
+    let mut h_schema = Sha256Hasher::new();
+    h_schema.update(TransferReceiptV1::SCHEMA.as_bytes());
+    h_schema.update(&[0]);
+    h_schema.update(&bad_schema_wire);
+    bad_schema_wire.extend_from_slice(&h_schema.finalize()?);
+    let wire_schema_err = TransferReceiptV1::from_canonical_bytes(&bad_schema_wire)
+        .err()
+        .ok_or("wire schema mismatch must fail")?;
+    assert_eq!(
+        wire_schema_err,
+        TransferReceiptError::SchemaMismatch {
+            expected: TransferReceiptV1::SCHEMA,
+            observed: "fss.transfer_receipt.v99".to_owned(),
+        }
+    );
+    assert_eq!(wire_schema_err.error_id(), "ERR-SCHEMA-UNSUPPORTED-001");
+
+    // Checksum-valid FSSTRR01 wire envelope with a non-collapse violation (state=complete while
+    // verification.root=false) MUST preserve NonCollapseViolation (ERR-PUBLICATION-PARTIAL-001).
+    let mut bad_nc = minimal_required_only_receipt();
+    bad_nc.state = TransferReceiptStateV1::Complete;
+    let bad_nc_payload = bad_nc.canonical_bytes();
+    let mut bad_nc_wire = Vec::new();
+    bad_nc_wire.extend_from_slice(&TRANSFER_RECEIPT_WIRE_MAGIC);
+    bad_nc_wire.extend_from_slice(&TRANSFER_RECEIPT_FORMAT_VERSION.to_be_bytes());
+    bad_nc_wire.extend_from_slice(&(bad_nc_payload.len() as u32).to_be_bytes());
+    bad_nc_wire.extend_from_slice(&bad_nc_payload);
+    let mut h_nc = Sha256Hasher::new();
+    h_nc.update(TransferReceiptV1::SCHEMA.as_bytes());
+    h_nc.update(&[0]);
+    h_nc.update(&bad_nc_wire);
+    bad_nc_wire.extend_from_slice(&h_nc.finalize()?);
+    let wire_nc_err = TransferReceiptV1::from_canonical_bytes(&bad_nc_wire)
+        .err()
+        .ok_or("wire non-collapse violation must fail")?;
+    assert!(matches!(
+        wire_nc_err,
+        TransferReceiptError::NonCollapseViolation(_)
+    ));
+    assert_eq!(wire_nc_err.error_id(), "ERR-PUBLICATION-PARTIAL-001");
+
     Ok(())
 }
 
@@ -580,6 +631,24 @@ fn transfer_receipt_v1_enforces_non_collapse_and_compatibility_rules() -> TestRe
             .is_err()
     );
 
+    // Backward progression along the forward ladder (Complete -> GraphClosed) MUST fail!
+    let back_err = staged
+        .verify_monotonic_progression(&base)
+        .err()
+        .ok_or("backward phase regression must fail")?;
+    assert_eq!(back_err.recovery_class(), RecoveryClass::RebaseRequired);
+
+    // Post-publish cancellation (Complete -> Cancelled) MUST fail!
+    let mut cancelled_after_complete = base.clone();
+    cancelled_after_complete.state = TransferReceiptStateV1::Cancelled;
+    cancelled_after_complete.semantic_state = Some(TransferSemanticStateV1::Aborted);
+    cancelled_after_complete.archive_state = Some(TransferArchiveStateV1::Cancelled);
+    let cancel_err = cancelled_after_complete
+        .verify_monotonic_progression(&base)
+        .err()
+        .ok_or("post-publish cancellation must fail")?;
+    assert_eq!(cancel_err.recovery_class(), RecoveryClass::RebaseRequired);
+
     // Indeterminate receipt with reconciliationObligation CANNOT rewrite to Complete or drop ob!
     let mut ind = staged.clone();
     ind.state = TransferReceiptStateV1::Indeterminate;
@@ -705,6 +774,16 @@ fn transfer_receipt_v1_rejects_hostile_json_missing_fields_and_nullability_viola
     let mut bidi_dst = base;
     bidi_dst.destination = "vault\u{202E}spoof".to_owned();
     assert!(bidi_dst.validate().is_err());
+
+    // Direct Value::Number with non-canonical leading '+' MUST fail.
+    let mut plus_obj = root_obj.clone();
+    plus_obj.insert(
+        "bytes".to_owned(),
+        fss_core::json_input::Value::Number("+8192".to_owned()),
+    );
+    assert!(
+        TransferReceiptV1::from_json_value(&fss_core::json_input::Value::Object(plus_obj)).is_err()
+    );
 
     Ok(())
 }

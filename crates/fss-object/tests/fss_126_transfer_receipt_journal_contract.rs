@@ -851,12 +851,23 @@ fn semantic_only_and_indeterminate_receipts_conform_and_disk_faults_fail_closed(
             .is_err()
     );
 
-    // Oversize error_id (> 128 bytes) rejected before emitting non-conforming receipt JSON.
+    // Oversize or whitespace-only error_id rejected before emitting non-conforming receipt JSON,
+    // and duplicate timestamp keys are rejected by LifecycleReceipt::to_transfer_receipt_v1.
     let too_long_err = "E".repeat(129);
     assert!(matches!(
         ind.to_transfer_receipt_v1_json(false, Some(&too_long_err)),
         Err(AtpLifecycleError::InvalidInput(_))
     ));
+    assert!(matches!(
+        ind.to_transfer_receipt_v1_json(false, Some("   ")),
+        Err(AtpLifecycleError::InvalidInput(_))
+    ));
+    let raw_ind_receipt = ind.build_receipt(false)?;
+    assert!(
+        raw_ind_receipt
+            .to_transfer_receipt_v1(&[("firstEventNs", 10), ("firstEventNs", 20)], None)
+            .is_err()
+    );
     let mut path_check = AtpLifecycleCoordinator::new(spec_for(false), auth_for(&spec_for(false)))?;
     assert!(matches!(
         path_check.apply_event(

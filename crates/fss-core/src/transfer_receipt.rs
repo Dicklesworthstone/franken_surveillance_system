@@ -258,6 +258,29 @@ impl TransferReceiptStateV1 {
                 | Self::Indeterminate
         )
     }
+
+    /// Monotonic rank along the forward transfer/publication ladder (`Planned..=Retired`), or
+    /// `None` for off-ladder exception states (`Quarantined`, `Cancelled`, `Failed`, `Indeterminate`).
+    #[must_use]
+    pub const fn forward_stage_rank(self) -> Option<u8> {
+        match self {
+            Self::Planned => Some(0),
+            Self::Reserved => Some(1),
+            Self::ManifestVerified => Some(2),
+            Self::Fetching => Some(3),
+            Self::Staged => Some(4),
+            Self::ObjectVerified => Some(5),
+            Self::GraphClosed => Some(6),
+            Self::ExposureReady => Some(7),
+            Self::RootPublished => Some(8),
+            Self::ReplicaQualified => Some(9),
+            Self::RetrievabilityVerified => Some(10),
+            Self::Complete => Some(11),
+            Self::Scrubbed => Some(12),
+            Self::Retired => Some(13),
+            Self::Quarantined | Self::Cancelled | Self::Failed | Self::Indeterminate => None,
+        }
+    }
 }
 
 impl CanonicalEncode for TransferReceiptStateV1 {
@@ -1188,6 +1211,23 @@ impl TransferReceiptV1 {
                 self.state.as_str()
             )));
         }
+        if let Some(prior_rank) = prior.state.forward_stage_rank() {
+            if let Some(self_rank) = self.state.forward_stage_rank()
+                && self_rank < prior_rank
+            {
+                return Err(TransferReceiptError::CompatibilityViolation(format!(
+                    "transfer state regressed backward from '{}' to '{}'",
+                    prior.state.as_str(),
+                    self.state.as_str()
+                )));
+            }
+            if prior_rank >= 8 && self.state == TransferReceiptStateV1::Cancelled {
+                return Err(TransferReceiptError::CompatibilityViolation(format!(
+                    "published/committed state '{}' cannot transition to 'cancelled'",
+                    prior.state.as_str()
+                )));
+            }
+        }
         if prior.state == TransferReceiptStateV1::Indeterminate
             && prior.reconciliation_obligation.is_some()
             && self.reconciliation_obligation != prior.reconciliation_obligation
@@ -1264,10 +1304,190 @@ impl TransferReceiptV1 {
             return Err(TransferReceiptError::ChecksumMismatch);
         }
         let mut decoder = CanonicalDecoder::new(&bytes[16..body_end]);
-        let receipt = Self::decode_canonical(&mut decoder)?;
+        let receipt = Self::decode_wire_payload(&mut decoder)?;
         if !decoder.is_empty() {
             return Err(TransferReceiptError::TrailingBytes);
         }
+        receipt.validate()?;
+        Ok(receipt)
+    }
+
+    fn decode_wire_payload(
+        decoder: &mut CanonicalDecoder<'_>,
+    ) -> Result<Self, TransferReceiptError> {
+        let schema = decoder.text()?;
+        if schema != Self::SCHEMA {
+            return Err(TransferReceiptError::SchemaMismatch {
+                expected: Self::SCHEMA,
+                observed: schema.to_owned(),
+            });
+        }
+        let transfer_id = decode_bounded_str(decoder, MAX_TRANSFER_RECEIPT_128_BYTES)?;
+        let root_digest = ContentDigest::decode_canonical(decoder)?;
+        let state = TransferReceiptStateV1::decode_canonical(decoder)?;
+        let semantic_state = if decoder.bool()? {
+            Some(TransferSemanticStateV1::decode_canonical(decoder)?)
+        } else {
+            None
+        };
+        let archive_state = if decoder.bool()? {
+            Some(TransferArchiveStateV1::decode_canonical(decoder)?)
+        } else {
+            None
+        };
+        let path_states = if decoder.bool()? {
+            let count =
+                usize::try_from(decoder.u64()?).map_err(|_| ContractError::CountBoundExceeded)?;
+            if count > MAX_TRANSFER_RECEIPT_PATHS || count.saturating_mul(16) > decoder.remaining()
+            {
+                return Err(TransferReceiptError::Contract(
+                    ContractError::CountBoundExceeded,
+                ));
+            }
+            let mut out = Vec::with_capacity(count);
+            for (idx, _) in (0..count).enumerate() {
+                let path_id = decode_bounded_str(decoder, MAX_TRANSFER_RECEIPT_128_BYTES)?;
+                let pstate = TransferPathStateV1::decode_canonical(decoder)?;
+                let live_work = decoder.u64()?;
+                let entry = TransferPathStateEntryV1 {
+                    path_id,
+                    state: pstate,
+                    live_work,
+                };
+                entry.validate(idx)?;
+                out.push(entry);
+            }
+            Some(out)
+        } else {
+            None
+        };
+        let publication_fence = if decoder.bool()? {
+            Some(decoder.u64()?)
+        } else {
+            None
+        };
+        let contract_basis_digest = decode_opt_digest(decoder)?;
+        let counters = if decoder.bool()? {
+            let c = TransferCountersV1 {
+                offered_bytes: decoder.u64()?,
+                received_bytes: decoder.u64()?,
+                verified_bytes: decoder.u64()?,
+                committed_bytes: decoder.u64()?,
+                reused_bytes: decoder.u64()?,
+                offered_objects: decoder.u64()?,
+                verified_objects: decoder.u64()?,
+                committed_objects: decoder.u64()?,
+            };
+            c.validate()?;
+            Some(c)
+        } else {
+            None
+        };
+        let provider_tuple = decode_opt_bounded_str(decoder, MAX_TRANSFER_RECEIPT_256_BYTES)?;
+        let proof_of_retrievability = decode_opt_digest(decoder)?;
+        let reconciliation_obligation = if decoder.bool()? {
+            Some(TransferReconciliationObligationV1::decode_canonical(
+                decoder,
+            )?)
+        } else {
+            None
+        };
+        let source = decode_bounded_str(decoder, MAX_TRANSFER_RECEIPT_256_BYTES)?;
+        let destination = decode_bounded_str(decoder, MAX_TRANSFER_RECEIPT_256_BYTES)?;
+        let bytes = decoder.u64()?;
+        let objects = decoder.u64()?;
+        let paths = if decoder.bool()? {
+            let count =
+                usize::try_from(decoder.u64()?).map_err(|_| ContractError::CountBoundExceeded)?;
+            if count > MAX_TRANSFER_RECEIPT_PATHS || count.saturating_mul(4) > decoder.remaining() {
+                return Err(TransferReceiptError::Contract(
+                    ContractError::CountBoundExceeded,
+                ));
+            }
+            let mut out = Vec::with_capacity(count);
+            for _ in 0..count {
+                out.push(decode_bounded_str(decoder, MAX_TRANSFER_RECEIPT_128_BYTES)?);
+            }
+            Some(out)
+        } else {
+            None
+        };
+        let repair = if decoder.bool()? {
+            Some(TransferRepairV1::decode_canonical(decoder)?)
+        } else {
+            None
+        };
+        let verification = {
+            let manifest = decoder.bool()?;
+            let objects_v = decoder.bool()?;
+            let closure = decoder.bool()?;
+            let root = decoder.bool()?;
+            let retrievability = if decoder.bool()? {
+                Some(decoder.bool()?)
+            } else {
+                None
+            };
+            let v = TransferVerificationV1 {
+                manifest,
+                objects: objects_v,
+                closure,
+                root,
+                retrievability,
+            };
+            v.validate()?;
+            v
+        };
+
+        let ts_count =
+            usize::try_from(decoder.u64()?).map_err(|_| ContractError::CountBoundExceeded)?;
+        if ts_count > MAX_TRANSFER_RECEIPT_TIMESTAMPS
+            || ts_count.saturating_mul(20) > decoder.remaining()
+        {
+            return Err(TransferReceiptError::Contract(
+                ContractError::CountBoundExceeded,
+            ));
+        }
+        let mut timestamps = BTreeMap::new();
+        let mut prev_k: Option<String> = None;
+        for _ in 0..ts_count {
+            let k = decode_bounded_str(decoder, MAX_TRANSFER_RECEIPT_128_BYTES)?;
+            if prev_k.as_deref().is_some_and(|p| p >= k.as_str()) {
+                return Err(TransferReceiptError::Contract(
+                    ContractError::NonCanonicalOrdering,
+                ));
+            }
+            let v = decoder.i128()?;
+            prev_k = Some(k.clone());
+            timestamps.insert(k, v);
+        }
+
+        let journal_digest = decode_opt_digest(decoder)?;
+        let error_id = decode_opt_bounded_str(decoder, MAX_TRANSFER_RECEIPT_128_BYTES)?;
+
+        let receipt = Self {
+            transfer_id,
+            root_digest,
+            state,
+            semantic_state,
+            archive_state,
+            path_states,
+            publication_fence,
+            contract_basis_digest,
+            counters,
+            provider_tuple,
+            proof_of_retrievability,
+            reconciliation_obligation,
+            source,
+            destination,
+            bytes,
+            objects,
+            paths,
+            repair,
+            verification,
+            timestamps,
+            journal_digest,
+            error_id,
+        };
         receipt.validate()?;
         Ok(receipt)
     }
@@ -1721,133 +1941,10 @@ impl CanonicalEncode for TransferReceiptV1 {
 
 impl CanonicalDecode for TransferReceiptV1 {
     fn decode_canonical(decoder: &mut CanonicalDecoder<'_>) -> Result<Self, ContractError> {
-        let schema = decoder.text()?;
-        if schema != Self::SCHEMA {
-            return Err(ContractError::InvalidIdentifier);
-        }
-        let transfer_id = decode_bounded_str(decoder, MAX_TRANSFER_RECEIPT_128_BYTES)?;
-        let root_digest = ContentDigest::decode_canonical(decoder)?;
-        let state = TransferReceiptStateV1::decode_canonical(decoder)?;
-        let semantic_state = if decoder.bool()? {
-            Some(TransferSemanticStateV1::decode_canonical(decoder)?)
-        } else {
-            None
-        };
-        let archive_state = if decoder.bool()? {
-            Some(TransferArchiveStateV1::decode_canonical(decoder)?)
-        } else {
-            None
-        };
-        let path_states = if decoder.bool()? {
-            let count =
-                usize::try_from(decoder.u64()?).map_err(|_| ContractError::CountBoundExceeded)?;
-            if count > MAX_TRANSFER_RECEIPT_PATHS || count.saturating_mul(16) > decoder.remaining()
-            {
-                return Err(ContractError::CountBoundExceeded);
-            }
-            let mut out = Vec::with_capacity(count);
-            for _ in 0..count {
-                out.push(TransferPathStateEntryV1::decode_canonical(decoder)?);
-            }
-            Some(out)
-        } else {
-            None
-        };
-        let publication_fence = if decoder.bool()? {
-            Some(decoder.u64()?)
-        } else {
-            None
-        };
-        let contract_basis_digest = decode_opt_digest(decoder)?;
-        let counters = if decoder.bool()? {
-            Some(TransferCountersV1::decode_canonical(decoder)?)
-        } else {
-            None
-        };
-        let provider_tuple = decode_opt_bounded_str(decoder, MAX_TRANSFER_RECEIPT_256_BYTES)?;
-        let proof_of_retrievability = decode_opt_digest(decoder)?;
-        let reconciliation_obligation = if decoder.bool()? {
-            Some(TransferReconciliationObligationV1::decode_canonical(
-                decoder,
-            )?)
-        } else {
-            None
-        };
-        let source = decode_bounded_str(decoder, MAX_TRANSFER_RECEIPT_256_BYTES)?;
-        let destination = decode_bounded_str(decoder, MAX_TRANSFER_RECEIPT_256_BYTES)?;
-        let bytes = decoder.u64()?;
-        let objects = decoder.u64()?;
-        let paths = if decoder.bool()? {
-            let count =
-                usize::try_from(decoder.u64()?).map_err(|_| ContractError::CountBoundExceeded)?;
-            if count > MAX_TRANSFER_RECEIPT_PATHS || count.saturating_mul(4) > decoder.remaining() {
-                return Err(ContractError::CountBoundExceeded);
-            }
-            let mut out = Vec::with_capacity(count);
-            for _ in 0..count {
-                out.push(decode_bounded_str(decoder, MAX_TRANSFER_RECEIPT_128_BYTES)?);
-            }
-            Some(out)
-        } else {
-            None
-        };
-        let repair = if decoder.bool()? {
-            Some(TransferRepairV1::decode_canonical(decoder)?)
-        } else {
-            None
-        };
-        let verification = TransferVerificationV1::decode_canonical(decoder)?;
-
-        let ts_count =
-            usize::try_from(decoder.u64()?).map_err(|_| ContractError::CountBoundExceeded)?;
-        if ts_count > MAX_TRANSFER_RECEIPT_TIMESTAMPS
-            || ts_count.saturating_mul(20) > decoder.remaining()
-        {
-            return Err(ContractError::CountBoundExceeded);
-        }
-        let mut timestamps = BTreeMap::new();
-        let mut prev_k: Option<String> = None;
-        for _ in 0..ts_count {
-            let k = decode_bounded_str(decoder, MAX_TRANSFER_RECEIPT_128_BYTES)?;
-            if prev_k.as_deref().is_some_and(|p| p >= k.as_str()) {
-                return Err(ContractError::NonCanonicalOrdering);
-            }
-            let v = decoder.i128()?;
-            prev_k = Some(k.clone());
-            timestamps.insert(k, v);
-        }
-
-        let journal_digest = decode_opt_digest(decoder)?;
-        let error_id = decode_opt_bounded_str(decoder, MAX_TRANSFER_RECEIPT_128_BYTES)?;
-
-        let receipt = Self {
-            transfer_id,
-            root_digest,
-            state,
-            semantic_state,
-            archive_state,
-            path_states,
-            publication_fence,
-            contract_basis_digest,
-            counters,
-            provider_tuple,
-            proof_of_retrievability,
-            reconciliation_obligation,
-            source,
-            destination,
-            bytes,
-            objects,
-            paths,
-            repair,
-            verification,
-            timestamps,
-            journal_digest,
-            error_id,
-        };
-        receipt
-            .validate()
-            .map_err(|_| ContractError::InvalidIdentifier)?;
-        Ok(receipt)
+        Self::decode_wire_payload(decoder).map_err(|err| match err {
+            TransferReceiptError::Contract(ce) => ce,
+            _ => ContractError::InvalidIdentifier,
+        })
     }
 }
 
@@ -1916,7 +2013,7 @@ fn decode_bounded_str(
     max_len: usize,
 ) -> Result<String, ContractError> {
     let s = decoder.text()?;
-    if s.trim().is_empty() || s.len() > max_len {
+    if s.trim().is_empty() || s.len() > max_len || has_forbidden_char(s) {
         return Err(ContractError::InvalidIdentifier);
     }
     Ok(s.to_owned())
@@ -2216,9 +2313,12 @@ fn req_u64(
 
 fn parse_json_u64(val: &Value, field: &str) -> Result<u64, TransferReceiptError> {
     match val {
-        Value::Number(raw) => raw.parse::<u64>().map_err(|_| {
+        Value::Number(raw) if !raw.starts_with('+') => raw.parse::<u64>().map_err(|_| {
             TransferReceiptError::MalformedPayload(format!("{field} must be unsigned integer"))
         }),
+        Value::Number(_) => Err(TransferReceiptError::MalformedPayload(format!(
+            "{field} must be canonical unsigned JSON integer"
+        ))),
         _ => Err(TransferReceiptError::MalformedPayload(format!(
             "{field} must be integer"
         ))),
@@ -2227,9 +2327,12 @@ fn parse_json_u64(val: &Value, field: &str) -> Result<u64, TransferReceiptError>
 
 fn parse_json_i128(val: &Value, field: &str) -> Result<i128, TransferReceiptError> {
     match val {
-        Value::Number(raw) => raw.parse::<i128>().map_err(|_| {
+        Value::Number(raw) if !raw.starts_with('+') => raw.parse::<i128>().map_err(|_| {
             TransferReceiptError::MalformedPayload(format!("{field} must be integer"))
         }),
+        Value::Number(_) => Err(TransferReceiptError::MalformedPayload(format!(
+            "{field} must be canonical JSON integer"
+        ))),
         _ => Err(TransferReceiptError::MalformedPayload(format!(
             "{field} must be integer"
         ))),
