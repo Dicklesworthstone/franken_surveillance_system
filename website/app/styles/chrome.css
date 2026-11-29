@@ -227,6 +227,14 @@
     padding: 4px;
     border-radius: 20px;
     pointer-events: auto;
+    transition:
+      transform 420ms var(--ease),
+      opacity 300ms var(--ease);
+  }
+  /* Below the screen until its cue goes by; a key press that lands in it brings it up. */
+  .dock.is-waiting:not(:focus-within) ul {
+    transform: translateY(calc(100% + 16px + env(safe-area-inset-bottom)));
+    opacity: 0;
   }
   .dock a {
     display: flex;

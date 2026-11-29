@@ -394,12 +394,15 @@
   }
 }
 @media (max-width: 899px) {
-  /* The headline, then the monitor across the full width with its readout, then the rest of the
-     words. The words' box steps aside (display: contents) so its parts and the monitor share one
-     column; the reading order in the page stays words first. */
+  /* The headline, then the monitor across the full width with its readout, then the two buttons
+     straight after it, then the rest of the words. The words' box steps aside (display: contents)
+     so its parts and the monitor share one column; the reading order in the page stays words
+     first. Every part takes the column's width, so they share one left edge and the monitor runs
+     from edge to edge; centred, each shrank to its own width. */
   .hero__grid {
     display: flex;
     flex-direction: column;
+    align-items: stretch;
     gap: 0;
     min-height: 0;
     padding: 100px 0 8px;
@@ -421,19 +424,22 @@
     order: 3;
     margin: 26px calc(-1 * var(--gutter)) 0;
   }
-  .hero__lede {
+  .hero__actions {
     order: 4;
   }
-  .hero__actions {
+  .hero__lede {
     order: 5;
   }
   .hero__foot {
     order: 6;
     margin-bottom: 48px;
   }
+  /* No taller than about half the window, so a tablet in a short window still shows the buttons
+     under the picture and a phone on its side is not all picture. */
   .hero__plate {
     aspect-ratio: auto;
     height: clamp(260px, 62vw, 470px);
+    height: clamp(260px, min(62vw, 48svh), 470px);
     border-width: 1px 0;
     border-radius: 0;
     box-shadow: none;
@@ -517,11 +523,11 @@
     max-width: 13ch;
     margin-top: 16px;
   }
-  .hero__lede {
-    margin-top: 28px;
-  }
   .hero__actions {
-    margin-top: 26px;
+    margin-top: 22px;
+  }
+  .hero__lede {
+    margin-top: 30px;
   }
   .hero__actions .button {
     flex: 1 1 auto;
@@ -540,5 +546,15 @@
   }
   .specs dd span {
     font-size: 0.8rem;
+  }
+}
+/* At 360 px the headline would break onto a fourth line and the eyebrow onto a second. A step
+   smaller keeps both to the lines they take on wider phones. */
+@media (max-width: 374px) {
+  .hero h1 {
+    font-size: 2.5rem;
+  }
+  .hero__eyebrow .micro {
+    letter-spacing: 0.12em;
   }
 }

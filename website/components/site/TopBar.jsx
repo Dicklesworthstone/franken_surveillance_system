@@ -23,13 +23,13 @@ export function Mark() {
   );
 }
 
-export default function TopBar({ home = "#top" }) {
+export default function TopBar({ home = "#top", dockWaits = false }) {
   return (
     <>
       <a className="skip" href="#console">
         Skip to the replay
       </a>
-      <TopBarNav repo={REPO} home={home} mark={<Mark />} />
+      <TopBarNav repo={REPO} home={home} mark={<Mark />} dockWaits={dockWaits} />
     </>
   );
 }

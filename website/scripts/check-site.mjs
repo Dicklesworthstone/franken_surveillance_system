@@ -73,6 +73,20 @@ try {
     }));
     assert.deepEqual(early.renders, [], `no site render fetched before scrolling at ${width}`);
     assert.deepEqual(early.preloads, ["/watch/intrusion/hero-still.jpg"], `the hero still is the only image preloaded at ${width}`);
+    // The first screen reaches the hero's buttons. Below 900 px the dock waits under the screen so
+    // that it covers nothing there, and rises once the buttons have scrolled by.
+    await page.waitForFunction(() => document.getAnimations().every((a) => a.animationName !== "rise" || a.playState === "finished"));
+    const first = await page.evaluate(() => {
+      const lamp = document.querySelector(".hero__actions .button--lamp").getBoundingClientRect();
+      const dock = document.querySelector(".dock");
+      return {
+        lamp: [Math.round(lamp.top), Math.round(lamp.bottom)],
+        window: innerHeight,
+        dock: getComputedStyle(dock).display === "none" ? null : Math.round(dock.querySelector("ul").getBoundingClientRect().top),
+      };
+    });
+    assert.ok(first.lamp[0] >= 0 && first.lamp[1] <= first.window, `the hero's first button is on the first screen at ${width}: ${JSON.stringify(first)}`);
+    if (first.dock !== null) assert.ok(first.dock >= first.window, `the dock waits below the first screen at ${width}: ${JSON.stringify(first)}`);
     await page.evaluate(async () => {
       for (let y = 0; y < document.documentElement.scrollHeight; y += 700) {
         scrollTo(0, y);
@@ -80,6 +94,19 @@ try {
       }
     });
     await page.waitForLoadState("networkidle");
+    if (first.dock !== null) {
+      const risen = await page
+        .waitForFunction(
+          () => {
+            const list = document.querySelector(".dock ul");
+            return list.getBoundingClientRect().bottom <= innerHeight && getComputedStyle(list).opacity === "1";
+          },
+          null,
+          { timeout: 5000 },
+        )
+        .then(() => true, () => false);
+      assert.ok(risen, `the dock is up once the hero's buttons have gone by at ${width}`);
+    }
     const extra = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     assert.equal(extra, 0, `no sideways scroll at ${width}`);
     // The header and the dock are fixed, so running past the edge of the window would not make the page scroll.
@@ -107,7 +134,7 @@ try {
     if (shots) await page.screenshot({ path: join(shots, `home-${width}.png`) });
     await context.close();
   }
-  pass(`Home page renders at ${WIDTHS.join(", ")} px with no sideways scroll and no failed request. Its first screen preloads only the hero still and fetches no site render.`);
+  pass(`Home page renders at ${WIDTHS.join(", ")} px with no sideways scroll and no failed request. Its first screen reaches the hero's first button, preloads only the hero still and fetches no site render; below 900 px the dock waits until the buttons have gone by.`);
 
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const { page, errors } = await open(context);
