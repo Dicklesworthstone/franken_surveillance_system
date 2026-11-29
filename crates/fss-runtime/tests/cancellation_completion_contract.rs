@@ -245,3 +245,147 @@ fn empty_or_already_ended_worker_sets_allow_immediate_primary_settlement() -> Te
     }
     Ok(())
 }
+
+#[test]
+fn cancellation_lifecycle_emits_sealed_schema_cancel_drain_001_certificates() -> TestResult {
+    use fss_core::{CancelDrainOutcomeV1, CancellationDrainCertificateV1};
+
+    // 1. Clean cooperative cancellation with zero abandoned children or outstanding effects.
+    let mut clean = CancellationLifecycle::new(["ingest-w1".to_owned(), "flush-w2".to_owned()], 50);
+    clean.request(100);
+    // Refuses certificate before finalization.
+    assert!(
+        clean
+            .to_cancellation_drain_certificate(
+                "region:cam:front",
+                "req:cancel:001",
+                "virtual_lab_clock",
+                vec!["operator_shutdown".to_owned()],
+                Vec::new(),
+                None,
+            )
+            .is_err()
+    );
+    clean.begin_drain(110);
+    assert!(matches!(clean.drive(120), DrainStep::Pending(_)));
+    clean.worker_done("ingest-w1")?;
+    clean.worker_done("flush-w2")?;
+    let clean_cert = clean.to_cancellation_drain_certificate(
+        "region:cam:front",
+        "req:cancel:001",
+        "virtual_lab_clock",
+        vec!["operator_shutdown".to_owned()],
+        Vec::new(),
+        None,
+    )?;
+    assert!(!clean_cert.grants_effect_authority());
+    assert_eq!(clean_cert.terminal_outcome, CancelDrainOutcomeV1::Cancelled);
+    assert_eq!(
+        clean_cert.completed_children,
+        vec!["flush-w2".to_owned(), "ingest-w1".to_owned()]
+    );
+    assert!(clean_cert.abandoned_children.is_empty());
+    clean_cert.verify_self_digest()?;
+    let wire = clean_cert.to_canonical_bytes()?;
+    let json = clean_cert.to_canonical_json()?;
+    assert_eq!(
+        CancellationDrainCertificateV1::from_canonical_bytes(&wire)?,
+        clean_cert
+    );
+    assert_eq!(
+        CancellationDrainCertificateV1::from_json(&json)?,
+        clean_cert
+    );
+
+    // 2. Timed-out drain preserves stranded workers as abandonedChildren AND immune to late acks.
+    let mut stuck = CancellationLifecycle::new(["stuck-a".to_owned(), "ended-b".to_owned()], 10);
+    stuck.work_failed("disk_full");
+    stuck.begin_drain(200);
+    stuck.worker_done("ended-b")?;
+    assert!(matches!(
+        stuck.drive(210),
+        DrainStep::Finalized(CancelOutcome::Indeterminate { .. })
+    ));
+    // Late ack after finalize MUST NOT remove stuck-a from abandonedChildren!
+    stuck.worker_done("stuck-a")?;
+    let stuck_cert = stuck.to_cancellation_drain_certificate(
+        "region:cam:back",
+        "req:cancel:002",
+        "virtual_lab_clock",
+        vec!["disk_pressure".to_owned()],
+        vec!["effect:alert:pending:7".to_owned()],
+        None,
+    )?;
+    assert_eq!(
+        stuck_cert.terminal_outcome,
+        CancelDrainOutcomeV1::Indeterminate
+    );
+    assert_eq!(stuck_cert.completed_children, vec!["ended-b".to_owned()]);
+    assert_eq!(stuck_cert.abandoned_children, vec!["stuck-a".to_owned()]);
+    assert_eq!(
+        stuck_cert.outstanding_effects,
+        vec!["effect:alert:pending:7".to_owned()]
+    );
+    assert!(
+        stuck_cert
+            .reason_chain
+            .iter()
+            .any(|r| r.contains("disk_full"))
+    );
+    stuck_cert.verify_self_digest()?;
+
+    // 3. Clean worker drain with an unreconciled outstanding effect MUST settle Indeterminate.
+    let mut unreconciled = CancellationLifecycle::new(["w1".to_owned()], 50);
+    unreconciled.request(300);
+    unreconciled.begin_drain(305);
+    unreconciled.worker_done("w1")?;
+    let eff_cert = unreconciled.to_cancellation_drain_certificate(
+        "region:effect:relay",
+        "req:cancel:003",
+        "virtual_lab_clock",
+        vec!["shutdown".to_owned()],
+        vec!["effect:webhook:42".to_owned()],
+        None,
+    )?;
+    assert_eq!(
+        eff_cert.terminal_outcome,
+        CancelDrainOutcomeV1::Indeterminate
+    );
+    eff_cert.verify_self_digest()?;
+
+    // 4. Overloaded drain timeout (>1024 bytes of concatenated stranded worker names) + blank
+    //    failure reason MUST still emit a valid bounded Indeterminate certificate with every
+    //    stranded worker preserved in abandoned_children.
+    let many_workers: Vec<String> = (0..60)
+        .map(|i| format!("camera-stream-worker-node-{i:03}"))
+        .collect();
+    let mut overloaded = CancellationLifecycle::new(many_workers, 5);
+    overloaded.work_failed("   ");
+    overloaded.begin_drain(400);
+    assert!(matches!(
+        overloaded.drive(405),
+        DrainStep::Finalized(CancelOutcome::Indeterminate { .. })
+    ));
+    let overloaded_cert = overloaded.to_cancellation_drain_certificate(
+        "region:site:fleet",
+        "req:cancel:004",
+        "virtual_lab_clock",
+        vec!["fleet_shutdown".to_owned()],
+        Vec::new(),
+        None,
+    )?;
+    assert_eq!(
+        overloaded_cert.terminal_outcome,
+        CancelDrainOutcomeV1::Indeterminate
+    );
+    assert_eq!(overloaded_cert.abandoned_children.len(), 60);
+    assert!(
+        overloaded_cert
+            .reason_chain
+            .iter()
+            .all(|r| r.len() <= fss_core::MAX_CANCEL_DRAIN_LONG_BYTES)
+    );
+    overloaded_cert.verify_self_digest()?;
+
+    Ok(())
+}

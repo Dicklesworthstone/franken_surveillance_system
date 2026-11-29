@@ -23,6 +23,7 @@ pub mod agent_workspace;
 pub mod belief;
 pub mod belief_verification;
 pub mod calibration_certificate;
+pub mod cancellation_drain_certificate;
 mod canonical;
 /// Deterministic public claim scope, evidence, exclusion, and expiry evaluator (FSS-195).
 pub mod claim_evaluator;
@@ -156,6 +157,13 @@ pub use calibration_certificate::{
     MAX_CALIBRATION_CERT_WIRE_BYTES, MAX_CALIBRATION_INVALIDATOR_LEN,
     MAX_CALIBRATION_SENSOR_ID_LEN, MAX_CALIBRATION_UNCERTAINTY_LEN,
     MAX_CALIBRATION_WORLD_FRAME_LEN, MIN_CALIBRATION_UNCERTAINTY_LEN,
+};
+pub use cancellation_drain_certificate::{
+    CANCEL_DRAIN_CERT_FORMAT_VERSION, CANCEL_DRAIN_CERT_WIRE_MAGIC, CancelDrainOutcomeV1,
+    CancelDrainTimestampV1, CancellationDrainCertificateError, CancellationDrainCertificateV1,
+    DrainPotentialSampleV1, MAX_CANCEL_DRAIN_CHILDREN, MAX_CANCEL_DRAIN_LONG_BYTES,
+    MAX_CANCEL_DRAIN_POTENTIAL_SAMPLES, MAX_CANCEL_DRAIN_REASON_CHAIN,
+    MAX_CANCEL_DRAIN_SHORT_BYTES, MAX_CANCEL_DRAIN_WIRE_BYTES,
 };
 pub use canonical::{
     CANONICAL_FORMAT_MAGIC, CANONICAL_VERSION_1, CanonicalDecode, CanonicalDecoder,

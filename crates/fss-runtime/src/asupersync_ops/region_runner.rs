@@ -18,8 +18,10 @@ use asupersync::Cx;
 use asupersync::runtime::{JoinError, TaskHandle};
 use fss_core::effect::Obligation;
 use fss_core::{
-    BudgetVector, ContentDigest, ObligationId, QuiescenceProof, RegionError, RegionId, RegionKind,
-    RegionTree, RootAuthoritySpec, TaskId, TaskOutcome, TimestampNs,
+    BudgetVector, CancelDrainOutcomeV1, CancelDrainTimestampV1, CancellationDrainCertificateError,
+    CancellationDrainCertificateV1, ContentDigest, DrainPotentialSampleV1, EvidenceAnchorRecordV1,
+    ObligationId, QuiescenceProof, RegionError, RegionId, RegionKind, RegionTree,
+    RootAuthoritySpec, TaskId, TaskOutcome, TimestampNs,
 };
 
 use crate::asupersync_ops::boundaries::{BoundaryError, CxTimerBoundary};
@@ -118,8 +120,82 @@ pub struct RegionRunReceipt {
     pub cancelled_tasks: usize,
     /// Count of tracked tasks completing with [`TaskOutcome::Failed`].
     pub failed_tasks: usize,
+    /// Count of tracked tasks that panicked during drain (`JoinError::Panicked`).
+    pub panicked_tasks: usize,
     /// Count of tracked tasks completing with [`TaskOutcome::Indeterminate`].
     pub indeterminate_tasks: usize,
+    /// Explicit timestamp when cancellation was requested.
+    pub requested_at: TimestampNs,
+    /// Explicit timestamp when region finalization completed.
+    pub finalized_at: TimestampNs,
+    /// Canonically sorted child task IDs that reached clean/failed completion.
+    pub completed_children: Vec<String>,
+    /// Canonically sorted child task IDs that panicked or timed out during drain.
+    pub abandoned_children: Vec<String>,
+    /// Canonically sorted obligation IDs that settled indeterminate and require reconciliation.
+    pub outstanding_effects: Vec<String>,
+    /// Lyapunov drain-progress samples captured across task joins.
+    pub potential_samples: Vec<DrainPotentialSampleV1>,
+}
+
+impl RegionRunReceipt {
+    /// Projects this live Asupersync region drain receipt into its cryptographically sealed
+    /// `SCHEMA-CANCEL-DRAIN-001` (`fss.cancellation_drain_certificate.v1`) machine contract.
+    pub fn to_cancellation_drain_certificate(
+        &self,
+        request_id: impl Into<String>,
+        clock_basis: impl Into<String>,
+        reason_chain: Vec<String>,
+        last_authority_anchor: Option<EvidenceAnchorRecordV1>,
+    ) -> Result<CancellationDrainCertificateV1, CancellationDrainCertificateError> {
+        let terminal_outcome = if self.panicked_tasks > 0 {
+            CancelDrainOutcomeV1::Panicked
+        } else if self.indeterminate_tasks > 0
+            || !self.abandoned_children.is_empty()
+            || !self.outstanding_effects.is_empty()
+        {
+            CancelDrainOutcomeV1::Indeterminate
+        } else if self.failed_tasks > 0 {
+            CancelDrainOutcomeV1::Failed
+        } else if self.cancelled_tasks > 0 {
+            CancelDrainOutcomeV1::Cancelled
+        } else {
+            CancelDrainOutcomeV1::Completed
+        };
+
+        let earliest_ns = i64::try_from(self.requested_at.0).map_err(|_| {
+            CancellationDrainCertificateError::MalformedPayload(
+                "requestedAt.earliestNs exceeds i64::MAX".to_owned(),
+            )
+        })?;
+        let latest_u64 = self.finalized_at.0.max(self.requested_at.0);
+        let latest_ns = i64::try_from(latest_u64).map_err(|_| {
+            CancellationDrainCertificateError::MalformedPayload(
+                "requestedAt.latestNs exceeds i64::MAX".to_owned(),
+            )
+        })?;
+
+        CancellationDrainCertificateV1 {
+            region_id: self.quiescence_proof.region_id.as_str().to_owned(),
+            request_id: request_id.into(),
+            requested_at: CancelDrainTimestampV1 {
+                earliest_ns,
+                latest_ns,
+                clock_basis: clock_basis.into(),
+                uncertainty_reason: (earliest_ns != latest_ns)
+                    .then(|| "interval spans cancel_request-to-finalize boundary".to_owned()),
+            },
+            reason_chain,
+            potential_samples: self.potential_samples.clone(),
+            completed_children: self.completed_children.clone(),
+            abandoned_children: self.abandoned_children.clone(),
+            outstanding_effects: self.outstanding_effects.clone(),
+            last_authority_anchor,
+            terminal_outcome,
+            certificate_digest: String::new(),
+        }
+        .sealed()
+    }
 }
 
 struct TrackedRegionTask {
@@ -135,6 +211,7 @@ pub struct StructuredRegionRunner {
     tree: RegionTree,
     tasks: Vec<TrackedRegionTask>,
     cancel_requested: bool,
+    requested_at: Option<TimestampNs>,
 }
 
 impl StructuredRegionRunner {
@@ -146,6 +223,7 @@ impl StructuredRegionRunner {
             tree,
             tasks: Vec::new(),
             cancel_requested: false,
+            requested_at: None,
         }
     }
 
@@ -285,6 +363,7 @@ impl StructuredRegionRunner {
         if !self.cancel_requested {
             self.authority.request_cancellation(&mut self.tree, now)?;
             self.cancel_requested = true;
+            self.requested_at = Some(now);
         }
         for task in &self.tasks {
             if !task.handle.is_finished() {
@@ -306,16 +385,30 @@ impl StructuredRegionRunner {
         if !self.cancel_requested {
             self.request_cancellation(now)?;
         }
+        let requested_at = self.requested_at.unwrap_or(now);
         self.authority.begin_drain(&mut self.tree, now)?;
 
         let mut completed_tasks = 0_usize;
         let mut cancelled_tasks = 0_usize;
         let mut failed_tasks = 0_usize;
+        let mut panicked_tasks = 0_usize;
         let mut indeterminate_tasks = 0_usize;
+        let mut completed_children = Vec::new();
+        let mut abandoned_children = Vec::new();
+        let mut outstanding_effects = Vec::new();
 
         let region_id = self.authority.region().clone();
         let tracked = std::mem::take(&mut self.tasks);
+        let mut potential_samples = Vec::with_capacity(2);
+        if let Ok(req_i64) = i64::try_from(requested_at.0) {
+            potential_samples.push(DrainPotentialSampleV1 {
+                time_ns: req_i64,
+                value: tracked.len() as f64,
+                regime: "draining".to_owned(),
+            });
+        }
         for mut task in tracked {
+            let mut panicked = false;
             let outcome = match CxTimerBoundary::with_timeout(
                 runtime_cx,
                 drain_timeout,
@@ -326,6 +419,7 @@ impl StructuredRegionRunner {
                 Ok(Ok(task_outcome)) => task_outcome,
                 Ok(Err(JoinError::Cancelled(_))) => TaskOutcome::Cancelled,
                 Ok(Err(JoinError::Panicked(_))) => {
+                    panicked = true;
                     TaskOutcome::Indeterminate("task_panicked_during_drain".to_owned())
                 }
                 Ok(Err(JoinError::PolledAfterCompletion)) => {
@@ -353,6 +447,7 @@ impl StructuredRegionRunner {
             ) = match &outcome {
                 TaskOutcome::Success => {
                     completed_tasks = completed_tasks.saturating_add(1);
+                    completed_children.push(task.task_id.as_str().to_owned());
                     (
                         ObligationTerminal::Completed,
                         Some(format!("task_completed:{}", task.task_id.as_str()).into_bytes()),
@@ -361,6 +456,7 @@ impl StructuredRegionRunner {
                 }
                 TaskOutcome::Cancelled => {
                     cancelled_tasks = cancelled_tasks.saturating_add(1);
+                    completed_children.push(task.task_id.as_str().to_owned());
                     (
                         ObligationTerminal::Drained,
                         Some(format!("task_drained:{}", task.task_id.as_str()).into_bytes()),
@@ -369,6 +465,7 @@ impl StructuredRegionRunner {
                 }
                 TaskOutcome::Failed(reason) => {
                     failed_tasks = failed_tasks.saturating_add(1);
+                    completed_children.push(task.task_id.as_str().to_owned());
                     (
                         ObligationTerminal::Failed,
                         Some(
@@ -378,7 +475,14 @@ impl StructuredRegionRunner {
                     )
                 }
                 TaskOutcome::Indeterminate(reason) => {
+                    if panicked {
+                        panicked_tasks = panicked_tasks.saturating_add(1);
+                    }
                     indeterminate_tasks = indeterminate_tasks.saturating_add(1);
+                    abandoned_children.push(task.task_id.as_str().to_owned());
+                    if let Some(ob_id) = &task.obligation_id {
+                        outstanding_effects.push(ob_id.as_str().to_owned());
+                    }
                     (
                         ObligationTerminal::Indeterminate,
                         None,
@@ -405,6 +509,26 @@ impl StructuredRegionRunner {
             }
         }
 
+        if let Ok(fin_i64) = i64::try_from(now.0) {
+            let final_potential = abandoned_children.len() as f64;
+            let regime = if abandoned_children.is_empty() && outstanding_effects.is_empty() {
+                "quiescent"
+            } else {
+                "indeterminate"
+            };
+            potential_samples.push(DrainPotentialSampleV1 {
+                time_ns: fin_i64,
+                value: final_potential,
+                regime: regime.to_owned(),
+            });
+        }
+        completed_children.sort();
+        completed_children.dedup();
+        abandoned_children.sort();
+        abandoned_children.dedup();
+        outstanding_effects.sort();
+        outstanding_effects.dedup();
+
         let active_tasks = self.active_tasks();
         let leaked_obligations = self.leaked_obligations();
         if active_tasks != 0 || leaked_obligations != 0 {
@@ -422,7 +546,14 @@ impl StructuredRegionRunner {
             completed_tasks,
             cancelled_tasks,
             failed_tasks,
+            panicked_tasks,
             indeterminate_tasks,
+            requested_at,
+            finalized_at: now,
+            completed_children,
+            abandoned_children,
+            outstanding_effects,
+            potential_samples,
         })
     }
 }

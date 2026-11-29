@@ -19,9 +19,9 @@ use std::error::Error;
 const SCHEMAS_MD: &str = include_str!("../../../registries/SCHEMAS.md");
 const DIGEST_DOMAINS_MD: &str = include_str!("../../../registries/DIGEST_DOMAINS.md");
 
-/// The fifteen rows this artifact anchors:
+/// The sixteen rows this artifact anchors:
 /// (row id, schema name, file, authority, distinctive compat-rule text).
-const NORMATIVE_SCHEMA_ROWS: [(&str, &str, &str, &str, &str); 15] = [
+const NORMATIVE_SCHEMA_ROWS: [(&str, &str, &str, &str, &str); 16] = [
     (
         "SCHEMA-SENSOR-CAPSULE-001",
         "fss.sensor_capsule.v1",
@@ -126,6 +126,13 @@ const NORMATIVE_SCHEMA_ROWS: [(&str, &str, &str, &str, &str); 15] = [
         "schemas/model_package_manifest.v1.json",
         "model authority/package",
         "immutable package root; operator/tensor/preprocess/numeric/license identities preserved",
+    ),
+    (
+        "SCHEMA-CANCEL-DRAIN-001",
+        "fss.cancellation_drain_certificate.v1",
+        "schemas/cancellation_drain_certificate.v1.json",
+        "runtime evidence",
+        "terminal/indeterminate outcome and outstanding effects preserved",
     ),
 ];
 
@@ -244,6 +251,10 @@ fn rust_owner_types_declare_matching_schema_consts() {
         fss_core::ModelPackageManifestV1::SCHEMA,
         "fss.model_package_manifest.v1"
     );
+    assert_eq!(
+        fss_core::CancellationDrainCertificateV1::SCHEMA,
+        "fss.cancellation_drain_certificate.v1"
+    );
 }
 
 #[test]
@@ -288,5 +299,13 @@ fn digest_domains_are_registered_where_present() {
     assert!(
         DIGEST_DOMAINS_MD.contains("SCHEMA-DOMAIN-MODEL-PACKAGE-MANIFEST-001"),
         "model package manifest domain row id missing"
+    );
+    assert!(
+        DIGEST_DOMAINS_MD.contains("`fss.cancellation_drain_certificate.record.v1`"),
+        "cancellation drain certificate digest domain unregistered"
+    );
+    assert!(
+        DIGEST_DOMAINS_MD.contains("SCHEMA-DOMAIN-CANCELLATION-DRAIN-CERTIFICATE-001"),
+        "cancellation drain certificate domain row id missing"
     );
 }

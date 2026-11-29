@@ -204,6 +204,27 @@ fn structured_region_runner_and_cx_boundaries_native_contract() -> TestResult {
         assert_eq!(receipt.leaked_obligations, 0);
         assert_eq!(receipt.completed_tasks + receipt.cancelled_tasks, 2);
 
+        // Live producer bridge: emit and cryptographically verify SCHEMA-CANCEL-DRAIN-001
+        let drain_cert = receipt.to_cancellation_drain_certificate(
+            "req:runner:clean:001",
+            "virtual_lab_clock",
+            vec!["cooperative_shutdown".to_owned()],
+            None,
+        )?;
+        assert!(!drain_cert.grants_effect_authority());
+        assert_eq!(drain_cert.region_id, "region:runner:clean");
+        assert_eq!(drain_cert.completed_children.len(), 2);
+        assert!(drain_cert.abandoned_children.is_empty());
+        assert!(drain_cert.outstanding_effects.is_empty());
+        drain_cert.verify_self_digest()?;
+        let cert_wire = drain_cert.to_canonical_bytes()?;
+        let cert_json = drain_cert.to_canonical_json()?;
+        let from_wire = fss_core::CancellationDrainCertificateV1::from_canonical_bytes(&cert_wire)?;
+        let from_json = fss_core::CancellationDrainCertificateV1::from_json(&cert_json)?;
+        assert_eq!(from_wire, drain_cert);
+        assert_eq!(from_json, drain_cert);
+        from_wire.verify_preserved_outcome(&from_json)?;
+
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
         let mut writer_handle = cx.spawn(move |c| async move {

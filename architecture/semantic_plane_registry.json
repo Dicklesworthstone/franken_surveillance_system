@@ -953,6 +953,7 @@
     "crates/fss-core/src/belief_verification.rs": "cognition",
     "crates/fss-core/src/belief_verification/graph.rs": "cognition",
     "crates/fss-core/src/calibration_certificate.rs": "authority",
+    "crates/fss-core/src/cancellation_drain_certificate.rs": "authority",
     "crates/fss-core/src/canonical.rs": "support",
     "crates/fss-core/src/claim_evaluator.rs": "authority",
     "crates/fss-core/src/compression.rs": "support",
