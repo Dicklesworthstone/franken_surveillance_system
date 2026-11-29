@@ -57,6 +57,7 @@ struct Options {
     retention: Option<liveness::Options>,
     unifi: Vec<unifi_discovery::Options>,
     unifi_only: bool,
+    json: bool,
 }
 
 fn parse(args: &[std::ffi::OsString]) -> Result<Options, &'static str> {
@@ -74,6 +75,9 @@ fn parse(args: &[std::ffi::OsString]) -> Result<Options, &'static str> {
     let mut unifi_principal = None;
     let mut unifi_approval = None;
     let mut unifi_only = false;
+    let mut owner_authorized = false;
+    let mut json = false;
+    let mut saw_other_probe_flag = false;
     let mut i = 0;
     while i < args.len() {
         let Some(flag) = args[i].to_str() else {
@@ -84,7 +88,13 @@ fn parse(args: &[std::ffi::OsString]) -> Result<Options, &'static str> {
                 unifi_only = true;
                 i += 1;
             }
-            "--json" | "--owner-authorized" => {
+            "--json" => {
+                json = true;
+                i += 1;
+                continue;
+            }
+            "--owner-authorized" => {
+                owner_authorized = true;
                 i += 1;
                 continue;
             }
@@ -100,6 +110,7 @@ fn parse(args: &[std::ffi::OsString]) -> Result<Options, &'static str> {
                 i += 2;
             }
             "--iface" => {
+                saw_other_probe_flag = true;
                 iface = args
                     .get(i + 1)
                     .and_then(|s| s.to_str())
@@ -108,6 +119,7 @@ fn parse(args: &[std::ffi::OsString]) -> Result<Options, &'static str> {
                 i += 2;
             }
             "--beacon-seconds" | "--standards-seconds" => {
+                saw_other_probe_flag = true;
                 let v = args
                     .get(i + 1)
                     .and_then(|s| s.to_str())
@@ -174,7 +186,7 @@ fn parse(args: &[std::ffi::OsString]) -> Result<Options, &'static str> {
     if subnets.len() > 8 {
         return Err("at most 8 subnets");
     }
-    if !args.iter().any(|a| a == "--owner-authorized") {
+    if !owner_authorized {
         return Err(
             "--owner-authorized is required (network discovery touches the LAN; the flag attests owner authorization)",
         );
@@ -192,12 +204,7 @@ fn parse(args: &[std::ffi::OsString]) -> Result<Options, &'static str> {
             || root.is_some()
             || site.is_some()
             || !bindings.is_empty()
-            || args.iter().any(|arg| {
-                matches!(
-                    arg.to_str(),
-                    Some("--iface" | "--beacon-seconds" | "--standards-seconds")
-                )
-            }))
+            || saw_other_probe_flag)
     {
         return Err(
             "--unifi-only requires UniFi authority and does not support other probe, watch, or retained liveness options",
@@ -212,6 +219,7 @@ fn parse(args: &[std::ffi::OsString]) -> Result<Options, &'static str> {
         retention: liveness::Options::parse(root, site, bindings)?,
         unifi,
         unifi_only,
+        json,
     })
 }
 
@@ -588,11 +596,11 @@ fn main() -> ExitCode {
         print!("{HELP}");
         return ExitCode::SUCCESS;
     }
-    if !args.iter().any(|a| a == "--json") {
-        eprintln!("ERR-DISCOVER-ARGUMENT-001: --json is required; use fss-discover --help");
-        return ExitCode::from(ExitIdentity::MALFORMED_VALUE.code);
-    }
     match parse(&args) {
+        Ok(o) if !o.json => {
+            eprintln!("ERR-DISCOVER-ARGUMENT-001: --json is required; use fss-discover --help");
+            ExitCode::from(ExitIdentity::MALFORMED_VALUE.code)
+        }
         Ok(o) => match o.watch_seconds {
             Some(period) => watch_loop(&o, period),
             None => match run(&o) {

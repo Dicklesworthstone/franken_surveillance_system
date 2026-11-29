@@ -11,6 +11,7 @@
 //! echoed. Without `--owner-authorized` the command refuses. The report is
 //! `fss.s3_import_cli.v1` JSON: digests, byte counts and the import identity — no pixels.
 
+use std::fs::{DirBuilder, OpenOptions};
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
@@ -84,6 +85,16 @@ fn parse_url(url: &str) -> Result<(String, u16, String, String), String> {
         Some(i) => (&rest[..i], &rest[i..]),
         None => (rest, "/"),
     };
+    if hostport.contains('@') {
+        return malformed("embedded URL userinfo credentials are not permitted");
+    }
+    if hostport
+        .bytes()
+        .chain(tail.bytes())
+        .any(|b| b <= 0x20 || b == 0x7f)
+    {
+        return malformed("URL contains forbidden whitespace or control characters");
+    }
     let (host, port) = match hostport.rfind(':') {
         Some(i) => (
             hostport[..i].trim_end_matches('[').to_owned(),
@@ -129,7 +140,7 @@ fn http_get(host: &str, port: u16, request_path: &str, max_bytes: u64) -> Result
             break;
         }
         buf.extend_from_slice(&tmp[..n]);
-        if (buf.len() as u64) > max_bytes + 8192 {
+        if (buf.len() as u64) > max_bytes.saturating_add(8192) {
             return Err(format!("object exceeds --max-source-bytes {max_bytes}"));
         }
     }
@@ -139,10 +150,35 @@ fn http_get(host: &str, port: u16, request_path: &str, max_bytes: u64) -> Result
         .ok_or("response has no header terminator")?
         + 4;
     let head = std::str::from_utf8(&buf[..header_end]).map_err(|_| "non-UTF-8 HTTP head")?;
-    let status = head.lines().next().ok_or("empty HTTP response")?;
+    let mut lines = head.lines();
+    let status = lines.next().ok_or("empty HTTP response")?;
     let code = status.split_whitespace().nth(1).unwrap_or("");
     if !status.starts_with("HTTP/1.") || code != "200" {
         return Err(format!("HTTP {status}"));
+    }
+    let mut declared_content_length: Option<u64> = None;
+    for line in lines {
+        if line.is_empty() {
+            break;
+        }
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        if name.trim().eq_ignore_ascii_case("transfer-encoding") {
+            return Err("unsupported HTTP Transfer-Encoding header".to_owned());
+        }
+        if name.trim().eq_ignore_ascii_case("content-length") {
+            let parsed = value
+                .trim()
+                .parse::<u64>()
+                .map_err(|_| "malformed HTTP Content-Length header".to_owned())?;
+            if let Some(prev) = declared_content_length
+                && prev != parsed
+            {
+                return Err("conflicting HTTP Content-Length headers".to_owned());
+            }
+            declared_content_length = Some(parsed);
+        }
     }
     let body = &buf[header_end..];
     if (body.len() as u64) > max_bytes {
@@ -151,19 +187,72 @@ fn http_get(host: &str, port: u16, request_path: &str, max_bytes: u64) -> Result
             body.len()
         ));
     }
+    if let Some(expected) = declared_content_length
+        && (body.len() as u64) != expected
+    {
+        return Err(format!(
+            "HTTP response body length {} does not match Content-Length {expected}",
+            body.len()
+        ));
+    }
     Ok(body.to_vec())
 }
 
-/// Stages the fetched bytes to a transient, uniquely-named file the `FileIngestAdapter` reads.
-fn stage(bytes: &[u8]) -> Result<PathBuf, String> {
-    let path = std::env::temp_dir().join(format!("fss-s3-import-{}.bin", std::process::id()));
-    std::fs::write(&path, bytes).map_err(|e| format!("stage write: {e}"))?;
-    Ok(path)
+struct StagedFile {
+    path: PathBuf,
+    dir: PathBuf,
+}
+
+impl Drop for StagedFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+        let _ = std::fs::remove_dir(&self.dir);
+    }
+}
+
+/// Stages the fetched bytes into a private 0700 directory with a newly created 0600 file.
+fn stage(bytes: &[u8]) -> Result<StagedFile, String> {
+    let base = std::env::temp_dir();
+    let pid = std::process::id();
+    for attempt in 0..100u32 {
+        let dir = base.join(format!("fss-s3-import-{pid}-{attempt}"));
+        let mut builder = DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        match builder.create(&dir) {
+            Ok(()) => {
+                let staged = StagedFile {
+                    path: dir.join("source.bin"),
+                    dir,
+                };
+                let mut open = OpenOptions::new();
+                open.write(true).create_new(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    open.mode(0o600);
+                }
+                let mut file = open
+                    .open(&staged.path)
+                    .map_err(|e| format!("stage open: {e}"))?;
+                file.write_all(bytes)
+                    .map_err(|e| format!("stage write: {e}"))?;
+                file.flush().map_err(|e| format!("stage flush: {e}"))?;
+                return Ok(staged);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("stage dir create: {e}")),
+        }
+    }
+    Err("stage dir create: exhausted private staging attempts".to_owned())
 }
 
 /// Region authority for the import, mirroring the lab decode (replay capability, ephemeral
 /// retention, local-authorized privacy).
-fn context(root: &std::path::Path) -> Result<ReplayCx, String> {
+fn context(root: &std::path::Path, max_source_bytes: u64) -> Result<ReplayCx, String> {
     let error = |e: &dyn std::fmt::Display| format!("s3 import authority: {e}");
     let authority = ContextAuthority::new_root(RootAuthoritySpec {
         trace_id: "trace:lab:s3-import".to_owned(),
@@ -173,7 +262,11 @@ fn context(root: &std::path::Path) -> Result<ReplayCx, String> {
         deadline: None,
         priority: 10,
         budgets: BudgetVector::builder()
-            .bytes(DEFAULT_MAX_SOURCE_BYTES)
+            .bytes(
+                max_source_bytes
+                    .saturating_mul(2)
+                    .saturating_add(16 * 1024 * 1024),
+            )
             .storage_operations(1 << 20)
             .build()
             .map_err(|e| error(&e))?,
@@ -211,9 +304,9 @@ fn run(options: &Options) -> Result<String, String> {
     let bytes = http_get(&host, port, &request_path, options.max_source_bytes)?;
     let object_sha256 = sha256(&bytes);
     let staging = stage(&bytes)?;
-    let cx = context(&options.root)?;
-    let report = run_in(options, &staging, object_sha256, &cx);
-    let _ = std::fs::remove_file(&staging);
+    let cx = context(&options.root, options.max_source_bytes)?;
+    let report = run_in(options, &staging.path, object_sha256, &cx);
+    drop(staging);
     cx.drain_and_finalize();
     report
 }
@@ -275,9 +368,17 @@ fn render(r: &Report) -> String {
     let _ = writeln!(out, "{{");
     let _ = writeln!(out, "  \"schema\": \"{REPORT_SCHEMA}\",");
     let _ = writeln!(out, "  \"source\": {{");
-    let _ = writeln!(out, "    \"host\": \"{}\",", r.host);
+    let _ = writeln!(
+        out,
+        "    \"host\": \"{}\",",
+        fss_cli::escape_json_str(&r.host)
+    );
     let _ = writeln!(out, "    \"port\": {},", r.port);
-    let _ = writeln!(out, "    \"object_path\": \"{}\"", r.object_path);
+    let _ = writeln!(
+        out,
+        "    \"object_path\": \"{}\"",
+        fss_cli::escape_json_str(&r.object_path)
+    );
     let _ = writeln!(out, "  }},");
     let _ = writeln!(out, "  \"bytes\": {},", r.bytes);
     let _ = writeln!(
@@ -285,10 +386,26 @@ fn render(r: &Report) -> String {
         "  \"object_sha256\": \"sha256:{}\",",
         hex(&r.object_sha256)
     );
-    let _ = writeln!(out, "  \"import_identity\": \"{}\",", r.import_identity);
-    let _ = writeln!(out, "  \"import_outcome\": \"{}\",", r.import_outcome);
-    let _ = writeln!(out, "  \"media_format\": \"{}\",", r.media_format);
-    let _ = writeln!(out, "  \"import_root\": \"{}\",", r.import_root);
+    let _ = writeln!(
+        out,
+        "  \"import_identity\": \"{}\",",
+        fss_cli::escape_json_str(&r.import_identity)
+    );
+    let _ = writeln!(
+        out,
+        "  \"import_outcome\": \"{}\",",
+        fss_cli::escape_json_str(&r.import_outcome)
+    );
+    let _ = writeln!(
+        out,
+        "  \"media_format\": \"{}\",",
+        fss_cli::escape_json_str(&r.media_format)
+    );
+    let _ = writeln!(
+        out,
+        "  \"import_root\": \"{}\",",
+        fss_cli::escape_json_str(&r.import_root)
+    );
     let _ = writeln!(out, "  \"owner_authorized\": true,");
     let _ = writeln!(
         out,
@@ -523,6 +640,9 @@ mod tests {
         assert!(parse_url("https://nas/bucket/a").is_err());
         assert!(parse_url("s3://bucket/a").is_err());
         assert!(parse_url("http://:9000/a").is_err());
+        assert!(parse_url("http://user:secret@nas:9000/a").is_err());
+        assert!(parse_url("http://nas:9000/a\r\nX-Injected: 1").is_err());
+        assert!(parse_url("http://nas:9000/a b").is_err());
     }
 
     #[test]
@@ -625,7 +745,7 @@ mod tests {
                 .and_then(|value| value.text())
                 .ok_or("import identity")?,
         )?;
-        let cx = context(&opts.root)?;
+        let cx = context(&opts.root, opts.max_source_bytes)?;
         let deployment = ReferenceDeployment::open(&opts.root, SITE, &cx)?;
         let limits = RetainedReadLimits::default();
         let retained = RetainedFileImport::open(&deployment, import_identity, limits, &cx)?;
@@ -682,7 +802,7 @@ mod tests {
             media_format: Some(FileFormatHint::JpegStream),
             max_source_bytes: DEFAULT_MAX_SOURCE_BYTES,
         };
-        let cx = context(&options.root)?;
+        let cx = context(&options.root, options.max_source_bytes)?;
         let result = run_in(&options, &staging, sha256(b"different fetched object"), &cx);
         cx.drain_and_finalize();
         assert_eq!(

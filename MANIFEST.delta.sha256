@@ -82,8 +82,8 @@ bdfca11eb59b17c7d06bccce64e4d0da333b11a60db8e3b81e69c556435299c4  crates/fss-cli
 d44a88f39764bb7d9e623df7ecee0e5d36578e6e86c5b551b62c5229c6c303dc  crates/fss-cli/src/bin/fss-capture-rtsp/single_recovery_tests.rs
 9767a0108f31422ee984c8e4fd9791ae1040c9c458c854e18cec6641470299e0  crates/fss-cli/src/bin/fss-capture-rtsp/single_tests.rs
 4b1eeeaac86d16426090854728c56fca22b042fa943139af486eedc8b202180f  crates/fss-cli/src/bin/fss-capture-rtsp/source_mode.rs
-5757569a8bdb0fc7591d9a9eee284fa4df4f4675690f1b452a1fc6da44e6ba62  crates/fss-cli/src/bin/fss-capture-tutk.rs
-1f5f96c9a517e14bb681d26692907d80fa71c39e9db045a153298c42192adabd  crates/fss-cli/src/bin/fss-capture-tuya.rs
+1f2c10c012d35d185fda91cc089e81a4e3604d8591f1a45c2b043b40f208faa9  crates/fss-cli/src/bin/fss-capture-tutk.rs
+a5a7a5d60e9692bae77a4f1071e84213e128957e5e26babe339b9f471781a1da  crates/fss-cli/src/bin/fss-capture-tuya.rs
 cc9655f719925d0a8367d8d89bbda33476f4530ba7f462d864a52aed27a16494  crates/fss-cli/src/bin/fss-clock-align/validation/tests.rs
 558e675734394e1c86a0a9d7945a08b47bd1288332eacd9bd3d127026d327914  crates/fss-cli/src/bin/fss-cover/placement.rs
 1d294c8b352ba66a675cc41417b31ddfe4e696657dd1e0828ff775744d291998  crates/fss-cli/src/bin/fss-cover/placement_failures.rs
@@ -98,7 +98,7 @@ a4b276a5b9994493622c7a6910251ea03f649290498a69113c1dec01fd981009  crates/fss-cli
 c51a4bf80b87f7f055e0b2fbb44f74342b511f788ab576b990a9f5a9350ac9d3  crates/fss-cli/src/bin/fss-decode-rtp/report_verification.rs
 d123466fee84148c6d7f85ab65d60aa3668bc20788a90fd6449b35e643dc4381  crates/fss-cli/src/bin/fss-decode-rtp/track_cmd.rs
 ab3e74ad32ab4b18bfdb2f70d7123c99ee709e4868ca1063df75a3c91ce6f459  crates/fss-cli/src/bin/fss-decode-rtp/trajectory_cmd.rs
-96963b1d7053e0f984a6422a0420856237c84952c48201cdc6faad0d74d76b61  crates/fss-cli/src/bin/fss-discover.rs
+51a104cdd732b24a29e3f04525ab707140aaf93149e5f5d676499d72e472306b  crates/fss-cli/src/bin/fss-discover.rs
 ca4c8c8066b577df36f17dbdf5e1040a539d1f0a32d2c7936c39fc1e58d6020a  crates/fss-cli/src/bin/fss-discover/liveness.rs
 a48ca4759857fdc880601039a3431e84b11ae828a7957c3f3a3cc902bedca912  crates/fss-cli/src/bin/fss-event.rs
 568f59dc53f7b05147de45cc7ae5b50db2a438f5c0ab65e0b3f147f867bf278b  crates/fss-cli/src/bin/fss-event/alert.rs
@@ -174,7 +174,7 @@ d1a1c9b52e68ed7295652af224c5bdd421d0dbd5d34057a187e7b6f25ac67679  crates/fss-cli
 b1ccfcde4ad347e193b148d848d34d18d9f7f63f96e7384d5ac24d739fadda52  crates/fss-cli/src/bin/fss-import-rtsp/query_utc_json.rs
 c367fa97c3e3da05523e6cd00f5df4f186cbb3066bff48bfbf2dc8610ea36638  crates/fss-cli/src/bin/fss-import-rtsp/query_utc_tests.rs
 efe6a53f03ecb72ab935d232cc35ca842af5acd665429ec0a60e925a4d2c8440  crates/fss-cli/src/bin/fss-import-rtsp/tests.rs
-87c177047a52641bd9bd8c8f2bde2b0d70110d064101de9eb22fba507ead984c  crates/fss-cli/src/bin/fss-import-s3.rs
+cc31b7374e567876a375a663da5fe280e3aaf6adf0f1488b2f55eabed4d1c348  crates/fss-cli/src/bin/fss-import-s3.rs
 d29752d92d42c86580f709b9ecc454a55ae58cfe9b11ae0136fe20c558f47d05  crates/fss-cli/src/bin/fss-infer/activity_cli.rs
 009d36534257059ed4b291c2ddaef985d59ccfcee2bfa5e2abc610d3c9592166  crates/fss-cli/src/bin/fss-infer/long_sentinel_cli.rs
 038a846257f79a3f8b44af4008af81db6b0a66506947de918c0b54a731684c25  crates/fss-cli/src/bin/fss-infer/onnx_cli.rs
@@ -211,6 +211,7 @@ dd01c3e3d035b1b13a817a54d169016e2f47bde7df06185e4ffd534eaa303f71  crates/fss-cli
 397db785782028ac2e599865be0e402ca8d7597bfb8cf17d324904c784560248  crates/fss-cli/src/bin/fss-onvif/recorder_tests.rs
 66ec59acdeacf330203a44316add98ab35950f2517daa1800a054ab765b29937  crates/fss-cli/src/bin/fss-onvif/runtime.rs
 9e7862272dc8fe2230779ecffc852d7cd7b0d73c987dcf1b6da7d5f3e40e3bc7  crates/fss-cli/src/bin/fss-probe.rs
+5da35731c1eff121c4aacf156afce337dcda1834366cb49a912372124a142d74  crates/fss-cli/src/bin/fss-provision.rs
 038bbaeb43d238ef43a64669fa1055cc25ee147b5d545848d9c332c805ad2080  crates/fss-cli/src/bin/fss-scene-fuse/handoffs.rs
 accf21fe35ecefd2d610548ebe3135f74c27f80bab4b54dbcf5d5f057e8c5d7b  crates/fss-cli/src/bin/fss-scene-fuse/matching.rs
 f6391dd6b1858a304bc773f7197478fe57ea2fffd8b01ff136d1bcd12c72e1f5  crates/fss-cli/src/bin/fss-scene-fuse/matching/report.rs

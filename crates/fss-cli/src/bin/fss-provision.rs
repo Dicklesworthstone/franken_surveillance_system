@@ -64,13 +64,14 @@ struct Options {
     web_reachable: bool,
     local_key: bool,
     flashed: bool,
+    json: bool,
 }
 
 fn parse(args: &[std::ffi::OsString]) -> Result<Options, &'static str> {
     let args: Vec<String> = args
         .iter()
-        .filter_map(|a| a.to_str().map(str::to_owned))
-        .collect();
+        .map(|a| a.to_str().map(str::to_owned).ok_or("non-UTF-8 argument"))
+        .collect::<Result<Vec<_>, _>>()?;
     if args.is_empty() || args.len() > MAX_ARGS {
         return Err("expected a subcommand (families|plan|sd-image)");
     }
@@ -87,11 +88,14 @@ fn parse(args: &[std::ffi::OsString]) -> Result<Options, &'static str> {
     let mut web_reachable = false;
     let mut local_key = false;
     let mut flashed = false;
+    let mut json = false;
     let mut i = 1usize;
     while i < args.len() {
         let flag = args[i].as_str();
         match flag {
-            "--json" => {}
+            "--json" => {
+                json = true;
+            }
             "--family" => {
                 let Some(v) = value_at(&args, &mut i) else {
                     return Err("--family needs a value");
@@ -135,6 +139,7 @@ fn parse(args: &[std::ffi::OsString]) -> Result<Options, &'static str> {
         web_reachable,
         local_key,
         flashed,
+        json,
     })
 }
 
@@ -338,11 +343,11 @@ fn main() -> ExitCode {
         print!("{HELP}");
         return ExitCode::SUCCESS;
     }
-    if !args.iter().any(|a| a == "--json") {
-        eprintln!("ERR-PROVISION-ARGUMENT-001: --json is required; use fss-provision --help");
-        return ExitCode::from(ExitIdentity::MALFORMED_VALUE.code);
-    }
     match parse(&args) {
+        Ok(o) if !o.json => {
+            eprintln!("ERR-PROVISION-ARGUMENT-001: --json is required; use fss-provision --help");
+            ExitCode::from(ExitIdentity::MALFORMED_VALUE.code)
+        }
         Ok(o) => match run(&o) {
             Ok(json) => {
                 println!("{json}");

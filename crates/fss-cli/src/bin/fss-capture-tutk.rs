@@ -125,7 +125,10 @@ fn parse(args: &[OsString]) -> Result<Options, &'static str> {
                 );
             }
             "--payload-file" => {
-                o.payload = Some(std::fs::read(need_value(i)?).map_err(|_| "read --payload-file")?);
+                o.payload = Some(
+                    read_bounded_bytes(need_value(i)?, 64 * 1024)
+                        .map_err(|_| "read --payload-file")?,
+                );
             }
             "--rtsp-enable" => {
                 let v = need_value(i)?.to_str().ok_or("invalid --rtsp-enable")?;
@@ -148,6 +151,8 @@ fn parse(args: &[OsString]) -> Result<Options, &'static str> {
             }
             "--rtsp-disable" => {
                 o.rtsp_off = true;
+                i += 1;
+                continue;
             }
             "--owner-authorized" => {
                 o.owner_authorized = true;
@@ -191,9 +196,25 @@ fn cfg_field(json: &str, key: &str) -> Option<String> {
     Some(rest[..end].trim().to_string())
 }
 
+fn read_bounded_bytes(path: &std::ffi::OsStr, max_bytes: u64) -> io::Result<Vec<u8>> {
+    let file = std::fs::File::open(path)?;
+    let mut out = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut out)?;
+    if out.len() as u64 > max_bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "file exceeds size bound",
+        ));
+    }
+    Ok(out)
+}
+
 fn run(o: &Options) -> Result<String, &'static str> {
-    let raw = std::fs::read_to_string(&o.cfg)
+    let raw_bytes = read_bounded_bytes(o.cfg.as_os_str(), 64 * 1024)
         .map_err(|_| "ERR-TUTK-CAPTURE-CONFIG-001: cannot read cfg")?;
+    let raw = String::from_utf8(raw_bytes)
+        .map_err(|_| "ERR-TUTK-CAPTURE-CONFIG-001: cfg must be valid UTF-8")?;
     let get = |k: &str| -> Result<String, &'static str> {
         cfg_field(&raw, k).ok_or("ERR-TUTK-CAPTURE-CONFIG-002: cfg missing required field")
     };
@@ -314,7 +335,7 @@ fn run(o: &Options) -> Result<String, &'static str> {
                 sent_rtsp = true;
                 rtsp_probe_at = Some(Instant::now() + Duration::from_millis(1500));
                 rtsp_probe_start = Some(Instant::now());
-                println!("rtsp: sent 0x29e8 ({}B)", payload.len());
+                eprintln!("rtsp: sent 0x29e8 ({}B)", payload.len());
             }
 
             // 554 is the only truth: the ack means the config was accepted, not
@@ -346,7 +367,7 @@ fn run(o: &Options) -> Result<String, &'static str> {
                                 rtsp_status(&head[..n])
                             });
                         }
-                        println!(
+                        eprintln!(
                             "rtsp: 554 listening, DESCRIBE {}",
                             match rtsp_auth {
                                 Some(200) => "accepted (account works)".to_owned(),
@@ -357,7 +378,7 @@ fn run(o: &Options) -> Result<String, &'static str> {
                     }
                     Err(_) if rtsp_probe_start.is_some_and(|s| s.elapsed() >= rtsp_deadline) => {
                         rtsp_listening = Some(false);
-                        println!(
+                        eprintln!(
                             "rtsp: 554 never bound within {}s (config accepted is not proof)",
                             rtsp_deadline.as_secs()
                         );
@@ -398,10 +419,11 @@ fn run(o: &Options) -> Result<String, &'static str> {
         let committed = vec![seal.manifest_batch.as_str().to_owned()];
         let staged = (seal.capsule_count * 2) as u64;
         let frames = sess.video_frames;
+        let root_str = o.root.display().to_string();
         Ok(format!(
-            "{{\"schema\":\"{FORMAT}\",\"site\":\"{}\",\"root\":\"{}\",\"state\":{},\"frames\":{},\"capsules\":{},\"batches\":{},\"gaps\":{},\"resync_bytes\":{},\"acks\":{},\"rtsp_listening\":{},\"rtsp_describe\":{},\"custody_staged\":{},\"anchors\":{:?}}}",
-            o.site,
-            o.root.display(),
+            "{{\"schema\":\"{FORMAT}\",\"site\":{},\"root\":{},\"state\":{},\"frames\":{},\"capsules\":{},\"batches\":{},\"gaps\":{},\"resync_bytes\":{},\"acks\":{},\"rtsp_listening\":{},\"rtsp_describe\":{},\"custody_staged\":{},\"anchors\":{:?}}}",
+            json_string(&o.site),
+            json_string(&root_str),
             json_string(&state_text),
             frames,
             stats.capsules_committed,
@@ -648,5 +670,24 @@ mod tests {
             args.push(OsString::from(val));
             assert!(parse(&args).is_err(), "{flag} must be rejected");
         }
+    }
+
+    #[test]
+    fn rtsp_disable_does_not_consume_following_flag() -> Result<(), String> {
+        let args: Vec<OsString> = [
+            "--root",
+            "/tmp/x",
+            "--cfg",
+            "/tmp/c.json",
+            "--rtsp-disable",
+            "--owner-authorized",
+        ]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+        let o = parse(&args)?;
+        assert!(o.rtsp_off);
+        assert!(o.owner_authorized);
+        Ok(())
     }
 }

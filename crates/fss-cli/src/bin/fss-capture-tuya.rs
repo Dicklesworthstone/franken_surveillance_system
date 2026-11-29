@@ -22,7 +22,7 @@ use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use fss_core::region::{ContextAuthority, RootAuthoritySpec};
 use fss_core::{BudgetVector, CaptureInterval, ContentDigest, OperationId, TimestampNs};
@@ -48,6 +48,10 @@ const MAX_ARGS: usize = 16;
 /// Reassembly buffer bound: a well-behaved device streams small frames, so
 /// overflow means a corrupt prefix we resync past rather than an unbounded grow.
 const MAX_BUF: usize = 4 * 1024 * 1024;
+/// Maximum retained status reports per bounded capture session.
+const MAX_STATUS_REPORTS: usize = 1024;
+/// Maximum config file size (bytes) accepted for `--cfg`.
+const MAX_CFG_BYTES: u64 = 64 * 1024;
 
 #[derive(Debug)]
 struct Options {
@@ -203,10 +207,17 @@ enum ReadStep {
 }
 
 fn drain(stream: &mut TcpStream, buf: &mut Vec<u8>, tmp: &mut [u8]) -> ReadStep {
+    if let Some(frame) = next_frame(buf) {
+        return ReadStep::Frame(frame);
+    }
     match stream.read(tmp) {
         Ok(0) => return ReadStep::Closed,
         Ok(n) => buf.extend_from_slice(&tmp[..n]),
-        Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted
+            ) => {}
         Err(_) => return ReadStep::Closed,
     }
     if buf.len() > MAX_BUF {
@@ -222,14 +233,43 @@ fn drain(stream: &mut TcpStream, buf: &mut Vec<u8>, tmp: &mut [u8]) -> ReadStep 
 /// `None` when fewer bytes than a header / declared total are present. Uses
 /// the wire core's own `parse_header` so the demux and the auth/decrypt path
 /// cannot drift apart on the length semantics (6699 appends a 4-byte trailer).
+/// Resynchronizes past corrupt prefix bytes instead of wedging forever.
 fn next_frame(buf: &mut Vec<u8>) -> Option<Vec<u8>> {
-    if buf.len() < 16 {
-        return None;
+    loop {
+        if buf.len() < 16 {
+            return None;
+        }
+        match parse_header(buf) {
+            Ok(h) => {
+                let frame = buf[..h.total].to_vec();
+                buf.drain(..h.total);
+                return Some(frame);
+            }
+            Err(
+                fss_tuya::wire::WireError::ShortHeader
+                | fss_tuya::wire::WireError::Truncated { .. },
+            ) => {
+                return None;
+            }
+            Err(_) => {
+                // Scan forward for the next 0x000055AA or 0x00006699 magic prefix.
+                let next_magic = buf[1..]
+                    .windows(4)
+                    .position(|w| w == [0x00, 0x00, 0x55, 0xAA] || w == [0x00, 0x00, 0x66, 0x99]);
+                match next_magic {
+                    Some(offset) => {
+                        buf.drain(..offset + 1);
+                    }
+                    None => {
+                        let keep = buf.len().min(3);
+                        let drop_len = buf.len() - keep;
+                        buf.drain(..drop_len);
+                        return None;
+                    }
+                }
+            }
+        }
     }
-    let h = parse_header(buf).ok()?;
-    let frame = buf[..h.total].to_vec();
-    buf.drain(..h.total);
-    Some(frame)
 }
 
 /// Outcome of a bounded direct-LAN Tuya session capture.
@@ -241,7 +281,7 @@ struct PumpOutcome {
     heartbeats: u64,
     dp_queries: u64,
     last_dps: Option<String>,
-    /// Every live dps STATUS report (raw json + observed session-relative ns).
+    /// Every live dps STATUS report (raw json + observed wall-clock epoch ns).
     status_reports: Vec<(String, u64)>,
     error: Option<String>,
 }
@@ -268,6 +308,9 @@ fn pump(
     let mut buf: Vec<u8> = Vec::new();
     let mut tmp = [0u8; 8192];
     let t0 = Instant::now();
+    let base_epoch_ns = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0u128, |d| d.as_nanos());
 
     // Negotiation: cmd 3 (client nonce) -> cmd 4 (device proof) -> cmd 5.
     let start = client.start_session(nonce.next16(), nonce.next12());
@@ -316,11 +359,12 @@ fn pump(
         return out;
     }
 
-    // Bounded live session: heartbeat (~1 Hz) + dp_query, reading status.
+    // Bounded live session: heartbeat (~1 Hz) + paced dp_query (~1 Hz), reading status.
     let end = t0 + budget;
-    let mut last_hb = Instant::now();
+    let mut last_hb: Option<Instant> = None;
+    let mut last_dq: Option<Instant> = None;
     while Instant::now() < end {
-        if last_hb.elapsed() >= Duration::from_secs(1) {
+        if last_hb.is_none_or(|prev| prev.elapsed() >= Duration::from_secs(1)) {
             match client.heartbeat(nonce.next12()) {
                 Ok(hb) if stream.write_all(&hb).is_ok() => {
                     out.frames_sent += 1;
@@ -328,14 +372,17 @@ fn pump(
                 }
                 _ => {}
             }
-            last_hb = Instant::now();
+            last_hb = Some(Instant::now());
         }
-        match client.dp_query(nonce.next12()) {
-            Ok(dq) if stream.write_all(&dq).is_ok() => {
-                out.frames_sent += 1;
-                out.dp_queries += 1;
+        if last_dq.is_none_or(|prev| prev.elapsed() >= Duration::from_secs(1)) {
+            match client.dp_query(nonce.next12()) {
+                Ok(dq) if stream.write_all(&dq).is_ok() => {
+                    out.frames_sent += 1;
+                    out.dp_queries += 1;
+                }
+                _ => {}
             }
-            _ => {}
+            last_dq = Some(Instant::now());
         }
         match drain(stream, &mut buf, &mut tmp) {
             ReadStep::Closed => break,
@@ -347,8 +394,13 @@ fn pump(
                 {
                     let dps = String::from_utf8_lossy(&inbound.payload).into_owned();
                     if !dps.is_empty() {
-                        out.status_reports
-                            .push((dps.clone(), t0.elapsed().as_nanos() as u64));
+                        if out.status_reports.len() < MAX_STATUS_REPORTS {
+                            let obs_ns = u64::try_from(
+                                base_epoch_ns.saturating_add(t0.elapsed().as_nanos()),
+                            )
+                            .unwrap_or(u64::MAX);
+                            out.status_reports.push((dps.clone(), obs_ns));
+                        }
                         out.last_dps = Some(dps);
                     }
                 }
@@ -358,9 +410,21 @@ fn pump(
     out
 }
 
-fn run(o: &Options) -> Result<String, &'static str> {
-    let raw = std::fs::read_to_string(&o.cfg)
+fn read_bounded_cfg(path: &std::path::Path) -> Result<String, &'static str> {
+    let file =
+        std::fs::File::open(path).map_err(|_| "ERR-TUYA-CAPTURE-CONFIG-001: cannot read cfg")?;
+    let mut bytes = Vec::new();
+    file.take(MAX_CFG_BYTES.saturating_add(1))
+        .read_to_end(&mut bytes)
         .map_err(|_| "ERR-TUYA-CAPTURE-CONFIG-001: cannot read cfg")?;
+    if bytes.len() as u64 > MAX_CFG_BYTES {
+        return Err("ERR-TUYA-CAPTURE-CONFIG-001: cfg exceeds size bound");
+    }
+    String::from_utf8(bytes).map_err(|_| "ERR-TUYA-CAPTURE-CONFIG-001: cfg must be valid UTF-8")
+}
+
+fn run(o: &Options) -> Result<String, &'static str> {
+    let raw = read_bounded_cfg(&o.cfg)?;
     let get = |k: &str| -> Result<String, &'static str> {
         cfg_field(&raw, k).ok_or("ERR-TUYA-CAPTURE-CONFIG-002: cfg missing required field")
     };
@@ -435,8 +499,8 @@ fn run(o: &Options) -> Result<String, &'static str> {
         let mut map_errors = 0u64;
         for (dps, observed_ns) in &outcome.status_reports {
             let observed = match CaptureInterval::new(
-                TimestampNs(*observed_ns as i128),
-                TimestampNs(*observed_ns as i128),
+                TimestampNs(i128::from(*observed_ns)),
+                TimestampNs(i128::from(*observed_ns)),
             ) {
                 Ok(iv) => iv,
                 Err(_) => {
@@ -452,8 +516,10 @@ fn run(o: &Options) -> Result<String, &'static str> {
             .seal_to_deployment(&mut deployment, &cx)
             .map_err(|_| "ERR-TUYA-CAPTURE-COMMIT-001: seal refused")?;
         let batch_ids_csv: Vec<String> = seal.batch_ids.iter().map(|s| json_string(s)).collect();
+        let device_json = json_string(&format!("{ip}:{port}"));
+        let root_json = json_string(&root_str);
         Ok(format!(
-            "{{\"schema\":\"{FORMAT}\",\"device\":\"{ip}:{port}\",\"proto\":\"{proto_label}\",\"owner_authorized\":true,\"root\":\"{root_str}\",\"established\":{established},\"frames_sent\":{frames_sent},\"frames_recv\":{frames_recv},\"heartbeats\":{heartbeats},\"dp_queries\":{dp_queries},\"dps_reports\":{reports},\"map_errors\":{map_errors},\"dps\":{dps},\"batches_committed\":{batches},\"payloads_staged\":{payloads},\"batch_ids\":[{ids}],\"error\":{error},\"media_continuity\":\"unverified\",\"note\":\"direct LAN session; each dps mapped through TuyaEventMapper and sealed into the deployment; Tuya video rides the OEM iotbing stream (not wired here)\"}}",
+            "{{\"schema\":\"{FORMAT}\",\"device\":{device_json},\"proto\":\"{proto_label}\",\"owner_authorized\":true,\"root\":{root_json},\"established\":{established},\"frames_sent\":{frames_sent},\"frames_recv\":{frames_recv},\"heartbeats\":{heartbeats},\"dp_queries\":{dp_queries},\"dps_reports\":{reports},\"map_errors\":{map_errors},\"dps\":{dps},\"batches_committed\":{batches},\"payloads_staged\":{payloads},\"batch_ids\":[{ids}],\"error\":{error},\"media_continuity\":\"unverified\",\"note\":\"direct LAN session; each dps mapped through TuyaEventMapper and sealed into the deployment; Tuya video rides the OEM iotbing stream (not wired here)\"}}",
             established = outcome.established,
             frames_sent = outcome.frames_sent,
             frames_recv = outcome.frames_recv,
@@ -760,8 +826,8 @@ mod tests {
         });
         for (dps, observed_ns) in &outcome.status_reports {
             let observed = CaptureInterval::new(
-                TimestampNs(*observed_ns as i128),
-                TimestampNs(*observed_ns as i128),
+                TimestampNs(i128::from(*observed_ns)),
+                TimestampNs(i128::from(*observed_ns)),
             )?;
             mapper.map_device_state("fsssimhomebase00", dps, observed)?;
         }
