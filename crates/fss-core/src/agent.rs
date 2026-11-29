@@ -97,6 +97,15 @@ impl<'a> ContractBasisRegistryBytes<'a> {
 }
 
 impl ContractBasis {
+    /// Registered schema identity (`registries/SCHEMAS.md`, `SCHEMA-AGENT-CONTRACT-BASIS-001`).
+    pub const SCHEMA: &'static str = "fss.agent_contract_basis.v1";
+
+    /// A contract basis pins semantic compatibility only and never grants effect authority.
+    #[must_use]
+    pub const fn grants_effect_authority(&self) -> bool {
+        false
+    }
+
     /// Builds a deterministic reference basis from exact registry bytes.
     #[must_use]
     pub fn from_registry_bytes(spec: ContractBasisRegistryBytes<'_>) -> Self {
@@ -129,7 +138,7 @@ impl ContractBasis {
     /// Returns the canonical basis digest.
     #[must_use]
     pub fn basis_digest(&self) -> ContentDigest {
-        self.canonical_digest("fss.agent_contract_basis.v1")
+        self.canonical_digest(Self::SCHEMA)
     }
 }
 

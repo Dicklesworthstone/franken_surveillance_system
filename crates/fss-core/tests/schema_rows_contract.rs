@@ -19,9 +19,9 @@ use std::error::Error;
 const SCHEMAS_MD: &str = include_str!("../../../registries/SCHEMAS.md");
 const DIGEST_DOMAINS_MD: &str = include_str!("../../../registries/DIGEST_DOMAINS.md");
 
-/// The twelve rows this artifact anchors:
+/// The thirteen rows this artifact anchors:
 /// (row id, schema name, file, authority, distinctive compat-rule text).
-const NORMATIVE_SCHEMA_ROWS: [(&str, &str, &str, &str, &str); 12] = [
+const NORMATIVE_SCHEMA_ROWS: [(&str, &str, &str, &str, &str); 13] = [
     (
         "SCHEMA-SENSOR-CAPSULE-001",
         "fss.sensor_capsule.v1",
@@ -105,6 +105,13 @@ const NORMATIVE_SCHEMA_ROWS: [(&str, &str, &str, &str, &str); 12] = [
         "schemas/agent_meaningful_delta.v2.json",
         "follow/continuity",
         "terminal, contradiction, coverage, plan-invalidation, and effect-uncertainty deltas cannot be coalesced away",
+    ),
+    (
+        "SCHEMA-AGENT-CONTRACT-BASIS-001",
+        "fss.agent_contract_basis.v1",
+        "schemas/agent_contract_basis.v1.json",
+        "semantic compatibility",
+        "protocol, schema/ontology/operation/view/capability/error/cost registry digests, producer release, and accepted nightly remain exact",
     ),
 ];
 
@@ -210,6 +217,10 @@ fn rust_owner_types_declare_matching_schema_consts() {
     assert_eq!(
         fss_core::KnowledgeCell::SCHEMA,
         "fss.agent_knowledge_cell.v1"
+    );
+    assert_eq!(
+        fss_core::ContractBasis::SCHEMA,
+        "fss.agent_contract_basis.v1"
     );
 }
 

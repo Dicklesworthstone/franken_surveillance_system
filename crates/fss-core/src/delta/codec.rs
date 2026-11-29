@@ -20,9 +20,7 @@ use crate::canonical::{CanonicalDecode, CanonicalDecoder, CanonicalEncode, Canon
 use crate::contract::{
     ContractError, HypothesisDisposition, KnowledgeState, ProvenanceClass, RecoveryClass,
 };
-use crate::contract_basis::{
-    CANONICAL_SEMANTIC_PROTOCOL, ContractBasisError, SCHEMA_CONTRACT_BASIS, validate_contract_basis,
-};
+use crate::contract_basis::{ContractBasisError, validate_contract_basis};
 use crate::decision_card_v1::{DecisionCardError, EvidenceAnchorRecordV1};
 use crate::digest::{ContentDigest, Sha256Hasher};
 use crate::evidence::LedgerAnchor;
@@ -615,7 +613,7 @@ impl MeaningfulDelta {
         push_kv_str(&mut out, "continuation", &self.continuation);
         out.push(',');
         push_key(&mut out, "contractBasis");
-        write_contract_basis_json(&mut out, &self.contract_basis);
+        self.contract_basis.write_canonical_json(&mut out)?;
         out.push(',');
         push_key(&mut out, "coverageChanges");
         write_sorted_str_slice(&mut out, &self.coverage_changes);
@@ -1267,140 +1265,16 @@ fn write_silence_certificate_json(out: &mut String, cert: &SilenceCertificate) {
     out.push('}');
 }
 
-fn write_contract_basis_json(out: &mut String, basis: &ContractBasis) {
-    out.push('{');
-    if let Some(nightly) = &basis.accepted_nightly {
-        push_kv_str(out, "acceptedNightly", nightly);
-        out.push(',');
-    }
-    push_kv_str(
-        out,
-        "capabilityRegistryDigest",
-        &basis.capability_registry_digest.to_text(),
-    );
-    out.push(',');
-    push_kv_str(
-        out,
-        "costRegistryDigest",
-        &basis.cost_registry_digest.to_text(),
-    );
-    out.push(',');
-    push_kv_str(
-        out,
-        "errorRegistryDigest",
-        &basis.error_registry_digest.to_text(),
-    );
-    out.push(',');
-    push_kv_str(out, "ontologyGenerationId", &basis.ontology_generation_id);
-    out.push(',');
-    push_kv_str(
-        out,
-        "operationRegistryDigest",
-        &basis.operation_registry_digest.to_text(),
-    );
-    out.push(',');
-    push_kv_str(out, "producerReleaseId", &basis.producer_release_id);
-    out.push(',');
-    push_kv_str(out, "schema", SCHEMA_CONTRACT_BASIS);
-    out.push(',');
-    push_kv_str(
-        out,
-        "schemaCatalogDigest",
-        &basis.schema_catalog_digest.to_text(),
-    );
-    out.push(',');
-    push_kv_str(out, "semanticProtocol", &basis.semantic_protocol);
-    out.push(',');
-    push_kv_str(
-        out,
-        "viewRegistryDigest",
-        &basis.view_registry_digest.to_text(),
-    );
-    out.push('}');
-}
-
 fn parse_contract_basis_json(val: &Value) -> Result<ContractBasis, MeaningfulDeltaCodecError> {
-    const ALLOWED: &[&str] = &[
-        "schema",
-        "semanticProtocol",
-        "schemaCatalogDigest",
-        "ontologyGenerationId",
-        "operationRegistryDigest",
-        "viewRegistryDigest",
-        "capabilityRegistryDigest",
-        "errorRegistryDigest",
-        "costRegistryDigest",
-        "producerReleaseId",
-        "acceptedNightly",
-        "compatibilityNotes",
-    ];
-    let obj = val.object().ok_or_else(|| {
-        MeaningfulDeltaCodecError::MalformedPayload("contractBasis must be JSON object".to_owned())
-    })?;
-    reject_unknown_keys(obj, ALLOWED, "contractBasis")?;
-    let schema = req_str(obj, "schema")?;
-    if schema != SCHEMA_CONTRACT_BASIS {
-        return Err(MeaningfulDeltaCodecError::SchemaMismatch {
-            expected: SCHEMA_CONTRACT_BASIS,
-            observed: schema.to_owned(),
-        });
-    }
-    let semantic_protocol = req_str(obj, "semanticProtocol")?.to_owned();
-    if semantic_protocol != CANONICAL_SEMANTIC_PROTOCOL {
-        return Err(MeaningfulDeltaCodecError::MalformedPayload(format!(
-            "unsupported semanticProtocol '{semantic_protocol}'"
-        )));
-    }
-    let accepted_nightly = match obj.get("acceptedNightly") {
-        None | Some(Value::Null) => None,
-        Some(Value::Text(s)) if s.len() <= 128 => Some(s.clone()),
-        Some(_) => {
-            return Err(MeaningfulDeltaCodecError::MalformedPayload(
-                "acceptedNightly must be null or string <= 128 bytes".to_owned(),
-            ));
+    ContractBasis::from_json_value(val).map_err(|e| match e {
+        ContractBasisError::SchemaMismatch { expected, observed } => {
+            MeaningfulDeltaCodecError::SchemaMismatch { expected, observed }
         }
-    };
-    if let Some(notes_val) = obj.get("compatibilityNotes") {
-        let notes = notes_val.array().ok_or_else(|| {
-            MeaningfulDeltaCodecError::MalformedPayload(
-                "compatibilityNotes must be JSON array".to_owned(),
-            )
-        })?;
-        if notes.len() > 64 {
-            return Err(MeaningfulDeltaCodecError::Contract(
-                ContractError::CountBoundExceeded,
-            ));
+        ContractBasisError::MalformedPayload(msg) => {
+            MeaningfulDeltaCodecError::MalformedPayload(msg)
         }
-        for item in notes {
-            let s = item.text().ok_or_else(|| {
-                MeaningfulDeltaCodecError::MalformedPayload(
-                    "compatibilityNotes items must be strings".to_owned(),
-                )
-            })?;
-            if s.is_empty() || s.len() > 1024 || has_forbidden_char(s) {
-                return Err(MeaningfulDeltaCodecError::MalformedPayload(
-                    "compatibilityNotes item violates length or character bounds".to_owned(),
-                ));
-            }
-        }
-    }
-    let basis = ContractBasis {
-        semantic_protocol,
-        schema_catalog_digest: ContentDigest::parse(req_str(obj, "schemaCatalogDigest")?)?,
-        ontology_generation_id: req_str(obj, "ontologyGenerationId")?.to_owned(),
-        operation_registry_digest: ContentDigest::parse(req_str(obj, "operationRegistryDigest")?)?,
-        view_registry_digest: ContentDigest::parse(req_str(obj, "viewRegistryDigest")?)?,
-        capability_registry_digest: ContentDigest::parse(req_str(
-            obj,
-            "capabilityRegistryDigest",
-        )?)?,
-        error_registry_digest: ContentDigest::parse(req_str(obj, "errorRegistryDigest")?)?,
-        cost_registry_digest: ContentDigest::parse(req_str(obj, "costRegistryDigest")?)?,
-        producer_release_id: req_str(obj, "producerReleaseId")?.to_owned(),
-        accepted_nightly,
-    };
-    validate_contract_basis(&basis)?;
-    Ok(basis)
+        other => MeaningfulDeltaCodecError::Basis(other),
+    })
 }
 
 fn parse_evidence_anchor(

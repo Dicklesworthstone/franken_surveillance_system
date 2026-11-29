@@ -31,6 +31,7 @@ use crate::evidence::LedgerAnchor;
 mod probe_profile_tests;
 
 mod hydration_profile;
+mod json_codec;
 pub use hydration_profile::{
     HISTORICAL_HYDRATION_CONTRACT_BASIS_CANONICAL_DIGEST_V1,
     HISTORICAL_HYDRATION_CONTRACT_BASIS_FREEZE_DIGEST_V1,
@@ -46,7 +47,7 @@ pub use hydration_profile::{
 mod hydration_profile_tests;
 
 /// Canonical schema URI for agent contract basis instances.
-pub const SCHEMA_CONTRACT_BASIS: &str = "fss.agent_contract_basis.v1";
+pub const SCHEMA_CONTRACT_BASIS: &str = ContractBasis::SCHEMA;
 
 /// Magic 8-byte header for canonical contract-basis binary envelopes.
 pub const CONTRACT_BASIS_MAGIC: [u8; 8] = *b"FSSBAS01";
@@ -189,6 +190,9 @@ pub const MIN_CONTRACT_BASIS_BINARY_BYTES: usize = 48;
 
 /// Maximum character length of an identifier field (e.g. producer release, ontology).
 pub const MAX_IDENTIFIER_LEN: usize = 256;
+
+/// Maximum byte length of `acceptedNightly` per `schemas/agent_contract_basis.v1.json`.
+pub const MAX_ACCEPTED_NIGHTLY_LEN: usize = 128;
 
 /// Maximum character length of a single compatibility note.
 pub const MAX_NOTE_LEN: usize = 1024;
@@ -608,6 +612,15 @@ pub enum ContractBasisError {
         /// Actual protocol.
         actual: String,
     },
+    /// Schema field in a JSON document did not equal `fss.agent_contract_basis.v1`.
+    SchemaMismatch {
+        /// Expected canonical schema identity.
+        expected: &'static str,
+        /// Observed schema string.
+        observed: String,
+    },
+    /// Structural JSON or payload syntax/bound violation.
+    MalformedPayload(String),
     /// Underlying contract or canonical codec error.
     Contract(ContractError),
 }
@@ -619,7 +632,9 @@ impl ContractBasisError {
         match self {
             Self::IncompatibleBasis { refusal } => refusal.error_code(),
             Self::StaleBasis { .. } => "ERR-AGENT-SESSION-STALE-001",
-            Self::IncompatibleProtocol { .. } => "ERR-AGENT-PROTOCOL-001",
+            Self::IncompatibleProtocol { .. }
+            | Self::SchemaMismatch { .. }
+            | Self::MalformedPayload(_) => "ERR-AGENT-PROTOCOL-001",
             Self::BadMagic { .. }
             | Self::UnknownVersion { .. }
             | Self::Truncated { .. }
@@ -694,6 +709,13 @@ impl fmt::Display for ContractBasisError {
                     "incompatible protocol: expected {expected}, got {actual}"
                 )
             }
+            Self::SchemaMismatch { expected, observed } => {
+                write!(
+                    f,
+                    "contract basis schema mismatch: expected {expected}, observed {observed}"
+                )
+            }
+            Self::MalformedPayload(detail) => write!(f, "malformed contract basis: {detail}"),
             Self::Contract(err) => write!(f, "contract error: {err}"),
         }
     }
@@ -717,6 +739,17 @@ impl CanonicalDecode for ContractBasis {
         } else {
             None
         };
+        if semantic_protocol.is_empty()
+            || semantic_protocol.len() > MAX_IDENTIFIER_LEN
+            || has_forbidden_char(&semantic_protocol)
+            || !valid_basis_identifier(&ontology_generation_id)
+            || !valid_basis_identifier(&producer_release_id)
+            || accepted_nightly
+                .as_deref()
+                .is_some_and(|nightly| !valid_accepted_nightly(nightly))
+        {
+            return Err(ContractError::InvalidIdentifier);
+        }
         let basis = Self {
             semantic_protocol,
             schema_catalog_digest,
@@ -783,12 +816,37 @@ pub fn compute_registry_digests(spec: ContractBasisRegistryBytes<'_>) -> Registr
     RegistryDigestSet::from_registry_bytes(spec)
 }
 
-fn valid_basis_identifier(value: &str) -> bool {
+pub(crate) fn has_forbidden_char(text: &str) -> bool {
+    text.chars().any(|c| {
+        c.is_control()
+            || matches!(
+                c,
+                '\u{200B}'..='\u{200F}'
+                    | '\u{202A}'..='\u{202E}'
+                    | '\u{2060}'..='\u{2069}'
+                    | '\u{FEFF}'
+            )
+    })
+}
+
+/// Validates `ontologyGenerationId` / `producerReleaseId` against
+/// `schemas/agent_contract_basis.v1.json`: `^[A-Za-z0-9][A-Za-z0-9:._+/-]*$` (`1..=256`).
+pub(crate) fn valid_basis_identifier(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= MAX_IDENTIFIER_LEN
+        && bytes[0].is_ascii_alphanumeric()
+        && bytes[1..].iter().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b':' | b'.' | b'_' | b'+' | b'/' | b'-')
+        })
+}
+
+/// Validates `acceptedNightly` (`1..=128`, no control, whitespace, or bidi/invisible characters).
+pub(crate) fn valid_accepted_nightly(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= MAX_IDENTIFIER_LEN
-        && value
-            .bytes()
-            .all(|byte| !byte.is_ascii_control() && !byte.is_ascii_whitespace())
+        && value.len() <= MAX_ACCEPTED_NIGHTLY_LEN
+        && !has_forbidden_char(value)
+        && !value.chars().any(char::is_whitespace)
 }
 
 /// Validates structural invariants of a `ContractBasis`.
@@ -812,7 +870,7 @@ pub fn validate_contract_basis(basis: &ContractBasis) -> Result<(), ContractBasi
     if basis
         .accepted_nightly
         .as_deref()
-        .is_some_and(|nightly| !valid_basis_identifier(nightly))
+        .is_some_and(|nightly| !valid_accepted_nightly(nightly))
     {
         return Err(ContractBasisError::InvalidIdentifier {
             field: "accepted_nightly",

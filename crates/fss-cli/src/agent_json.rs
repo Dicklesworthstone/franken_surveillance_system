@@ -178,7 +178,7 @@ pub fn coverage_witness(value: &CoverageWitness) -> String {
 #[must_use]
 pub fn contract_basis(value: &ContractBasis) -> String {
     object(&[
-        ("schema", string("fss.agent_contract_basis.v1")),
+        ("schema", string(ContractBasis::SCHEMA)),
         ("semanticProtocol", string(&value.semantic_protocol)),
         ("schemaCatalogDigest", digest(value.schema_catalog_digest)),
         (

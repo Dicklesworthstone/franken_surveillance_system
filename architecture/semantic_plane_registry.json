@@ -963,6 +963,7 @@
     "crates/fss-core/src/contract_basis.rs": "authority",
     "crates/fss-core/src/contract_basis/hydration_profile.rs": "support",
     "crates/fss-core/src/contract_basis/hydration_profile_tests.rs": "support",
+    "crates/fss-core/src/contract_basis/json_codec.rs": "authority",
     "crates/fss-core/src/contract_basis/probe_profile_tests.rs": "support",
     "crates/fss-core/src/decision_card.rs": "cognition",
     "crates/fss-core/src/decision_card_v1.rs": "cognition",
