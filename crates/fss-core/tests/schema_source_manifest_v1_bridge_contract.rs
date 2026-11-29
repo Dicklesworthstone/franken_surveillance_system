@@ -60,6 +60,7 @@ fn real_release_artifacts_py_source_manifest_bridges_to_pure_rust_custody_and_re
 -> TestResult {
     let root = workspace_root()?;
     let rel_paths = [
+        "Cargo.lock",
         "Cargo.toml",
         "schemas/source_manifest.v1.json",
         "scripts/qualify.sh",
@@ -114,7 +115,7 @@ print(json.dumps(doc, sort_keys=True, separators=(",", ":")))
     // 2. Parse REAL Python output with pure-Rust owner + verify wire + Draft 2020-12 oracle!
     let parsed = SourceManifestV1::from_json(&py_json)?;
     assert!(!parsed.grants_effect_authority());
-    assert_eq!(parsed.file_count, 4);
+    assert_eq!(parsed.file_count, 5);
     assert_eq!(parsed.source_commit, commit_hex);
 
     let wire = parsed.to_canonical_bytes()?;
@@ -185,14 +186,22 @@ print(json.dumps(doc, sort_keys=True, separators=(",", ":")))
     );
 
     // 5. Bridge directly to SCHEMA-RELEASE-RECEIPT-001 (`ReleaseQualificationReceiptV1`):
-    //    matching `git:<commit>` passes; drifted commit fails closed!
+    //    matching `git:<commit>` AND matching `Cargo.lock` SHA-256 passes; drifted commit OR
+    //    drifted `cargoLockDigest` fails closed!
+    let real_cargo_lock_sha = parsed
+        .files
+        .iter()
+        .find(|f| f.path == "Cargo.lock")
+        .ok_or("Cargo.lock must be present in manifest")?
+        .sha256
+        .clone();
     let receipt = ReleaseQualificationReceiptV1 {
         receipt_id: "local:release:b6718fdca".to_owned(),
         lane_id: "QL-RELEASE-001".to_owned(),
         source_commit: format!("git:{commit_hex}"),
         source_tree: "git-tree:11223344556677889900aabbccddeeff00112233".to_owned(),
         sibling_closure_digest: d_str("bridge:sib"),
-        cargo_lock_digest: Some(d_str("bridge:lock")),
+        cargo_lock_digest: Some(format!("sha256:{real_cargo_lock_sha}")),
         toolchain: "nightly-2026-08-31".to_owned(),
         host_identity: d_str("bridge:host"),
         target: "aarch64-apple-darwin".to_owned(),
@@ -223,10 +232,17 @@ print(json.dumps(doc, sort_keys=True, separators=(",", ":")))
     };
     parsed.verify_matches_qualification_receipt(&receipt)?;
 
-    let mut drifted_receipt = receipt;
-    drifted_receipt.source_commit = "git:ffffffffffffffffffffffffffffffffffffffff".to_owned();
+    let mut drifted_commit = receipt.clone();
+    drifted_commit.source_commit = "git:ffffffffffffffffffffffffffffffffffffffff".to_owned();
     assert!(matches!(
-        parsed.verify_matches_qualification_receipt(&drifted_receipt),
+        parsed.verify_matches_qualification_receipt(&drifted_commit),
+        Err(SourceManifestError::CompatibilityViolation(_))
+    ));
+
+    let mut drifted_lock = receipt;
+    drifted_lock.cargo_lock_digest = Some(d_str("bridge:drifted-cargo-lock"));
+    assert!(matches!(
+        parsed.verify_matches_qualification_receipt(&drifted_lock),
         Err(SourceManifestError::CompatibilityViolation(_))
     ));
 

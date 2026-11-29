@@ -371,6 +371,11 @@ impl SourceManifestV1 {
     /// lowercase hex digests, secret-freeness, and mutable-alias prohibition.
     pub fn validate(&self) -> Result<(), SourceManifestError> {
         check_nonempty_str(&self.version, MAX_SOURCE_MANIFEST_VERSION_BYTES, "version")?;
+        if self.version != self.version.trim() {
+            return Err(SourceManifestError::MalformedPayload(
+                "version must not have leading or trailing whitespace".to_owned(),
+            ));
+        }
         check_secret_free(&self.version, "version")?;
         reject_mutable_alias(&self.version, "version")?;
 
@@ -542,11 +547,14 @@ impl SourceManifestV1 {
         Ok(())
     }
 
-    /// Verifies exact `sourceCommit` custody alignment between this frozen `SourceManifestV1`
-    /// and a live [`ReleaseQualificationReceiptV1`] (`SCHEMA-RELEASE-RECEIPT-001`).
+    /// Verifies exact `sourceCommit` (and `Cargo.lock` SHA-256 when both artifacts carry it)
+    /// custody alignment between this frozen `SourceManifestV1` and a live
+    /// [`ReleaseQualificationReceiptV1`] (`SCHEMA-RELEASE-RECEIPT-001`).
     ///
     /// Matches `receipt.source_commit` against `format!("git:{}", self.source_commit)` (or exact
-    /// bare commit hex if no `git:` prefix is present).
+    /// bare commit hex if no `git:` prefix is present). If `self.files` contains `"Cargo.lock"`
+    /// and `receipt.cargo_lock_digest` is `Some(lock_digest)`, also requires exact equality with
+    /// `format!("sha256:{}", cargo_lock.sha256)`.
     pub fn verify_matches_qualification_receipt(
         &self,
         receipt: &ReleaseQualificationReceiptV1,
@@ -566,6 +574,16 @@ impl SourceManifestV1 {
                 "source manifest commit '{}' does not match qualification receipt sourceCommit '{}'",
                 self.source_commit, receipt.source_commit
             )));
+        }
+        if let Some(lock_digest) = &receipt.cargo_lock_digest
+            && let Some(cargo_lock) = self.files.iter().find(|f| f.path == "Cargo.lock")
+        {
+            let expected_lock = format!("sha256:{}", cargo_lock.sha256);
+            if expected_lock != *lock_digest {
+                return Err(SourceManifestError::CompatibilityViolation(format!(
+                    "source manifest Cargo.lock digest '{expected_lock}' does not match qualification receipt cargoLockDigest '{lock_digest}'"
+                )));
+            }
         }
         Ok(())
     }
@@ -948,7 +966,7 @@ fn has_secret_content(text: &str) -> bool {
             }
         }
         if let Some((lhs, _)) = trimmed.split_once('=')
-            && is_secret_param_key(lhs)
+            && (is_secret_param_key(lhs) || lhs.rsplit('/').next().is_some_and(is_secret_param_key))
         {
             return true;
         }
@@ -1034,6 +1052,11 @@ fn validate_lower_hex_exact(val: &str, len: usize, field: &str) -> Result<(), So
 fn validate_clean_relative_posix_path(path: &str, idx: usize) -> Result<(), SourceManifestError> {
     let field = format!("files[{idx}].path");
     check_nonempty_str(path, MAX_SOURCE_MANIFEST_PATH_BYTES, &field)?;
+    if path != path.trim() {
+        return Err(SourceManifestError::MalformedPayload(format!(
+            "{field} '{path}' must not have leading or trailing whitespace"
+        )));
+    }
     if path.starts_with('/') || path.ends_with('/') || path.contains('\\') {
         return Err(SourceManifestError::MalformedPayload(format!(
             "{field} '{path}' must be a clean relative POSIX path without leading/trailing '/' or '\\'"

@@ -328,6 +328,25 @@ fn source_manifest_v1_rejects_every_wire_tamper_and_preserves_wire_errors() -> T
         })
     );
 
+    // Checksum-valid wire with embedded secret preserves SecretLeakage.
+    let mut secret_wire_manifest = manifest;
+    secret_wire_manifest.version = "0.1.0 --token=topsecret".to_owned();
+    let secret_payload = secret_wire_manifest.canonical_bytes();
+    let mut secret_wire = Vec::new();
+    secret_wire.extend_from_slice(&SOURCE_MANIFEST_WIRE_MAGIC);
+    secret_wire.extend_from_slice(&SOURCE_MANIFEST_FORMAT_VERSION.to_be_bytes());
+    secret_wire.extend_from_slice(&(secret_payload.len() as u32).to_be_bytes());
+    secret_wire.extend_from_slice(&secret_payload);
+    let mut h_sec = Sha256Hasher::new();
+    h_sec.update(SourceManifestV1::SCHEMA.as_bytes());
+    h_sec.update(&[0]);
+    h_sec.update(&secret_wire);
+    secret_wire.extend_from_slice(&h_sec.finalize()?);
+    assert!(matches!(
+        SourceManifestV1::from_canonical_bytes(&secret_wire),
+        Err(SourceManifestError::SecretLeakage(_))
+    ));
+
     // Pre-allocation OOM defense: claiming 100_000 files in tiny payload fails cleanly.
     let mut oom_enc = CanonicalEncoder::new();
     oom_enc.text(SourceManifestV1::SCHEMA);
@@ -394,7 +413,7 @@ fn source_manifest_v1_rejects_hostile_json_traversal_paths_bad_hex_and_secrets()
         );
     }
 
-    // Leading '+' integer rejected.
+    // Leading '+' and non-integer JSON numbers rejected on root and files[*].
     let mut plus_root = root_obj.clone();
     plus_root.insert(
         "sourceDateEpoch".to_owned(),
@@ -403,9 +422,74 @@ fn source_manifest_v1_rejects_hostile_json_traversal_paths_bad_hex_and_secrets()
     assert!(
         SourceManifestV1::from_json_value(&fss_core::json_input::Value::Object(plus_root)).is_err()
     );
+    let mut float_root = root_obj.clone();
+    float_root.insert(
+        "sourceDateEpoch".to_owned(),
+        fss_core::json_input::Value::Number("10.5".to_owned()),
+    );
+    assert!(
+        SourceManifestV1::from_json_value(&fss_core::json_input::Value::Object(float_root))
+            .is_err()
+    );
+
+    // Missing EACH of all 4 required files[*] fields + wrong field types MUST fail.
+    let files_arr = root_obj
+        .get("files")
+        .and_then(fss_core::json_input::Value::array)
+        .ok_or("files array")?;
+    let first_file_obj = files_arr[0].object().ok_or("first file object")?;
+    for key in ["path", "bytes", "sha256", "executable"] {
+        let mut f_clone = first_file_obj.clone();
+        assert!(f_clone.remove(key).is_some(), "missing file key {key}");
+        let mut r_clone = root_obj.clone();
+        r_clone.insert(
+            "files".to_owned(),
+            fss_core::json_input::Value::Array(vec![fss_core::json_input::Value::Object(f_clone)]),
+        );
+        r_clone.insert(
+            "fileCount".to_owned(),
+            fss_core::json_input::Value::Number("1".to_owned()),
+        );
+        assert!(
+            SourceManifestV1::from_json_value(&fss_core::json_input::Value::Object(r_clone))
+                .is_err(),
+            "omitting required files[0].{key} MUST fail"
+        );
+    }
+    for (key, bad_val) in [
+        (
+            "executable",
+            fss_core::json_input::Value::Text("true".to_owned()),
+        ),
+        (
+            "bytes",
+            fss_core::json_input::Value::Number("-1".to_owned()),
+        ),
+        (
+            "bytes",
+            fss_core::json_input::Value::Number("1.5".to_owned()),
+        ),
+    ] {
+        let mut f_clone = first_file_obj.clone();
+        f_clone.insert(key.to_owned(), bad_val);
+        let mut r_clone = root_obj.clone();
+        r_clone.insert(
+            "files".to_owned(),
+            fss_core::json_input::Value::Array(vec![fss_core::json_input::Value::Object(f_clone)]),
+        );
+        r_clone.insert(
+            "fileCount".to_owned(),
+            fss_core::json_input::Value::Number("1".to_owned()),
+        );
+        assert!(
+            SourceManifestV1::from_json_value(&fss_core::json_input::Value::Object(r_clone))
+                .is_err(),
+            "bad type for files[0].{key} MUST fail"
+        );
+    }
 
     // Path traversal, absolute path, trailing slash, empty segment, dot segment, backslash,
-    // and `.git` metadata directory segments (case-insensitive) rejected.
+    // leading/trailing whitespace spoofing, and `.git` metadata directory segments rejected.
     for bad_path in [
         "/etc/passwd",
         "../secret.txt",
@@ -415,6 +499,8 @@ fn source_manifest_v1_rejects_hostile_json_traversal_paths_bad_hex_and_secrets()
         "crates//lib.rs",
         "crates/",
         "crates\\fss-core\\lib.rs",
+        " Cargo.toml",
+        "Cargo.toml ",
         ".git/HEAD",
         "sub/.GIT/config",
     ] {
@@ -423,12 +509,32 @@ fn source_manifest_v1_rejects_hostile_json_traversal_paths_bad_hex_and_secrets()
         assert!(m.validate().is_err(), "hostile path '{bad_path}' MUST fail");
     }
 
-    // Legitimate dotfiles like `.gitignore` and `.github/workflows/ci.yml` MUST still pass.
-    for ok_dot_path in [".gitignore", ".github/workflows/ci.yml"] {
+    // Legitimate dotfiles & normal filenames containing security words MUST still pass.
+    for ok_path in [
+        ".gitignore",
+        ".github/workflows/ci.yml",
+        "crates/fss-core/src/password.rs",
+        "docs/bearer.md",
+    ] {
         let mut m = base.clone();
-        m.files[0].path = ok_dot_path.to_owned();
+        m.files[0].path = ok_path.to_owned();
         m.validate()?;
     }
+
+    // Leading/trailing whitespace in version rejected.
+    for ws_ver in [" 0.1.0", "0.1.0 "] {
+        let mut m = base.clone();
+        m.version = ws_ver.to_owned();
+        assert!(m.validate().is_err());
+    }
+
+    // Path-segment secret parameter rejected with SecretLeakage.
+    let mut seg_secret = base.clone();
+    seg_secret.files[0].path = "fixtures/token=abc123.txt".to_owned();
+    assert!(matches!(
+        seg_secret.validate(),
+        Err(SourceManifestError::SecretLeakage(_))
+    ));
 
     // Non-empty file claiming EMPTY_FILE_SHA256_HEX MUST fail.
     let mut forged_empty_hash = base.clone();
