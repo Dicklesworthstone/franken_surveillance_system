@@ -8,6 +8,7 @@
 
 pub mod abstraction;
 pub mod acquisition;
+pub mod adapter_compatibility_certificate;
 mod agent;
 pub mod agent_cognitive;
 pub mod agent_cognitive_context;
@@ -331,6 +332,14 @@ pub use outcome::{
     RefusalDetail, RefusalReason, validate_error_id,
 };
 
+pub use adapter_compatibility_certificate::{
+    ADAPTER_CERT_FORMAT_VERSION, ADAPTER_CERT_WIRE_MAGIC, AdapterCertValidFromV1,
+    AdapterCertificateBuildParams, AdapterCompatibilityCertificateError,
+    AdapterCompatibilityCertificateV1, AdapterCompatibilityStatusV1, AdapterCompatibilityTupleV1,
+    MAX_ADAPTER_CERT_CAPABILITIES, MAX_ADAPTER_CERT_INVALIDATORS,
+    MAX_ADAPTER_CERT_LIMITATION_BYTES, MAX_ADAPTER_CERT_LIMITATIONS, MAX_ADAPTER_CERT_SHORT_BYTES,
+    MAX_ADAPTER_CERT_UNCERTAINTY_BYTES, MAX_ADAPTER_CERT_WIRE_BYTES, adapter_capability_names,
+};
 pub use projection::{
     BranchCondition, CompressionCompleteness, CompressionLossClass, CompressionStopReason,
     CompressionTransform, CompressionTransformKind, ContextItem, ControlEnvelope,

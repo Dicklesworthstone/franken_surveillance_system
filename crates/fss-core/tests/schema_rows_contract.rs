@@ -19,9 +19,9 @@ use std::error::Error;
 const SCHEMAS_MD: &str = include_str!("../../../registries/SCHEMAS.md");
 const DIGEST_DOMAINS_MD: &str = include_str!("../../../registries/DIGEST_DOMAINS.md");
 
-/// The eighteen rows this artifact anchors:
+/// The nineteen rows this artifact anchors:
 /// (row id, schema name, file, authority, distinctive compat-rule text).
-const NORMATIVE_SCHEMA_ROWS: [(&str, &str, &str, &str, &str); 18] = [
+const NORMATIVE_SCHEMA_ROWS: [(&str, &str, &str, &str, &str); 19] = [
     (
         "SCHEMA-SENSOR-CAPSULE-001",
         "fss.sensor_capsule.v1",
@@ -147,6 +147,13 @@ const NORMATIVE_SCHEMA_ROWS: [(&str, &str, &str, &str, &str); 18] = [
         "schemas/transfer_manifest.v1.json",
         "authority/transfer",
         "root-last; object and closure identities immutable",
+    ),
+    (
+        "SCHEMA-ADAPTER-CERT-001",
+        "fss.adapter_compatibility_certificate.v1",
+        "schemas/adapter_compatibility_certificate.v1.json",
+        "compatibility",
+        "exact tuple only; invalidator transitions revoke/degrade",
     ),
 ];
 
@@ -278,6 +285,10 @@ fn rust_owner_types_declare_matching_schema_consts() {
         "fss.transfer_manifest.v1"
     );
     assert_eq!(fss_core::EvidenceBundleV1::SCHEMA, "fss.evidence_bundle.v1");
+    assert_eq!(
+        fss_core::AdapterCompatibilityCertificateV1::SCHEMA,
+        "fss.adapter_compatibility_certificate.v1"
+    );
 }
 
 #[test]
@@ -354,5 +365,13 @@ fn digest_domains_are_registered_where_present() {
     assert!(
         DIGEST_DOMAINS_MD.contains("SCHEMA-DOMAIN-EVIDENCE-BUNDLE-001"),
         "evidence bundle domain row id missing"
+    );
+    assert!(
+        DIGEST_DOMAINS_MD.contains("`fss.adapter_compatibility_certificate.record.v1`"),
+        "adapter compatibility certificate digest domain unregistered"
+    );
+    assert!(
+        DIGEST_DOMAINS_MD.contains("SCHEMA-DOMAIN-ADAPTER-COMPATIBILITY-CERTIFICATE-001"),
+        "adapter compatibility certificate domain row id missing"
     );
 }

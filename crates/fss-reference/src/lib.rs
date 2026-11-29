@@ -10,6 +10,8 @@ pub mod activity;
 /// Independent original-frame replay of retained native activity computations; cognition only.
 pub mod activity_replay;
 mod adapter_aosu;
+/// Live exact-tuple adapter compatibility registry (`SCHEMA-ADAPTER-CERT-001`, `INV-024`).
+pub mod adapter_compatibility;
 mod adapter_dji_flip;
 mod adapter_insta_link;
 mod adapter_onvif_m;
@@ -63,8 +65,6 @@ pub mod calibrated_coverage;
 mod calibration;
 /// Calibration invalidators, cross-camera cascade, and two-phase atomic rollback (`FSS-091`).
 pub mod calibration_lifecycle;
-/// Privacy-mask reprojection with conservative uncertainty margins and fail-closed drift redaction (`FSS-092`).
-pub mod privacy_mask_reprojection;
 mod capture;
 mod clock;
 mod clock_sync;
@@ -138,6 +138,8 @@ mod policy;
 pub mod preprocess;
 /// Model preprocess/postprocess fusion laws and 0-ULP reference certification (FSS-143).
 pub mod preprocess_fusion;
+/// Privacy-mask reprojection with conservative uncertainty margins and fail-closed drift redaction (`FSS-092`).
+pub mod privacy_mask_reprojection;
 pub mod reference_deployment;
 /// Retained screened movie derivatives and exact local reviewer access/revocation.
 pub mod review_media;
@@ -199,6 +201,9 @@ pub use adapter_aosu::{
     ADP_AOSU_MAX_BANDWIDTH_BYTES_PER_SEC, ADP_AOSU_MAX_BUFFER_FRAMES, ADP_AOSU_PROMOTION_GATE,
     ADP_AOSU_PROTOCOL_PROFILE, ADP_AOSU_REQUEST_TIMEOUT_NS, ADP_AOSU_ROW_ID, ADP_AOSU_RUNTIME_ID,
     ADP_AOSU_SURFACE, ADP_AOSU_TIER, adapter_identity as adp_aosu_adapter_identity,
+};
+pub use adapter_compatibility::{
+    AdapterCompatibilityRegistry, MAX_ADAPTER_COMPAT_REGISTRY_ENTRIES, MAX_ADAPTER_COMPAT_SEEN_IDS,
 };
 pub use adapter_dji_flip::{
     ADP_DJI_FLIP_CAPABILITIES, ADP_DJI_FLIP_CURRENT_STATE, ADP_DJI_FLIP_GENERATION,
