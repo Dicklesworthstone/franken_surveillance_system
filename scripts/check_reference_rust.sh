@@ -831,6 +831,7 @@ run_loopback_cli_contracts() {
   cargo "${TOOLCHAIN}" test --no-fail-fast --locked --offline -p fss-cli \
     --test capture_rtsp_reset_cli \
     --test capture_rtsp_source_cli \
+    --test fss_049_transport_fallback_reconnect \
     --test fss_235_transcript_equivalence \
     --test lab_pipeline \
     --test mcp_full_rehearsal_contract \
