@@ -87,9 +87,12 @@ try {
     });
     assert.ok(first.lamp[0] >= 0 && first.lamp[1] <= first.window, `the hero's first button is on the first screen at ${width}: ${JSON.stringify(first)}`);
     if (first.dock !== null) assert.ok(first.dock >= first.window, `the dock waits below the first screen at ${width}: ${JSON.stringify(first)}`);
+    // Step down the page. The page scrolls smoothly by default, so each step says "instant": smooth
+    // steps 60 ms apart never arrived, and the last one glided on toward the foot for a second or
+    // more, carrying away any jump made in the meantime.
     await page.evaluate(async () => {
       for (let y = 0; y < document.documentElement.scrollHeight; y += 700) {
-        scrollTo(0, y);
+        scrollTo({ top: y, behavior: "instant" });
         await new Promise((r) => setTimeout(r, 60));
       }
     });
@@ -111,8 +114,8 @@ try {
       // The evidence sum's rows and the position bench's plan can be taller than the window, so with
       // their controls at the top of the screen the answer has to be in view too, clear of the dock.
       for (const [controls, answer] of [[".belief__rows", ".belief__foot"], [".bench__plan", ".bench__metrics"]]) {
-        // The scroll loop above is smooth and, on a busy machine, can carry a jump away after the
-        // page has seemed to stop, so jump until the controls are still at the top a moment later.
+        // Jump, and again if the controls are not still at the top a moment later: a busy machine
+        // can leave the page settling after the steps above.
         const held = await page.evaluate(async (sel) => {
           const el = document.querySelector(sel);
           for (let i = 0; i < 20; i++) {
