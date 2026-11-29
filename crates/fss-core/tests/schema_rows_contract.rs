@@ -19,9 +19,9 @@ use std::error::Error;
 const SCHEMAS_MD: &str = include_str!("../../../registries/SCHEMAS.md");
 const DIGEST_DOMAINS_MD: &str = include_str!("../../../registries/DIGEST_DOMAINS.md");
 
-/// The fourteen rows this artifact anchors:
+/// The fifteen rows this artifact anchors:
 /// (row id, schema name, file, authority, distinctive compat-rule text).
-const NORMATIVE_SCHEMA_ROWS: [(&str, &str, &str, &str, &str); 14] = [
+const NORMATIVE_SCHEMA_ROWS: [(&str, &str, &str, &str, &str); 15] = [
     (
         "SCHEMA-SENSOR-CAPSULE-001",
         "fss.sensor_capsule.v1",
@@ -119,6 +119,13 @@ const NORMATIVE_SCHEMA_ROWS: [(&str, &str, &str, &str, &str); 14] = [
         "schemas/model_execution_receipt.v1.json",
         "derived/model evidence",
         "input/model/plan/backend/numeric/budget/outcome and output identities preserved",
+    ),
+    (
+        "SCHEMA-MODEL-PACKAGE-001",
+        "fss.model_package_manifest.v1",
+        "schemas/model_package_manifest.v1.json",
+        "model authority/package",
+        "immutable package root; operator/tensor/preprocess/numeric/license identities preserved",
     ),
 ];
 
@@ -233,6 +240,10 @@ fn rust_owner_types_declare_matching_schema_consts() {
         fss_core::ModelExecutionReceiptV1::SCHEMA,
         "fss.model_execution_receipt.v1"
     );
+    assert_eq!(
+        fss_core::ModelPackageManifestV1::SCHEMA,
+        "fss.model_package_manifest.v1"
+    );
 }
 
 #[test]
@@ -269,5 +280,13 @@ fn digest_domains_are_registered_where_present() {
     assert!(
         DIGEST_DOMAINS_MD.contains("SCHEMA-DOMAIN-MODEL-EXECUTION-RECEIPT-001"),
         "model execution receipt domain row id missing"
+    );
+    assert!(
+        DIGEST_DOMAINS_MD.contains("`fss.model_package_manifest.record.v1`"),
+        "model package manifest digest domain unregistered"
+    );
+    assert!(
+        DIGEST_DOMAINS_MD.contains("SCHEMA-DOMAIN-MODEL-PACKAGE-MANIFEST-001"),
+        "model package manifest domain row id missing"
     );
 }

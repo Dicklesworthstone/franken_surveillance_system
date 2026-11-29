@@ -52,6 +52,7 @@ pub mod json_input;
 /// Cross-kernel media contracts and limits (FSS-052).
 pub mod media_kernel;
 pub mod model_execution_receipt;
+pub mod model_package_manifest;
 pub mod negative_evidence;
 mod outcome;
 pub mod pricing;
@@ -288,6 +289,18 @@ pub use model_execution_receipt::{
     MODEL_EXECUTION_RECEIPT_WIRE_MAGIC, ModelBackendDescriptorV1, ModelBatchDescriptorV1,
     ModelExecutionOutcomeV1, ModelExecutionReceiptError, ModelExecutionReceiptV1,
     ModelReceiptDigest, ModelResourceCountersV1, ModelShadowComparisonV1,
+};
+pub use model_package_manifest::{
+    MAX_MODEL_PACKAGE_128_BYTES, MAX_MODEL_PACKAGE_256_BYTES, MAX_MODEL_PACKAGE_512_BYTES,
+    MAX_MODEL_PACKAGE_ARTIFACT_DIGESTS, MAX_MODEL_PACKAGE_ID_BYTES, MAX_MODEL_PACKAGE_IO_NAMES,
+    MAX_MODEL_PACKAGE_LAYOUT_BYTES, MAX_MODEL_PACKAGE_LIMITATION_BYTES,
+    MAX_MODEL_PACKAGE_LIMITATIONS, MAX_MODEL_PACKAGE_OPERATORS, MAX_MODEL_PACKAGE_QUANT_KEYS,
+    MAX_MODEL_PACKAGE_RESTRICTIONS, MAX_MODEL_PACKAGE_TENSOR_RANK, MAX_MODEL_PACKAGE_TENSORS,
+    MAX_MODEL_PACKAGE_WIRE_BYTES, MODEL_PACKAGE_MANIFEST_FORMAT_VERSION,
+    MODEL_PACKAGE_MANIFEST_WIRE_MAGIC, ModelPackageGraphV1, ModelPackageLicenseV1,
+    ModelPackageManifestError, ModelPackageManifestV1, ModelPackageNumericPolicyV1,
+    ModelPackageOperatorRegistryV1, ModelPackageQualificationV1, ModelPackageResourceEnvelopeV1,
+    ModelPackageSourceV1, ModelPackageTensorV1, ModelQuantizationParamV1, ModelTensorDtypeV1,
 };
 pub use negative_evidence::*;
 

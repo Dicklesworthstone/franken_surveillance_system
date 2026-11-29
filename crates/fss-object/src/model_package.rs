@@ -33,7 +33,12 @@ use std::io;
 use std::iter;
 use std::path::{Component, Path, PathBuf};
 
-use fss_core::{ContentDigest, ContractError, DigestAlgorithm, ModelGeneration, TimestampNs};
+use fss_core::{
+    ContentDigest, ContractError, DigestAlgorithm, ModelGeneration, ModelPackageGraphV1,
+    ModelPackageLicenseV1, ModelPackageManifestV1, ModelPackageNumericPolicyV1,
+    ModelPackageOperatorRegistryV1, ModelPackageQualificationV1, ModelPackageResourceEnvelopeV1,
+    ModelPackageSourceV1, ModelPackageTensorV1, ModelTensorDtypeV1, TimestampNs,
+};
 
 use crate::model_license_policy::{ModelLicensePolicy, ModelLicensePolicyError, ModelUseProfile};
 use crate::model_manifest::{
@@ -287,6 +292,32 @@ pub struct ModelPackage {
     pub artifacts: BTreeMap<ContentDigest, ModelPackageArtifact>,
 }
 
+/// Execution-graph, numeric, resource, and qualification pins supplied when projecting a verified
+/// offline [`ModelPackage`] into a canonical [`ModelPackageManifestV1`]
+/// (`SCHEMA-MODEL-PACKAGE-001`, `fss.model_package_manifest.v1`).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ModelPackageManifestExportSpec {
+    /// Model architecture family (`1..=256`).
+    pub model_family: String,
+    /// Preprocessing program descriptor digest.
+    pub preprocess_program: ContentDigest,
+    /// Postprocessing program descriptor digest.
+    pub postprocess_program: ContentDigest,
+    /// Frozen operator registry requirement pin.
+    pub operator_registry: ModelPackageOperatorRegistryV1,
+    /// Computation graph commitment and I/O names.
+    pub graph: ModelPackageGraphV1,
+    /// Explicit tensor descriptors; when empty, a primary weight tensor descriptor is synthesized
+    /// directly from the package's verified `weights_digest` artifact.
+    pub tensors: Vec<ModelPackageTensorV1>,
+    /// Deterministic numeric policy pin.
+    pub numeric_policy: ModelPackageNumericPolicyV1,
+    /// Hard runtime resource envelope.
+    pub resource_envelope: ModelPackageResourceEnvelopeV1,
+    /// Qualification proof roots and known limitations.
+    pub qualification: ModelPackageQualificationV1,
+}
+
 impl ModelPackage {
     /// Creates and verifies a model package from a manifest and list of artifacts.
     ///
@@ -419,6 +450,73 @@ impl ModelPackage {
             }
         }
         Ok(())
+    }
+
+    /// Projects this verified offline package into its canonical `fss-core`
+    /// `SCHEMA-MODEL-PACKAGE-001` (`fss.model_package_manifest.v1`) machine contract.
+    ///
+    /// Re-verifies every package artifact digest and manifest byte before deriving the immutable
+    /// content-addressed `package_root` over the canonical `FMPK` archive bytes.
+    pub fn export_package_manifest_v1(
+        &self,
+        spec: ModelPackageManifestExportSpec,
+    ) -> Result<ModelPackageManifestV1, ModelPackageError> {
+        self.verify_contents()?;
+        let archive_bytes = ModelPackageArchive::encode(self)?;
+        let package_root = ContentDigest::sha256(&archive_bytes);
+
+        let lic = self.manifest.license();
+        let artifact_digests: Vec<ContentDigest> = self.artifacts.keys().copied().collect();
+        let weights_digest = self.manifest.weights_digest();
+        let weights_art =
+            self.artifacts
+                .get(&weights_digest)
+                .ok_or(ModelPackageError::MissingArtifact {
+                    digest: weights_digest,
+                })?;
+        let tensors = if spec.tensors.is_empty() {
+            vec![ModelPackageTensorV1 {
+                name: weights_art.name.clone(),
+                digest: weights_digest,
+                dtype: ModelTensorDtypeV1::U8,
+                shape: vec![weights_art.payload.len() as u64],
+                layout: "raw_bytes".to_owned(),
+                byte_length: weights_art.payload.len() as u64,
+                quantization: None,
+            }]
+        } else {
+            spec.tensors
+        };
+
+        let exported = ModelPackageManifestV1 {
+            package_root,
+            model_id: self.manifest.model_id().as_str().to_owned(),
+            model_family: spec.model_family,
+            source: ModelPackageSourceV1 {
+                identity: lic.source_identity().to_owned(),
+                artifact_digests,
+                upstream_revision: lic.upstream_revision().map(str::to_owned),
+            },
+            license: ModelPackageLicenseV1 {
+                spdx_or_identity: lic.spdx_or_identity().to_owned(),
+                text_digest: lic.text_digest(),
+                use_approved: lic.is_use_approved(),
+                restrictions: lic.restrictions().to_vec(),
+            },
+            preprocess_program: spec.preprocess_program,
+            postprocess_program: spec.postprocess_program,
+            operator_registry: spec.operator_registry,
+            graph: spec.graph,
+            tensors,
+            numeric_policy: spec.numeric_policy,
+            resource_envelope: spec.resource_envelope,
+            output_schema: self.manifest.output_schema().as_str().to_owned(),
+            qualification: spec.qualification,
+        };
+        exported
+            .validate()
+            .map_err(|_| ModelPackageError::Contract(ContractError::InvalidIdentifier))?;
+        Ok(exported)
     }
 
     /// Combined byte length of all artifacts and the manifest.
