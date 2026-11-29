@@ -83,6 +83,20 @@ impl ReadonlyPackCatalog {
         digest: ContentDigest,
         max_bytes: usize,
     ) -> Result<Option<Vec<u8>>, DeploymentReadError> {
+        Ok(self
+            .read_verified_record(digest, max_bytes)?
+            .map(|(_, bytes)| bytes))
+    }
+
+    pub(super) fn record_length(&self, digest: ContentDigest) -> Option<u64> {
+        self.locations.get(&digest).map(|(_, _, length)| *length)
+    }
+
+    pub(super) fn read_verified_record(
+        &self,
+        digest: ContentDigest,
+        max_bytes: usize,
+    ) -> Result<Option<(u16, Vec<u8>)>, DeploymentReadError> {
         let Some((path, offset, record_len)) = self.locations.get(&digest) else {
             return Ok(None);
         };
@@ -92,6 +106,21 @@ impl ReadonlyPackCatalog {
             return Err(corrupt(format!(
                 "pack object {digest} exceeds max read bound {max_bytes}"
             )));
+        }
+        let metadata = fs::symlink_metadata(path)
+            .map_err(|err| corrupt(format!("packfile for {digest} unavailable: {err}")))?;
+        let directory_is_regular = path.parent().is_some_and(|parent| {
+            fs::symlink_metadata(parent).is_ok_and(|meta| meta.file_type().is_dir())
+        });
+        if !metadata.file_type().is_file()
+            || !directory_is_regular
+            || offset
+                .checked_add(*record_len)
+                .is_none_or(|end| end > metadata.len())
+        {
+            return Err(corrupt(
+                "native pack location is no longer a regular complete record",
+            ));
         }
         let mut file = File::open(path)
             .map_err(|err| corrupt(format!("packfile for {digest} unreadable: {err}")))?;
@@ -105,7 +134,7 @@ impl ReadonlyPackCatalog {
         if hdr.digest() != digest {
             return Err(corrupt(format!("pack object digest mismatch for {digest}")));
         }
-        Ok(Some(payload.to_vec()))
+        Ok(Some((hdr.object_kind, payload.to_vec())))
     }
 }
 

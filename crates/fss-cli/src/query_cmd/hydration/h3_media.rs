@@ -17,6 +17,7 @@ use fss_reference::ingest::recorded_decode::h265::{
 use fss_reference::ingest::recorded_decode::verify_custody;
 use fss_reference::ingest::{RetainedFileImport, RetainedReadLimits, VerifiedChunkCache};
 use fss_reference::retained_source::{ImmutableRetainedSource, RetainedSource};
+use fss_reference::retained_source::native::NativeFrameProvenance;
 
 use super::h2_provenance::extract_event_provenance;
 use super::h3::{H3FrameReceipt, H3HydrationRequest};
@@ -388,7 +389,8 @@ pub(super) fn seal_h3_frame_receipt(
     anchor: &LedgerAnchor,
     segment_index: usize,
     source_import_id: ContentDigest,
-    source_capsule_digest: ContentDigest,
+    source_capsule_digest: Option<ContentDigest>,
+    native_source: Option<NativeFrameProvenance>,
     sensor_id: &str,
     mask_binding: &MaskBinding,
     applied_redaction_transform: &'static str,
@@ -400,11 +402,15 @@ pub(super) fn seal_h3_frame_receipt(
     encoder_receipt_digest: ContentDigest,
 ) -> H3FrameReceipt {
     let mut enc = CanonicalEncoder::new();
-    enc.text(H3_RECEIPT_DOMAIN);
+    enc.text(if native_source.is_some() { super::NATIVE_H3_RECEIPT_DOMAIN } else { H3_RECEIPT_DOMAIN });
     anchor.encode_canonical(&mut enc);
     enc.u64(segment_index as u64);
     enc.digest(source_import_id);
-    enc.digest(source_capsule_digest);
+    if let Some(native) = &native_source {
+        native.encode_canonical(&mut enc);
+    } else if let Some(capsule) = source_capsule_digest {
+        enc.digest(capsule);
+    }
     enc.text(sensor_id);
     enc.text(mask_binding.label());
     enc.digest(mask_binding.digest());
@@ -439,6 +445,7 @@ pub(super) fn seal_h3_frame_receipt(
         segment_index,
         source_import_id,
         source_capsule_digest,
+        native_source,
         sensor_id: sensor_id.to_owned(),
         privacy_mask_binding: mask_binding.label(),
         privacy_mask_binding_digest: mask_binding.digest(),

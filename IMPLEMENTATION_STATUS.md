@@ -5,6 +5,40 @@
 **Current change qualification:** each dated section below states its exact verification boundary. Native passes for one component do not qualify other changes, and prior receipts do not qualify new bytes.
 **Release authority:** repository-owned local qualification (`scripts/qualify.sh`) and retained DSR receipts, not hosted CI
 
+## Native recorded footage supports privacy-screened H3 viewing — 2026-11-28
+
+The existing H3 visual hydrator can now read an exact native daemon import and
+selected FSMC frame indices, producing bounded JPEG derivatives with the required
+launcher grant and capability. It verifies canonical FSPP import visibility, the
+current object revision, live GOP catalog generation, permanent deletion history,
+complete source chunk and exact frame bytes. The native privacy wrapper is resolved
+before decoding and masking precedes crop, resize and encoding.
+
+Canonical projection replay owns deletion aliases, including named deletion,
+reimport and subsequent deletion of an older object alias. Native provenance names
+the actual root, import, chunk, stream generation, sequence, host-monotonic timestamp
+and original encoded bytes. Native frame receipts use their own registered domain;
+they never invent a SensorCapsule. Legacy file-import receipt bytes remain unchanged.
+
+Final source, catalog, deletion and ledger revalidation precede release. The last
+caller callback occurs before the final authority observation, preventing a callback
+from inserting a new privacy declaration after the observed head was captured.
+Supported native frames are JPEG and self-contained AVC IDR / HEVC IRAP with in-band
+configuration. Inter-predicted frames, ambiguous custody, mixed unsupported metadata
+and unavailable source refuse.
+
+**Verification boundary:** 15 focused native daemon/codec/privacy/deletion regressions
+are authored and independently source/API reviewed, including the final-callback
+privacy race and conservative video-chroma masking. Native compilation, test execution and pinned formatting remain
+unverified after compiler SIGKILL and repeated execution-host failures. Native source
+reads use the existing cumulative allowance; pre-existing broad v2 cold metadata
+scans are not newly claimed as fully accounted work. Direct native import targets
+are supported; event source discovery remains the existing capsule/file path.
+Native H0 descriptor pins are explicitly refused because no native import descriptor
+contract exists. See [native visual hydration](docs/NATIVE_VISUAL_HYDRATION.md).
+This advances `fss-x4a.5.34` and `fss-x4a.30.3.28` / INV-086 without closing the
+broader semantic-hydration or release qualification work.
+
 ## Streaming scrubber makes bounded progress over real pack sizes — 2026-11-28
 
 Background scrubbing now resumes inside physical record headers, payloads, CRCs and

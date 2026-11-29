@@ -26,6 +26,8 @@ use fss_reference::agent_follow::{AnchorToken, snapshot_anchor_token};
 use fss_reference::ingest::privacy_mask::{MaskBinding, current_mask};
 use fss_reference::ingest::recorded_decode::retained_source_capsule;
 use fss_reference::ingest::{RetainedFileImport, RetainedReadLimits, VerifiedChunkCache};
+use fss_reference::retained_source::native::{NativeFrameProvenance, NativeRetainedImport};
+use fss_reference::ingest::recorded_decode::RecordedDecodeError;
 
 use super::budget::{HydrationBudgetReport, HydrationCostInputs, PricingProfile, compute_budget};
 use super::h3_media::{
@@ -70,18 +72,20 @@ pub struct H3HydrationRequest {
     pub budget_tokens: Option<u64>,
 }
 
-/// Canonical per-frame privacy-redaction and encoding receipt (`fss.hydration.h3_receipt.v1`).
+/// Source-specific canonical privacy-redaction and encoding receipt for one visual frame.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct H3FrameReceipt {
-    /// Canonical receipt digest under `fss.hydration.h3_receipt.v1`.
+    /// Canonical receipt digest under the imported or native H3 receipt domain.
     pub receipt_digest: ContentDigest,
     /// Zero-based retained source segment index.
     pub segment_index: usize,
     /// Retained import identity containing this frame.
     pub source_import_id: ContentDigest,
-    /// Verified retained source capsule digest.
-    pub source_capsule_digest: ContentDigest,
-    /// Authenticated sensor identity from the retained capsule.
+    /// Verified retained source capsule digest; absent for native daemon FSMC sources.
+    pub source_capsule_digest: Option<ContentDigest>,
+    /// Exact native source and decode/privacy provenance; no synthetic capsule is created.
+    pub native_source: Option<NativeFrameProvenance>,
+    /// Authenticated sensor identity from the verified capsule or canonical native import.
     pub sensor_id: String,
     /// Privacy binding label (`"sensor_policy"` or `"no_policy_declared"`).
     pub privacy_mask_binding: &'static str,
@@ -238,18 +242,26 @@ pub fn hydrate_h3(
     }
 
     let read_limits = RetainedReadLimits::default();
-    let retained =
+    let native = NativeRetainedImport::open(&owner, import_id).map_err(native_h3_error)?;
+    if native.is_some() && request.expected_descriptor.is_some() {
+        return Err(HydrationError::InvalidRequest(
+            "native H3 cannot verify an H0 descriptor pin; use the exact expected_anchor precondition".into(),
+        ));
+    }
+    let retained = if native.is_none() { Some(
         RetainedFileImport::open(&owner, import_id, read_limits, &cx).map_err(|err| {
             if err.stable_id() == Some("ERR-EVIDENCE-DELETED-001") {
                 HydrationError::EvidenceDeleted("retained import is deleted".into())
             } else {
                 HydrationError::NotFound(format!("retained import unavailable: {err}"))
             }
-        })?;
+        })?
+    ) } else { None };
 
     let mut frames = Vec::with_capacity(selected_segments.len());
     let mut total_output_bytes = 0_usize;
-    let mut media_bytes_read = 0_u64;
+    // Native custody verifies the entire original chunk and rehashes it before release.
+    let mut media_bytes_read = native.as_ref().map_or(0, |source| (source.source_bytes() as u64).saturating_mul(2));
     let mut decode_work_units = 0_u64;
     let mut encode_work_units = 0_u64;
     let mut verified_masks: Vec<(fss_core::SensorId, MaskBinding)> = Vec::new();
@@ -259,12 +271,22 @@ pub fn hydrate_h3(
         if cancelled() {
             return Err(HydrationError::Cancelled);
         }
-        if seg_index >= retained.manifest().segment_spans.len() {
+        let (mut rgb, source_dims, seg_media_bytes, seg_decode_work, sensor_id,
+            capsule_digest, mask_binding, native_source) = if let Some(native) = &native {
+            if seg_index >= native.frame_count() {
+                return Err(HydrationError::NotFound(format!("native frame index {seg_index} out of range (total {})", native.frame_count())));
+            }
+            let frame = native.decode_frame(seg_index, cancelled).map_err(native_h3_error)?;
+            (frame.rgb, frame.dimensions, 0, frame.decode_work_units, native.sensor_id().clone(),
+                None, native.mask_binding().clone(), Some(frame.provenance))
+        } else {
+            let retained = retained.as_ref().ok_or_else(|| HydrationError::CustodyFailure("source owner unavailable".into()))?;
+            if seg_index >= retained.manifest().segment_spans.len() {
             return Err(HydrationError::NotFound(format!(
                 "segment index {seg_index} out of range (total {})",
                 retained.manifest().segment_spans.len()
             )));
-        }
+            }
         let capsule = retained_source_capsule(&owner, &retained, seg_index).map_err(|err| {
             HydrationError::CustodyFailure(format!("capsule read refused: {err}"))
         })?;
@@ -282,9 +304,9 @@ pub fn hydrate_h3(
         })?;
         verified_masks.push((capsule.sensor_id.clone(), mask_binding.clone()));
 
-        let (mut rgb, source_dims, seg_media_bytes, seg_decode_work) = decode_segment_rgb(
+        let (rgb, source_dims, seg_media_bytes, seg_decode_work) = decode_segment_rgb(
             &owner,
-            &retained,
+            retained,
             seg_index,
             &capsule,
             &mask_binding,
@@ -293,6 +315,9 @@ pub fn hydrate_h3(
             &cx,
             cancelled,
         )?;
+        (rgb, source_dims, seg_media_bytes, seg_decode_work, capsule.sensor_id,
+            Some(capsule_digest), mask_binding, None)
+        };
         media_bytes_read = media_bytes_read.saturating_add(seg_media_bytes);
         decode_work_units = decode_work_units.saturating_add(seg_decode_work);
 
@@ -388,7 +413,8 @@ pub fn hydrate_h3(
             seg_index,
             import_id,
             capsule_digest,
-            capsule.sensor_id.as_str(),
+            native_source,
+            sensor_id.as_str(),
             &mask_binding,
             applied_transform,
             source_dims,
@@ -418,6 +444,9 @@ pub fn hydrate_h3(
             ));
         }
     }
+    if let Some(native) = &native {
+        native.revalidate_mask().map_err(native_h3_error)?;
+    }
     owner.revalidate().map_err(|err| {
         HydrationError::CustodyFailure(format!("final H3 custody revalidation failed: {err}"))
     })?;
@@ -435,11 +464,18 @@ pub fn hydrate_h3(
     let mut proof_pointers: Vec<String> = frames
         .iter()
         .flat_map(|f| {
-            [
-                f.receipt.source_capsule_digest.to_text(),
+            let mut pointers = vec![
                 f.receipt.output_jpeg_sha256.to_text(),
                 f.receipt.receipt_digest.to_text(),
-            ]
+            ];
+            if let Some(capsule) = f.receipt.source_capsule_digest {
+                pointers.push(capsule.to_text());
+            }
+            if let Some(native) = &f.receipt.native_source {
+                pointers.extend([native.source_digest, native.media_chunk_digest,
+                    native.import_metadata_digest, native.root_record_digest].map(|digest| digest.to_text()));
+            }
+            pointers
         })
         .collect();
     proof_pointers.push(receipt_digest.to_text());
@@ -501,4 +537,22 @@ pub fn hydrate_h3(
     }
     answer.budget = budget;
     Ok(answer)
+}
+
+fn native_h3_error(error: RecordedDecodeError) -> HydrationError {
+    match error {
+        RecordedDecodeError::Cancelled => HydrationError::Cancelled,
+        RecordedDecodeError::Source(source) => {
+            if source.stable_id() == Some("ERR-EVIDENCE-DELETED-001") {
+                HydrationError::EvidenceDeleted(source.to_string())
+            } else if matches!(*source, fss_reference::ingest::FileIngestError::CancellationRequested { .. }) {
+                HydrationError::Cancelled
+            } else { HydrationError::CustodyFailure(source.to_string()) }
+        }
+        RecordedDecodeError::PrivacyMask(error) => HydrationError::PrivacyRefused {
+            error_id: error.stable_id(), detail: error.to_string(),
+        },
+        RecordedDecodeError::Limit => HydrationError::BoundsExceeded("native H3 decode bound exceeded".into()),
+        other => HydrationError::CodecFailure(other.to_string()),
+    }
 }

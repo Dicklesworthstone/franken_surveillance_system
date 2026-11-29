@@ -181,8 +181,8 @@ pub(super) fn render_h2_answer_json(answer: &H2HydrationAnswer) -> String {
 }
 
 pub(super) fn render_h3_frame_receipt_json(receipt: &H3FrameReceipt) -> String {
-    object(&[
-        ("schema", string(H3_RECEIPT_DOMAIN)),
+    let mut fields = vec![
+        ("schema", string(if receipt.native_source.is_some() { super::NATIVE_H3_RECEIPT_DOMAIN } else { H3_RECEIPT_DOMAIN })),
         ("receiptDigest", string(&receipt.receipt_digest.to_text())),
         ("segmentIndex", receipt.segment_index.to_string()),
         (
@@ -191,7 +191,7 @@ pub(super) fn render_h3_frame_receipt_json(receipt: &H3FrameReceipt) -> String {
         ),
         (
             "sourceCapsuleDigest",
-            string(&receipt.source_capsule_digest.to_text()),
+            receipt.source_capsule_digest.map_or_else(|| "null".to_owned(), |digest| string(&digest.to_text())),
         ),
         ("sensorId", string(&receipt.sensor_id)),
         ("privacyMaskBinding", string(receipt.privacy_mask_binding)),
@@ -241,7 +241,35 @@ pub(super) fn render_h3_frame_receipt_json(receipt: &H3FrameReceipt) -> String {
             "encoderReceiptDigest",
             string(&receipt.encoder_receipt_digest.to_text()),
         ),
-    ])
+    ];
+    if let Some(source) = &receipt.native_source {
+        fields.push(("nativeSource", object(&[
+            ("rootId", string(&source.root_id)),
+            ("rootRecordDigest", string(&source.root_record_digest.to_text())),
+            ("rootGeneration", source.root_generation.to_string()),
+            ("mediaChunkDigest", string(&source.media_chunk_digest.to_text())),
+            ("importMetadataDigest", string(&source.import_metadata_digest.to_text())),
+            ("importCommitSequence", source.import_commit_sequence.to_string()),
+            ("sensorId", string(source.sensor_id.as_str())),
+            ("streamId", string(source.stream_id.as_str())),
+            ("streamGeneration", source.stream_generation.to_string()),
+            ("frameIndex", source.frame_index.to_string()),
+            ("sequence", source.sequence.to_string()),
+            ("hostReceiveNs", source.host_receive_ns.to_string()),
+            ("clockBasis", string("host_monotonic")),
+            ("sourceDigest", string(&source.source_digest.to_text())),
+            ("sourceBytes", source.source_bytes.to_string()),
+            ("codec", string(match source.codec {
+                fss_pack::MediaCodec::Mjpeg => "mjpeg",
+                fss_pack::MediaCodec::H264 => "h264",
+                fss_pack::MediaCodec::H265 => "h265",
+            })),
+            ("flags", source.flags.to_string()),
+            ("decoderIdentity", string(&source.decoder_identity.to_text())),
+            ("maskedRgbSha256", string(&source.masked_rgb_sha256.to_text())),
+        ])));
+    }
+    object(&fields)
 }
 
 pub(super) fn render_h3_answer_json(answer: &H3HydrationAnswer) -> String {

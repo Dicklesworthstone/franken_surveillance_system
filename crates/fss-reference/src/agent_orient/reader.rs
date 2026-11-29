@@ -562,6 +562,48 @@ impl DeploymentHistory {
         &self.batches
     }
 
+    pub(crate) fn has_native_packs(&self) -> bool {
+        self.pack_catalog.is_some()
+    }
+
+    /// Native source consumers meter complete pack records before I/O, including framing.
+    /// Never falls back to a loose object when native custody is absent or corrupt.
+    pub(crate) fn read_native_pack_object(
+        &self,
+        digest: ContentDigest,
+        maximum: usize,
+        budget: &MetadataReadBudget,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<(u16, Vec<u8>), DeploymentReadError> {
+        if cancelled() {
+            return Err(corrupt("native pack read cancelled"));
+        }
+        let catalog = self
+            .pack_catalog
+            .as_ref()
+            .ok_or_else(|| corrupt("native pack custody absent"))?;
+        let length = catalog
+            .record_length(digest)
+            .and_then(|length| usize::try_from(length).ok())
+            .ok_or_else(|| corrupt("native pack object is absent"))?;
+        let allowance = budget
+            .allowance(length)
+            .map_err(|_| corrupt("native pack read bound exhausted"))?;
+        if allowance < length {
+            return Err(corrupt("native pack read bound exhausted"));
+        }
+        budget
+            .charge(length)
+            .map_err(|_| corrupt("native pack read bound exhausted"))?;
+        let result = catalog
+            .read_verified_record(digest, maximum)?
+            .ok_or_else(|| corrupt("native pack object is absent"))?;
+        if cancelled() {
+            return Err(corrupt("native pack read cancelled"));
+        }
+        Ok(result)
+    }
+
     /// One bounded source object for the separately admitted wait custody read. The caller
     /// checks live authority/deadline, committed deletions, and local tombstones at its boundary.
     pub(crate) fn wait_read_object(

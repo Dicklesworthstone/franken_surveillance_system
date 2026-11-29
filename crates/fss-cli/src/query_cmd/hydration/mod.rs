@@ -44,6 +44,8 @@ pub use base64::{decode_base64, encode_base64};
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod native_tests;
 
 /// Required capability for H2 structured analytic hydration.
 pub const CAP_AGENT_HYDRATE_H2: &str = "CAP-AGENT-HYDRATE-H2-001";
@@ -57,6 +59,8 @@ pub const ERR_HYDRATION_BOUNDS: &str = "ERR-HYDRATION-BOUNDS-001";
 pub const H2_RECEIPT_DOMAIN: &str = "fss.hydration.h2_receipt.v1";
 /// Canonical digest domain for `H3FrameReceipt` and aggregate H3 visual receipts.
 pub const H3_RECEIPT_DOMAIN: &str = "fss.hydration.h3_receipt.v1";
+/// Native daemon FSMC source and privacy-screened decode receipt, without a SensorCapsule.
+pub const NATIVE_H3_RECEIPT_DOMAIN: &str = "fss.hydration.native_h3_receipt.v1";
 /// Registered response payload schema for H2 analytic hydration projections.
 pub const H2_PAYLOAD_SCHEMA: &str = "fss.agent_hydration_h2.v1";
 /// Registered response payload schema for H3 visual keyframe/crop hydration projections.

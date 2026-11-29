@@ -1,5 +1,19 @@
 # Continuation after the 2026-11-28 execution outage
 
+## Recovery update for the current tree
+
+The two unpublished work streams described below have now been reconstructed and
+reviewed against current main: the [streaming scrubber](PACK_STREAMING_SCRUBBER.md)
+is published in `df4e9146aa37eac3a33a714fecf2aeb78c70d6e4`, and
+[native H3 visual hydration](NATIVE_VISUAL_HYDRATION.md) is present with canonical
+deletion-alias replay, native provenance, current privacy enforcement and final
+authority revalidation. The original lost patches are not an instruction to replace
+these newer implementations. New regression sources remain unexecuted after another
+compiler SIGKILL and host resource failures; the older component passes below do
+not qualify the reconstructed source. The rest of this note preserves the original
+outage and verification history.
+
+
 ## Published work
 
 The snapshot follow-up is on main in commit

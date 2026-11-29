@@ -25,6 +25,9 @@ use crate::agent_orient::{
 use crate::ingest::{FileIngestError, retained::MAX_RETAINED_PAYLOAD_BYTES};
 use crate::{ReferenceDeployment, ReplayCx};
 
+/// Immutable daemon GOP custody and privacy-screened native keyframe decoding.
+pub mod native;
+
 const STAGE: &str = "retained_source:read";
 static NEVER_CANCEL: fn() -> bool = || false;
 
@@ -265,6 +268,7 @@ pub struct ImmutableRetainedSource<'a> {
     objects: RefCell<BTreeMap<ContentDigest, usize>>,
     custody: RefCell<BTreeSet<ContentDigest>>,
     publications: RefCell<BTreeMap<SlotName, (ContentDigest, usize)>>,
+    native: native::NativeReadState,
 }
 
 impl<'a> ImmutableRetainedSource<'a> {
@@ -343,6 +347,7 @@ impl<'a> ImmutableRetainedSource<'a> {
             objects: RefCell::new(BTreeMap::new()),
             custody: RefCell::new(BTreeSet::new()),
             publications: RefCell::new(BTreeMap::new()),
+            native: native::NativeReadState::default(),
         })
     }
 
@@ -424,7 +429,10 @@ impl<'a> ImmutableRetainedSource<'a> {
         for (slot, (root, children)) in publications {
             self.check_publication(&slot, root, children)?;
         }
-        self.verify_read_head()
+        self.verify_read_head()?;
+        // Native closure finishes after the last caller-supplied admission callback.
+        // Its final bounded reads use only the retained context's cancellation state.
+        self.revalidate_native()
     }
 
     fn revalidate_authority(&self) -> Result<(), FileIngestError> {
@@ -433,7 +441,10 @@ impl<'a> ImmutableRetainedSource<'a> {
             &self.root,
             &self.limits.snapshot,
             &self.budget,
-            &|| self.admission_cancelled(),
+            // The final caller probe was evaluated by admit() above. Do not invoke
+            // it during or after the final authority observation: it can mutate a
+            // privacy declaration after the epoch inspector has captured its head.
+            &|| self.cx.checkpoint(STAGE).is_err(),
         )
         .map_err(|error| read_error(&self.budget, self.cx, self.cancelled, error))?;
         // No caller callback follows the final authority observation.
