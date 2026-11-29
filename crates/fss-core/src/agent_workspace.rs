@@ -526,6 +526,9 @@ impl ControlPlan {
         check_portable(&objective_id, 256)?;
         let situation_frame_digest = situation_frame_digest.into();
         check_decision_digest(&situation_frame_digest)?;
+        if let Some(ref hyp_digest) = hypothesis_workspace_digest {
+            check_decision_digest(hyp_digest)?;
+        }
         let decision_digest = decision_digest.into();
         check_decision_digest(&decision_digest)?;
         bounded_list(&capability_projection, 4096, 4096)?;
@@ -542,16 +545,36 @@ impl ControlPlan {
             check_str(&step.verb, 4096)?;
             bounded_list(&step.supported_world_ids, 256, 256)?;
             bounded_list(&step.unsafe_world_ids, 256, 256)?;
+            if step.supported_world_ids.iter().any(|w| w.trim().is_empty())
+                || step.unsafe_world_ids.iter().any(|w| w.trim().is_empty())
+            {
+                return Err(ContractError::InvalidIdentifier);
+            }
+            let supported_set: BTreeSet<&str> = step
+                .supported_world_ids
+                .iter()
+                .map(String::as_str)
+                .collect();
+            let unsafe_set: BTreeSet<&str> =
+                step.unsafe_world_ids.iter().map(String::as_str).collect();
+            if supported_set.len() != step.supported_world_ids.len()
+                || unsafe_set.len() != step.unsafe_world_ids.len()
+            {
+                return Err(ContractError::InvalidIdentifier);
+            }
+            if matches!(
+                step.robustness_class,
+                StepRobustness::RobustAcrossEnvelope | StepRobustness::ConditionalOnNamedWorlds
+            ) && step.supported_world_ids.is_empty()
+            {
+                return Err(ContractError::EvidenceRequired);
+            }
             if step.robustness_class == StepRobustness::RobustAcrossEnvelope
                 && !step.unsafe_world_ids.is_empty()
             {
                 return Err(ContractError::EvidenceRequired);
             }
-            if step
-                .supported_world_ids
-                .iter()
-                .any(|world| step.unsafe_world_ids.iter().any(|u| u == world))
-            {
+            if !supported_set.is_disjoint(&unsafe_set) {
                 return Err(ContractError::EvidenceRequired);
             }
             bounded_list(&step.preconditions, 4096, 4096)?;

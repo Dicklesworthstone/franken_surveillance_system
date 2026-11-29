@@ -268,6 +268,11 @@ impl SemanticHandle {
                 .derivative_handles
                 .iter()
                 .any(|value| !valid_text(value))
+            || self.subject_digest.bytes() == [0u8; 32]
+            || self.anchor.state_root.is_laboratory()
+            || self
+                .capture_interval
+                .is_some_and(|ci| ci.earliest > ci.latest)
         {
             return Err(ContractError::EvidenceRequired.into());
         }
@@ -294,6 +299,9 @@ impl SemanticHandle {
             return Err(ContractError::NonCanonicalOrdering.into());
         }
         let has_h4 = self.levels.contains(&HydrationLevel::H4);
+        if !has_h4 && self.subject_digest.is_laboratory() {
+            return Err(ContractError::ProhibitedEvidencePromotion.into());
+        }
         match self.laboratory_access {
             LaboratoryAccess::Unavailable => {
                 if has_h4 || self.debug_capability.is_some() {

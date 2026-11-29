@@ -146,14 +146,19 @@ impl GraphAlgorithmWitness {
             || !is_bounded_text(&params.policy_id)
             || !is_bounded_text(&params.exactness)
             || !is_bounded_text(&params.stop_reason)
+            || params.anchor.site_lineage.trim().is_empty()
             || !valid_counters(&params.dominant_operation_counts)
             || !valid_counters(&params.budget_consumed)
         {
             return Err(ContractError::InvalidIdentifier);
         }
-        if params
-            .error_bound
-            .is_some_and(|bound| !bound.is_finite() || bound < 0.0)
+        if params.anchor.state_root.is_laboratory()
+            || params.input_digest.is_laboratory()
+            || params.decision_path_digest.is_laboratory()
+            || params.output_digest.is_laboratory()
+            || params
+                .error_bound
+                .is_some_and(|bound| !bound.is_finite() || bound.is_sign_negative())
         {
             return Err(ContractError::InvalidDigest);
         }
@@ -380,6 +385,12 @@ mod tests {
             }),
             Box::new(|p| p.error_bound = Some(f64::NAN)),
             Box::new(|p| p.error_bound = Some(-1.0)),
+            Box::new(|p| p.error_bound = Some(-0.0)),
+            Box::new(|p| p.output_digest = ContentDigest::sha256(b"lab").with_laboratory(true)),
+            Box::new(|p| {
+                p.anchor.state_root = ContentDigest::sha256(b"lab-root").with_laboratory(true)
+            }),
+            Box::new(|p| p.anchor.site_lineage = "   ".to_owned()),
         ];
         for mutate in cases {
             let mut candidate = params();

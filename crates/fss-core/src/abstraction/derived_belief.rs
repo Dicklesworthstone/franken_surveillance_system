@@ -241,7 +241,9 @@ fn algorithm_id_is_well_formed(id: &str) -> bool {
 
 /// Returns whether `anchor` names canonical evidence: a site lineage and a non-zero state root.
 fn anchor_names_canonical_state(anchor: &LedgerAnchor) -> bool {
-    !anchor.site_lineage.is_empty() && !is_all_zero(anchor.state_root)
+    !anchor.site_lineage.is_empty()
+        && !is_all_zero(anchor.state_root)
+        && !anchor.state_root.is_laboratory()
 }
 
 /// Requires a strictly ascending, and therefore duplicate-free, digest set.
@@ -344,12 +346,18 @@ impl DerivedBelief {
         // within either set or across supporting vs contradicting evidence (fss-s1gcl NEW-6).
         let mut seen_support_bytes = BTreeSet::new();
         for digest in &self.supporting_evidence {
+            if is_all_zero(*digest) || digest.is_laboratory() {
+                return Err(ContractError::InvalidDigest);
+            }
             if !seen_support_bytes.insert(digest.bytes()) {
                 return Err(ContractError::DerivedBeliefDuplicateEvidence);
             }
         }
         let mut seen_contra_bytes = BTreeSet::new();
         for digest in &self.contradictions {
+            if is_all_zero(*digest) || digest.is_laboratory() {
+                return Err(ContractError::InvalidDigest);
+            }
             if !seen_contra_bytes.insert(digest.bytes()) {
                 return Err(ContractError::DerivedBeliefDuplicateEvidence);
             }
@@ -366,7 +374,7 @@ impl DerivedBelief {
         {
             return Err(ContractError::InvalidProbabilityInterval);
         }
-        if is_all_zero(self.derivation_receipt) {
+        if is_all_zero(self.derivation_receipt) || self.derivation_receipt.is_laboratory() {
             return Err(ContractError::InvalidDigest);
         }
         if Self::compute_derivation_receipt(&self.derivation_inputs())? != self.derivation_receipt {

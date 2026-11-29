@@ -1373,7 +1373,11 @@ impl ActionAffordance {
     /// Validates the classification against a world envelope.
     pub fn validate_against(&self, envelope: &WorldEnvelope) -> Result<(), ContractError> {
         let retained = envelope.world_ids();
-        if !self.supported_worlds.is_subset(&retained) || !self.unsafe_worlds.is_subset(&retained) {
+        if self.supported_worlds.iter().any(|w| w.trim().is_empty())
+            || self.unsafe_worlds.iter().any(|w| w.trim().is_empty())
+            || !self.supported_worlds.is_subset(&retained)
+            || !self.unsafe_worlds.is_subset(&retained)
+        {
             return Err(ContractError::EvidenceRequired);
         }
         if !self.supported_worlds.is_disjoint(&self.unsafe_worlds) {
@@ -1384,7 +1388,13 @@ impl ActionAffordance {
         {
             return Err(ContractError::EvidenceRequired);
         }
-        if self.class == AffordanceClass::Conditional && self.branch_predicate.is_none() {
+        if self.class == AffordanceClass::Conditional
+            && (self.supported_worlds.is_empty()
+                || self
+                    .branch_predicate
+                    .as_deref()
+                    .is_none_or(|predicate| predicate.trim().is_empty()))
+        {
             return Err(ContractError::EvidenceRequired);
         }
         Ok(())

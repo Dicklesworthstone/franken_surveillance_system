@@ -506,9 +506,21 @@ impl H1SemanticSynopsis {
             }
         }
 
-        // Subject digest must not be zeroed
+        // Subject digest, anchor root, and calibration digest must not be zeroed or laboratory-origin
         if self.subject_digest.bytes().iter().all(|&b| b == 0) {
             return Err(ContractError::InvalidDigest.into());
+        }
+        if self.subject_digest.is_laboratory()
+            || self.anchor.state_root.is_laboratory()
+            || self
+                .quality
+                .calibration_digest()
+                .is_some_and(ContentDigest::is_laboratory)
+        {
+            return Err(ContractError::ProhibitedEvidencePromotion.into());
+        }
+        if !self.estimated_cost.is_valid() {
+            return Err(ContractError::InvalidIdentifier.into());
         }
 
         // Retention must not precede publication
@@ -875,8 +887,9 @@ impl H1SemanticSynopsis {
         let older_than_synopsis = fact.anchor.site_lineage == self.anchor.site_lineage
             && (fact.anchor.ledger_epoch, fact.anchor.commit_sequence)
                 < (self.anchor.ledger_epoch, self.anchor.commit_sequence);
-        let stale_trigger =
-            self.quality.completeness() == Completeness::Stale || older_than_synopsis;
+        let stale_trigger = self.quality.completeness() == Completeness::Stale
+            || older_than_synopsis
+            || fact.anchor != ctx.current;
 
         let (knowledge_state, state_basis) = if !cell_contradictions.is_empty() {
             (KnowledgeState::Conflicted, None)

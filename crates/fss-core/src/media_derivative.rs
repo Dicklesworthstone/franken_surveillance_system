@@ -842,6 +842,26 @@ impl MediaDerivativeReceipt {
                 detail: "redaction_boundary_erased",
             });
         }
+        if let (
+            DerivativeAccessTransform::MaskedBeforeEgress {
+                mask_policy_digest: parent_policy,
+                mask_generation: parent_gen,
+                masked_region_count: parent_regions,
+            },
+            DerivativeAccessTransform::MaskedBeforeEgress {
+                mask_policy_digest: child_policy,
+                mask_generation: child_gen,
+                masked_region_count: child_regions,
+            },
+        ) = (&parent.access_transform, &self.access_transform)
+            && (child_policy != parent_policy
+                || child_gen.0 < parent_gen.0
+                || child_regions < parent_regions)
+        {
+            return Err(DerivativeError::CompositionInvariantViolation {
+                detail: "redaction_boundary_erased",
+            });
+        }
         // Child cannot erase parent lossy/concealment flags!
         if parent.quality_loss.lossy && !self.quality_loss.lossy {
             return Err(DerivativeError::CompositionInvariantViolation {

@@ -98,6 +98,12 @@ impl HydrationArtifact {
     }
 
     fn has_laboratory_origin(&self) -> bool {
+        if self.payload_digest.is_laboratory()
+            || self.artifact_digest.is_laboratory()
+            || self.proof_roots.iter().any(|d| d.is_laboratory())
+        {
+            return true;
+        }
         let media_type = self
             .content_type
             .split_once(';')
@@ -299,5 +305,42 @@ mod quarantine_tests {
             publish(HydrationLevel::H2, "application/octet-stream", oversized),
             Err(HydrationError::Contract(ContractError::EvidenceRequired))
         );
+    }
+
+    #[test]
+    fn laboratory_proof_root_quarantines_artifact_from_production_use() -> Result<(), HydrationError>
+    {
+        let lab_root = ContentDigest::sha256(b"lab-oracle-proof").with_laboratory(true);
+        assert_eq!(
+            HydrationArtifact::publish(
+                HydrationLevel::H1,
+                "application/fss+json",
+                b"semantic synopsis".to_vec(),
+                BTreeSet::from([lab_root]),
+                Completeness::Complete,
+                None,
+            ),
+            Err(HydrationError::Contract(
+                ContractError::ProhibitedEvidencePromotion
+            ))
+        );
+
+        let mut artifact = publish(
+            HydrationLevel::H1,
+            "application/fss+json",
+            b"semantic synopsis".to_vec(),
+        )?;
+        artifact.proof_roots.insert(lab_root);
+        artifact.artifact_digest = artifact.computed_digest();
+        assert!(artifact.is_quarantined());
+        assert!(!artifact.is_production_safe());
+        assert!(!artifact.may_authorize_effects());
+        assert_eq!(
+            artifact.verify(),
+            Err(HydrationError::Contract(
+                ContractError::ProhibitedEvidencePromotion
+            ))
+        );
+        Ok(())
     }
 }

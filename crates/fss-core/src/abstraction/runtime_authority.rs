@@ -272,13 +272,29 @@ impl RuntimeGrant {
         matches!(self, Self::InferPhysicalTruth)
     }
 
-    /// Returns the semantic plane for this grant.
+    /// Returns the semantic plane for this grant (aligned 1:1 with `registries/CAPABILITIES.md`).
     #[must_use]
     pub const fn plane(self) -> Plane {
         match self {
-            Self::InferMissionMeaning | Self::InferPhysicalTruth => Plane::Cognition,
+            Self::InferMissionMeaning
+            | Self::InferPhysicalTruth
+            | Self::MediaDecode
+            | Self::ModelInfer
+            | Self::Calibrate
+            | Self::AgentSituationRead
+            | Self::AgentQuery
+            | Self::AgentInvestigate
+            | Self::AgentPlanPrepare
+            | Self::AgentExplain
+            | Self::AgentCaseWrite => Plane::Cognition,
             Self::AlertCommit
             | Self::AlertPrepare
+            | Self::AgentCancel
+            | Self::AgentPlanCommit
+            | Self::CameraManagementCommit
+            | Self::CameraManagementPrepare
+            | Self::CameraSettingCommit
+            | Self::CameraSettingPrepare
             | Self::DeleteCommit
             | Self::DeletePrepare
             | Self::DroneFlight
@@ -287,10 +303,30 @@ impl RuntimeGrant {
             | Self::PtzCommit
             | Self::PtzPrepare
             | Self::RepairCommit
-            | Self::RepairPrepare
             | Self::RetentionCommit
             | Self::RetentionPrepare => Plane::Effect,
-            _ => Plane::Authority,
+            Self::AdapterAuth
+            | Self::AdapterNet
+            | Self::AgentEvidenceHydrate
+            | Self::AgentFeedback
+            | Self::AgentFindingWrite
+            | Self::AgentHandoffRead
+            | Self::AgentHandoffWrite
+            | Self::AgentSessionOpen
+            | Self::AgentSessionRead
+            | Self::AgentSessionWrite
+            | Self::AgentWorkClaim
+            | Self::DroneCapture
+            | Self::EventReviewCommit
+            | Self::EventReviewPrepare
+            | Self::LedgerAppend
+            | Self::ObjectPublish
+            | Self::ObjectStage
+            | Self::ObserveEvent
+            | Self::ObserveStatus
+            | Self::ReadGeometry
+            | Self::ReadMedia
+            | Self::RepairPrepare => Plane::Authority,
         }
     }
 }
@@ -585,7 +621,7 @@ impl RuntimeAuthorityAndCustodyRecord {
                 if storage_handle.is_empty() || storage_handle.len() > 256 {
                     return Err(ContractError::InvalidIdentifier);
                 }
-                if source_digest.bytes() == [0u8; 32] {
+                if source_digest.bytes() == [0u8; 32] || source_digest.is_laboratory() {
                     return Err(ContractError::InvalidDigest);
                 }
                 // Object roots must contain exactly the retained source digest without extra unrelated roots
@@ -633,16 +669,21 @@ impl RuntimeAuthorityAndCustodyRecord {
                 }
                 ObligationState::Indeterminate | ObligationState::Cancelled => {}
             }
+            if let Some(proof) = ob.proof_digest
+                && (proof.bytes() == [0u8; 32] || proof.is_laboratory())
+            {
+                return Err(ContractError::InvalidDigest);
+            }
         }
 
         // 8. Object roots and receipt roots validation
         for root in &self.object_roots {
-            if root.bytes() == [0u8; 32] {
+            if root.bytes() == [0u8; 32] || root.is_laboratory() {
                 return Err(ContractError::InvalidDigest);
             }
         }
         for receipt in &self.receipt_roots {
-            if receipt.bytes() == [0u8; 32] {
+            if receipt.bytes() == [0u8; 32] || receipt.is_laboratory() {
                 return Err(ContractError::InvalidDigest);
             }
         }
@@ -653,12 +694,22 @@ impl RuntimeAuthorityAndCustodyRecord {
         }
 
         // 9. Contract basis cross-check, when wired
-        if self
-            .contract_basis
-            .as_ref()
-            .is_some_and(|basis| basis.capability_registry_digest.bytes() == [0u8; 32])
-        {
-            return Err(ContractError::InvalidDigest);
+        if let Some(basis) = &self.contract_basis {
+            if basis.semantic_protocol != "fss/1" {
+                return Err(ContractError::InvalidIdentifier);
+            }
+            for digest in [
+                basis.schema_catalog_digest,
+                basis.operation_registry_digest,
+                basis.view_registry_digest,
+                basis.capability_registry_digest,
+                basis.error_registry_digest,
+                basis.cost_registry_digest,
+            ] {
+                if digest.bytes() == [0u8; 32] || digest.is_laboratory() {
+                    return Err(ContractError::InvalidDigest);
+                }
+            }
         }
 
         Ok(())
@@ -816,11 +867,12 @@ impl CanonicalDecode for RuntimeAuthorityAndCustodyRecord {
         let generation = Generation::decode_canonical(decoder)?;
         let context = ContextAuthority::decode_canonical(decoder)?;
         let grant_count = decoder.u64()?;
-        if grant_count > decoder.remaining() as u64 {
+        // Registered capability universe has 51 distinct variants; each wire grant is at least 12 bytes.
+        if grant_count > 64 || grant_count > (decoder.remaining() / 12) as u64 {
             return Err(ContractError::CountBoundExceeded);
         }
         let grant_count = grant_count as usize;
-        let mut grants = Vec::with_capacity(grant_count);
+        let mut grants = Vec::with_capacity(grant_count.min(64));
         let mut prev_grant: Option<RuntimeGrant> = None;
         for _ in 0..grant_count {
             let grant = RuntimeGrant::decode_canonical(decoder)?;
@@ -850,11 +902,11 @@ impl CanonicalDecode for RuntimeAuthorityAndCustodyRecord {
         };
         let custody = SourceCustody::decode_canonical(decoder)?;
         let ob_count = decoder.u64()?;
-        if ob_count > decoder.remaining() as u64 {
+        if ob_count > (decoder.remaining() / 24) as u64 {
             return Err(ContractError::CountBoundExceeded);
         }
         let ob_count = ob_count as usize;
-        let mut obligations = Vec::with_capacity(ob_count);
+        let mut obligations = Vec::with_capacity(ob_count.min(64));
         let mut prev_ob: Option<ObligationId> = None;
         for _ in 0..ob_count {
             let ob = Obligation::decode_canonical(decoder)?;
@@ -872,11 +924,11 @@ impl CanonicalDecode for RuntimeAuthorityAndCustodyRecord {
             obligations.push(ob);
         }
         let root_count = decoder.u64()?;
-        if root_count > decoder.remaining() as u64 {
+        if root_count > (decoder.remaining() / 33) as u64 {
             return Err(ContractError::CountBoundExceeded);
         }
         let root_count = root_count as usize;
-        let mut object_roots = Vec::with_capacity(root_count);
+        let mut object_roots = Vec::with_capacity(root_count.min(64));
         let mut prev_root: Option<ContentDigest> = None;
         for _ in 0..root_count {
             let root = decoder.digest()?;
@@ -889,11 +941,11 @@ impl CanonicalDecode for RuntimeAuthorityAndCustodyRecord {
             object_roots.push(root);
         }
         let receipt_count = decoder.u64()?;
-        if receipt_count > decoder.remaining() as u64 {
+        if receipt_count > (decoder.remaining() / 33) as u64 {
             return Err(ContractError::CountBoundExceeded);
         }
         let receipt_count = receipt_count as usize;
-        let mut receipt_roots = Vec::with_capacity(receipt_count);
+        let mut receipt_roots = Vec::with_capacity(receipt_count.min(64));
         let mut prev_receipt: Option<ContentDigest> = None;
         for _ in 0..receipt_count {
             let receipt = decoder.digest()?;
@@ -929,5 +981,49 @@ impl CanonicalDecode for RuntimeAuthorityAndCustodyRecord {
         };
         record.validate()?;
         Ok(record)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runtime_grant_planes_match_capability_registry() {
+        for effect_grant in [
+            RuntimeGrant::AlertCommit,
+            RuntimeGrant::AlertPrepare,
+            RuntimeGrant::AgentCancel,
+            RuntimeGrant::AgentPlanCommit,
+            RuntimeGrant::CameraManagementCommit,
+            RuntimeGrant::CameraManagementPrepare,
+            RuntimeGrant::CameraSettingCommit,
+            RuntimeGrant::CameraSettingPrepare,
+            RuntimeGrant::DeleteCommit,
+            RuntimeGrant::DeletePrepare,
+            RuntimeGrant::DroneFlight,
+            RuntimeGrant::ExportCommit,
+            RuntimeGrant::ExportPrepare,
+            RuntimeGrant::PtzCommit,
+            RuntimeGrant::PtzPrepare,
+            RuntimeGrant::RepairCommit,
+            RuntimeGrant::RetentionCommit,
+            RuntimeGrant::RetentionPrepare,
+        ] {
+            assert_eq!(effect_grant.plane(), Plane::Effect);
+        }
+        for cognition_grant in [
+            RuntimeGrant::MediaDecode,
+            RuntimeGrant::ModelInfer,
+            RuntimeGrant::Calibrate,
+            RuntimeGrant::AgentSituationRead,
+            RuntimeGrant::AgentQuery,
+            RuntimeGrant::AgentInvestigate,
+            RuntimeGrant::AgentPlanPrepare,
+            RuntimeGrant::AgentExplain,
+            RuntimeGrant::AgentCaseWrite,
+        ] {
+            assert_eq!(cognition_grant.plane(), Plane::Cognition);
+        }
     }
 }

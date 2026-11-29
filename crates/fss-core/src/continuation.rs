@@ -272,6 +272,10 @@ impl ContinuationCursor {
             || new_position < self.position
             || expires_at > self.expires_at
             || new_resume_anchor.commit_sequence < self.resume_anchor.commit_sequence
+            || new_resume_anchor.adapter_registry_epoch < self.resume_anchor.adapter_registry_epoch
+            || new_resume_anchor.schema_epoch < self.resume_anchor.schema_epoch
+            || new_resume_anchor.policy_epoch < self.resume_anchor.policy_epoch
+            || new_resume_anchor.privacy_epoch < self.resume_anchor.privacy_epoch
             || (new_resume_anchor.commit_sequence == self.resume_anchor.commit_sequence
                 && (new_resume_anchor != self.resume_anchor || new_position == self.position))
         {
@@ -300,6 +304,13 @@ impl ContinuationCursor {
     }
 
     fn validate_body(&self) -> Result<(), ContinuationError> {
+        if self.basis_anchor.state_root.is_laboratory()
+            || self.resume_anchor.state_root.is_laboratory()
+            || self.source_digest.is_laboratory()
+            || self.selection_witness.is_laboratory()
+        {
+            return Err(ContractError::InvalidDigest.into());
+        }
         if self.stream_id.is_empty()
             || self.view_id.is_empty()
             || self.contract_basis.semantic_protocol != "fss/1"
@@ -307,6 +318,10 @@ impl ContinuationCursor {
             || self.basis_anchor.site_lineage != self.resume_anchor.site_lineage
             || self.basis_anchor.ledger_epoch != self.resume_anchor.ledger_epoch
             || self.resume_anchor.commit_sequence < self.basis_anchor.commit_sequence
+            || self.resume_anchor.adapter_registry_epoch < self.basis_anchor.adapter_registry_epoch
+            || self.resume_anchor.schema_epoch < self.basis_anchor.schema_epoch
+            || self.resume_anchor.policy_epoch < self.basis_anchor.policy_epoch
+            || self.resume_anchor.privacy_epoch < self.basis_anchor.privacy_epoch
             || (self.resume_anchor.commit_sequence == self.basis_anchor.commit_sequence
                 && self.resume_anchor != self.basis_anchor)
             || self.expires_at <= self.issued_at

@@ -728,18 +728,17 @@ impl SessionCapsule {
             return Err(ContractError::InvalidIdentifier);
         }
         validate_decision_digest(&objective_digest)?;
-        validate_decision_digest(&objective_digest)?;
         validate_decision_digest(&situation_capsule_digest)?;
         validate_decision_digest(&decision_digest)?;
         if base_anchor.site_lineage != current_anchor.site_lineage
             || base_anchor.ledger_epoch != current_anchor.ledger_epoch
-            || (
-                current_anchor.commit_sequence,
-                current_anchor.adapter_registry_epoch,
-            ) < (
-                base_anchor.commit_sequence,
-                base_anchor.adapter_registry_epoch,
-            )
+            || current_anchor.commit_sequence < base_anchor.commit_sequence
+            || current_anchor.adapter_registry_epoch < base_anchor.adapter_registry_epoch
+            || current_anchor.schema_epoch < base_anchor.schema_epoch
+            || current_anchor.policy_epoch < base_anchor.policy_epoch
+            || current_anchor.privacy_epoch < base_anchor.privacy_epoch
+            || (current_anchor.commit_sequence == base_anchor.commit_sequence
+                && current_anchor != base_anchor)
         {
             return Err(ContractError::InvalidAnchorSuccessor);
         }

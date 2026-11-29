@@ -724,7 +724,10 @@ impl NegativeReadOutcome {
         let witness_digest = decoder.digest()?;
         let generation = decoder.u64()?;
 
-        if witness_digest.bytes().iter().all(|&b| b == 0) {
+        if witness_digest.bytes().iter().all(|&b| b == 0)
+            || witness_digest.is_laboratory()
+            || anchor.state_root.is_laboratory()
+        {
             return Err(ContractError::InvalidDigest);
         }
         if witness.witness_digest() != witness_digest {
@@ -798,7 +801,10 @@ impl NegativeReadOutcome {
         if self.generation == 0 {
             return Err(ContractError::GenerationConflict);
         }
-        if self.witness_digest.bytes().iter().all(|&b| b == 0) {
+        if self.witness_digest.bytes().iter().all(|&b| b == 0)
+            || self.witness_digest.is_laboratory()
+            || self.anchor.state_root.is_laboratory()
+        {
             return Err(ContractError::InvalidDigest);
         }
         Ok(())

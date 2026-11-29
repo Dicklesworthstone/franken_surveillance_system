@@ -233,9 +233,24 @@ impl AgentResponseEnvelope {
         if self.response_revision == 0 {
             return Err(ContractError::CountBoundExceeded);
         }
-        if self.outcome == ResponseOutcome::Error && self.error_id.is_none() {
+        if self.outcome == ResponseOutcome::Error
+            && self
+                .error_id
+                .as_deref()
+                .is_none_or(|id| id.trim().is_empty())
+        {
             return Err(ContractError::NotFound);
         }
+        check_str_public(&self.request_id, 256)?;
+        check_str_public(&self.principal_id, 256)?;
+        check_str_public(&self.trace_id, 256)?;
+        check_str_public(&self.payload_schema, 256)?;
+        if self.payload_json.is_empty() {
+            return Err(ContractError::EvidenceRequired);
+        }
+        check_str_public(&self.recovery_class, 64)?;
+        check_str_public(&self.budgets_json, 65_536)?;
+        check_str_public(&self.effective_privacy_projection_json, 65_536)?;
         if matches!(
             self.payload_schema.as_str(),
             "fss.agent_cognitive_envelope.v2" | crate::contract_basis::HYDRATION_RESPONSE_SCHEMA
@@ -329,7 +344,9 @@ impl AgentResponseEnvelope {
                 ContractError::CountBoundExceeded,
             ));
         }
-        if outcome == ResponseOutcome::Error && error_id.is_none() {
+        if outcome == ResponseOutcome::Error
+            && error_id.as_deref().is_none_or(|id| id.trim().is_empty())
+        {
             return Err(ContractBasisError::Contract(ContractError::NotFound));
         }
         let request_id = request_id.into();

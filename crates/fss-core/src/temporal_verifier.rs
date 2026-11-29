@@ -841,43 +841,52 @@ impl TemporalVerifier for DurationVerifier {
         window: &AnchorPinnedEventWindow,
         tracker: &mut RunBudgetTracker,
     ) -> Result<VerifierOutcome, TemporalVerifierError> {
-        // Under INV-001, if a coverage gap exists mid-window, duration cannot be evaluated
-        if let Some(witness) = &window.coverage_witness {
-            tracker.step().map_err(TemporalVerifierError::from)?;
-            if witness.continuity == CoverageContinuity::Gapped
-                || witness.stop_reason == CoverageStopReason::SourceGap
-            {
-                return Ok(VerifierOutcome::Indeterminate {
-                    reason: IndeterminateReason::CoverageGap {
-                        gap_interval: window.window_interval,
-                        gap_ns: window.window_interval.uncertainty_ns(),
-                    },
-                });
-            }
-            if let Some(mismatch) = check_witness_binding(window, witness) {
-                return Ok(mismatch);
-            }
-            if witness.continuity == CoverageContinuity::Unknown {
-                return Ok(VerifierOutcome::Indeterminate {
-                    reason: IndeterminateReason::Unobservable {
-                        domain: "coverage".to_string(),
-                        detail: "coverage continuity is unknown over duration window".to_string(),
-                    },
-                });
-            }
-            if witness.stop_reason != CoverageStopReason::Complete
-                || witness.completeness != Completeness::Complete
-            {
-                return Ok(VerifierOutcome::Indeterminate {
-                    reason: IndeterminateReason::Unobservable {
-                        domain: "coverage".to_string(),
-                        detail: format!(
-                            "coverage evaluation incomplete over duration window (stop_reason: {:?}, completeness: {:?})",
-                            witness.stop_reason, witness.completeness
-                        ),
-                    },
-                });
-            }
+        // Under INV-001, duration cannot be certified without a valid, bound, continuous witness
+        let Some(witness) = &window.coverage_witness else {
+            return Ok(VerifierOutcome::Indeterminate {
+                reason: IndeterminateReason::Unobservable {
+                    domain: "coverage".to_string(),
+                    detail: "coverage witness missing over duration window".to_string(),
+                },
+            });
+        };
+        tracker.step().map_err(TemporalVerifierError::from)?;
+        if let Some(mismatch) = check_witness_anchor_and_generation(window, witness) {
+            return Ok(mismatch);
+        }
+        if witness.continuity == CoverageContinuity::Gapped
+            || witness.stop_reason == CoverageStopReason::SourceGap
+        {
+            return Ok(VerifierOutcome::Indeterminate {
+                reason: IndeterminateReason::CoverageGap {
+                    gap_interval: window.window_interval,
+                    gap_ns: window.window_interval.uncertainty_ns(),
+                },
+            });
+        }
+        if let Some(mismatch) = check_witness_domain(witness) {
+            return Ok(mismatch);
+        }
+        if witness.continuity == CoverageContinuity::Unknown {
+            return Ok(VerifierOutcome::Indeterminate {
+                reason: IndeterminateReason::Unobservable {
+                    domain: "coverage".to_string(),
+                    detail: "coverage continuity is unknown over duration window".to_string(),
+                },
+            });
+        }
+        if witness.stop_reason != CoverageStopReason::Complete
+            || witness.completeness != Completeness::Complete
+        {
+            return Ok(VerifierOutcome::Indeterminate {
+                reason: IndeterminateReason::Unobservable {
+                    domain: "coverage".to_string(),
+                    detail: format!(
+                        "coverage evaluation incomplete over duration window (stop_reason: {:?}, completeness: {:?})",
+                        witness.stop_reason, witness.completeness
+                    ),
+                },
+            });
         }
 
         // Check window duration bound
@@ -956,6 +965,10 @@ impl TemporalVerifier for GapVerifier {
             });
         };
 
+        if let Some(mismatch) = check_witness_anchor_and_generation(window, witness) {
+            return Ok(mismatch);
+        }
+
         match witness.continuity {
             CoverageContinuity::Gapped => Ok(VerifierOutcome::Indeterminate {
                 reason: IndeterminateReason::CoverageGap {
@@ -977,7 +990,7 @@ impl TemporalVerifier for GapVerifier {
                             gap_ns: window.window_interval.uncertainty_ns(),
                         },
                     })
-                } else if let Some(mismatch) = check_witness_binding(window, witness) {
+                } else if let Some(mismatch) = check_witness_domain(witness) {
                     Ok(mismatch)
                 } else if witness.stop_reason != CoverageStopReason::Complete
                     || witness.completeness != Completeness::Complete
@@ -1027,7 +1040,10 @@ impl TemporalVerifier for StalenessVerifier {
     ) -> Result<VerifierOutcome, TemporalVerifierError> {
         tracker.step().map_err(TemporalVerifierError::from)?;
 
-        if window.expected_generation != window.observed_generation {
+        if window.expected_generation == 0
+            || window.observed_generation == 0
+            || window.expected_generation != window.observed_generation
+        {
             return Ok(VerifierOutcome::StaleGeneration {
                 expected: window.expected_generation,
                 actual: window.observed_generation,
@@ -1035,14 +1051,9 @@ impl TemporalVerifier for StalenessVerifier {
         }
 
         if let Some(witness) = &window.coverage_witness
-            && (witness.authorized_generation != witness.observed_generation
-                || witness.authorized_generation != window.expected_generation
-                || witness.observed_generation != window.observed_generation)
+            && let Some(mismatch) = check_witness_anchor_and_generation(window, witness)
         {
-            return Ok(VerifierOutcome::StaleGeneration {
-                expected: window.expected_generation,
-                actual: witness.observed_generation,
-            });
+            return Ok(mismatch);
         }
 
         Ok(VerifierOutcome::Satisfied {
@@ -1105,6 +1116,10 @@ impl TemporalVerifier for PredicateAbsenceVerifier {
             });
         };
 
+        if let Some(mismatch) = check_witness_anchor_and_generation(window, witness) {
+            return Ok(mismatch);
+        }
+
         if witness.continuity != CoverageContinuity::Continuous
             || witness.stop_reason == CoverageStopReason::SourceGap
         {
@@ -1117,7 +1132,7 @@ impl TemporalVerifier for PredicateAbsenceVerifier {
             });
         }
 
-        if let Some(mismatch) = check_witness_binding(window, witness) {
+        if let Some(mismatch) = check_witness_domain(witness) {
             return Ok(mismatch);
         }
 
@@ -1141,7 +1156,7 @@ impl TemporalVerifier for PredicateAbsenceVerifier {
     }
 }
 
-fn check_witness_binding(
+fn check_witness_anchor_and_generation(
     window: &AnchorPinnedEventWindow,
     witness: &CoverageWitness,
 ) -> Option<VerifierOutcome> {
@@ -1153,16 +1168,28 @@ fn check_witness_binding(
             },
         });
     }
-    if witness.authorized_generation == 0
+    if window.expected_generation == 0
+        || window.observed_generation == 0
+        || witness.authorized_generation == 0
+        || witness.observed_generation == 0
         || witness.authorized_generation != witness.observed_generation
         || witness.authorized_generation != window.expected_generation
         || witness.observed_generation != window.observed_generation
     {
+        let actual = if witness.observed_generation != window.expected_generation {
+            witness.observed_generation
+        } else {
+            witness.authorized_generation
+        };
         return Some(VerifierOutcome::StaleGeneration {
             expected: window.expected_generation,
-            actual: witness.observed_generation,
+            actual,
         });
     }
+    None
+}
+
+fn check_witness_domain(witness: &CoverageWitness) -> Option<VerifierOutcome> {
     if !witness.excluded_domain.is_empty()
         || witness.authorized_domain.is_empty()
         || witness.authorized_domain != witness.observed_domain
@@ -1356,7 +1383,10 @@ impl TemporalOrchestrator {
         }
 
         // 2. Stale generation pre-check
-        if window.expected_generation != window.observed_generation {
+        if window.expected_generation == 0
+            || window.observed_generation == 0
+            || window.expected_generation != window.observed_generation
+        {
             return Ok(VerificationRunReport {
                 run_id,
                 basis_anchor: window.anchor.clone(),

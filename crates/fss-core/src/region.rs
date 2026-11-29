@@ -572,6 +572,10 @@ impl ContextAuthority {
             .map_err(|_| RegionError::InvalidIdentifier(spec.trace_id.clone()))?;
         validate_id(&spec.principal)
             .map_err(|_| RegionError::InvalidIdentifier(spec.principal.clone()))?;
+        validate_id(&spec.privacy_scope)
+            .map_err(|_| RegionError::InvalidIdentifier(spec.privacy_scope.clone()))?;
+        validate_id(&spec.retention_scope)
+            .map_err(|_| RegionError::InvalidIdentifier(spec.retention_scope.clone()))?;
 
         spec.capabilities.sort();
         spec.capabilities.dedup();
@@ -758,6 +762,10 @@ impl ContextAuthority {
         if !spec.budgets.fits_within(self.budgets) {
             return Err(RegionError::AuthorityBroadened("budgets"));
         }
+        validate_id(&spec.privacy_scope)
+            .map_err(|_| RegionError::InvalidIdentifier(spec.privacy_scope.clone()))?;
+        validate_id(&spec.retention_scope)
+            .map_err(|_| RegionError::InvalidIdentifier(spec.retention_scope.clone()))?;
 
         let child = Self {
             trace_id: self.trace_id.clone(),

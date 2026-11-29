@@ -547,6 +547,7 @@ impl LearningProposal {
         decision_digest: impl Into<String>,
     ) -> Result<Self, ContractError> {
         let proposal_id = proposal_id.into();
+        check_portable(&proposal_id, 256)?;
         let source_episode_id = source_episode_id.into();
         check_portable(&source_episode_id, 256)?;
         let statement = statement.into();
@@ -1054,6 +1055,12 @@ impl ExecutionEpisode {
             check_portable(&prediction.prediction_id, 256)?;
             check_str(&prediction.statement, 4096)?;
             check_str(&prediction.expected_state, 4096)?;
+            if prediction
+                .error
+                .is_some_and(|err| !err.is_finite() || err.to_bits() == (-0.0_f64).to_bits())
+            {
+                return Err(ContractError::InvalidIdentifier);
+            }
         }
         for receipt in step_receipts
             .iter()
@@ -1177,7 +1184,8 @@ impl CanonicalEncode for ExecutionEpisode {
 #[allow(clippy::all)]
 fn ryu_string(value: f64) -> String {
     use std::fmt::Write as _;
+    let normalized = if value == 0.0 { 0.0 } else { value };
     let mut out = String::new();
-    let _ = write!(out, "{value}");
+    let _ = write!(out, "{normalized}");
     out
 }

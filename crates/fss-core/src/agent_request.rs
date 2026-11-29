@@ -188,9 +188,19 @@ impl AgentRequestEnvelope {
                 ));
             }
         }
-        if operation.effectful() && params.idempotency_key.is_none() {
+        if params
+            .idempotency_key
+            .as_deref()
+            .is_some_and(|key| key.trim().is_empty())
+            || (operation.effectful() && params.idempotency_key.is_none())
+        {
             return Err(ContractBasisError::Contract(
                 ContractError::InvalidEffectTransition,
+            ));
+        }
+        if !params.budget.is_valid() {
+            return Err(ContractBasisError::Contract(
+                ContractError::InvalidIdentifier,
             ));
         }
         if let Some(deadline) = params.deadline_ns
@@ -200,7 +210,14 @@ impl AgentRequestEnvelope {
                 ContractError::InvertedTimeInterval,
             ));
         }
-        if params.privacy.purpose.is_empty() || params.privacy.policy_generation_id.is_empty() {
+        if params.privacy.purpose.is_empty()
+            || params.privacy.policy_generation_id.is_empty()
+            || params
+                .privacy
+                .allowed_domains
+                .iter()
+                .any(|d| params.privacy.redacted_domains.contains(d))
+        {
             return Err(ContractBasisError::Contract(
                 ContractError::InvalidIdentifier,
             ));

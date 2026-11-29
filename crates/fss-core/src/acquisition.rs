@@ -19,10 +19,13 @@
 //! 9. Identifiers must use canonical prefixes only (`src:`, `device:`, `adapter:`).
 
 use core::fmt;
+#[cfg(test)]
 use std::collections::BTreeSet;
 
 use crate::canonical::{CanonicalDecode, CanonicalDecoder, CanonicalEncode, CanonicalEncoder};
-use crate::evidence::{CoverageContinuity, CoverageStopReason, CoverageWitness, LedgerAnchor};
+use crate::evidence::{CoverageContinuity, CoverageWitness};
+#[cfg(test)]
+use crate::evidence::{CoverageStopReason, LedgerAnchor};
 use crate::identity::{
     AdapterCapabilities, AdapterIdentity, CredentialMethod, DeviceIdentity, SourceIdentity,
 };
@@ -1597,7 +1600,7 @@ impl CanonicalDecode for ContinuityWitness {
         let packet_loss = decoder.u32()?;
         let observed_jitter_ns = decoder.u64()?;
         let max_jitter_threshold_ns = decoder.u64()?;
-        let coverage_witness = decode_coverage_witness(decoder)?;
+        let coverage_witness = CoverageWitness::decode_canonical(decoder)?;
         Ok(Self {
             adapter_id,
             device_id,
@@ -3477,86 +3480,6 @@ fn decode_explicit_omission(
         }
         _ => Err(ContractError::NonCanonicalOrdering),
     }
-}
-
-fn decode_ledger_anchor(decoder: &mut CanonicalDecoder<'_>) -> Result<LedgerAnchor, ContractError> {
-    let site_lineage = decoder.text()?.to_string();
-    let ledger_epoch = decoder.u64()?;
-    let commit_sequence = decoder.u64()?;
-    let adapter_registry_epoch = decoder.u64()?;
-    let schema_epoch = decoder.u64()?;
-    let policy_epoch = decoder.u64()?;
-    let privacy_epoch = decoder.u64()?;
-    let state_root = decoder.digest()?;
-    Ok(LedgerAnchor {
-        site_lineage,
-        ledger_epoch,
-        commit_sequence,
-        adapter_registry_epoch,
-        schema_epoch,
-        policy_epoch,
-        privacy_epoch,
-        state_root,
-    })
-}
-
-fn decode_set(decoder: &mut CanonicalDecoder<'_>) -> Result<BTreeSet<String>, ContractError> {
-    let count = decoder.u64()? as usize;
-    let mut set = BTreeSet::new();
-    for _ in 0..count {
-        set.insert(decoder.text()?.to_string());
-    }
-    Ok(set)
-}
-
-fn decode_coverage_witness(
-    decoder: &mut CanonicalDecoder<'_>,
-) -> Result<CoverageWitness, ContractError> {
-    let anchor = decode_ledger_anchor(decoder)?;
-    let authorized_domain = decode_set(decoder)?;
-    let observed_domain = decode_set(decoder)?;
-    let excluded_domain = decode_set(decoder)?;
-    let continuity = match decoder.u8()? {
-        1 => CoverageContinuity::Continuous,
-        2 => CoverageContinuity::Gapped,
-        3 => CoverageContinuity::Unknown,
-        _ => return Err(ContractError::NonCanonicalOrdering),
-    };
-    let completeness = match decoder.u8()? {
-        1 => Completeness::Complete,
-        2 => Completeness::Bounded,
-        3 => Completeness::Partial,
-        4 => Completeness::Unknown,
-        5 => Completeness::NotObservable,
-        6 => Completeness::Unauthorized,
-        7 => Completeness::Stale,
-        _ => return Err(ContractError::NonCanonicalOrdering),
-    };
-    let negative_predicate = decoder.text()?.to_string();
-    let stop_reason = match decoder.u8()? {
-        1 => CoverageStopReason::Complete,
-        2 => CoverageStopReason::BudgetExhausted,
-        3 => CoverageStopReason::Cancelled,
-        4 => CoverageStopReason::SourceGap,
-        5 => CoverageStopReason::AuthorizationFiltered,
-        6 => CoverageStopReason::Unsupported,
-        7 => CoverageStopReason::Error,
-        _ => return Err(ContractError::NonCanonicalOrdering),
-    };
-    let authorized_generation = decoder.u64()?;
-    let observed_generation = decoder.u64()?;
-    Ok(CoverageWitness {
-        anchor,
-        authorized_domain,
-        observed_domain,
-        excluded_domain,
-        continuity,
-        completeness,
-        negative_predicate,
-        stop_reason,
-        authorized_generation,
-        observed_generation,
-    })
 }
 
 fn decode_canonical_source_id(

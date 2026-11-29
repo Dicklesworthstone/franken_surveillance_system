@@ -1358,7 +1358,16 @@ impl EventRevisionStore {
         domain: &str,
         at_revision: Option<u64>,
     ) -> Result<EventReadResult<'_>, EventStoreError> {
-        if let Some(lineage) = self.lineages.get(event_id) {
+        if is_unknown_domain(domain) {
+            return Ok(EventReadResult::NotObservable {
+                domain: domain.to_string(),
+                reason: NotObservableReason::UnknownDomain,
+                all_reasons: vec![NotObservableReason::UnknownDomain],
+            });
+        }
+        if let Some(lineage) = self.lineages.get(event_id)
+            && self.event_domains.get(event_id).map(String::as_str) == Some(domain)
+        {
             match at_revision {
                 None => Ok(EventReadResult::Found(lineage.current())),
                 Some(target_rev) => {
@@ -1413,7 +1422,16 @@ impl EventRevisionStore {
         event_id: &EventId,
         domain: &str,
     ) -> Result<LineageReadResult<'_>, EventStoreError> {
-        if let Some(lineage) = self.lineages.get(event_id) {
+        if is_unknown_domain(domain) {
+            return Ok(LineageReadResult::NotObservable {
+                domain: domain.to_string(),
+                reason: NotObservableReason::UnknownDomain,
+                all_reasons: vec![NotObservableReason::UnknownDomain],
+            });
+        }
+        if let Some(lineage) = self.lineages.get(event_id)
+            && self.event_domains.get(event_id).map(String::as_str) == Some(domain)
+        {
             Ok(LineageReadResult::Found(lineage))
         } else {
             Ok(self.evaluate_coverage(domain).into_lineage_read(domain))
@@ -1455,7 +1473,16 @@ impl EventRevisionStore {
         graph_id: &str,
         domain: &str,
     ) -> Result<GraphReadResult<'_>, EventStoreError> {
-        if let Some(graph) = self.graphs_by_id.get(graph_id) {
+        if is_unknown_domain(domain) {
+            return Ok(GraphReadResult::NotObservable {
+                domain: domain.to_string(),
+                reason: NotObservableReason::UnknownDomain,
+                all_reasons: vec![NotObservableReason::UnknownDomain],
+            });
+        }
+        if let Some(graph) = self.graphs_by_id.get(graph_id)
+            && self.event_domains.get(&graph.event_id).map(String::as_str) == Some(domain)
+        {
             Ok(GraphReadResult::Found(graph))
         } else {
             Ok(self.evaluate_coverage(domain).into_graph_read(domain))
@@ -1791,7 +1818,9 @@ impl EventRevisionStore {
 /// domain without observing it is a gap report for that domain, never an irrelevant witness;
 /// any-gap-wins (fss-3qlsa) then makes it revoke absence certification.
 fn witness_names_domain(witness: &CoverageWitness, domain: &str) -> bool {
-    witness.authorized_domain.contains(domain) || witness.observed_domain.contains(domain)
+    witness.authorized_domain.contains(domain)
+        || witness.observed_domain.contains(domain)
+        || witness.excluded_domain.contains(domain)
 }
 
 /// Outcome of one coverage-for-absence evaluation, projected onto each read result type.

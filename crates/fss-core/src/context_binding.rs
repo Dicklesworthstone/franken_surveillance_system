@@ -461,10 +461,17 @@ impl ContextExpansionBindingSet {
             if binding.reference.contract_basis_digest != self.contract_basis_digest
                 || descriptor_anchor.site_lineage != pack.anchor.site_lineage
                 || descriptor_anchor.ledger_epoch != pack.anchor.ledger_epoch
+                || (descriptor_anchor.commit_sequence == pack.anchor.commit_sequence
+                    && descriptor_anchor != &pack.anchor)
             {
                 return Err(ContractError::GenerationConflict.into());
             }
-            if descriptor_anchor.commit_sequence > pack.anchor.commit_sequence {
+            if descriptor_anchor.commit_sequence > pack.anchor.commit_sequence
+                || descriptor_anchor.adapter_registry_epoch > pack.anchor.adapter_registry_epoch
+                || descriptor_anchor.schema_epoch > pack.anchor.schema_epoch
+                || descriptor_anchor.policy_epoch > pack.anchor.policy_epoch
+                || descriptor_anchor.privacy_epoch > pack.anchor.privacy_epoch
+            {
                 return Err(ContractError::StaleAnchor.into());
             }
         }

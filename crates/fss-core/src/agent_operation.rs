@@ -2233,6 +2233,14 @@ pub fn admit_commit(
     );
     if !consumable
         || affordance.supported_worlds.is_empty()
+        || affordance
+            .supported_worlds
+            .iter()
+            .any(|world| world.trim().is_empty())
+        || affordance
+            .unsafe_worlds
+            .iter()
+            .any(|world| world.trim().is_empty())
         || !affordance
             .supported_worlds
             .is_disjoint(&affordance.unsafe_worlds)
