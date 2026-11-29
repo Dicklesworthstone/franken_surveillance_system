@@ -863,16 +863,6 @@ impl RemoteProviderSimulator {
         // Check hard limits before mutating state.
         let replaced_bytes = existing_live.map_or(0, |e| e.size_bytes);
         let adding_new_live = existing_live.is_none();
-
-        // Prune expired tombstones so repeated create/delete cycles cannot accumulate unbounded
-        // dead keys while preserving active ghosts within `ghost_retention_steps`.
-        let ghost_retention = self.schedule.ghost_retention_steps;
-        let current_epoch = self.epoch;
-        self.keyspace.retain(|_, obj| {
-            obj.deleted_at_epoch
-                .is_none_or(|d| current_epoch < d.saturating_add(ghost_retention))
-        });
-
         let live_object_count = self
             .keyspace
             .values()
@@ -912,6 +902,15 @@ impl RemoteProviderSimulator {
                 ),
             });
         }
+
+        // Prune expired tombstones only after all quota preconditions succeed so rejected puts
+        // never mutate simulator keyspace or report digests.
+        let ghost_retention = self.schedule.ghost_retention_steps;
+        let current_epoch = self.epoch;
+        self.keyspace.retain(|_, obj| {
+            obj.deleted_at_epoch
+                .is_none_or(|d| current_epoch < d.saturating_add(ghost_retention))
+        });
 
         let lag = match fault {
             Some(FaultKind::EventualVisibilityLag { lag_steps }) => lag_steps,

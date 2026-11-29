@@ -485,7 +485,7 @@ impl ModelPackage {
             .read_dir(dir_path)
             .map_err(|e| io_failure("read_dir", dir_path, &e))?;
 
-        let mut manifest_bytes: Option<Vec<u8>> = None;
+        let mut decoded_manifest: Option<ModelManifestV1> = None;
         let mut artifact_entries: Vec<(String, Vec<u8>)> = Vec::new();
         let mut scanned_entries: usize = 0;
         let max_scanned_entries = limits
@@ -521,11 +521,50 @@ impl ModelPackage {
             let is_manifest =
                 file_name == PACKAGE_MANIFEST_BIN || file_name == PACKAGE_MANIFEST_JSON;
             if is_manifest {
-                if manifest_bytes.is_some() {
+                if decoded_manifest.is_some() {
                     return Err(ModelPackageError::CorruptArchive {
                         detail: "multiple manifest files found in directory".to_string(),
                     });
                 }
+                let bound = limits.max_manifest_bytes as u64;
+                let mut file = io
+                    .open_read(&file_path)
+                    .map_err(|e| io_failure("open_read", &file_path, &e))?;
+                let m_bytes = io
+                    .read_bounded(&mut file, bound.saturating_add(1))
+                    .map_err(|e| io_failure("read_bounded", &file_path, &e))?;
+                if m_bytes.len() as u64 > bound {
+                    return Err(ModelPackageError::BoundExceeded {
+                        bound: "manifest_bytes",
+                        limit: bound,
+                        actual: m_bytes.len() as u64,
+                    });
+                }
+                let manifest = if m_bytes.starts_with(&MODEL_MANIFEST_MAGIC) {
+                    ModelManifestV1::from_canonical_bytes(&m_bytes)?
+                } else {
+                    let json_str = std::str::from_utf8(&m_bytes).map_err(|_| {
+                        ModelPackageError::CorruptArchive {
+                            detail: "invalid utf-8 in manifest.json".to_string(),
+                        }
+                    })?;
+                    ModelManifestV1::from_canonical_json(json_str)?
+                };
+                // Charge canonical binary manifest length (matching ModelPackage::validate),
+                // so valid manifest.json inputs are not falsely rejected by raw JSON text overhead.
+                let canonical_len = manifest.to_canonical_bytes()?.len() as u64;
+                let next_total = cumulative_bytes
+                    .checked_add(canonical_len)
+                    .ok_or(ModelPackageError::AccountingOverflow)?;
+                if next_total > limits.max_package_total_bytes {
+                    return Err(ModelPackageError::BoundExceeded {
+                        bound: "package_total_bytes",
+                        limit: limits.max_package_total_bytes,
+                        actual: next_total,
+                    });
+                }
+                cumulative_bytes = next_total;
+                decoded_manifest = Some(manifest);
             } else {
                 validate_artifact_name(&file_name)?;
                 if artifact_entries.len() >= limits.max_artifacts_count {
@@ -535,66 +574,47 @@ impl ModelPackage {
                         actual: (artifact_entries.len() + 1) as u64,
                     });
                 }
-            }
-            let (bound_name, bound) = if is_manifest {
-                ("manifest_bytes", limits.max_manifest_bytes as u64)
-            } else {
-                ("artifact_bytes", limits.max_artifact_bytes)
-            };
-            let remaining_total = limits
-                .max_package_total_bytes
-                .saturating_sub(cumulative_bytes);
-            let read_limit = bound.min(remaining_total);
+                let bound = limits.max_artifact_bytes;
+                let remaining_total = limits
+                    .max_package_total_bytes
+                    .saturating_sub(cumulative_bytes);
+                let read_limit = bound.min(remaining_total);
 
-            let mut file = io
-                .open_read(&file_path)
-                .map_err(|e| io_failure("open_read", &file_path, &e))?;
-            // Read up to read_limit + 1 so an over-limit file is detected rather than truncated
-            // or buffered past the cumulative package byte budget.
-            let content = io
-                .read_bounded(&mut file, read_limit.saturating_add(1))
-                .map_err(|e| io_failure("read_bounded", &file_path, &e))?;
-            let content_len = content.len() as u64;
-            if content_len > bound {
-                return Err(ModelPackageError::BoundExceeded {
-                    bound: bound_name,
-                    limit: bound,
-                    actual: content_len,
-                });
-            }
-            let next_total = cumulative_bytes
-                .checked_add(content_len)
-                .ok_or(ModelPackageError::AccountingOverflow)?;
-            if next_total > limits.max_package_total_bytes {
-                return Err(ModelPackageError::BoundExceeded {
-                    bound: "package_total_bytes",
-                    limit: limits.max_package_total_bytes,
-                    actual: next_total,
-                });
-            }
-            cumulative_bytes = next_total;
-
-            if is_manifest {
-                manifest_bytes = Some(content);
-            } else {
+                let mut file = io
+                    .open_read(&file_path)
+                    .map_err(|e| io_failure("open_read", &file_path, &e))?;
+                // Read up to read_limit + 1 so an over-limit file is detected rather than truncated
+                // or buffered past the cumulative package byte budget.
+                let content = io
+                    .read_bounded(&mut file, read_limit.saturating_add(1))
+                    .map_err(|e| io_failure("read_bounded", &file_path, &e))?;
+                let content_len = content.len() as u64;
+                if content_len > bound {
+                    return Err(ModelPackageError::BoundExceeded {
+                        bound: "artifact_bytes",
+                        limit: bound,
+                        actual: content_len,
+                    });
+                }
+                let next_total = cumulative_bytes
+                    .checked_add(content_len)
+                    .ok_or(ModelPackageError::AccountingOverflow)?;
+                if next_total > limits.max_package_total_bytes {
+                    return Err(ModelPackageError::BoundExceeded {
+                        bound: "package_total_bytes",
+                        limit: limits.max_package_total_bytes,
+                        actual: next_total,
+                    });
+                }
+                cumulative_bytes = next_total;
                 artifact_entries.push((file_name, content));
             }
         }
 
-        let m_bytes = manifest_bytes.ok_or_else(|| ModelPackageError::CorruptArchive {
+        let manifest = decoded_manifest.ok_or_else(|| ModelPackageError::CorruptArchive {
             detail: "manifest file (manifest.bin or manifest.json) not found in directory"
                 .to_string(),
         })?;
-
-        let manifest = if m_bytes.starts_with(&MODEL_MANIFEST_MAGIC) {
-            ModelManifestV1::from_canonical_bytes(&m_bytes)?
-        } else {
-            let json_str =
-                std::str::from_utf8(&m_bytes).map_err(|_| ModelPackageError::CorruptArchive {
-                    detail: "invalid utf-8 in manifest.json".to_string(),
-                })?;
-            ModelManifestV1::from_canonical_json(json_str)?
-        };
 
         let mut artifacts = Vec::with_capacity(artifact_entries.len());
         for (name, payload) in artifact_entries {
@@ -822,6 +842,14 @@ impl ModelPackageArchive {
             });
         }
 
+        let mut total_bytes = m_len as u64;
+        if total_bytes > limits.max_package_total_bytes {
+            return Err(ModelPackageError::BoundExceeded {
+                bound: "package_total_bytes",
+                limit: limits.max_package_total_bytes,
+                actual: total_bytes,
+            });
+        }
         let mut artifacts = Vec::with_capacity(art_count.min(reader.remaining() / 42));
         for _ in 0..art_count {
             let n_len = usize::from(reader.u16("artifact name length")?);
@@ -831,6 +859,7 @@ impl ModelPackageArchive {
                     reason: ArtifactNameViolation::NotUtf8,
                 })?
                 .to_string();
+            validate_artifact_name(&name)?;
             let declared_digest =
                 ContentDigest::new(DigestAlgorithm::Sha256, reader.array("artifact digest")?);
             let p_len = reader.u64("artifact payload length")?;
@@ -839,6 +868,16 @@ impl ModelPackageArchive {
                     bound: "artifact_bytes",
                     limit: limits.max_artifact_bytes,
                     actual: p_len,
+                });
+            }
+            total_bytes = total_bytes
+                .checked_add(p_len)
+                .ok_or(ModelPackageError::AccountingOverflow)?;
+            if total_bytes > limits.max_package_total_bytes {
+                return Err(ModelPackageError::BoundExceeded {
+                    bound: "package_total_bytes",
+                    limit: limits.max_package_total_bytes,
+                    actual: total_bytes,
                 });
             }
             let p_len = usize_bound(p_len, "artifact_bytes", limits.max_artifact_bytes)?;

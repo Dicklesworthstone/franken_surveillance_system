@@ -1106,6 +1106,7 @@ impl AtpLifecycleCoordinator {
                 }
                 // Every declared child must receive an explicit non-Pending/non-Committed
                 // post-cancellation classification (Reusable, Quarantined, or Collectable).
+                // Validate all child dispositions and layer transitions before mutating state.
                 let mut seen = BTreeSet::new();
                 for (digest, disp) in child_dispositions {
                     if !matches!(
@@ -1118,17 +1119,20 @@ impl AtpLifecycleCoordinator {
                             "cancellation child disposition must be Reusable, Quarantined, or Collectable".to_owned(),
                         ));
                     }
+                    if !seen.insert(*digest) {
+                        return Err(AtpLifecycleError::InvalidInput(
+                            "duplicate child disposition in FinalizeCancel".to_owned(),
+                        ));
+                    }
                     let child = self
                         .children
-                        .get_mut(digest)
+                        .get(digest)
                         .ok_or(AtpLifecycleError::UndeclaredChild { child: *digest })?;
                     if *disp == StagedChildDisposition::Reusable && !child.verified {
                         return Err(AtpLifecycleError::InvalidInput(
                             "unverified child cannot be classified Reusable".to_owned(),
                         ));
                     }
-                    child.disposition = *disp;
-                    seen.insert(*digest);
                 }
                 if seen.len() != self.children.len() {
                     return Err(AtpLifecycleError::InvalidInput(format!(
@@ -1136,6 +1140,31 @@ impl AtpLifecycleCoordinator {
                         self.children.len(),
                         seen.len()
                     )));
+                }
+                if !self
+                    .semantic_state
+                    .can_transition_to(SemanticTransferState::Aborted)
+                {
+                    return Err(AtpLifecycleError::SkippedTransition {
+                        layer: LifecycleLayer::SemanticTransfer,
+                        from: self.semantic_state.canonical_id(),
+                        to: SemanticTransferState::Aborted.canonical_id(),
+                    });
+                }
+                if let Some(arch) = self.archive_state
+                    && !arch.is_terminal()
+                    && !arch.can_transition_to(ArchivePublicationState::Cancelled)
+                {
+                    return Err(AtpLifecycleError::SkippedTransition {
+                        layer: LifecycleLayer::ArchivePublication,
+                        from: arch.canonical_id(),
+                        to: ArchivePublicationState::Cancelled.canonical_id(),
+                    });
+                }
+                for (digest, disp) in child_dispositions {
+                    if let Some(child) = self.children.get_mut(digest) {
+                        child.disposition = *disp;
+                    }
                 }
                 self.transition_semantic(SemanticTransferState::Aborted)?;
                 if let Some(arch) = self.archive_state
