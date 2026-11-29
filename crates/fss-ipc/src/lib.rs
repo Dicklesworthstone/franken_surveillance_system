@@ -49,7 +49,7 @@ pub use control::DAEMON_STOP_TARGET;
 pub use control_outcome::{
     CONTROL_OUTCOME_DIGEST_DOMAIN, ControlOutcomeReceipt, ControlPostcondition,
     MAX_SNAPSHOT_ROOT_ID_BYTES, ManifestReloadRefusal, SnapshotSourceReceipt,
-    SnapshotUnavailableReason,
+    SnapshotUnavailableReason, ScrubObservationVerdict,
 };
 pub use deployment::{DeploymentChannel, DeploymentClient};
 pub use error::{

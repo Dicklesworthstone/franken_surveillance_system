@@ -405,3 +405,51 @@ fn disposition_digest_binds_the_shutdown_and_each_cancellation_class() -> TestRe
     );
     Ok(())
 }
+
+#[test]
+fn forced_scrub_retains_one_exact_pass_outcome_and_replays_without_redoing_work() -> TestResult {
+    use fss_ipc::{ControlPostcondition, RetainedControlProgress, ScrubObservationVerdict};
+    let dir = TempDir::new()?;
+    let (mut supervisor, _) = start_supervisor(&dir, 4)?;
+    let mut client = connect(&dir.0)?;
+    let key = ContentDigest::sha256(b"bounded scrub original operation");
+    let approval = control_op_approval_digest(SITE_ID, BoundedControlOp::TriggerScrub, None);
+    let submit = |client: &mut IpcClient| {
+        let request = client.next_request_id();
+        client.submit_idempotent_control(
+            request, key, BoundedControlOp::TriggerScrub, None, approval,
+        )
+    };
+    assert!(matches!(submit(&mut client)?, IpcResponse::ControlAccepted { .. }));
+    supervisor.step_tick(START_NS + 100_000_000)?;
+    let first = match submit(&mut client)? {
+        IpcResponse::ControlReplayedWithOutcome {
+            progress: RetainedControlProgress::SubsystemReturned, outcome, ..
+        } => outcome,
+        response => return Err(format!("missing native scrub outcome: {response:?}").into()),
+    };
+    let ControlPostcondition::ScrubPassObserved {
+        report_digest, cycle_number, cycle_completed, verified_fraction_ppm,
+        verdict, ..
+    } = &first.postcondition else {
+        return Err("the bounded maintenance pass has no verified report".into());
+    };
+    assert_eq!(report_digest.algorithm(), fss_core::DigestAlgorithm::Sha256);
+    assert!(*cycle_number > 0);
+    assert!(*verified_fraction_ppm <= 1_000_000);
+    assert_eq!(first.is_verified_success(),
+        *cycle_completed && *verified_fraction_ppm == 1_000_000
+            && *verdict == ScrubObservationVerdict::Clean);
+    let previous_head = supervisor.control_shared.as_ref().ok_or("control owner")?
+        .control_history(1)?.ok_or("control history")?.head;
+    let second = match submit(&mut client)? {
+        IpcResponse::ControlReplayedWithOutcome { outcome, .. } => outcome,
+        response => return Err(format!("scrub retry has no original outcome: {response:?}").into()),
+    };
+    assert_eq!(first, second);
+    assert_eq!(previous_head, supervisor.control_shared.as_ref().ok_or("control owner")?
+        .control_history(1)?.ok_or("control history")?.head);
+    drop(client);
+    supervisor.shutdown_graceful()?;
+    Ok(())
+}

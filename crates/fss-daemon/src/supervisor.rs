@@ -15,7 +15,8 @@ use fss_core::{
     BudgetVector, CaptureInterval, ContentDigest, ContextAuthority, DeltaPriority,
     MeaningfulDeltaClass, OperationId, RootAuthoritySpec, SensorId, TimestampNs,
 };
-use fss_pack::ERR_STORAGE_QUOTA_PINNED_001;
+use fss_pack::{ERR_STORAGE_QUOTA_PINNED_001, ScrubVerdict};
+use fss_ipc::{ControlOutcomeReceipt, ControlPostcondition, ScrubObservationVerdict};
 use fss_projection_store::SensorLivenessStatus;
 use fss_vault::{
     CAP_SECRET_READ_001, LocalEncryptedVault, MAX_SECRET_BYTES, SecretAccessCx, SecretBytes,
@@ -342,14 +343,51 @@ impl DaemonSupervisor {
         );
         let maint = match maintenance {
             Ok(report) => {
-                // The subsystem processed these requests; this does not prove that
-                // a multi-pass integrity scrub has reached a clean result.
+                // Record original bounded-pass evidence before return. A partial or
+                // failed cycle must never acquire the semantics of a clean sweep.
                 let operations = std::mem::take(&mut self.pending_scrub_operations);
-                if let Some(shared) = &self.control_shared {
+                if let Some(shared) = self.control_shared.as_ref().map(Arc::clone) {
                     for (index, operation) in operations.iter().enumerate() {
-                        if let Err(cause) = shared
-                            .record_control_progress(operation, ControlProgress::SubsystemReturned)
-                        {
+                        let recorded = (|| -> Result<(), DaemonError> {
+                            let scrub = report.scrub_report.as_ref().ok_or_else(|| {
+                                DaemonError::InvalidConfig {
+                                    detail: "forced scrub returned without a native report".into(),
+                                }
+                            })?;
+                            scrub.verify_digest()?;
+                            let verdict = match scrub.verdict {
+                                ScrubVerdict::Clean => ScrubObservationVerdict::Clean,
+                                ScrubVerdict::Degraded => ScrubObservationVerdict::Degraded,
+                                ScrubVerdict::Failed => ScrubObservationVerdict::Failed,
+                            };
+                            let anchor = self.storage.projection().try_snapshot_latest()?.anchor();
+                            shared.record_control_outcome(ControlOutcomeReceipt {
+                                operation_id: operation.clone(),
+                                approval_digest: crate::control::control_op_approval_digest(
+                                    &self.manifest.site_id,
+                                    fss_ipc::BoundedControlOp::TriggerScrub,
+                                    None,
+                                ),
+                                target_camera_id: None,
+                                observed_commit_sequence: anchor.commit_sequence,
+                                observed_history_root: anchor.history_root,
+                                observed_state_root: anchor.authority_root,
+                                postcondition: ControlPostcondition::ScrubPassObserved {
+                                    report_digest: scrub.report_digest,
+                                    cycle_number: scrub.cycle_number,
+                                    cycle_completed: scrub.cycle_completed,
+                                    verified_fraction_ppm: scrub.verified_fraction_ppm,
+                                    verdict,
+                                    verified_objects: scrub.verified_objects,
+                                    findings: scrub.findings.len() as u64,
+                                },
+                            })?;
+                            shared.record_control_progress(
+                                operation, ControlProgress::SubsystemReturned,
+                            )?;
+                            Ok(())
+                        })();
+                        if let Err(cause) = recorded {
                             self.indeterminate_control_operations
                                 .extend_from_slice(&operations[index..]);
                             self.request_shutdown();

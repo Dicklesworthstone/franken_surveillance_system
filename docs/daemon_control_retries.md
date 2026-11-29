@@ -140,6 +140,24 @@ indeterminate and fences blind redispatch.
 Probe, scrub and whole-daemon shutdown controls continue to expose dispatch
 progress until their own semantic postconditions are implemented.
 
+A `trigger_scrub` command now captures the exact native bounded-pass outcome before
+publishing its subsystem-return boundary. The additive `scrub_pass_observed`
+receipt binds the native report digest, cycle number, whether that sweep cohort
+finished, verified inventory fraction, defect count, object count and closed
+clean/degraded/failed verdict. Its own historical observation anchor is read
+after maintenance. Only a completed, stable clean sweep with 100% verified
+coverage is counted as a verified-clean result. A partial/degraded pass and a
+failed pass retain known non-success outcomes even if the maintenance function
+returned normally. The failed pass also retains separate canonical repair
+obligations; an outcome receipt is not a repair proof.
+
+An error during maintenance may follow partial storage effects. Such requests
+remain indeterminate without a successful report receipt and are not retried
+automatically. Exact keyed replay returns the original bounded-pass evidence,
+not a fresh scan or an assertion that later packs have been verified. The
+control journal retains the report identity and bounded summary, not the
+complete physical scan payload or any lifetime guarantee of healthy storage.
+
 The operational result includes `semanticOutcomeKnown`, `semanticCompletionProved`,
 `outcomeReceipt` and `outcomeReceiptDigest`. A known refusal sets the first flag true
 and the second false. Missing receipts set both false. The original input anchor and

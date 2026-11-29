@@ -71,6 +71,27 @@ impl SnapshotUnavailableReason {
     }
 }
 
+/// One bounded scrub pass verdict, not permanent disk qualification.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ScrubObservationVerdict {
+    /// Full stable corpus observed without corruption.
+    Clean,
+    /// Corpus is partial or changed during observation.
+    Degraded,
+    /// A source defect was detected.
+    Failed,
+}
+impl ScrubObservationVerdict {
+    /// Stable external label.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self { Self::Clean => "clean", Self::Degraded => "degraded", Self::Failed => "failed" }
+    }
+    const fn tag(self) -> u8 {
+        match self { Self::Clean => 1, Self::Degraded => 2, Self::Failed => 3 }
+    }
+}
+
 /// An explicitly observed postcondition. Current state alone cannot create these receipts.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ControlPostcondition {
@@ -138,6 +159,24 @@ pub enum ControlPostcondition {
     /// The original command entered or observed bounded reconnect backoff, but did not
     /// establish a local session. Future automatic retries do not revise this receipt.
     CameraStartPending,
+    /// Original owner's verified bounded scrub observation, not proof that every pack
+    /// was checked or repaired. The report digest identifies the native finding set.
+    ScrubPassObserved {
+        /// SHA-256 of the exact native scrub report.
+        report_digest: ContentDigest,
+        /// Scrubber cycle ordinal.
+        cycle_number: u64,
+        /// Whether the captured sweep cohort was exhausted.
+        cycle_completed: bool,
+        /// Verified inventory fraction in parts per million.
+        verified_fraction_ppm: u32,
+        /// Observed native verdict.
+        verdict: ScrubObservationVerdict,
+        /// Verified objects in this pass.
+        verified_objects: u64,
+        /// Number of attributed defects.
+        findings: u64,
+    },
 }
 
 impl ControlPostcondition {
@@ -157,6 +196,7 @@ impl ControlPostcondition {
             Self::CameraStartConnected { .. }
             | Self::CameraStartUnavailable
             | Self::CameraStartPending => BoundedControlOp::StartCamera,
+            Self::ScrubPassObserved { .. } => BoundedControlOp::TriggerScrub,
         }
     }
 
@@ -174,12 +214,21 @@ impl ControlPostcondition {
             Self::CameraStartConnected { .. } => "camera_start_connected",
             Self::CameraStartUnavailable => "camera_start_unavailable",
             Self::CameraStartPending => "camera_start_pending",
+            Self::ScrubPassObserved { .. } => "scrub_pass_observed",
         }
     }
 
     /// Whether the original owner established the requested semantic postcondition.
     #[must_use]
     pub const fn is_verified_success(&self) -> bool {
+        if let Self::ScrubPassObserved {
+            verdict: ScrubObservationVerdict::Clean,
+            cycle_completed: true,
+            verified_fraction_ppm: 1_000_000,
+            ..
+        } = self {
+            return true;
+        }
         matches!(
             self,
             Self::ManifestApplied { .. }
@@ -247,6 +296,19 @@ impl ControlPostcondition {
                     return Err(ContractError::InvalidIdentifier);
                 }
                 check_digest(*liveness_digest)?;
+            }
+            Self::ScrubPassObserved {
+                report_digest, cycle_number, cycle_completed,
+                verified_fraction_ppm, verdict, findings, ..
+            } => {
+                check_digest(*report_digest)?;
+                if *cycle_number == 0 || *verified_fraction_ppm > 1_000_000
+                    || (*verdict == ScrubObservationVerdict::Clean
+                        && (!*cycle_completed || *verified_fraction_ppm != 1_000_000))
+                    || (*verdict == ScrubObservationVerdict::Failed && *findings == 0)
+                {
+                    return Err(ContractError::InvalidIdentifier);
+                }
             }
         }
         Ok(())
@@ -404,6 +466,13 @@ impl ControlOutcomeReceipt {
             ControlPostcondition::CameraStartPending => {
                 "\"reason\":\"reconnect_not_established\"".to_owned()
             }
+            ControlPostcondition::ScrubPassObserved {
+                report_digest, cycle_number, cycle_completed, verified_fraction_ppm,
+                verdict, verified_objects, findings,
+            } => format!(
+                "\"report_digest\":\"{}\",\"cycle_number\":{cycle_number},\"cycle_completed\":{cycle_completed},\"verified_fraction_ppm\":{verified_fraction_ppm},\"verdict\":\"{}\",\"verified_objects\":{verified_objects},\"findings\":{findings}",
+                report_digest.to_text(), verdict.as_str()
+            ),
             ControlPostcondition::CameraStartConnected {
                 stream_generation, already_active, liveness_digest, liveness_commit_sequence,
             } => format!(
@@ -510,6 +579,19 @@ impl CanonicalEncode for ControlOutcomeReceipt {
             }
             ControlPostcondition::CameraStartUnavailable => encoder.tag(9),
             ControlPostcondition::CameraStartPending => encoder.tag(10),
+            ControlPostcondition::ScrubPassObserved {
+                report_digest, cycle_number, cycle_completed, verified_fraction_ppm,
+                verdict, verified_objects, findings,
+            } => {
+                encoder.tag(11);
+                encoder.digest(*report_digest);
+                encoder.u64(*cycle_number);
+                encoder.bool(*cycle_completed);
+                encoder.u32(*verified_fraction_ppm);
+                encoder.tag(verdict.tag());
+                encoder.u64(*verified_objects);
+                encoder.u64(*findings);
+            }
         }
     }
 
@@ -596,6 +678,24 @@ impl CanonicalDecode for ControlOutcomeReceipt {
             },
             9 => ControlPostcondition::CameraStartUnavailable,
             10 => ControlPostcondition::CameraStartPending,
+            11 => {
+                let report_digest = decoder.digest()?;
+                let cycle_number = decoder.u64()?;
+                let cycle_completed = decoder.bool()?;
+                let verified_fraction_ppm = decoder.u32()?;
+                let verdict = match decoder.tag()? {
+                    1 => ScrubObservationVerdict::Clean,
+                    2 => ScrubObservationVerdict::Degraded,
+                    3 => ScrubObservationVerdict::Failed,
+                    _ => return Err(ContractError::InvalidIdentifier),
+                };
+                ControlPostcondition::ScrubPassObserved {
+                    report_digest, cycle_number, cycle_completed,
+                    verified_fraction_ppm, verdict,
+                    verified_objects: decoder.u64()?,
+                    findings: decoder.u64()?,
+                }
+            },
             _ => return Err(ContractError::InvalidIdentifier),
         };
         let result = Self {

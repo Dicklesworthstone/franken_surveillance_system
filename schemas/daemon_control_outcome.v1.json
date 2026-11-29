@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://franken-surveillance-system.invalid/schemas/daemon_control_outcome.v1.json",
   "title": "Original daemon control outcome receipt",
-  "description": "Immutable observation by the original executor, bound to its admitted operation and approval. The anchor identifies the canonical head observed with the postcondition; it does not claim that the effect committed into that head. Native validation also enforces operation/target agreement, exact original approval and manifest generation binding. Recovered owners cannot manufacture these receipts from present state. Snapshot retention additionally binds the source sensor to the original target and requires its canonical import to precede or equal the observation anchor; native validation enforces these cross-field relations. Camera-stop success proves drained local acquisition and an offline canonical liveness payload at the retained observation, not physical power state or future availability. Native validation requires that payload commit to precede or equal the observation anchor. Camera-start success certifies one observed local acquisition session and an existing canonical liveness row, not frame continuity or physical camera health. A pending start is explicitly unsuccessful and may be followed by separate automatic reconnect attempts.",
+  "description": "Immutable observation by the original executor, bound to its admitted operation and approval. The anchor identifies the canonical head observed with the postcondition; it does not claim that the effect committed into that head. Native validation also enforces operation/target agreement, exact original approval and manifest generation binding. Recovered owners cannot manufacture these receipts from present state. Snapshot retention additionally binds the source sensor to the original target and requires its canonical import to precede or equal the observation anchor; native validation enforces these cross-field relations. Camera-stop success proves drained local acquisition and an offline canonical liveness payload at the retained observation, not physical power state or future availability. Native validation requires that payload commit to precede or equal the observation anchor. Camera-start success certifies one observed local acquisition session and an existing canonical liveness row, not frame continuity or physical camera health. A pending start is explicitly unsuccessful and may be followed by separate automatic reconnect attempts. A scrub_pass_observed receipt binds the exact original native bounded-pass report digest, sweep ordinal, finite coverage and verdict; a partial or failed pass never proves a clean corpus.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -82,6 +82,9 @@
         },
         {
           "$ref": "#/$defs/camera_start_pending"
+        },
+        {
+          "$ref": "#/$defs/scrub_pass_observed"
         }
       ]
     }
@@ -493,6 +496,95 @@
           "const": "reconnect_not_established"
         }
       }
+    },
+    "scrub_pass_observed": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "report_digest",
+        "cycle_number",
+        "cycle_completed",
+        "verified_fraction_ppm",
+        "verdict",
+        "verified_objects",
+        "findings"
+      ],
+      "properties": {
+        "kind": {
+          "const": "scrub_pass_observed"
+        },
+        "report_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "cycle_number": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 18446744073709552000
+        },
+        "cycle_completed": {
+          "type": "boolean"
+        },
+        "verified_fraction_ppm": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000
+        },
+        "verdict": {
+          "enum": [
+            "clean",
+            "degraded",
+            "failed"
+          ]
+        },
+        "verified_objects": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709552000
+        },
+        "findings": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709552000
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "verdict": {
+                "const": "clean"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "cycle_completed": {
+                "const": true
+              },
+              "verified_fraction_ppm": {
+                "const": 1000000
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "verdict": {
+                "const": "failed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "findings": {
+                "minimum": 1
+              }
+            }
+          }
+        }
+      ]
     }
   }
 }

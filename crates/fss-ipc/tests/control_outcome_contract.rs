@@ -8,6 +8,7 @@ use fss_core::{
 use fss_ipc::{
     BoundedControlOp, ControlOutcomeReceipt, ControlPostcondition, IpcResponse,
     ManifestReloadRefusal, RetainedControlProgress, SnapshotUnavailableReason,
+    ScrubObservationVerdict,
 };
 
 type Test = Result<(), Box<dyn std::error::Error>>;
@@ -60,9 +61,36 @@ fn outcomes_round_trip_and_only_verified_manifest_postconditions_prove_success()
     });
     outcomes.push(ControlPostcondition::CameraStartPending);
     outcomes.push(ControlPostcondition::CameraStartUnavailable);
+    outcomes.push(ControlPostcondition::ScrubPassObserved {
+        report_digest: ContentDigest::sha256(b"completed native scrub"),
+        cycle_number: 1,
+        cycle_completed: true,
+        verified_fraction_ppm: 1_000_000,
+        verdict: ScrubObservationVerdict::Clean,
+        verified_objects: 12,
+        findings: 0,
+    });
+    outcomes.push(ControlPostcondition::ScrubPassObserved {
+        report_digest: ContentDigest::sha256(b"incomplete scrub"),
+        cycle_number: 2,
+        cycle_completed: false,
+        verified_fraction_ppm: 400_000,
+        verdict: ScrubObservationVerdict::Degraded,
+        verified_objects: 5,
+        findings: 0,
+    });
+    outcomes.push(ControlPostcondition::ScrubPassObserved {
+        report_digest: ContentDigest::sha256(b"failed scrub"),
+        cycle_number: 3,
+        cycle_completed: false,
+        verified_fraction_ppm: 200_000,
+        verdict: ScrubObservationVerdict::Failed,
+        verified_objects: 2,
+        findings: 2,
+    });
     for (index, postcondition) in outcomes.into_iter().enumerate() {
         let observed = receipt(postcondition)?;
-        assert_eq!(observed.is_verified_success(), index < 2 || index == 11);
+        assert_eq!(observed.is_verified_success(), index < 2 || index == 11 || index == 14);
         let canonical = observed.try_canonical_bytes()?;
         assert_eq!(ControlOutcomeReceipt::from_canonical_bytes(&canonical)?, observed);
         for progress in [RetainedControlProgress::DispatchStarted, RetainedControlProgress::SubsystemReturned] {
@@ -219,5 +247,30 @@ fn start_receipt_rejects_false_connection_and_future_liveness_proof() -> Test {
         liveness_commit_sequence: 8,
     };
     assert!(candidate.try_canonical_bytes().is_err());
+    Ok(())
+}
+
+#[test]
+fn scrub_receipts_reject_false_clean_and_unattributed_failure() -> Test {
+    let mut outcome = receipt(ControlPostcondition::ScrubPassObserved {
+        report_digest: ContentDigest::sha256(b"native scrub report"),
+        cycle_number: 1,
+        cycle_completed: false,
+        verified_fraction_ppm: 100_000,
+        verdict: ScrubObservationVerdict::Clean,
+        verified_objects: 3,
+        findings: 0,
+    })?;
+    assert!(outcome.try_canonical_bytes().is_err());
+    outcome.postcondition = ControlPostcondition::ScrubPassObserved {
+        report_digest: ContentDigest::sha256(b"failure without finding"),
+        cycle_number: 2,
+        cycle_completed: true,
+        verified_fraction_ppm: 500_000,
+        verdict: ScrubObservationVerdict::Failed,
+        verified_objects: 3,
+        findings: 0,
+    };
+    assert!(outcome.try_canonical_bytes().is_err());
     Ok(())
 }
