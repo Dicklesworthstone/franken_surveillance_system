@@ -19,9 +19,9 @@ use std::error::Error;
 const SCHEMAS_MD: &str = include_str!("../../../registries/SCHEMAS.md");
 const DIGEST_DOMAINS_MD: &str = include_str!("../../../registries/DIGEST_DOMAINS.md");
 
-/// The twenty-two rows this artifact anchors:
+/// The twenty-three rows this artifact anchors:
 /// (row id, schema name, file, authority, distinctive compat-rule text).
-const NORMATIVE_SCHEMA_ROWS: [(&str, &str, &str, &str, &str); 22] = [
+const NORMATIVE_SCHEMA_ROWS: [(&str, &str, &str, &str, &str); 23] = [
     (
         "SCHEMA-SENSOR-CAPSULE-001",
         "fss.sensor_capsule.v1",
@@ -176,6 +176,13 @@ const NORMATIVE_SCHEMA_ROWS: [(&str, &str, &str, &str, &str); 22] = [
         "release custody",
         "stage inventory and content digests preserved exactly",
     ),
+    (
+        "SCHEMA-RELEASE-BUILD-001",
+        "fss.release_build_receipt.v1",
+        "schemas/release_build_receipt.v1.json",
+        "release custody",
+        "native target/toolchain/source/lock/manifest/smoke identities immutable",
+    ),
 ];
 
 #[test]
@@ -319,6 +326,10 @@ fn rust_owner_types_declare_matching_schema_consts() {
         fss_core::ReleaseStageVerificationV1::SCHEMA,
         "fss.release_stage_verification.v1"
     );
+    assert_eq!(
+        fss_core::ReleaseBuildReceiptV1::SCHEMA,
+        "fss.release_build_receipt.v1"
+    );
 }
 
 #[test]
@@ -427,5 +438,13 @@ fn digest_domains_are_registered_where_present() {
     assert!(
         DIGEST_DOMAINS_MD.contains("SCHEMA-DOMAIN-RELEASE-STAGE-VERIFICATION-001"),
         "release stage verification domain row id missing"
+    );
+    assert!(
+        DIGEST_DOMAINS_MD.contains("`fss.release_build_receipt.record.v1`"),
+        "release build receipt digest domain unregistered"
+    );
+    assert!(
+        DIGEST_DOMAINS_MD.contains("SCHEMA-DOMAIN-RELEASE-BUILD-RECEIPT-001"),
+        "release build receipt domain row id missing"
     );
 }

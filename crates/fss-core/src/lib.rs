@@ -61,6 +61,7 @@ mod outcome;
 pub mod pricing;
 mod projection;
 pub mod region;
+pub mod release_build_receipt;
 pub mod release_qualification_receipt;
 pub mod release_stage_verification;
 pub mod sensor_capsule;
@@ -348,6 +349,12 @@ pub use projection::{
     CompressionTransform, CompressionTransformKind, ContextItem, ControlEnvelope,
     CriticalPreservation, ExpansionHandle, ResourcePressure, ResourceState, SemanticContextPack,
     SemanticContextPackPublishParams, reference_token_count,
+};
+pub use release_build_receipt::{
+    MAX_RELEASE_BUILD_RECEIPT_WIRE_BYTES, MAX_RELEASE_BUILD_STR_BYTES, ObservedBuildInputs,
+    RELEASE_BUILD_RECEIPT_FORMAT_VERSION, RELEASE_BUILD_RECEIPT_WIRE_MAGIC,
+    ReleaseBuildReceiptError, ReleaseBuildReceiptV1, ReleaseClaimBoundaryV1,
+    RepositoryManifestLayerBindingV1,
 };
 pub use release_qualification_receipt::{
     MAX_RELEASE_RECEIPT_AGGREGATE_COUNT, MAX_RELEASE_RECEIPT_ARG_BYTES,

@@ -154,6 +154,7 @@ receipt = {
     "sourceCommit": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
     "sourceDateEpoch": int(os.environ["SOURCE_DATE_EPOCH"]),
     "cargoLockSha256": digest("Cargo.lock"),
+    "repositoryManifestSha256": manifest_root.split(":", 1)[1],
     "repositoryManifestBaseSha256": digest("MANIFEST.sha256"),
     "repositoryManifestDeltaSha256": digest("MANIFEST.delta.sha256"),
     "repositoryManifestEffectiveRoot": manifest_root,
