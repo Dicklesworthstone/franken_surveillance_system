@@ -624,6 +624,14 @@ impl ReleaseQualificationReceiptV1 {
                 ),
             ));
         }
+        if self.status == ReleaseQualificationStatusV1::Partial && any_failed {
+            return Err(ReleaseQualificationReceiptError::StatusContradiction(
+                format!(
+                    "receipt '{}' claims status 'partial' while concealing a failed command",
+                    self.receipt_id
+                ),
+            ));
+        }
 
         if let Some(manifest) = &self.artifact_manifest_digest {
             validate_root_token(manifest, "artifactManifestDigest")?;
@@ -1221,6 +1229,17 @@ impl ReleaseQualificationAggregateV1 {
         false
     }
 
+    /// Re-verifies that this aggregate's `receipts`, `basis`, `basis_digest`, `covered_lanes`,
+    /// `covered_targets`, `non_passing_receipt_ids`, `overall_status`, and `aggregate_digest`
+    /// match a fresh deterministic aggregation of `self.receipts`.
+    pub fn verify_integrity(&self) -> Result<(), ReleaseQualificationReceiptError> {
+        let rebuilt = aggregate_release_qualification_receipts(&self.receipts)?;
+        if rebuilt != *self {
+            return Err(ReleaseQualificationReceiptError::ChecksumMismatch);
+        }
+        Ok(())
+    }
+
     /// Projects every receipt in this verified same-basis aggregate into [`ClaimEvidenceRecord`]s
     /// for live evaluation by [`crate::claim_evaluator::evaluate_public_claim`].
     pub fn to_claim_evidence_records(
@@ -1230,6 +1249,7 @@ impl ReleaseQualificationAggregateV1 {
         pinned_generations: &[String],
         expires_at_ns: TimestampNs,
     ) -> Result<Vec<ClaimEvidenceRecord>, ReleaseQualificationReceiptError> {
+        self.verify_integrity()?;
         let mut records = Vec::with_capacity(self.receipts.len());
         for receipt in &self.receipts {
             records.push(receipt.to_claim_evidence_record(
@@ -1496,13 +1516,23 @@ fn check_nonempty_str(
 }
 
 fn reject_mutable_alias(val: &str, field: &str) -> Result<(), ReleaseQualificationReceiptError> {
-    let lower = val.trim().to_ascii_lowercase();
-    if matches!(lower.as_str(), "latest" | "any" | "all" | "head" | "auto")
-        || lower.ends_with(":latest")
-        || lower.ends_with("-latest")
-        || lower.ends_with("/latest")
-        || lower.ends_with("_latest")
+    let trimmed = val.trim();
+    if trimmed
+        .split(['-', '_', ':', '/', '@', '.', '+'])
+        .any(|seg| seg.eq_ignore_ascii_case("latest"))
     {
+        return Err(ReleaseQualificationReceiptError::MalformedPayload(format!(
+            "{field} must pin an exact immutable identity, not mutable alias '{val}'"
+        )));
+    }
+    let last_ref_segment = trimmed.rsplit([':', '@', '/']).next().unwrap_or(trimmed);
+    if matches!(
+        trimmed.to_ascii_lowercase().as_str(),
+        "any" | "all" | "head" | "auto" | "current"
+    ) || matches!(
+        last_ref_segment.to_ascii_lowercase().as_str(),
+        "any" | "all" | "head" | "auto" | "current"
+    ) {
         return Err(ReleaseQualificationReceiptError::MalformedPayload(format!(
             "{field} must pin an exact immutable identity, not mutable alias '{val}'"
         )));

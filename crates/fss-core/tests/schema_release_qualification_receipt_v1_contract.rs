@@ -339,7 +339,8 @@ fn release_receipt_v1_enforces_aggregation_basis_and_pass_truthfulness() -> Test
     );
     assert_eq!(agg_fail.non_passing_receipt_ids.len(), 3);
 
-    // StatusContradiction: claiming status == passed when ANY command failed OR was skipped fails!
+    // StatusContradiction: claiming status == passed when ANY command failed OR was skipped fails,
+    // AND claiming status == partial while concealing a failed command also fails!
     for bad_cmd_status in [
         ReleaseCommandStatusV1::Failed,
         ReleaseCommandStatusV1::Skipped,
@@ -353,6 +354,30 @@ fn release_receipt_v1_enforces_aggregation_basis_and_pass_truthfulness() -> Test
         ));
         assert_eq!(err.error_id(), "ERR-CLAIM-SLO-MEASUREMENT-NOT-PASSED-001");
     }
+    let mut partial_hiding_fail = r_rust.clone();
+    partial_hiding_fail.status = ReleaseQualificationStatusV1::Partial;
+    partial_hiding_fail.commands[0].status = ReleaseCommandStatusV1::Failed;
+    assert!(matches!(
+        partial_hiding_fail.validate(),
+        Err(ReleaseQualificationReceiptError::StatusContradiction(_))
+    ));
+
+    // Tampered aggregate digest MUST fail verify_integrity() and to_claim_evidence_records().
+    let mut tampered_agg = agg_a;
+    tampered_agg.aggregate_digest = ContentDigest::sha256(b"forged:aggregate:digest");
+    assert_eq!(
+        tampered_agg.verify_integrity(),
+        Err(ReleaseQualificationReceiptError::ChecksumMismatch)
+    );
+    assert_eq!(
+        tampered_agg.to_claim_evidence_records(
+            fss_core::claim_evaluator::ClaimReadinessLevel::LocallyQualified,
+            ContentDigest::sha256(b"basis"),
+            &[],
+            fss_core::TimestampNs(1_800_000_000_000_000_000),
+        ),
+        Err(ReleaseQualificationReceiptError::ChecksumMismatch)
+    );
 
     Ok(())
 }
@@ -599,9 +624,17 @@ fn release_receipt_v1_rejects_hostile_json_missing_fields_secrets_and_bad_patter
         "sha256:0000000000000000000000000000000000000000000000000000000000000000".to_owned();
     assert!(zero_sib.validate().is_err());
 
-    let mut latest_tc = base.clone();
-    latest_tc.toolchain = "nightly-latest".to_owned();
-    assert!(latest_tc.validate().is_err());
+    for mutable in ["nightly-latest", "nightly-latest-2026", "toolchain:current"] {
+        let mut c = base.clone();
+        c.toolchain = mutable.to_owned();
+        assert!(
+            c.validate().is_err(),
+            "mutable toolchain '{mutable}' MUST fail"
+        );
+    }
+    let mut head_commit = base.clone();
+    head_commit.source_commit = "git:head".to_owned();
+    assert!(head_commit.validate().is_err());
 
     // Secret leakage across URI, fragment, CLI flags, auth headers, PEM, semicolon params rejected.
     for secret in [
