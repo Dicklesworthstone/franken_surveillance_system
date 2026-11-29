@@ -1952,6 +1952,18 @@ impl OperationReceipt {
             None | Some(JsonValue::Null) => None,
             Some(v) => Some(v.as_timestamp()?),
         };
+        if committed_at.is_some_and(|ts| ts < prepared_at) {
+            return Err(EffectSchemaError::JsonError {
+                detail: "committedNs precedes requestedNs".to_string(),
+            });
+        }
+        for optional_ts in ["preparedNs", "observedNs", "verifiedNs"] {
+            if let Some(v) = ts_obj.find(optional_ts)
+                && !matches!(v, JsonValue::Null)
+            {
+                let _ = v.as_timestamp()?;
+            }
+        }
 
         let result_digest = match obj.find("resultDigest") {
             None | Some(JsonValue::Null) => None,
@@ -1965,7 +1977,19 @@ impl OperationReceipt {
 
         let error_code = match obj.find("errorId") {
             None | Some(JsonValue::Null) => None,
-            Some(JsonValue::String(s)) => Some(s.clone()),
+            Some(JsonValue::String(s)) => {
+                if s.is_empty() {
+                    return Err(EffectSchemaError::MissingField { field: "errorCode" });
+                }
+                if s.len() > MAX_ERROR_CODE_LEN {
+                    return Err(EffectSchemaError::OverLimitLength {
+                        field: "errorCode",
+                        limit: MAX_ERROR_CODE_LEN,
+                        actual: s.len(),
+                    });
+                }
+                Some(s.clone())
+            }
             Some(_) => {
                 return Err(EffectSchemaError::JsonError {
                     detail: "errorId must be string or null".to_string(),
@@ -3473,6 +3497,7 @@ impl EffectJournal {
 }
 
 const MAX_JSON_DEPTH: usize = 16;
+const MAX_JSON_OBJECT_FIELDS: usize = 64;
 const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
 
 fn json_write_str(out: &mut String, s: &str) {
@@ -3804,6 +3829,7 @@ impl<'a> JsonParser<'a> {
         if self.pos < bytes.len() && bytes[self.pos] == b'-' {
             self.pos += 1;
         }
+        let digits_start = self.pos;
         if self.pos >= bytes.len() || !bytes[self.pos].is_ascii_digit() {
             return Err(EffectSchemaError::JsonError {
                 detail: "invalid number".to_string(),
@@ -3811,6 +3837,11 @@ impl<'a> JsonParser<'a> {
         }
         while self.pos < bytes.len() && bytes[self.pos].is_ascii_digit() {
             self.pos += 1;
+        }
+        if self.pos - digits_start > 1 && bytes[digits_start] == b'0' {
+            return Err(EffectSchemaError::JsonError {
+                detail: "leading zeros are not allowed in JSON numbers".to_string(),
+            });
         }
         let num_str = &self.input[start..self.pos];
         let val: i128 = num_str.parse().map_err(|_| EffectSchemaError::JsonError {
@@ -3828,7 +3859,7 @@ impl<'a> JsonParser<'a> {
         self.depth += 1;
         self.pos += 1; // skip '{'
         self.skip_whitespace();
-        let mut fields = Vec::new();
+        let mut fields: Vec<(String, JsonValue)> = Vec::new();
         if self.peek() == Some(b'}') {
             self.pos += 1;
             self.depth -= 1;
@@ -3843,6 +3874,16 @@ impl<'a> JsonParser<'a> {
                 });
             }
             let key = self.parse_string()?;
+            if fields.len() >= MAX_JSON_OBJECT_FIELDS {
+                return Err(EffectSchemaError::JsonError {
+                    detail: "maximum JSON object field count exceeded".to_string(),
+                });
+            }
+            if fields.iter().any(|(existing, _)| existing == &key) {
+                return Err(EffectSchemaError::JsonError {
+                    detail: format!("duplicate key '{key}' in JSON object"),
+                });
+            }
             self.skip_whitespace();
             if self.peek() != Some(b':') {
                 return Err(EffectSchemaError::JsonError {
@@ -4949,6 +4990,100 @@ mod tests {
             valid_json.replace("\"leaseFence\":1", "\"leaseFence\":18446744073709551617");
         assert_ne!(valid_json, overflow_json);
         assert!(OperationReceipt::from_json(&overflow_json).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn effect_json_parser_rejects_duplicate_keys_leading_zeros_and_malformed_receipt_fields()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let intent = EffectIntent::new(
+            OperationId::parse("op:json-hardening:1")?,
+            IdempotencyKey::parse("idem:json-hardening:1")?,
+            "alert.notify",
+            ContentDigest::sha256(b"req"),
+            ContentDigest::sha256(b"pre"),
+        )?;
+        let valid_intent_json = intent.to_canonical_json();
+        assert_eq!(EffectIntent::from_json(&valid_intent_json)?, intent);
+
+        // Duplicate key differential attack must fail closed.
+        let dup_intent_json = valid_intent_json.replace(
+            "\"operationId\":\"op:json-hardening:1\"",
+            "\"operationId\":\"op:json-hardening:1\",\"operationId\":\"op:json-hardening:evil\"",
+        );
+        assert!(matches!(
+            EffectIntent::from_json(&dup_intent_json),
+            Err(EffectSchemaError::JsonError { .. })
+        ));
+
+        // RFC 8259 forbids leading zeros on integers.
+        let prepared = PreparedEffect::new(
+            intent.clone(),
+            ObligationId::parse("obl:json-hardening:1")?,
+            "notified",
+            TimestampNs(100),
+        )?;
+        let leading_zero_prepared = prepared
+            .to_canonical_json()
+            .replace("\"preparedAt\":100", "\"preparedAt\":0100");
+        assert!(matches!(
+            PreparedEffect::from_json(&leading_zero_prepared),
+            Err(EffectSchemaError::JsonError { .. })
+        ));
+
+        // Over-limit object field counts fail closed before unbounded Vec growth.
+        let mut many_fields = String::from("{");
+        for idx in 0..=MAX_JSON_OBJECT_FIELDS {
+            if idx > 0 {
+                many_fields.push(',');
+            }
+            many_fields.push_str(&format!("\"k{idx}\":1"));
+        }
+        many_fields.push('}');
+        assert!(matches!(
+            EffectIntent::from_json(&many_fields),
+            Err(EffectSchemaError::JsonError { .. })
+        ));
+
+        // OperationReceipt::from_json validates optional timestamps, commit ordering, and errorId.
+        let mut journal = EffectJournal::new();
+        let authority = EffectAuthority::new("principal:owner", "capability:notify", Some(7))?;
+        journal.prepare_with_authority(
+            intent.clone(),
+            ObligationId::parse("obl:json-hardening:1")?,
+            "notified",
+            authority,
+            TimestampNs(100),
+        )?;
+        let valid_receipt_json = journal
+            .operation(&intent.operation_id)
+            .ok_or(ContractError::NotFound)?
+            .to_canonical_json();
+        assert!(OperationReceipt::from_json(&valid_receipt_json).is_ok());
+
+        for bad in [
+            valid_receipt_json.replace("\"leaseFence\":7", "\"leaseFence\":07"),
+            valid_receipt_json.replace("\"committedNs\":null", "\"committedNs\":50"),
+            valid_receipt_json.replace("\"preparedNs\":100", "\"preparedNs\":\"bad\""),
+            valid_receipt_json.replace("\"observedNs\":null", "\"observedNs\":-1"),
+            valid_receipt_json.replace("\"verifiedNs\":null", "\"verifiedNs\":\"bad\""),
+            valid_receipt_json.replace(
+                "\"effectClass\":\"alert.notify\"",
+                "\"effectClass\":\"alert.notify\",\"errorId\":\"\"",
+            ),
+            valid_receipt_json.replace(
+                "\"effectClass\":\"alert.notify\"",
+                &format!(
+                    "\"effectClass\":\"alert.notify\",\"errorId\":\"{}\"",
+                    "x".repeat(MAX_ERROR_CODE_LEN + 1)
+                ),
+            ),
+        ] {
+            assert!(
+                OperationReceipt::from_json(&bad).is_err(),
+                "expected OperationReceipt::from_json failure for: {bad}"
+            );
+        }
         Ok(())
     }
 }

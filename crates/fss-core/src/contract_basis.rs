@@ -983,15 +983,16 @@ pub fn decode_canonical_binary(bytes: &[u8]) -> Result<ContractBasis, ContractBa
     len_bytes.copy_from_slice(&payload[12..16]);
     let declared_len = u32::from_be_bytes(len_bytes) as usize;
     let inner = &payload[16..];
+    let expected_total = declared_len.saturating_add(MIN_CONTRACT_BASIS_BINARY_BYTES);
     if inner.len() < declared_len {
         return Err(ContractBasisError::Truncated {
-            expected_len: 16 + declared_len + 32,
+            expected_len: expected_total,
             actual_len: bytes.len(),
         });
     }
     if inner.len() > declared_len {
         return Err(ContractBasisError::TrailingBytes {
-            expected_len: 16 + declared_len + 32,
+            expected_len: expected_total,
             actual_len: bytes.len(),
         });
     }

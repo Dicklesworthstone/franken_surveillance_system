@@ -1322,3 +1322,25 @@ fn test_negotiate_basis_at_anchor_composes_freshness_and_anchor_checks()
 
     Ok(())
 }
+
+#[test]
+fn test_decode_canonical_binary_rejects_u32_max_declared_len_without_overflow()
+-> Result<(), Box<dyn Error>> {
+    let mut payload = Vec::with_capacity(48);
+    payload.extend_from_slice(&CONTRACT_BASIS_MAGIC);
+    payload.extend_from_slice(&CONTRACT_BASIS_FORMAT_VERSION.to_be_bytes());
+    payload.extend_from_slice(&u32::MAX.to_be_bytes());
+
+    let mut hasher = fss_core::Sha256Hasher::new();
+    hasher.update(SCHEMA_CONTRACT_BASIS.as_bytes());
+    hasher.update(&payload);
+    let checksum = hasher.finalize()?;
+    payload.extend_from_slice(&checksum);
+
+    let err = decode_canonical_binary(&payload);
+    assert!(matches!(
+        err,
+        Err(ContractBasisError::Truncated { actual_len: 48, .. })
+    ));
+    Ok(())
+}
