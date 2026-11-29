@@ -13,6 +13,7 @@ struct EventFixture {
     source: Fixture,
     event: EventHypothesis,
     other_import: ContentDigest,
+    other_media_bytes: u64,
 }
 
 impl EventFixture {
@@ -91,7 +92,7 @@ impl EventFixture {
                 supports: true,
                 relation: EvidenceEdgeRelation::Supports,
                 capsule_digest: Some(encoded_digest),
-                identity_digest: None,
+                identity_digest: Some(ContentDigest::sha256(sensor.as_str().as_bytes())),
             }).collect(),
             model_receipts: vec![ContentDigest::sha256(b"native-view model receipt")],
             decision_path: DecisionPath {
@@ -118,12 +119,14 @@ impl EventFixture {
         assert_eq!(imports.len(), 2);
         imports.sort_by(|a, b| a.1.sensor_id.cmp(&b.1.sensor_id));
         let other_import = imports[1].1.import_id;
+        let other_media_bytes = imports[1].1.total_bytes;
         let (record, import) = imports.remove(0);
         drop(storage);
         Ok(Self {
             source: Fixture { root, record, import, encoded_digest },
             event,
             other_import,
+            other_media_bytes,
         })
     }
 
@@ -198,5 +201,187 @@ fn native_event_summary_cannot_replace_missing_or_disagreeing_source() -> Test {
         )?;
         assert!(open_readonly_source(&request.root, &cx, &|| false).is_err());
     }
+    Ok(())
+}
+
+#[test]
+fn native_event_h3_shows_both_cameras_and_applies_each_current_mask() -> Test {
+    let fixture = EventFixture::new()?;
+    let policy = fixture.source.mask([128, 96])?;
+    let mut request = fixture.request()?;
+    request.limits.max_h3_frames = 2;
+    request.crop_box = Some(CropBox { x: 0, y: 0, width: 64, height: 96 });
+    let before = files(&fixture.source.root)?;
+    let answer = hydrate_h3(&request, &|| false)?;
+    assert_eq!(answer.frames.len(), 2);
+    let imports: BTreeSet<_> = answer.frames.iter().map(|frame| {
+        frame.receipt.source_import_id
+    }).collect();
+    assert_eq!(imports, BTreeSet::from([fixture.source.import.import_id, fixture.other_import]));
+    assert!(answer.proof_pointers.contains(&fixture.event.revision_digest().to_text()));
+    for frame in &answer.frames {
+        let receipt = &frame.receipt;
+        let source = receipt.native_source.as_ref().ok_or("missing native event source")?;
+        assert_eq!(receipt.source_capsule_digest, None);
+        assert_eq!(source.source_digest, fixture.source.encoded_digest);
+        assert_eq!(source.frame_index, 0);
+        assert_eq!(source.sequence, 1);
+        assert_eq!(source.media_chunk_digest, receipt.source_import_id);
+        assert_eq!(source.sensor_id.as_str(), receipt.sensor_id);
+        if receipt.sensor_id == "sensor:a" {
+            assert_eq!(receipt.privacy_mask_policy_digest, Some(policy));
+            let output = decode_base64(&frame.jpeg_base64)?;
+            let limits = DecodeLimits::default();
+            let mut budget = DecodeBudget::new(limits.luma_work_bound());
+            let decoded = decode_luma(
+                &output, ContentDigest::sha256(&output).bytes(),
+                ComponentInterpretation::YCbCr, limits, &mut budget,
+            )?;
+            assert!(decoded.pixels().iter().all(|pixel| pixel.abs_diff(MASK_FILL_LUMA) <= 2));
+        } else {
+            assert_eq!(receipt.sensor_id, "sensor:b");
+            assert_eq!(receipt.privacy_mask_policy_digest, None);
+        }
+    }
+    assert_eq!(files(&fixture.source.root)?, before);
+    Ok(())
+}
+
+#[test]
+fn native_event_indices_cannot_implicitly_choose_between_imports() -> Test {
+    let fixture = EventFixture::new()?;
+    let mut ambiguous = fixture.request()?;
+    ambiguous.segment_indices = vec![1];
+    assert!(hydrate_h3(&ambiguous, &|| false).is_err());
+    let exact = hydrate_h3(&fixture.source.request(vec![1])?, &|| false)?;
+    assert_eq!(exact.frames.len(), 1);
+    assert_eq!(exact.frames[0].receipt.source_import_id, fixture.source.import.import_id);
+    assert_eq!(exact.frames[0].receipt.segment_index, 1);
+    Ok(())
+}
+
+#[test]
+fn native_event_h3_rejects_stale_revision_and_requires_both_visual_grants() -> Test {
+    let fixture = EventFixture::new()?;
+    let mut stale = fixture.request()?;
+    stale.target = HydrationTarget::Event {
+        event_id: fixture.event.event_id.clone(),
+        revision_digest: ContentDigest::sha256(b"not the current event revision"),
+    };
+    assert!(hydrate_h3(&stale, &|| false).is_err());
+    for remove_launcher in [true, false] {
+        let mut request = fixture.request()?;
+        request.root = fixture.source.root.join("does-not-exist");
+        if remove_launcher {
+            request.capabilities.allow_visual_hydration = false;
+        } else {
+            request.capabilities.granted_capabilities.clear();
+        }
+        assert!(matches!(
+            hydrate_h3(&request, &|| false), Err(HydrationError::CapabilityDenied(_))
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn native_event_h3_cannot_hide_a_deleted_contributing_import_behind_the_frame_cap() -> Test {
+    let fixture = EventFixture::new()?;
+    let mut request = fixture.request()?;
+    request.limits.max_h3_frames = 1;
+    assert_eq!(hydrate_h3(&request, &|| false)?.frames.len(), 1);
+    fixture.source.delete(DeletionTarget::FootageImport(fixture.other_import), "event-source")?;
+    let before = files(&fixture.source.root)?;
+    assert!(hydrate_h3(&request, &|| false).is_err());
+    assert_eq!(files(&fixture.source.root)?, before);
+    Ok(())
+}
+
+#[test]
+fn native_event_h3_refuses_tombstoned_frame_members_even_when_chunks_survive() -> Test {
+    let fixture = EventFixture::new()?;
+    let request = fixture.request()?;
+    assert!(!hydrate_h3(&request, &|| false)?.frames.is_empty());
+    let path = fixture.source.root.join("objects/roots/object-tombstones.fssr");
+    let mut log = ObjectTombstoneLog::open(&path, DurabilityMode::Fsync)?;
+    let reason = ContentDigest::sha256(b"delete event frame member");
+    let _ = log.append_batch(&[(fixture.source.encoded_digest, reason)])?;
+    drop(log);
+    let before = files(&fixture.source.root)?;
+    assert!(hydrate_h3(&request, &|| false).is_err());
+    assert_eq!(files(&fixture.source.root)?, before);
+    Ok(())
+}
+
+#[test]
+fn native_event_discovery_prices_unselected_sources_and_final_rehashes() -> Test {
+    let fixture = EventFixture::new()?;
+    let request = fixture.request()?;
+    let cx = build_readonly_cx(
+        &request.root, &request.principal, &request.capabilities.granted_capabilities,
+    )?;
+    let owner = open_readonly_source(&request.root, &cx, &|| false)?;
+    let selected = fss_reference::retained_source::native::event_sources(
+        &owner, &fixture.event.event_id, fixture.event.revision_digest(), 1, &[],
+    )?;
+    assert_eq!(selected.len(), 1);
+    assert_eq!(selected[0].frame_indices.len(), 1);
+    let both_sources = fixture.source.import.total_bytes + fixture.other_media_bytes;
+    assert_eq!(owner.native_media_read_bytes(), both_sources);
+    owner.revalidate()?;
+    assert_eq!(owner.native_media_read_bytes(), both_sources * 2);
+    Ok(())
+}
+
+#[test]
+fn native_event_source_mutation_after_decode_is_caught_by_final_owner_revalidation() -> Test {
+    let fixture = EventFixture::new()?;
+    let request = fixture.request()?;
+    let cx = build_readonly_cx(
+        &request.root, &request.principal, &request.capabilities.granted_capabilities,
+    )?;
+    let armed = AtomicBool::new(false);
+    let mutated = AtomicBool::new(false);
+    let mutation_failed = AtomicBool::new(false);
+    let cancelled = || {
+        if armed.swap(false, Ordering::SeqCst) {
+            mutation_failed.store(
+                fixture.source.corrupt(fixture.event.revision_digest()).is_err(),
+                Ordering::SeqCst,
+            );
+            mutated.store(true, Ordering::SeqCst);
+        }
+        false
+    };
+    let owner = open_readonly_source(&request.root, &cx, &cancelled)?;
+    let sources = fss_reference::retained_source::native::event_sources(
+        &owner, &fixture.event.event_id, fixture.event.revision_digest(), 1, &[],
+    )?;
+    let source = sources.first().ok_or("missing event source")?;
+    let image = source.source.decode_frame(source.frame_indices[0], &cancelled)?;
+    assert!(!image.rgb.is_empty());
+    // Mutate only the complete event object at the next caller admission point.
+    // The canonical ledger, FSPP wrapper, source GOP and current privacy remain intact.
+    armed.store(true, Ordering::SeqCst);
+    assert!(owner.revalidate().is_err());
+    assert!(mutated.load(Ordering::SeqCst));
+    assert!(!mutation_failed.load(Ordering::SeqCst));
+    Ok(())
+}
+
+#[test]
+fn native_event_source_tombstone_refuses_an_otherwise_intact_visual_request() -> Test {
+    let fixture = EventFixture::new()?;
+    let request = fixture.request()?;
+    assert!(!hydrate_h3(&request, &|| false)?.frames.is_empty());
+    let path = fixture.source.root.join("objects/roots/object-tombstones.fssr");
+    let mut log = ObjectTombstoneLog::open(&path, DurabilityMode::Fsync)?;
+    let _ = log.append_batch(&[(
+        fixture.event.revision_digest(), ContentDigest::sha256(b"delete complete event source"),
+    )])?;
+    drop(log);
+    let before = files(&fixture.source.root)?;
+    assert!(hydrate_h3(&request, &|| false).is_err());
+    assert_eq!(files(&fixture.source.root)?, before);
     Ok(())
 }

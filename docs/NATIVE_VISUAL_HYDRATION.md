@@ -1,9 +1,12 @@
 # Native recorded footage in the H3 visual hydrator
 
-The existing CLI H3 visual profile now supports an exact native daemon footage
-import. Select its immutable media-chunk/import digest and zero-based frame indices.
-The response contains bounded privacy-screened JPEG derivatives and provenance for
-the actual native source. This extends the existing visual profile; it does not
+The existing CLI H3 visual profile supports an exact native daemon footage import
+or a current native event with active canonical source pins. Direct import requests
+select an immutable media-chunk/import digest and zero-based frame indices. Event
+requests select the event ID and its exact canonical revision witness; the reader
+discovers the retained imports and cited frames through that event's current source
+pins. The response contains bounded privacy-screened JPEG derivatives and provenance
+for the actual native sources. This extends the existing visual profile; it does not
 publish a new core H0–H4 descriptor or grant source/effect authority.
 
 ## What can be viewed
@@ -29,8 +32,8 @@ conversion, so an odd mask boundary cannot carry private colour into adjacent pi
 Use an exact anchor precondition when binding the request to a known authority cut.
 A supplied H0 descriptor pin for a native import is refused: that import has no
 published H0 descriptor contract, and neither its chunk digest nor a source revision
-can substitute for one. Native event-to-source discovery is not added here; event
-targets retain the existing capsule/file-import resolver.
+can substitute for one. Event requests retain the existing exact event/session
+descriptor admission when a descriptor is supplied.
 
 Every supplied session must pass native read-only admission, including its current
 grants, lifetime, workspace and complete anchor. A runtime-only session that cannot
@@ -40,6 +43,44 @@ and ROOT-pin observation follows source closure without invoking caller callback
 These checks validate projection preconditions; they do not provide native durable
 H2/H3 disclosure receipts or lifetime session-token charging. See
 [session and descriptor binding](HYDRATION_DESCRIPTOR_BINDING.md) for exact scope.
+
+## Viewing a retained native event
+
+Use the existing `fss query --target evidence-hydration --level H3` request with
+`--event-id` and `--revision-digest`, plus the existing capability and launcher
+grants. The revision digest is the canonical EventHypothesis witness; it is not
+the digest of the FSPP index wrapper.
+
+Native discovery reads the complete current event, replays current canonical
+projection authority once, and follows active `daemon:event:<event-id>` source
+holds. It checks the event's exact object generation, wrapper, original witness,
+source interval and contributing sensors. Each candidate then passes the ordinary
+native import/catalog/deletion/privacy closure. Frame candidates must be explicitly
+cited by raw-frame or whole-chunk digest and fall inside the event interval. A
+sensor-bound citation cannot migrate to another camera. Identical bytes may occur
+in several concrete frame positions; the returned identities describe those
+positions without asserting a unique detector invocation.
+
+Default selection gives each matching import one frame before taking another,
+under one global maximum of four. Every returned frame carries its own source
+import and native provenance. Explicit `--segment-indices` are accepted only when
+the native event has one matching import, and only for cited positions. For an
+exact frame in a multi-import event, use that receipt's `sourceImportId` as the
+existing `--import-id` target.
+
+This path currently requires active canonical source pins, which the daemon
+producer creates for corroborated events. Unpinned native candidates refuse;
+direct import viewing remains available when the caller knows the exact retained
+import. Released or unrelated old-revision pins do not authorize source selection.
+An unavailable or damaged current pinned source refuses the request even if an
+output frame cap would have omitted it. The selected source set remains a bounded
+view, not a claim that every event observation has been displayed.
+
+Event wrapper/root/witness and active hold payloads are included in proof pointers.
+All candidates, including sources omitted from output, share the immutable owner's
+read allowance. The dedicated native media counter includes their source reads and
+final rehashes; H3 reads it after final custody and session revalidation. Current
+per-sensor masks apply before crop and encoding on every selected camera.
 
 ## Source and privacy checks
 
@@ -90,7 +131,7 @@ the native source type truthfully.
 
 ## Verification and remaining scope
 
-Fifteen focused regression tests are authored for real daemon-produced JPEG
+The initial implementation authored fifteen focused regressions for real daemon-produced JPEG
 storage, no-write reads, privacy wrappers and masking, exact codec fixtures,
 corruption, missing/torn catalogs and deletion logs, deletion/reimport aliases,
 generation mismatches, budget exhaustion, conservative chroma masking and the final-callback privacy race.
@@ -110,7 +151,7 @@ cargo +nightly-2026-08-31 test --locked --offline -p fss-cli --test hydration_h2
 Complete native records and final rereads share the cumulative read allowance.
 Pre-existing broad v2 cold epoch/header scans remain outside the new payload work
 accounting claim. Mixed migrated legacy projection metadata, native inter-picture
-reconstruction, native event-source discovery, complete descriptor integration and
+reconstruction, unpinned native candidate discovery, complete descriptor integration and
 cross-surface H0–H4 qualification remain separate work.
 
 ## Logical-frame deletion enforcement
@@ -131,3 +172,19 @@ parsing for the three changed native files. Native test execution and format
 compliance remain unverified after dependency builds exhausted host memory.
 This check changes no receipt encoding or accepted codec profile.
 
+
+## Native event discovery verification — 2026-11-29
+
+Nine source-selection regressions and eight real daemon event-to-visual regressions
+are authored. They cover exact current revision selection, cross-camera source and
+privacy binding, numeric-index ambiguity, visual gates, deleted contributing imports,
+logical-frame and full event-source deletion, callback corruption of the complete
+event after decoding, and pricing of unselected discovery sources plus final rehashes. The earlier two daemon event-reader regressions remain in the same fixture.
+
+These native tests have not executed. The pinned daemon build was killed by SIGKILL
+in unchanged Asupersync, and the execution host then disappeared. The source was
+recovered through GitHub, independently reviewed against the real APIs, and verified
+by exact blob readback and manifest hashes. The five passing core event-envelope
+tests and 44 passing tracker-component tests from the same session do not qualify
+this native hydration implementation. Full integration and release qualification
+remain open.

@@ -5,6 +5,53 @@
 **Current change qualification:** each dated section below states its exact verification boundary. Native passes for one component do not qualify other changes, and prior receipts do not qualify new bytes.
 **Release authority:** repository-owned local qualification (`scripts/qualify.sh`) and retained DSR receipts, not hosted CI
 
+## Retained native events expose privacy-screened camera images — 2026-11-29
+
+The existing H3 event request can now discover native daemon footage from the exact
+current event revision and active canonical source pins. It preserves the complete
+event witness, distinguishes that witness from its FSPP index digest, and verifies
+the current event object and hold declarations through the native canonical reducer.
+Each source must pass current import, catalog generation, permanent deletion, exact
+frame integrity and privacy checks. Raw-frame or whole-chunk citations select only
+frames inside the event interval and attributed camera scope.
+
+A bounded request can show several camera imports: default selection gives each
+matching import a frame before repeating one, under the existing global four-frame
+limit. Numeric frame indices refuse an ambiguous multi-import event; an exact
+import target remains available. Each derivative keeps its own actual import, frame
+position, stream/generation, source digest, native decoder and current mask receipt.
+No SensorCapsule is fabricated.
+
+The same immutable owner retains all source obligations. The complete event payload
+is explicitly read and enrolled alongside media and metadata, so corruption or
+deletion of that payload cannot evade final verification behind an intact index.
+All opened candidate media, including sources omitted by the output cap, are charged
+and rehashed before release. H3 prices actual native read bytes after final custody
+and context-only session revalidation. Launcher/capability gates and pre-crop masking
+remain mandatory for every selected camera.
+
+**Verification boundary:** nine selector/citation regressions and eight additional
+real daemon-to-visual regressions are authored, alongside the two earlier event-reader
+regressions. Coverage includes multi-camera masking, exact revision/gates, ambiguous
+indices, deleted contributing imports, logical-frame and complete event deletion,
+post-decode event corruption at a caller callback, no-write reads, and discovery/final
+read accounting. These native tests have not run: the pinned Asupersync compile was
+SIGKILLed and the execution host became unavailable. Independent source/API review
+found and fixed the missing complete-event final-readback obligation. Recovered
+blobs and changed-file manifest hashes were verified through GitHub. Full integration
+and release qualification remain pending.
+
+The next substantive gaps identified in this session remain manifest admission of
+measured detector-bound calibration, continuing incident revisions with a bounded
+daemon notification outbox, and requested scrubs that retain ownership through a
+complete bounded sweep. Partial scrub work was excluded from these commits.
+
+This native path requires active source pins, currently produced for corroborated
+events. Unpinned native candidates, dependent inter-picture decode, durable H2/H3
+disclosure/session charging and broad H0–H4 qualification remain open. See
+[native visual hydration](docs/NATIVE_VISUAL_HYDRATION.md). This advances
+`fss-x4a.5.34` and `fss-x4a.30.3.28` without closing those broad requirements.
+
 ## Repair obligations preserve source custody through retention — 2026-11-29
 
 Unresolved canonical storage diagnoses now protect their exact media or import-metadata

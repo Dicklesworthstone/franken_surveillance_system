@@ -5,10 +5,12 @@
 
 mod authority;
 mod decode;
+mod event;
 
 pub use decode::NativeMaskedFrame;
+pub use event::{NativeEventSource, event_sources};
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read};
@@ -32,9 +34,18 @@ const MAX_NATIVE_CATALOG_BYTES: usize = 16 * 1024 * 1024;
 pub(super) struct NativeReadState {
     catalog: RefCell<Option<ReadonlyCatalogSnapshot>>,
     objects: RefCell<BTreeMap<ContentDigest, (u16, usize)>>,
+    media_read_bytes: Cell<u64>,
 }
 
 impl ImmutableRetainedSource<'_> {
+    /// Native media payload bytes returned by successful reads, including final rehashes
+    /// and event-discovery candidates that were not selected for output. Metadata remains
+    /// separately represented in aggregate `usage()`; this excludes filesystem framing.
+    #[must_use]
+    pub fn native_media_read_bytes(&self) -> u64 {
+        self.native.media_read_bytes.get()
+    }
+
     fn native_admit(&self, caller_probe: bool) -> Result<(), FileIngestError> {
         if caller_probe {
             self.admit()
@@ -168,6 +179,14 @@ impl ImmutableRetainedSource<'_> {
             self.budget.fail();
             return Err(corrupt("native pack object kind differs from its source contract"));
         }
+        if kind == PACK_KIND_MEDIA_CHUNK {
+            let total = self.native.media_read_bytes.get().checked_add(bytes.len() as u64)
+                .ok_or_else(|| {
+                    self.budget.fail();
+                    corrupt("native media read accounting overflowed")
+                })?;
+            self.native.media_read_bytes.set(total);
+        }
         self.native.objects.borrow_mut().insert(digest, (kind, bytes.len()));
         Ok(bytes)
     }
@@ -289,6 +308,22 @@ impl<'owner, 'authority> NativeRetainedImport<'owner, 'authority> {
         }
         owner.refuse_deleted_import(identity)?;
         let current = authority::current_import(owner, identity)?;
+        Self::from_current_import(owner, identity, current).map(Some)
+    }
+
+    /// Event hydration shares one replay without weakening the ordinary import opener.
+    fn from_current_import(
+        owner: &'owner ImmutableRetainedSource<'authority>,
+        identity: ContentDigest,
+        current: authority::CurrentImport,
+    ) -> Result<Self, RecordedDecodeError> {
+        owner.admit()?;
+        owner.refuse_deleted_import(identity)?;
+        if !owner.history.has_native_packs()
+            || !current.delta.object_id.as_str().starts_with("obj:footage:gop:")
+        {
+            return Err(corrupt("event source has no native GOP declaration").into());
+        }
         let delta = &current.delta;
         let import = current.import;
         let root_id = delta.object_id.as_str().strip_prefix("obj:footage:")
@@ -349,9 +384,13 @@ impl<'owner, 'authority> NativeRetainedImport<'owner, 'authority> {
             }
             previous = Some((frame.sequence, frame.timestamp_ns));
         }
-        Ok(Some(Self { owner, root, import, metadata_digest: delta.payload_digest,
-            commit_sequence: current.commit_sequence, stream_generation: generation, source, mask }))
+        Ok(Self { owner, root, import, metadata_digest: delta.payload_digest,
+            commit_sequence: current.commit_sequence, stream_generation: generation, source, mask })
     }
+
+    /// Canonical import identity, equal to the exact whole FSMC chunk digest.
+    #[must_use]
+    pub fn import_identity(&self) -> ContentDigest { self.import.import_id }
 
     /// Number of source frames in this exact committed chunk.
     #[must_use]

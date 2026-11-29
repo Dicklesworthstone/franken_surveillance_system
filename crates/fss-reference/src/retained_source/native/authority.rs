@@ -5,11 +5,11 @@
 
 use std::collections::BTreeMap;
 
-use fss_core::{ContentDigest, EvidenceDelta, ObjectRevision, Plane};
+use fss_core::{ContentDigest, EvidenceDelta, ObjectId, ObjectRevision, Plane};
 use fss_projection_store::{
     FAMILY_FOOTAGE_IMPORT, FootageImportPayload, HistoryChainMode, InMemoryPayloadResolver,
-    PayloadResolver, ProjectedFootageImport, ProjectionRecordPayload, is_projected_family,
-    replay_from_batches,
+    PayloadResolver, ProjectedFootageImport, ProjectionRecordPayload, ProjectionSnapshot,
+    is_projected_family, replay_from_batches,
 };
 
 use super::{
@@ -29,10 +29,17 @@ pub(super) struct CurrentImport {
     pub(super) mask: MaskBinding,
 }
 
-pub(super) fn current_import(
+/// One canonical reducer result shared by every source in an event hydration request.
+/// The resolver indexes already charged immutable payloads; it grants no additional reads.
+pub(super) struct CurrentProjection {
+    pub(super) snapshot: ProjectionSnapshot,
+    pub(super) resolver: InMemoryPayloadResolver,
+    pub(super) latest: BTreeMap<ObjectId, ObjectRevision>,
+}
+
+pub(super) fn current_projection(
     owner: &ImmutableRetainedSource<'_>,
-    target: ContentDigest,
-) -> Result<CurrentImport, RecordedDecodeError> {
+) -> Result<CurrentProjection, RecordedDecodeError> {
     let batches = owner.ledger().batches();
     let genesis = &batches
         .first()
@@ -73,12 +80,33 @@ pub(super) fn current_import(
     {
         return Err(corrupt("native projection differs from the pinned authority").into());
     }
-    let projected = projection
+    Ok(CurrentProjection {
+        snapshot: projection,
+        resolver,
+        latest,
+    })
+}
+
+pub(super) fn current_import(
+    owner: &ImmutableRetainedSource<'_>,
+    target: ContentDigest,
+) -> Result<CurrentImport, RecordedDecodeError> {
+    let projection = current_projection(owner)?;
+    current_import_from_projection(owner, target, &projection)
+}
+
+pub(super) fn current_import_from_projection(
+    owner: &ImmutableRetainedSource<'_>,
+    target: ContentDigest,
+    authority: &CurrentProjection,
+) -> Result<CurrentImport, RecordedDecodeError> {
+    owner.admit()?;
+    let projected = authority.snapshot
         .get_footage_import(&target)
         .ok_or_else(|| corrupt("native import is deleted or absent from current projection"))?;
     let expected = payload_for(projected);
     let mut selected = None;
-    for batch in batches {
+    for batch in owner.ledger().batches() {
         if batch.new_anchor.commit_sequence != projected.committed_sequence {
             continue;
         }
@@ -86,7 +114,7 @@ pub(super) fn current_import(
             if delta.family != FAMILY_FOOTAGE_IMPORT || delta.plane != Plane::Authority {
                 continue;
             }
-            let bytes = resolver
+            let bytes = authority.resolver
                 .resolve(&delta.payload_digest)
                 .map_err(|_| corrupt("native current import metadata unavailable"))?
                 .ok_or_else(|| corrupt("native current import metadata unavailable"))?;
@@ -100,10 +128,10 @@ pub(super) fn current_import(
     }
     let (delta, metadata_bytes) =
         selected.ok_or_else(|| corrupt("current import has no native canonical declaration"))?;
-    if latest.get(&delta.object_id) != Some(&ObjectRevision::from(&delta)) {
+    if authority.latest.get(&delta.object_id) != Some(&ObjectRevision::from(&delta)) {
         return Err(corrupt("native import is not the current canonical object revision").into());
     }
-    let mask = match projection.get_privacy_mask(&expected.sensor_id) {
+    let mask = match authority.snapshot.get_privacy_mask(&expected.sensor_id) {
         None => MaskBinding::NoPolicy,
         Some(current) => {
             let bytes = owner.read_native_object(

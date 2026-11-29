@@ -25,16 +25,17 @@ use fss_core::{
 use fss_reference::agent_follow::{AnchorToken, snapshot_anchor_token};
 use fss_reference::ingest::privacy_mask::{MaskBinding, current_mask};
 use fss_reference::ingest::recorded_decode::retained_source_capsule;
-use fss_reference::ingest::{RetainedFileImport, RetainedReadLimits, VerifiedChunkCache};
-use fss_reference::retained_source::native::{NativeFrameProvenance, NativeRetainedImport};
+use fss_reference::ingest::{RetainedReadLimits, VerifiedChunkCache};
+use fss_reference::retained_source::native::NativeFrameProvenance;
 use fss_reference::ingest::recorded_decode::RecordedDecodeError;
 
 use super::budget::{HydrationBudgetReport, HydrationCostInputs, PricingProfile, compute_budget};
 use super::descriptor::{self, DescriptorScope};
 use super::h3_media::{
-    crop_rgb_and_mask, decode_segment_rgb, downscale_rgb_masked, resolve_h3_target,
+    crop_rgb_and_mask, decode_segment_rgb, downscale_rgb_masked,
     seal_h3_frame_receipt,
 };
+use super::h3_sources::{VisualSource, prepare_sources};
 use super::render_json::{render_h3_answer_json, render_h3_frame_receipt_json};
 use super::{
     CAP_AGENT_HYDRATE_H3, CapabilityGrantContext, CropBox, DEFAULT_H3_JPEG_QUALITY,
@@ -52,6 +53,8 @@ pub struct H3HydrationRequest {
     /// Exact committed event revision or retained import target.
     pub target: HydrationTarget,
     /// Optional explicit zero-based source segment indices (`1..=max_h3_frames`).
+    /// Native event selection requires a single matching import; otherwise use an exact
+    /// import target. Native event indices may select only cited frames inside its interval.
     pub segment_indices: Vec<usize>,
     /// Hard frame-count, total-byte, and output-dimension ceilings.
     pub limits: H3Limits,
@@ -241,198 +244,186 @@ pub fn hydrate_h3(
         explicit_capabilities: &request.capabilities.granted_capabilities,
     })?;
 
-    let (import_id, selected_segments, target_label) = resolve_h3_target(&owner, request)?;
-    if selected_segments.is_empty() || selected_segments.len() > request.limits.max_h3_frames {
+    let sources = prepare_sources(&owner, request, &cx)?;
+    let selected_count: usize = sources.entries.iter().map(|source| source.frame_indices.len()).sum();
+    if selected_count == 0 || selected_count > request.limits.max_h3_frames {
         return Err(HydrationError::BoundsExceeded(format!(
-            "selected {} frames violates 1..={} bound",
-            selected_segments.len(),
+            "selected {selected_count} frames violates 1..={} bound",
             request.limits.max_h3_frames
         )));
     }
-
+    let target_label = sources.target_label.clone();
     let read_limits = RetainedReadLimits::default();
-    let native = NativeRetainedImport::open(&owner, import_id).map_err(native_h3_error)?;
-    let retained = if native.is_none() { Some(
-        RetainedFileImport::open(&owner, import_id, read_limits, &cx).map_err(|err| {
-            if err.stable_id() == Some("ERR-EVIDENCE-DELETED-001") {
-                HydrationError::EvidenceDeleted("retained import is deleted".into())
-            } else {
-                HydrationError::NotFound(format!("retained import unavailable: {err}"))
-            }
-        })?
-    ) } else { None };
-
-    let mut frames = Vec::with_capacity(selected_segments.len());
+    let mut frames = Vec::with_capacity(selected_count);
     let mut total_output_bytes = 0_usize;
-    // Native custody verifies the entire original chunk and rehashes it before release.
-    let mut media_bytes_read = native.as_ref().map_or(0, |source| (source.source_bytes() as u64).saturating_mul(2));
+    // File decoder reads are accumulated here. Native bytes, including discovery reads
+    // of unselected imports and final rehashes, come from the shared owner after closure.
+    let mut media_bytes_read = 0_u64;
     let mut decode_work_units = 0_u64;
     let mut encode_work_units = 0_u64;
     let mut verified_masks: Vec<(fss_core::SensorId, MaskBinding)> = Vec::new();
     let mut chunk_cache = VerifiedChunkCache::default();
 
-    for &seg_index in &selected_segments {
-        if cancelled() {
-            return Err(HydrationError::Cancelled);
-        }
-        let (mut rgb, source_dims, seg_media_bytes, seg_decode_work, sensor_id,
-            capsule_digest, mask_binding, native_source) = if let Some(native) = &native {
-            if seg_index >= native.frame_count() {
-                return Err(HydrationError::NotFound(format!("native frame index {seg_index} out of range (total {})", native.frame_count())));
+    for selected in &sources.entries {
+        let import_id = selected.import_id;
+        for &seg_index in &selected.frame_indices {
+            if cancelled() {
+                return Err(HydrationError::Cancelled);
             }
-            let frame = native.decode_frame(seg_index, cancelled).map_err(native_h3_error)?;
-            (frame.rgb, frame.dimensions, 0, frame.decode_work_units, native.sensor_id().clone(),
-                None, native.mask_binding().clone(), Some(frame.provenance))
-        } else {
-            let retained = retained.as_ref().ok_or_else(|| HydrationError::CustodyFailure("source owner unavailable".into()))?;
-            if seg_index >= retained.manifest().segment_spans.len() {
-            return Err(HydrationError::NotFound(format!(
-                "segment index {seg_index} out of range (total {})",
-                retained.manifest().segment_spans.len()
-            )));
-            }
-        let capsule = retained_source_capsule(&owner, &retained, seg_index).map_err(|err| {
-            HydrationError::CustodyFailure(format!("capsule read refused: {err}"))
-        })?;
-        let capsule_digest = ContentDigest::sha256(
-            &capsule
-                .try_canonical_bytes()
-                .map_err(|_| HydrationError::CustodyFailure("capsule encoding failed".into()))?,
-        );
-        // MANDATORY: resolve active privacy-mask policy at pinned anchor BEFORE decoding.
-        let mask_binding = current_mask(&owner, &capsule.sensor_id).map_err(|err| {
-            HydrationError::PrivacyRefused {
-                error_id: err.stable_id(),
-                detail: err.to_string(),
-            }
-        })?;
-        verified_masks.push((capsule.sensor_id.clone(), mask_binding.clone()));
+            let (mut rgb, source_dims, seg_media_bytes, seg_decode_work, sensor_id,
+                capsule_digest, mask_binding, native_source) = match &selected.source {
+                VisualSource::Native(native) => {
+                    if seg_index >= native.frame_count() {
+                        return Err(HydrationError::NotFound(format!(
+                            "native frame index {seg_index} out of range (total {})", native.frame_count()
+                        )));
+                    }
+                    let frame = native.decode_frame(seg_index, cancelled).map_err(native_h3_error)?;
+                    (frame.rgb, frame.dimensions, 0, frame.decode_work_units, native.sensor_id().clone(),
+                        None, native.mask_binding().clone(), Some(frame.provenance))
+                }
+                VisualSource::File(retained) => {
+                    if seg_index >= retained.manifest().segment_spans.len() {
+                        return Err(HydrationError::NotFound(format!(
+                            "segment index {seg_index} out of range (total {})",
+                            retained.manifest().segment_spans.len()
+                        )));
+                    }
+                    let capsule = retained_source_capsule(&owner, retained, seg_index).map_err(|err| {
+                        HydrationError::CustodyFailure(format!("capsule read refused: {err}"))
+                    })?;
+                    let capsule_digest = ContentDigest::sha256(
+                        &capsule.try_canonical_bytes().map_err(|_| {
+                            HydrationError::CustodyFailure("capsule encoding failed".into())
+                        })?,
+                    );
+                    // Resolve active privacy policy before decoding any file-import pixels.
+                    let mask_binding = current_mask(&owner, &capsule.sensor_id).map_err(|err| {
+                        HydrationError::PrivacyRefused {
+                            error_id: err.stable_id(), detail: err.to_string(),
+                        }
+                    })?;
+                    verified_masks.push((capsule.sensor_id.clone(), mask_binding.clone()));
+                    let (rgb, source_dims, seg_media_bytes, seg_decode_work) = decode_segment_rgb(
+                        &owner, retained, seg_index, &capsule, &mask_binding, read_limits,
+                        &mut chunk_cache, &cx, cancelled,
+                    )?;
+                    (rgb, source_dims, seg_media_bytes, seg_decode_work, capsule.sensor_id,
+                        Some(capsule_digest), mask_binding, None)
+                }
+            };
+            media_bytes_read = media_bytes_read.saturating_add(seg_media_bytes);
+            decode_work_units = decode_work_units.saturating_add(seg_decode_work);
 
-        let (rgb, source_dims, seg_media_bytes, seg_decode_work) = decode_segment_rgb(
-            &owner,
-            retained,
-            seg_index,
-            &capsule,
-            &mask_binding,
-            read_limits,
-            &mut chunk_cache,
-            &cx,
-            cancelled,
-        )?;
-        (rgb, source_dims, seg_media_bytes, seg_decode_work, capsule.sensor_id,
-            Some(capsule_digest), mask_binding, None)
-        };
-        media_bytes_read = media_bytes_read.saturating_add(seg_media_bytes);
-        decode_work_units = decode_work_units.saturating_add(seg_decode_work);
-
-        // MANDATORY SECURITY INVARIANT: apply active privacy mask directly to decoded buffer
-        // BEFORE cropping, downscaling, or JPEG encoding.
-        mask_binding
-            .apply_rgb(&mut rgb, source_dims)
-            .map_err(|err| HydrationError::PrivacyRefused {
-                error_id: err.stable_id(),
-                detail: err.to_string(),
-            })?;
-        let allowed =
+            // MANDATORY SECURITY INVARIANT: apply active privacy mask directly to decoded buffer
+            // BEFORE cropping, downscaling, or JPEG encoding.
             mask_binding
-                .allowed(source_dims)
+                .apply_rgb(&mut rgb, source_dims)
                 .map_err(|err| HydrationError::PrivacyRefused {
                     error_id: err.stable_id(),
                     detail: err.to_string(),
                 })?;
+            let allowed =
+                mask_binding
+                    .allowed(source_dims)
+                    .map_err(|err| HydrationError::PrivacyRefused {
+                        error_id: err.stable_id(),
+                        detail: err.to_string(),
+                    })?;
 
-        let (cropped_rgb, cropped_allowed, cropped_dims) = match request.crop_box {
-            Some(crop) => {
-                crop.validate_within(source_dims)?;
-                let (c_rgb, c_allow) = crop_rgb_and_mask(&rgb, &allowed, source_dims, crop);
-                (c_rgb, c_allow, [crop.width, crop.height])
-            }
-            None => (rgb, allowed, source_dims),
-        };
-        let (final_rgb, final_dims) = downscale_rgb_masked(
-            &cropped_rgb,
-            &cropped_allowed,
-            cropped_dims,
-            request.limits.max_dimension,
-        );
+            let (cropped_rgb, cropped_allowed, cropped_dims) = match request.crop_box {
+                Some(crop) => {
+                    crop.validate_within(source_dims)?;
+                    let (c_rgb, c_allow) = crop_rgb_and_mask(&rgb, &allowed, source_dims, crop);
+                    (c_rgb, c_allow, [crop.width, crop.height])
+                }
+                None => (rgb, allowed, source_dims),
+            };
+            let (final_rgb, final_dims) = downscale_rgb_masked(
+                &cropped_rgb,
+                &cropped_allowed,
+                cropped_dims,
+                request.limits.max_dimension,
+            );
 
-        let remaining_bytes = request
-            .limits
-            .max_h3_bytes
-            .checked_sub(total_output_bytes)
-            .filter(|&rem| rem > 0)
-            .ok_or_else(|| {
-                HydrationError::BoundsExceeded(
-                    "total encoded H3 JPEG bytes exceed max_h3_bytes".into(),
-                )
+            let remaining_bytes = request
+                .limits
+                .max_h3_bytes
+                .checked_sub(total_output_bytes)
+                .filter(|&rem| rem > 0)
+                .ok_or_else(|| {
+                    HydrationError::BoundsExceeded(
+                        "total encoded H3 JPEG bytes exceed max_h3_bytes".into(),
+                    )
+                })?;
+            let encode_limits = EncodeLimits {
+                maximum_dimension: request.limits.max_dimension,
+                maximum_pixels: (final_dims[0] as usize) * (final_dims[1] as usize),
+                maximum_output_bytes: remaining_bytes,
+            };
+            let mut encode_budget = EncodeBudget::with_cancellation_probe(
+                encode_limits.work_bound(PixelFormat::Rgb),
+                cancelled,
+            );
+            let pixel_sha256 = ContentDigest::sha256(&final_rgb).bytes();
+            let encoded = encode_jpeg(
+                final_dims[0],
+                final_dims[1],
+                &final_rgb,
+                pixel_sha256,
+                EncodeConfig {
+                    quality,
+                    format: PixelFormat::Rgb,
+                },
+                &encode_limits,
+                &mut encode_budget,
+            )
+            .map_err(|err| match err {
+                fss_codec_jpeg_encode::EncodeError::Limit => HydrationError::BoundsExceeded(
+                    "encoded H3 JPEG exceeded max_h3_bytes ceiling".into(),
+                ),
+                fss_codec_jpeg_encode::EncodeError::Cancelled => HydrationError::Cancelled,
+                other => HydrationError::CodecFailure(format!("H3 JPEG encode failed: {other}")),
             })?;
-        let encode_limits = EncodeLimits {
-            maximum_dimension: request.limits.max_dimension,
-            maximum_pixels: (final_dims[0] as usize) * (final_dims[1] as usize),
-            maximum_output_bytes: remaining_bytes,
-        };
-        let mut encode_budget = EncodeBudget::with_cancellation_probe(
-            encode_limits.work_bound(PixelFormat::Rgb),
-            cancelled,
-        );
-        let pixel_sha256 = ContentDigest::sha256(&final_rgb).bytes();
-        let encoded = encode_jpeg(
-            final_dims[0],
-            final_dims[1],
-            &final_rgb,
-            pixel_sha256,
-            EncodeConfig {
-                quality,
-                format: PixelFormat::Rgb,
-            },
-            &encode_limits,
-            &mut encode_budget,
-        )
-        .map_err(|err| match err {
-            fss_codec_jpeg_encode::EncodeError::Limit => HydrationError::BoundsExceeded(
-                "encoded H3 JPEG exceeded max_h3_bytes ceiling".into(),
-            ),
-            fss_codec_jpeg_encode::EncodeError::Cancelled => HydrationError::Cancelled,
-            other => HydrationError::CodecFailure(format!("H3 JPEG encode failed: {other}")),
-        })?;
-        encode_work_units = encode_work_units.saturating_add(encoded.receipt().work_units);
-        let output_bytes = encoded.bytes().len();
-        total_output_bytes = total_output_bytes
-            .checked_add(output_bytes)
-            .filter(|&total| total <= request.limits.max_h3_bytes)
-            .ok_or_else(|| {
-                HydrationError::BoundsExceeded(
-                    "total encoded H3 JPEG bytes exceed max_h3_bytes".into(),
-                )
-            })?;
+            encode_work_units = encode_work_units.saturating_add(encoded.receipt().work_units);
+            let output_bytes = encoded.bytes().len();
+            total_output_bytes = total_output_bytes
+                .checked_add(output_bytes)
+                .filter(|&total| total <= request.limits.max_h3_bytes)
+                .ok_or_else(|| {
+                    HydrationError::BoundsExceeded(
+                        "total encoded H3 JPEG bytes exceed max_h3_bytes".into(),
+                    )
+                })?;
 
-        let output_jpeg_sha256 = ContentDigest::sha256(encoded.bytes());
-        let applied_transform = if mask_binding.policy().is_some() {
-            "transform:bounding_box_redact"
-        } else {
-            "none:no_policy_at_anchor"
-        };
-        let frame_receipt = seal_h3_frame_receipt(
-            &snapshot.anchor,
-            seg_index,
-            import_id,
-            capsule_digest,
-            native_source,
-            sensor_id.as_str(),
-            &mask_binding,
-            applied_transform,
-            source_dims,
-            request.crop_box,
-            final_dims,
-            output_bytes,
-            output_jpeg_sha256,
-            encoded.receipt().digest(),
-        );
-        frames.push(H3HydratedFrame {
-            segment_index: seg_index,
-            jpeg_base64: encode_base64(encoded.bytes()),
-            receipt: frame_receipt,
-        });
+            let output_jpeg_sha256 = ContentDigest::sha256(encoded.bytes());
+            let applied_transform = if mask_binding.policy().is_some() {
+                "transform:bounding_box_redact"
+            } else {
+                "none:no_policy_at_anchor"
+            };
+            let frame_receipt = seal_h3_frame_receipt(
+                &snapshot.anchor,
+                seg_index,
+                import_id,
+                capsule_digest,
+                native_source,
+                sensor_id.as_str(),
+                &mask_binding,
+                applied_transform,
+                source_dims,
+                request.crop_box,
+                final_dims,
+                output_bytes,
+                output_jpeg_sha256,
+                encoded.receipt().digest(),
+            );
+            frames.push(H3HydratedFrame {
+                segment_index: seg_index,
+                jpeg_base64: encode_base64(encoded.bytes()),
+                receipt: frame_receipt,
+            });
+        }
     }
 
     // TOCTOU defense: revalidate active privacy masks and immutable custody before release.
@@ -448,14 +439,17 @@ pub fn hydrate_h3(
             ));
         }
     }
-    if let Some(native) = &native {
-        native.revalidate_mask().map_err(native_h3_error)?;
+    for selected in &sources.entries {
+        if let VisualSource::Native(native) = &selected.source {
+            native.revalidate_mask().map_err(native_h3_error)?;
+        }
     }
     owner.revalidate().map_err(|err| {
         HydrationError::CustodyFailure(format!("final H3 custody revalidation failed: {err}"))
     })?;
     // Session re-admission is context-only: no caller callback may run after source closure.
     descriptor.revalidate(&owner)?;
+    media_bytes_read = media_bytes_read.saturating_add(owner.native_media_read_bytes());
 
     let mut agg = CanonicalEncoder::new();
     agg.text(H3_RECEIPT_DOMAIN);
@@ -484,6 +478,7 @@ pub fn hydrate_h3(
             pointers
         })
         .collect();
+    proof_pointers.extend(sources.proof_pointers);
     proof_pointers.push(receipt_digest.to_text());
     proof_pointers.sort();
     proof_pointers.dedup();
@@ -545,7 +540,7 @@ pub fn hydrate_h3(
     Ok(answer)
 }
 
-fn native_h3_error(error: RecordedDecodeError) -> HydrationError {
+pub(super) fn native_h3_error(error: RecordedDecodeError) -> HydrationError {
     match error {
         RecordedDecodeError::Cancelled => HydrationError::Cancelled,
         RecordedDecodeError::Source(source) => {
