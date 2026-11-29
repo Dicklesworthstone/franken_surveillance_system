@@ -5,6 +5,49 @@
 **Current change qualification:** each dated section below states its exact verification boundary. Native passes for one component do not qualify other changes, and prior receipts do not qualify new bytes.
 **Release authority:** repository-owned local qualification (`scripts/qualify.sh`) and retained DSR receipts, not hosted CI
 
+## Native live tracking and isolated retained-frame probes — 2026-11-29
+
+The daemon now associates real detector outputs across frames using the existing
+checked native tracker and its exact input-to-track assignment witnesses. Track IDs
+are local associations, remain stable across consecutive observations, and never
+replace the original detection bounds, score, class, source digest or model receipt.
+Coasting predictions do not become source observations.
+
+Association is bounded to 128 active tracks/detections per camera across all classes.
+Each frame prepares tracking and corroboration together; refusal leaves prior
+associations, clock state, matching window and ID allocation unchanged. Source or
+model changes, geometry/zone changes, sequence gaps, clock regressions/steps, health
+exclusion and long source gaps retire continuity. Generation changes reset clock
+estimation; genuine raw clock reversals retain their anomalies while removing old
+matchable observations. Canonical StreamId validation now agrees across tracking
+and live observation admission.
+
+Forced probes run a temporary cascade with the existing masks, quotas and resident
+model pool. They produce source-bound inference receipts without advancing live
+motion, sentinel cadence, tracking, clock samples or corroboration. Stale/conflicting
+live source inputs and mixed-generation epochs refuse before Stage-1 mutation;
+the native model pool's existing duplicate-input preflight remains authoritative.
+
+Camera-start admission also reserves journal room for its original-owner outcome,
+preventing near-capacity dispatch from consuming the space needed to retain the
+result. Connected, already-connected, pending and unavailable outcomes retain inert
+retry/restart semantics.
+
+**Verification boundary:** 44 actual-source component tests passed before the host
+outage: 10 new daemon tracking composition tests and 34 existing native tracker tests,
+linked against the real compiled fss-core. The subsequent factored source-admission
+guard and canonical stream-ID alignment were independently source-reviewed but not
+recompiled. The final source includes 11 tracking component tests, 10 perception
+integration tests and two new camera-start journal tests; the integration tests and
+the added long-ID case remain unexecuted. Recovered GitHub blobs were read back
+byte-for-byte and checked against their manifest hashes. Full daemon compilation
+remains blocked by the unchanged Asupersync compiler SIGKILL and execution-host loss.
+
+IDs are unique within one PerceptionEngine lifetime; restart-persistent allocation,
+incident revision coalescing, measured detector-calibration deployment and automatic
+notification handoff remain separate open work. This advances the live tracking
+portion of `fss-x4a.15.2` without claiming that broader bead is complete.
+
 ## Native daemon event views preserve the complete committed revision — 2026-11-29
 
 Cold orientation, explanation and evidence hydration now read the complete native

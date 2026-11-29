@@ -499,7 +499,8 @@ impl DurableControlJournal {
 
 fn outcome_reservation(entry: &ControlHistoryEntry) -> usize {
     usize::from(entry.outcome.is_none() && (matches!(entry.command.op,
-        BoundedControlOp::ReloadManifest | BoundedControlOp::SnapshotCamera)
+        BoundedControlOp::ReloadManifest | BoundedControlOp::SnapshotCamera
+            | BoundedControlOp::StartCamera)
         || (entry.command.op == BoundedControlOp::StopCamera
             && entry.command.target_camera_id.as_deref() != Some(super::DAEMON_STOP_TARGET))))
 }

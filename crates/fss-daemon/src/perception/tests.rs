@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 //! Source identity and timing invariants at the real cascade-to-fusion boundary.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 use fss_core::StreamId;
 use fss_pack::MediaCodec;
@@ -125,7 +125,7 @@ fn detector_frames_contribute_one_clock_sample_regardless_of_detection_count() -
 }
 
 #[test]
-fn multi_object_frames_keep_distinct_ids_through_cross_camera_event_publication() -> TestResult {
+fn repeated_objects_keep_distinct_stable_ids_through_cross_camera_publication() -> TestResult {
     let mut engine = engine()?;
     for (sequence, count) in [(1, 3), (2, 2)] {
         let frame = frame("sensor:a", sequence)?;
@@ -138,17 +138,18 @@ fn multi_object_frames_keep_distinct_ids_through_cross_camera_event_publication(
     let other = frame("sensor:b", 2)?;
     let decisions = engine.ingest_frame_receipt(&receipt(&other, 1), &other, true)?;
     assert_eq!(decisions.len(), 5);
-    let mut tracks = BTreeSet::new();
+    let mut tracks = BTreeMap::new();
     for decision in decisions {
         let event = decision.outcome.event().ok_or("missing event")?;
         for track in &event.track_ids {
             if track.starts_with("sensor:a:") {
-                assert!(
-                    tracks.insert(track.clone()),
-                    "unrelated source detections reused {track}"
-                );
+                *tracks.entry(track.clone()).or_insert(0) += 1;
             }
         }
+        assert!(event
+            .evidence
+            .iter()
+            .any(|edge| edge.capsule_digest == Some(other.source_digest)));
         assert!(
             matches!(
                 decision.outcome,
@@ -157,7 +158,11 @@ fn multi_object_frames_keep_distinct_ids_through_cross_camera_event_publication(
             "uncalibrated detections cannot acquire alert authority"
         );
     }
-    assert_eq!(tracks.len(), 5);
+    // Three distinct objects, with the first two actually observed in both frames.
+    assert_eq!(tracks.len(), 3);
+    assert_eq!(tracks.get("sensor:a:1"), Some(&2));
+    assert_eq!(tracks.get("sensor:a:2"), Some(&2));
+    assert_eq!(tracks.get("sensor:a:3"), Some(&1));
     Ok(())
 }
 
@@ -189,7 +194,12 @@ fn skipped_frames_calibrate_time_and_real_clock_reversals_remain_visible() -> Te
             .is_empty()
     );
     assert_eq!(engine.corroborator.window_len(), 0);
-    let reversed = frame("sensor:a", 1)?;
+    // A fresh source sequence contains the real raw-clock regression. A replayed old
+    // sequence is stale source evidence and is covered separately below.
+    let mut reversed = frame("sensor:a", 3)?;
+    let old_time = frame("sensor:a", 1)?;
+    reversed.media_pts_ns = old_time.media_pts_ns;
+    reversed.host_receive_ns = old_time.host_receive_ns;
     engine.ingest_frame_receipt(&receipt(&reversed, 1), &reversed, true)?;
     let clock = engine
         .corroborator
@@ -214,12 +224,16 @@ fn skipped_frames_calibrate_time_and_real_clock_reversals_remain_visible() -> Te
 #[test]
 fn forced_probe_retains_real_source_identity_without_adding_clock_evidence() -> TestResult {
     let mut engine = engine()?;
+    let mut control = self::engine()?;
     let mut source = frame("sensor:a", 7)?;
     source.is_keyframe = false;
     let source = Arc::new(source);
     engine
         .process_frames(&[Arc::clone(&source)])?
         .ok_or("live receipt")?;
+    control
+        .process_frames(&[Arc::clone(&source)])?
+        .ok_or("control receipt")?;
     let before = engine.corroborator.clock_receipt("sensor:a")?;
     let probe = engine
         .probe_frames(&[Arc::clone(&source)])?
@@ -235,41 +249,150 @@ fn forced_probe_retains_real_source_identity_without_adding_clock_evidence() -> 
     assert!(result.stage_decision.ran_ml_inference());
     assert_eq!(engine.corroborator.clock_receipt("sensor:a")?, before);
     assert_eq!(engine.pool_metrics().loads, 1);
+    assert!(probe.decisions.is_empty());
+    assert_eq!(engine.next_track_id, 1);
+    let mut next = frame("sensor:a", 8)?;
+    next.is_keyframe = false;
+    let next = Arc::new(next);
+    let after_probe = engine
+        .process_frames(&[Arc::clone(&next)])?
+        .ok_or("next receipt")?;
+    let without_probe = control
+        .process_frames(&[next])?
+        .ok_or("control next")?;
+    assert_eq!(
+        after_probe.batch_receipt.frames[0].stage_decision,
+        without_probe.batch_receipt.frames[0].stage_decision
+    );
+    assert_eq!(
+        after_probe.batch_receipt.frames[0].stage1,
+        without_probe.batch_receipt.frames[0].stage1
+    );
     Ok(())
 }
 
 #[test]
-fn buffered_probe_bound_contains_receive_and_estimator_uncertainty_without_mutation() -> TestResult
-{
+fn stale_and_forced_detections_do_not_change_live_motion_clock_or_window() -> TestResult {
     let mut engine = engine()?;
-    let source = frame("sensor:a", 1)?;
-    let sample = ClockObservationSample {
-        media_pts_ns: source.media_pts_ns,
-        host_receive_ns: source.host_receive_ns,
-        rtt_jitter_ns: source.rtt_jitter_ns,
-        node_clock_uncertainty_ns: source.node_clock_uncertainty_ns,
-    };
-    let initial = engine.buffered_capture_interval(sample, "sensor:a")?;
-    assert_eq!(initial.earliest_ns, source.host_receive_ns - 3_000_000);
-    assert_eq!(initial.latest_ns, source.host_receive_ns + 1_000_000);
+    let source = frame("sensor:a", 2)?;
+    engine.ingest_frame_receipt(&receipt(&source, 1), &source, true)?;
+    let before = engine.corroborator.clock_receipt("sensor:a")?;
+    let next_id = engine.next_track_id;
+    let old = frame("sensor:a", 1)?;
+    for (source, live) in [(&source, true), (&old, true), (&old, false)] {
+        assert!(engine
+            .ingest_frame_receipt(&receipt(source, 2), source, live)?
+            .is_empty());
+    }
+    assert_eq!(engine.corroborator.clock_receipt("sensor:a")?, before);
+    assert_eq!(engine.corroborator.window_len(), 1);
+    assert_eq!(engine.next_track_id, next_id);
+    let fresh = frame("sensor:a", 3)?;
+    engine.ingest_frame_receipt(&receipt(&fresh, 1), &fresh, true)?;
+    assert_eq!(engine.next_track_id, next_id);
+    Ok(())
+}
+
+#[test]
+fn generation_and_clock_resets_remove_only_the_affected_camera_observations() -> TestResult {
+    let mut engine = engine()?;
+    let a = frame("sensor:a", 1)?;
+    let b = frame("sensor:b", 1)?;
+    engine.ingest_frame_receipt(&receipt(&a, 1), &a, true)?;
+    engine.ingest_frame_receipt(&receipt(&b, 1), &b, true)?;
+    assert_eq!(engine.corroborator.window_len(), 2);
+    let b_clock = engine.corroborator.clock_receipt("sensor:b")?;
+    let mut restarted = frame("sensor:a", 1)?;
+    restarted.stream_generation = 2;
+    restarted.stream_id = StreamId::parse("stream:sensor:a:2")?;
+    engine.ingest_frame_receipt(&receipt(&restarted, 1), &restarted, true)?;
+    assert_eq!(engine.corroborator.window_len(), 2);
+    assert_eq!(engine.corroborator.clock_receipt("sensor:b")?, b_clock);
+    assert_eq!(engine.corroborator.clock_receipt("sensor:a")?.sample_count, 1);
+    let mut regressed = frame("sensor:a", 2)?;
+    regressed.stream_generation = 2;
+    regressed.stream_id = restarted.stream_id.clone();
+    regressed.media_pts_ns = restarted.media_pts_ns - 100_000_000;
+    regressed.host_receive_ns = restarted.host_receive_ns - 100_000_000;
+    engine.ingest_frame_receipt(&receipt(&regressed, 1), &regressed, true)?;
+    assert_eq!(engine.corroborator.window_len(), 2);
+    let clock = engine.corroborator.clock_receipt("sensor:a")?;
+    assert_eq!(clock.sample_count, 2);
+    assert!(clock
+        .anomalies
+        .iter()
+        .any(|a| matches!(a, ClockAnomaly::NonMonotonicMediaPts { .. })));
+    assert!(clock
+        .anomalies
+        .iter()
+        .any(|a| matches!(a, ClockAnomaly::NonMonotonicHostReceive { .. })));
+    assert_eq!(engine.next_track_id, 5);
+    Ok(())
+}
+
+#[test]
+fn malformed_frame_rolls_back_clock_window_ids_and_other_class_updates() -> TestResult {
+    let mut engine = engine()?;
+    let first = frame("sensor:a", 1)?;
+    engine.ingest_frame_receipt(&receipt(&first, 1), &first, true)?;
+    let clock = engine.corroborator.clock_receipt("sensor:a")?;
+    let next_id = engine.next_track_id;
+    let second = frame("sensor:a", 2)?;
+    let mut bad = receipt(&second, 2);
+    bad.detections[1].class_index = 1;
+    bad.detections[1].label = "car".to_owned();
+    bad.detections[1].bounds[2] = bad.detections[1].bounds[0];
+    assert!(engine.ingest_frame_receipt(&bad, &second, true).is_err());
+    assert_eq!(engine.corroborator.clock_receipt("sensor:a")?, clock);
+    assert_eq!(engine.corroborator.window_len(), 1);
+    assert_eq!(engine.next_track_id, next_id);
+    bad = receipt(&second, 1);
+    bad.source_digest = ContentDigest::sha256(b"wrong-source");
+    assert!(engine.ingest_frame_receipt(&bad, &second, true).is_err());
+    assert_eq!(engine.corroborator.clock_receipt("sensor:a")?, clock);
+    engine.ingest_frame_receipt(&receipt(&second, 1), &second, true)?;
+    assert_eq!(engine.next_track_id, next_id);
+    Ok(())
+}
+
+#[test]
+fn duplicate_epoch_sources_are_refused_before_stage_one_state_changes() -> TestResult {
+    let mut engine = engine()?;
+    let mut control = self::engine()?;
+    let source = Arc::new(frame("sensor:a", 1)?);
+    assert!(matches!(
+        engine.process_frames(&[Arc::clone(&source), Arc::clone(&source)]),
+        Err(DaemonError::ModelPool(ModelPoolError::DuplicateFrame { .. }))
+    ));
+    assert_eq!(engine.corroborator.window_len(), 0);
+    assert_eq!(engine.next_track_id, 1);
     assert_eq!(
-        engine
-            .corroborator
-            .clock_estimator("sensor:a")
-            .ok_or("clock")?
-            .sample_count(),
+        engine.corroborator.clock_estimator("sensor:a").ok_or("clock")?.sample_count(),
         0
     );
-    let mut shifted = sample;
-    shifted.media_pts_ns += 100_000_000;
-    shifted.host_receive_ns += 200_000_000;
-    engine
-        .corroborator
-        .observe_clock_sample("sensor:a", shifted)?;
-    let before = engine.corroborator.clock_receipt("sensor:a")?;
-    let expanded = engine.buffered_capture_interval(sample, "sensor:a")?;
-    assert!(expanded.earliest_ns <= initial.earliest_ns);
-    assert!(expanded.latest_ns >= source.host_receive_ns + 101_000_000);
-    assert_eq!(engine.corroborator.clock_receipt("sensor:a")?, before);
+    let admitted = engine.process_frames(&[Arc::clone(&source)])?.ok_or("live")?;
+    let expected = control.process_frames(&[source])?.ok_or("control")?;
+    assert_eq!(
+        admitted.batch_receipt.frames[0].stage1,
+        expected.batch_receipt.frames[0].stage1
+    );
+    assert_eq!(
+        admitted.batch_receipt.frames[0].stage_decision,
+        expected.batch_receipt.frames[0].stage_decision
+    );
+    Ok(())
+}
+
+#[test]
+fn canonical_long_stream_ids_reach_the_live_observation_window() -> TestResult {
+    let mut engine = engine()?;
+    let mut source = frame("sensor:a", 1)?;
+    let stream = format!("stream:{}:1", "camera".repeat(12));
+    assert!(stream.len() > 64);
+    source.stream_id = StreamId::parse(&stream)?;
+    engine.ingest_frame_receipt(&receipt(&source, 1), &source, true)?;
+    assert_eq!(engine.corroborator.window_len(), 1);
+    assert_eq!(source.stream_id.as_str(), stream);
+    assert_eq!(engine.next_track_id, 2);
     Ok(())
 }

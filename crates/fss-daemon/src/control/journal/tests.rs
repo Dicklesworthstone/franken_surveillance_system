@@ -448,6 +448,131 @@ fn admission_reserves_remaining_boundaries_before_accepting_more_work() -> Test 
     Ok(())
 }
 
+
+#[test]
+fn camera_start_reserves_every_owner_outcome_and_replays_it_after_restart() -> Test {
+    let ctx = context()?;
+    let op = BoundedControlOp::StartCamera;
+    let approval = control_op_approval_digest(SITE, op, Some(CAMERA));
+    for (index, postcondition) in [
+        ControlPostcondition::CameraStartConnected {
+            stream_generation: 2,
+            already_active: false,
+            liveness_digest: ContentDigest::sha256(b"connected camera liveness"),
+            liveness_commit_sequence: 9,
+        },
+        ControlPostcondition::CameraStartConnected {
+            stream_generation: 2,
+            already_active: true,
+            liveness_digest: ContentDigest::sha256(b"already connected camera liveness"),
+            liveness_commit_sequence: 9,
+        },
+        ControlPostcondition::CameraStartPending,
+        ControlPostcondition::CameraStartUnavailable,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let key = ContentDigest::sha256(&[index as u8 + 1]);
+        // Bootstrap, admission, dispatch, owner observation and return all need custody.
+        let mut too_small = DurableControlJournal::from_store(
+            scope(), Box::new(MemoryStore::new(4, None)), true,
+        )?;
+        let initial = too_small.inspect(1)?.head;
+        assert!(matches!(
+            too_small.admit_request(&ctx, op, Some(CAMERA), approval, Some(key)),
+            Err(EffectPersistenceError::Capacity)
+        ));
+        assert_eq!(too_small.inspect(1)?.head, initial);
+        assert!(!too_small.is_poisoned());
+
+        let mut journal = DurableControlJournal::from_store(
+            scope(), Box::new(MemoryStore::new(5, None)), true,
+        )?;
+        let command = journal.admit_request(&ctx, op, Some(CAMERA), approval, Some(key))?;
+        journal.transition(&command.operation_id, ControlProgress::DispatchStarted)?;
+        let outcome = ControlOutcomeReceipt {
+            operation_id: command.operation_id.clone(),
+            approval_digest: approval,
+            target_camera_id: Some(CAMERA.to_owned()),
+            observed_commit_sequence: 9,
+            observed_history_root: ContentDigest::sha256(b"original camera start history"),
+            observed_state_root: ContentDigest::sha256(b"original camera start state"),
+            postcondition,
+        };
+        assert_eq!(outcome.is_verified_success(), index < 2);
+        journal.record_outcome(outcome.clone())?;
+        journal.transition(&command.operation_id, ControlProgress::SubsystemReturned)?;
+        let retained = journal.inspect(1)?;
+        assert_eq!(retained.head.sequence, 5);
+        assert_eq!(retained.entries[0].outcome.as_ref(), Some(&outcome));
+
+        let DurableControlJournal { scope, store, .. } = journal;
+        let mut recovered = DurableControlJournal::from_store(scope, store, false)?;
+        let ControlReplayLookup::Match(entry) =
+            recovered.replay(&ctx, key, op, Some(CAMERA), approval)?
+        else {
+            return Err("camera start retry lost its original outcome".into());
+        };
+        assert!(entry.recovered);
+        assert_eq!(entry.progress, ControlProgress::SubsystemReturned);
+        assert_eq!(entry.command, command);
+        assert_eq!(entry.outcome.as_ref(), Some(&outcome));
+        assert!(recovered.live.is_empty());
+        assert!(recovered.transition(
+            &command.operation_id, ControlProgress::DispatchStarted,
+        ).is_err());
+        assert!(recovered.record_outcome(outcome).is_err());
+        assert_eq!(recovered.inspect(1)?.head, retained.head);
+    }
+    Ok(())
+}
+
+#[test]
+fn camera_start_outcome_capacity_cannot_be_spent_by_later_admissions() -> Test {
+    for started in [false, true] {
+        // Seven records would fit two old three-record controls plus bootstrap.
+        // This start needs its fourth record for the actual owner's observation.
+        let mut journal = DurableControlJournal::from_store(
+            scope(), Box::new(MemoryStore::new(7, None)), true,
+        )?;
+        let command = admit(&mut journal, BoundedControlOp::StartCamera)?;
+        if started {
+            journal.transition(&command.operation_id, ControlProgress::DispatchStarted)?;
+        }
+        let before = journal.inspect(1)?.head;
+        assert!(matches!(
+            journal.admit(
+                &context()?,
+                BoundedControlOp::TriggerScrub,
+                None,
+                control_op_approval_digest(SITE, BoundedControlOp::TriggerScrub, None),
+            ),
+            Err(EffectPersistenceError::Capacity)
+        ));
+        assert_eq!(journal.inspect(1)?.head, before);
+        assert!(!journal.is_poisoned());
+        if !started {
+            journal.transition(&command.operation_id, ControlProgress::DispatchStarted)?;
+        }
+        journal.record_outcome(ControlOutcomeReceipt {
+            operation_id: command.operation_id.clone(),
+            approval_digest: command.approval_digest,
+            target_camera_id: Some(CAMERA.to_owned()),
+            observed_commit_sequence: 9,
+            observed_history_root: ContentDigest::sha256(b"pending camera start history"),
+            observed_state_root: ContentDigest::sha256(b"pending camera start state"),
+            postcondition: ControlPostcondition::CameraStartPending,
+        })?;
+        journal.transition(&command.operation_id, ControlProgress::SubsystemReturned)?;
+        let retained = journal.inspect(1)?;
+        assert_eq!(retained.total_entries, 1);
+        assert_eq!(retained.head.sequence, 5);
+        assert!(retained.entries[0].outcome.is_some());
+    }
+    Ok(())
+}
+
 #[test]
 fn camera_stop_reserves_a_scoped_owner_receipt_before_dispatch() -> Test {
     let mut too_small = DurableControlJournal::from_store(
@@ -1007,7 +1132,10 @@ fn concurrent_keyed_retries_admit_exactly_one_command_and_one_history_record() -
 fn keyed_retry_survives_full_queue_and_shutdown_without_admitting_fresh_work() -> Test {
     let journal = DurableControlJournal::from_store(
         scope(),
-        Box::new(MemoryStore::new(4_000, None)),
+        Box::new(MemoryStore::new(
+            1 + 4 * crate::control::MAX_QUEUED_CONTROL_COMMANDS,
+            None,
+        )),
         true,
     )?;
     let owner = handler(journal);

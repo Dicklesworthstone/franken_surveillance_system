@@ -267,6 +267,19 @@ impl LiveCorroborationEngine {
         *clock = CameraClockEstimator::new(sensor_id.to_owned(), self.config.clock)?;
         Ok(self.window.invalidate_camera(sensor_id))
     }
+    /// Drops only a camera's matchable observations at a motion/model/clock discontinuity.
+    /// Its clock evidence remains intact: a real clock regression must retain the recorded
+    /// anomaly rather than being hidden by resetting the estimator before its next sample.
+    pub fn invalidate_observations(
+        &mut self,
+        sensor_id: &str,
+    ) -> Result<usize, LiveCorroborateError> {
+        if !self.clocks.contains_key(sensor_id) {
+            return Err(LiveCorroborateError::UnknownCamera(sensor_id.to_owned()));
+        }
+        Ok(self.window.invalidate_camera(sensor_id))
+    }
+
     /// Returns the bounded ring buffer of structured JSONL audit trace records.
     #[must_use]
     pub const fn recent_traces(&self) -> &VecDeque<String> {

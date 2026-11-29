@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use fss_core::event::MAX_ZONE_ID_LEN;
-use fss_core::{CanonicalEncode, CanonicalEncoder, ContentDigest, SensorId};
+use fss_core::{CanonicalEncode, CanonicalEncoder, ContentDigest, SensorId, StreamId};
 
 use crate::ingest::model_pool::{CascadeFrameReceipt, ModelDetectionSummary};
 
@@ -106,14 +106,7 @@ impl LiveObservation {
     /// Validates identifiers, bounds, score range, capture interval ordering, and finite foot-point.
     pub fn validate(&self) -> Result<(), LiveCorroborateError> {
         SensorId::parse(self.sensor_id.clone())?;
-        if self.stream_id.is_empty()
-            || self.stream_id.len() > 64
-            || self.stream_id.chars().any(char::is_control)
-        {
-            return Err(LiveCorroborateError::InvalidObservation(
-                "stream_id must be 1..=64 printable bytes",
-            ));
-        }
+        StreamId::parse(self.stream_id.clone())?;
         if self.zone_id.is_empty()
             || self.zone_id.len() > MAX_ZONE_ID_LEN
             || self.zone_id.chars().any(char::is_control)

@@ -23,13 +23,14 @@ use fss_core::{
 };
 use fss_fusion::ScoreCalibration;
 use fss_reference::ingest::live_corroborate::{
-    BoundedCaptureInterval, ClockEstimatorConfig, ClockObservationSample, CorroborationOutcome,
+    ClockEstimatorConfig, ClockObservationSample, CorroborationOutcome,
     LiveCorroborateError, LiveCorroborationConfig, LiveCorroborationDecision,
     LiveCorroborationEngine, LiveFusionConfig, LiveObservation, SlidingWindowConfig,
 };
 use fss_reference::ingest::model_pool::{
     BatchBenchmarkMetrics, BatchExecutionReceipt, CameraQuotaConfig, CascadeFrameReceipt,
-    CascadePolicyConfig, FairShareScheduler, ModelPoolEngine, PoolBudgetConfig, ResidentModelKey,
+    CascadePolicyConfig, FairShareScheduler, ModelPoolEngine, ModelPoolError, PoolBudgetConfig,
+    ResidentModelKey,
     ResidentModelPool, ResourcePressure, StageDecision, StreamFrameInput, StreamRegistration,
     TwoStageCascade, WorkerPoolConfig, WorkerPoolExecutor,
 };
@@ -38,6 +39,10 @@ use fss_reference::{KernelBackend, ReplayCx, ScalarExecCx};
 use crate::error::DaemonError;
 use crate::manifest::SiteManifest;
 use crate::sensor::CameraFrame;
+
+#[path = "perception/tracking.rs"]
+mod tracking;
+use tracking::{LiveTracking, TrackingDetection, TrackingError, TrackingFrame, TrackingModel};
 
 const MAX_DETECTOR_PACKAGE_BYTES: u64 = 64 * 1024 * 1024;
 const DEFAULT_DETECTOR_IMPORT_WORK: u64 = 64_000_000;
@@ -112,7 +117,9 @@ pub struct PerceptionEngine {
     model_key: ResidentModelKey,
     rgb_detector_active: bool,
     model_engine: ModelPoolEngine,
+    stream_registrations: Vec<StreamRegistration>,
     corroborator: LiveCorroborationEngine,
+    tracking: LiveTracking,
     scalar_cx: ScalarExecCx,
     epoch_id: u64,
     next_track_id: u64,
@@ -134,6 +141,8 @@ impl PerceptionEngine {
 
         let model_engine = build_model_engine(manifest, &config)?;
         let corroborator = build_corroborator(manifest, &config)?;
+        let tracking = LiveTracking::new(manifest.cameras.iter().map(|cam| cam.sensor_id.clone()))
+            .map_err(tracking_error)?;
 
         Ok(Self {
             config,
@@ -141,7 +150,9 @@ impl PerceptionEngine {
             model_key,
             rgb_detector_active,
             model_engine,
+            stream_registrations: stream_registrations(manifest),
             corroborator,
+            tracking,
             scalar_cx,
             epoch_id: 0,
             next_track_id: 1,
@@ -163,10 +174,16 @@ impl PerceptionEngine {
             resolve_resident_model(&self.pool, manifest, &self.config, &self.scalar_cx)?;
         let model_engine = build_model_engine(manifest, &self.config)?;
         let corroborator = build_corroborator(manifest, &self.config)?;
+        let tracking = self
+            .tracking
+            .reconfigured(manifest.cameras.iter().map(|cam| cam.sensor_id.clone()))
+            .map_err(tracking_error)?;
         self.model_key = model_key;
         self.rgb_detector_active = rgb_detector_active;
         self.model_engine = model_engine;
+        self.stream_registrations = stream_registrations(manifest);
         self.corroborator = corroborator;
+        self.tracking = tracking;
         Ok(())
     }
 
@@ -191,12 +208,16 @@ impl PerceptionEngine {
             })?;
         self.corroborator
             .invalidate_camera(entry.sensor_id.as_str())?;
+        self.tracking
+            .invalidate_sensor(&entry.sensor_id)
+            .map_err(tracking_error)?;
         Ok(())
     }
 
     /// Runs an explicit operator-triggered Stage-2 ML probe over the provided frames by forcing
     /// Stage-2 sentinel admission through the already-pinned `ResidentModelPool` (zero weight
-    /// reloads) without mutating source custody bytes.
+    /// reloads) without mutating source custody bytes, live motion state, clock evidence, or the
+    /// live corroboration window. A retained-frame probe is inference, not a new observation.
     pub fn probe_frames(
         &mut self,
         frames: &[Arc<CameraFrame>],
@@ -223,7 +244,41 @@ impl PerceptionEngine {
         if frames.is_empty() {
             return Ok(None);
         }
-        self.epoch_id = self.epoch_id.saturating_add(1);
+        if !force_stage2_probe {
+            let mut generations = BTreeMap::new();
+            for frame in frames {
+                if self
+                    .tracking
+                    .source_is_stale(
+                        &frame.sensor_id,
+                        frame.stream_id.as_str(),
+                        frame.stream_generation,
+                        frame.sequence,
+                        frame.source_digest,
+                    )
+                    .map_err(tracking_error)?
+                {
+                    return Err(ModelPoolError::InvalidInput(
+                        "stale live perception source frame",
+                    )
+                    .into());
+                }
+                let identity = (frame.stream_generation, &frame.stream_id);
+                if generations
+                    .insert(&frame.sensor_id, identity)
+                    .is_some_and(|old| old != identity)
+                {
+                    return Err(ModelPoolError::InvalidInput(
+                        "mixed camera generations in one perception epoch",
+                    )
+                    .into());
+                }
+            }
+        }
+        self.epoch_id = self
+            .epoch_id
+            .checked_add(1)
+            .ok_or(LiveCorroborateError::ArithmeticOverflow)?;
 
         let mut inputs = Vec::with_capacity(frames.len());
         let mut frame_lookup: BTreeMap<(SensorId, u64), &Arc<CameraFrame>> = BTreeMap::new();
@@ -253,7 +308,11 @@ impl PerceptionEngine {
         }
 
         let (batch_receipt, metrics) = if force_stage2_probe {
-            self.model_engine.process_forced_probe_epoch(
+            // A retained frame must not replace the live cascade's motion baseline or move
+            // its sentinel cadence. This temporary engine shares the pinned model pool and
+            // uses the same registered dimensions/masks, quotas, and worker bounds.
+            let mut probe_engine = self.build_probe_engine(frames)?;
+            probe_engine.process_forced_probe_epoch(
                 &self.pool,
                 &self.model_key,
                 self.epoch_id,
@@ -339,12 +398,93 @@ impl PerceptionEngine {
         &self.corroborator
     }
 
+    fn build_probe_engine(&self, frames: &[Arc<CameraFrame>]) -> Result<ModelPoolEngine, DaemonError> {
+        let mut cascade = TwoStageCascade::new(self.model_engine.cascade().policy().clone())?;
+        for registration in &self.stream_registrations {
+            if frames
+                .iter()
+                .any(|frame| frame.sensor_id == registration.sensor_id)
+            {
+                cascade.register_stream(registration.clone())?;
+            }
+        }
+        let scheduler = FairShareScheduler::new(self.model_engine.scheduler().config().clone())?;
+        let workers = WorkerPoolExecutor::new(WorkerPoolConfig::with_workers(
+            self.config.worker_count.max(1),
+        )?)?;
+        Ok(ModelPoolEngine::new(cascade, scheduler, workers))
+    }
+
     fn ingest_frame_receipt(
         &mut self,
         receipt: &CascadeFrameReceipt,
         frame: &CameraFrame,
-        fresh_clock_sample: bool,
+        live_frame: bool,
     ) -> Result<Vec<LiveCorroborationDecision>, DaemonError> {
+        if receipt.sensor_id != frame.sensor_id
+            || receipt.frame_sequence != frame.sequence
+            || receipt.source_digest != frame.source_digest
+            || receipt.is_keyframe != frame.is_keyframe
+        {
+            return Err(ModelPoolError::InvalidInput("cascade receipt source mismatch").into());
+        }
+        if !live_frame {
+            // Probes retain their exact model receipt but cannot borrow or advance live tracks,
+            // re-enter old evidence into the window, or supply a second source clock sample.
+            return Ok(Vec::new());
+        }
+        if receipt.detections.len() > tracking::MAX_CAMERA_TRACKS {
+            return Err(tracking_error(TrackingError::Limit));
+        }
+        let detections: Vec<_> = receipt
+            .detections
+            .iter()
+            .map(|detection| TrackingDetection {
+                class_index: detection.class_index,
+                label: &detection.label,
+                score_bits: detection.score_bits,
+                bounds: detection.bounds,
+            })
+            .collect();
+        let Some(prepared) = self
+            .tracking
+            .prepare(
+                TrackingFrame {
+                    sensor_id: &frame.sensor_id,
+                    stream_id: frame.stream_id.as_str(),
+                    stream_generation: frame.stream_generation,
+                    sequence: frame.sequence,
+                    source_digest: frame.source_digest,
+                    dimensions: frame.dimensions,
+                    zone_id: &frame.zone_id,
+                    media_pts_ns: frame.media_pts_ns,
+                    host_receive_ns: frame.host_receive_ns,
+                    discontinuity_before: frame.discontinuity_before,
+                    clock_step_threshold_ns: self.config.clock_config.step_jump_threshold_ns,
+                    inference_ran: receipt.stage_decision.ran_ml_inference(),
+                    model: TrackingModel {
+                        model_id: &receipt.model_id,
+                        package_digest: receipt.package_digest,
+                        generation: &receipt.model_generation,
+                        execution_profile_digest: receipt.execution_profile_digest,
+                    },
+                },
+                &detections,
+                self.next_track_id,
+            )
+            .map_err(tracking_error)?
+        else {
+            return Ok(Vec::new());
+        };
+        // The corroborator and tracking candidate commit together. A failure in any class,
+        // source-bound observation, exact clock arithmetic, or fusion leaves the original
+        // bounded window, motion state and identity allocator unchanged.
+        let mut corroborator = self.corroborator.clone();
+        if prepared.reset_clock {
+            corroborator.invalidate_camera(frame.sensor_id.as_str())?;
+        } else if prepared.reset_observations {
+            corroborator.invalidate_observations(frame.sensor_id.as_str())?;
+        }
         // One clock observation belongs to one source frame, regardless of how many
         // objects the model found. Resubmitting it through ingest_cascade_receipt
         // would manufacture a nonmonotonic-clock anomaly and evict real samples.
@@ -354,34 +494,22 @@ impl PerceptionEngine {
             rtt_jitter_ns: frame.rtt_jitter_ns,
             node_clock_uncertainty_ns: frame.node_clock_uncertainty_ns,
         };
-        let bounded_capture = if fresh_clock_sample {
-            self.corroborator
-                .observe_clock_sample(frame.sensor_id.as_str(), clock_sample)?
-        } else {
-            // Re-reading a buffered frame is no new timing evidence. Preserve the
-            // receive-time envelope, widened by the existing clock estimate if any,
-            // without manufacturing a clock reversal or replacing live samples.
-            self.buffered_capture_interval(clock_sample, frame.sensor_id.as_str())?
-        };
+        let bounded_capture =
+            corroborator.observe_clock_sample(frame.sensor_id.as_str(), clock_sample)?;
         let mut decisions = Vec::new();
-        if !receipt.stage_decision.ran_ml_inference() {
-            return Ok(decisions);
-        }
+        let mut next_track_id = prepared.next_track_id;
         if !receipt.detections.is_empty() {
-            // The receipt may contain many unrelated objects. Reserve the entire
-            // range before publishing any observation; reserving only the first ID
-            // makes later frames silently reuse the remaining identities.
-            let base_track = self.reserve_track_ids(receipt.detections.len())?;
-            for (offset, detection) in receipt.detections.iter().enumerate() {
+            for assignment in &prepared.assignments {
+                let detection = &receipt.detections[assignment.detection_index];
                 let observation = LiveObservation::from_cascade_detection(
                     receipt,
                     detection,
                     frame.stream_id.as_str(),
                     &frame.zone_id,
-                    base_track + offset as u64,
+                    assignment.track_id,
                     bounded_capture,
                 )?;
-                decisions.append(&mut self.corroborator.ingest_observation(observation)?);
+                decisions.append(&mut corroborator.ingest_observation(observation)?);
             }
         } else if receipt.stage_decision == StageDecision::MotionTriggered {
             // Lab activity-model hints retain their explicit camera-local identity.
@@ -393,7 +521,11 @@ impl PerceptionEngine {
                 let track_id = if hint.track_id > 0 {
                     hint.track_id
                 } else {
-                    self.reserve_track_ids(1)?
+                    let id = next_track_id;
+                    next_track_id = next_track_id
+                        .checked_add(1)
+                        .ok_or(LiveCorroborateError::ArithmeticOverflow)?;
+                    id
                 };
                 let observation = LiveObservation {
                     sensor_id: frame.sensor_id.as_str().to_owned(),
@@ -408,58 +540,52 @@ impl PerceptionEngine {
                     model_receipt_digest: model_digest,
                     cascade_receipt_digest: receipt.receipt_digest,
                 };
-                decisions.append(&mut self.corroborator.ingest_observation(observation)?);
+                decisions.append(&mut corroborator.ingest_observation(observation)?);
             }
         }
+        self.corroborator = corroborator;
+        self.next_track_id = next_track_id;
+        self.tracking.commit(prepared);
         Ok(decisions)
-    }
-
-    fn reserve_track_ids(&mut self, count: usize) -> Result<u64, DaemonError> {
-        let count = u64::try_from(count).map_err(|_| LiveCorroborateError::ArithmeticOverflow)?;
-        let next = self
-            .next_track_id
-            .checked_add(count)
-            .filter(|_| count != 0)
-            .ok_or(LiveCorroborateError::ArithmeticOverflow)?;
-        let first = self.next_track_id;
-        self.next_track_id = next;
-        Ok(first)
-    }
-
-    fn buffered_capture_interval(
-        &self,
-        sample: ClockObservationSample,
-        sensor_id: &str,
-    ) -> Result<BoundedCaptureInterval, DaemonError> {
-        let mut earliest = sample
-            .host_receive_ns
-            .checked_sub(i128::from(sample.rtt_jitter_ns))
-            .and_then(|value| value.checked_sub(i128::from(sample.node_clock_uncertainty_ns)))
-            .ok_or(LiveCorroborateError::ArithmeticOverflow)?;
-        let mut latest = sample
-            .host_receive_ns
-            .checked_add(i128::from(sample.node_clock_uncertainty_ns))
-            .ok_or(LiveCorroborateError::ArithmeticOverflow)?;
-        let clock = self
-            .corroborator
-            .clock_estimator(sensor_id)
-            .ok_or_else(|| LiveCorroborateError::UnknownCamera(sensor_id.to_owned()))?;
-        if clock.sample_count() > 0 {
-            let estimate = clock.estimate_capture_interval(sample.media_pts_ns)?;
-            earliest = earliest.min(estimate.earliest_ns);
-            latest = latest.max(estimate.latest_ns);
-        }
-        Ok(BoundedCaptureInterval::new(
-            earliest,
-            latest,
-            self.config.clock_config.basis,
-        )?)
     }
 }
 
 #[cfg(test)]
 #[path = "perception/tests.rs"]
 mod tests;
+
+fn tracking_error(error: TrackingError) -> DaemonError {
+    match error {
+        TrackingError::CounterExhausted => LiveCorroborateError::ArithmeticOverflow.into(),
+        TrackingError::InvalidFrame => {
+            ModelPoolError::InvalidInput("invalid live tracking source identity or timing").into()
+        }
+        TrackingError::InvalidDetection => {
+            ModelPoolError::InvalidInput("invalid live tracking detection or class binding").into()
+        }
+        TrackingError::UnknownSensor => {
+            ModelPoolError::InvalidInput("unregistered live tracking sensor").into()
+        }
+        TrackingError::Limit | TrackingError::Tracker(_) => {
+            ModelPoolError::InvalidInput("bounded live tracking transaction refused").into()
+        }
+    }
+}
+
+fn stream_registrations(manifest: &SiteManifest) -> Vec<StreamRegistration> {
+    manifest
+        .cameras
+        .iter()
+        .enumerate()
+        .map(|(order, cam)| StreamRegistration {
+            sensor_id: cam.sensor_id.clone(),
+            stream_order: order as u32,
+            priority: cam.priority_tier,
+            dimensions: cam.dimensions,
+            ignore_regions: cam.osd_ignore_rects.clone(),
+        })
+        .collect()
+}
 
 fn resolve_resident_model(
     pool: &ResidentModelPool,
