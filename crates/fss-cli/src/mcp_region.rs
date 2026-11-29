@@ -320,6 +320,7 @@ pub const fn wire_frame_within_ceiling(wire_bytes: usize) -> bool {
 
 /// Live request-owned canonical region scope (`Process -> Property -> Operations`).
 pub struct McpRequestRegion {
+    manager_binding: Arc<()>,
     sequence: u64,
     request_id_key: String,
     tool_name: String,
@@ -510,6 +511,7 @@ fn bound_reason(reason: &str) -> String {
 
 /// Bounded owner of all MCP request regions, cancellation notifications, and closed region receipts.
 pub struct McpRequestRegionManager {
+    manager_binding: Arc<()>,
     deployment_root_digest: ContentDigest,
     principal: String,
     server_budget: BudgetVector,
@@ -532,6 +534,7 @@ impl McpRequestRegionManager {
         drain_timeout_ns: u64,
     ) -> Self {
         Self {
+            manager_binding: Arc::new(()),
             deployment_root_digest,
             principal,
             server_budget,
@@ -724,11 +727,15 @@ impl McpRequestRegionManager {
         let lifecycle = CancellationLifecycle::new([worker_id.clone()], self.drain_timeout_ns);
         let cancel_token = McpCancelToken::new();
 
-        self.next_sequence = seq.saturating_add(1);
+        let next_sequence = seq.checked_add(1).ok_or_else(|| {
+            McpRegionError::AuthorityRefused("MCP request sequence exhausted".to_owned())
+        })?;
+        self.next_sequence = next_sequence;
         self.active_tokens
             .insert(request_id_key.to_owned(), cancel_token.clone());
 
         Ok(McpRequestRegion {
+            manager_binding: Arc::clone(&self.manager_binding),
             sequence: seq,
             request_id_key: request_id_key.to_owned(),
             tool_name: tool_name.to_owned(),
@@ -756,6 +763,12 @@ impl McpRequestRegionManager {
         output_budget_exceeded: bool,
         now: TimestampNs,
     ) -> Result<McpRequestRegionReceipt, McpRegionError> {
+        if !Arc::ptr_eq(&self.manager_binding, &region.manager_binding) {
+            return Err(McpRegionError::AuthorityRefused(
+                "request region does not belong to this manager instance".to_owned(),
+            ));
+        }
+
         // Release the active request slot and clear any in-flight cancellation notice
         // immediately: `region` has been moved out of active service even if closure fails,
         // and a cancellation for this request must not spuriously pre-cancel a later request
@@ -1169,6 +1182,68 @@ mod tests {
         assert_eq!(rec.terminal_outcome, CancelOutcome::Cancelled);
         assert_eq!(mgr.active_request_count(), 0);
         assert_eq!(mgr.cancellation_reason("active-cancel-1"), None);
+        Ok(())
+    }
+
+    #[test]
+    fn foreign_region_cannot_close_or_hijack_other_manager_slot()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut mgr_a = McpRequestRegionManager::new(
+            ContentDigest::sha256(b"/unit/deployment-a"),
+            "principal:owner-a".to_owned(),
+            default_server_budget(),
+            DEFAULT_REQUEST_DRAIN_TIMEOUT_NS,
+        );
+        let mut mgr_b = McpRequestRegionManager::new(
+            ContentDigest::sha256(b"/unit/deployment-b"),
+            "principal:owner-b".to_owned(),
+            default_server_budget(),
+            DEFAULT_REQUEST_DRAIN_TIMEOUT_NS,
+        );
+
+        let region_a = mgr_a.open_request_region(
+            "shared-id-1",
+            "query",
+            default_request_budget(),
+            TimestampNs(400),
+        )?;
+        let region_b = mgr_b.open_request_region(
+            "shared-id-1",
+            "query",
+            default_request_budget(),
+            TimestampNs(401),
+        )?;
+        mgr_b.record_cancel_notification("shared-id-1", Some("keep-b-notice"));
+
+        // Closing manager A's region against manager B must fail closed without erasing B's
+        // active slot, cancel notice, or forging a receipt under B's principal/root.
+        let err = mgr_b.close_request_region(
+            region_a,
+            McpExecutionOutcome::Completed,
+            16,
+            false,
+            TimestampNs(405),
+        );
+        assert!(matches!(err, Err(McpRegionError::AuthorityRefused(_))));
+        assert_eq!(mgr_b.active_request_count(), 1);
+        assert_eq!(
+            mgr_b.cancellation_reason("shared-id-1"),
+            Some("keep-b-notice")
+        );
+        assert!(mgr_b.retained_receipts().is_empty());
+
+        let rec_b = mgr_b.close_request_region(
+            region_b,
+            McpExecutionOutcome::Cancelled {
+                reason: "keep-b-notice".to_owned(),
+            },
+            0,
+            false,
+            TimestampNs(410),
+        )?;
+        assert_eq!(rec_b.principal, "principal:owner-b");
+        assert_eq!(rec_b.terminal_outcome, CancelOutcome::Cancelled);
+        assert_eq!(mgr_b.active_request_count(), 0);
         Ok(())
     }
 }

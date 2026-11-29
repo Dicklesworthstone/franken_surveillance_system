@@ -222,7 +222,7 @@ fn local_tombstone_remains_a_denial_when_payload_bytes_are_still_present() -> Te
     let f = Fixture::new("tombstone")?;
     let tombstone = TombstoneRecord::new(
         ObjectId::parse("object:custody-source")?, Generation(2), Generation(1),
-        TombstoneReason::Deleted, Some(f.source), ContentDigest::sha256(b"fixture privacy policy"),
+        TombstoneReason::Deleted, Some(ContentDigest::sha256(b"fixture privacy policy")), f.source,
     )?;
     let bytes = tombstone_record_bytes(&tombstone)?;
     fs::write(f.root.join("objects/tombstones").join(format!(

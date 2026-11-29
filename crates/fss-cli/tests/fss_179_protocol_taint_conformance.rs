@@ -528,6 +528,8 @@ fn fss_179_regression_placeholder_prefix_uri_variants_json_auth_and_case_overlap
         r#"{"password":"[redacted]leakedpass"}"#,
         r#"{"auth":"Bearer redacted_real_jwt_token_99"}"#,
         r#"{"authorization":"Basic dXNlcjpwYXNzMTIz"}"#,
+        "{\"authorization\" : \n\t\"Basic dXNlcjpwYXNzMTIz\"}",
+        "{\"password\" : \n\t\"prettySecret99\"}",
         r#"{"cfg":"api-key=real_hyphen_api_key_99"}"#,
     ] {
         assert!(

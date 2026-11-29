@@ -280,6 +280,19 @@ fn is_redacted_placeholder(val: &str) -> bool {
     false
 }
 
+fn next_json_key_value<'a>(haystack: &'a str, quoted_key: &str) -> Option<(&'a str, &'a str)> {
+    let mut search = haystack;
+    while let Some(pos) = search.find(quoted_key) {
+        let after_key = &search[pos + quoted_key.len()..];
+        let trimmed = after_key.trim_start_matches([' ', '\t', '\n', '\r']);
+        if let Some(after_colon) = trimmed.strip_prefix(':') {
+            return Some((after_colon, after_colon));
+        }
+        search = after_key;
+    }
+    None
+}
+
 fn has_non_redacted_auth_header(lower: &str) -> bool {
     for needle in [
         "authorization: bearer ",
@@ -301,9 +314,8 @@ fn has_non_redacted_auth_header(lower: &str) -> bool {
         }
     }
     let mut search = lower;
-    while let Some(pos) = search.find("\"authorization\":") {
-        let after = &search[pos + "\"authorization\":".len()..];
-        let trimmed = after.trim_start_matches([' ', '"', '\'']);
+    while let Some((after_colon, rest)) = next_json_key_value(search, "\"authorization\"") {
+        let trimmed = after_colon.trim_start_matches([' ', '\t', '\n', '\r', '"', '\'']);
         let val_after_scheme = trimmed
             .strip_prefix("bearer ")
             .or_else(|| trimmed.strip_prefix("basic "))
@@ -316,7 +328,7 @@ fn has_non_redacted_auth_header(lower: &str) -> bool {
         if token.len() >= 8 && !is_redacted_placeholder(&token) {
             return true;
         }
-        search = after;
+        search = rest;
     }
     false
 }
@@ -409,7 +421,7 @@ fn has_provider_token(text: &str) -> bool {
 }
 
 fn has_kv_credential(lower: &str) -> bool {
-    let keys = [
+    let assign_keys = [
         "password=",
         "passwd=",
         "api_key=",
@@ -426,21 +438,12 @@ fn has_kv_credential(lower: &str) -> bool {
         "private-key=",
         "client_secret=",
         "client-secret=",
-        "\"password\":",
-        "\"passwd\":",
-        "\"api_key\":",
-        "\"access_token\":",
-        "\"refresh_token\":",
-        "\"local_key\":",
-        "\"private_key\":",
-        "\"client_secret\":",
-        "\"secret\":",
     ];
-    for key in keys {
+    for key in assign_keys {
         let mut search = lower;
         while let Some(pos) = search.find(key) {
             let after = &search[pos + key.len()..];
-            let trimmed = after.trim_start_matches([' ', '"', '\'']);
+            let trimmed = after.trim_start_matches([' ', '\t', '\n', '\r', '"', '\'']);
             let val: String = trimmed
                 .chars()
                 .take_while(|c| {
@@ -451,6 +454,39 @@ fn has_kv_credential(lower: &str) -> bool {
                 return true;
             }
             search = after;
+        }
+    }
+    let json_keys = [
+        "\"password\"",
+        "\"passwd\"",
+        "\"api_key\"",
+        "\"api-key\"",
+        "\"access_token\"",
+        "\"access-token\"",
+        "\"refresh_token\"",
+        "\"refresh-token\"",
+        "\"local_key\"",
+        "\"local-key\"",
+        "\"private_key\"",
+        "\"private-key\"",
+        "\"client_secret\"",
+        "\"client-secret\"",
+        "\"secret\"",
+    ];
+    for key in json_keys {
+        let mut search = lower;
+        while let Some((after_colon, rest)) = next_json_key_value(search, key) {
+            let trimmed = after_colon.trim_start_matches([' ', '\t', '\n', '\r', '"', '\'']);
+            let val: String = trimmed
+                .chars()
+                .take_while(|c| {
+                    !c.is_whitespace() && !matches!(c, '"' | '\'' | ',' | '}' | '&' | ';')
+                })
+                .collect();
+            if val.len() >= 4 && !is_redacted_placeholder(&val) {
+                return true;
+            }
+            search = rest;
         }
     }
     false

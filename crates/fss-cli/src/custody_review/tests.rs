@@ -107,8 +107,8 @@ fn local_tombstones_deny_existing_damaged_payloads_and_keep_the_denial_identity(
         Generation(2),
         Generation(1),
         TombstoneReason::Deleted,
-        Some(f.source),
-        ContentDigest::sha256(b"privacy"),
+        Some(ContentDigest::sha256(b"privacy")),
+        f.source,
     )?;
     let bytes = tombstone_record_bytes(&record)?;
     fs::write(
@@ -133,6 +133,40 @@ fn local_tombstones_deny_existing_damaged_payloads_and_keep_the_denial_identity(
             .evidence
             .contains(&ContentDigest::sha256(&bytes).to_text())
     );
+    Ok(())
+}
+
+#[test]
+fn mismatched_local_tombstone_payload_digest_fails_closed_as_catalogue_invalid() -> TestResult {
+    let f = Fixture::with_extra("tombstone-mismatch", 0)?;
+    // Valid tombstone for `f.counter`, placed under `f.source`'s tombstone filename.
+    let swapped = TombstoneRecord::new(
+        ObjectId::parse("object:custody-other")?,
+        Generation(2),
+        Generation(1),
+        TombstoneReason::Deleted,
+        Some(ContentDigest::sha256(b"privacy")),
+        f.counter,
+    )?;
+    fs::write(
+        f.root
+            .join("objects/tombstones")
+            .join(format!("{}.tomb", f.source.to_text().replacen(':', "-", 1))),
+        tombstone_record_bytes(&swapped)?,
+    )?;
+    let err = check_event(
+        &f.root,
+        &read(&f)?,
+        &f.event.event_id,
+        CustodyAuditLimits::default(),
+        &|| false,
+    );
+    assert!(matches!(
+        err,
+        Err(CustodyReviewError::Audit(
+            CustodyAuditError::CatalogueInvalid
+        ))
+    ));
     Ok(())
 }
 

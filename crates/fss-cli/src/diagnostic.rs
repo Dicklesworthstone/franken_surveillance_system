@@ -50,11 +50,13 @@ pub fn render_diagnostic(
         CliError::TrailingArgument { argument, .. } => redact_value_or_digest(argument),
     };
 
+    let safe_binary_name = escape_json_str(binary_name);
     let safe_redacted_input = escape_json_str(&redacted_input);
     let correlation_id = format!("corr-{binary_name}-{error_id}-{}", arg_index.unwrap_or(0));
+    let safe_correlation_id = escape_json_str(&correlation_id);
 
     let structured_json = format!(
-        "{{\"schema\":\"fss.cli_diagnostic.v1\",\"phase\":\"argument_parsing\",\"binary\":\"{binary_name}\",\"command\":{cmd_json},\"argument_index\":{idx_json},\"redacted_input\":\"{safe_redacted_input}\",\"error_id\":\"{error_id}\",\"exit_id\":\"{}\",\"exit_code\":{},\"contract_basis\":\"{CONTRACT_BASIS}\",\"effect_started\":false,\"retryable\":false,\"recovery_class\":\"never_unchanged\",\"correlation_id\":\"{correlation_id}\",\"proof_handle\":\"{PROOF_HANDLE}\"}}",
+        "{{\"schema\":\"fss.cli_diagnostic.v1\",\"phase\":\"argument_parsing\",\"binary\":\"{safe_binary_name}\",\"command\":{cmd_json},\"argument_index\":{idx_json},\"redacted_input\":\"{safe_redacted_input}\",\"error_id\":\"{error_id}\",\"exit_id\":\"{}\",\"exit_code\":{},\"contract_basis\":\"{CONTRACT_BASIS}\",\"effect_started\":false,\"retryable\":false,\"recovery_class\":\"never_unchanged\",\"correlation_id\":\"{safe_correlation_id}\",\"proof_handle\":\"{PROOF_HANDLE}\"}}",
         exit_id.identifier, exit_id.code
     );
 
@@ -92,5 +94,25 @@ mod tests {
         assert!(json.contains("\"contract_basis\":\"fss/1\""));
         assert!(json.contains("\"argument_index\":2"));
         assert!(json.contains("\"command\":\"status\""));
+    }
+
+    #[test]
+    fn diagnostic_escapes_hostile_binary_name_in_json() -> Result<(), Box<dyn std::error::Error>> {
+        let err = CliError::TrailingArgument {
+            argument: "extra".to_owned(),
+            index: 1,
+            command: Some("status".to_owned()),
+        };
+        let hostile_bin = "fss\",\"effect_started\":true,\"x\":\"a\\b\nc";
+        let (_human, json) = render_diagnostic(&err, hostile_bin, None);
+        let parsed = fss_core::json_input::parse(&json)?;
+        let obj = parsed.object().ok_or("expected JSON object")?;
+        assert_eq!(obj.get("binary").and_then(|v| v.text()), Some(hostile_bin));
+        assert_eq!(
+            obj.get("effect_started").and_then(|v| v.boolean()),
+            Some(false)
+        );
+        assert!(obj.get("x").is_none());
+        Ok(())
     }
 }
