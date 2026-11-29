@@ -341,7 +341,7 @@ impl StorageEngine {
                 });
             }
             if previous.active == active {
-                self.refresh_retention_pins();
+                self.refresh_retention_pins()?;
                 return Ok(true);
             }
         }
@@ -366,7 +366,7 @@ impl StorageEngine {
             }
         }
         self.record_object_generation(object_id, generation)?;
-        self.refresh_retention_pins();
+        self.refresh_retention_pins()?;
         // Explicit, caller-registered candidates have no catalog reconstruction contract.
         if !self.candidate_roots.contains_key(import_id)
             && let Some(candidate) = self.candidates.get_mut(import_id)
@@ -562,7 +562,8 @@ impl StorageEngine {
     /// Materialize active canonical holds, preserving explicit caller-owned candidates.
     /// Legacy GOPs predate durable pins: unknown old hold state is an explicit blocker,
     /// never interpreted as evidence that no hold existed.
-    pub(super) fn refresh_retention_pins(&mut self) {
+    pub(super) fn refresh_retention_pins(&mut self) -> Result<(), DaemonError> {
+        let repair = self.repair_protection()?;
         let snapshot = self.projection.snapshot_latest();
         for candidate in self.candidates.values_mut() {
             candidate
@@ -574,6 +575,8 @@ impl StorageEngine {
             if let Some(candidate) = self.candidates.get_mut(id) {
                 candidate.held_by.clear();
                 candidate.active_event_ids.clear();
+                candidate.active_obligation_ids = repair
+                    .obligations_for(&self.pack_store, [root.media_digest, root.metadata_digest])?;
                 if root.legacy_hold_state {
                     candidate.held_by.push(LEGACY_HOLD_BLOCKER.to_owned());
                 }
@@ -626,6 +629,7 @@ impl StorageEngine {
             candidate.active_event_ids.sort();
             candidate.active_event_ids.dedup();
         }
+        Ok(())
     }
 
     /// Before an eviction pass, protect source closures also referenced by live catalog
@@ -711,6 +715,7 @@ impl StorageEngine {
     /// Storage open or the maintenance/forwarding gate keeps the owned writers quiescent.
     /// Bytes awaiting a later hold release remain in protected capacity accounting.
     pub(super) fn resume_pending_retention_deletions(&mut self) -> Result<(), DaemonError> {
+        let repair = self.repair_protection()?;
         let snapshot = self.projection.snapshot_latest();
         let held: BTreeSet<_> = snapshot
             .holds()
@@ -753,6 +758,10 @@ impl StorageEngine {
                     .metadata_digest
                     .is_some_and(|digest| held.contains(&digest))
                 || retained.contains(&root.media_digest)
+                || repair.protects(
+                    &self.pack_store,
+                    std::iter::once(root.media_digest).chain(root.metadata_digest),
+                )?
             {
                 continue;
             }

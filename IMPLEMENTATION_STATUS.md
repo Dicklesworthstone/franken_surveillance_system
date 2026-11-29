@@ -5,6 +5,38 @@
 **Current change qualification:** each dated section below states its exact verification boundary. Native passes for one component do not qualify other changes, and prior receipts do not qualify new bytes.
 **Release authority:** repository-owned local qualification (`scripts/qualify.sh`) and retained DSR receipts, not hosted CI
 
+## Repair obligations preserve source custody through retention — 2026-11-29
+
+Unresolved canonical storage diagnoses now protect their exact media or import-metadata
+closure from retention. Unattributed findings protect closures in the diagnosed pack;
+every diagnosed pack is excluded from fresh and resumed physical compaction. Healthy
+unrelated footage remains eligible for normal eviction. Existing camera quota and
+retention forecasts account for the actual obligation pins.
+
+Reopen reconstructs custody from the exact canonical diagnosis object, retained batch,
+obligation payload and typed witness. Site, object, operation and predicate bindings
+must agree. Projection aliases cannot authorize release. Pending, indeterminate, failed
+and cancelled repairs remain protected; only an explicitly verified resolution with
+a proof digest releases custody. A later clean scrub does not settle the diagnosis.
+Interrupted retirement replay checks these protections before creating an irreversible
+object tombstone.
+
+Recovery bounds identities, canonical proof work and metadata reads. Incomplete scrub
+publication fences retention across all publication waves; new forwarded diagnoses
+require verified reopen before the owner resumes retention. Cached typed scopes omit
+diagnostic prose, which remains in the immutable witness.
+
+**Verification boundary:** eight focused regressions were authored for exact-object
+and pack scope, shared packs, restart/rebuild, clean sweeps, terminal repair states,
+camera quota accounting, aliased authority, interrupted retirement and invalid witnesses.
+All 11 final changed Rust files passed parsing/formatting with pinned
+nightly-2026-08-31 rustfmt and their reconstructed bytes were checked with SHA-256.
+Native tests and type checking remain unverified: the resource-bounded daemon check
+stopped in unchanged proc-macro2 before project code when shared disk crossed its
+2 GiB floor. The host subsequently disconnected and returned with less than 400 MiB
+free, so no further build was started. This adds custody protection, not an automatic
+repair executor or a release-qualification claim.
+
 ## Native live tracking and isolated retained-frame probes — 2026-11-29
 
 The daemon now associates real detector outputs across frames using the existing

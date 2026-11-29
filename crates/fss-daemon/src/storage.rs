@@ -52,6 +52,7 @@ use crate::storage_types::{
 };
 use forward_requests::ForwardRequestStore;
 use gop::{PendingGopPublication, recover_unpublished_gops};
+use integrity::{RepairObligations, recover_repair_obligations};
 use retention::{
     RetainedRoot, RetentionIntent, RetiredRoot, recover_retained_roots, recover_retention_intents,
 };
@@ -80,6 +81,8 @@ pub struct StorageEngine {
     pending_deletions: Vec<RetiredRoot>,
     retention_intents: BTreeMap<ContentDigest, RetentionIntent>,
     retention_reopen_required: bool,
+    repair_obligations: RepairObligations,
+    integrity_reopen_required: bool,
     gop_buffers: BTreeMap<SensorId, Vec<Arc<CameraFrame>>>,
     gop_adapters: BTreeMap<SensorId, CameraAdapterKind>,
     pending_gop_publications: BTreeMap<SensorId, PendingGopPublication>,
@@ -183,6 +186,13 @@ impl StorageEngine {
         )?);
         recover_unpublished_gops(&pack_store, &canonical_objects, &projection, &ledger)?;
         let retention_intents = recover_retention_intents(&pack_store, &canonical_objects)?;
+        let repair_obligations = recover_repair_obligations(
+            &pack_store,
+            &ledger,
+            &canonical_objects,
+            &projection,
+            &manifest.site_id,
+        )?;
         let initial_gens: BTreeMap<ObjectId, u64> = canonical_objects
             .into_iter()
             .map(|(id, rev)| (id, rev.generation))
@@ -237,6 +247,8 @@ impl StorageEngine {
             pending_deletions,
             retention_intents,
             retention_reopen_required: false,
+            repair_obligations,
+            integrity_reopen_required: false,
             gop_buffers: BTreeMap::new(),
             gop_adapters: BTreeMap::new(),
             pending_gop_publications: BTreeMap::new(),
@@ -249,7 +261,7 @@ impl StorageEngine {
             next_chunk_seq: seed_seq,
             ingest_paused_reason: None,
         };
-        engine.refresh_retention_pins();
+        engine.refresh_retention_pins()?;
         engine.refresh_catalog_reference_pins()?;
         engine.resume_committed_retention_intents()?;
         engine.resume_pending_retention_deletions()?;
@@ -623,7 +635,7 @@ impl StorageEngine {
         for (id, generation) in hold_generations {
             self.record_object_generation(id, generation)?;
         }
-        self.refresh_retention_pins();
+        self.refresh_retention_pins()?;
         Ok(receipt_from_coalesced(committed))
     }
 
@@ -712,7 +724,7 @@ impl StorageEngine {
         self.last_scrub_status = scrub_status.clone();
 
         self.synchronize_retired_roots()?;
-        self.refresh_retention_pins();
+        self.refresh_retention_pins()?;
         self.resume_committed_retention_intents()?;
         self.resume_pending_retention_deletions()?;
         let candidates_vec = self.retention_plan_candidates_for_eviction()?;
@@ -760,7 +772,10 @@ impl StorageEngine {
             if self.should_seal_active_pack_for_reclaim()? {
                 let _ = self.pack_store.seal_active_pack()?;
             }
-            let resumed = self.pack_store.reclaim_superseded_packs(policy)?;
+            let protected_packs = self.repair_protection()?.pack_ids;
+            let resumed = self
+                .pack_store
+                .reclaim_superseded_packs_excluding(policy, &protected_packs)?;
             bytes_reclaimed = bytes_reclaimed.saturating_add(resumed.total_bytes_reclaimed);
             packs_compacted = packs_compacted.saturating_add(
                 resumed
@@ -773,7 +788,6 @@ impl StorageEngine {
         // after that commit, not the planner's pre-commit estimate.
         let current = self.retention_plan_candidates()?;
         let pinned_bytes = self.assess_retention_pressure(&current);
-
 
         Ok(MaintenanceTickReport {
             pressure: self.pressure,
@@ -893,7 +907,7 @@ impl StorageEngine {
         // Import metadata remains canonical history rather than a deleting digest, but
         // a new reference to it still pins its source media closure. Recheck those pins
         // while publication is fenced; this path only reads the catalog.
-        self.refresh_retention_pins();
+        self.refresh_retention_pins()?;
         self.refresh_catalog_reference_pins()?;
         if batch.tombstones.iter().any(|tomb| {
             self.candidates
@@ -931,7 +945,10 @@ impl StorageEngine {
             // avoiding tiny-pack header fragmentation during normal ring wraparound.
             let _ = self.pack_store.seal_active_pack()?;
         }
-        let compact = self.pack_store.compact_sealed_packs(&proof, policy)?;
+        let protected_packs = self.repair_protection()?.pack_ids;
+        let compact =
+            self.pack_store
+                .compact_sealed_packs_excluding(&proof, policy, &protected_packs)?;
         Ok((
             evicted,
             compact.total_bytes_reclaimed,

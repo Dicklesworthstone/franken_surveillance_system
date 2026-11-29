@@ -361,7 +361,7 @@ impl PackStore {
     ) -> Result<CompactionPassReport, PackError> {
         let policy = policy.validate()?;
         proof.verify()?;
-        self.compact_sealed_packs_internal(Some(proof), policy)
+        self.compact_sealed_packs_internal(Some(proof), policy, &BTreeSet::new())
     }
 
     /// Reclaims any sealed packfiles whose objects are already durably tombstoned or superseded by
@@ -371,19 +371,47 @@ impl PackStore {
         policy: CompactionPolicy,
     ) -> Result<CompactionPassReport, PackError> {
         let policy = policy.validate()?;
-        self.compact_sealed_packs_internal(None, policy)
+        self.compact_sealed_packs_internal(None, policy, &BTreeSet::new())
+    }
+
+    /// Compacts eligible packs while preserving exact packs under unresolved repair custody.
+    /// The authority owner supplies this set from canonical diagnosis witnesses. Skipped
+    /// packs are not opened or rewritten; other packs retain the usual tombstone checks.
+    pub fn compact_sealed_packs_excluding(
+        &self,
+        proof: &TombstoneCommitProof,
+        policy: CompactionPolicy,
+        protected_packs: &BTreeSet<PackId>,
+    ) -> Result<CompactionPassReport, PackError> {
+        let policy = policy.validate()?;
+        proof.verify()?;
+        self.compact_sealed_packs_internal(Some(proof), policy, protected_packs)
+    }
+
+    /// Resumes authorized reclamation while preserving packs whose repair remains unresolved.
+    pub fn reclaim_superseded_packs_excluding(
+        &self,
+        policy: CompactionPolicy,
+        protected_packs: &BTreeSet<PackId>,
+    ) -> Result<CompactionPassReport, PackError> {
+        let policy = policy.validate()?;
+        self.compact_sealed_packs_internal(None, policy, protected_packs)
     }
 
     fn compact_sealed_packs_internal(
         &self,
         proof: Option<&TombstoneCommitProof>,
         policy: CompactionPolicy,
+        protected_packs: &BTreeSet<PackId>,
     ) -> Result<CompactionPassReport, PackError> {
         let sealed = self.sealed_pack_ids()?;
         let mut report = CompactionPassReport::default();
         let mut compacted_count = 0_usize;
 
         for pack_id in sealed {
+            if protected_packs.contains(&pack_id) {
+                continue;
+            }
             if let Some(limit) = policy.max_packs_per_pass
                 && compacted_count >= limit
             {

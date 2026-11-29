@@ -21,6 +21,9 @@ use fss_runtime::authority::AuthorityCx;
 use super::StorageEngine;
 use crate::error::DaemonError;
 
+mod custody;
+pub(super) use custody::{RepairObligations, recover_repair_obligations};
+
 const FINDING_ID_DOMAIN: &str = "fss.storage_integrity_finding_id.v1";
 const FINDING_WITNESS_DOMAIN: &str = "fss.storage_integrity_finding.v1";
 // Bound each root-last publication even when a pass diagnoses two defects per record.
@@ -39,6 +42,13 @@ impl StorageEngine {
         cx: &AuthorityCx,
         tree: &RegionTree,
     ) -> Result<usize, DaemonError> {
+        if self.integrity_reopen_required {
+            return Err(DaemonError::InvalidConfig {
+                detail:
+                    "repair custody publication is indeterminate; reopen storage before retrying"
+                        .to_owned(),
+            });
+        }
         report.verify_digest()?;
         if !report.requires_obligation {
             return Ok(0);
@@ -49,11 +59,16 @@ impl StorageEngine {
             });
         }
 
+        // Keep retention fenced until every finding in this observation has been handled.
+        // An error between bounded publication waves must not permit a later clean sweep
+        // to forget an unrecorded suffix in this running owner.
+        self.integrity_reopen_required = true;
         let snapshot = self.projection.snapshot_latest();
         let mut seen = BTreeSet::new();
         let mut objects = Vec::new();
         let mut deltas = Vec::new();
         let mut generations = Vec::new();
+        let mut bindings = Vec::new();
         let max_findings = MAX_FINDINGS_PER_PROPOSAL
             .min(DEFAULT_MAX_DELTAS_PER_BATCH)
             .min(DEFAULT_MAX_OBJECTS_PER_BATCH / 2);
@@ -90,8 +105,16 @@ impl StorageEngine {
                         .to_owned(),
                 });
             }
+            if self.repair_obligations.len().saturating_add(bindings.len())
+                >= custody::MAX_REPAIR_BINDINGS
+            {
+                return Err(DaemonError::InvalidConfig {
+                    detail: "repair custody inventory exceeds its bounded recovery capacity"
+                        .to_owned(),
+                });
+            }
             let payload = ProjectionRecordPayload::Obligation(ObligationPayload {
-                obligation_id,
+                obligation_id: obligation_id.clone(),
                 operation_id: operation_id.clone(),
                 terminal_predicate,
                 state: ObligationState::Pending,
@@ -127,6 +150,7 @@ impl StorageEngine {
                 operation_id: Some(operation_id),
             });
             generations.push((object_id, new_generation));
+            bindings.push((obligation_id, finding.clone()));
             if deltas.len() >= max_findings {
                 published += self.publish_scrub_obligation_batch(
                     report.report_digest,
@@ -134,6 +158,7 @@ impl StorageEngine {
                     &mut objects,
                     &mut deltas,
                     &mut generations,
+                    &mut bindings,
                     cx,
                     tree,
                 )?;
@@ -147,21 +172,24 @@ impl StorageEngine {
                 &mut objects,
                 &mut deltas,
                 &mut generations,
+                &mut bindings,
                 cx,
                 tree,
             )?;
         }
+        self.integrity_reopen_required = false;
         Ok(published)
     }
 
     #[allow(clippy::too_many_arguments)]
     fn publish_scrub_obligation_batch(
-        &self,
+        &mut self,
         request_digest: ContentDigest,
         seq: u64,
         objects: &mut Vec<OwnedPackObject>,
         deltas: &mut Vec<EvidenceDelta>,
         generations: &mut Vec<(ObjectId, u64)>,
+        bindings: &mut Vec<(ObligationId, ScrubFinding)>,
         cx: &AuthorityCx,
         tree: &RegionTree,
     ) -> Result<usize, DaemonError> {
@@ -169,7 +197,9 @@ impl StorageEngine {
         if count == 0 {
             return Ok(0);
         }
-        self.combiner.submit_with_authority(
+        // A failure can follow a durable append. Reopen before trusting a partial cache.
+        self.integrity_reopen_required = true;
+        let receipt = self.combiner.submit_with_authority(
             cx,
             tree,
             CommitProposal {
@@ -180,6 +210,22 @@ impl StorageEngine {
                 batch_id_prefix: format!("storage-integrity-{seq}"),
             },
         )?;
+        self.repair_obligations
+            .extend(
+                std::mem::take(bindings)
+                    .into_iter()
+                    .map(|(id, mut finding)| {
+                        // Diagnostic prose stays in the immutable witness, not the bounded scope cache.
+                        finding.detail = String::new();
+                        (
+                            id,
+                            custody::RepairBinding {
+                                finding,
+                                committed_sequence: receipt.commit_sequence,
+                            },
+                        )
+                    }),
+            );
         for (object_id, generation) in std::mem::take(generations) {
             self.record_object_generation(object_id, generation)?;
         }

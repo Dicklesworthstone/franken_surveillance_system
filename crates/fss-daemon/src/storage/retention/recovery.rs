@@ -423,6 +423,7 @@ impl StorageEngine {
                 "retention commit outcome is indeterminate; reopen storage and replay canonical history before further retention".to_owned(),
             ).into());
         }
+        let repair = self.repair_protection()?;
         let snapshot = self.projection.snapshot_latest();
         let held: BTreeSet<_> = snapshot
             .holds()
@@ -459,6 +460,15 @@ impl StorageEngine {
             }
             if snapshot.get_footage_import(&intent.source).is_some()
                 || held.contains(&intent.source)
+                || repair.protects(
+                    &self.pack_store,
+                    std::iter::once(intent.source).chain(
+                        intent
+                            .roots
+                            .iter()
+                            .filter_map(|root| root.record.metadata_digest),
+                    ),
+                )?
                 || intent.roots.iter().any(|root| {
                     root.record
                         .metadata_digest

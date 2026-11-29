@@ -839,7 +839,7 @@ fn metadata_hold_protects_source_after_canonical_retirement() -> TestResult {
         deltas: vec![delta],
         batch_id_prefix: "metadata-release".to_owned(),
     })?;
-    reopened.refresh_retention_pins();
+    reopened.refresh_retention_pins()?;
     reopened.resume_committed_retention_intents()?;
     assert_eq!(
         reopened
@@ -966,7 +966,7 @@ fn grouped_metadata_blocker_cannot_be_bypassed_by_legacy_root_cleanup() -> TestR
                     batch_id_prefix: "group-release".to_owned(),
                 })?;
             }
-            reopened.refresh_retention_pins();
+            reopened.refresh_retention_pins()?;
             reopened.resume_committed_retention_intents()?;
             assert_eq!(
                 reopened

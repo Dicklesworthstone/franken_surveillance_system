@@ -18,6 +18,8 @@ use fss_reference::agent_orient::projection_bridge::PROJECTION_SUBDIR;
 use super::{finding_identity, finding_witness};
 use crate::{DaemonError, DaemonRegionTree, SiteManifest, StorageEngine};
 
+mod custody;
+
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 struct TestDirectory(PathBuf);
@@ -257,7 +259,7 @@ fn failed_scrub_debt_is_durable_deduplicated_and_never_cleared_by_clean_coverage
 }
 
 #[test]
-fn missing_pack_failure_persists_debt_before_reclamation_returns_an_error() -> TestResult {
+fn missing_pack_failure_persists_debt_and_excludes_its_pack_from_reclamation() -> TestResult {
     let (_directory, manifest, regions, mut storage) = fixture("missing")?;
     let (path, _, _) = sealed_raw_pack(&storage)?;
     let pack_id = PackId::parse_file_name(
@@ -268,18 +270,13 @@ fn missing_pack_failure_persists_debt_before_reclamation_returns_an_error() -> T
     )
     .ok_or("invalid pack name")?;
     fs::remove_file(path)?;
-    // Reclamation cannot read this missing pack. The earlier bounded scrub must still
-    // durably record its diagnosis and expose Failed before that maintenance error returns.
-    assert!(
-        storage
-            .run_maintenance_tick(
-                regions.storage_pack_cx(),
-                regions.region_tree(),
-                TimestampNs(1),
-                true,
-            )
-            .is_err()
-    );
+    // Keep the diagnosis durable and skip this missing pack while reclaiming other packs.
+    storage.run_maintenance_tick(
+        regions.storage_pack_cx(),
+        regions.region_tree(),
+        TimestampNs(1),
+        true,
+    )?;
     let missing = ScrubFinding {
         pack_id,
         digest: None,
@@ -386,6 +383,7 @@ fn obligation_publication_failure_propagates_and_replaces_an_old_completed_ipc_s
         Err(DaemonError::Combiner(CombinerError::Shutdown)),
     ));
     assert_eq!(storage.head_snapshot()?.commit_sequence, before);
+    assert!(storage.refresh_retention_pins().is_err());
     assert!(matches!(
         storage.head_snapshot()?.scrub_status,
         ActiveScrubStatus::Failed { .. },
