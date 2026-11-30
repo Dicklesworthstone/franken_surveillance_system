@@ -11,8 +11,9 @@ use fss_core::{
     AgentQueryPlan, AgentView, BudgetQuantitiesSpec, BudgetVector, ContinuationCursor,
     ContinuationEntry, ContinuationPage, ContinuationScope, ContinuationStream,
     ContinuationStreamPublishParams, EnvelopeCoverage, EnvelopeEpistemic, EnvelopeProposition,
-    EventId, EventKind, EventState, EvidenceEdgeRelation, KnowledgeState, MissionId, QueryCompletenessRequested, QueryInterpretation, QueryReadReceipt,
-    SessionId, TimestampNs, admit_query_read, reference_contract_basis,
+    EventId, EventKind, EventState, EvidenceEdgeRelation, KnowledgeState, MissionId,
+    QueryCompletenessRequested, QueryInterpretation, QueryReadReceipt, SessionId, TimestampNs,
+    admit_query_read, reference_contract_basis,
 };
 
 /// Maximum explicit current-revision evidence links returned for one capsule page.
@@ -33,25 +34,40 @@ struct AnalysisLink {
     relation: EvidenceEdgeRelation,
 }
 
-fn page_analysis(
-    events: &[RetainedEvent],
-    rows: &[FootageQueryRow],
-) -> Result<Vec<AnalysisLink>, FootageQueryError> {
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum PageAnalysis {
+    Complete(Vec<AnalysisLink>),
+    OverBudget,
+}
+
+impl PageAnalysis {
+    fn complete_links(&self) -> Option<&[AnalysisLink]> {
+        match self {
+            Self::Complete(links) => Some(links),
+            Self::OverBudget => None,
+        }
+    }
+}
+
+fn page_analysis(events: &[RetainedEvent], rows: &[FootageQueryRow]) -> PageAnalysis {
     let capsules: BTreeSet<_> = rows.iter().map(|row| row.capsule_digest).collect();
     let mut links = Vec::new();
     if capsules.is_empty() {
-        return Ok(links);
+        return PageAnalysis::Complete(links);
     }
     // Snapshot events are ordered by event ID. Preserve canonical evidence-edge order
     // within each latest revision, including contradicting and derived-from relations.
     for retained in events {
         let event = &retained.event;
         for (edge_index, edge) in event.evidence.iter().enumerate() {
-            let Some(capsule) = edge.capsule_digest.filter(|digest| capsules.contains(digest)) else {
+            let Some(capsule) = edge
+                .capsule_digest
+                .filter(|digest| capsules.contains(digest))
+            else {
                 continue;
             };
             if links.len() == MAX_ANALYSIS_LINKS {
-                return Err(FootageQueryError::OverBudget);
+                return PageAnalysis::OverBudget;
             }
             links.push(AnalysisLink {
                 capsule,
@@ -67,14 +83,14 @@ fn page_analysis(
             });
         }
     }
-    Ok(links)
+    PageAnalysis::Complete(links)
 }
 
 /// One exact verified page with the native read receipt and complete-index selection witness.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeploymentFootageQuery {
     filter: FootageQueryFilter,
-    analysis: Vec<AnalysisLink>,
+    analysis: PageAnalysis,
     /// Full verified metadata snapshot at the query's committed head.
     pub snapshot: DeploymentSnapshot,
     /// Native AOP-005 compiled metadata query plan.
@@ -157,17 +173,30 @@ impl DeploymentFootageQuery {
                 });
             }
         }
+        let links = self.analysis.complete_links();
+        let (state, statement) = match links {
+            Some(links) => (
+                KnowledgeState::Known,
+                format!(
+                    "{} evidence edges in the latest committed event revisions explicitly name a capsule on this page. Other forms of analysis and older revisions are outside this lookup. An unlinked capsule may still have been analyzed.",
+                    links.len()
+                ),
+            ),
+            None => (
+                KnowledgeState::Unknown,
+                format!(
+                    "analysis_links_over_budget: more than {MAX_ANALYSIS_LINKS} current event evidence edges explicitly name capsules on this page. The complete link projection was withheld. Supporting, contradicting and other relations and the exact total remain undisclosed."
+                ),
+            ),
+        };
         propositions.push(EnvelopeProposition {
             id: "claim:footage:analysis-index".to_owned(),
-            statement: format!(
-                "{} evidence edges in the latest committed event revisions explicitly name a capsule on this page. Other forms of analysis and older revisions are outside this lookup. An unlinked capsule may still have been analyzed.",
-                self.analysis.len()
-            ),
-            state: KnowledgeState::Known,
+            statement,
+            state,
             provenance: "derived".to_owned(),
             evidence: vec![self.decision_digest.to_text()],
         });
-        for link in &self.analysis {
+        for link in links.unwrap_or_default() {
             propositions.push(EnvelopeProposition {
                 id: format!("claim:footage:analysis:{}:{}", hex(link.revision_digest), link.edge_index),
                 statement: format!(
@@ -205,14 +234,36 @@ impl DeploymentFootageQuery {
     /// Index completeness is separate from payload availability and physical observability.
     pub fn coverage(&self) -> EnvelopeCoverage {
         let remaining = self.remaining_capsules();
+        let mut omission_reasons = Vec::new();
+        if remaining > 0 {
+            omission_reasons.push(
+                "remaining matching metadata is available through the exact continuation"
+                    .to_owned(),
+            );
+        }
+        let analysis_observed = if matches!(self.analysis, PageAnalysis::OverBudget) {
+            omission_reasons.push("analysis_links_over_budget: the entire link projection was withheld; omitted_count and the continuation count only matching capsule rows, and the omitted link count is unknown".to_owned());
+            "latest committed event revision evidence searched until the page exceeded its link limit"
+        } else {
+            "complete latest committed event revision links explicitly naming capsules on this page"
+        };
         EnvelopeCoverage {
-            authorized_domain:vec!["local committed file, HTTP MJPEG, RTSP JPEG, AVC/HEVC recording, catalog, catalog-page, gap-preserving, whole-replay and TUTK live-acquisition import capsule metadata".to_owned()],
-            observed_domain:vec!["verified metadata of complete, non-deleted imports from the admitted adapters at the exact committed head".to_owned()],
-            not_observable_domain:vec!["live unsealed streams, other adapters outside the admitted set, incomplete or deleted imports".to_owned(),
-                "adapter-origin reconstruction, original packet/wire validity, source payload availability/content, trusted UTC, physical activity, continuous coverage and absence".to_owned()],
-            omitted_count:remaining as u64,
-            omission_reasons:if remaining==0 {Vec::new()} else {vec!["remaining matching metadata is available through the exact continuation".to_owned()]},
-            stop_reason:if remaining==0 {"committed_index_exhausted"} else {"page_limit"}.to_owned(),
+            authorized_domain: vec![
+                "local committed file, HTTP MJPEG, RTSP JPEG, AVC/HEVC recording, catalog, catalog-page, gap-preserving, whole-replay and TUTK live-acquisition import capsule metadata".to_owned(),
+                "local latest committed event revision metadata directly referencing a returned capsule".to_owned(),
+            ],
+            observed_domain: vec![
+                "verified metadata of complete, non-deleted imports from the admitted adapters at the exact committed head".to_owned(),
+                analysis_observed.to_owned(),
+            ],
+            not_observable_domain: vec![
+                "live unsealed streams, other adapters outside the admitted set, incomplete or deleted imports".to_owned(),
+                "adapter-origin reconstruction, original packet/wire validity, source payload availability/content, trusted UTC, physical activity, continuous coverage and absence".to_owned(),
+                "analysis outside latest committed event revisions with explicit capsule references".to_owned(),
+            ],
+            omitted_count: remaining as u64,
+            omission_reasons,
+            stop_reason: if remaining == 0 { "committed_index_exhausted" } else { "page_limit" }.to_owned(),
         }
     }
 }
@@ -421,8 +472,8 @@ pub(super) fn compile(
     e.digest(cursor.cursor_digest);
     let request_digest = ContentDigest::sha256(&e.finish());
     let mut e = CanonicalEncoder::new();
-    let analysis = page_analysis(&snapshot.events, &rows)?;
-    e.text("fss.agent_footage.decision.v2");
+    let analysis = page_analysis(&snapshot.events, &rows);
+    e.text("fss.agent_footage.decision.v3");
     e.digest(request_digest);
     e.digest(selection_witness);
     e.digest(admission.receipt_digest());
@@ -430,11 +481,15 @@ pub(super) fn compile(
     for row in &rows {
         e.digest(row.row_digest());
     }
-    e.u64(analysis.len() as u64);
-    for link in &analysis {
-        e.digest(link.event_root);
-        e.digest(link.revision_digest);
-        e.u64(link.edge_index as u64);
+    let complete_links = analysis.complete_links();
+    e.bool(complete_links.is_some());
+    if let Some(links) = complete_links {
+        e.u64(links.len() as u64);
+        for link in links {
+            e.digest(link.event_root);
+            e.digest(link.revision_digest);
+            e.u64(link.edge_index as u64);
+        }
     }
     e.bool(page.next_cursor.is_some());
     if let Some(next) = &page.next_cursor {

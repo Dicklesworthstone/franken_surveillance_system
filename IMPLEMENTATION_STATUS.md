@@ -11,8 +11,10 @@ Live corroboration holds observations that share a source digest. Bidirectional 
 capture intervals to establish direction, and homography matches use a stable observation
 order. A simultaneous point sample cannot establish direction in a two-way corridor.
 The retained footage query now identifies current event revisions that explicitly cite a
-capsule on the returned page, including the relation of each evidence edge. It admits up to
-64 such links per page. Retained raw-media admission requires the reserved privacy object
+capsule on the returned page, including the relation of each evidence edge. On a page with
+more than 64 links, the response marks the entire link list unknown and retains the footage
+handles and their continuation. The decision digest binds whether the list was complete.
+Retained raw-media admission requires the reserved privacy object
 to have a valid authority-plane generation history in ledger order.
 
 A requested storage scrub now retains its operation across budgeted maintenance ticks until
@@ -20,9 +22,17 @@ the sweep finishes or observes an empty inventory. Later requests wait for a fre
 Interrupted owners remain identifiable for reconciliation. The receipt distinguishes a clean
 complete inventory from drift, an empty inventory and verification failures.
 
-Regression cases accompany all five changes. An independent interval calculation checked
-59,584 timing and order combinations. Native Rust execution for these changes remains
-unverified after the build host disconnected.
+On pinned nightly-2026-08-31, nine live-corroboration module tests and seven contract tests
+passed in a component build using the actual matching implementation. An independent interval
+calculation checked 59,584 timing and order combinations. Six isolated mask-history tests
+passed against real evidence batches. Two native footage-query tests ran the production
+result module with an in-memory snapshot, including the 64/65-link boundary. Five scrub
+ownership tests passed with simulated storage reports and journal failures.
+
+The locked daemon type check stopped in the unchanged Asupersync 0.5.0 dependency with
+SIGKILL. The component checks do not qualify daemon restart, deployment I/O or the full
+CLI path. The repository-wide manifest audit also reports existing discrepancies outside
+these changes.
 
 ## Canonical privacy authority reaches live daemon perception — 2026-11-29
 

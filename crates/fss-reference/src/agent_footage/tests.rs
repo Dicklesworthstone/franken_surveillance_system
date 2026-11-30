@@ -166,8 +166,8 @@ fn paged_read_is_deterministic_exact_and_never_writes_or_claims_payload_availabi
 #[test]
 fn footage_pages_link_only_explicit_capsule_edges_from_committed_analysis() -> TestResult {
     use fss_core::{
-        DecisionPath, EventEvidence, EventHypothesis, EventId, EventKind, EventState, EvidenceClass,
-        EvidenceEdgeRelation, ProbabilityInterval,
+        DecisionPath, EventEvidence, EventHypothesis, EventId, EventKind, EventState,
+        EvidenceClass, EvidenceEdgeRelation, ProbabilityInterval,
     };
 
     let (root, _) = fixture("analysis-links")?;
@@ -216,33 +216,104 @@ fn footage_pages_link_only_explicit_capsule_edges_from_committed_analysis() -> T
     let context = cx(&root)?;
     let mut deployment = ReferenceDeployment::open(&root, SITE, &context)?;
     deployment.publish_event(
-        &crate::ReferencePolicyDecision { event, action: crate::ReferencePolicyAction::Hold },
+        &crate::ReferencePolicyDecision {
+            event,
+            action: crate::ReferencePolicyAction::Hold,
+        },
         &context,
     )?;
     drop(deployment);
     let result = query(&root, &req)?;
     let epistemic = result.epistemic();
-    let links: Vec<_> = epistemic.propositions.iter()
-        .filter(|p| p.id.starts_with("claim:footage:analysis:")).collect();
+    let links: Vec<_> = epistemic
+        .propositions
+        .iter()
+        .filter(|p| p.id.starts_with("claim:footage:analysis:"))
+        .collect();
     assert_eq!(links.len(), 1);
-    assert!(links[0].statement.contains("event_id=event:footage:analysis"));
+    assert!(
+        links[0]
+            .statement
+            .contains("event_id=event:footage:analysis")
+    );
     assert!(links[0].statement.contains("relation=contradicts"));
     assert!(links[0].evidence.contains(&row.capsule_digest.to_text()));
-    req.continuation = Some(result.page.next_cursor.as_ref().ok_or("second page")?.token().to_owned());
-    assert!(!query(&root, &req)?.epistemic().propositions.iter()
-        .any(|p| p.id.starts_with("claim:footage:analysis:")));
+    req.continuation = Some(
+        result
+            .page
+            .next_cursor
+            .as_ref()
+            .ok_or("second page")?
+            .token()
+            .to_owned(),
+    );
+    assert!(
+        !query(&root, &req)?
+            .epistemic()
+            .propositions
+            .iter()
+            .any(|p| p.id.starts_with("claim:footage:analysis:"))
+    );
 
-    // Refuse rather than discard excess evidence edges, even for a single capsule.
-    let retained = result.snapshot.events.first().ok_or("retained event")?.clone();
-    let mut crowded = retained;
-    crowded.event.evidence = vec![crowded.event.evidence[0].clone(); super::result::MAX_ANALYSIS_LINKS + 1];
+    // The optional analysis projection may overflow on one capsule. Supplying a prefix
+    // could hide a contradiction. Keep the verified footage handle and withhold all links.
+    let retained = result
+        .snapshot
+        .events
+        .first()
+        .ok_or("retained event")?
+        .clone();
     let mut snapshot = result.snapshot.clone();
+    let mut crowded = retained;
+    let edge = crowded.event.evidence[0].clone();
+    crowded.event.evidence = (0..=super::result::MAX_ANALYSIS_LINKS)
+        .map(|index| EventEvidence {
+            digest: ContentDigest::sha256(&index.to_le_bytes()),
+            ..edge.clone()
+        })
+        .collect();
     snapshot.events = vec![crowded];
     req.continuation = None;
-    assert!(matches!(
-        super::result::compile(snapshot, &req, &FootageQueryLimits::default(), result.rows, 0),
-        Err(FootageQueryError::OverBudget)
-    ));
+    let overflow = super::result::compile(
+        snapshot.clone(),
+        &req,
+        &FootageQueryLimits::default(),
+        result.rows.clone(),
+        0,
+    )?;
+    assert_eq!(overflow.rows, result.rows);
+    let facts = overflow.epistemic();
+    assert!(
+        !facts
+            .propositions
+            .iter()
+            .any(|p| p.id.starts_with("claim:footage:analysis:"))
+    );
+    assert!(
+        facts
+            .propositions
+            .iter()
+            .any(|p| p.id == "claim:footage:analysis-index"
+                && p.state == fss_core::KnowledgeState::Unknown
+                && p.statement.contains("analysis_links_over_budget"))
+    );
+    assert!(
+        overflow
+            .coverage()
+            .omission_reasons
+            .iter()
+            .any(|r| r.contains("analysis_links_over_budget"))
+    );
+    assert_eq!(overflow.coverage().omitted_count, 0);
+    snapshot.events.clear();
+    let empty = super::result::compile(
+        snapshot,
+        &req,
+        &FootageQueryLimits::default(),
+        result.rows,
+        0,
+    )?;
+    assert_ne!(overflow.decision_digest, empty.decision_digest);
     Ok(())
 }
 
