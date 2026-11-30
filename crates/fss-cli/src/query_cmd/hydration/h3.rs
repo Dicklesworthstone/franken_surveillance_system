@@ -289,9 +289,7 @@ pub fn hydrate_h3(
                             retained.manifest().segment_spans.len()
                         )));
                     }
-                    let capsule = retained_source_capsule(&owner, retained, seg_index).map_err(|err| {
-                        HydrationError::CustodyFailure(format!("capsule read refused: {err}"))
-                    })?;
+                    let capsule = retained_source_capsule(&owner, retained, seg_index).map_err(native_h3_error)?;
                     let capsule_digest = ContentDigest::sha256(
                         &capsule.try_canonical_bytes().map_err(|_| {
                             HydrationError::CustodyFailure("capsule encoding failed".into())

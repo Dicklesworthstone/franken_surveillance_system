@@ -186,6 +186,13 @@ pub trait RetainedSource: sealed::Sealed {
     ) -> Result<Vec<u8>, FileIngestError>;
     /// Refuse deleted, tombstoned or unverifiable source custody.
     fn check_object_available(&self, digest: ContentDigest) -> Result<(), FileIngestError>;
+    /// Admit logical media members and their physical backing against current deletion authority.
+    /// A verified byte cache never supplies this authority.
+    fn check_file_media_members(
+        &self,
+        digests: &mut dyn Iterator<Item = ContentDigest>,
+    ) -> Result<(), FileIngestError>;
+
     /// Verify one exact current publication record, including its child count.
     fn check_publication(
         &self,
@@ -243,8 +250,23 @@ impl RetainedSource for ReferenceDeployment {
     }
 
     fn check_object_available(&self, digest: ContentDigest) -> Result<(), FileIngestError> {
-        if self.publisher().tombstones().any(|held| *held == digest) {
+        if self.publisher().is_tombstoned(digest) {
             return Err(corrupt("retained object is tombstoned"));
+        }
+        Ok(())
+    }
+
+    fn check_file_media_members(
+        &self,
+        digests: &mut dyn Iterator<Item = ContentDigest>,
+    ) -> Result<(), FileIngestError> {
+        let deletions = crate::ingest::retained::file_deletion_index(self)?;
+        for digest in digests {
+            if self.publisher().is_tombstoned(digest)
+                || deletions.as_ref().is_some_and(|index| index.object(digest).is_some())
+            {
+                return Err(FileIngestError::DeletedMediaMember { digest });
+            }
         }
         Ok(())
     }
@@ -585,6 +607,20 @@ impl RetainedSource for ImmutableRetainedSource<'_> {
         })?;
         self.objects.borrow_mut().insert(digest, bytes.len());
         Ok(bytes)
+    }
+
+    fn check_file_media_members(
+        &self,
+        digests: &mut dyn Iterator<Item = ContentDigest>,
+    ) -> Result<(), FileIngestError> {
+        for digest in digests {
+            if self.snapshot.deletions.object(digest).is_some() {
+                self.budget.fail();
+                return Err(FileIngestError::DeletedMediaMember { digest });
+            }
+            self.check_object_available(digest)?;
+        }
+        Ok(())
     }
 
     fn check_object_available(&self, digest: ContentDigest) -> Result<(), FileIngestError> {

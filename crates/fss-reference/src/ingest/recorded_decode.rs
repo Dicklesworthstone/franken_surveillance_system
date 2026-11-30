@@ -675,9 +675,12 @@ pub(crate) fn source_capsule(
                 .map(|delta| (*batch, delta))
         })
         .ok_or(RecordedDecodeError::InvalidReceipt)?;
-    if !batch.children.contains(&delta.payload_digest) {
+    if !batch.children.contains(&delta.payload_digest)
+        || super::retained::current_file_capsule(deployment, span)? != delta.payload_digest
+    {
         return Err(RecordedDecodeError::InvalidReceipt);
     }
+    deployment.check_file_media_members(&mut [delta.payload_digest, span.segment_sha256].into_iter())?;
     let bytes =
         deployment.read_object_bounded(delta.payload_digest, MAX_RECORDED_DECODE_RECEIPT_BYTES)?;
     if bytes.len() > MAX_RECORDED_DECODE_RECEIPT_BYTES

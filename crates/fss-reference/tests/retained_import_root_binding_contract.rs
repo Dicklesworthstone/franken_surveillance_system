@@ -7,12 +7,13 @@ mod support;
 use std::fs;
 
 use fss_core::{
-    BatchId, CaptureInterval, ContentDigest, EvidenceDelta, ObjectId, Plane, TimestampNs,
+    BatchId, CaptureInterval, ContentDigest, EvidenceDelta, Generation, ObjectId, Plane, TimestampNs, TombstoneReason, TombstoneRecord,
 };
 use fss_object::ObjectManifest;
 use fss_publication::SlotName;
 use fss_reference::ingest::{
     FileImportManifest, FileIngestAdapter, FileIngestError, RetainedFileImport, RetainedReadLimits,
+    VerifiedChunkCache,
 };
 use fss_reference::{ReferenceDeployment, ReplayCx};
 use support::{TestResult, cx, directory, object_file, request, snapshot};
@@ -277,5 +278,88 @@ fn staged_roots_and_retroactive_publication_do_not_validate_completion() -> Test
         if detail.contains("root reachability must precede its consumer"))
     );
     assert_eq!(snapshot(&root)?, before);
+    Ok(())
+}
+
+#[test]
+fn a_warm_shared_chunk_cannot_return_a_deleted_logical_member() -> TestResult {
+    let root = directory("retained-deleted-member")?;
+    let context = cx("retained-deleted-member")?;
+    let mut deployment = ReferenceDeployment::open(&root, "site:retained-member", &context)?;
+    let receipt = FileIngestAdapter::ingest(request()?, &context, &mut deployment)?;
+    let limits = RetainedReadLimits::default();
+    let retained = RetainedFileImport::open(&deployment, receipt.import_identity, limits, &context)?;
+    let mut cache = VerifiedChunkCache::default();
+    let original = retained.read_segment_cached(&deployment, 0, limits, &context, &mut cache)?;
+    let member = ContentDigest::sha256(&original);
+    assert!(!retained.manifest().ordered_chunks.contains(&member));
+    let other = retained.manifest().segment_spans.iter()
+        .find(|s| s.segment_sha256 != member).ok_or("a distinct sibling is required")?.segment_index;
+    let sibling = retained.read_segment_cached(&deployment, other, limits, &context, &mut cache)?;
+    let readonly = fss_reference::retained_source::ImmutableRetainedSource::open(
+        &root,
+        fss_reference::retained_source::ImmutableRetainedReadLimits {
+            snapshot: fss_reference::agent_orient::OrientLimits::default(),
+            max_read_bytes: 64 * 1024 * 1024,
+            max_read_objects: 16_384,
+        },
+        &context,
+    )?;
+    let immutable = RetainedFileImport::open(&readonly, receipt.import_identity, limits, &context)?;
+    let mut readonly_cache = VerifiedChunkCache::default();
+    assert_eq!(immutable.read_segment_cached(&readonly, 0, limits, &context, &mut readonly_cache)?, original);
+    let witness = deployment.publisher_mut().stage_object(b"approved test member deletion")?;
+    let record = TombstoneRecord::new(
+        ObjectId::parse("object:test:deleted-media-member")?, Generation(2), Generation(1),
+        TombstoneReason::Deleted, Some(witness), member,
+    )?;
+    deployment.publisher_mut().record_tombstone(record)?;
+    assert!(immutable.read_segment_cached(&readonly, 0, limits, &context, &mut readonly_cache).is_err());
+    for error in [
+        retained.read_segment_cached(&deployment, 0, limits, &context, &mut cache).unwrap_err(),
+        retained.read_segment(&deployment, 0, limits, &context).unwrap_err(),
+        retained.verify_source(&deployment, limits, &context).unwrap_err(),
+    ] {
+        assert_eq!(error.stable_id(), Some("ERR-EVIDENCE-DELETED-001"));
+    }
+    assert_eq!(retained.read_segment_cached(&deployment, other, limits, &context, &mut cache)?, sibling);
+    Ok(())
+}
+
+#[test]
+fn superseded_source_capsule_refuses_a_warmed_frame_without_invalidating_its_sibling() -> TestResult {
+    let root = directory("retained-capsule-superseded")?;
+    let context = cx("retained-capsule-superseded")?;
+    let mut deployment = ReferenceDeployment::open(&root, "site:retained-superseded", &context)?;
+    let receipt = FileIngestAdapter::ingest(request()?, &context, &mut deployment)?;
+    let limits = RetainedReadLimits::default();
+    let retained = RetainedFileImport::open(&deployment, receipt.import_identity, limits, &context)?;
+    let mut cache = VerifiedChunkCache::default();
+    retained.read_segment_cached(&deployment, 0, limits, &context, &mut cache)?;
+    let sibling = retained.read_segment_cached(&deployment, 1, limits, &context, &mut cache)?;
+    let immutable_limits = fss_reference::retained_source::ImmutableRetainedReadLimits {
+        snapshot: fss_reference::agent_orient::OrientLimits::default(),
+        max_read_bytes: 64 * 1024 * 1024,
+        max_read_objects: 16_384,
+    };
+    let pinned = fss_reference::retained_source::ImmutableRetainedSource::open(&root, immutable_limits, &context)?;
+    retained.read_segment_cached(&pinned, 0, limits, &context, &mut cache)?;
+    let span = &retained.manifest().segment_spans[0];
+    let id = ObjectId::parse(format!("object:capsule:{}", span.capsule_id.as_str()))?;
+    let prior = deployment.ledger().batches().iter().flat_map(|b| &b.deltas)
+        .find(|delta| delta.object_id == id).ok_or("initial capsule")?.clone();
+    let mut revision = prior.clone();
+    revision.delta_id = "delta:test:superseded-capsule".into();
+    revision.prior_generation = Some(1);
+    revision.new_generation = 2;
+    deployment.append_batch(
+        BatchId::parse("batch:test:superseded-capsule")?, vec![revision], vec![prior.payload_digest], &context,
+    )?;
+    assert!(pinned.revalidate().is_err(), "a superseded snapshot must not release a result");
+    let fresh = fss_reference::retained_source::ImmutableRetainedSource::open(&root, immutable_limits, &context)?;
+    assert!(retained.read_segment_cached(&fresh, 0, limits, &context, &mut cache).is_err());
+    assert!(retained.read_segment_cached(&deployment, 0, limits, &context, &mut cache).is_err());
+    assert!(retained.verify_source(&deployment, limits, &context).is_err());
+    assert_eq!(retained.read_segment_cached(&deployment, 1, limits, &context, &mut cache)?, sibling);
     Ok(())
 }

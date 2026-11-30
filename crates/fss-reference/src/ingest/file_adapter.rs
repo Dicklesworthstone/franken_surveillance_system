@@ -899,6 +899,11 @@ pub enum FileIngestError {
         /// Sealed deletion plan that deleted it.
         plan_digest: ContentDigest,
     },
+    /// The current capsule, source bytes, or backing chunk is covered by deletion authority.
+    DeletedMediaMember {
+        /// Exact payload or logical media digest whose custody was denied.
+        digest: ContentDigest,
+    },
     /// Cooperative cancellation was signaled at the named stage.
     CancellationRequested {
         /// Pipeline stage where cancellation was requested.
@@ -1067,6 +1072,7 @@ impl std::fmt::Display for FileIngestError {
             Self::CorruptSegment { detail } => {
                 write!(f, "corrupt segment: {}", detail)
             }
+            Self::DeletedMediaMember { digest } => write!(f, "retained media member {digest} is deleted"),
             Self::EvidenceDeleted {
                 import_identity,
                 plan_digest,
@@ -1111,7 +1117,7 @@ impl FileIngestError {
             Self::AviRefused { .. } => Some("ERR-INGEST-AVI-REFUSED-001"),
             Self::MatroskaRefused { .. } => Some("ERR-INGEST-MKV-REFUSED-001"),
             Self::FlvRefused { .. } => Some("ERR-INGEST-FLV-REFUSED-001"),
-            Self::EvidenceDeleted { .. } => Some("ERR-EVIDENCE-DELETED-001"),
+            Self::EvidenceDeleted { .. } | Self::DeletedMediaMember { .. } => Some("ERR-EVIDENCE-DELETED-001"),
             Self::CaptureHintAfterReceive { .. } | Self::CaptureHintLatestAfterReceive { .. } => {
                 Some("ERR-INGEST-CAPTURE-HINT-AFTER-RECEIVE-001")
             }

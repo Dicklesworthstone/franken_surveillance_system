@@ -17,7 +17,7 @@ use fss_reference::ingest::{RetainedFileImport, RetainedReadLimits, VerifiedChun
 use fss_reference::retained_source::ImmutableRetainedSource;
 use fss_reference::retained_source::native::NativeFrameProvenance;
 
-use super::h3::H3FrameReceipt;
+use super::h3::{H3FrameReceipt, native_h3_error};
 use super::{CropBox, HydrationError};
 
 #[allow(clippy::too_many_arguments)]
@@ -36,9 +36,7 @@ pub(super) fn decode_segment_rgb(
         "mjpeg" => {
             let encoded = retained
                 .read_segment_cached(owner, seg_index, read_limits, cx, chunks)
-                .map_err(|err| {
-                    HydrationError::CustodyFailure(format!("segment custody read failed: {err}"))
-                })?;
+                .map_err(|err| native_h3_error(err.into()))?;
             verify_custody(capsule, &encoded).map_err(|err| {
                 HydrationError::CustodyFailure(format!("custody mismatch: {err}"))
             })?;
@@ -96,15 +94,13 @@ pub(super) fn decode_segment_rgb(
                 },
                 cx,
             )
-            .map_err(|err| HydrationError::CodecFailure(format!("H.264 range failed: {err}")))?;
+            .map_err(native_h3_error)?;
             if range.mask() != expected_mask {
                 return Err(HydrationError::AnchorMismatch(
                     "H.264 privacy mask binding mismatch".into(),
                 ));
             }
-            while let Some(frame) = range.next_frame(owner, cx).map_err(|err| {
-                HydrationError::CodecFailure(format!("H.264 decode failed: {err}"))
-            })? {
+            while let Some(frame) = range.next_frame(owner, cx).map_err(native_h3_error)? {
                 if frame.segment_index() as usize == seg_index {
                     let rgb = frame.to_rgb().map_err(|err| {
                         HydrationError::CodecFailure(format!("RGB convert failed: {err}"))
@@ -129,15 +125,13 @@ pub(super) fn decode_segment_rgb(
                 },
                 cx,
             )
-            .map_err(|err| HydrationError::CodecFailure(format!("H.265 range failed: {err}")))?;
+            .map_err(native_h3_error)?;
             if range.mask() != expected_mask {
                 return Err(HydrationError::AnchorMismatch(
                     "H.265 privacy mask binding mismatch".into(),
                 ));
             }
-            while let Some(frame) = range.next_frame(owner, cx).map_err(|err| {
-                HydrationError::CodecFailure(format!("H.265 decode failed: {err}"))
-            })? {
+            while let Some(frame) = range.next_frame(owner, cx).map_err(native_h3_error)? {
                 if frame.segment_index() as usize == seg_index {
                     let rgb = frame.to_rgb().map_err(|err| {
                         HydrationError::CodecFailure(format!("RGB convert failed: {err}"))

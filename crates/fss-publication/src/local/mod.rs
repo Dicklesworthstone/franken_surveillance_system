@@ -309,6 +309,12 @@ impl LocalRootPublisher {
         self.visible.len()
     }
 
+    /// Whether this exact digest has a durable tombstone, including a logical media member.
+    #[must_use]
+    pub fn is_tombstoned(&self, digest: ContentDigest) -> bool {
+        self.tombstones.contains_key(&digest)
+    }
+
     /// Every object digest with a durable tombstone recorded in this instance, in digest order.
     pub fn tombstones(&self) -> impl Iterator<Item = &ContentDigest> {
         self.tombstones.keys()
