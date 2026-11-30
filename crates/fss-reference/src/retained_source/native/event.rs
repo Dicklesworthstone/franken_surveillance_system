@@ -16,7 +16,9 @@ use super::{
     ImmutableRetainedSource, NativeRetainedImport, RecordedDecodeError, RetainedSource, authority,
     corrupt,
 };
-use selection::{cited_for_sensor, matches_cited_frame, select_frames, validate_selection};
+use selection::{cited_for_sensor, matches_cited_frame, validate_selection};
+
+pub use selection::select_frames as select_event_frames;
 
 // Matches the daemon writer's per-event GOP closure ceiling. Every candidate is charged
 // to the same immutable owner's read allowance, including final custody verification.
@@ -271,7 +273,7 @@ pub fn event_sources<'owner, 'authority>(
         .iter()
         .map(|candidate| candidate.frame_indices.clone())
         .collect();
-    let selected = select_frames(&frames, maximum_frames, indices)?;
+    let selected = select_event_frames(&frames, maximum_frames, indices)?;
     Ok(candidates
         .into_iter()
         .zip(selected)

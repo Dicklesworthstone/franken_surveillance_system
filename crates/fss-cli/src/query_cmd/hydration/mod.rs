@@ -32,6 +32,7 @@ pub mod h2;
 mod h2_provenance;
 /// H3 privacy-masked visual keyframe and crop hydration with mandatory pre-encode redaction.
 pub mod h3;
+mod h3_file_event;
 mod h3_media;
 mod h3_sources;
 mod render_json;

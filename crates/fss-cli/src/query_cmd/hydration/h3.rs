@@ -53,8 +53,8 @@ pub struct H3HydrationRequest {
     /// Exact committed event revision or retained import target.
     pub target: HydrationTarget,
     /// Optional explicit zero-based source segment indices (`1..=max_h3_frames`).
-    /// Native event selection requires a single matching import; otherwise use an exact
-    /// import target. Native event indices may select only cited frames inside its interval.
+    /// Explicit event indices require a single matching import and a cited frame inside
+    /// its interval. Use an exact import target to select other frames.
     pub segment_indices: Vec<usize>,
     /// Hard frame-count, total-byte, and output-dimension ceilings.
     pub limits: H3Limits,
@@ -244,7 +244,7 @@ pub fn hydrate_h3(
         explicit_capabilities: &request.capabilities.granted_capabilities,
     })?;
 
-    let sources = prepare_sources(&owner, request, &cx)?;
+    let sources = prepare_sources(&owner, request, &cx, cancelled)?;
     let selected_count: usize = sources.entries.iter().map(|source| source.frame_indices.len()).sum();
     if selected_count == 0 || selected_count > request.limits.max_h3_frames {
         return Err(HydrationError::BoundsExceeded(format!(
@@ -282,7 +282,7 @@ pub fn hydrate_h3(
                     (frame.rgb, frame.dimensions, 0, frame.decode_work_units, native.sensor_id().clone(),
                         None, native.mask_binding().clone(), Some(frame.provenance))
                 }
-                VisualSource::File(retained) => {
+                VisualSource::File { retained, event_capsules } => {
                     if seg_index >= retained.manifest().segment_spans.len() {
                         return Err(HydrationError::NotFound(format!(
                             "segment index {seg_index} out of range (total {})",
@@ -297,6 +297,9 @@ pub fn hydrate_h3(
                             HydrationError::CustodyFailure("capsule encoding failed".into())
                         })?,
                     );
+                    if event_capsules.as_ref().is_some_and(|pins| pins.get(&seg_index) != Some(&capsule_digest)) {
+                        return Err(HydrationError::CustodyFailure("selected capsule differs from the event citation".into()));
+                    }
                     // Resolve active privacy policy before decoding any file-import pixels.
                     let mask_binding = current_mask(&owner, &capsule.sensor_id).map_err(|err| {
                         HydrationError::PrivacyRefused {

@@ -30,7 +30,7 @@ use fss_reference::deployment_session::{
 use fss_reference::deployment_session::evidence_hydration::{
     EvidenceHydrationRequest, hydrate_event_evidence,
 };
-use fss_reference::ingest::file_adapter::{FileIngestAdapter, FileIngestRequest};
+use fss_reference::ingest::file_adapter::{FileIngestAdapter, FileIngestLimits, FileIngestRequest};
 use fss_reference::ingest::privacy_mask::{
     MASK_FILL_LUMA, PrivacyMaskPolicy, declare_mask, preview_mask,
 };
@@ -193,7 +193,8 @@ impl E2eFixture {
         let sensor = SensorId::parse("sensor:porch-cam")?;
         let stream = StreamId::parse("stream:main")?;
         let ingest_req = FileIngestRequest::new(&mjpeg_path, sensor.clone(), stream)
-            .with_receive_time(TimestampNs(1_700_000_000_000_000_000));
+            .with_receive_time(TimestampNs(1_700_000_000_000_000_000))
+            .with_limits(FileIngestLimits { max_batch_deltas: 2, ..FileIngestLimits::default() });
         let receipt = FileIngestAdapter::ingest(ingest_req, &cx, &mut deployment)?;
 
         // 2. Declare active PrivacyMaskPolicy on (0, 0, 64, 48).
@@ -519,6 +520,20 @@ fn h2_and_h3_end_to_end_cli_mcp_and_adversarial_privacy_audit() -> Test {
         );
         assert_masked_luma(&jpeg_bytes, [128, 96], 64, 48);
     }
+
+    // The watch starts after the background frames. Frame zero is available on the
+    // exact import (below), but an event-scoped request cannot widen to this frame.
+    let unrelated = h3_args.replace("\"max_h3_frames\":2", "\"segment_indices\":[0],\"max_h3_frames\":1");
+    let refused = f.call_mcp(
+        &["--allow-visual-hydration", "--grant-capability", CAP_AGENT_HYDRATE_H3],
+        &unrelated,
+    )?;
+    let result = field(&refused, "result")?;
+    assert_eq!(field(result, "isError")?.boolean(), Some(true));
+    let content = array(result, "content")?;
+    assert_eq!(content.len(), 1);
+    assert_eq!(text(&content[0], "type")?, "text");
+    assert!(text(&content[0], "text")?.contains(fss_cli::error::ERR_CLI_MALFORMED_VALUE));
 
     // 3. Overlapping crop via fss-mcp on import_id: crop (16, 8, 96, 72) -> masked region (0..48, 0..40).
     let crop_args = format!(

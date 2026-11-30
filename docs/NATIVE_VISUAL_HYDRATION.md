@@ -53,6 +53,15 @@ These checks validate projection preconditions; they do not provide native durab
 H2/H3 disclosure receipts or lifetime session-token charging. See
 [session and descriptor binding](HYDRATION_DESCRIPTOR_BINDING.md) for exact scope.
 
+Event-scoped H3 also accepts retained file imports. It joins the current event's
+capsule citations to canonical ledger declarations and the completed import's
+manifest. The manifest supplies the frame position across all capsule batches.
+Only frames whose full capture interval falls inside the event can be returned.
+An explicit index requires one unambiguous import and an exact citation. By
+default, selection takes one cited frame from each matching import before a
+second frame from any import, up to the existing request limit. An exact import
+target retains its independent, explicitly requested frame selection.
+
 ## Viewing a retained native event
 
 Use the existing `fss query --target evidence-hydration --level H3` request with

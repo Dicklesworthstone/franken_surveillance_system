@@ -1,11 +1,9 @@
 #![forbid(unsafe_code)]
 //! Target resolution, pure-Rust media decoding, masked crop/downscale, and receipt sealing for H3.
 
-use std::collections::BTreeSet;
-
 use fss_codec_mjpeg::color::{RgbDecodeLimits, decode_rgb};
 use fss_codec_mjpeg::{ComponentInterpretation, DecodeBudget, DecodeError};
-use fss_core::{CanonicalEncode, CanonicalEncoder, ContentDigest, LedgerAnchor, Plane};
+use fss_core::{CanonicalEncode, CanonicalEncoder, ContentDigest, LedgerAnchor};
 use fss_reference::ReplayCx;
 use fss_reference::ingest::privacy_mask::{MASK_FILL_RGB, MaskBinding};
 use fss_reference::ingest::recorded_decode::h264::{
@@ -16,146 +14,11 @@ use fss_reference::ingest::recorded_decode::h265::{
 };
 use fss_reference::ingest::recorded_decode::verify_custody;
 use fss_reference::ingest::{RetainedFileImport, RetainedReadLimits, VerifiedChunkCache};
-use fss_reference::retained_source::{ImmutableRetainedSource, RetainedSource};
+use fss_reference::retained_source::ImmutableRetainedSource;
 use fss_reference::retained_source::native::NativeFrameProvenance;
 
-use super::h2_provenance::extract_event_provenance;
-use super::h3::{H3FrameReceipt, H3HydrationRequest};
-use super::{CropBox, HydrationError, HydrationTarget, is_valid_sha256};
-
-pub(super) fn resolve_h3_target(
-    owner: &ImmutableRetainedSource<'_>,
-    request: &H3HydrationRequest,
-) -> Result<(ContentDigest, Vec<usize>, String), HydrationError> {
-    match &request.target {
-        HydrationTarget::Import { import_id } => {
-            if !is_valid_sha256(*import_id) {
-                return Err(HydrationError::InvalidRequest(
-                    "import_id must be a canonical nonzero SHA-256 digest".into(),
-                ));
-            }
-            let segments = if request.segment_indices.is_empty() {
-                vec![0]
-            } else {
-                request.segment_indices.clone()
-            };
-            Ok((
-                *import_id,
-                segments,
-                format!("import:{}", import_id.to_text()),
-            ))
-        }
-        HydrationTarget::Event {
-            event_id,
-            revision_digest,
-        } => {
-            if !is_valid_sha256(*revision_digest) {
-                return Err(HydrationError::InvalidRequest(
-                    "revision_digest must be a canonical nonzero SHA-256 digest".into(),
-                ));
-            }
-            let snapshot = owner.snapshot();
-            let retained = snapshot.event(event_id).ok_or_else(|| {
-                HydrationError::NotFound(format!("event {} not found at anchor", event_id.as_str()))
-            })?;
-            if retained.revision_digest != *revision_digest {
-                return Err(HydrationError::AnchorMismatch(
-                    "event revision_digest does not match current committed revision".into(),
-                ));
-            }
-            if snapshot.deletions.object(retained.event_root).is_some()
-                || snapshot
-                    .deletions
-                    .object(retained.revision_digest)
-                    .is_some()
-            {
-                return Err(HydrationError::EvidenceDeleted(
-                    "event revision metadata is deleted".into(),
-                ));
-            }
-            let (trajs, _) = extract_event_provenance(owner, retained);
-            if let Some(first) = trajs.first() {
-                let import_id = first.import_identity;
-                let segments = if !request.segment_indices.is_empty() {
-                    request.segment_indices.clone()
-                } else {
-                    let mut segs: Vec<usize> = trajs
-                        .iter()
-                        .filter(|t| t.import_identity == import_id)
-                        .flat_map(|t| t.observations.iter().map(|o| o.segment_index as usize))
-                        .collect();
-                    segs.sort_unstable();
-                    segs.dedup();
-                    segs.truncate(request.limits.max_h3_frames);
-                    segs
-                };
-                return Ok((
-                    import_id,
-                    segments,
-                    format!("event:{}:{}", event_id.as_str(), revision_digest.to_text()),
-                ));
-            }
-            let cited: BTreeSet<ContentDigest> = retained
-                .event
-                .evidence
-                .iter()
-                .filter_map(|e| e.capsule_digest)
-                .collect();
-            if let Some((import_id, segs)) = find_import_by_capsules(owner, &cited) {
-                let segments = if !request.segment_indices.is_empty() {
-                    request.segment_indices.clone()
-                } else {
-                    segs.into_iter()
-                        .take(request.limits.max_h3_frames)
-                        .collect()
-                };
-                return Ok((
-                    import_id,
-                    segments,
-                    format!("event:{}:{}", event_id.as_str(), revision_digest.to_text()),
-                ));
-            }
-            Err(HydrationError::NotFound(
-                "event carries no retained visual source import or capsule provenance".into(),
-            ))
-        }
-    }
-}
-
-fn find_import_by_capsules(
-    owner: &ImmutableRetainedSource<'_>,
-    cited: &BTreeSet<ContentDigest>,
-) -> Option<(ContentDigest, Vec<usize>)> {
-    if cited.is_empty() {
-        return None;
-    }
-    for batch in owner.ledger().batches() {
-        let Some(rest) = batch.batch_id.as_str().strip_prefix("batch:file-import:") else {
-            continue;
-        };
-        let Some((hex_id, suffix)) = rest.split_once(":c") else {
-            continue;
-        };
-        if suffix.is_empty() || !suffix.bytes().all(|b| b.is_ascii_digit()) {
-            continue;
-        }
-        let mut matched = Vec::new();
-        for (idx, delta) in batch.deltas.iter().enumerate() {
-            if delta.family == "sensor_capsule"
-                && delta.plane == Plane::Authority
-                && cited.contains(&delta.payload_digest)
-            {
-                matched.push(idx);
-            }
-        }
-        if !matched.is_empty()
-            && let Ok(import_id) = ContentDigest::parse(format!("sha256:{hex_id}"))
-        {
-            return Some((import_id, matched));
-        }
-    }
-    None
-}
+use super::h3::H3FrameReceipt;
+use super::{CropBox, HydrationError};
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn decode_segment_rgb(

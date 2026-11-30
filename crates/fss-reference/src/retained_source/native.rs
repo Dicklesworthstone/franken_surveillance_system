@@ -8,7 +8,7 @@ mod decode;
 mod event;
 
 pub use decode::NativeMaskedFrame;
-pub use event::{NativeEventSource, event_sources};
+pub use event::{NativeEventSource, event_sources, select_event_frames};
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;

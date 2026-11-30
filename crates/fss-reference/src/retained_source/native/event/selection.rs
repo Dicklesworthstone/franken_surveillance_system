@@ -44,7 +44,9 @@ pub(super) fn matches_cited_frame(
         && (cited.contains(&import) || cited.contains(&frame_digest))
 }
 
-pub(super) fn select_frames(
+/// Choose round-robin across verified source imports within the visual frame limit.
+/// Explicit positions are meaningful only with one matching import and must be cited.
+pub fn select_frames(
     candidates: &[Vec<usize>],
     maximum: usize,
     explicit: &[usize],

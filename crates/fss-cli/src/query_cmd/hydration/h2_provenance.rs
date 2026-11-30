@@ -22,7 +22,7 @@ use super::{CAP_AGENT_HYDRATE_H2, H2_PAYLOAD_SCHEMA, H2_RECEIPT_DOMAIN, Hydratio
 
 const WATCH_OBSERVATION_DOMAIN: &str = "fss.recorded_watch_observation.v1";
 const CASCADE_EVIDENCE_DOMAIN: &str = "fss.detector_class_evidence.v1";
-const MAX_PROVENANCE_OBJECT_BYTES: usize = 64 * 1024;
+pub(super) const MAX_PROVENANCE_OBJECT_BYTES: usize = 64 * 1024;
 
 pub(super) fn build_import_h2(
     owner: &ImmutableRetainedSource<'_>,

@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 //! One bounded visual request can select the actual retained imports of several cameras.
 
+use std::collections::BTreeMap;
+
 use fss_core::ContentDigest;
 use fss_reference::ReplayCx;
 use fss_reference::ingest::{RetainedFileImport, RetainedReadLimits};
@@ -8,12 +10,12 @@ use fss_reference::retained_source::ImmutableRetainedSource;
 use fss_reference::retained_source::native::{NativeRetainedImport, event_sources};
 
 use super::h3::{H3HydrationRequest, native_h3_error};
-use super::h3_media::resolve_h3_target;
-use super::{HydrationError, HydrationTarget};
+use super::h3_file_event::file_event_sources;
+use super::{HydrationError, HydrationTarget, is_valid_sha256};
 
 pub(super) enum VisualSource<'owner, 'authority> {
     Native(NativeRetainedImport<'owner, 'authority>),
-    File(RetainedFileImport),
+    File { retained: RetainedFileImport, event_capsules: Option<BTreeMap<usize, ContentDigest>> },
 }
 
 pub(super) struct SelectedSource<'owner, 'authority> {
@@ -33,6 +35,7 @@ pub(super) fn prepare_sources<'owner, 'authority>(
     owner: &'owner ImmutableRetainedSource<'authority>,
     request: &H3HydrationRequest,
     cx: &ReplayCx,
+    cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<VisualSources<'owner, 'authority>, HydrationError> {
     if let HydrationTarget::Event { event_id, revision_digest } = &request.target {
         let native = event_sources(
@@ -56,8 +59,16 @@ pub(super) fn prepare_sources<'owner, 'authority>(
                 proof_pointers,
             });
         }
+        return file_event_sources(owner, event_id, *revision_digest, request, cx, cancelled);
     }
-    let (import_id, frame_indices, target_label) = resolve_h3_target(owner, request)?;
+    let HydrationTarget::Import { import_id } = request.target else {
+        unreachable!("event targets are resolved above")
+    };
+    if !is_valid_sha256(import_id) {
+        return Err(HydrationError::InvalidRequest("import_id must be a canonical nonzero SHA-256 digest".into()));
+    }
+    let frame_indices = if request.segment_indices.is_empty() { vec![0] } else { request.segment_indices.clone() };
+    let target_label = format!("import:{}", import_id.to_text());
     let source = match NativeRetainedImport::open(owner, import_id).map_err(native_h3_error)? {
         Some(native) => VisualSource::Native(native),
         None => {
@@ -69,7 +80,7 @@ pub(super) fn prepare_sources<'owner, 'authority>(
                         HydrationError::NotFound(format!("retained import unavailable: {err}"))
                     }
                 })?;
-            VisualSource::File(retained)
+            VisualSource::File { retained, event_capsules: None }
         }
     };
     Ok(VisualSources {
