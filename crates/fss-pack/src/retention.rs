@@ -210,12 +210,12 @@ impl RetentionRingConfig {
         }
     }
 
-    /// Returns the target byte ceiling corresponding to `watermark_soft_pct`.
+    /// First byte count at or above the soft watermark. Every smaller count is nominal.
     #[must_use]
     pub fn soft_target_bytes(&self) -> u64 {
         let raw = (u128::from(self.max_total_deployment_bytes)
             * u128::from(self.watermark_soft_pct))
-            / 100;
+            .div_ceil(100);
         u64::try_from(raw).unwrap_or(self.max_total_deployment_bytes)
     }
 }

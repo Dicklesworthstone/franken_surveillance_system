@@ -326,6 +326,40 @@ fn rolling_500_window_e2e_bounded_ring_preserves_holds_sheds_proxies_and_reclaim
     Ok(())
 }
 
+/// The stop point must agree with the exact pressure classifier for both shedding passes.
+#[test]
+fn eviction_stops_at_the_first_nominal_byte_count() -> TestResult {
+    for (cap, expected_count, remaining) in [(101, 1, 75), (100, 2, 74)] {
+        let cfg = RetentionRingConfig::new(1_000, 1_000, cap, 75, 95)?;
+        for is_proxy in [false, true] {
+            let candidates: Vec<_> = [25_u64, 1, 74]
+                .into_iter()
+                .enumerate()
+                .map(|(index, size)| RetentionCandidate {
+                    import_id: format!("recording-{index}"),
+                    sensor_id: "camera".to_owned(),
+                    capture_end_ns: TimestampNs(index as i128),
+                    byte_size: size,
+                    object_digests: vec![ContentDigest::sha256(&[index as u8])],
+                    is_derived_proxy: is_proxy,
+                    held_by: Vec::new(),
+                    active_obligation_ids: Vec::new(),
+                    active_event_ids: Vec::new(),
+                })
+                .collect();
+            let RetentionPlanOutcome::Evict(batch) =
+                plan_retention(&cfg, &candidates, TimestampNs(10))?
+            else {
+                return Err("expected deployment pressure eviction".into());
+            };
+            assert_eq!(batch.tombstones.len(), expected_count);
+            assert_eq!(batch.total_bytes_after, remaining);
+            assert_eq!(batch.pressure_after, CapacityPressure::Nominal);
+        }
+    }
+    Ok(())
+}
+
 /// Proof 2: Watermark degradation ladder (proxies shed FIRST under Elevated/Constrained)
 /// and Disk-Full All-Held Safety (`ERR-STORAGE-QUOTA-PINNED-001`).
 #[test]
