@@ -29,6 +29,8 @@ use fss_reference::ingest::rtpdump::recovery::{
 };
 use fss_reference::{ADP_REPLAY_ROW_ID, ReferenceDeployment, ReplayCx};
 
+#[path = "fss-file/rtp_fragments.rs"]
+mod rtp_fragments;
 #[path = "fss-file/pgm_stream.rs"]
 mod pgm_stream;
 
@@ -43,6 +45,8 @@ mod track_cmd;
 
 const HELP: &str = "fss-decode-rtp <inspect|decode|receipts|verify-receipts|motion|detect|cascade|track|track-stream|verify-tracks> --root DIR --site SITE --source-root sha256:HEX\n\
   inspect: verifies one retained original RTP graph and lists in-source SPS/PPS candidates.\n\
+    [--fragment-offset N] lists up to 32 retired fragment chains from zero-based index N,\n\
+    with generation, packet range and reason. Totals include expiry, interruption and EOF.\n\
   decode: native ordered AVC decoding from completed retained custody, with current privacy.\n\
     [--sps sha256:HEX --pps sha256:HEX] (omit only for one unambiguous pair)\n\
     [--output FRAMES.pgm] [--recovery stop|next-idr] [--max-frames N]\n\
@@ -98,6 +102,7 @@ enum Mode {
 #[derive(Debug)]
 struct Options {
     mode: Mode,
+    fragment_offset: Option<usize>,
     root: PathBuf,
     site: String,
     source_root: ContentDigest,
@@ -171,7 +176,10 @@ fn parse(args: &[OsString]) -> ParseResult<Option<Options>> {
         let key = args[at]
             .to_str()
             .ok_or((ERR_CLI_INVALID_UNICODE, "option name must be UTF-8"))?;
-        if !common.contains(&key) && !(mode == Mode::Decode && decoding.contains(&key)) {
+        let supported = common.contains(&key)
+            || (mode == Mode::Decode && decoding.contains(&key))
+            || (mode == Mode::Inspect && key == "--fragment-offset");
+        if !supported {
             return Err((
                 ERR_CLI_UNKNOWN_OPTION,
                 "option not supported by this command",
@@ -285,8 +293,14 @@ fn parse(args: &[OsString]) -> ParseResult<Option<Options>> {
             "a bounded custody read allowance requires --custody current",
         ));
     }
+    let fragment_offset = if values.contains_key("--fragment-offset") {
+        Some(number(&values, "--fragment-offset", 0_usize)?)
+    } else {
+        None
+    };
     Ok(Some(Options {
         mode,
+        fragment_offset,
         root,
         site,
         source_root,
@@ -411,6 +425,7 @@ fn execute(
         writeln!(out, "pps_candidate={digest}")?;
     }
     if options.mode == Mode::Inspect {
+        rtp_fragments::write_report(retained.report(), options.fragment_offset, out)?;
         return Ok(());
     }
     let parameters = options

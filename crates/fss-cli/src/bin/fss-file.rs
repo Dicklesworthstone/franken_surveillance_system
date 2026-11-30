@@ -45,6 +45,8 @@ mod mpeg_ts;
 mod replay_origin;
 #[path = "fss-file/replay_time.rs"]
 mod replay_time;
+#[path = "fss-file/rtp_fragments.rs"]
+mod rtp_fragments;
 #[path = "fss-file/source_read.rs"]
 mod source_read;
 
@@ -884,6 +886,7 @@ fn report_rtp_import(
     };
     writeln!(out, "container_end={end}")?;
     writeln!(out, "retired_fragment={}", report.final_discard().is_some())?;
+    rtp_fragments::write_report(report, None, out)?;
     for (index, unit) in units.iter().enumerate() {
         writeln!(
             out,
