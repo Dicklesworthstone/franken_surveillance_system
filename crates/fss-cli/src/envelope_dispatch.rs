@@ -86,15 +86,15 @@ use crate::fss_cmd::{FssCommand, execute_live_fss_with_control, parse_fss_args};
 use crate::investigate_cmd::{InvestigateArgs, decode_case_draft, decode_expansion};
 use crate::query_cmd::QueryArgs;
 use crate::query_cmd::ops_targets::OpsDispatch;
-use crate::query_cmd::ops_targets::cameras::{CAMERAS_PAYLOAD_SCHEMA, CamerasQueryRequest};
+use crate::query_cmd::ops_targets::cameras::{CAMERAS_DISCLOSED_DOMAINS, CAMERAS_PAYLOAD_SCHEMA, CamerasQueryRequest};
 use crate::query_cmd::ops_targets::fusion::{
-    FUSION_PAYLOAD_SCHEMA, FusionEvidenceInput, FusionQueryRequest,
+    FUSION_DISCLOSED_DOMAINS, FUSION_PAYLOAD_SCHEMA, FusionEvidenceInput, FusionQueryRequest,
 };
 use crate::query_cmd::ops_targets::graph::{
-    GRAPH_PAYLOAD_SCHEMA, GraphAlgorithmKind, GraphProjectionKind, GraphQueryRequest,
+    GRAPH_DISCLOSED_DOMAINS, GRAPH_PAYLOAD_SCHEMA, GraphAlgorithmKind, GraphProjectionKind, GraphQueryRequest,
 };
 use crate::query_cmd::ops_targets::holds_masks::{
-    HOLDS_PAYLOAD_SCHEMA, HoldsQueryRequest, PRIVACY_MASKS_PAYLOAD_SCHEMA, PrivacyMasksQueryRequest,
+    HOLDS_DISCLOSED_DOMAINS, HOLDS_PAYLOAD_SCHEMA, HoldsQueryRequest, PRIVACY_MASKS_DISCLOSED_DOMAINS, PRIVACY_MASKS_PAYLOAD_SCHEMA, PrivacyMasksQueryRequest,
 };
 use crate::query_cmd::ops_targets::{CAP_AGENT_QUERY, CAP_OBSERVE_STATUS, CAP_RETENTION_PREPARE};
 use crate::redact::sanitize_and_truncate;
@@ -1093,8 +1093,8 @@ pub fn dispatch_envelope_json_with_control(
 
     // Validate the emitted response envelope against the operation registry's response contract
     // (or the exact operational sub-target payload schema when explicitly selected under AOP-005).
-    let expected_ops_schema =
-        ops_subtarget_response_schema(validated.operation, &validated.payload_obj);
+    let expected_ops_schema = operational_query_contract(validated.operation, &validated.payload_obj)
+        .map(|contract| contract.payload_schema);
     match validate_response_envelope_for_target(
         &raw_response,
         validated.operation,
@@ -1333,21 +1333,40 @@ pub struct ValidatedResponseMeta {
     pub decision_fingerprint: Option<ContentDigest>,
 }
 
-fn ops_subtarget_response_schema(
+struct OperationalQueryContract {
+    payload_schema: &'static str,
+    disclosed_domains: &'static [&'static str],
+}
+
+impl OperationalQueryContract {
+    fn permitted_by(&self, privacy: &PrivacyProjection) -> bool {
+        // All five fixed-shape responses contain metadata. An explicit redaction takes
+        // precedence even when the request also permits the broader metadata domain.
+        let allows_metadata = privacy.allowed_domains.iter().any(|domain| domain == "metadata");
+        !privacy.redacted_domains.iter().any(|domain| {
+            domain == "metadata" || self.disclosed_domains.contains(&domain.as_str())
+        }) && self.disclosed_domains.iter().all(|domain| {
+            allows_metadata || privacy.allowed_domains.iter().any(|allowed| allowed.as_str() == *domain)
+        })
+    }
+}
+
+fn operational_query_contract(
     operation: AgentOperation,
     payload: &BTreeMap<String, Value>,
-) -> Option<&'static str> {
+) -> Option<OperationalQueryContract> {
     if operation != AgentOperation::Query {
         return None;
     }
-    match payload.get("target").and_then(Value::text) {
-        Some("cameras") => Some(CAMERAS_PAYLOAD_SCHEMA),
-        Some("graph") => Some(GRAPH_PAYLOAD_SCHEMA),
-        Some("fusion") => Some(FUSION_PAYLOAD_SCHEMA),
-        Some("holds") => Some(HOLDS_PAYLOAD_SCHEMA),
-        Some("privacy-masks") => Some(PRIVACY_MASKS_PAYLOAD_SCHEMA),
-        _ => None,
-    }
+    let (payload_schema, disclosed_domains) = match payload.get("target").and_then(Value::text)? {
+        "cameras" => (CAMERAS_PAYLOAD_SCHEMA, CAMERAS_DISCLOSED_DOMAINS),
+        "graph" => (GRAPH_PAYLOAD_SCHEMA, GRAPH_DISCLOSED_DOMAINS),
+        "fusion" => (FUSION_PAYLOAD_SCHEMA, FUSION_DISCLOSED_DOMAINS),
+        "holds" => (HOLDS_PAYLOAD_SCHEMA, HOLDS_DISCLOSED_DOMAINS),
+        "privacy-masks" => (PRIVACY_MASKS_PAYLOAD_SCHEMA, PRIVACY_MASKS_DISCLOSED_DOMAINS),
+        _ => return None,
+    };
+    Some(OperationalQueryContract { payload_schema, disclosed_domains })
 }
 
 /// Validates an emitted raw JSON response against the operation-registry-owned contract for
@@ -2386,6 +2405,31 @@ fn parse_and_validate_request(
                 tainted: taint.contains_untrusted_control_text,
             }));
         }
+    }
+
+    // The target owners render one indivisible projection, including global digests and
+    // proof pointers. Refuse the whole query before opening the deployment or its IPC.
+    if operational_query_contract(operation, &payload_obj)
+        .is_some_and(|contract| !contract.permitted_by(&privacy))
+    {
+        return Err(Box::new(RefusalSpec {
+            operation,
+            request_id,
+            session_id: session_id.as_ref().map(|id| id.as_str().to_owned()),
+            mission_id: mission_id.as_ref().map(|id| id.as_str().to_owned()),
+            view,
+            error_id: ERR_AUTH_DENIED,
+            outcome: ResponseOutcome::Refused,
+            completeness: Completeness::Unauthorized,
+            recovery_class: "operator_action_required",
+            safe_retry: ResponseSafeRetry::No,
+            resnapshot_required: false,
+            detail: "The requested privacy projection excludes metadata disclosed by this query target.".to_owned(),
+            remediation: "Choose a query target covered by the requested privacy projection.".to_owned(),
+            request_payload_schema: payload_schema,
+            request_digest: raw_digest,
+            tainted: taint.contains_untrusted_control_text,
+        }));
     }
 
     let payload_canonical = crate::transcript_equivalence::render_canonical_json_normalized(
@@ -5080,6 +5124,44 @@ mod tests {
         );
         let out = dispatch_envelope_json(&auth, &bad_doc.to_json());
         assert_eq!(out.receipt.error_id.as_deref(), Some(ERR_AGENT_PROTOCOL));
+        Ok(())
+    }
+
+    #[test]
+    fn operational_queries_respect_requested_privacy_before_reading_the_deployment() -> TestResult {
+        let auth = test_authority()?;
+        for (target, domains) in [
+            ("cameras", CAMERAS_DISCLOSED_DOMAINS),
+            ("graph", GRAPH_DISCLOSED_DOMAINS),
+            ("fusion", FUSION_DISCLOSED_DOMAINS),
+            ("holds", HOLDS_DISCLOSED_DOMAINS),
+            ("privacy-masks", PRIVACY_MASKS_DISCLOSED_DOMAINS),
+        ] {
+            let mut spec = RequestEnvelopeSpec::for_operation(
+                AgentOperation::Query, "req:private-query", auth.principal.clone(),
+                format!(r#"{{"target":"{target}"}}"#),
+            );
+            // Deployment freshness cannot be established at test_authority's nonexistent
+            // root. A projection denial must win even with a previously obtained anchor.
+            spec.input_anchor = Some(LedgerAnchor::genesis("site:private-query"));
+            for blocked in domains.iter().copied().chain(["metadata"]) {
+                spec.requested_privacy_projection.redacted_domains = vec![blocked.to_owned()];
+                let denied = dispatch_envelope_json(&auth, &spec.to_json());
+                assert_eq!(denied.receipt.error_id.as_deref(), Some(ERR_AUTH_DENIED), "{target}");
+                assert!(denied.response_json.contains(r#""payload":null"#));
+                assert!(denied.response_json.contains(r#""completeness":"unauthorized""#));
+                assert!(!denied.receipt.grants_effect_authority);
+            }
+            spec.requested_privacy_projection.redacted_domains = vec!["media-payloads".to_owned()];
+            spec.requested_privacy_projection.allowed_domains.clear();
+            let denied = dispatch_envelope_json(&auth, &spec.to_json());
+            assert_eq!(denied.receipt.error_id.as_deref(), Some(ERR_AUTH_DENIED), "{target}");
+            spec.requested_privacy_projection.allowed_domains =
+                domains.iter().map(|domain| (*domain).to_owned()).collect();
+            let request = spec.to_json();
+            parse_and_validate_request(&auth, &request, ContentDigest::sha256(request.as_bytes()))
+                .map_err(|refusal| format!("{target}: {}", refusal.detail))?;
+        }
         Ok(())
     }
 

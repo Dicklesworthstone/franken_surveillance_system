@@ -31,10 +31,16 @@ use crate::json_output::{array, object, string};
 
 /// Registered payload schema for `query --target holds`.
 pub const HOLDS_PAYLOAD_SCHEMA: &str = "fss.agent_ops_holds.v1";
+
+/// Operational metadata domains disclosed by this target.
+pub(crate) const HOLDS_DISCLOSED_DOMAINS: &[&str] = &["retained-evidence-holds", "retained-retention-policies"];
 /// Canonical digest domain for `query --target holds`.
 pub const HOLDS_DIGEST_DOMAIN: &str = "fss.ops_targets.holds.v1";
 /// Registered payload schema for `query --target privacy-masks`.
 pub const PRIVACY_MASKS_PAYLOAD_SCHEMA: &str = "fss.agent_ops_privacy_masks.v1";
+
+/// Operational metadata domains disclosed by this target.
+pub(crate) const PRIVACY_MASKS_DISCLOSED_DOMAINS: &[&str] = &["retained-privacy-mask-policies"];
 /// Canonical digest domain for `query --target privacy-masks`.
 pub const PRIVACY_MASKS_DIGEST_DOMAIN: &str = "fss.ops_targets.privacy_masks.v1";
 
@@ -226,7 +232,7 @@ fn run_holds<'a>(
         view: AgentView::Case,
         capabilities: vec![CAP_AGENT_QUERY.to_owned(), CAP_RETENTION_PREPARE.to_owned()],
         privacy_purpose: "read-only inspection of legal holds and per-sensor retention policies",
-        allowed_domains: &["retained-evidence-holds", "retained-retention-policies"],
+        allowed_domains: HOLDS_DISCLOSED_DOMAINS,
         redacted_domains: &["media-payloads", "raw-credentials"],
         payload_schema: HOLDS_PAYLOAD_SCHEMA,
         payload_json,
@@ -349,7 +355,7 @@ fn run_privacy_masks<'a>(
         view: AgentView::Case,
         capabilities: vec![CAP_AGENT_QUERY.to_owned()],
         privacy_purpose: "read-only inspection of active per-sensor privacy mask bindings",
-        allowed_domains: &["retained-privacy-mask-policies"],
+        allowed_domains: PRIVACY_MASKS_DISCLOSED_DOMAINS,
         redacted_domains: &["media-payloads", "unmasked-pixels"],
         payload_schema: PRIVACY_MASKS_PAYLOAD_SCHEMA,
         payload_json,

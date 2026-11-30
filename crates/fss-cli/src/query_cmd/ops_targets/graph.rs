@@ -33,6 +33,9 @@ use crate::json_output::{array, object, string, strings};
 
 /// Registered payload schema for `query --target graph`.
 pub const GRAPH_PAYLOAD_SCHEMA: &str = "fss.agent_ops_graph.v1";
+
+/// Operational metadata domains disclosed by this target.
+pub(crate) const GRAPH_DISCLOSED_DOMAINS: &[&str] = &["certified-graph-projections", "graph-algorithm-witnesses"];
 /// Canonical digest domain for `query --target graph`.
 pub const GRAPH_DIGEST_DOMAIN: &str = "fss.ops_targets.graph.v1";
 
@@ -264,7 +267,7 @@ fn run<'a>(
         view: AgentView::Case,
         capabilities: vec![CAP_AGENT_QUERY.to_owned()],
         privacy_purpose: "read-only Certified Graph Atlas structural analysis with witness",
-        allowed_domains: &["certified-graph-projections", "graph-algorithm-witnesses"],
+        allowed_domains: GRAPH_DISCLOSED_DOMAINS,
         redacted_domains: &["media-payloads", "raw-credentials"],
         payload_schema: GRAPH_PAYLOAD_SCHEMA,
         payload_json,

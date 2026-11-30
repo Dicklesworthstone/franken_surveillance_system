@@ -25,6 +25,13 @@ use crate::json_output::{array, object, string};
 
 /// Registered payload schema for `query --target cameras`.
 pub const CAMERAS_PAYLOAD_SCHEMA: &str = "fss.agent_ops_cameras.v1";
+
+/// Operational metadata domains disclosed by this target.
+pub(crate) const CAMERAS_DISCLOSED_DOMAINS: &[&str] = &[
+    "live-daemon-camera-telemetry",
+    "retained-sensor-liveness",
+    "retained-coverage-summary",
+];
 /// Canonical digest domain for `query --target cameras`.
 pub const CAMERAS_DIGEST_DOMAIN: &str = "fss.ops_targets.cameras.v1";
 
@@ -169,11 +176,7 @@ fn run<'a>(
         view: AgentView::Case,
         capabilities: vec![CAP_AGENT_QUERY.to_owned(), CAP_OBSERVE_STATUS.to_owned()],
         privacy_purpose: "read-only camera liveness, daemon telemetry, and retained coverage summary",
-        allowed_domains: &[
-            "live-daemon-camera-telemetry",
-            "retained-sensor-liveness",
-            "retained-coverage-summary",
-        ],
+        allowed_domains: CAMERAS_DISCLOSED_DOMAINS,
         redacted_domains: &["media-payloads", "camera-credentials", "rtsp-secrets"],
         payload_schema: CAMERAS_PAYLOAD_SCHEMA,
         payload_json,
