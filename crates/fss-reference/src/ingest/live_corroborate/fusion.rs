@@ -150,6 +150,11 @@ pub(crate) fn evaluate_matched_pair(
     let obs_digests: Vec<ContentDigest> = ordered.iter().map(|o| o.observation_digest()).collect();
     let event_id = derive_event_id(topology_digest, &obs_digests, &mechanism)?;
 
+    // The same retained source can arrive under two camera IDs (for example, a
+    // reingested feed). Carry that common cause into both numerical fusion and
+    // the event's supporting edges, even when site topology declares disjoint paths.
+    let common_source = (ordered[0].source_capsule_digest == ordered[1].source_capsule_digest)
+        .then(|| format!("source:{}", ordered[0].source_capsule_digest));
     let mut evidence_items = Vec::with_capacity(ordered.len());
     let mut cluster_ids = Vec::with_capacity(ordered.len());
     for obs in ordered {
@@ -161,8 +166,10 @@ pub(crate) fn evaluate_matched_pair(
             .cluster_for_camera(&obs.sensor_id)
             .ok_or_else(|| LiveCorroborateError::UnknownCamera(obs.sensor_id.clone()))?;
         let mut domains = entry.failure_domains.clone();
-        domains.insert(cluster.cluster_id.clone());
-        cluster_ids.push(cluster.cluster_id);
+        // Use the existing reserved cluster slot to keep the full declared-domain budget.
+        let cluster_id = common_source.clone().unwrap_or(cluster.cluster_id);
+        domains.insert(cluster_id.clone());
+        cluster_ids.push(cluster_id);
         evidence_items.push(EvidenceItem {
             id: obs.observation_digest().to_text(),
             sensor: obs.sensor_id.clone(),
@@ -250,8 +257,11 @@ pub(crate) fn evaluate_matched_pair(
         .collect();
 
     let distinct_clusters: BTreeSet<&str> = cluster_ids.iter().map(String::as_str).collect();
-    let shared_domains =
+    let mut shared_domains =
         topology.shared_domains_between(&ordered[0].sensor_id, &ordered[1].sensor_id);
+    if let Some(source) = common_source {
+        shared_domains.insert(source);
+    }
     let collapsed = distinct_clusters.len() < 2 || !shared_domains.is_empty();
 
     let outcome = if !collapsed

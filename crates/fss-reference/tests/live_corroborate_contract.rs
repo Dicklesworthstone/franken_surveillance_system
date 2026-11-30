@@ -24,9 +24,9 @@ use fss_fusion::ScoreCalibration;
 use fss_reference::ingest::live_corroborate::{
     BoundedCaptureInterval, CameraClockEstimator, CameraHomography, CameraTopologyEntry,
     ClockAnomaly, ClockBasis, ClockEstimatorConfig, ClockObservationSample, CorroborationOutcome,
-    LiveCorroborationConfig, LiveCorroborationEngine, LiveObservation, MatchMechanism,
-    ObservationWindow, SharedZoneOverlap, SiteTopologyRegistry, SlidingWindowConfig,
-    SpatialRelation, TransitCorridor,
+    LiveCorroborationConfig, LiveCorroborationEngine, LiveObservation,
+    MAX_DECLARED_DOMAINS_PER_CAMERA, MatchMechanism, ObservationWindow, SharedZoneOverlap,
+    SiteTopologyRegistry, SlidingWindowConfig, SpatialRelation, TransitCorridor,
 };
 use fss_reference::ingest::model_pool::{
     CameraPriorityTier, CascadeFrameReceipt, ModelDetectionSummary, Stage1Telemetry, StageDecision,
@@ -262,6 +262,78 @@ fn scenario_a_wyze_and_unifi_independent_clusters_corroborate_under_10ms()
         }
         other => return Err(format!("Scenario A expected Corroborated, got {other:?}").into()),
     }
+    Ok(())
+}
+
+#[test]
+fn replayed_source_across_independent_camera_ids_is_held() -> Result<(), Box<dyn std::error::Error>>
+{
+    let mut topology = SiteTopologyRegistry::new("site:source-alias");
+    for sensor in ["sensor:a", "sensor:b"] {
+        topology.register_camera(CameraTopologyEntry {
+            sensor_id: sensor.to_owned(),
+            failure_domains: (0..MAX_DECLARED_DOMAINS_PER_CAMERA)
+                .map(|index| format!("{sensor}:domain:{index}"))
+                .collect(),
+            homography: Some(identity_homography(2.0)),
+            zones: domains(&["yard"]),
+        });
+    }
+    let mut cfg = LiveCorroborationConfig::default_config()?;
+    cfg.fusion = cfg
+        .fusion
+        .with_calibration("person", calibrated_person_detector()?);
+    let mut engine = LiveCorroborationEngine::new(topology, cfg)?;
+    let sample = ClockObservationSample {
+        media_pts_ns: 1_000_000,
+        host_receive_ns: 2_000_000,
+        rtt_jitter_ns: 10_000,
+        node_clock_uncertainty_ns: 1_000,
+    };
+    let mut pair = Vec::new();
+    for sensor in ["sensor:a", "sensor:b"] {
+        pair.push(obs(
+            sensor,
+            "yard",
+            1,
+            Some([1.0, 1.0]),
+            950_000,
+            engine.observe_clock_sample(sensor, sample)?,
+            sensor.as_bytes(),
+        ));
+    }
+    // Distinct track observations and inference receipts cite identical raw footage.
+    let (first, mut second) = (pair[0].clone(), pair[1].clone());
+    second.source_capsule_digest = first.source_capsule_digest;
+    let source = format!("source:{}", first.source_capsule_digest);
+    assert!(engine.ingest_observation(first)?.is_empty());
+    let decisions = engine.ingest_observation(second)?;
+    let [decision] = decisions.as_slice() else {
+        return Err("expected one matched pair".into());
+    };
+    let CorroborationOutcome::SharedFailureDomainHeld {
+        shared_domains,
+        supporting_clusters,
+        policy_action,
+        event,
+        ..
+    } = &decision.outcome
+    else {
+        return Err(format!(
+            "expected shared source to be held, got {:?}",
+            decision.outcome
+        )
+        .into());
+    };
+    assert_eq!(*supporting_clusters, 1);
+    assert_eq!(shared_domains, &BTreeSet::from([source.clone()]));
+    assert_eq!(*policy_action, ReferencePolicyAction::Hold);
+    assert_eq!(event.state, EventState::Indeterminate);
+    let analysis = event.analyze_corroboration();
+    assert!(!analysis.is_corroborated);
+    assert_eq!(analysis.supporting_count, 2);
+    assert_eq!(analysis.distinct_failure_domains, BTreeSet::from([source]));
+    event.verify()?;
     Ok(())
 }
 
