@@ -21,6 +21,9 @@ use crate::{
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 const START_NS: i128 = 1_700_000_000_000_000_000;
 
+#[path = "supervisor_event_history_tests.rs"]
+mod event_history_tests;
+
 struct TempDir(PathBuf);
 
 impl TempDir {

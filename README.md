@@ -785,6 +785,9 @@ Implemented (reference, unqualified):
   common-cause failure-domain cluster hulls, Wilson score calibration intervals, and counterfactual
   attribution; [restartable source-once sequences](docs/FUSION_SEQUENCE.md) preserve consumed
   evidence and exact calibration inputs across process restarts (`fss-fuse --sequence`);
+- [continuing live incidents](docs/LIVE_INCIDENT_REVISIONS.md) from native daemon tracks,
+  with immutable revisions, current-evidence fusion, generation-scoped identity, bounded
+  continuation, and exact canonical retry receipts across restart;
 - opt-in `--sensor-health conservative-v1` for recorded `watch` and `corroborate`, screening
   privacy-masked pixels for repetition, persistent dark/bright fields and contrast loss before
   those runs can support candidates or coverage witnesses; reports retain bounded measurements,

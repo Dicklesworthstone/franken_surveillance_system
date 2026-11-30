@@ -23,7 +23,8 @@ use super::checkpoint::{
 };
 use super::receipt::{
     ReceiptProofBudget, ReceiptProofUsage, VerifiedBatchReceipt, VerifiedCanonicalBatch,
-    verify_batch_from_epochs, verify_receipt_from_epochs,
+    VerifiedCanonicalBatchSet, validate_receipt_batch_selection, verify_batches_from_epochs,
+    verify_receipt_from_epochs,
 };
 use super::segment::{
     EPOCH_HEADER_LEN, EpochHeader, create_epoch_file_atomic, list_epoch_ids, scan_epoch_from,
@@ -409,24 +410,72 @@ impl MerkleEpochLedger {
         budget: ReceiptProofBudget,
     ) -> Result<Option<VerifiedCanonicalBatch>, EpochLedgerError> {
         self.active_writer.ensure_reconciled()?;
-        if sequence == 0 || sequence > self.head_anchor.commit_sequence {
+        if sequence == 0 {
             return Ok(None);
         }
-        let verified = verify_batch_from_epochs(
+        let Some(mut verified) = self.verified_batches_at(&[sequence], budget)? else {
+            return Ok(None);
+        };
+        let (batch, receipt) =
+            verified
+                .batches
+                .pop()
+                .ok_or(EpochLedgerError::LiveStateDivergence(
+                    "requested canonical batch is absent from its retained epoch history",
+                ))?;
+        Ok(Some(VerifiedCanonicalBatch {
+            batch,
+            proof: VerifiedBatchReceipt {
+                receipt,
+                head_anchor: verified.head_anchor,
+                head_history_root: verified.head_history_root,
+                head_batch_digest: verified.head_batch_digest,
+                usage: verified.usage,
+            },
+        }))
+    }
+
+    /// Selects up to 256 original batches with one bounded proof through the current head.
+    ///
+    /// Sequences must be nonzero, strictly increasing, and nonempty. If any sequence is
+    /// beyond the verified head, the entire selection returns `None`. Every selected batch
+    /// must match the immutable owner index, and the shared complete suffix must reach this
+    /// exact owner's head. Selection never returns partial proof or repairs retained history.
+    pub fn verified_batches_at(
+        &self,
+        sequences: &[u64],
+        budget: ReceiptProofBudget,
+    ) -> Result<Option<VerifiedCanonicalBatchSet>, EpochLedgerError> {
+        self.active_writer.ensure_reconciled()?;
+        validate_receipt_batch_selection(sequences)?;
+        if sequences
+            .last()
+            .is_some_and(|sequence| *sequence > self.head_anchor.commit_sequence)
+        {
+            return Ok(None);
+        }
+        let verified = verify_batches_from_epochs(
             &self.epochs_dir,
-            sequence,
+            sequences,
             None,
             self.active_writer.epoch_id(),
             &self.head_anchor,
             self.history_root,
             budget,
         )?;
-        if self.batch_index.get(&verified.batch.batch_id)
-            != Some(&(sequence, verified.batch.batch_digest))
-            || Some(verified.proof.head_batch_digest) != self.head_batch_digest
+        if verified
+            .batches
+            .iter()
+            .zip(sequences)
+            .any(|((batch, receipt), sequence)| {
+                receipt.sequence != *sequence
+                    || self.batch_index.get(&batch.batch_id)
+                        != Some(&(*sequence, batch.batch_digest))
+            })
+            || Some(verified.head_batch_digest) != self.head_batch_digest
         {
             return Err(EpochLedgerError::LiveStateDivergence(
-                "selected canonical batch disagrees with the verified owner index or head",
+                "selected canonical batches disagree with the verified owner index or head",
             ));
         }
         Ok(Some(verified))

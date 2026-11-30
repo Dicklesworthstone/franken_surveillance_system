@@ -9,7 +9,7 @@ use fss_core::{
 };
 use fss_ledger::{
     CommitReceipt, EpochLedgerError, MAX_ORACLE_CHILDREN_PER_BATCH, MAX_ORACLE_DELTAS_PER_BATCH,
-    MerkleEpochLedger, ReceiptProofBudget, VerifiedBatchReceipt,
+    MerkleEpochLedger, ReceiptProofBudget, VerifiedBatchReceipt, VerifiedCanonicalBatchSet,
 };
 use fss_pack::{DEFAULT_MAX_READ_BYTES, PackObjectInput, PackReadBudget, PackStore};
 
@@ -228,6 +228,17 @@ pub struct PublishedCanonicalBatch {
     pub current_revisions: BTreeMap<ObjectId, ObjectRevision>,
 }
 
+/// Multiple original batches, one shared proof, and current revisions at one published cut.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PublishedCanonicalBatchSet {
+    /// Original sequence-ordered batches and receipts proven by one cumulative history pass.
+    pub selection: VerifiedCanonicalBatchSet,
+    /// Materialized projection anchor matching the complete verified canonical head.
+    pub anchor: ProjectionAnchor,
+    /// Current canonical revisions for objects in any selected batch, captured at that head.
+    pub current_revisions: BTreeMap<ObjectId, ObjectRevision>,
+}
+
 /// Abstract durable commit target invoked exclusively by the elected combiner thread.
 pub trait CommitSink: Send {
     /// Returns the currently committed generation of `object_id` (`None` if not yet created).
@@ -265,6 +276,18 @@ pub trait CommitSink: Send {
         _sequence: u64,
         _budget: ReceiptProofBudget,
     ) -> Result<Option<PublishedCanonicalBatch>, CombinerError> {
+        Ok(None)
+    }
+
+    /// Reads selected original batches with one proof and a single published-head fence.
+    ///
+    /// Unsupported sinks leave the request unresolved. Implementations preserve the
+    /// ledger's bounded, strictly increasing selection contract and return no partial set.
+    fn verified_batches_at(
+        &self,
+        _sequences: &[u64],
+        _budget: ReceiptProofBudget,
+    ) -> Result<Option<PublishedCanonicalBatchSet>, CombinerError> {
         Ok(None)
     }
 
@@ -475,6 +498,47 @@ impl CommitSink for LedgerPackProjectionSink {
         Ok(Some(PublishedCanonicalBatch {
             batch: verified.batch,
             proof: verified.proof,
+            anchor,
+            current_revisions,
+        }))
+    }
+
+    fn verified_batches_at(
+        &self,
+        sequences: &[u64],
+        budget: ReceiptProofBudget,
+    ) -> Result<Option<PublishedCanonicalBatchSet>, CombinerError> {
+        let Some(selection) = self.ledger.verified_batches_at(sequences, budget)? else {
+            return Ok(None);
+        };
+        let snapshot = self.projection.try_snapshot_latest()?;
+        let anchor = snapshot.anchor();
+        if snapshot.history_mode != HistoryChainMode::V2MerkleEpoch
+            || anchor.commit_sequence != selection.head_anchor.commit_sequence
+            || anchor.authority_root != selection.head_anchor.state_root
+            || anchor.history_root != selection.head_history_root
+            || anchor.high_water_digest != selection.head_batch_digest
+        {
+            return Err(ProjectionError::AnchorMismatch {
+                expected_sequence: selection.head_anchor.commit_sequence,
+                actual_sequence: anchor.commit_sequence,
+                detail: "selected canonical batches have no matching materialized head publication",
+            }
+            .into());
+        }
+        let current_revisions = selection
+            .batches
+            .iter()
+            .flat_map(|(batch, _)| batch.deltas.iter())
+            .filter_map(|delta| {
+                self.ledger
+                    .get_object(&delta.object_id)
+                    .cloned()
+                    .map(|revision| (delta.object_id.clone(), revision))
+            })
+            .collect();
+        Ok(Some(PublishedCanonicalBatchSet {
+            selection,
             anchor,
             current_revisions,
         }))

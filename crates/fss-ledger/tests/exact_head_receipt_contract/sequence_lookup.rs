@@ -258,3 +258,128 @@ fn unresolved_append_fences_even_unknown_sequence_lookups() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn selection_set_returns_original_receipts_with_one_suffix_budget() -> TestResult {
+    let dir = TempDir::new()?;
+    let mut ledger = open_segmented(&dir, 4)?;
+    let mut originals = Vec::new();
+    for index in 1..=5 {
+        let batch = prepare(&ledger, &format!("set-budget-{index}"))?;
+        let receipt = ledger.append_batch(batch.clone())?;
+        originals.push((batch, receipt));
+    }
+    let oldest = ledger
+        .verified_batch_at(1, ReceiptProofBudget::default())?
+        .ok_or("missing oldest selected batch")?;
+    let exact = ReceiptProofBudget {
+        max_epochs: oldest.proof.usage.epochs_scanned,
+        max_records: oldest.proof.usage.records_verified,
+        max_bytes: oldest.proof.usage.bytes_read,
+    };
+    let selection = ledger
+        .verified_batches_at(&[1, 3, 5], exact)?
+        .ok_or("missing selected batches")?;
+    assert_eq!(
+        selection.batches,
+        vec![
+            originals[0].clone(),
+            originals[2].clone(),
+            originals[4].clone()
+        ]
+    );
+    assert_eq!(selection.usage, oldest.proof.usage);
+    assert_eq!(selection.usage.records_verified, 5);
+    assert_eq!(selection.head_anchor, oldest.proof.head_anchor);
+    assert_eq!(selection.head_history_root, oldest.proof.head_history_root);
+    assert_eq!(selection.head_batch_digest, oldest.proof.head_batch_digest);
+    assert_eq!(ledger.verified_batch_at(1, exact)?, Some(oldest));
+    // Adding selections must not charge repeated suffix scans or receive a fresh allowance.
+    for budget in [
+        ReceiptProofBudget {
+            max_epochs: exact.max_epochs - 1,
+            ..exact
+        },
+        ReceiptProofBudget {
+            max_records: exact.max_records - 1,
+            ..exact
+        },
+        ReceiptProofBudget {
+            max_bytes: exact.max_bytes - 1,
+            ..exact
+        },
+    ] {
+        assert!(matches!(
+            ledger.verified_batches_at(&[1, 3, 5], budget),
+            Err(EpochLedgerError::ReceiptProofLimitExceeded { .. })
+        ));
+    }
+    drop(ledger);
+    let reopened = open_segmented(&dir, 4)?;
+    assert_eq!(
+        reopened.verified_batches_at(&[1, 3, 5], exact)?,
+        Some(selection)
+    );
+    Ok(())
+}
+
+#[test]
+fn selection_set_refuses_invalid_unknown_and_incomplete_history() -> TestResult {
+    let dir = TempDir::new()?;
+    let mut ledger = open_segmented(&dir, 1)?;
+    for index in 1..=3 {
+        let batch = prepare(&ledger, &format!("set-refusal-{index}"))?;
+        ledger.append_batch(batch)?;
+    }
+    let before_anchor = ledger.head_anchor().clone();
+    let before_history = ledger.history_root();
+    let budget = ReceiptProofBudget::default();
+    for sequences in [&[][..], &[0][..], &[1, 1][..], &[2, 1][..], &[1, 0, 3][..]] {
+        assert!(matches!(
+            ledger.verified_batches_at(sequences, budget),
+            Err(EpochLedgerError::InvalidConfig(_))
+        ));
+    }
+    let excessive: Vec<u64> = (1..=(fss_ledger::MAX_RECEIPT_BATCH_SELECTION as u64 + 1)).collect();
+    assert!(matches!(
+        ledger.verified_batches_at(&excessive, budget),
+        Err(EpochLedgerError::InvalidConfig(_))
+    ));
+    // An unknown selection produces no partial success for the known entries.
+    assert!(ledger.verified_batches_at(&[1, 4], budget)?.is_none());
+    let suffix = epoch_path(&dir, 2);
+    let bytes = fs::read(&suffix)?;
+    fs::remove_file(&suffix)?;
+    assert!(matches!(
+        ledger.verified_batches_at(&[1, 2], budget),
+        Err(EpochLedgerError::MissingEpoch {
+            expected_epoch_id: 2
+        })
+    ));
+    assert!(!suffix.exists());
+    let mut corrupt = bytes.clone();
+    corrupt[EPOCH_HEADER_LEN + EPOCH_RECORD_HEADER_LEN + 5] ^= 0x80;
+    fs::write(&suffix, &corrupt)?;
+    assert!(matches!(
+        ledger.verified_batches_at(&[1, 2], budget),
+        Err(EpochLedgerError::CorruptEpoch { .. })
+    ));
+    assert_eq!(fs::read(&suffix)?, corrupt);
+    assert_eq!(ledger.head_anchor(), &before_anchor);
+    assert_eq!(ledger.history_root(), before_history);
+    fs::write(&suffix, bytes)?;
+
+    let pending = prepare(&ledger, "set-refusal-pending")?;
+    ledger.fail_journal_after_phase(AppendPhase::CommitSync);
+    assert!(matches!(
+        ledger.append_batch(pending),
+        Err(EpochLedgerError::AppendIndeterminate { sequence: 4, .. })
+    ));
+    for sequences in [&[1, 3][..], &[1, 5][..], &[0][..]] {
+        assert!(matches!(
+            ledger.verified_batches_at(sequences, budget),
+            Err(EpochLedgerError::ReconciliationRequired { sequence: 4 })
+        ));
+    }
+    Ok(())
+}

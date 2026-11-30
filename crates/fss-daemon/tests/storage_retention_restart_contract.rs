@@ -1802,3 +1802,135 @@ fn gop_recovery_preserves_a_superseded_root_with_an_active_import() -> TestResul
     assert_eq!(reopened.shutdown_and_flush()?.verified_batches, 1);
     Ok(())
 }
+
+#[test]
+fn continuing_corroborated_revisions_retain_each_source_and_replay_original_receipts() -> TestResult
+{
+    let dir = TempDirGuard::new("continuing-event-pins")?;
+    let manifest = manifest(1_048_576)?;
+    let regions =
+        DaemonRegionTree::initialize(&manifest, "principal:retention-test", TimestampNs(0))?;
+    let mut storage = StorageEngine::open(&manifest, Some(dir.path()))?;
+    let sensors = vec![SensorId::parse(SENSOR_A)?, SensorId::parse(SENSOR_B)?];
+    let mut expected = BTreeSet::new();
+    for (sensor, sequence, at) in [(SENSOR_A, 1, 1_000_000), (SENSOR_B, 2, 1_000_001)] {
+        expected.insert(media_digest(&ingest(
+            &mut storage,
+            &regions,
+            sensor,
+            sequence,
+            at,
+            128,
+        )?)?);
+    }
+    let mut first = corroborated_event(
+        frame(SENSOR_A, 1, 1_000_000, 128)?.source_digest,
+        frame(SENSOR_B, 2, 1_000_001, 128)?.source_digest,
+    )?;
+    for edge in &mut first.evidence {
+        edge.capsule_digest = Some(edge.digest);
+    }
+    let first_receipt = storage.commit_event_hypothesis(
+        &first,
+        sensors.clone(),
+        regions.storage_ledger_cx(),
+        regions.region_tree(),
+    )?;
+    for (sensor, sequence, at) in [(SENSOR_A, 3, 1_000_002), (SENSOR_B, 4, 1_000_003)] {
+        expected.insert(media_digest(&ingest(
+            &mut storage,
+            &regions,
+            sensor,
+            sequence,
+            at,
+            128,
+        )?)?);
+    }
+    let mut second = corroborated_event(
+        frame(SENSOR_A, 3, 1_000_002, 128)?.source_digest,
+        frame(SENSOR_B, 4, 1_000_003, 128)?.source_digest,
+    )?;
+    second.revision = 2;
+    second.supersedes = Some(first.revision_digest());
+    second.interval = CaptureInterval::new(TimestampNs(1_000_002), TimestampNs(1_000_003))?;
+    for edge in &mut second.evidence {
+        edge.capsule_digest = Some(edge.digest);
+    }
+    EventHypothesis::verify_chain(&[first.clone(), second.clone()])?;
+    let second_receipt = storage.commit_event_hypothesis(
+        &second,
+        sensors.clone(),
+        regions.storage_ledger_cx(),
+        regions.region_tree(),
+    )?;
+    let snapshot = storage.projection().snapshot_latest();
+    assert_eq!(
+        snapshot
+            .get_event(&first.event_id)
+            .ok_or("missing continuing event")?
+            .revision,
+        2
+    );
+    assert_eq!(
+        snapshot
+            .get_event_revision(&first.event_id, 1)
+            .ok_or("missing original event")?
+            .event_root,
+        first.revision_digest()
+    );
+    let holds: BTreeSet<_> = snapshot
+        .holds()
+        .filter(|hold| hold.active)
+        .map(|hold| hold.target_digest)
+        .collect();
+    assert_eq!(
+        holds, expected,
+        "both revisions retain their exact original source GOPs"
+    );
+    drop(snapshot);
+    let head = storage.head_snapshot()?;
+    for (event, original) in [(&first, &first_receipt), (&second, &second_receipt)] {
+        let replay = storage.commit_event_hypothesis(
+            event,
+            sensors.clone(),
+            regions.storage_ledger_cx(),
+            regions.region_tree(),
+        )?;
+        assert_eq!(replay.commit_sequence, original.commit_sequence);
+        assert_eq!(replay.batch_digest, original.batch_digest);
+        assert_eq!(replay.history_root, original.history_root);
+        assert_eq!(replay.fsyncs_executed, 0);
+        assert_eq!(
+            storage.head_snapshot()?.commit_sequence,
+            head.commit_sequence
+        );
+    }
+    storage.shutdown_and_flush()?;
+    fs::remove_dir_all(dir.path().join(PROJECTION_SUBDIR))?;
+    let mut reopened = StorageEngine::open(&manifest, Some(dir.path()))?;
+    let replay = reopened.commit_event_hypothesis(
+        &second,
+        sensors,
+        regions.storage_ledger_cx(),
+        regions.region_tree(),
+    )?;
+    assert_eq!(replay.commit_sequence, second_receipt.commit_sequence);
+    assert_eq!(replay.batch_digest, second_receipt.batch_digest);
+    let _ = reopened.run_maintenance_tick(
+        regions.storage_ledger_cx(),
+        regions.region_tree(),
+        EXPIRED_AT,
+        false,
+    )?;
+    let retained: BTreeSet<_> = reopened
+        .retention_candidates()
+        .values()
+        .map(media_digest)
+        .collect::<Result<_, _>>()?;
+    assert_eq!(retained, expected);
+    assert!(reopened.retention_candidates().values().all(|candidate| {
+        candidate.active_event_ids == vec![first.event_id.as_str().to_owned()]
+    }));
+    reopened.shutdown_and_flush()?;
+    Ok(())
+}

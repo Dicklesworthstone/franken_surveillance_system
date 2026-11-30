@@ -82,6 +82,10 @@ pub struct TickReport {
     /// Privacy-admission failure withholding analytics while source custody continues.
     /// A later successful admission clears this diagnostic, without certifying zone coverage.
     pub perception_privacy_refusal: Option<String>,
+    /// Event history verification exceeded its declared budget while source custody continued.
+    /// A later successful perception admission clears this diagnostic; refused observations
+    /// never carry over into the next incident lineage.
+    pub perception_event_history_refusal: Option<String>,
     /// Monotonic tick ordinal (`1`-based).
     pub tick: u64,
     /// Total upstream frames received across all cameras during this tick.

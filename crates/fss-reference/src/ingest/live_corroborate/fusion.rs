@@ -25,6 +25,7 @@ use crate::policy::{ReferencePolicyAction, zone_entry_decision_path};
 
 use super::LiveCorroborateError;
 use super::clock::ClockOffsetReceipt;
+use super::incidents::Continuation;
 use super::receipt::seal_decision;
 pub use super::receipt::{
     CorroborationOutcome, LIVE_CORROBORATE_DECISION_DOMAIN, LiveCorroborationDecision,
@@ -140,6 +141,7 @@ pub(crate) fn evaluate_matched_pair(
     obs_pair: [&LiveObservation; 2],
     mechanism: MatchMechanism,
     clock_receipts: Vec<ClockOffsetReceipt>,
+    continuation: Option<&Continuation>,
 ) -> Result<LiveCorroborationDecision, LiveCorroborateError> {
     let mut ordered = obs_pair;
     ordered.sort_by(|a, b| {
@@ -148,7 +150,10 @@ pub(crate) fn evaluate_matched_pair(
             .then_with(|| a.observation_digest().cmp(&b.observation_digest()))
     });
     let obs_digests: Vec<ContentDigest> = ordered.iter().map(|o| o.observation_digest()).collect();
-    let event_id = derive_event_id(topology_digest, &obs_digests, &mechanism)?;
+    let event_id = match continuation {
+        Some(continuation) => continuation.event_id.clone(),
+        None => derive_event_id(topology_digest, &obs_digests, &mechanism)?,
+    };
 
     // The same retained source can arrive under two camera IDs (for example, a
     // reingested feed). Carry that common cause into both numerical fusion and
@@ -200,7 +205,7 @@ pub(crate) fn evaluate_matched_pair(
         probes: Vec::new(),
         severity: config.severity,
         policy: config.policy.clone(),
-        looks: 1,
+        looks: continuation.map_or(1, |c| c.looks),
         now_ns,
     })?;
 
@@ -290,6 +295,7 @@ pub(crate) fn evaluate_matched_pair(
             probability,
             evidence_edges,
             model_receipts,
+            continuation,
         )?;
         let committed = committed_reference_policy_action(&event);
         let alert_eligible = committed == ReferencePolicyAction::PrepareAlert
@@ -325,6 +331,7 @@ pub(crate) fn evaluate_matched_pair(
             probability,
             evidence_edges,
             model_receipts,
+            continuation,
         )?;
         CorroborationOutcome::SharedFailureDomainHeld {
             supporting_clusters: fusion_outcome.supporting_clusters,
@@ -357,6 +364,7 @@ pub(crate) fn evaluate_matched_pair(
             probability,
             evidence_edges,
             model_receipts,
+            continuation,
         )?;
         CorroborationOutcome::InsufficientEvidenceHeld {
             supporting_clusters: fusion_outcome.supporting_clusters,
@@ -428,10 +436,45 @@ fn build_verified_event(
     zone_ids: Vec<String>,
     track_ids: Vec<String>,
     probability: ProbabilityInterval,
-    evidence: Vec<EventEvidence>,
+    mut evidence: Vec<EventEvidence>,
     model_receipts: Vec<ContentDigest>,
+    continuation: Option<&Continuation>,
 ) -> Result<EventHypothesis, LiveCorroborateError> {
+    if let Some(previous) = continuation.and_then(|c| c.previous_segment) {
+        evidence.push(EventEvidence {
+            digest: previous,
+            class: EvidenceClass::Derived,
+            failure_domain: "live-corroborate:previous-segment".to_owned(),
+            supports: false,
+            relation: EvidenceEdgeRelation::DerivedFrom,
+            capsule_digest: None,
+            identity_digest: None,
+        });
+    }
     let decision_path = zone_entry_decision_path(&event_id, &evidence, state, action);
+    if let Some(continuation) = continuation
+        && let Some(previous) = continuation.chain.last()
+    {
+        let successor = previous.supersede(
+            fss_core::event::EventSupersedeParams {
+                state,
+                kind,
+                interval,
+                uncertainty_reason: Some(truncate_utf8(&reason, MAX_UNCERTAINTY_REASON_LEN)),
+                zone_ids,
+                track_ids,
+                probability,
+                evidence,
+                model_receipts,
+                decision_path,
+            },
+            &continuation.chain,
+        )?;
+        let mut chain = continuation.chain.clone();
+        chain.push(successor.clone());
+        EventHypothesis::verify_chain(&chain)?;
+        return Ok(successor);
+    }
     let event = EventHypothesis {
         schema: EventHypothesis::SCHEMA.to_owned(),
         event_id,

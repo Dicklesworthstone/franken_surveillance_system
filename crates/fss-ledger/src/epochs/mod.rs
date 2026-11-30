@@ -37,8 +37,8 @@ pub use checkpoint::{
 pub use error::{CheckpointCorruptionKind, EpochCorruptionKind, EpochLedgerError};
 pub use ledger::{EpochAppendReconciliation, MerkleEpochLedger};
 pub use receipt::{
-    ReceiptProofBudget, ReceiptProofResource, ReceiptProofUsage, VerifiedBatchReceipt,
-    VerifiedCanonicalBatch,
+    MAX_RECEIPT_BATCH_SELECTION, ReceiptProofBudget, ReceiptProofResource, ReceiptProofUsage,
+    VerifiedBatchReceipt, VerifiedCanonicalBatch, VerifiedCanonicalBatchSet,
 };
 pub use segment::{
     EPOCH_FILE_MAGIC, EPOCH_FORMAT_VERSION, EPOCH_HEADER_LEN, EPOCH_RECORD_HEADER_LEN,

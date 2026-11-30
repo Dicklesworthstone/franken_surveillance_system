@@ -410,6 +410,24 @@ impl ObservationWindow {
         out
     }
 
+    /// Latest retained observation of this exact camera-local track identity.
+    pub(crate) fn latest_for_track(
+        &self,
+        observation: &LiveObservation,
+    ) -> Option<&LiveObservation> {
+        self.per_camera
+            .get(&observation.sensor_id)?
+            .iter()
+            .map(|entry| &entry.observation)
+            .filter(|prior| {
+                prior.stream_id == observation.stream_id
+                    && prior.zone_id == observation.zone_id
+                    && prior.class_label == observation.class_label
+                    && prior.track_id == observation.track_id
+            })
+            .max_by_key(|prior| prior.bounded_capture.latest_ns)
+    }
+
     fn cutoff_ns(&self) -> Option<i128> {
         self.watermark_ns
             .map(|wm| wm.saturating_sub(i128::from(self.config.retention_ns)))

@@ -673,3 +673,269 @@ fn homography_event_has_one_identity_for_both_arrival_orders()
     assert_eq!(reversed.ingest_observation(a)?, expected);
     Ok(())
 }
+
+fn continuing_engine() -> Result<LiveCorroborationEngine, Box<dyn std::error::Error>> {
+    let mut topology = SiteTopologyRegistry::new("site:continuing-incidents");
+    for (sensor, domain) in [("sensor:cam-a", "power:a"), ("sensor:cam-b", "power:b")] {
+        topology.register_camera(CameraTopologyEntry {
+            sensor_id: sensor.to_owned(),
+            failure_domains: domains(&[domain]),
+            homography: Some(identity_homography(5.0)),
+            zones: domains(&["yard"]),
+        });
+    }
+    let mut config = LiveCorroborationConfig::default_config()?;
+    config.fusion = config
+        .fusion
+        .with_calibration("person", sample_calibration()?);
+    Ok(LiveCorroborationEngine::new(topology, config)?)
+}
+
+fn continuing_observation(
+    sensor: &str,
+    track: u64,
+    time: i128,
+) -> Result<LiveObservation, Box<dyn std::error::Error>> {
+    Ok(make_obs(
+        sensor,
+        "yard",
+        track,
+        Some([10.0 + time as f64 / 10_000.0, 10.0]),
+        950_000,
+        BoundedCaptureInterval::new(time, time, ClockBasis::AuthenticatedNtp)?,
+        format!("{sensor}:{track}:{time}").as_bytes(),
+    ))
+}
+
+fn scoped(
+    engine: &mut LiveCorroborationEngine,
+    observation: LiveObservation,
+) -> Result<Vec<LiveCorroborationDecision>, LiveCorroborateError> {
+    let scope = ContentDigest::sha256(observation.sensor_id.as_bytes());
+    engine.ingest_tracked_observation(observation, scope)
+}
+
+#[test]
+fn continuing_tracks_append_verified_revisions_without_recounting_history()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut engine = continuing_engine()?;
+    assert!(scoped(&mut engine, continuing_observation("sensor:cam-a", 1, 1)?)?.is_empty());
+    let initial = scoped(&mut engine, continuing_observation("sensor:cam-b", 7, 1)?)?;
+    let first = initial[0].outcome.event().ok_or("missing genesis")?.clone();
+    assert_eq!(first.state, EventState::Corroborated);
+    let original_bytes = first.to_revision_bytes()?;
+    let mut chain = vec![first.clone()];
+    for time in 2..=4 {
+        for (sensor, track) in [("sensor:cam-a", 1), ("sensor:cam-b", 7)] {
+            let decisions = scoped(&mut engine, continuing_observation(sensor, track, time)?)?;
+            assert_eq!(
+                decisions.len(),
+                1,
+                "old frame pairs must not flood new revisions"
+            );
+            let event = decisions[0]
+                .outcome
+                .event()
+                .ok_or("missing revision")?
+                .clone();
+            assert_eq!(event.event_id, first.event_id);
+            assert_eq!(event.revision, chain.len() as u64 + 1);
+            assert_eq!(
+                event.supersedes,
+                chain.last().map(fss_core::EventHypothesis::revision_digest)
+            );
+            assert_eq!(event.evidence.iter().filter(|e| e.supports).count(), 2);
+            chain.push(event);
+        }
+    }
+    fss_core::EventHypothesis::verify_chain(&chain)?;
+    assert_eq!(
+        first.to_revision_bytes()?,
+        original_bytes,
+        "published genesis is immutable"
+    );
+    assert_eq!(engine.incidents.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn continuing_incident_holds_when_independence_is_lost_then_recovers()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut engine = continuing_engine()?;
+    let first_a = continuing_observation("sensor:cam-a", 1, 1)?;
+    scoped(&mut engine, first_a.clone())?;
+    let first = scoped(&mut engine, continuing_observation("sensor:cam-b", 7, 1)?)?;
+    let mut chain = vec![first[0].outcome.event().ok_or("missing first")?.clone()];
+    let mut duplicated_source = continuing_observation("sensor:cam-b", 7, 2)?;
+    duplicated_source.source_capsule_digest = first_a.source_capsule_digest;
+    let held = scoped(&mut engine, duplicated_source)?;
+    assert!(matches!(
+        &held[0].outcome,
+        CorroborationOutcome::SharedFailureDomainHeld { .. }
+    ));
+    chain.push(held[0].outcome.event().ok_or("missing hold")?.clone());
+    assert_eq!(chain[1].state, EventState::Indeterminate);
+    assert_eq!(chain[1].event_id, chain[0].event_id);
+    let recovered = scoped(&mut engine, continuing_observation("sensor:cam-a", 1, 3)?)?;
+    chain.push(
+        recovered[0]
+            .outcome
+            .event()
+            .ok_or("missing recovery")?
+            .clone(),
+    );
+    assert_eq!(chain[2].state, EventState::Corroborated);
+    fss_core::EventHypothesis::verify_chain(&chain)?;
+    Ok(())
+}
+
+#[test]
+fn tracked_replays_distinct_people_and_generation_changes_cannot_alias()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut engine = continuing_engine()?;
+    scoped(&mut engine, continuing_observation("sensor:cam-a", 1, 1)?)?;
+    let b = continuing_observation("sensor:cam-b", 7, 1)?;
+    let first = scoped(&mut engine, b.clone())?;
+    let genesis = first[0].outcome.event().ok_or("missing first")?.clone();
+    let mut altered_receipt = b;
+    altered_receipt.cascade_receipt_digest =
+        ContentDigest::sha256(b"same source, reexecuted model");
+    altered_receipt.score_ppm = 850_000;
+    assert!(scoped(&mut engine, altered_receipt)?.is_empty());
+    assert!(scoped(&mut engine, continuing_observation("sensor:cam-b", 7, 0)?)?.is_empty());
+    let different_person = scoped(&mut engine, continuing_observation("sensor:cam-a", 2, 2)?)?;
+    let separate = different_person[0]
+        .outcome
+        .event()
+        .ok_or("missing separate person")?;
+    assert_ne!(separate.event_id, genesis.event_id);
+    assert_eq!(separate.revision, 1);
+
+    let changed = engine.ingest_tracked_observation(
+        continuing_observation("sensor:cam-a", 1, 3)?,
+        ContentDigest::sha256(b"sensor:cam-a:stream-generation-2"),
+    )?;
+    let reset = changed[0].outcome.event().ok_or("missing reset")?;
+    assert_ne!(reset.event_id, genesis.event_id);
+    assert_eq!(reset.revision, 1);
+    assert_eq!(reset.supersedes, None);
+    engine.invalidate_observations("sensor:cam-a")?;
+    assert_eq!(engine.incidents.len(), 0);
+
+    let mut cold = continuing_engine()?;
+    scoped(&mut cold, continuing_observation("sensor:cam-a", 1, 1)?)?;
+    let replay = scoped(&mut cold, continuing_observation("sensor:cam-b", 7, 1)?)?;
+    assert_eq!(replay[0].outcome.event().ok_or("missing replay")?, &genesis);
+    let mut restarted = continuing_engine()?;
+    scoped(
+        &mut restarted,
+        continuing_observation("sensor:cam-a", 1, 50)?,
+    )?;
+    let fresh = scoped(
+        &mut restarted,
+        continuing_observation("sensor:cam-b", 7, 50)?,
+    )?;
+    assert_ne!(
+        fresh[0].outcome.event().ok_or("missing restart")?.event_id,
+        genesis.event_id
+    );
+    Ok(())
+}
+
+#[test]
+fn continuing_incidents_expire_and_segment_at_verified_lineage_bound()
+-> Result<(), Box<dyn std::error::Error>> {
+    use fss_core::event::MAX_LINEAGE_DEPTH;
+    let mut engine = continuing_engine()?;
+    let mut config = engine.config().clone();
+    config.fusion.policy.look_penalty_per_doubling = 100_000;
+    engine = LiveCorroborationEngine::new(engine.topology().clone(), config)?;
+    scoped(&mut engine, continuing_observation("sensor:cam-a", 1, 1)?)?;
+    let initial = scoped(&mut engine, continuing_observation("sensor:cam-b", 7, 1)?)?;
+    let first = initial[0].outcome.event().ok_or("missing first")?.clone();
+    let mut last = first.clone();
+    for time in 2..=MAX_LINEAGE_DEPTH {
+        let updates = scoped(
+            &mut engine,
+            continuing_observation("sensor:cam-a", 1, time as i128)?,
+        )?;
+        last = updates[0].outcome.event().ok_or("missing update")?.clone();
+    }
+    assert_eq!(last.event_id, first.event_id);
+    assert_eq!(last.revision, MAX_LINEAGE_DEPTH as u64);
+    assert_eq!(first.state, EventState::Corroborated);
+    assert_eq!(last.state, EventState::Indeterminate);
+    let next = scoped(
+        &mut engine,
+        continuing_observation("sensor:cam-a", 1, MAX_LINEAGE_DEPTH as i128 + 1)?,
+    )?;
+    let segment = next[0].outcome.event().ok_or("missing next segment")?;
+    assert_ne!(segment.event_id, first.event_id);
+    assert_eq!(segment.revision, 1);
+    assert_eq!(segment.supersedes, None);
+    assert_eq!(
+        segment.state,
+        EventState::Indeterminate,
+        "a new segment must preserve the accumulated sequential look penalty"
+    );
+    assert!(segment.evidence.iter().any(|e| {
+        e.digest == last.revision_digest()
+            && !e.supports
+            && e.relation == fss_core::EvidenceEdgeRelation::DerivedFrom
+    }));
+    assert_eq!(segment.evidence.iter().filter(|e| e.supports).count(), 2);
+    fss_core::EventHypothesis::verify_chain(std::slice::from_ref(segment))?;
+    engine.advance_watermark(i128::from(DEFAULT_WINDOW_RETENTION_NS) + 1000);
+    assert_eq!(engine.incidents.len(), 0);
+    assert_eq!(engine.window_len(), 0);
+    Ok(())
+}
+
+#[test]
+fn active_incident_table_has_a_hard_capacity() -> Result<(), Box<dyn std::error::Error>> {
+    let mut engine = continuing_engine()?;
+    scoped(&mut engine, continuing_observation("sensor:cam-b", 7, 1)?)?;
+    for track in 1..=(MAX_RETAINED_INCIDENTS as u64 + 8) {
+        scoped(
+            &mut engine,
+            continuing_observation("sensor:cam-a", track, i128::from(track))?,
+        )?;
+        assert!(engine.incidents.len() <= MAX_RETAINED_INCIDENTS);
+    }
+    assert_eq!(engine.incidents.len(), MAX_RETAINED_INCIDENTS);
+    Ok(())
+}
+
+#[test]
+fn current_weak_counterpart_cannot_be_replaced_by_an_old_high_score()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut engine = continuing_engine()?;
+    scoped(&mut engine, continuing_observation("sensor:cam-a", 1, 1)?)?;
+    let initial = scoped(&mut engine, continuing_observation("sensor:cam-b", 7, 1)?)?;
+    let first = initial[0].outcome.event().ok_or("missing first")?.clone();
+    assert_eq!(first.state, EventState::Corroborated);
+    let mut weak = continuing_observation("sensor:cam-b", 7, 2)?;
+    weak.score_ppm = 1;
+    let held = scoped(&mut engine, weak)?;
+    let hold = held[0].outcome.event().ok_or("missing hold")?.clone();
+    assert_eq!(hold.state, EventState::Indeterminate);
+    let updates = scoped(&mut engine, continuing_observation("sensor:cam-a", 1, 3)?)?;
+    assert_eq!(
+        updates.len(),
+        1,
+        "the historical high-score counterpart must not emit another event"
+    );
+    let latest = updates[0]
+        .outcome
+        .event()
+        .ok_or("missing current hold")?
+        .clone();
+    assert_eq!(latest.state, EventState::Indeterminate);
+    assert_eq!(latest.event_id, first.event_id);
+    assert_eq!(
+        committed_reference_policy_action(&latest),
+        ReferencePolicyAction::Hold
+    );
+    fss_core::EventHypothesis::verify_chain(&[first, hold, latest])?;
+    Ok(())
+}

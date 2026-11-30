@@ -28,7 +28,7 @@ pub use types::{
     CoalescedCommitReceipt, CommitCombinerConfig, CommitCombinerStats, CommitProposal, CommitSink,
     DEFAULT_MAX_BATCH_PROPOSALS, DEFAULT_MAX_DELTAS_PER_BATCH, DEFAULT_MAX_OBJECTS_PER_BATCH,
     DEFAULT_MAX_PENDING_PROPOSALS, LedgerPackProjectionSink, OwnedPackObject,
-    PublishedCanonicalBatch, SinkCommitOutcome,
+    PublishedCanonicalBatch, PublishedCanonicalBatchSet, SinkCommitOutcome,
 };
 
 struct PendingSubmission {
@@ -254,6 +254,19 @@ impl<S: CommitSink> CommitCombiner<S> {
     ) -> Result<Option<PublishedCanonicalBatch>, CombinerError> {
         let sink = self.sink.lock().map_err(|_| CombinerError::LockPoisoned)?;
         sink.verified_batch_at(sequence, budget)
+    }
+
+    /// Selects original batches with one bounded suffix proof under the sink lock.
+    ///
+    /// Every original receipt, the published head, and the current object revisions are
+    /// captured together. The shared work budget is charged once, not once per selection.
+    pub fn verified_batches_at(
+        &self,
+        sequences: &[u64],
+        budget: ReceiptProofBudget,
+    ) -> Result<Option<PublishedCanonicalBatchSet>, CombinerError> {
+        let sink = self.sink.lock().map_err(|_| CombinerError::LockPoisoned)?;
+        sink.verified_batches_at(sequences, budget)
     }
 
     /// Returns cumulative coalescing and fsync amortization telemetry.

@@ -35,7 +35,7 @@ pub use combiner::{
     CoalescedCommitReceipt, CommitCombiner, CommitCombinerConfig, CommitCombinerStats,
     CommitProposal, CommitSink, DEFAULT_MAX_BATCH_PROPOSALS, DEFAULT_MAX_DELTAS_PER_BATCH,
     DEFAULT_MAX_OBJECTS_PER_BATCH, DEFAULT_MAX_PENDING_PROPOSALS, LedgerPackProjectionSink,
-    OwnedPackObject, PublishedCanonicalBatch, SinkCommitOutcome,
+    OwnedPackObject, PublishedCanonicalBatch, PublishedCanonicalBatchSet, SinkCommitOutcome,
 };
 pub use error::{CombinerError, ProjectionError, ProjectionIoOperation};
 pub use history::{CanonicalBatchSource, SliceBatchSource};

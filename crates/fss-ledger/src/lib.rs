@@ -84,11 +84,12 @@ pub use epochs::{
     EPOCH_RECORD_HEADER_LEN, EPOCH_RECORD_MAGIC, EPOCH_RECORD_TRAILER_LEN, EPOCH_TRAILER_MAGIC,
     EpochAppendReconciliation, EpochArchivalError, EpochArchivalPolicy, EpochArchivalReceipt,
     EpochCorruptionKind, EpochHeader, EpochLedgerConfig, EpochLedgerError, EpochLedgerInspection,
-    EpochRecord, EpochScanReport, EpochVerificationReport, MIN_MAX_EPOCH_BYTES, MerkleEpochLedger,
-    OpenRecoverySummary, ReceiptProofBudget, ReceiptProofResource, ReceiptProofUsage,
-    VerifiedBatchReceipt, VerifiedCanonicalBatch, archive_sealed_epochs, checkpoint_file_path,
-    crc32_ieee, epoch_file_path, genesis_history_root_v2, inspect_epochs_readonly,
-    read_and_verify_checkpoint, successor_history_root_v2,
+    EpochRecord, EpochScanReport, EpochVerificationReport, MAX_RECEIPT_BATCH_SELECTION,
+    MIN_MAX_EPOCH_BYTES, MerkleEpochLedger, OpenRecoverySummary, ReceiptProofBudget,
+    ReceiptProofResource, ReceiptProofUsage, VerifiedBatchReceipt, VerifiedCanonicalBatch,
+    VerifiedCanonicalBatchSet, archive_sealed_epochs, checkpoint_file_path, crc32_ieee,
+    epoch_file_path, genesis_history_root_v2, inspect_epochs_readonly, read_and_verify_checkpoint,
+    successor_history_root_v2,
 };
 pub use error::{
     AppendPhase, CorruptionKind, ERR_LEDGER_LENGTH_OVERFLOW_001, ExternalMutationKind, JournalError,

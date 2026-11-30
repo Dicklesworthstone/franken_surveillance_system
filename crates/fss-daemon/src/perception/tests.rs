@@ -145,7 +145,7 @@ fn repeated_objects_keep_distinct_stable_ids_through_cross_camera_publication() 
     }
     let other = frame("sensor:b", 2)?;
     let decisions = engine.ingest_frame_receipt(&receipt(&other, 1), &other, true, None)?;
-    assert_eq!(decisions.len(), 5);
+    assert_eq!(decisions.len(), 3);
     let mut tracks = BTreeMap::new();
     for decision in decisions {
         let event = decision.outcome.event().ok_or("missing event")?;
@@ -168,10 +168,10 @@ fn repeated_objects_keep_distinct_stable_ids_through_cross_camera_publication() 
             "uncalibrated detections cannot acquire alert authority"
         );
     }
-    // Three distinct objects, with the first two actually observed in both frames.
+    // Three distinct objects; repeated frames of one track are one current counterpart.
     assert_eq!(tracks.len(), 3);
-    assert_eq!(tracks.get("sensor:a:1"), Some(&2));
-    assert_eq!(tracks.get("sensor:a:2"), Some(&2));
+    assert_eq!(tracks.get("sensor:a:1"), Some(&1));
+    assert_eq!(tracks.get("sensor:a:2"), Some(&1));
     assert_eq!(tracks.get("sensor:a:3"), Some(&1));
     Ok(())
 }
@@ -435,3 +435,65 @@ fn canonical_long_stream_ids_reach_the_live_observation_window() -> TestResult {
 
 #[path = "privacy_tests.rs"]
 mod privacy_tests;
+
+
+#[test]
+fn tracked_frame_updates_keep_one_incident_until_source_or_model_changes() -> TestResult {
+    let mut engine = engine()?;
+    let a = frame("sensor:a", 1)?;
+    let b = frame("sensor:b", 1)?;
+    assert!(
+        engine
+            .ingest_frame_receipt(&receipt(&a, 1), &a, true, None)?
+            .is_empty()
+    );
+    let initial = engine.ingest_frame_receipt(&receipt(&b, 1), &b, true, None)?;
+    let first = initial[0]
+        .outcome
+        .event()
+        .ok_or("missing initial incident")?
+        .clone();
+    assert_eq!(first.state, fss_core::EventState::Indeterminate);
+    let mut chain = vec![first.clone()];
+    for sensor in ["sensor:a", "sensor:b"] {
+        let next = frame(sensor, 2)?;
+        let updates = engine.ingest_frame_receipt(&receipt(&next, 1), &next, true, None)?;
+        assert_eq!(updates.len(), 1);
+        let event = updates[0]
+            .outcome
+            .event()
+            .ok_or("missing continuing incident")?
+            .clone();
+        assert_eq!(event.event_id, first.event_id);
+        assert_eq!(event.revision, chain.len() as u64 + 1);
+        assert_eq!(
+            event.supersedes,
+            chain.last().map(fss_core::EventHypothesis::revision_digest)
+        );
+        chain.push(event);
+        assert!(
+            engine
+                .ingest_frame_receipt(&receipt(&next, 1), &next, true, None)?
+                .is_empty()
+        );
+    }
+    fss_core::EventHypothesis::verify_chain(&chain)?;
+    let next = frame("sensor:a", 3)?;
+    let mut changed_model = receipt(&next, 1);
+    changed_model.package_digest = ContentDigest::sha256(b"replacement detector");
+    let changed = engine.ingest_frame_receipt(&changed_model, &next, true, None)?;
+    let new_model_event = changed[0].outcome.event().ok_or("missing model reset")?;
+    assert_ne!(new_model_event.event_id, first.event_id);
+    assert_eq!(new_model_event.revision, 1);
+    assert_eq!(new_model_event.supersedes, None);
+
+    let mut restarted = frame("sensor:b", 1)?;
+    restarted.stream_generation = 2;
+    restarted.stream_id = StreamId::parse("stream:sensor:b:2")?;
+    let changed = engine.ingest_frame_receipt(&receipt(&restarted, 1), &restarted, true, None)?;
+    let new_stream_event = changed[0].outcome.event().ok_or("missing stream reset")?;
+    assert_ne!(new_stream_event.event_id, first.event_id);
+    assert_ne!(new_stream_event.event_id, new_model_event.event_id);
+    assert_eq!(new_stream_event.revision, 1);
+    Ok(())
+}

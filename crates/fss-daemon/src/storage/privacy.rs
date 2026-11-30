@@ -23,6 +23,11 @@ pub(crate) const MAX_PRIVACY_READ_BYTES: u64 =
 const MAX_PRIVACY_PROOF_OBJECTS: usize = 1 + 3 * 8_192;
 const MAX_PRIVACY_PROOF_BYTES: usize = 16 * 1024 * 1024;
 
+enum PerceptionRefusalKind {
+    Privacy,
+    EventHistoryBudget,
+}
+
 impl StorageEngine {
     /// Resolves all requested sensors from one immutable projection snapshot. Absence is an
     /// explicit NoPolicy binding; damaged, deleted, oversized or cross-sensor policy objects
@@ -196,15 +201,61 @@ impl StorageEngine {
         cx: &AuthorityCx,
         tree: &RegionTree,
     ) -> Result<(), DaemonError> {
+        self.record_perception_refusal(
+            sensors,
+            error_id,
+            now,
+            cx,
+            tree,
+            PerceptionRefusalKind::Privacy,
+        )
+    }
+
+    /// Retains an explicit history-budget refusal without inventing a source gap or failure.
+    pub(crate) fn record_perception_event_history_refusal(
+        &mut self,
+        sensors: &[(SensorId, String)],
+        error_id: &str,
+        now: TimestampNs,
+        cx: &AuthorityCx,
+        tree: &RegionTree,
+    ) -> Result<(), DaemonError> {
+        self.record_perception_refusal(
+            sensors,
+            error_id,
+            now,
+            cx,
+            tree,
+            PerceptionRefusalKind::EventHistoryBudget,
+        )
+    }
+
+    fn record_perception_refusal(
+        &mut self,
+        sensors: &[(SensorId, String)],
+        error_id: &str,
+        now: TimestampNs,
+        cx: &AuthorityCx,
+        tree: &RegionTree,
+        kind: PerceptionRefusalKind,
+    ) -> Result<(), DaemonError> {
         if sensors.len() > MAX_SENSOR_REGIONS || error_id.len() > 128 {
             return Err(PrivacyMaskError::InvalidRecord.into());
         }
+        let (domain, retain_when_unobservable) = match kind {
+            PerceptionRefusalKind::Privacy => ("fss.daemon.perception_privacy_refusal.v1", false),
+            PerceptionRefusalKind::EventHistoryBudget => {
+                ("fss.daemon.perception_event_history_refusal.v1", true)
+            }
+        };
         let snapshot = self.projection.try_snapshot_latest()?;
         for (sensor, zone) in sensors {
             let Some(coverage) = snapshot.get_coverage(sensor, zone) else {
                 continue;
             };
-            if coverage.status == fss_projection_store::CoverageStatus::NotObservable {
+            if coverage.status == fss_projection_store::CoverageStatus::NotObservable
+                && !retain_when_unobservable
+            {
                 continue;
             }
             let liveness = snapshot.get_sensor_liveness(sensor);
@@ -216,7 +267,7 @@ impl StorageEngine {
                 liveness.map_or(coverage.window.earliest.min(now), |row| row.last_seen_ns);
             let mut witness = CanonicalEncoder::new();
             witness.text("fss.canonical.v1");
-            witness.text("fss.daemon.perception_privacy_refusal.v1");
+            witness.text(domain);
             witness.text(sensor.as_str());
             witness.text(error_id);
             witness.i128(now.0);

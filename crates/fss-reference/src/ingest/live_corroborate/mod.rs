@@ -28,6 +28,7 @@ pub mod clock;
 pub mod fusion;
 /// Calibrated 2D image → ground homography projection and horizon guards.
 pub mod homography;
+mod incidents;
 /// Conservative temporal interval and transit-corridor matching.
 pub mod match_time;
 /// Canonical corroboration decision receipts and structured zero-serde JSONL audit traces.
@@ -49,6 +50,7 @@ pub use clock::{
     intervals_compatible, transit_compatible,
 };
 pub use fusion::LiveFusionConfig;
+pub use incidents::MAX_RETAINED_INCIDENTS;
 pub use receipt::{
     CorroborationOutcome, LIVE_CORROBORATE_DECISION_DOMAIN, LiveCorroborationDecision,
     MatchMechanism,
@@ -199,6 +201,7 @@ pub struct LiveCorroborationEngine {
     config: LiveCorroborationConfig,
     clocks: BTreeMap<String, CameraClockEstimator>,
     window: ObservationWindow,
+    incidents: incidents::IncidentBook,
     sequence: u64,
     traces: VecDeque<String>,
 }
@@ -225,6 +228,7 @@ impl LiveCorroborationEngine {
             config: config.clone(),
             clocks,
             window: ObservationWindow::new(config.window)?,
+            incidents: incidents::IncidentBook::default(),
             sequence: 0,
             traces: VecDeque::new(),
         })
@@ -265,6 +269,7 @@ impl LiveCorroborationEngine {
             .get_mut(sensor_id)
             .ok_or_else(|| LiveCorroborateError::UnknownCamera(sensor_id.to_owned()))?;
         *clock = CameraClockEstimator::new(sensor_id.to_owned(), self.config.clock)?;
+        self.incidents.invalidate_camera(sensor_id);
         Ok(self.window.invalidate_camera(sensor_id))
     }
     /// Drops only a camera's matchable observations at a motion/model/clock discontinuity.
@@ -277,6 +282,7 @@ impl LiveCorroborationEngine {
         if !self.clocks.contains_key(sensor_id) {
             return Err(LiveCorroborateError::UnknownCamera(sensor_id.to_owned()));
         }
+        self.incidents.invalidate_camera(sensor_id);
         Ok(self.window.invalidate_camera(sensor_id))
     }
 
@@ -311,7 +317,9 @@ impl LiveCorroborationEngine {
 
     /// Advances the sliding-window watermark monotonically and evicts expired entries.
     pub fn advance_watermark(&mut self, watermark_ns: i128) -> EvictionStats {
-        self.window.advance_watermark(watermark_ns)
+        let evictions = self.window.advance_watermark(watermark_ns);
+        self.expire_incidents();
+        evictions
     }
 
     /// Ingests one validated [`LiveObservation`] and evaluates every admissible cross-camera pair.
@@ -319,20 +327,84 @@ impl LiveCorroborationEngine {
         &mut self,
         observation: LiveObservation,
     ) -> Result<Vec<LiveCorroborationDecision>, LiveCorroborateError> {
+        self.ingest_with_continuity(observation, None)
+    }
+
+    /// Ingests an observation whose camera-local track continuity the caller has verified.
+    ///
+    /// The scope must commit the stream generation and detector/tracker identity. Replacing
+    /// it invalidates this camera's retained observations and incident continuations.
+    /// Unknown or synthetic track identities must use `ingest_observation`.
+    pub fn ingest_tracked_observation(
+        &mut self,
+        observation: LiveObservation,
+        continuity_scope: ContentDigest,
+    ) -> Result<Vec<LiveCorroborationDecision>, LiveCorroborateError> {
+        self.ingest_with_continuity(observation, Some(continuity_scope))
+    }
+
+    fn ingest_with_continuity(
+        &mut self,
+        observation: LiveObservation,
+        continuity_scope: Option<ContentDigest>,
+    ) -> Result<Vec<LiveCorroborationDecision>, LiveCorroborateError> {
         observation.validate()?;
         if !self.topology.cameras.contains_key(&observation.sensor_id) {
             return Err(LiveCorroborateError::UnknownCamera(observation.sensor_id));
         }
+        if self.incidents.scope(&observation.sensor_id) != continuity_scope {
+            self.invalidate_observations(&observation.sensor_id)?;
+            if let Some(scope) = continuity_scope {
+                self.incidents.set_scope(&observation.sensor_id, scope);
+            }
+        }
+        // Re-evaluating the same frame with a different score/receipt does not supply
+        // a new look, and a delayed frame cannot regress a continuing incident.
+        if continuity_scope.is_some()
+            && self
+                .window
+                .latest_for_track(&observation)
+                .is_some_and(|prior| {
+                    observation.bounded_capture.latest_ns <= prior.bounded_capture.latest_ns
+                })
+        {
+            return Ok(Vec::new());
+        }
         let (admitted, _) = self.window.insert(observation.clone());
+        self.expire_incidents();
         if !admitted {
             return Ok(Vec::new());
         }
-        let counterparts: Vec<LiveObservation> = self
+        let mut counterparts: Vec<LiveObservation> = self
             .window
             .counterparts_for(&observation.sensor_id)
             .into_iter()
             .cloned()
             .collect();
+        if continuity_scope.is_some() {
+            // Retain separate people/tracks, but compare only the latest observation
+            // of each tracked counterpart instead of emitting every historical frame pair.
+            let mut latest = BTreeMap::new();
+            counterparts.retain(|other| {
+                if self.incidents.scope(&other.sensor_id).is_none() {
+                    return true;
+                }
+                let key = (
+                    other.sensor_id.clone(),
+                    other.stream_id.clone(),
+                    other.zone_id.clone(),
+                    other.class_label.clone(),
+                    other.track_id,
+                );
+                let current: &mut LiveObservation =
+                    latest.entry(key).or_insert_with(|| other.clone());
+                if other.bounded_capture.latest_ns > current.bounded_capture.latest_ns {
+                    *current = other.clone();
+                }
+                false
+            });
+            counterparts.extend(latest.into_values());
+        }
         let mut decisions = Vec::new();
         for other in &counterparts {
             if !self.classes_compatible(&observation, other) {
@@ -517,6 +589,15 @@ impl LiveCorroborationEngine {
         };
 
         if let Some(mechanism) = mechanism_opt {
+            let continuation =
+                match self
+                    .incidents
+                    .continuation(self.topology_digest, pair, &mechanism)?
+                {
+                    incidents::ContinuationPlan::Untracked => None,
+                    incidents::ContinuationPlan::Suppressed => return Ok(None),
+                    incidents::ContinuationPlan::Tracked(continuation) => Some(continuation),
+                };
             let seq = self.next_sequence()?;
             let receipts = self.collect_clock_receipts(&pair[0].sensor_id, &pair[1].sensor_id);
             let decision = fusion::evaluate_matched_pair(
@@ -527,7 +608,13 @@ impl LiveCorroborationEngine {
                 pair,
                 mechanism,
                 receipts,
+                continuation.as_ref(),
             )?;
+            if let Some(continuation) = continuation
+                && let Some(event) = decision.outcome.event()
+            {
+                self.incidents.remember(continuation, pair, event.clone());
+            }
             return Ok(Some(decision));
         }
         if let MatchDisposition::ClockUncertaintyAbstained {
@@ -547,6 +634,13 @@ impl LiveCorroborationEngine {
             )));
         }
         Ok(None)
+    }
+
+    fn expire_incidents(&mut self) {
+        if let Some(watermark) = self.window.watermark_ns() {
+            self.incidents
+                .expire(watermark.saturating_sub(i128::from(self.config.window.retention_ns)));
+        }
     }
 
     fn classes_compatible(&self, a: &LiveObservation, b: &LiveObservation) -> bool {

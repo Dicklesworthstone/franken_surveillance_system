@@ -5,6 +5,7 @@
 //!
 //! Semantic plane: `"authority"`.
 
+mod events;
 pub(crate) mod forward_requests;
 mod gop;
 mod integrity;
@@ -650,6 +651,13 @@ impl StorageEngine {
         // already used by ledger witnesses and supersession links.
         let revision_bytes = event.to_revision_bytes()?;
         let event_root = ContentDigest::sha256(&revision_bytes);
+        let mut sensor_ids = sensor_ids;
+        sensor_ids.sort();
+        sensor_ids.dedup();
+        let tamper_open = match self.admit_event_revision(event, &sensor_ids, cx, tree)? {
+            events::EventAdmission::AlreadyCommitted(receipt) => return Ok(receipt),
+            events::EventAdmission::Append { tamper_open } => tamper_open,
+        };
         self.flush_event_sources(event, &sensor_ids, cx, tree)?;
         if let Some(bindings) = bindings {
             self.require_current_privacy_bindings(bindings)?;
@@ -665,7 +673,7 @@ impl StorageEngine {
             event_root,
             supersedes: event.supersedes,
             corroborated: event.state == EventState::Corroborated,
-            tamper_open: false,
+            tamper_open,
         })
         .encode_bytes()?;
         let proj_digest = ContentDigest::sha256(&proj_bytes);

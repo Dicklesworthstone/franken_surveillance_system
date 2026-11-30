@@ -84,6 +84,40 @@ pub struct VerifiedBatchReceipt {
     pub usage: ReceiptProofUsage,
 }
 
+/// Maximum original batches selected by one bounded historical proof.
+pub const MAX_RECEIPT_BATCH_SELECTION: usize = 256;
+
+/// Exact selected batches proven together through one current canonical history.
+///
+/// The original batch/receipt pairs are strictly sequence ordered. The shared usage
+/// charges selection and the complete suffix exactly once, regardless of selection count.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VerifiedCanonicalBatchSet {
+    /// Original immutable batches and their original commit receipts.
+    pub batches: Vec<(EvidenceDeltaBatch, CommitReceipt)>,
+    /// Complete verified live ledger head reached by the shared proof.
+    pub head_anchor: LedgerAnchor,
+    /// Append-only history root at that head.
+    pub head_history_root: ContentDigest,
+    /// Digest of the final canonical batch.
+    pub head_batch_digest: ContentDigest,
+    /// Total work for the single shared pass.
+    pub usage: ReceiptProofUsage,
+}
+
+pub(super) fn validate_receipt_batch_selection(sequences: &[u64]) -> Result<(), EpochLedgerError> {
+    if sequences.is_empty()
+        || sequences.len() > MAX_RECEIPT_BATCH_SELECTION
+        || sequences[0] == 0
+        || sequences.windows(2).any(|pair| pair[0] >= pair[1])
+    {
+        return Err(EpochLedgerError::InvalidConfig(
+            "receipt selection must contain 1..=256 strictly increasing nonzero sequences",
+        ));
+    }
+    Ok(())
+}
+
 /// An exact retained canonical batch and its bounded proof through the verified live head.
 ///
 /// Unlike a receipt for an offered current-head batch, selecting a batch by sequence always
@@ -226,6 +260,45 @@ pub(super) fn verify_batch_from_epochs(
     head_history_root: ContentDigest,
     budget: ReceiptProofBudget,
 ) -> Result<VerifiedCanonicalBatch, EpochLedgerError> {
+    let mut selected = verify_batches_from_epochs(
+        epochs_dir,
+        &[target_sequence],
+        offered,
+        active_epoch_id,
+        head_anchor,
+        head_history_root,
+        budget,
+    )?;
+    let (batch, receipt) = selected
+        .batches
+        .pop()
+        .ok_or(EpochLedgerError::LiveStateDivergence(
+            "requested canonical batch is absent from its retained epoch history",
+        ))?;
+    Ok(VerifiedCanonicalBatch {
+        batch,
+        proof: VerifiedBatchReceipt {
+            receipt,
+            head_anchor: selected.head_anchor,
+            head_history_root: selected.head_history_root,
+            head_batch_digest: selected.head_batch_digest,
+            usage: selected.usage,
+        },
+    })
+}
+
+/// Selects every requested batch while verifying their shared canonical suffix once.
+pub(super) fn verify_batches_from_epochs(
+    epochs_dir: &Path,
+    target_sequences: &[u64],
+    offered: Option<&EvidenceDeltaBatch>,
+    active_epoch_id: u64,
+    head_anchor: &LedgerAnchor,
+    head_history_root: ContentDigest,
+    budget: ReceiptProofBudget,
+) -> Result<VerifiedCanonicalBatchSet, EpochLedgerError> {
+    validate_receipt_batch_selection(target_sequences)?;
+    let target_sequence = target_sequences[0];
     let mut meter = ReceiptProofMeter::new(budget);
     let mut first_epoch_id = active_epoch_id;
     let first_header = loop {
@@ -246,8 +319,7 @@ pub(super) fn verify_batch_from_epochs(
     let mut history_root = first_header.prev_history_root;
     let mut previous_anchor: Option<LedgerAnchor> = None;
     let mut head_batch_digest = None;
-    let mut receipt = None;
-    let mut selected_batch = None;
+    let mut selected = Vec::with_capacity(target_sequences.len());
 
     for epoch_id in first_epoch_id..=active_epoch_id {
         let report = scan_epoch_from_budgeted(
@@ -313,7 +385,7 @@ pub(super) fn verify_batch_from_epochs(
                     kind: EpochCorruptionKind::HistoryRootMismatch,
                 });
             }
-            if record.commit_seq == target_sequence {
+            if target_sequences.binary_search(&record.commit_seq).is_ok() {
                 if offered.is_some_and(|offered| &batch != offered)
                     || expected_payload
                         .as_ref()
@@ -323,14 +395,16 @@ pub(super) fn verify_batch_from_epochs(
                         "indexed receipt differs from the exact retained batch bytes",
                     ));
                 }
-                selected_batch = Some(batch.clone());
-                receipt = Some(CommitReceipt {
-                    sequence: record.commit_seq,
-                    batch_id: batch.batch_id.clone(),
-                    batch_digest: batch.batch_digest,
-                    anchor: batch.new_anchor.clone(),
-                    history_root: next_history,
-                });
+                selected.push((
+                    batch.clone(),
+                    CommitReceipt {
+                        sequence: record.commit_seq,
+                        batch_id: batch.batch_id.clone(),
+                        batch_digest: batch.batch_digest,
+                        anchor: batch.new_anchor.clone(),
+                        history_root: next_history,
+                    },
+                ));
             }
             next_sequence = record
                 .commit_seq
@@ -350,23 +424,19 @@ pub(super) fn verify_batch_from_epochs(
             "receipt proof does not reach the verified current history head",
         ));
     }
-    let receipt = receipt.ok_or(EpochLedgerError::LiveStateDivergence(
-        "indexed receipt is absent from its retained epoch history",
-    ))?;
+    if selected.len() != target_sequences.len() {
+        return Err(EpochLedgerError::LiveStateDivergence(
+            "a requested canonical batch is absent from its retained epoch history",
+        ));
+    }
     let head_batch_digest = head_batch_digest.ok_or(EpochLedgerError::LiveStateDivergence(
         "receipt proof has no current canonical batch",
     ))?;
-    let batch = selected_batch.ok_or(EpochLedgerError::LiveStateDivergence(
-        "requested canonical batch is absent from its retained epoch history",
-    ))?;
-    Ok(VerifiedCanonicalBatch {
-        batch,
-        proof: VerifiedBatchReceipt {
-            receipt,
-            head_anchor: head_anchor.clone(),
-            head_history_root,
-            head_batch_digest,
-            usage: meter.usage,
-        },
+    Ok(VerifiedCanonicalBatchSet {
+        batches: selected,
+        head_anchor: head_anchor.clone(),
+        head_history_root,
+        head_batch_digest,
+        usage: meter.usage,
     })
 }

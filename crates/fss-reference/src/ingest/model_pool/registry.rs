@@ -199,7 +199,11 @@ impl VerifiedResidentModel {
             ResidentModelArtifact::RgbDetector {
                 package,
                 contract_override,
-            } => Some(contract_override.as_ref().unwrap_or_else(|| package.contract())),
+            } => Some(
+                contract_override
+                    .as_ref()
+                    .unwrap_or_else(|| package.contract()),
+            ),
             ResidentModelArtifact::Activity { .. } => None,
         }
     }

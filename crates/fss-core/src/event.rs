@@ -399,6 +399,13 @@ pub static EVENT_TRANSITION_TABLE: &[EventTransitionRule] = &[
     // From Corroborated
     EventTransitionRule {
         from: EventState::Corroborated,
+        to: EventState::Corroborated,
+        requires_urgent_exception: false,
+        terminal: false,
+        description: "Fresh independent evidence updates a continuing corroborated event",
+    },
+    EventTransitionRule {
+        from: EventState::Corroborated,
         to: EventState::Adjudicated,
         requires_urgent_exception: false,
         terminal: false,
@@ -5561,7 +5568,6 @@ mod tests {
         assert!(EventHypothesis::from_revision_bytes(&forged.finish()).is_err());
         Ok(())
     }
-
 }
 
 #[cfg(test)]

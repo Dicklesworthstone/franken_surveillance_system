@@ -545,6 +545,7 @@ impl PerceptionEngine {
         let mut decisions = Vec::new();
         let mut next_track_id = prepared.next_track_id;
         if !visible_detections.is_empty() {
+            let continuity_scope = live_incident_scope(receipt, frame);
             for assignment in &prepared.assignments {
                 let detection = visible_detections[assignment.detection_index];
                 let mut observation = LiveObservation::from_cascade_detection(
@@ -558,7 +559,9 @@ impl PerceptionEngine {
                 if let Some(privacy) = privacy_receipt {
                     privacy.bind_observation(&mut observation);
                 }
-                decisions.append(&mut corroborator.ingest_observation(observation)?);
+                decisions.append(
+                    &mut corroborator.ingest_tracked_observation(observation, continuity_scope)?,
+                );
             }
         } else if receipt.stage_decision == StageDecision::MotionTriggered
             && privacy_receipt.is_none()
@@ -606,6 +609,22 @@ impl PerceptionEngine {
 #[cfg(test)]
 #[path = "perception/tests.rs"]
 mod tests;
+
+fn live_incident_scope(receipt: &CascadeFrameReceipt, frame: &CameraFrame) -> ContentDigest {
+    let mut enc = fss_core::CanonicalEncoder::new();
+    enc.text("fss.daemon.live_incident_scope.v1");
+    enc.text(frame.sensor_id.as_str());
+    enc.text(frame.stream_id.as_str());
+    enc.u64(frame.stream_generation);
+    enc.u32(frame.dimensions[0]);
+    enc.u32(frame.dimensions[1]);
+    enc.text(&frame.zone_id);
+    enc.text(&receipt.model_id);
+    enc.digest(receipt.package_digest);
+    enc.text(&receipt.model_generation);
+    enc.digest(receipt.execution_profile_digest);
+    ContentDigest::sha256(&enc.finish())
+}
 
 fn tracking_error(error: TrackingError) -> DaemonError {
     match error {

@@ -43,6 +43,7 @@ pub const ERR_DAEMON_VAULT_001: &str = "ERR-DAEMON-VAULT-001";
 pub const ERR_DAEMON_IO_001: &str = "ERR-DAEMON-IO-001";
 /// Daemon shutdown or lifecycle invariant failed.
 pub const ERR_DAEMON_SHUTDOWN_001: &str = "ERR-DAEMON-SHUTDOWN-001";
+pub(crate) const EVENT_HISTORY_BUDGET_ERROR_ID: &str = "ERR-BUDGET-EXHAUSTED-001";
 
 /// Typed, non-disclosing errors returned across all `fss-daemon` subsystems.
 #[derive(Debug)]
@@ -71,6 +72,10 @@ pub enum DaemonError {
         /// Configured ceiling for the affected camera or deployment in bytes.
         cap_bytes: u64,
     },
+    /// Event lineage verification exhausted its bounded history or metadata read allowance.
+    /// Only the event admission path may produce this analytic refusal; source recording,
+    /// corrupt history, and arbitrary storage failures never use this marker.
+    EventHistoryBudgetExhausted,
     /// Underlying `fss-core` contract violation.
     Contract(ContractError),
     /// Retained privacy authority could not be resolved or safely applied to perception.
@@ -172,6 +177,7 @@ impl DaemonError {
                 ERR_DAEMON_MANIFEST_INVALID_001
             }
             Self::StorageQuotaPinned { .. } => ERR_STORAGE_QUOTA_PINNED_001,
+            Self::EventHistoryBudgetExhausted => EVENT_HISTORY_BUDGET_ERROR_ID,
             Self::Region(_) | Self::Authority(_) => ERR_DAEMON_REGION_ERROR_001,
             Self::Pack(_) | Self::Ledger(_) | Self::Projection(_) | Self::Combiner(_) => {
                 ERR_DAEMON_STORAGE_001
@@ -223,6 +229,10 @@ impl fmt::Display for DaemonError {
                 "{ERR_STORAGE_QUOTA_PINNED_001}: storage ring pinned at {pinned_bytes}/{cap_bytes} bytes by active holds, obligations, or events"
             ),
             Self::Contract(err) => write!(f, "contract error: {err}"),
+            Self::EventHistoryBudgetExhausted => write!(
+                f,
+                "{EVENT_HISTORY_BUDGET_ERROR_ID}: event history verification allowance exhausted; analytics unavailable until fresh admission"
+            ),
             Self::PrivacyMask(err) => write!(f, "privacy enforcement: {err}"),
             Self::Region(err) => write!(f, "region tree error: {err}"),
             Self::Authority(err) => write!(f, "runtime authority error: {err}"),

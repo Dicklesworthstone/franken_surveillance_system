@@ -72,6 +72,7 @@ pub struct DaemonSupervisor {
     pub(crate) storage: StorageEngine,
     pub(crate) perception: PerceptionEngine,
     pub(crate) perception_privacy_refusal: Option<&'static str>,
+    pub(crate) perception_event_history_refusal: Option<&'static str>,
     pub(crate) sensors: BTreeMap<SensorId, CameraSlot>,
     pub(crate) control: Option<ControlPlaneServer>,
     pub(crate) control_shared: Option<Arc<ControlPlaneShared>>,
@@ -274,6 +275,7 @@ impl DaemonSupervisor {
             storage,
             perception,
             perception_privacy_refusal: None,
+            perception_event_history_refusal: None,
             sensors,
             control,
             control_shared: Some(shared),
@@ -373,6 +375,9 @@ impl DaemonSupervisor {
 
         Ok(TickReport {
             perception_privacy_refusal: self.perception_privacy_refusal.map(str::to_owned),
+            perception_event_history_refusal: self
+                .perception_event_history_refusal
+                .map(str::to_owned),
             tick: self.tick_count,
             frames_received: poll.frames_received,
             frames_shed: poll.frames_shed,

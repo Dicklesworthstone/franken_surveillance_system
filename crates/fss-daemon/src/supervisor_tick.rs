@@ -1253,6 +1253,7 @@ impl DaemonSupervisor {
                 })
             })
             .collect();
+        let published_before = self.storage.head_snapshot()?.commit_sequence;
         let mut receipts = self
             .storage
             .commit_event_hypotheses_with_privacy(
@@ -1262,12 +1263,20 @@ impl DaemonSupervisor {
                 self.regions.region_tree(),
             )?
             .into_iter();
+        let mut announced = std::collections::BTreeSet::new();
         for decision in decisions {
             if let Some(event) = decision.outcome.event() {
                 let receipt = receipts.next().ok_or_else(|| DaemonError::InvalidConfig {
                     detail: "perception event publication returned an incomplete receipt set"
                         .into(),
                 })?;
+                // An exact retry returns its original receipt without a new batch.
+                // Preserve delta-stream order and avoid reannouncing that history.
+                if receipt.commit_sequence <= published_before
+                    || !announced.insert(event.revision_digest())
+                {
+                    continue;
+                }
                 let (priority, summary) = match &decision.outcome {
                     CorroborationOutcome::Corroborated {
                         supporting_clusters,

@@ -7,7 +7,7 @@ use fss_core::{DeltaPriority, MeaningfulDeltaClass, TimestampNs};
 use fss_pack::PackReadBudget;
 use fss_reference::ingest::privacy_mask::PrivacyMaskError;
 
-use crate::error::DaemonError;
+use crate::error::{DaemonError, EVENT_HISTORY_BUDGET_ERROR_ID};
 use crate::perception::PerceptionTickOutcome;
 use crate::sensor::CameraFrame;
 use crate::storage::privacy::MAX_PRIVACY_READ_BYTES;
@@ -58,9 +58,21 @@ impl DaemonSupervisor {
             )?;
             self.commit_perception_decisions(&outcome.decisions, &bindings)?;
             self.perception_privacy_refusal = None;
+            self.perception_event_history_refusal = None;
             Ok(Some(outcome))
         })();
+        self.finish_perception_attempt(result)
+    }
+
+    fn finish_perception_attempt(
+        &mut self,
+        result: Result<Option<PerceptionTickOutcome>, DaemonError>,
+    ) -> Result<Option<PerceptionTickOutcome>, DaemonError> {
         match result {
+            Err(DaemonError::EventHistoryBudgetExhausted) => {
+                self.refuse_event_history_perception()?;
+                Ok(None)
+            }
             Err(DaemonError::PrivacyMask(error)) => {
                 self.refuse_privacy_perception(&error)?;
                 Ok(None)
@@ -73,6 +85,43 @@ impl DaemonSupervisor {
             }
             outcome => outcome,
         }
+    }
+
+    fn refuse_event_history_perception(&mut self) -> Result<(), DaemonError> {
+        // Unpublished successors cannot seed another continuation. Source custody and
+        // native transport ownership are independent of this bounded cognition refusal.
+        self.perception.invalidate_privacy()?;
+        let sensors: Vec<_> = self
+            .sensors
+            .values()
+            .map(|slot| {
+                (
+                    slot.entry.sensor_id.clone(),
+                    slot.entry.primary_zone.clone(),
+                )
+            })
+            .collect();
+        self.storage.record_perception_event_history_refusal(
+            &sensors,
+            EVENT_HISTORY_BUDGET_ERROR_ID,
+            TimestampNs(self.last_now_ns),
+            self.regions.storage_ledger_cx(),
+            self.regions.region_tree(),
+        )?;
+        if self.perception_event_history_refusal != Some(EVENT_HISTORY_BUDGET_ERROR_ID) {
+            let head = self.storage.head_snapshot()?;
+            self.broadcast_delta(
+                head.commit_sequence,
+                head.history_root,
+                MeaningfulDeltaClass::BudgetPressure,
+                DeltaPriority::High,
+                format!(
+                    "perception_event_history_refused error_id={EVENT_HISTORY_BUDGET_ERROR_ID} analytics=unavailable"
+                ),
+            );
+        }
+        self.perception_event_history_refusal = Some(EVENT_HISTORY_BUDGET_ERROR_ID);
+        Ok(())
     }
 
     fn refuse_privacy_perception(&mut self, error: &PrivacyMaskError) -> Result<(), DaemonError> {
