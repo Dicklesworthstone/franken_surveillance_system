@@ -9,7 +9,7 @@
 
 mod matroska;
 mod movie;
-mod root_binding;
+pub(super) mod root_binding;
 
 pub use matroska::RetainedMatroskaSelection;
 pub use movie::{MAX_MOVIE_ORIGIN_READ_BYTES, RetainedMovieSelection};
@@ -662,8 +662,6 @@ impl RetainedFileImport {
         Ok(())
     }
 
-    /// All read paths, including container structure and full-file verification, use
-    /// the same current authority for every logical frame and physical chunk they touch.
     fn admit_media_range(
         &self,
         deployment: &dyn RetainedSource,
@@ -671,22 +669,9 @@ impl RetainedFileImport {
         len: u64,
         cx: &ReplayCx,
     ) -> Result<(), FileIngestError> {
-        let chunks = range_chunk_indices(&self.manifest, offset, len)?;
-        // The immutable manifest validated every span end and established disjoint order.
-        let spans = &self.manifest.segment_spans;
-        let first = spans.partition_point(|span| span.offset + span.len <= offset);
-        let stop = spans.partition_point(|span| span.offset < offset + len);
-        let overlapping = &spans[first..stop];
-        let mut capsules = Vec::with_capacity(overlapping.len());
-        for span in overlapping {
-            checkpoint(cx, STAGE_RETAINED_CHUNK)?;
-            capsules.push(current_file_capsule(deployment, span)?);
-        }
-        let mut members = std::iter::once(self.manifest.input_sha256)
-            .chain(capsules)
-            .chain(overlapping.iter().map(|span| span.segment_sha256))
-            .chain(self.manifest.ordered_chunks[chunks].iter().copied());
-        deployment.check_file_media_members(&mut members)
+        admit_file_media_range(&self.manifest, deployment, offset, len, || {
+            checkpoint(cx, STAGE_RETAINED_CHUNK)
+        })
     }
 
     /// Returns an exact bounded segment, verifying every touched chunk and the assembled bytes.
@@ -851,6 +836,33 @@ pub(crate) fn file_deletion_index(
         ) => FileIngestError::Spool(error),
         other => invalid(&format!("deletion record unreadable: {other}")),
     })
+}
+
+/// Check every logical frame and physical chunk used by an already validated file manifest.
+/// The synchronous legacy reader and context-bound retained readers share this admission.
+pub(super) fn admit_file_media_range(
+    manifest: &FileImportManifest,
+    deployment: &dyn RetainedSource,
+    offset: u64,
+    len: u64,
+    mut check: impl FnMut() -> Result<(), FileIngestError>,
+) -> Result<(), FileIngestError> {
+    let chunks = range_chunk_indices(manifest, offset, len)?;
+    // The immutable manifest validated every span end and established disjoint order.
+    let spans = &manifest.segment_spans;
+    let first = spans.partition_point(|span| span.offset + span.len <= offset);
+    let stop = spans.partition_point(|span| span.offset < offset + len);
+    let overlapping = &spans[first..stop];
+    let mut capsules = Vec::with_capacity(overlapping.len());
+    for span in overlapping {
+        check()?;
+        capsules.push(current_file_capsule(deployment, span)?);
+    }
+    let mut members = std::iter::once(manifest.input_sha256)
+        .chain(capsules)
+        .chain(overlapping.iter().map(|span| span.segment_sha256))
+        .chain(manifest.ordered_chunks[chunks].iter().copied());
+    deployment.check_file_media_members(&mut members)
 }
 
 /// Resolve the current object position as well as the import's historical creation.

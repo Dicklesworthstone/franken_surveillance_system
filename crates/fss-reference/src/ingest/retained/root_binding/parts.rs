@@ -1,8 +1,7 @@
 #![forbid(unsafe_code)]
 //! Resolve typed part roots without hydrating their media payloads.
 
-use super::{FileImportManifest, FileIngestError, STAGE, checkpoint, invalid};
-use crate::ReplayCx;
+use super::{FileImportManifest, FileIngestError, invalid};
 use crate::ingest::file_publication::{
     FilePublicationPlan, MAX_FILE_PUBLICATION_PARTS, MAX_FILE_PUBLICATION_PAYLOADS,
 };
@@ -20,7 +19,7 @@ pub(super) fn resolve(
     root: &ObjectManifest,
     metadata: &FileImportManifest,
     aggregate_sequence: u64,
-    cx: &ReplayCx,
+    check: &impl Fn() -> Result<(), FileIngestError>,
 ) -> Result<(BTreeSet<ContentDigest>, u64), FileIngestError> {
     if metadata.part_roots.len() > MAX_FILE_PUBLICATION_PARTS {
         return Err(invalid("part count exceeds the reconstruction bound"));
@@ -62,7 +61,7 @@ pub(super) fn resolve(
     let mut previous_sequence = None;
     let mut roots = BTreeSet::new();
     for (ordinal, digest) in metadata.part_roots.iter().copied().enumerate() {
-        checkpoint(cx, STAGE)?;
+        check()?;
         if digest.algorithm() != DigestAlgorithm::Sha256 || !roots.insert(digest) {
             return Err(invalid(
                 "part roots are duplicated or use an unsupported digest",
@@ -129,6 +128,6 @@ pub(super) fn resolve(
     }
     let mut held: BTreeSet<_> = payloads.into_iter().collect();
     held.insert(metadata_digest);
-    checkpoint(cx, STAGE)?;
+    check()?;
     Ok((held, first_sequence))
 }

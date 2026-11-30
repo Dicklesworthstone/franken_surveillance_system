@@ -315,6 +315,19 @@ fn a_warm_shared_chunk_cannot_return_a_deleted_logical_member() -> TestResult {
     )?;
     deployment.publisher_mut().record_tombstone(record)?;
     assert!(immutable.read_segment_cached(&readonly, 0, limits, &context, &mut readonly_cache).is_err());
+    let mut forged = retained.manifest().clone();
+    forged.segment_spans[0].segment_sha256 = ContentDigest::sha256(b"substituted frame claim");
+    for read in [fss_reference::ingest::fetch_segment_bytes, FileIngestAdapter::fetch_segment_bytes] {
+        assert_eq!(
+            read(retained.manifest(), &deployment, 0).unwrap_err().stable_id(),
+            Some("ERR-EVIDENCE-DELETED-001")
+        );
+        assert_eq!(read(retained.manifest(), &deployment, other)?, sibling);
+        assert!(matches!(
+            read(&forged, &deployment, 0),
+            Err(FileIngestError::CorruptSegment { .. })
+        ));
+    }
     for error in [
         retained.read_segment_cached(&deployment, 0, limits, &context, &mut cache).unwrap_err(),
         retained.read_segment(&deployment, 0, limits, &context).unwrap_err(),

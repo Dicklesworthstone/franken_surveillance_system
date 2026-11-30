@@ -3280,13 +3280,71 @@ impl FileIngestAdapter {
         }
     }
 
+    /// Resolve caller-held span metadata against the completed import's current publication.
+    fn committed_fetch_manifest(
+        deployment: &ReferenceDeployment,
+        segment: &SegmentSpan,
+        segment_index: usize,
+    ) -> Result<FileImportManifest, FileIngestError> {
+        use crate::RetainedSource;
+
+        let corrupt = |detail: &str| FileIngestError::CorruptSegment {
+            detail: detail.to_owned(),
+        };
+        let (hex, ordinal) = segment
+            .capsule_id
+            .as_str()
+            .strip_prefix("capsule:")
+            .and_then(|id| id.split_once(':'))
+            .ok_or_else(|| corrupt("invalid file capsule identity"))?;
+        if ordinal != format!("{segment_index:06}") {
+            return Err(corrupt("capsule ordinal differs from its selected segment"));
+        }
+        let identity = ContentDigest::parse(format!("sha256:{hex}"))
+            .map_err(|_| corrupt("invalid file import identity"))?;
+        deployment.refuse_deleted_import(identity)?;
+        let batch_id = BatchId::parse(format!("batch:file-import:{hex}:manifest"))?;
+        let batch = deployment
+            .ledger()
+            .batches()
+            .iter()
+            .find(|batch| batch.batch_id == batch_id)
+            .ok_or_else(|| corrupt("completed file import is absent"))?;
+        let (root, metadata) = super::retained::completion_digests(batch, hex)?;
+        let slot = fss_publication::SlotName::parse(&format!("fi-{hex}"))
+            .map_err(|_| corrupt("invalid file import slot"))?;
+        deployment.check_file_media_members(&mut [root, metadata].into_iter())?;
+        let bytes = deployment.read_object_bounded(
+            metadata,
+            super::retained::MAX_RETAINED_MANIFEST_BYTES,
+        )?;
+        let limits = super::retained::RetainedReadLimits {
+            max_source_bytes: u64::MAX,
+            max_chunk_bytes: super::retained::MAX_RETAINED_PAYLOAD_BYTES,
+            max_segment_bytes: super::retained::MAX_RETAINED_PAYLOAD_BYTES,
+        };
+        let manifest = FileImportManifest::decode_metadata(&bytes, metadata, limits)?;
+        if manifest
+            .segment_spans
+            .get(segment_index)
+            .is_none_or(|span| span.capsule_id != segment.capsule_id)
+        {
+            return Err(corrupt("selected capsule is outside the committed file manifest"));
+        }
+        super::retained::root_binding::verify_legacy_file(
+            deployment, &slot, root, metadata, batch, &manifest,
+        )?;
+        Ok(manifest)
+    }
+
     /// Reassembles and verifies the raw source segment bytes from the chunked custody objects in the spool.
     pub fn fetch_segment_bytes(
         manifest: &FileImportManifest,
         deployment: &ReferenceDeployment,
         segment_index: usize,
     ) -> Result<Vec<u8>, FileIngestError> {
-        if manifest.adapter_id == super::rtsp_import::ADAPTER
+        if manifest.adapter_id == super::rtsp_jpeg_import::ADAPTER
+            || manifest.adapter_id == super::rtsp_import::ADAPTER
             || manifest.adapter_id == super::rtsp_import::catalog::ADAPTER
             || manifest.adapter_id == super::rtsp_import::pages::ADAPTER
             || manifest.adapter_id == super::rtsp_import::gaps::ADAPTER
@@ -3339,6 +3397,37 @@ impl FileIngestAdapter {
         let first_chunk = start_offset / chunk_size;
         let last_chunk = (end_offset - 1) / chunk_size;
 
+        let committed = Self::committed_fetch_manifest(deployment, segment, segment_index)?;
+        let exact = &committed == manifest;
+        let original = &committed.segment_spans[segment_index];
+        // Preserve checksum diagnostics for a damaged single-span claim. Their source
+        // geometry, memberships and permissions still come from the authenticated import.
+        if !exact {
+            let mut candidate = committed.clone();
+            candidate.segment_spans[segment_index].offset = segment.offset;
+            candidate.segment_spans[segment_index].segment_sha256 = segment.segment_sha256;
+            if &candidate != manifest {
+                return Err(corrupt("supplied manifest differs from committed file metadata"));
+            }
+        }
+        let admit = |offset, len| {
+            super::retained::admit_file_media_range(&committed, deployment, offset, len, || Ok(()))
+        };
+        let admission = admit(original.offset, original.len).and_then(|()| {
+            if segment.offset == original.offset {
+                Ok(())
+            } else {
+                admit(segment.offset, segment.len)
+            }
+        });
+        if let Err(error) = admission {
+            return Err(if exact {
+                error
+            } else {
+                corrupt("supplied media range is unavailable")
+            });
+        }
+
         let mut assembled = Vec::with_capacity(segment_len);
 
         for chunk_idx in first_chunk..=last_chunk {
@@ -3382,6 +3471,13 @@ impl FileIngestAdapter {
         }
 
         let computed_digest = ContentDigest::sha256(&assembled);
+        if !exact {
+            use crate::RetainedSource;
+            let mut diagnostics = [segment.segment_sha256, computed_digest].into_iter();
+            if deployment.check_file_media_members(&mut diagnostics).is_err() {
+                return Err(corrupt("supplied media range is unavailable"));
+            }
+        }
         if computed_digest != segment.segment_sha256 {
             return Err(FileIngestError::SegmentDigestMismatch {
                 segment_index,
@@ -3390,6 +3486,9 @@ impl FileIngestAdapter {
             });
         }
 
+        if !exact {
+            return Err(corrupt("supplied span differs from committed file metadata"));
+        }
         Ok(assembled)
     }
 }
