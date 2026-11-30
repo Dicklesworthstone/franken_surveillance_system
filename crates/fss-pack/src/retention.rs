@@ -316,6 +316,13 @@ impl RetentionCandidate {
                 detail: format!("candidate '{}' sensor_id must not be empty", self.import_id),
             });
         }
+        if self.import_id.len() > fss_core::MAX_CANONICAL_TEXT_BYTES
+            || self.sensor_id.len() > fss_core::MAX_CANONICAL_TEXT_BYTES
+        {
+            return Err(PackError::RetentionPolicyViolation {
+                detail: "retention identity exceeds the canonical text limit".to_owned(),
+            });
+        }
         for digest in &self.object_digests {
             if digest.algorithm() != DigestAlgorithm::Sha256 {
                 return Err(PackError::UnsupportedDigestAlgorithm(digest.algorithm()));
@@ -442,6 +449,15 @@ impl RetentionEvictionBatch {
     #[must_use]
     pub fn batch_digest(&self) -> ContentDigest {
         self.canonical_digest(PACK_RETENTION_EVICTION_BATCH_DOMAIN)
+    }
+
+    /// Compute the v1 identity for a destructive intent, refusing unencodable fields.
+    pub fn try_batch_digest(&self) -> Result<ContentDigest, PackError> {
+        let mut encoder = CanonicalEncoder::new();
+        encoder.text("fss.canonical.v1");
+        encoder.text(PACK_RETENTION_EVICTION_BATCH_DOMAIN);
+        self.encode_canonical(&mut encoder);
+        Ok(ContentDigest::sha256(&encoder.finish_checked()?))
     }
 }
 

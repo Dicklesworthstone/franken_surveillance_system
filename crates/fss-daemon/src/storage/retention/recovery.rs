@@ -329,7 +329,7 @@ impl StorageEngine {
                 "retention pass exceeds the pending-intent bound",
             ));
         }
-        let original_batch = batch.batch_digest();
+        let original_batch = batch.try_batch_digest()?;
         let targets: BTreeSet<_> = targets.iter().copied().collect();
         let mut grouped: BTreeMap<ContentDigest, Vec<IntendedRoot>> = BTreeMap::new();
         for tomb in &batch.tombstones {

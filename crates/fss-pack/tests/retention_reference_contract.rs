@@ -277,6 +277,44 @@ fn unaccounted_reclaimable_digest_refuses_the_whole_eviction() -> TestResult {
 }
 
 #[test]
+fn unencodable_batch_cannot_authorize_retirement() -> TestResult {
+    let dir = TestDirectory::new()?;
+    let store = PackStore::open(&dir.0, PackConfig::default())?;
+    let target = append(&store, b"bounded retirement identity")?;
+    store.publish_root(root("target", target, None)?)?;
+    let mut batch = eviction(&[candidate("target", &[target])])?;
+    assert_eq!(batch.try_batch_digest()?, batch.batch_digest());
+    batch.tombstones[0].sensor_id = "x".repeat(fss_core::MAX_CANONICAL_TEXT_BYTES + 1);
+    assert_refused_without_mutation(&store, &batch, &["target"], &[target], |error| {
+        matches!(error, PackError::Canonical(_))
+    })?;
+    Ok(())
+}
+
+#[test]
+fn tombstone_proof_requires_exact_plan_membership() -> TestResult {
+    let first = ContentDigest::sha256(b"first");
+    let second = ContentDigest::sha256(b"second");
+    let batch = eviction(&[candidate("target", &[first, second])])?;
+    for (ids, digests) in [
+        (vec!["different"], vec![first, second]),
+        (vec!["target", "target"], vec![first, second]),
+        (vec!["target"], vec![first]),
+        (vec!["target"], vec![first, second, ContentDigest::sha256(b"third")]),
+    ] {
+        let proof = fss_pack::TombstoneCommitProof::build(
+            &batch,
+            ids.into_iter().map(String::from).collect(),
+            digests.into_iter().collect(),
+            TimestampNs(100),
+            None,
+        );
+        assert!(matches!(proof, Err(PackError::InvalidTombstoneProof { .. })));
+    }
+    Ok(())
+}
+
+#[test]
 fn duplicate_imports_and_prior_reason_conflicts_refuse_before_any_catalog_write() -> TestResult {
     for duplicate in [false, true] {
         let dir = TestDirectory::new()?;

@@ -44,8 +44,21 @@ impl TombstoneCommitProof {
     ) -> Result<Self, PackError> {
         let mut sorted_ids = committed_import_ids;
         sorted_ids.sort();
-        sorted_ids.dedup();
-        let batch_digest = batch.batch_digest();
+        let mut planned_ids: Vec<_> = batch
+            .tombstones
+            .iter()
+            .map(|tomb| tomb.import_id.as_str())
+            .collect();
+        planned_ids.sort_unstable();
+        if planned_ids.windows(2).any(|pair| pair[0] == pair[1])
+            || !planned_ids.into_iter().eq(sorted_ids.iter().map(String::as_str))
+            || committed_digests != batch.reclaimable_digests.iter().copied().collect()
+        {
+            return Err(PackError::InvalidTombstoneProof {
+                detail: "committed roots or digests differ from the retention plan".to_owned(),
+            });
+        }
+        let batch_digest = batch.try_batch_digest()?;
         let committed_tombstone_count = batch.tombstones.len() as u64;
         let proof_digest = compute_tombstone_proof_digest(
             batch_digest,
