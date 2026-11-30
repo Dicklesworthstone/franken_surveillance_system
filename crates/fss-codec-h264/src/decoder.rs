@@ -225,6 +225,16 @@ impl Decoder {
         self.pending.is_some()
     }
 
+    /// Number of primary slices accepted into the current partial picture. Combined with
+    /// `pictures_decoded`, this lets custody callers distinguish a contributing slice
+    /// from ignored redundant slices, without relying on output order.
+    #[must_use]
+    pub fn pending_slice_count(&self) -> usize {
+        self.pending
+            .as_ref()
+            .map_or(0, |picture| picture.slices.len())
+    }
+
     /// Decodes one NAL unit (header byte included, no start code) and
     /// returns the next picture in output order, if one is ready. When a
     /// NAL makes several pictures ready at once (an IDR flushing the

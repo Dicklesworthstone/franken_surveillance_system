@@ -773,6 +773,12 @@ struct DecodedFirst {
     dimensions: (u32, u32),
 }
 
+struct PictureSource {
+    first_sequence: u64,
+    last_sequence: u64,
+    vcl_bytes: u64,
+}
+
 /// Feeds the generation's complete NALs, in reconstruction order, to a fresh decoder until it
 /// outputs a picture. A decode error resets the decoder (no picture predicts across it).
 /// Returns the picture and whether any decode was refused before it.
@@ -784,10 +790,12 @@ fn decode_first_picture(
 ) -> Result<(Option<DecodedFirst>, bool), RtpContinuityError> {
     let records = import.report().records();
     let mut decoder = Decoder::new(policy.decoder).map_err(|_| RtpContinuityError::Policy)?;
-    let mut first_vcl: Option<u64> = None;
-    let mut vcl_bytes: u64 = 0;
+    // One entry per completed picture (bounded by the import's NAL limit).
+    // Output may be delayed, reordered, or suppressed by a later IDR.
+    let mut completed = Vec::new();
+    let mut partial: Option<PictureSource> = None;
     let mut refused = false;
-    let mut last_fed: Option<(u64, usize)> = None;
+    let mut last_fed = None;
     for (nal, replayed) in import.report().nals().iter().zip(import.nals()) {
         let (Some(first_span), Some(last_span)) = (nal.spans.first(), nal.spans.last()) else {
             return Err(RtpContinuityError::Binding);
@@ -806,7 +814,6 @@ fn decode_first_picture(
                 stage: "rtp_continuity:decode",
             })?;
         let bytes = replayed.nal.bytes();
-        let is_vcl = bytes.first().is_some_and(|h| matches!(h & 31, 1 | 5));
         let first_sequence = first_record
             .sequence
             .and_then(|o| o.extended_sequence)
@@ -815,47 +822,45 @@ fn decode_first_picture(
             .sequence
             .and_then(|o| o.extended_sequence)
             .ok_or(RtpContinuityError::Binding)?;
-        if is_vcl {
-            first_vcl.get_or_insert(first_sequence);
-            vcl_bytes = vcl_bytes.saturating_add(bytes.len() as u64);
-        }
-        last_fed = Some((last_sequence, last_span.record));
+        last_fed = Some(last_span.record);
+        let before = decoder.pictures_decoded();
+        let slices = decoder.pending_slice_count();
         match decoder.decode_nal(bytes) {
-            Ok(Some(picture)) => {
-                return first_of(
-                    records,
-                    &picture,
-                    first_vcl,
-                    vcl_bytes,
-                    last_sequence,
-                    last_span.record,
-                )
-                .map(|first| (Some(first), refused));
+            Ok(output) => {
+                let finished = decoder.pictures_decoded() > before;
+                if finished || decoder.pending_slice_count() > slices {
+                    let source = partial.get_or_insert(PictureSource {
+                        first_sequence,
+                        last_sequence,
+                        vcl_bytes: 0,
+                    });
+                    source.last_sequence = last_sequence;
+                    source.vcl_bytes += bytes.len() as u64;
+                }
+                if finished {
+                    completed.push(partial.take().ok_or(RtpContinuityError::Binding)?);
+                }
+                if let Some(picture) = output {
+                    return first_of(records, &picture, &completed, last_span.record)
+                        .map(|first| (Some(first), refused));
+                }
             }
-            Ok(None) => {}
             Err(_) => {
                 refused = true;
                 decoder = Decoder::new(policy.decoder).map_err(|_| RtpContinuityError::Policy)?;
-                first_vcl = None;
-                vcl_bytes = 0;
+                partial = None;
+                completed.clear();
             }
         }
     }
     // End of the generation: a picture still held for output is released by `finish`; one
     // missing slices is discarded by the decoder and refused here.
-    if let Some((last_sequence, last_record)) = last_fed {
+    if let Some(last_record) = last_fed {
         match decoder.finish() {
             Ok(pictures) => {
                 if let Some(picture) = pictures.first() {
-                    return first_of(
-                        records,
-                        picture,
-                        first_vcl,
-                        vcl_bytes,
-                        last_sequence,
-                        last_record,
-                    )
-                    .map(|first| (Some(first), refused));
+                    return first_of(records, picture, &completed, last_record)
+                        .map(|first| (Some(first), refused));
                 }
             }
             Err(_) => refused = true,
@@ -867,25 +872,24 @@ fn decode_first_picture(
 fn first_of(
     records: &[RecordReport],
     picture: &fss_codec_h264::Picture,
-    first_vcl: Option<u64>,
-    vcl_bytes: u64,
-    completed_at: u64,
-    completed_record: usize,
+    completed: &[PictureSource],
+    output_record: usize,
 ) -> Result<DecodedFirst, RtpContinuityError> {
-    let sequence = first_vcl.ok_or(RtpContinuityError::Binding)?;
-    // The recorder clock at the completing record: the running maximum of offsets, as replayed.
+    let index = usize::try_from(picture.decode_index()).map_err(|_| RtpContinuityError::Limit)?;
+    let source = completed.get(index).ok_or(RtpContinuityError::Binding)?;
+    // Keep observation time separate from the packets that supplied the picture.
     let completed_arrival = records
         .iter()
-        .take(completed_record.saturating_add(1))
+        .take(output_record.saturating_add(1))
         .map(|r| u64::from(r.offset_ms))
         .max()
         .unwrap_or(0)
         .saturating_mul(1_000_000);
     Ok(DecodedFirst {
-        sequence,
-        completed_at,
+        sequence: source.first_sequence,
+        completed_at: source.last_sequence,
         completed_arrival,
-        vcl_bytes,
+        vcl_bytes: source.vcl_bytes,
         i420_sha256: picture.i420_sha256(),
         dimensions: (picture.width(), picture.height()),
     })
