@@ -92,6 +92,37 @@ impl StorageEngine {
         Ok(bindings)
     }
 
+    /// Resolves a health sample's current authority at frame admission. Cache verified
+    /// policy bytes only for this sensor's bounded poll burst. Each frame observes the
+    /// live projection and tombstone under the same gate as forwarded policy writes.
+    pub(crate) fn health_frame_binding<'a>(
+        &self,
+        sensor: &SensorId,
+        cached: &'a mut BTreeMap<SensorId, MaskBinding>,
+        budget: &PackReadBudget,
+        cx: &AuthorityCx,
+        tree: &RegionTree,
+    ) -> Result<&'a MaskBinding, DaemonError> {
+        let _guard = self
+            .retention_gate
+            .lock()
+            .map_err(|_| DaemonError::LockPoisoned {
+                component: "retention_gate",
+            })?;
+        if cx.is_cancel_requested(tree)? {
+            return Err(fss_projection_store::CombinerError::Cancelled.into());
+        }
+        if !cached.contains_key(sensor) || self.require_current_privacy_bindings(cached).is_err() {
+            // A failed refresh must never leave the previous binding available.
+            cached.clear();
+            *cached =
+                self.resolve_privacy_bindings(std::slice::from_ref(sensor), budget, cx, tree)?;
+        }
+        cached
+            .get(sensor)
+            .ok_or_else(|| PrivacyMaskError::InvalidRecord.into())
+    }
+
     /// Reobserves policy custody and exact generations before derived evidence is published.
     /// Unrelated canonical commits do not invalidate unchanged privacy authority.
     pub(crate) fn revalidate_privacy_bindings(

@@ -21,7 +21,7 @@ changed through this option. The selection is fixed for the daemon process.
 
 ## Measurements
 
-The screen uses complete decoded luma, independently of the detector model, its
+The screen uses the complete privacy-masked luma plane, independently of the detector model, its
 weights, and its inference schedule. Immutable policy bytes and a digest bind the
 thresholds:
 
@@ -36,6 +36,16 @@ These findings indicate suspected degradation. A legitimate static scene can rep
 and a dark scene can be legitimate. This screen does not diagnose tampering,
 obstruction, or camera failure. A clear result does not prove physical visibility,
 calibration quality, or the absence of a person or event.
+
+At admission the daemon checks the named camera's current policy generation and
+custody. It fills masked pixels on a private luma plane before computing statistics,
+digests or temporal comparisons. Findings describe that transformed view, so a
+large, deliberately dark mask can itself trigger a dark-field hold. A policy change
+starts a fresh comparison chain and recovery sequence. Missing policy bytes or a
+resolution mismatch withhold measurement and cognition while source custody continues.
+A buffered frame cleared under an earlier generation cannot supply a detection probe
+under the new policy. Masked health receipts name the policy digest and generation.
+Existing receipts for cameras without a declared policy retain their v1 encoding.
 
 ## Coverage, perception, and recovery
 

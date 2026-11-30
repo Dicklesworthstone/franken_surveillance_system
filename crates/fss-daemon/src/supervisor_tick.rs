@@ -3,6 +3,7 @@
 //!
 //! Semantic plane: `"authority"`.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use fss_core::{
@@ -598,7 +599,11 @@ impl DaemonSupervisor {
             reconnects_completed: 0,
         };
 
+        // Shared non-refillable policy read allowance for every screened camera this poll.
+        let health_privacy_budget =
+            fss_pack::PackReadBudget::new(crate::storage::privacy::MAX_PRIVACY_READ_BYTES);
         for sid in sensor_ids {
+            let mut health_bindings = BTreeMap::new();
             let reconnect_drain_limit = self
                 .sensors
                 .get(sid)
@@ -730,12 +735,27 @@ impl DaemonSupervisor {
                                 slot.last_ingest_lag_ms =
                                     u64::try_from(lag_ns / 1_000_000).unwrap_or(u64::MAX);
                                 out.frames_received = out.frames_received.saturating_add(1);
-                                if let Some(health) = &mut slot.health
-                                    && let Some(transition) =
-                                        health.observe(&frame, contiguous, || {
-                                            self.regions.sensor_health_checkpoint()
-                                        })
-                                {
+                                let health_transition = if let Some(health) = &mut slot.health {
+                                    let binding = match self.storage.health_frame_binding(
+                                        sid,
+                                        &mut health_bindings,
+                                        &health_privacy_budget,
+                                        self.regions.storage_pack_cx(),
+                                        self.regions.region_tree(),
+                                    ) {
+                                        Ok(binding) => Ok(binding),
+                                        Err(DaemonError::PrivacyMask(error)) => {
+                                            Err(error.stable_id())
+                                        }
+                                        Err(error) => return Err(error),
+                                    };
+                                    health.observe(&frame, contiguous, binding, || {
+                                        self.regions.sensor_health_checkpoint()
+                                    })
+                                } else {
+                                    None
+                                };
+                                if let Some(transition) = health_transition {
                                     if transition.held {
                                         slot.state = SensorState::Connecting;
                                         slot.active_gaps = slot.active_gaps.max(1);

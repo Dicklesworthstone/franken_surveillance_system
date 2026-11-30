@@ -48,6 +48,13 @@ impl Drop for TempDir {
 fn start_supervisor(
     dir: &TempDir,
 ) -> TestResult<(DaemonSupervisor, Vec<Arc<SyntheticCameraControl>>)> {
+    start_with_screen(dir, None)
+}
+
+fn start_with_screen(
+    dir: &TempDir,
+    policy: Option<crate::SensorHealthPolicy>,
+) -> TestResult<(DaemonSupervisor, Vec<Arc<SyntheticCameraControl>>)> {
     let camera = |name: &str| {
         format!(
             r#"{{
@@ -89,6 +96,7 @@ fn start_supervisor(
     config.custom_drivers = drivers;
     config.started_at_ns = START_NS;
     config.enable_ipc = false;
+    config.sensor_health_policy = policy;
     Ok((DaemonSupervisor::start(config)?, controls))
 }
 
@@ -370,5 +378,161 @@ fn repeated_privacy_refusal_preserves_capture_and_online_liveness_then_recovers_
             .iter()
             .all(|control| control.active_session_count() == 0)
     );
+    Ok(())
+}
+
+#[test]
+fn health_measures_masked_luma_and_holds_on_missing_or_mismatched_authority() -> TestResult {
+    use crate::{SensorHealthPolicy, SensorHealthState};
+    use fss_reference::ingest::sensor_health::HealthFinding;
+    let dir = TempDir::new()?;
+    let (mut supervisor, _) = start_with_screen(&dir, Some(SensorHealthPolicy::ConservativeV1))?;
+    let sid = SensorId::parse("sensor:a")?;
+    let policy = PrivacyMaskPolicy::new(sid.clone(), [32, 32], &[[0, 0, 32, 32]])?;
+    supervisor.storage.declare_privacy_policy_for_test(
+        &supervisor.regions,
+        &sid,
+        policy.digest(),
+    )?;
+    let health = |supervisor: &DaemonSupervisor| -> TestResult<crate::CameraHealthStatus> {
+        Ok(supervisor
+            .camera_views()
+            .remove(&sid)
+            .and_then(|view| view.sensor_health)
+            .ok_or("missing health")?)
+    };
+    let report = supervisor.step_tick(START_NS + 100_000_000)?;
+    assert!(report.frames_committed >= 2);
+    let held = health(&supervisor)?;
+    assert_eq!(held.state, SensorHealthState::Held);
+    assert_eq!(held.refusal, Some("ERR-PRIVACY-MASK-001"));
+    assert_eq!(held.samples, 0);
+    assert_eq!(held.observation_digest, None);
+    assert!(held.findings.is_empty());
+
+    append_policy(&supervisor, &policy)?;
+    for tick in 2..=4 {
+        supervisor.step_tick(START_NS + tick * 100_000_000)?;
+    }
+    // Unmasked synthetic frames are mid-grey. Only the correctly masked plane
+    // has 1024 dark pixels; the third distinct position must trigger this hold.
+    let held = health(&supervisor)?;
+    assert_eq!(held.findings, vec![HealthFinding::PersistentDarkField]);
+    assert_eq!(held.samples, 3 * 1024);
+    let source = latest(&supervisor, &sid)?;
+    assert!(source.pixels.as_bytes().iter().all(|&p| p == 32));
+    assert_eq!(
+        source.source_digest,
+        ContentDigest::sha256(&source.encoded_payload)
+    );
+    let masked_digest = ContentDigest::sha256(&[MASK_FILL_LUMA; 1024]);
+    let evidence = supervisor
+        .sensors
+        .get(&sid)
+        .and_then(|slot| slot.health.as_ref())
+        .and_then(|screen| screen.evidence())
+        .ok_or("missing health proof")?;
+    assert!(
+        evidence
+            .windows(32)
+            .any(|part| part == masked_digest.bytes())
+    );
+    assert!(
+        !evidence
+            .windows(32)
+            .any(|part| part == ContentDigest::sha256(&[32; 1024]).bytes())
+    );
+    assert_eq!(
+        supervisor
+            .storage
+            .pack_store()
+            .read_verified(&ContentDigest::sha256(evidence))?,
+        evidence
+    );
+    let mut decoder = fss_core::CanonicalDecoder::new(evidence);
+    assert_eq!(decoder.text()?, "fss.daemon.sensor_health_transition.v2");
+    assert_eq!(decoder.text()?, "sensor_policy");
+    assert_eq!(decoder.digest()?, policy.digest());
+    assert_eq!(decoder.u64()?, 1);
+
+    // A new mask generation restarts the comparison chain even on the same stream.
+    let partial = PrivacyMaskPolicy::new(sid.clone(), [32, 32], &[[0, 0, 2, 2]])?;
+    append_policy(&supervisor, &partial)?;
+    supervisor.storage.declare_privacy_policy_for_test(
+        &supervisor.regions,
+        &sid,
+        partial.digest(),
+    )?;
+    supervisor.step_tick(START_NS + 500_000_000)?;
+    let warming = health(&supervisor)?;
+    assert_eq!(warming.state, SensorHealthState::Warming);
+    assert_eq!(warming.consecutive_clear_frames, 1);
+    assert!(warming.findings.is_empty());
+
+    let wrong_grid = PrivacyMaskPolicy::new(sid.clone(), [16, 16], &[[0, 0, 2, 2]])?;
+    append_policy(&supervisor, &wrong_grid)?;
+    supervisor.storage.declare_privacy_policy_for_test(
+        &supervisor.regions,
+        &sid,
+        wrong_grid.digest(),
+    )?;
+    let report = supervisor.step_tick(START_NS + 600_000_000)?;
+    assert!(report.frames_committed >= 2);
+    let denied = health(&supervisor)?;
+    assert_eq!(denied.state, SensorHealthState::Held);
+    assert_eq!(denied.refusal, Some("ERR-PRIVACY-MASK-RESOLUTION-001"));
+    assert_eq!(denied.samples, warming.samples);
+    assert_eq!(denied.observation_digest, None);
+    let snapshot = supervisor.storage.projection().try_snapshot_latest()?;
+    assert_eq!(
+        snapshot
+            .get_coverage(&sid, "entry")
+            .ok_or("missing coverage")?
+            .status,
+        CoverageStatus::NotObservable
+    );
+    drop(snapshot);
+    supervisor.shutdown_graceful()?;
+    Ok(())
+}
+
+#[test]
+fn probe_cannot_reuse_pre_mask_health_clearance_before_the_next_poll() -> TestResult {
+    let dir = TempDir::new()?;
+    let (mut supervisor, controls) =
+        start_with_screen(&dir, Some(crate::SensorHealthPolicy::ConservativeV1))?;
+    let sid = SensorId::parse("sensor:a")?;
+    for step in 1..=8 {
+        controls[0].push_spec(crate::SyntheticFrameSpec::OsdOnlyTick {
+            osd_rect: fss_reference::ingest::osd_mask::ImageRect {
+                x: 0,
+                y: 0,
+                width: 8,
+                height: 8,
+            },
+            luma_value: step as u8 + 40,
+            is_keyframe: true,
+        });
+        supervisor.step_tick(START_NS + step * 100_000_000)?;
+    }
+    let ready = latest(&supervisor, &sid)?;
+    assert!(
+        supervisor
+            .run_privacy_perception(std::slice::from_ref(&ready), true)?
+            .is_some()
+    );
+    let policy = PrivacyMaskPolicy::new(sid.clone(), [32, 32], &[[0, 0, 8, 8]])?;
+    append_policy(&supervisor, &policy)?;
+    supervisor.storage.declare_privacy_policy_for_test(
+        &supervisor.regions,
+        &sid,
+        policy.digest(),
+    )?;
+    assert!(supervisor.run_privacy_perception(&[ready], true)?.is_none());
+    assert_eq!(
+        supervisor.perception_privacy_refusal,
+        Some("ERR-PRIVACY-UNMASKED-ACCESS-REFUSED-001")
+    );
+    supervisor.shutdown_graceful()?;
     Ok(())
 }

@@ -3,6 +3,7 @@
 //! coverage and cognition; a clear screen cannot establish either coverage or absence.
 
 use fss_core::{CanonicalEncode, CanonicalEncoder, CaptureInterval, ContentDigest, TimestampNs};
+use fss_reference::ingest::privacy_mask::{MaskBinding, PrivacyMaskError};
 use fss_reference::ingest::sensor_health::{
     HealthError, HealthFinding, HealthFrame, HealthObservation, POLICY_NAME, policy_bytes,
     policy_digest, sequential::SequentialHealthScreen,
@@ -140,6 +141,11 @@ impl CameraHealth {
             })
     }
 
+    /// A buffered clear frame cannot authorize perception under a different mask.
+    pub(crate) fn admits_at_binding(&self, frame: &CameraFrame, binding: &MaskBinding) -> bool {
+        self.admits_frame(frame) && self.generation == Some(source_generation(frame, Ok(binding)))
+    }
+
     /// Source loss invalidates temporal comparisons and queued cognition admission.
     pub(crate) fn reset(&mut self) {
         self.screen = None;
@@ -162,16 +168,20 @@ impl CameraHealth {
         &mut self,
         frame: &CameraFrame,
         contiguous: bool,
+        binding: Result<&MaskBinding, &'static str>,
         mut checkpoint: impl FnMut() -> Result<(), HealthError>,
     ) -> Option<HealthTransition> {
         let before = self.status.state;
-        let generation = source_generation(frame);
+        let generation = source_generation(frame, binding);
+        let old_refusal = self.status.refusal;
         if self.generation != Some(generation) || !contiguous {
             self.reset();
             self.generation = Some(generation);
             self.screen = Some(SequentialHealthScreen::new(generation));
         }
-        let measurement = self.measure(frame, generation, contiguous, &mut checkpoint);
+        let measurement = binding.and_then(|binding| {
+            self.measure(frame, generation, contiguous, binding, &mut checkpoint)
+        });
         match measurement {
             Ok(observation) => {
                 self.status.observations = self.status.observations.saturating_add(1);
@@ -198,29 +208,26 @@ impl CameraHealth {
                 }
                 self.latest = Some(observation);
             }
-            Err(error) => {
+            Err(reason) => {
                 self.status.state = SensorHealthState::Held;
                 self.status.consecutive_clear_frames = 0;
                 self.status.observation_digest = None;
                 self.status.findings.clear();
-                self.status.refusal = Some(match error {
-                    HealthError::InvalidImage => "invalid_image",
-                    HealthError::ReplayedSource => "replayed_source",
-                    HealthError::Limit => "screen_limit",
-                    HealthError::Cancelled => "screen_cancelled",
-                });
+                self.status.refusal = Some(reason);
                 self.admitted_since = None;
                 self.latest = None;
                 // Never compare later measurements across refused decoded input.
                 self.screen = Some(SequentialHealthScreen::new(generation));
             }
         }
-        let evidence = self.encode_evidence(frame);
+        let evidence = self.encode_evidence(frame, generation, binding);
         self.latest_evidence = Some(evidence.clone());
-        (before != self.status.state).then(|| HealthTransition {
-            evidence,
-            held: !self.allows_coverage(),
-            reason: self.reason(),
+        (before != self.status.state || self.status.refusal != old_refusal).then(|| {
+            HealthTransition {
+                evidence,
+                held: !self.allows_coverage(),
+                reason: self.reason(),
+            }
         })
     }
 
@@ -229,19 +236,39 @@ impl CameraHealth {
         frame: &CameraFrame,
         generation: ContentDigest,
         contiguous: bool,
+        binding: &MaskBinding,
         checkpoint: &mut impl FnMut() -> Result<(), HealthError>,
-    ) -> Result<HealthObservation, HealthError> {
-        checkpoint()?;
+    ) -> Result<HealthObservation, &'static str> {
+        checkpoint().map_err(health_reason)?;
         // Validate before allocating scratch or iterating pixels. A resolution change
         // requires a matching manifest/decoder generation, never silent reinterpretation.
         if frame.dimensions != self.expected_dimensions
             || frame.dimensions.iter().any(|dimension| *dimension > 4096)
             || frame.pixels.validate(frame.dimensions).is_err()
         {
-            return Err(HealthError::InvalidImage);
+            return Err(health_reason(HealthError::InvalidImage));
+        }
+        if let MaskBinding::Policy(retained) = binding
+            && retained.policy.resolution() != frame.dimensions
+        {
+            return Err(PrivacyMaskError::ResolutionMismatch {
+                declared: retained.policy.resolution(),
+                decoded: frame.dimensions,
+            }
+            .stable_id());
         }
         frame.pixels.extract_luma_into(&mut self.luma);
-        let screen = self.screen.as_mut().ok_or(HealthError::ReplayedSource)?;
+        // RGB-to-luma conversion is pointwise. Fill the private scratch plane before
+        // histogram, digest or comparison; original source custody stays byte-exact.
+        if matches!(binding, MaskBinding::Policy(_)) {
+            binding
+                .apply_luma(&mut self.luma, frame.dimensions)
+                .map_err(|error| error.stable_id())?;
+        }
+        let screen = self
+            .screen
+            .as_mut()
+            .ok_or(health_reason(HealthError::ReplayedSource))?;
         let before_samples = screen.samples_used();
         let result = screen.observe_with_checkpoint(
             HealthFrame {
@@ -259,7 +286,7 @@ impl CameraHealth {
             .status
             .samples
             .saturating_add(screen.samples_used().saturating_sub(before_samples));
-        result
+        result.map_err(health_reason)
     }
 
     fn reason(&self) -> &'static str {
@@ -273,9 +300,20 @@ impl CameraHealth {
             })
     }
 
-    fn encode_evidence(&self, frame: &CameraFrame) -> Vec<u8> {
+    fn encode_evidence(
+        &self,
+        frame: &CameraFrame,
+        generation: ContentDigest,
+        binding: Result<&MaskBinding, &'static str>,
+    ) -> Vec<u8> {
         let mut e = CanonicalEncoder::new();
-        e.text("fss.daemon.sensor_health_transition.v1");
+        match binding {
+            Ok(MaskBinding::NoPolicy) => e.text("fss.daemon.sensor_health_transition.v1"),
+            _ => {
+                e.text("fss.daemon.sensor_health_transition.v2");
+                encode_privacy(&mut e, binding);
+            }
+        }
         e.bytes(policy_bytes());
         e.digest(policy_digest());
         e.text("clear_only_releases_visual_hold_requires_independent_source_continuity");
@@ -285,7 +323,7 @@ impl CameraHealth {
         e.u64(frame.stream_generation);
         e.u64(frame.sequence);
         e.digest(frame.source_digest);
-        e.digest(source_generation(frame));
+        e.digest(generation);
         capture_interval(frame).encode_canonical(&mut e);
         e.u32(frame.dimensions[0]);
         e.u32(frame.dimensions[1]);
@@ -317,9 +355,42 @@ fn capture_interval(frame: &CameraFrame) -> CaptureInterval {
     }
 }
 
-fn source_generation(frame: &CameraFrame) -> ContentDigest {
+fn health_reason(error: HealthError) -> &'static str {
+    match error {
+        HealthError::InvalidImage => "invalid_image",
+        HealthError::ReplayedSource => "replayed_source",
+        HealthError::Limit => "screen_limit",
+        HealthError::Cancelled => "screen_cancelled",
+    }
+}
+
+fn encode_privacy(e: &mut CanonicalEncoder, binding: Result<&MaskBinding, &'static str>) {
+    match binding {
+        Ok(MaskBinding::NoPolicy) => e.text("no_policy_declared"),
+        Ok(MaskBinding::Policy(retained)) => {
+            e.text("sensor_policy");
+            e.digest(retained.digest);
+            e.u64(retained.generation);
+        }
+        Err(reason) => {
+            e.text("privacy_refused");
+            e.text(reason);
+        }
+    }
+}
+
+fn source_generation(
+    frame: &CameraFrame,
+    binding: Result<&MaskBinding, &'static str>,
+) -> ContentDigest {
     let mut e = CanonicalEncoder::new();
-    e.text("fss.daemon.sensor_health_source.v1");
+    match binding {
+        Ok(MaskBinding::NoPolicy) => e.text("fss.daemon.sensor_health_source.v1"),
+        _ => {
+            e.text("fss.daemon.sensor_health_source.v2");
+            encode_privacy(&mut e, binding);
+        }
+    }
     e.text(frame.sensor_id.as_str());
     e.text(frame.stream_id.as_str());
     e.u64(frame.stream_generation);

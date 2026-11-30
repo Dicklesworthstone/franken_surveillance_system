@@ -34,6 +34,23 @@ impl DaemonSupervisor {
                 self.regions.region_tree(),
             )?;
             self.perception.synchronize_privacy(&bindings)?;
+            // A mask may have changed since a health-cleared frame entered the ring.
+            // Recheck its interpretation against this very inference snapshot, also for
+            // explicit probes that run before the next camera poll.
+            for frame in frames {
+                if let Some(health) = self
+                    .sensors
+                    .get(&frame.sensor_id)
+                    .and_then(|slot| slot.health.as_ref())
+                {
+                    let binding = bindings
+                        .get(&frame.sensor_id)
+                        .ok_or(PrivacyMaskError::InvalidRecord)?;
+                    if !health.admits_at_binding(frame, binding) {
+                        return Err(PrivacyMaskError::UnmaskedAccessRefused.into());
+                    }
+                }
+            }
             let outcome = if forced_probe {
                 self.perception.probe_frames(frames)?
             } else {
