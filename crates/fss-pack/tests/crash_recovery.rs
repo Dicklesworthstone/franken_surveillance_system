@@ -293,3 +293,152 @@ fn exclusive_lock_and_authority_cancellation_are_enforced() -> TestResult {
     assert_eq!(store.lookup(&ContentDigest::sha256(payload))?, None);
     Ok(())
 }
+
+#[test]
+fn reopening_a_corrupt_record_never_truncates_later_acknowledged_media() -> TestResult {
+    for indexed in [false, true] {
+        let dir = TempRecoveryDir::new("preserve-corrupt")?;
+        let cfg = recovery_config(1024 * 1024);
+        let store = PackStore::open(&dir.path, cfg)?;
+        let payloads = [
+            b"recording one".as_slice(),
+            b"recording two",
+            b"recording three",
+        ];
+        let inputs: Vec<_> = payloads
+            .iter()
+            .map(|bytes| PackObjectInput::new(PACK_KIND_MEDIA_CHUNK, 0, bytes))
+            .collect();
+        let locs = store.append_batch(&inputs)?;
+        let last = ContentDigest::sha256(payloads[2]);
+        store.publish_root(VirtualRootRecord::new(
+            "camera:recording-three",
+            last,
+            "media-gop-v2",
+            1,
+            locs[2].len,
+            1,
+            TimestampNs(100),
+            None,
+        )?)?;
+        if indexed {
+            store.save_index_snapshot()?;
+        }
+        let path = dir
+            .path
+            .join("objects/packs")
+            .join(locs[1].pack_id.file_name());
+        drop(store);
+        let original = fs::read(&path)?;
+        let start = locs[1].offset as usize;
+        // A bad payload, bad magic, unknown format and plausible but wrong record length
+        // each used to discard the damaged record AND the valid recording after it.
+        for (at, xor) in [
+            (start + fss_pack::PACK_RECORD_HEADER_LEN, 1),
+            (start, 1),
+            (start + 5, 1),
+            (start + 16, 1),
+        ] {
+            let mut damaged = original.clone();
+            damaged[at] ^= xor;
+            fs::write(&path, &damaged)?;
+            for _ in 0..2 {
+                assert!(matches!(
+                    PackStore::open(&dir.path, cfg),
+                    Err(PackError::CorruptPack { .. } | PackError::CrcMismatch { .. })
+                ));
+                assert_eq!(fs::read(&path)?, damaged);
+            }
+        }
+        fs::write(&path, original)?;
+        let restored = PackStore::open(&dir.path, cfg)?;
+        assert_eq!(restored.read_verified(&last)?, payloads[2]);
+        assert_eq!(
+            restored
+                .get_root("camera:recording-three")?
+                .ok_or("missing root")?
+                .record
+                .root_digest,
+            last
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn interrupted_record_checksum_is_reconstructed_only_for_the_exact_payload() -> TestResult {
+    for missing in 1..=fss_pack::PACK_RECORD_TRAILER_LEN {
+        let dir = TempRecoveryDir::new("recover-crc")?;
+        let cfg = recovery_config(1024 * 1024);
+        let store = PackStore::open(&dir.path, cfg)?;
+        let bytes = b"fully retained payload whose trailer write was interrupted";
+        let loc = store.append_batch(&[PackObjectInput::new(PACK_KIND_MEDIA_CHUNK, 0, bytes)])?[0];
+        let path = dir.path.join("objects/packs").join(loc.pack_id.file_name());
+        drop(store);
+        let original = fs::read(&path)?;
+        let partial = &original[..original.len() - missing];
+        let mut damaged = partial.to_vec();
+        damaged[fss_pack::PACK_RECORD_HEADER_LEN] ^= 1;
+        fs::write(&path, &damaged)?;
+        assert!(PackStore::open(&dir.path, cfg).is_err());
+        assert_eq!(fs::read(&path)?, damaged);
+        if missing < fss_pack::PACK_RECORD_TRAILER_LEN {
+            let mut bad_crc = partial.to_vec();
+            *bad_crc.last_mut().ok_or("empty record")? ^= 1;
+            fs::write(&path, &bad_crc)?;
+            assert!(matches!(
+                PackStore::open(&dir.path, cfg),
+                Err(PackError::CrcMismatch { .. })
+            ));
+            assert_eq!(fs::read(&path)?, bad_crc);
+        }
+        fs::write(&path, partial)?;
+        for _ in 0..2 {
+            let reopened = PackStore::open(&dir.path, cfg)?;
+            assert_eq!(
+                reopened.read_verified(&ContentDigest::sha256(bytes))?,
+                bytes
+            );
+            assert_eq!(
+                reopened.live_root_count()?,
+                0,
+                "repair cannot publish a root"
+            );
+            assert_eq!(fs::read(&path)?, original);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn sealing_interruption_requires_an_exact_footer_prefix_before_truncation() -> TestResult {
+    let dir = TempRecoveryDir::new("verify-torn-footer")?;
+    let cfg = recovery_config(1024 * 1024);
+    let store = PackStore::open(&dir.path, cfg)?;
+    let bytes = b"source recording";
+    let loc = store.append_batch(&[PackObjectInput::new(PACK_KIND_MEDIA_CHUNK, 0, bytes)])?[0];
+    let path = dir.path.join("objects/packs").join(loc.pack_id.file_name());
+    let data_len = fs::metadata(&path)?.len() as usize;
+    assert!(store.seal_active_pack()?.is_some());
+    drop(store);
+    let sealed = fs::read(&path)?;
+    let partial = &sealed[..sealed.len() - 1];
+    let mut damaged = partial.to_vec();
+    damaged[data_len + fss_pack::PACK_FOOTER_PREFIX_LEN] ^= 1;
+    fs::write(&path, &damaged)?;
+    assert!(matches!(
+        PackStore::open(&dir.path, cfg),
+        Err(PackError::CorruptPack { .. })
+    ));
+    assert_eq!(fs::read(&path)?, damaged);
+    fs::write(&path, partial)?;
+    let store = PackStore::open(&dir.path, cfg)?;
+    assert_eq!(
+        store.recovery_report().packs.truncated_tail_bytes,
+        (partial.len() - data_len) as u64
+    );
+    assert_eq!(store.read_verified(&ContentDigest::sha256(bytes))?, bytes);
+    assert!(store.seal_active_pack()?.is_some());
+    assert_eq!(fs::read(&path)?, sealed);
+    Ok(())
+}

@@ -59,6 +59,28 @@ These guarantees cover running-process ownership and canonical commits whose
 catalog publication was interrupted. Frames that never reached a canonical
 commit are not made durable against process termination by this mechanism.
 
+## Interrupted pack writes
+
+On restart the pack writer verifies each complete record while rebuilding the
+active pack. A CRC, SHA-256, framing, size-limit, or read error stops recovery
+before the writer changes that pack. Later recordings remain in place. The same
+rule applies when a damaged sealed footer forces the store to inspect the
+records. A matching saved active-index inventory forbids trimming anywhere
+inside its recorded length.
+
+For an unindexed append tail, the writer trims an incomplete record header with
+the expected magic and version prefix. It trims a partial seal only if every
+available footer byte matches the footer generated from the verified records.
+When the complete payload survived and only the final one to four checksum bytes
+are missing, it validates the payload digest and existing checksum bytes before
+writing and syncing the missing suffix. Reopening can retry after another
+interruption. Repairing the object does not publish a recording root.
+
+A full header declaring a body beyond the available bytes can represent either
+an interrupted write or a damaged length covering later objects. The store
+refuses to open that pack and preserves the original bytes for repair. The
+writer cannot infer a safe truncation offset from that length.
+
 ## Per-camera retention
 
 Each camera in the daemon's `fss.site_manifest.v1` may set `retain_hot_ns`

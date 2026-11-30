@@ -12,10 +12,11 @@ use crate::compaction::COMPACT_STAGING_SUFFIX;
 use crate::error::{PackError, PackIoOperation};
 use crate::fd_pool::FdPool;
 use crate::format::{
-    PACK_FOOTER_MAGIC, PACK_FOOTER_PREFIX_LEN, PACK_FOOTER_TAIL_LEN, PACK_RECORD_HEADER_LEN,
-    PACK_RECORD_MAGIC, PACK_RECORD_OVERHEAD_LEN, PackFooter, PackFooterEntry, PackId, PackLocation,
-    PackObjectState, decode_footer_tail, decode_record_header, decode_sealed_footer,
-    encode_sealed_footer, read_exact_at_bounded, sync_dir, verify_record_slice, write_all_bounded,
+    PACK_FOOTER_MAGIC, PACK_FOOTER_PREFIX_LEN, PACK_FOOTER_TAIL_LEN, PACK_FORMAT_VERSION,
+    PACK_RECORD_HEADER_LEN, PACK_RECORD_MAGIC, PACK_RECORD_OVERHEAD_LEN, PACK_RECORD_TRAILER_LEN,
+    PackFooter, PackFooterEntry, PackId, PackLocation, PackObjectState, decode_footer_tail,
+    decode_record_header, decode_sealed_footer, encode_sealed_footer, read_exact_at_bounded,
+    sync_dir, verify_record_slice, write_all_bounded,
 };
 use crate::index::{IndexLoadOutcome, IndexRebuildReason, PackIndex, PackInventoryEntry};
 use crate::packfile::{ActivePackState, PackConfig, PackRecoveryReport};
@@ -174,33 +175,20 @@ pub(crate) fn recover_packs_and_index(
                 .copied();
 
             if let Some(active_meta) = tip_unsealed {
-                let (active_state, truncated, _entries) =
-                    recover_active_pack_tail(packs_dir, active_meta.pack_id, config)?;
-                if truncated == 0 {
-                    let sealed_count = loaded.packs().values().filter(|p| p.sealed).count();
-                    let report = PackRecoveryReport {
-                        sealed_pack_count: sealed_count,
-                        active_pack_id: Some(active_meta.pack_id),
-                        indexed_objects: loaded.len(),
-                        index_rebuild_reason: None,
-                        truncated_tail_bytes: 0,
-                        cleaned_staging_packs,
-                        foreign_entries,
-                    };
-                    return Ok((loaded, Some(active_state), next_seq, report));
-                }
-                return rebuild_index_from_packs(
-                    packs_dir,
-                    index_dir,
-                    &on_disk_packs,
-                    config,
-                    next_seq,
-                    IndexRebuildReason::ActivePackRecovered,
+                // This verified snapshot accounts for the complete on-disk length.
+                // No byte within that extent belongs to an unacknowledged append tail.
+                let (active_state, _, _) =
+                    recover_active_pack_tail(packs_dir, active_meta.pack_id, config, false)?;
+                let report = PackRecoveryReport {
+                    sealed_pack_count: loaded.packs().values().filter(|p| p.sealed).count(),
+                    active_pack_id: Some(active_meta.pack_id),
+                    indexed_objects: loaded.len(),
+                    index_rebuild_reason: None,
+                    truncated_tail_bytes: 0,
                     cleaned_staging_packs,
                     foreign_entries,
-                    truncated,
-                    tombstoned,
-                );
+                };
+                return Ok((loaded, Some(active_state), next_seq, report));
             }
 
             let sealed_count = loaded.packs().values().filter(|p| p.sealed).count();
@@ -224,7 +212,6 @@ pub(crate) fn recover_packs_and_index(
             reason,
             cleaned_staging_packs,
             foreign_entries,
-            0,
             tombstoned,
         ),
     }
@@ -240,13 +227,12 @@ fn rebuild_index_from_packs(
     reason: IndexRebuildReason,
     cleaned_staging_packs: Vec<String>,
     foreign_entries: Vec<String>,
-    initial_truncated: u64,
     tombstoned: &HashMap<[u8; 32], ContentDigest>,
 ) -> Result<(PackIndex, Option<ActivePackState>, u64, PackRecoveryReport), PackError> {
     let mut index = PackIndex::new();
     let mut sealed_count = 0_usize;
     let mut active_state: Option<ActivePackState> = None;
-    let mut total_truncated = initial_truncated;
+    let mut total_truncated = 0_u64;
 
     let pack_ids: Vec<PackId> = on_disk_packs.keys().copied().collect();
     let last_idx = pack_ids.len().saturating_sub(1);
@@ -259,7 +245,14 @@ fn rebuild_index_from_packs(
             .map_err(|err| PackError::io(PackIoOperation::Metadata, err))?
             .len();
 
-        if let Ok(footer) = read_sealed_footer_from_file(&file, pack_id, current_len) {
+        let sealed_footer = match read_sealed_footer_from_file(&file, pack_id, current_len) {
+            Ok(footer) => Some(footer),
+            // An active pack has no complete footer. Its record scan distinguishes
+            // incomplete appends from damaged records and damaged seal bytes.
+            Err(PackError::CorruptPack { .. }) => None,
+            Err(error) => return Err(error),
+        };
+        if let Some(footer) = sealed_footer {
             for entry in footer.entries {
                 if !tombstoned.contains_key(&entry.sha256) {
                     let _ =
@@ -277,7 +270,7 @@ fn rebuild_index_from_packs(
 
         drop(file);
         let (mut recovered, truncated, entries) =
-            recover_active_pack_tail(packs_dir, pack_id, config)?;
+            recover_active_pack_tail(packs_dir, pack_id, config, true)?;
         total_truncated = total_truncated
             .checked_add(truncated)
             .ok_or(PackError::ArithmeticOverflow)?;
@@ -344,6 +337,7 @@ fn recover_active_pack_tail(
     packs_dir: &Path,
     pack_id: PackId,
     config: PackConfig,
+    allow_incomplete_tail: bool,
 ) -> Result<(ActivePackState, u64, Vec<PackFooterEntry>), PackError> {
     let path = packs_dir.join(pack_id.file_name());
     let mut file = OpenOptions::new()
@@ -363,39 +357,84 @@ fn recover_active_pack_tail(
 
     while offset < file_len {
         let remaining = file_len - offset;
-        if remaining < PACK_RECORD_HEADER_LEN as u64 {
-            break;
-        }
-        read_exact_at_bounded(&file, offset, &mut header_buf)?;
-        if header_buf[0..4] == PACK_FOOTER_MAGIC || header_buf[0..4] != PACK_RECORD_MAGIC {
-            break;
-        }
-        let Ok(header) = decode_record_header(pack_id, offset, &header_buf) else {
-            break;
+        let corrupt = |detail: &'static str| PackError::CorruptPack {
+            pack_id,
+            offset,
+            detail: detail.to_owned(),
         };
-        if header.payload_len > config.max_object_bytes {
+        let available = remaining.min(PACK_RECORD_HEADER_LEN as u64) as usize;
+        let prefix = &mut header_buf[..available];
+        read_exact_at_bounded(&file, offset, prefix)?;
+        if prefix.starts_with(&PACK_FOOTER_MAGIC) {
+            // Sealing is deterministic. Only a strict prefix of the exact footer for
+            // the preceding verified records can be an interrupted footer write.
+            let (expected, _) = encode_sealed_footer(&entries, offset, hasher.clone())?;
+            if !allow_incomplete_tail || remaining >= expected.len() as u64 {
+                return Err(corrupt("unexpected complete or oversized pack footer"));
+            }
+            let mut observed = [0_u8; 8192];
+            for (i, chunk) in expected[..remaining as usize]
+                .chunks(observed.len())
+                .enumerate()
+            {
+                let at = offset + (i * observed.len()) as u64;
+                let read = &mut observed[..chunk.len()];
+                read_exact_at_bounded(&file, at, read)?;
+                if read != chunk {
+                    return Err(corrupt("incomplete footer disagrees with verified records"));
+                }
+            }
             break;
         }
-        let Some(rec_len_u64) = header
+        if available < PACK_RECORD_HEADER_LEN {
+            let magic_bytes = available.min(PACK_RECORD_MAGIC.len());
+            let version_bytes = available.saturating_sub(4).min(2);
+            if allow_incomplete_tail
+                && prefix[..magic_bytes] == PACK_RECORD_MAGIC[..magic_bytes]
+                && prefix[magic_bytes..magic_bytes + version_bytes]
+                    == PACK_FORMAT_VERSION.to_be_bytes()[..version_bytes]
+            {
+                break;
+            }
+            return Err(corrupt("unexpected bytes after verified pack records"));
+        }
+        let header = decode_record_header(pack_id, offset, &header_buf)?;
+        if header.payload_len > config.max_object_bytes {
+            return Err(PackError::ObjectTooLarge {
+                length: header.payload_len,
+                maximum: config.max_object_bytes,
+            });
+        }
+        let rec_len_u64 = header
             .payload_len
             .checked_add(PACK_RECORD_OVERHEAD_LEN as u64)
-        else {
-            break;
-        };
-        if rec_len_u64 > remaining {
-            break;
+            .ok_or(PackError::ArithmeticOverflow)?;
+        let missing = rec_len_u64.saturating_sub(remaining);
+        if missing > PACK_RECORD_TRAILER_LEN as u64 || (missing != 0 && !allow_incomplete_tail) {
+            // A damaged length can span other acknowledged objects. Without a complete
+            // payload there is no digest proof that the declared length is authentic.
+            return Err(corrupt(
+                "record length extends beyond the available pack bytes",
+            ));
         }
-        let Ok(rec_len) = usize::try_from(rec_len_u64) else {
-            break;
-        };
+        let rec_len = usize::try_from(rec_len_u64).map_err(|_| PackError::ArithmeticOverflow)?;
+        let observed_len = rec_len - missing as usize;
         let mut raw_record = vec![0_u8; rec_len];
-        if read_exact_at_bounded(&file, offset, &mut raw_record).is_err() {
-            break;
+        read_exact_at_bounded(&file, offset, &mut raw_record[..observed_len])?;
+        if missing != 0 {
+            // The payload is complete. Reconstruct only the missing checksum suffix;
+            // verify the stored checksum prefix and payload SHA before writing anything.
+            let crc_at = rec_len - PACK_RECORD_TRAILER_LEN;
+            let crc = crate::crc32c::crc32c(&raw_record[..crc_at]).to_be_bytes();
+            raw_record[observed_len..].copy_from_slice(&crc[observed_len - crc_at..]);
         }
-        if verify_record_slice(pack_id, offset, &raw_record, None).is_err() {
-            break;
+        verify_record_slice(pack_id, offset, &raw_record, None)?;
+        if missing != 0 {
+            file.seek(SeekFrom::Start(file_len))
+                .map_err(|err| PackError::io(PackIoOperation::Write, err))?;
+            write_all_bounded(&mut file, &raw_record[observed_len..])?;
+            config.durability.sync_file(&file)?;
         }
-
         hasher.update(&raw_record);
         entries.push(PackFooterEntry {
             sha256: header.content_sha256,
