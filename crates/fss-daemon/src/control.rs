@@ -61,7 +61,7 @@ pub(crate) const CAP_OBSERVE_STATUS: &str = "CAP-OBSERVE-STATUS-001";
 
 const MAX_DELTA_BUS_EVENTS: usize = 4_096;
 // Accepted work remains FIFO until the supervisor drains it; pressure never evicts a command.
-const MAX_QUEUED_CONTROL_COMMANDS: usize = 1_024;
+pub(crate) const MAX_QUEUED_CONTROL_COMMANDS: usize = 1_024;
 const SUBSCRIBE_WAIT_SLICE: Duration = Duration::from_millis(20);
 const SUBSCRIBE_IDLE_WINDOW: Duration = Duration::from_millis(450);
 

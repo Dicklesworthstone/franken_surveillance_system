@@ -406,6 +406,81 @@ fn disposition_digest_binds_the_shutdown_and_each_cancellation_class() -> TestRe
     Ok(())
 }
 
+fn seed_sealed_packs(supervisor: &DaemonSupervisor) -> TestResult {
+    let packs = supervisor.storage().pack_store();
+    for byte in 0..9_u8 {
+        packs.append_batch(&[fss_pack::PackObjectInput::new(
+            fss_pack::PACK_KIND_METADATA, 0, &[byte; 32],
+        )])?;
+        assert!(packs.seal_active_pack()?.is_some());
+    }
+    Ok(())
+}
+
+#[test]
+fn requested_sweep_keeps_its_owner_and_late_requests_wait_for_fresh_inventory() -> TestResult {
+    use fss_ipc::{ControlPostcondition, RetainedControlProgress};
+    let dir = TempDir::new()?;
+    let (mut supervisor, _) = start_supervisor(&dir, 64)?;
+    seed_sealed_packs(&supervisor)?;
+    // Background work before either request must not count towards the requested sweep.
+    supervisor.step_tick(START_NS + 1)?;
+    let mut client = connect(&dir.0)?;
+    let approval = control_op_approval_digest(SITE_ID, BoundedControlOp::TriggerScrub, None);
+    let submit = |client: &mut IpcClient, key: &[u8]| {
+        let request = client.next_request_id();
+        client.submit_idempotent_control(request, ContentDigest::sha256(key),
+            BoundedControlOp::TriggerScrub, None, approval)
+    };
+    assert!(matches!(submit(&mut client, b"first")?, IpcResponse::ControlAccepted { .. }));
+    supervisor.step_tick(START_NS + 2)?;
+    assert!(matches!(submit(&mut client, b"first")?, IpcResponse::ControlReplayed {
+        progress: RetainedControlProgress::DispatchStarted, ..
+    }));
+    assert!(matches!(submit(&mut client, b"late")?, IpcResponse::ControlAccepted { .. }));
+    supervisor.step_tick(START_NS + 3)?;
+    assert!(matches!(submit(&mut client, b"late")?, IpcResponse::ControlReplayed {
+        progress: RetainedControlProgress::NeverStarted, ..
+    }));
+    assert!(matches!(submit(&mut client, b"first")?, IpcResponse::ControlReplayed {
+        progress: RetainedControlProgress::DispatchStarted, ..
+    }));
+    let mut completed_cycles = Vec::new();
+    for tick in 4..=14 {
+        supervisor.step_tick(START_NS + tick)?;
+        let key = if completed_cycles.is_empty() { b"first".as_slice() } else { b"late".as_slice() };
+        if let IpcResponse::ControlReplayedWithOutcome { progress, outcome, .. } = submit(&mut client, key)? {
+            assert_eq!(progress, RetainedControlProgress::SubsystemReturned);
+            assert!(outcome.is_verified_success());
+            let ControlPostcondition::ScrubPassObserved { cycle_number, .. } = outcome.postcondition else {
+                return Err("expected the native sweep receipt".into());
+            };
+            completed_cycles.push(cycle_number);
+            if completed_cycles.len() == 2 { break; }
+        }
+    }
+    assert_eq!(completed_cycles.len(), 2);
+    assert_eq!(completed_cycles[0] + 1, completed_cycles[1]);
+    drop(client);
+    supervisor.shutdown_graceful()?;
+    Ok(())
+}
+
+#[test]
+fn shutdown_separates_dispatched_sweep_from_waiting_requests() -> TestResult {
+    let dir = TempDir::new()?;
+    let (mut supervisor, _) = start_supervisor(&dir, 64)?;
+    seed_sealed_packs(&supervisor)?;
+    let mut client = connect(&dir.0)?;
+    let started = enqueue(&mut client, BoundedControlOp::TriggerScrub, None)?;
+    supervisor.step_tick(START_NS + 1)?;
+    let waiting = enqueue(&mut client, BoundedControlOp::TriggerScrub, None)?;
+    supervisor.step_tick(START_NS + 2)?;
+    drop(client);
+    assert_disposition(&supervisor.shutdown_graceful()?, vec![waiting], vec![started]);
+    Ok(())
+}
+
 #[test]
 fn forced_scrub_retains_one_exact_pass_outcome_and_replays_without_redoing_work() -> TestResult {
     use fss_ipc::{ControlPostcondition, RetainedControlProgress, ScrubObservationVerdict};

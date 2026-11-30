@@ -57,14 +57,16 @@ impl DaemonSupervisor {
         &mut self,
         now_ns: i128,
         now: TimestampNs,
-    ) -> Result<(bool, u64), DaemonError> {
+    ) -> Result<u64, DaemonError> {
         let mut coverage_gaps = 0_u64;
         let Some(shared) = self.control_shared.as_ref().map(Arc::clone) else {
-            return Ok((false, 0));
+            return Ok(0);
         };
         // Snapshot the allowance, not the contents: later admissions cannot extend
         // this turn indefinitely, and an execution error cannot drop an unstarted tail.
-        let allowance = shared.queued_control_command_count()?;
+        let room = crate::control::MAX_QUEUED_CONTROL_COMMANDS
+            .saturating_sub(self.pending_scrub_operations.len());
+        let allowance = shared.queued_control_command_count()?.min(room);
         for _ in 0..allowance {
             let Some(cmd) = shared.take_control_command()? else {
                 break;
@@ -106,7 +108,7 @@ impl DaemonSupervisor {
                 }
             }
         }
-        Ok((!self.pending_scrub_operations.is_empty(), coverage_gaps))
+        Ok(coverage_gaps)
     }
 
     fn execute_control_command_step(

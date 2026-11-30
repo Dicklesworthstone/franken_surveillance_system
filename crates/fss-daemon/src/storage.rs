@@ -736,6 +736,11 @@ impl StorageEngine {
         Ok(())
     }
 
+    /// Starts the next requested sweep at a fresh inventory boundary.
+    pub(crate) fn start_requested_scrub(&mut self) {
+        self.scrubber.reset_cycle();
+    }
+
     /// Executes one hold-safe retention ring compaction tick and one bounded incremental
     /// `BackgroundScrubber` pass (`A4`).
     pub fn run_maintenance_tick(

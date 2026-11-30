@@ -15,8 +15,7 @@ use fss_core::{
     BudgetVector, CaptureInterval, ContentDigest, ContextAuthority, DeltaPriority,
     MeaningfulDeltaClass, OperationId, RootAuthoritySpec, SensorId, TimestampNs,
 };
-use fss_ipc::{ControlOutcomeReceipt, ControlPostcondition, ScrubObservationVerdict};
-use fss_pack::{ERR_STORAGE_QUOTA_PINNED_001, ScrubVerdict};
+use fss_pack::ERR_STORAGE_QUOTA_PINNED_001;
 use fss_projection_store::SensorLivenessStatus;
 use fss_vault::{
     CAP_SECRET_READ_001, LocalEncryptedVault, MAX_SECRET_BYTES, SecretAccessCx, SecretBytes,
@@ -54,6 +53,9 @@ pub(crate) fn next_stream_generation(previous: u64) -> Result<u64, DaemonError> 
         })
 }
 
+#[path = "supervisor_scrub.rs"]
+mod scrub;
+
 #[cfg(test)]
 #[path = "supervisor_failure_tests.rs"]
 mod failure_tests;
@@ -73,9 +75,9 @@ pub struct DaemonSupervisor {
     pub(crate) sensors: BTreeMap<SensorId, CameraSlot>,
     pub(crate) control: Option<ControlPlaneServer>,
     pub(crate) control_shared: Option<Arc<ControlPlaneShared>>,
-    // At most one bounded control turn can be outstanding. These are cleared after
-    // maintenance or settled in shutdown; a control failure closes new admission.
+    // Requests admitted after a sweep starts wait for a fresh inventory.
     pub(crate) pending_scrub_operations: Vec<OperationId>,
+    active_scrub_operations: Vec<OperationId>,
     pub(crate) indeterminate_control_operations: Vec<OperationId>,
     pub(crate) corroborated_events: u64,
     pub(crate) shared_domain_held_events: u64,
@@ -276,6 +278,7 @@ impl DaemonSupervisor {
             control,
             control_shared: Some(shared),
             pending_scrub_operations: Vec::new(),
+            active_scrub_operations: Vec::new(),
             indeterminate_control_operations: Vec::new(),
             corroborated_events: 0,
             shared_domain_held_events: 0,
@@ -292,10 +295,9 @@ impl DaemonSupervisor {
             return Err(DaemonError::ShutdownRequested);
         }
         let result = self.step_tick_inner(now_ns);
-        if result.is_err() && !self.pending_scrub_operations.is_empty() {
-            // An earlier failure prevented deferred maintenance from starting. Keep
-            // those accepted IDs for cancellation, rather than silently moving them
-            // into another manually invoked tick alongside new admissions.
+        if result.is_err()
+            && (!self.pending_scrub_operations.is_empty() || !self.active_scrub_operations.is_empty())
+        {
             self.request_shutdown();
         }
         result
@@ -316,7 +318,7 @@ impl DaemonSupervisor {
             }
             slot.retention_blocked = blocked;
         }
-        let (force_scrub, cmd_gaps) = self.process_control_commands_step(now_ns, now)?;
+        let cmd_gaps = self.process_control_commands_step(now_ns, now)?;
         let poll = self.poll_all_cameras_step(&sensor_ids, now_ns, now)?;
         let (perception_batch, fanout_frames_committed) = self.fanout_rings_step(&sensor_ids)?;
         let frames_committed = poll
@@ -332,86 +334,14 @@ impl DaemonSupervisor {
             .saturating_add(tick_shared_held);
         self.coverage_gaps = self.coverage_gaps.saturating_add(coverage_gaps_emitted);
 
-        if let Some(shared) = &self.control_shared {
-            for operation in &self.pending_scrub_operations {
-                shared.record_control_progress(operation, ControlProgress::DispatchStarted)?;
-            }
-        }
-        let maintenance = self.storage.run_maintenance_tick(
+        self.start_requested_sweep()?;
+        let maint = self.storage.run_maintenance_tick(
             self.regions.storage_pack_cx(),
             self.regions.region_tree(),
             now,
-            force_scrub,
-        );
-        let maint = match maintenance {
-            Ok(report) => {
-                // Record original bounded-pass evidence before return. A partial or
-                // failed cycle must never acquire the semantics of a clean sweep.
-                let operations = std::mem::take(&mut self.pending_scrub_operations);
-                if let Some(shared) = self.control_shared.as_ref().map(Arc::clone) {
-                    for (index, operation) in operations.iter().enumerate() {
-                        let recorded = (|| -> Result<(), DaemonError> {
-                            let scrub = report.scrub_report.as_ref().ok_or_else(|| {
-                                DaemonError::InvalidConfig {
-                                    detail: "forced scrub returned without a native report".into(),
-                                }
-                            })?;
-                            scrub.verify_digest()?;
-                            let verdict = match scrub.verdict {
-                                ScrubVerdict::Clean => ScrubObservationVerdict::Clean,
-                                ScrubVerdict::Degraded => ScrubObservationVerdict::Degraded,
-                                ScrubVerdict::Failed => ScrubObservationVerdict::Failed,
-                            };
-                            let anchor = self.storage.projection().try_snapshot_latest()?.anchor();
-                            shared.record_control_outcome(ControlOutcomeReceipt {
-                                operation_id: operation.clone(),
-                                approval_digest: crate::control::control_op_approval_digest(
-                                    &self.manifest.site_id,
-                                    fss_ipc::BoundedControlOp::TriggerScrub,
-                                    None,
-                                ),
-                                target_camera_id: None,
-                                observed_commit_sequence: anchor.commit_sequence,
-                                observed_history_root: anchor.history_root,
-                                observed_state_root: anchor.authority_root,
-                                postcondition: ControlPostcondition::ScrubPassObserved {
-                                    report_digest: scrub.report_digest,
-                                    cycle_number: scrub.cycle_number,
-                                    cycle_completed: scrub.cycle_completed,
-                                    verified_fraction_ppm: scrub.verified_fraction_ppm,
-                                    verdict,
-                                    verified_objects: scrub.verified_objects,
-                                    findings: scrub.findings.len() as u64,
-                                },
-                            })?;
-                            shared.record_control_progress(
-                                operation,
-                                ControlProgress::SubsystemReturned,
-                            )?;
-                            Ok(())
-                        })();
-                        if let Err(cause) = recorded {
-                            self.indeterminate_control_operations
-                                .extend_from_slice(&operations[index..]);
-                            self.request_shutdown();
-                            return Err(DaemonError::ControlExecutionIndeterminate {
-                                operation_id: operation.clone(),
-                                cause: Box::new(cause),
-                            });
-                        }
-                    }
-                }
-                report
-            }
-            Err(error) => {
-                if !self.pending_scrub_operations.is_empty() {
-                    self.indeterminate_control_operations
-                        .append(&mut self.pending_scrub_operations);
-                    self.request_shutdown();
-                }
-                return Err(error);
-            }
-        };
+            !self.active_scrub_operations.is_empty(),
+        )?;
+        self.observe_requested_sweep(maint.scrub_report.as_ref())?;
         if maint.quota_pinned {
             let head_seq = self.storage.head_snapshot()?.commit_sequence;
             self.broadcast_delta(
@@ -551,7 +481,8 @@ impl DaemonSupervisor {
                 .into_iter()
                 .map(|command| command.operation_id),
         );
-        let indeterminate = std::mem::take(&mut self.indeterminate_control_operations);
+        let mut indeterminate = std::mem::take(&mut self.indeterminate_control_operations);
+        indeterminate.append(&mut self.active_scrub_operations);
         let cameras: Vec<(SensorId, CameraAdapterKind, usize)> = self
             .sensors
             .iter()

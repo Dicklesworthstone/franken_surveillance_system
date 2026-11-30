@@ -137,26 +137,23 @@ generation. Exact keyed replays—including after restart—perform no connectio
 retry or present-state inspection. A partial failure before owner readback remains
 indeterminate and fences blind redispatch.
 
-Probe, scrub and whole-daemon shutdown controls continue to expose dispatch
-progress until their own semantic postconditions are implemented.
+A `trigger_scrub` request starts a fresh sweep of the sealed pack inventory.
+The owner advances it by one budgeted native pass per maintenance tick. Requests
+dispatched together share a sweep. Requests arriving during that sweep wait for
+the next inventory snapshot. A keyed replay shows `dispatch_started` while the
+owner is scanning. Restart or shutdown during a dispatched sweep preserves an
+indeterminate operation for reconciliation.
 
-A `trigger_scrub` command now captures the exact native bounded-pass outcome before
-publishing its subsystem-return boundary. The additive `scrub_pass_observed`
-receipt binds the native report digest, cycle number, whether that sweep cohort
-finished, verified inventory fraction, defect count, object count and closed
-clean/degraded/failed verdict. Its own historical observation anchor is read
-after maintenance. Only a completed, stable clean sweep with 100% verified
-coverage is counted as a verified-clean result. A partial/degraded pass and a
-failed pass retain known non-success outcomes even if the maintenance function
-returned normally. The failed pass also retains separate canonical repair
-obligations; an outcome receipt is not a repair proof.
-
-An error during maintenance may follow partial storage effects. Such requests
-remain indeterminate without a successful report receipt and are not retried
-automatically. Exact keyed replay returns the original bounded-pass evidence,
-not a fresh scan or an assertion that later packs have been verified. The
-control journal retains the report identity and bounded summary, not the
-complete physical scan payload or any lifetime guarantee of healthy storage.
+At completion the original `scrub_pass_observed` receipt binds the final
+native report digest, cycle number, completion flag, verified inventory
+fraction, final-pass object and finding counts, and verdict. Its historical
+anchor is read after maintenance. Verified success requires a complete stable
+sweep with full coverage and a clean verdict. An empty inventory yields a
+terminal observation with zero coverage. Inventory drift degrades the result,
+and earlier defects remain visible in the cycle verdict and canonical repair
+obligations. Retrying the same key returns the original observation. Historical
+receipts from daemons that returned after a single pass retain their original
+meaning.
 
 A `probe_detect` command now records the exact original perception-owner result
 before marking its control as returned. An evaluated bounded batch retains its
