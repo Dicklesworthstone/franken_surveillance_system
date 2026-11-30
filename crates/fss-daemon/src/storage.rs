@@ -53,7 +53,7 @@ use crate::storage_types::{
     CombinerForwardWriter, map_scrub_verdict, sanitize_object_part, scrub_report_to_ipc_status,
 };
 use forward_requests::ForwardRequestStore;
-use gop::{PendingGopPublication, recover_unpublished_gops};
+use gop::{GopBuffer, PendingGopPublication, recover_unpublished_gops};
 use integrity::{RepairObligations, recover_repair_obligations};
 use retention::{
     RetainedRoot, RetentionIntent, RetiredRoot, recover_retained_roots, recover_retention_intents,
@@ -85,7 +85,8 @@ pub struct StorageEngine {
     retention_reopen_required: bool,
     repair_obligations: RepairObligations,
     integrity_reopen_required: bool,
-    gop_buffers: BTreeMap<SensorId, Vec<Arc<CameraFrame>>>,
+    camera_gop_byte_limits: BTreeMap<SensorId, usize>,
+    gop_buffers: BTreeMap<SensorId, GopBuffer>,
     gop_adapters: BTreeMap<SensorId, CameraAdapterKind>,
     pending_gop_publications: BTreeMap<SensorId, PendingGopPublication>,
     indeterminate_gop_commits: BTreeSet<SensorId>,
@@ -251,6 +252,11 @@ impl StorageEngine {
             retention_reopen_required: false,
             repair_obligations,
             integrity_reopen_required: false,
+            camera_gop_byte_limits: manifest
+                .cameras
+                .iter()
+                .map(|cam| (cam.sensor_id.clone(), cam.ring_max_bytes))
+                .collect(),
             gop_buffers: BTreeMap::new(),
             gop_adapters: BTreeMap::new(),
             pending_gop_publications: BTreeMap::new(),
@@ -904,11 +910,7 @@ impl StorageEngine {
     /// emits a verified ledger checkpoint, verifies the full Merkle chain from genesis, and
     /// compacts the MVCC projection snapshot.
     pub fn shutdown_and_flush(self) -> Result<StorageShutdownSummary, DaemonError> {
-        let buffered = self
-            .gop_buffers
-            .values()
-            .filter(|frames| !frames.is_empty())
-            .count();
+        let buffered = self.gop_buffers.len();
         if buffered != 0
             || !self.pending_gop_publications.is_empty()
             || !self.indeterminate_gop_commits.is_empty()

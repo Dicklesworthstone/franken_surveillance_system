@@ -171,6 +171,33 @@ impl MediaChunkBuilder {
         })
     }
 
+    /// Exact serialized FSMC size including the stream ID, header, and per-frame table.
+    /// Allows producers to roll a window before taking ownership of another frame.
+    pub fn encoded_len(
+        stream_id: &str,
+        frame_count: usize,
+        payload_bytes: usize,
+    ) -> Result<usize, PackError> {
+        if stream_id.is_empty() || stream_id.len() > MAX_STREAM_ID_BYTES {
+            return Err(PackError::InvalidMediaChunk {
+                detail: format!("stream_id length must be in 1..={MAX_STREAM_ID_BYTES}"),
+            });
+        }
+        if frame_count == 0 || frame_count > MAX_MEDIA_CHUNK_FRAMES {
+            return Err(PackError::InvalidMediaChunk {
+                detail: format!("frame count must be in 1..={MAX_MEDIA_CHUNK_FRAMES}"),
+            });
+        }
+        (HEADER_PREFIX_LEN + stream_id.len() + HEADER_SUFFIX_LEN)
+            .checked_add(
+                frame_count
+                    .checked_mul(MEDIA_FRAME_ENTRY_LEN)
+                    .ok_or(PackError::ArithmeticOverflow)?,
+            )
+            .and_then(|size| size.checked_add(payload_bytes))
+            .ok_or(PackError::ArithmeticOverflow)
+    }
+
     /// Appends one encoded frame to the chunk, computing its exact logical SHA-256 digest.
     pub fn push_frame(
         &mut self,
@@ -242,18 +269,9 @@ impl MediaChunkBuilder {
 
         let frame_table_offset =
             (HEADER_PREFIX_LEN + stream_bytes.len() + HEADER_SUFFIX_LEN) as u64;
-        let table_bytes_len = self
-            .entries
-            .len()
-            .checked_mul(MEDIA_FRAME_ENTRY_LEN)
-            .ok_or(PackError::ArithmeticOverflow)?;
-        let payload_data_offset = frame_table_offset
-            .checked_add(table_bytes_len as u64)
-            .ok_or(PackError::ArithmeticOverflow)?;
-        let total_len = usize::try_from(payload_data_offset)
-            .ok()
-            .and_then(|v| v.checked_add(self.payloads.len()))
-            .ok_or(PackError::ArithmeticOverflow)?;
+        let total_len =
+            Self::encoded_len(&self.stream_id, self.entries.len(), self.payloads.len())?;
+        let payload_data_offset = (total_len - self.payloads.len()) as u64;
 
         let mut out = Vec::with_capacity(total_len);
         out.extend_from_slice(&MEDIA_CHUNK_MAGIC);

@@ -18,6 +18,15 @@ unaccepted remainder and prevents generation replacement. Pinned capacity defers
 that camera's reconnect while the daemon continues ordinary maintenance; it does
 not clear the ring to make the new session appear ready.
 
+The storage handoff also meters its per-camera GOP buffer against
+`ring_max_bytes`, using the acquisition ring's accounting for encoded and
+decoded frame bytes. This is a ceiling for each buffer, not a process-wide
+memory limit. Before accepting a frame that would cross that ceiling or the
+pack object size limit (including the FSMC header and frame table), storage
+publishes the current GOP. A frame that cannot fit by itself is refused before
+handoff. A codec, adapter, stream ID, or generation change starts a new GOP so
+its header continues to describe all frames it contains.
+
 After the canonical commit is acknowledged, storage keeps a pending publication
 receipt until the matching catalog root and retention candidate are established.
 Retrying that phase does not append another canonical import. An opaque sink

@@ -17,12 +17,20 @@ use fss_projection_store::{
     CanonicalBatchSource, CombinerError, FAMILY_FOOTAGE_IMPORT, FootageImportPayload,
 };
 
-use crate::manifest::CameraAdapterKind;
+use crate::manifest::{CameraAdapterKind, DEFAULT_RING_MAX_BYTES};
+use crate::ring::RingMetered;
 use crate::storage_types::map_footage_adapter;
 
 use super::*;
 
 const MAX_GOP_METADATA_BYTES: u64 = 64 * 1024;
+
+#[derive(Default)]
+pub(super) struct GopBuffer {
+    frames: Vec<Arc<CameraFrame>>,
+    resident_bytes: usize,
+    payload_bytes: usize,
+}
 
 pub(super) struct PendingGopPublication {
     root: VirtualRootRecord,
@@ -43,7 +51,7 @@ pub(crate) struct FrameIngestOutcome {
 
 impl StorageEngine {
     /// Buffers one frame toward the camera's coarse-grained FSMC GOP chunk, flushing once
-    /// `gop_frames` is reached or a new stream generation begins.
+    /// the count, resident byte or encoded-object limit is reached, or the stream changes.
     ///
     /// A flush failure keeps buffered frames or the acknowledged publication receipt. Retry
     /// `flush_camera_gop` to finish that work; an indeterminate commit requires storage reopen.
@@ -104,23 +112,58 @@ impl StorageEngine {
                 cap_bytes,
             });
         }
-        // Do not grow a full GOP whose previous flush was rejected.
-        let needs_flush = self.gop_buffers.get(&sensor_id).is_some_and(|buf| {
-            buf.len() >= gop_frames.max(1)
-                || buf
-                    .first()
-                    .is_some_and(|first| first.stream_generation != frame.stream_generation)
-        });
-        if needs_flush {
+        let resident_limit = self
+            .camera_gop_byte_limits
+            .get(&sensor_id)
+            .copied()
+            .unwrap_or(DEFAULT_RING_MAX_BYTES);
+        let resident_bytes = frame.ring_bytes();
+        let payload_bytes = frame.encoded_payload.len();
+        let stream = frame.stream_id.as_str();
+        let single_size = MediaChunkBuilder::encoded_len(stream, 1, payload_bytes)? as u64;
+        if single_size > DEFAULT_MAX_OBJECT_BYTES {
+            return Err(fss_pack::PackError::ObjectTooLarge {
+                length: single_size,
+                maximum: DEFAULT_MAX_OBJECT_BYTES,
+            }
+            .into());
+        }
+        if resident_bytes > resident_limit {
+            return Err(fss_pack::PackError::ObjectTooLarge {
+                length: resident_bytes as u64,
+                maximum: resident_limit as u64,
+            }
+            .into());
+        }
+        let frame_limit = gop_frames.clamp(1, fss_pack::MAX_MEDIA_CHUNK_FRAMES);
+        // Seal the existing group before accepting a frame that would exceed either
+        // the acquisition memory budget or the pack's encoded object ceiling.
+        if let Some(buf) = self.gop_buffers.get(&sensor_id)
+            && let Some(first) = buf.frames.first()
+            && (buf.frames.len() >= frame_limit
+                || first.stream_generation != frame.stream_generation
+                || first.stream_id != frame.stream_id
+                || first.codec != frame.codec
+                || self.gop_adapters.get(&sensor_id) != Some(&adapter)
+                || resident_bytes > resident_limit.saturating_sub(buf.resident_bytes)
+                || MediaChunkBuilder::encoded_len(
+                    stream,
+                    buf.frames.len() + 1,
+                    buf.payload_bytes + payload_bytes,
+                )? as u64
+                    > DEFAULT_MAX_OBJECT_BYTES)
+        {
             receipt = self.flush_camera_gop(&sensor_id, adapter, cx, tree)?;
         }
         let buf = self.gop_buffers.entry(sensor_id.clone()).or_default();
         self.gop_adapters
             .entry(sensor_id.clone())
             .or_insert(adapter);
-        buf.push(frame);
+        buf.resident_bytes += resident_bytes;
+        buf.payload_bytes += payload_bytes;
+        buf.frames.push(frame);
         *accepted = true;
-        if buf.len() >= gop_frames.max(1) {
+        if buf.frames.len() >= frame_limit {
             receipt = self.flush_camera_gop(&sensor_id, adapter, cx, tree)?;
         }
         Ok(receipt)
@@ -145,11 +188,7 @@ impl StorageEngine {
         if self.pending_gop_publications.contains_key(sensor_id) {
             return self.finish_gop_publication(sensor_id).map(Some);
         }
-        let Some(frames) = self
-            .gop_buffers
-            .get(sensor_id)
-            .filter(|buf| !buf.is_empty())
-        else {
+        let Some(frames) = self.gop_buffers.get(sensor_id).map(|buf| &buf.frames) else {
             return Ok(None);
         };
         if self.is_quota_pinned() {
@@ -160,6 +199,7 @@ impl StorageEngine {
         }
         // Clone only Arc handles; original source and pixel allocations stay shared and owned
         // by the buffer until the commit owner confirms their durable publication.
+        let adapter = self.gop_adapters.get(sensor_id).copied().unwrap_or(adapter);
         let frames = frames.clone();
         let first = &frames[0];
         let mut builder = MediaChunkBuilder::new(
@@ -376,8 +416,8 @@ impl StorageEngine {
             return Ok(());
         }
         for sensor in sensors {
-            let buffered = self.gop_buffers.get(sensor).is_some_and(|frames| {
-                frames.iter().any(|frame| {
+            let buffered = self.gop_buffers.get(sensor).is_some_and(|buf| {
+                buf.frames.iter().any(|frame| {
                     event.interval.earliest.0 <= frame.host_receive_ns
                         && frame.host_receive_ns <= event.interval.latest.0
                 })

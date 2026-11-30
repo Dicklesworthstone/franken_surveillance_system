@@ -1934,3 +1934,148 @@ fn continuing_corroborated_revisions_retain_each_source_and_replay_original_rece
     reopened.shutdown_and_flush()?;
     Ok(())
 }
+
+#[test]
+fn byte_bounded_gops_preserve_frames_across_rollover_refusal_and_restart() -> TestResult {
+    use fss_daemon::ring::RingMetered;
+
+    let dir = TempDirGuard::new("gop-byte-rollover")?;
+    let a = frame(SENSOR_A, 1, 10, 128)?;
+    let b = frame(SENSOR_A, 2, 20, 128)?;
+    let c = frame(SENSOR_A, 3, 30, 128)?;
+    // The limit fits two metered frames exactly, including their decoded luma.
+    let limit = a.ring_bytes() + b.ring_bytes();
+    let config =
+        manifest_with_camera_fields(1_048_576, &format!(r#""ring_max_bytes":{limit},"#), "")?;
+    let mut regions =
+        DaemonRegionTree::initialize(&config, "principal:retention-test", TimestampNs(0))?;
+    let mut storage = StorageEngine::open(&config, Some(dir.path()))?;
+    let ingest =
+        |storage: &mut StorageEngine, source: &Arc<CameraFrame>, regions: &DaemonRegionTree| {
+            storage.ingest_frame(
+                Arc::clone(source),
+                CameraAdapterKind::Synthetic,
+                100,
+                regions.storage_ledger_cx(),
+                regions.region_tree(),
+            )
+        };
+    assert!(ingest(&mut storage, &a, &regions)?.is_none());
+    assert!(ingest(&mut storage, &b, &regions)?.is_none());
+
+    // An impossible frame must not poison or prematurely publish the buffered pair.
+    let oversized = frame(SENSOR_A, 3, 30, limit)?;
+    assert!(matches!(
+        ingest(&mut storage, &oversized, &regions),
+        Err(DaemonError::Pack(
+            fss_pack::PackError::ObjectTooLarge { .. }
+        ))
+    ));
+    assert_eq!(storage.head_snapshot()?.commit_sequence, 0);
+
+    // Rollover failure leaves both the original group and the incoming frame retryable.
+    regions.request_shutdown(TimestampNs(31))?;
+    assert!(matches!(
+        ingest(&mut storage, &c, &regions),
+        Err(DaemonError::Combiner(
+            fss_projection_store::CombinerError::Cancelled
+        ))
+    ));
+    let fresh = DaemonRegionTree::initialize(&config, "principal:retention-test", TimestampNs(32))?;
+    assert!(ingest(&mut storage, &c, &fresh)?.is_some());
+    assert!(
+        storage
+            .flush_camera_gop(
+                &c.sensor_id,
+                CameraAdapterKind::Synthetic,
+                fresh.storage_ledger_cx(),
+                fresh.region_tree()
+            )?
+            .is_some()
+    );
+    assert_eq!(storage.shutdown_and_flush()?.verified_batches, 2);
+
+    let reopened = StorageEngine::open(&config, Some(dir.path()))?;
+    let mut observed = Vec::new();
+    for candidate in reopened.retention_candidates().values() {
+        let bytes = reopened
+            .pack_store()
+            .read_verified(&media_digest(candidate)?)?;
+        let view = fss_pack::MediaChunkView::parse(&bytes)?;
+        let mut group = Vec::new();
+        let mut payload_len = 0;
+        for index in 0..view.frame_count() {
+            let payload = view.frame_bytes_verified(index)?;
+            group.push((
+                view.frame_entry(index)?.sequence,
+                ContentDigest::sha256(payload),
+            ));
+            payload_len += payload.len();
+        }
+        assert_eq!(
+            bytes.len(),
+            fss_pack::MediaChunkBuilder::encoded_len(
+                a.stream_id.as_str(),
+                group.len(),
+                payload_len
+            )?
+        );
+        observed.push(group);
+    }
+    assert_eq!(
+        observed,
+        vec![
+            vec![(1, a.source_digest), (2, b.source_digest)],
+            vec![(3, c.source_digest)]
+        ]
+    );
+    reopened.shutdown_and_flush()?;
+    Ok(())
+}
+
+#[test]
+fn pack_object_limit_includes_frame_table_before_accepting_a_second_frame() -> TestResult {
+    let dir = TempDirGuard::new("gop-pack-byte-rollover")?;
+    let limit = usize::try_from(fss_pack::DEFAULT_MAX_OBJECT_BYTES)?;
+    let config = manifest_with_camera_fields(
+        1_048_576,
+        &format!(r#""ring_max_bytes":{},"#, limit * 2),
+        "",
+    )?;
+    let mut regions =
+        DaemonRegionTree::initialize(&config, "principal:retention-test", TimestampNs(0))?;
+    let mut storage = StorageEngine::open(&config, Some(dir.path()))?;
+    // Two encoded payloads alone fit the pack limit. Header and frame table do not.
+    let mut source = frame(SENSOR_A, 1, 10, 0)?;
+    let f = Arc::make_mut(&mut source);
+    f.encoded_payload.resize(limit / 2, 0x44);
+    f.source_digest = ContentDigest::sha256(&f.encoded_payload);
+    assert!(
+        storage
+            .ingest_frame(
+                Arc::clone(&source),
+                CameraAdapterKind::Synthetic,
+                8,
+                regions.storage_ledger_cx(),
+                regions.region_tree()
+            )?
+            .is_none()
+    );
+    regions.request_shutdown(TimestampNs(11))?;
+    // Reusing the shared frame lets the test exercise size admission without extra copies.
+    // Cancellation at the required flush proves the next frame never entered the buffer.
+    assert!(matches!(
+        storage.ingest_frame(
+            source,
+            CameraAdapterKind::Synthetic,
+            8,
+            regions.storage_ledger_cx(),
+            regions.region_tree()
+        ),
+        Err(DaemonError::Combiner(
+            fss_projection_store::CombinerError::Cancelled
+        ))
+    ));
+    assert_eq!(storage.head_snapshot()?.commit_sequence, 0);
+    Ok(())
+}
