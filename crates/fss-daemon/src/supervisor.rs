@@ -38,7 +38,7 @@ pub use crate::supervisor_types::{
     DaemonControlDisposition, DaemonShutdownReport, DaemonStartConfig, TickReport,
 };
 use crate::supervisor_types::{
-    CameraSlot, build_control_status, combined_pressure_label, compute_shutdown_digest,
+    CameraSlot, build_camera_health, build_control_status, combined_pressure_label, compute_shutdown_digest,
     monotonic_wall_ns,
 };
 use crate::telemetry::{DaemonTelemetrySnapshot, SensorTelemetryRecord};
@@ -249,8 +249,9 @@ impl DaemonSupervisor {
         );
         shared.configure_manifest_reload(config.manifest_path.clone(), config.manifest.digest())?;
         let control = if config.enable_ipc {
-            shared.publish_retention_forecasts(
+            shared.publish_camera_assessments(
                 storage.camera_retention_forecasts(sensors.keys(), now),
+                build_camera_health(&head, &sensors, now_ns),
             );
             Some(ControlPlaneServer::start(
                 ipc_root,
@@ -364,9 +365,10 @@ impl DaemonSupervisor {
         if let Some(shared) = &self.control_shared {
             shared.publish_status(build_control_status(&head, &self.sensors, now_ns));
             if self.control.is_some() {
-                shared.publish_retention_forecasts(
+                shared.publish_camera_assessments(
                     self.storage
                         .camera_retention_forecasts(self.sensors.keys(), now),
+                    build_camera_health(&head, &self.sensors, now_ns),
                 );
             }
         }

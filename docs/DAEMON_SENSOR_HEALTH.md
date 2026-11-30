@@ -74,6 +74,19 @@ usable coverage before the final continuity decision.
 state, recovery progress, observation and sample counters, latest observation digest,
 findings, and refusal reason. It contains no image pixels.
 
+A local operator with status-observer authority can read the last completed assessment:
+
+```sh
+fss site status --root /srv/fss --camera sensor:west --json
+```
+
+The standalone daemon client provides the same query with
+`fss-daemon camera-health sensor:west --root /srv/fss --json`. The response includes
+the assessment time, ledger head, stream generation, transport state and visual screen
+state. An enabled screen also reports progress toward clearing a hold, finding codes,
+the latest refusal and the latest successful observation digest. A clear visual screen
+still requires independent source continuity for coverage.
+
 ## Durable evidence and bounded work
 
 Coverage and liveness transitions retain a canonical receipt in the same publication

@@ -1521,6 +1521,19 @@ fn site_run_status_stop_live_uds_roundtrip() -> Test {
     assert_eq!(text(&status_val, "site_id")?, "site-cli-e2e");
     assert_eq!(items(&status_val, "cameras")?.len(), 2);
 
+    let health_cmd = parse_fss_args([
+        OsString::from("site"), OsString::from("status"), OsString::from("--camera"),
+        OsString::from("sensor:wyze-51"), OsString::from("--root"),
+        deploy_live.clone().into_os_string(), OsString::from("--json"),
+    ])?;
+    let (out, exit) = execute_fss_with_exit(health_cmd);
+    assert_eq!(exit, ExitIdentity::SUCCESS, "{out}");
+    let row = json_input::parse(&out)?;
+    assert_eq!(text(&row, "schema")?, "fss.daemon_camera_health.v1");
+    assert_eq!(text(&row, "camera_id")?, "sensor:wyze-51");
+    assert_eq!(text(field(&row, "visual_screen")?, "state")?, "disabled");
+    assert_eq!(text(&row, "coverage")?, "not_assessed_by_this_query");
+
     let stop_cmd = parse_fss_args([
         OsString::from("site"),
         OsString::from("stop"),

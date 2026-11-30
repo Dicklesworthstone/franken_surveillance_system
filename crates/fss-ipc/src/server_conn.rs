@@ -447,6 +447,10 @@ fn execute_one(
             );
             send_response(writer, FrameFlags::RESPONSE, &resp)
         }
+        IpcRequest::QueryCameraHealth { camera_id, .. } => {
+            let resp = shared.handler.query_camera_health(ctx, &camera_id);
+            send_response(writer, FrameFlags::RESPONSE, &resp)
+        }
         IpcRequest::QueryRetentionForecast { camera_id, .. } => {
             let resp = shared.handler.query_retention_forecast(ctx, &camera_id);
             send_response(writer, FrameFlags::RESPONSE, &resp)

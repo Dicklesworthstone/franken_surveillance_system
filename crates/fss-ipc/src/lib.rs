@@ -17,6 +17,8 @@
 
 /// Cooperative request cancellation tokens backed by atomics and detached Asupersync `Cx`.
 pub mod cancel;
+mod camera_health;
+pub use camera_health::{CameraHealthSnapshot, VisualScreenSnapshot};
 /// Owner-authenticated client and delta subscription iterator.
 pub mod client;
 /// Bounded control operations, stream end reasons, and canonical delta summaries.

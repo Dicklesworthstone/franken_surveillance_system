@@ -35,8 +35,7 @@ pub const MAX_DELTA_SUMMARY_BYTES: usize = 256 * 1024;
 
 /// Strictly narrow, capability-scoped typed requests accepted over the local UDS channel.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum IpcRequest {
-    /// Forward a canonical `EvidenceDeltaBatch` write to the owning single-writer daemon.
+pub enum IpcRequest {    /// Forward a canonical `EvidenceDeltaBatch` write to the owning single-writer daemon.
     SubmitDeltaBatch {
         /// Client-assigned correlation identifier.
         request_id: u64,
@@ -46,6 +45,13 @@ pub enum IpcRequest {
         batch_bytes: Vec<u8>,
         /// Optional operator approval digest when required by policy.
         approval_digest: Option<ContentDigest>,
+    },
+    /// Read one configured camera's acquisition and visual screen assessment.
+    QueryCameraHealth {
+        /// Client-assigned correlation identifier.
+        request_id: u64,
+        /// Configured camera identifier.
+        camera_id: String,
     },
     /// Query the last assessed time-policy forecast for one configured camera.
     QueryRetentionForecast {
@@ -115,6 +121,7 @@ impl IpcRequest {
     pub const fn request_id(&self) -> u64 {
         match self {
             Self::SubmitDeltaBatch { request_id, .. }
+            | Self::QueryCameraHealth { request_id, .. }
             | Self::QueryRetentionForecast { request_id, .. }
             | Self::PreviewManifestReload { request_id }
             | Self::QueryLiveStatus { request_id, .. }
@@ -130,6 +137,7 @@ impl IpcRequest {
     pub const fn op_name(&self) -> &'static str {
         match self {
             Self::SubmitDeltaBatch { .. } => "submit_delta_batch",
+            Self::QueryCameraHealth { .. } => "query_camera_health",
             Self::QueryRetentionForecast { .. } => "query_retention_forecast",
             Self::PreviewManifestReload { .. } => "preview_manifest_reload",
             Self::QueryLiveStatus { .. } => "query_live_status",
@@ -167,6 +175,11 @@ impl CanonicalEncode for IpcRequest {
                     }
                     None => encoder.bool(false),
                 }
+            }
+            Self::QueryCameraHealth { request_id, camera_id } => {
+                encoder.tag(9);
+                encoder.u64(*request_id);
+                encoder.text(camera_id);
             }
             Self::QueryRetentionForecast {
                 request_id,
@@ -281,15 +294,17 @@ impl CanonicalDecode for IpcRequest {
                     approval_digest,
                 })
             }
-            6 => {
+            tag @ (6 | 9) => {
                 let request_id = decoder.u64()?;
                 let camera_id = decoder.text()?;
                 if camera_id.is_empty() || camera_id.len() > MAX_CAMERA_ID_BYTES {
                     return Err(ContractError::InvalidIdentifier);
                 }
-                Ok(Self::QueryRetentionForecast {
-                    request_id,
-                    camera_id: camera_id.to_owned(),
+                let camera_id = camera_id.to_owned();
+                Ok(if tag == 9 {
+                    Self::QueryCameraHealth {request_id, camera_id}
+                } else {
+                    Self::QueryRetentionForecast {request_id, camera_id}
                 })
             }
             8 => Ok(Self::PreviewManifestReload {
@@ -356,8 +371,7 @@ impl CanonicalDecode for IpcRequest {
 
 /// Strictly typed responses emitted by the local daemon over the UDS channel.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum IpcResponse {
-    /// Confirms root-last commit of a forwarded `EvidenceDeltaBatch`.
+pub enum IpcResponse {    /// Confirms root-last commit of a forwarded `EvidenceDeltaBatch`.
     DeltaBatchCommitted {
         /// Correlated client request identifier.
         request_id: u64,
@@ -367,6 +381,13 @@ pub enum IpcResponse {
         history_root: ContentDigest,
         /// Updated canonical state root digest.
         state_root: ContentDigest,
+    },
+    /// Returns the requested camera's acquisition and visual screen assessment.
+    CameraHealth {
+        /// Correlated client request identifier.
+        request_id: u64,
+        /// Latest published assessment.
+        snapshot: crate::CameraHealthSnapshot,
     },
     /// Returns the requested camera's retention assessment.
     RetentionForecast {
@@ -471,6 +492,7 @@ impl IpcResponse {
             | Self::ControlReplayed { request_id, .. }
             | Self::ControlReplayedWithOutcome { request_id, .. }
             | Self::Cancelled { request_id }
+            | Self::CameraHealth { request_id, .. }
             | Self::RetentionForecast { request_id, .. }
             | Self::ManifestReloadPreview { request_id, .. }
             | Self::Refused { request_id, .. } => *request_id,
@@ -499,6 +521,11 @@ impl CanonicalEncode for IpcResponse {
                 encoder.u64(*commit_sequence);
                 encoder.digest(*history_root);
                 encoder.digest(*state_root);
+            }
+            Self::CameraHealth { request_id, snapshot } => {
+                encoder.tag(12);
+                encoder.u64(*request_id);
+                snapshot.encode_canonical(encoder);
             }
             Self::RetentionForecast {
                 request_id,
@@ -610,6 +637,10 @@ impl CanonicalDecode for IpcResponse {
                 commit_sequence: decoder.u64()?,
                 history_root: decoder.digest()?,
                 state_root: decoder.digest()?,
+            }),
+            12 => Ok(Self::CameraHealth {
+                request_id: decoder.u64()?,
+                snapshot: crate::CameraHealthSnapshot::decode_canonical(decoder)?,
             }),
             8 => Ok(Self::RetentionForecast {
                 request_id: decoder.u64()?,

@@ -160,6 +160,16 @@ pub trait DaemonIpcHandler: Send + Sync + 'static {
         include_ring: bool,
     ) -> IpcResponse;
 
+    /// Returns the last camera assessment or a refusal when unavailable.
+    fn query_camera_health(&self, ctx: &RequestContext, _camera_id: &str) -> IpcResponse {
+        crate::server_conn::make_refused(
+            ctx.request_id,
+            crate::ERR_IPC_CAPABILITY_DENIED_001,
+            "camera health unavailable",
+            false,
+        )
+    }
+
     /// Looks up one camera's forecast or returns a typed refusal for unsupported handlers.
     fn query_retention_forecast(&self, ctx: &RequestContext, _camera_id: &str) -> IpcResponse {
         crate::server_conn::make_refused(

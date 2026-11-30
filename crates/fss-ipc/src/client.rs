@@ -524,6 +524,7 @@ impl Iterator for DeltaSubscription<'_> {
 fn response_outcome_label(response: &IpcResponse) -> &str {
     match response {
         IpcResponse::DeltaBatchCommitted { .. }
+        | IpcResponse::CameraHealth { .. }
         | IpcResponse::RetentionForecast { .. }
         | IpcResponse::ManifestReloadPreview { .. }
         | IpcResponse::LiveStatus(_)

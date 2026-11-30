@@ -780,7 +780,18 @@ fn graceful_ipc_stop_executes_request_drain_finalize_and_verifies_ledger() -> Te
             capabilities,
             io_timeout: Duration::from_secs(3),
         })?;
+        let request_id = client.next_request_id();
+        let live = client.query_live_status(request_id, true, true)?;
+        assert!(matches!(live, IpcResponse::Refused { error_id, .. }
+            if error_id.as_str() == fss_ipc::ERR_IPC_CAPABILITY_DENIED_001));
         for camera in ["sensor:wyze-39", "sensor:unknown"] {
+            let request_id = client.next_request_id();
+            let health = client.request(&IpcRequest::QueryCameraHealth {
+                request_id,
+                camera_id: camera.to_owned(),
+            })?;
+            assert!(matches!(health, IpcResponse::Refused { error_id, retryable: false, .. }
+                if error_id.as_str() == fss_ipc::ERR_IPC_CAPABILITY_DENIED_001));
             let request_id = client.next_request_id();
             let response = client.request(&IpcRequest::QueryRetentionForecast {
                 request_id,
@@ -813,6 +824,12 @@ fn graceful_ipc_stop_executes_request_drain_finalize_and_verifies_ledger() -> Te
             if error_id.as_str() == fss_daemon::ERR_DAEMON_UNKNOWN_CAMERA_001),
         "expected authorized unknown-camera refusal, got {unknown:?}"
     );
+    let request_id = bad_client.next_request_id();
+    let unknown_health = bad_client.request(&IpcRequest::QueryCameraHealth {
+        request_id, camera_id: "sensor:unknown".to_owned(),
+    })?;
+    assert!(matches!(unknown_health, IpcResponse::Refused { error_id, .. }
+        if error_id.as_str() == fss_daemon::ERR_DAEMON_UNKNOWN_CAMERA_001));
     let bad_req = bad_client.next_request_id();
     let bad_resp = bad_client.submit_bounded_control(
         bad_req,

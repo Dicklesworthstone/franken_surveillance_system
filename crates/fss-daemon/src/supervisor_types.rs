@@ -372,6 +372,35 @@ impl CameraSlot {
     }
 }
 
+pub(crate) fn build_camera_health(
+    head: &StorageHeadSnapshot,
+    sensors: &BTreeMap<SensorId, CameraSlot>,
+    now_ns: i128,
+) -> BTreeMap<String, fss_ipc::CameraHealthSnapshot> {
+    sensors.iter().map(|(id, slot)| {
+        let camera_id = id.as_str().to_owned();
+        let screen = slot.health.as_ref().map(|health| {
+            let row = health.status();
+            fss_ipc::VisualScreenSnapshot {
+                policy: row.policy.as_str().to_owned(),
+                state: row.state.as_str().to_owned(),
+                consecutive_clear_frames: row.consecutive_clear_frames,
+                findings: row.findings.iter().map(|f| f.as_str().to_owned()).collect(),
+                refusal: row.refusal.map(str::to_owned),
+                observation_digest: row.observation_digest,
+            }
+        });
+        (camera_id.clone(), fss_ipc::CameraHealthSnapshot {
+            camera_id,
+            assessed_at_ns: now_ns,
+            head_commit_sequence: head.commit_sequence,
+            stream_generation: slot.stream_generation,
+            transport_state: slot.state.as_str().to_owned(),
+            screen,
+        })
+    }).collect()
+}
+
 pub(crate) fn build_control_status(
     head: &StorageHeadSnapshot,
     sensors: &BTreeMap<SensorId, CameraSlot>,

@@ -151,6 +151,41 @@ impl DaemonTelemetrySnapshot {
     }
 }
 
+/// Renders the last completed camera assessment without upgrading a clear screen into coverage.
+#[must_use]
+pub fn render_camera_health(
+    desc: &crate::control::DaemonRuntimeDescriptor,
+    row: &fss_ipc::CameraHealthSnapshot,
+    json: bool,
+) -> String {
+    let quote = |s: &str| format!("\"{}\"", escape_json(s));
+    if !json {
+        let state = row.screen.as_ref().map_or("disabled", |s| s.state.as_str());
+        let mut report = format!("camera={} assessed_at_ns={} generation={} transport={} visual_screen={}",
+            escape_json(&row.camera_id), row.assessed_at_ns, row.stream_generation, row.transport_state, state);
+        if let Some(s) = &row.screen {
+            let _ = write!(report, " clear_frames={} findings=[{}]", s.consecutive_clear_frames, s.findings.join(","));
+            if let Some(reason) = &s.refusal {
+                let _ = write!(report, " refusal={reason}");
+            }
+        }
+        return report;
+    }
+    let screen = row.screen.as_ref().map_or_else(
+        || r#"{"state":"disabled"}"#.to_owned(),
+        |s| {
+            let findings = s.findings.iter().map(|f| quote(f)).collect::<Vec<_>>().join(",");
+            let refusal = s.refusal.as_deref().map(quote).unwrap_or_else(|| "null".to_owned());
+            let digest = s.observation_digest.map(|d| quote(&d.to_text())).unwrap_or_else(|| "null".to_owned());
+            format!(r#"{{"policy":{},"state":{},"consecutive_clear_frames":{},"findings":[{}],"refusal":{},"observation_digest":{}}}"#,
+                quote(&s.policy), quote(&s.state), s.consecutive_clear_frames, findings, refusal, digest)
+        }
+    );
+    format!(r#"{{"schema":"fss.daemon_camera_health.v1","site_id":{},"daemon_instance_id":{},"camera_id":{},"assessed_at_ns":"{}","head_commit_sequence":{},"stream_generation":{},"transport_state":{},"visual_screen":{},"coverage":"not_assessed_by_this_query"}}"#,
+        quote(&desc.site_id), quote(&desc.daemon_instance_id), quote(&row.camera_id), row.assessed_at_ns, row.head_commit_sequence,
+        row.stream_generation, quote(&row.transport_state), screen)
+}
+
 /// Render an operator status summary and one row per camera from the same live IPC snapshot.
 #[must_use]
 pub fn render_live_status_text(

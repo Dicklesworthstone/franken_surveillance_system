@@ -222,6 +222,44 @@ pub fn query_live_daemon_status(
     }
 }
 
+/// Reads a configured camera's last acquisition and visual-screen assessment from the running daemon.
+pub fn query_camera_health(
+    deployment_root: &Path,
+    site_id_override: Option<&str>,
+    principal: PrincipalId,
+    camera_id: &str,
+) -> Result<(DaemonRuntimeDescriptor, fss_ipc::CameraHealthSnapshot), DaemonError> {
+    let (descriptor, _, mut client) =
+        connect_local_daemon(deployment_root, site_id_override, principal)?;
+    let req_id = client.next_request_id();
+    match client.request(&IpcRequest::QueryCameraHealth {
+        request_id: req_id,
+        camera_id: camera_id.to_owned(),
+    })? {
+        IpcResponse::CameraHealth {
+            request_id,
+            snapshot,
+        } if request_id == req_id && snapshot.camera_id == camera_id => Ok((descriptor, snapshot)),
+        IpcResponse::Refused {
+            request_id,
+            error_id,
+            reason,
+            retryable,
+        } if request_id == req_id => Err(DaemonError::Ipc(IpcError::Refused {
+            request_id,
+            error_id,
+            reason,
+            retryable,
+        })),
+        other => Err(DaemonError::Ipc(IpcError::InvalidFrame {
+            reason: format!(
+                "unexpected IPC response for QueryCameraHealth: req_id={}",
+                other.request_id()
+            ),
+        })),
+    }
+}
+
 /// Reads a configured camera's last retention assessment from the running daemon.
 pub fn query_camera_retention_forecast(
     deployment_root: &Path,

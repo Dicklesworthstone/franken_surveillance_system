@@ -23,7 +23,7 @@ use fss_ipc::{
 };
 
 pub use crate::control_client::{
-    DaemonRuntimeDescriptor, query_camera_retention_forecast, query_live_daemon_status,
+    DaemonRuntimeDescriptor, query_camera_health, query_camera_retention_forecast, query_live_daemon_status,
     request_live_daemon_stop,
 };
 use crate::error::{DaemonError, ERR_DAEMON_CONTROL_APPROVAL_001, ERR_DAEMON_UNKNOWN_CAMERA_001};
@@ -185,6 +185,12 @@ pub struct ControlStatusSnapshot {
     pub scrub: ActiveScrubStatus,
 }
 
+#[derive(Default)]
+struct CameraAssessments {
+    retention: BTreeMap<String, CameraRetentionForecast>,
+    health: BTreeMap<String, fss_ipc::CameraHealthSnapshot>,
+}
+
 /// Shared zero-contention control-plane state bridging `IpcServer` workers and `DaemonSupervisor`.
 pub struct ControlPlaneShared {
     started_at: Instant,
@@ -195,7 +201,7 @@ pub struct ControlPlaneShared {
     next_op_seq: AtomicU64,
     shutdown_requested: AtomicBool,
     status_snapshot: RwLock<ControlStatusSnapshot>,
-    retention_forecasts: RwLock<BTreeMap<String, CameraRetentionForecast>>,
+    camera_assessments: RwLock<CameraAssessments>,
     manifest_reload_source: RwLock<Option<ManifestReloadSource>>,
     delta_log: Mutex<BufferedDeltaLog>,
     delta_notify: Condvar,
@@ -263,7 +269,7 @@ impl ControlPlaneShared {
             next_op_seq: AtomicU64::new(1),
             shutdown_requested: AtomicBool::new(false),
             status_snapshot: RwLock::new(initial_status),
-            retention_forecasts: RwLock::new(BTreeMap::new()),
+            camera_assessments: RwLock::default(),
             manifest_reload_source: RwLock::new(None),
             delta_log: Mutex::new(BufferedDeltaLog::new(initial_seq)),
             delta_notify: Condvar::new(),
@@ -274,12 +280,13 @@ impl ControlPlaneShared {
         })
     }
 
-    pub(crate) fn publish_retention_forecasts(
+    pub(crate) fn publish_camera_assessments(
         &self,
-        rows: BTreeMap<String, CameraRetentionForecast>,
+        retention: BTreeMap<String, CameraRetentionForecast>,
+        health: BTreeMap<String, fss_ipc::CameraHealthSnapshot>,
     ) {
-        if let Ok(mut snapshot) = self.retention_forecasts.write() {
-            *snapshot = rows;
+        if let Ok(mut snapshot) = self.camera_assessments.write() {
+            *snapshot = CameraAssessments {retention, health};
         }
     }
 
@@ -633,6 +640,20 @@ impl DaemonIpcHandler for DaemonIpcHandlerAdapter {
         )
     }
 
+    fn query_camera_health(&self, ctx: &RequestContext, camera_id: &str) -> IpcResponse {
+        if !ctx.granted_capabilities.iter().any(|cap| cap == CAP_OBSERVE_STATUS) {
+            return make_refused(ctx.request_id, fss_ipc::ERR_IPC_CAPABILITY_DENIED_001,
+                "camera health requires CAP-OBSERVE-STATUS-001", false);
+        }
+        let Ok(rows) = self.shared.camera_assessments.read() else {
+            return make_refused(ctx.request_id, ERR_IPC_WIRE_CORRUPT_001, "camera health unavailable", true);
+        };
+        match rows.health.get(camera_id) {
+            Some(snapshot) => IpcResponse::CameraHealth {request_id: ctx.request_id, snapshot: snapshot.clone()},
+            None => make_refused(ctx.request_id, ERR_DAEMON_UNKNOWN_CAMERA_001, "unknown camera", false),
+        }
+    }
+
     fn query_retention_forecast(&self, ctx: &RequestContext, camera_id: &str) -> IpcResponse {
         if !ctx
             .granted_capabilities
@@ -646,7 +667,7 @@ impl DaemonIpcHandler for DaemonIpcHandlerAdapter {
                 false,
             );
         }
-        let Ok(rows) = self.shared.retention_forecasts.read() else {
+        let Ok(rows) = self.shared.camera_assessments.read() else {
             return make_refused(
                 ctx.request_id,
                 ERR_IPC_WIRE_CORRUPT_001,
@@ -654,7 +675,7 @@ impl DaemonIpcHandler for DaemonIpcHandlerAdapter {
                 true,
             );
         };
-        match rows.get(camera_id) {
+        match rows.retention.get(camera_id) {
             Some(row) => IpcResponse::RetentionForecast {
                 request_id: ctx.request_id,
                 forecast: row.clone(),
@@ -698,6 +719,10 @@ impl DaemonIpcHandler for DaemonIpcHandlerAdapter {
         include_cameras: bool,
         include_ring: bool,
     ) -> IpcResponse {
+        if !ctx.granted_capabilities.iter().any(|cap| cap == CAP_OBSERVE_STATUS) {
+            return make_refused(ctx.request_id, fss_ipc::ERR_IPC_CAPABILITY_DENIED_001,
+                "live status requires CAP-OBSERVE-STATUS-001", false);
+        }
         let Ok(snap) = self.shared.status_snapshot.read().map(|g| g.clone()) else {
             return make_refused(
                 ctx.request_id,

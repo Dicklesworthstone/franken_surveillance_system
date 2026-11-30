@@ -17,7 +17,7 @@ use fss_core::PrincipalId;
 use fss_core::json_input::MAX_INPUT_BYTES;
 use fss_daemon::{
     DaemonError, DaemonStartConfig, DaemonSupervisor, SensorHealthPolicy,
-    SiteManifest as DaemonSiteManifest, query_live_daemon_status, render_live_status_json,
+    SiteManifest as DaemonSiteManifest, query_camera_health, render_camera_health, query_live_daemon_status, render_live_status_json,
     render_live_status_text, render_stop_accepted_json, request_live_daemon_stop,
 };
 use fss_reference::site::{MAX_SITE_SOURCES, SiteManifest, parse_manifest, parse_probe_receipts};
@@ -61,6 +61,8 @@ pub struct SiteRunArgs {
 /// Parsed options for `fss site status`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SiteStatusArgs {
+    /// Optional camera for a source-specific acquisition and visual-health assessment.
+    pub camera: Option<String>,
     /// Deployment root directory containing `<root>/run/daemon.sock`.
     pub root: PathBuf,
     /// Optional explicit site identifier override.
@@ -147,8 +149,9 @@ pub fn parse_site_args(tokens: &[ArgToken]) -> Result<SiteCommand, CliError> {
         return parse_site_run_args(tokens).map(|a| SiteCommand::Run(Box::new(a)));
     }
     if action.as_str() == "status" {
-        return parse_site_root_args("site status", tokens).map(|(root, site_id, json)| {
+        return parse_site_root_args("site status", tokens).map(|(root, site_id, camera, json)| {
             SiteCommand::Status(SiteStatusArgs {
+                camera,
                 root,
                 site_id,
                 json,
@@ -156,7 +159,7 @@ pub fn parse_site_args(tokens: &[ArgToken]) -> Result<SiteCommand, CliError> {
         });
     }
     if action.as_str() == "stop" {
-        return parse_site_root_args("site stop", tokens).map(|(root, site_id, json)| {
+        return parse_site_root_args("site stop", tokens).map(|(root, site_id, _, json)| {
             SiteCommand::Stop(SiteStopArgs {
                 root,
                 site_id,
@@ -765,8 +768,9 @@ fn parse_site_run_args(tokens: &[ArgToken]) -> Result<SiteRunArgs, CliError> {
 fn parse_site_root_args(
     command: &str,
     tokens: &[ArgToken],
-) -> Result<(PathBuf, Option<String>, bool), CliError> {
-    let (mut opts, json) = parse_daemon_flags(command, tokens, &["--root", "--site-id"])?;
+) -> Result<(PathBuf, Option<String>, Option<String>, bool), CliError> {
+    let flags: &[&str] = if command == "site status" { &["--root", "--site-id", "--camera"] } else { &["--root", "--site-id"] };
+    let (mut opts, json) = parse_daemon_flags(command, tokens, flags)?;
     let root = opts
         .remove("--root")
         .map(|(v, _)| PathBuf::from(v))
@@ -775,7 +779,7 @@ fn parse_site_root_args(
             command: Some(command.to_owned()),
             expected: "deployment root".to_owned(),
         })?;
-    Ok((root, opts.remove("--site-id").map(|(v, _)| v), json))
+    Ok((root, opts.remove("--site-id").map(|(v, _)| v), opts.remove("--camera").map(|(v, _)| v), json))
 }
 
 fn parse_u64_flag(
@@ -840,6 +844,12 @@ fn execute_site_status(args: &SiteStatusArgs) -> (String, ExitIdentity) {
     let Ok(p) = PrincipalId::parse("principal:local-operator") else {
         return refusal("ERR-DAEMON-IPC-001", "invalid operator principal", None);
     };
+    if let Some(camera) = &args.camera {
+        return match query_camera_health(&args.root, args.site_id.as_deref(), p, camera) {
+            Ok((d, s)) => (render_camera_health(&d, &s, args.json), ExitIdentity::SUCCESS),
+            Err(e) => daemon_error_response(&e, "site status", args.json),
+        };
+    }
     let (d, s) = match query_live_daemon_status(&args.root, args.site_id.as_deref(), p) {
         Ok(v) => v,
         Err(e) => return daemon_error_response(&e, "site status", args.json),

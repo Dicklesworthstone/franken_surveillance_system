@@ -12,7 +12,7 @@ use std::time::Duration;
 use fss_core::PrincipalId;
 use fss_daemon::{
     DaemonStartConfig, DaemonSupervisor, SensorHealthPolicy, SiteManifest, escape_json,
-    query_camera_retention_forecast, query_live_daemon_status, render_live_status_json,
+    query_camera_health, render_camera_health, query_camera_retention_forecast, query_live_daemon_status, render_live_status_json,
     render_live_status_text, render_stop_accepted_json, request_live_daemon_stop,
 };
 
@@ -32,6 +32,7 @@ fn main() -> ExitCode {
     match args[0].as_str() {
         "run" => run_cmd(&args[1..]),
         "status" => status_cmd(&args[1..]),
+        "camera-health" => camera_health_cmd(&args[1..]),
         "retention-forecast" => retention_forecast_cmd(&args[1..]),
         "stop" => stop_cmd(&args[1..]),
         "control-history" => control_history_cmd(&args[1..]),
@@ -272,6 +273,31 @@ fn status_cmd(args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+fn camera_health_cmd(args: &[String]) -> ExitCode {
+    let Some((camera_id, options)) = args.split_first().filter(|(id, _)| !id.starts_with("--"))
+    else {
+        return fail_json(
+            args.iter().any(|arg| arg == "--json"),
+            "ERR-DAEMON-MANIFEST-INVALID-001",
+            "camera-health requires a camera identifier",
+        );
+    };
+    let (root, site_id, json) = match parse_root_and_site(options) {
+        Ok(v) => v,
+        Err(code) => return code,
+    };
+    let Ok(principal) = PrincipalId::parse("principal:local-operator") else {
+        return fail_json(json, "ERR-DAEMON-IPC-001", "invalid operator principal");
+    };
+    let (desc, row) =
+        match query_camera_health(&root, site_id.as_deref(), principal, camera_id) {
+            Ok(v) => v,
+            Err(err) => return fail_json(json, err.error_id(), &err.to_string()),
+        };
+    println!("{}", render_camera_health(&desc, &row, json));
+    ExitCode::SUCCESS
+}
+
 fn retention_forecast_cmd(args: &[String]) -> ExitCode {
     let Some((camera_id, options)) = args.split_first().filter(|(id, _)| !id.starts_with("--"))
     else {
@@ -486,5 +512,5 @@ fn fail_json(json: bool, error_id: &str, message: &str) -> ExitCode {
 }
 
 const fn help_text() -> &'static str {
-    "fss-daemon — Always-on Asupersync-owned multi-camera supervisor\n\nUSAGE:\n  fss-daemon run --manifest <site.json> [--root <deploy>] [--once-ticks <N>] [--tick-ms <N>] [--sensor-health conservative-v1] [--json]\n  fss-daemon status --root <deploy> [--site-id <id>] [--json]\n  fss-daemon retention-forecast <camera-id> --root <deploy> [--site-id <id>] [--json]\n  fss-daemon stop --root <deploy> [--site-id <id>] [--json]\n  fss-daemon control-history --root <deploy> --site-id <id> [--json]  (daemon stopped)\n  fss-daemon calibration-basis --manifest <site.json> [--json]\n  fss-daemon version\n  fss-daemon help"
+    "fss-daemon — Always-on Asupersync-owned multi-camera supervisor\n\nUSAGE:\n  fss-daemon run --manifest <site.json> [--root <deploy>] [--once-ticks <N>] [--tick-ms <N>] [--sensor-health conservative-v1] [--json]\n  fss-daemon status --root <deploy> [--site-id <id>] [--json]\n  fss-daemon camera-health <camera-id> --root <deploy> [--site-id <id>] [--json]\n  fss-daemon retention-forecast <camera-id> --root <deploy> [--site-id <id>] [--json]\n  fss-daemon stop --root <deploy> [--site-id <id>] [--json]\n  fss-daemon control-history --root <deploy> --site-id <id> [--json]  (daemon stopped)\n  fss-daemon calibration-basis --manifest <site.json> [--json]\n  fss-daemon version\n  fss-daemon help"
 }

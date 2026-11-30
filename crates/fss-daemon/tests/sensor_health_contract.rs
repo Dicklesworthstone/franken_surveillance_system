@@ -120,6 +120,10 @@ struct Fixture {
 
 impl Fixture {
     fn new(enabled: bool) -> Result<Self, TestError> {
+        Self::new_with_ipc(enabled, false)
+    }
+
+    fn new_with_ipc(enabled: bool, enable_ipc: bool) -> Result<Self, TestError> {
         let dir = TempDir::new()?;
         let root = dir.0.to_string_lossy();
         let manifest = SiteManifest::parse_json(&format!(
@@ -148,7 +152,7 @@ impl Fixture {
         let mut config = DaemonStartConfig::new(manifest);
         config.custom_drivers = BTreeMap::from([(sensor_id.clone(), driver)]);
         config.started_at_ns = START_NS;
-        config.enable_ipc = false;
+        config.enable_ipc = enable_ipc;
         config.sensor_health_policy = enabled.then_some(SensorHealthPolicy::ConservativeV1);
         Ok(Self {
             supervisor: DaemonSupervisor::start(config)?,
@@ -456,5 +460,37 @@ fn several_health_transitions_in_one_poll_all_retain_their_witnesses() -> TestRe
     );
     fixture.step([])?;
     fixture.assert_all_sources_retained()?;
+    fixture.finish()
+}
+
+
+#[test]
+fn operator_reads_last_completed_visual_assessment_through_live_ipc() -> TestResult {
+    let mut fixture = Fixture::new_with_ipc(true, true)?;
+    let query = |fixture: &Fixture| -> Result<fss_ipc::CameraHealthSnapshot, TestError> {
+        let (_, row) = fss_daemon::query_camera_health(
+            &fixture._dir.0, None, fss_core::PrincipalId::parse("principal:local-operator")?,
+            fixture.sensor_id.as_str(),
+        )?;
+        assert_eq!(row.assessed_at_ns, fixture.now);
+        assert_eq!(row.stream_generation, fixture.supervisor.camera_views()[&fixture.sensor_id].stream_generation);
+        Ok(row)
+    };
+    let first = query(&fixture)?;
+    assert_eq!(first.screen.ok_or("missing startup screen")?.state, "warming");
+
+    fixture.acquire()?;
+    let clear = query(&fixture)?;
+    assert_eq!(clear.transport_state, "streaming");
+    assert_eq!(clear.screen.ok_or("missing clear screen")?.state, "clear");
+    fixture.step((0..3).map(|_| flat(0).into()))?;
+    let held = query(&fixture)?;
+    let screen = held.screen.as_ref().ok_or("missing held screen")?;
+    assert_eq!(screen.state, "held");
+    assert!(screen.findings.iter().any(|f| f == "persistent_dark_field"));
+    assert_eq!(screen.observation_digest, fixture.health()?.observation_digest);
+    assert_eq!(query(&fixture)?, held, "a repeated read must not advance screening");
+    fixture.step((0..8).map(|n| textured(n).into()))?;
+    assert_eq!(query(&fixture)?.screen.ok_or("missing recovered screen")?.state, "clear");
     fixture.finish()
 }
