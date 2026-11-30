@@ -1087,7 +1087,7 @@ fn hevc_no_auth_capture_refuses_challenges_without_retry_or_secret_disclosure() 
 mod authenticated {
     use super::*;
     use std::collections::BTreeMap;
-    use std::io::Read;
+    use std::io::{self, Read};
     use std::os::unix::fs::PermissionsExt;
 
     // Synthetic fixture credentials only. The ordinary private-file lease is the only route

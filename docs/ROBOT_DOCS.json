@@ -4634,11 +4634,39 @@
       "schema": "fss.coverage_witness.v1"
     },
     {
+      "authority": "operator-declared measured score calibration",
+      "compatibilityRule": "Owner: fss-daemon::calibration. Optional site-manifest object binds the manifest basis excluding itself, actual verified package/execution/head recipe, corpus identity, sampling, complete sensor privacy digest and generation, and per-class measured counts. Native admission rejects unknown fields, wrong scope or vocabulary, duplicate declarations and invalid/bounded counts. Privacy drift disables numeric applicability while recording continues. Canonical retained decoding checks the same bounds and exact reencoding. No field-qualification or effect authority is conferred; absent profiles preserve legacy manifest and receipt bytes.",
+      "file": "schemas/daemon_detector_calibration.v1.json",
+      "id": "SCHEMA-DAEMON-DETECTOR-CALIBRATION-001",
+      "schema": "fss.daemon.detector_calibration.v1"
+    },
+    {
+      "authority": "read-only recipe inspection",
+      "compatibilityRule": "Owner: fss-daemon::perception. Reports actual verified detector and manifest basis, ordered vocabulary, sampling and camera inventory without opening sources or asserting any current mask authority. Contains no measured counts or activation claim.",
+      "file": "schemas/daemon_detector_calibration_basis.v1.json",
+      "id": "SCHEMA-DAEMON-DETECTOR-CALIBRATION-BASIS-001",
+      "schema": "fss.daemon.detector_calibration_basis.v1"
+    },
+    {
+      "authority": "scoped, read-only operator assessment",
+      "compatibilityRule": "The site status command and daemon client expose the last supervisor snapshot for one camera. The response binds the deployment and daemon instance, camera, assessment time, ledger head, stream generation, transport state and independent visual screen. It grants no coverage or effect authority.",
+      "file": "CLI output",
+      "id": "SCHEMA-DAEMON-CAMERA-HEALTH-001",
+      "schema": "fss.daemon_camera_health.v1"
+    },
+    {
       "authority": "bounded diagnostic projection of retained daemon control bookkeeping",
-      "compatibilityRule": "Owner: fss-daemon::control::journal. At most 1,024 latest admissions preserve exact request identity, acceptance sequence, recovered status and never_started/dispatch_started/subsystem_returned/cancelled_before_execution progress, with total and omitted counts. Native custody verification and bounded replay precede inspection; a report neither authorizes redispatch nor proves semantic completion. Connection/request IDs are correlations, not retry keys.",
+      "compatibilityRule": "Owner: fss-daemon::control::journal. At most 1,024 latest admissions preserve exact request identity, acceptance sequence, recovered status and never_started/dispatch_started/subsystem_returned/cancelled_before_execution progress, with total and omitted counts. Native custody verification and bounded replay precede inspection; a report never authorizes redispatch or makes an aggregate semantic-completion claim. Optional nullable idempotency_key distinguishes keyed admissions from legacy unkeyed history; optional nullable outcome retains an immutable original-owner postcondition. Omission remains valid for older v1 producers. An exact key binds admitted authority and intent; connection/request IDs remain correlations.",
       "file": "schemas/daemon_control_history.v1.json",
       "id": "SCHEMA-DAEMON-CONTROL-HISTORY-001",
       "schema": "fss.daemon_control_history.v1"
+    },
+    {
+      "authority": "immutable original daemon executor observation",
+      "compatibilityRule": "Owner: fss-ipc::control_outcome and fss-daemon::control::journal. Canonical domain fss.daemon.control_outcome.v1 binds exact original operation, approval, target, observed canonical head and closed typed postcondition. Approved manifest applied/unchanged, exact retained snapshot custody and verified local camera-stop receipts prove their scoped historical postconditions; refused reload and unavailable snapshot/stop receipts establish known unsuccessful outcomes. Camera stop requires no active local acquisition session, drained sensor work and source tail, final partial GOP publication, and an exact canonical offline liveness row no later than the observation anchor. It excludes physical camera power and daemon-wide shutdown. Additive postcondition tags 6/7 preserve prior tags 1\u20135. The observed anchor is not an effect commit claim. A frame digest or unrelated GOP flush never proves exact snapshot custody. Canonical decoding validates bounds and native admission validates original scope and the complete approved generation pair. Additive IPC response tag 11 and journal tag 6 preserve legacy bytes; cold recovery retains receipts but cannot infer them from current state or regain execution authority.",
+      "file": "schemas/daemon_control_outcome.v1.json",
+      "id": "SCHEMA-DAEMON-CONTROL-OUTCOME-001",
+      "schema": "fss.daemon_control_outcome.v1"
     },
     {
       "authority": "policy/evidence",
@@ -4877,6 +4905,20 @@
       "file": "schemas/http_prefix_capture_sentinel.v1.json",
       "id": "SCHEMA-HTTP-PREFIX-CAPTURE-SENTINEL-001",
       "schema": "fss.http_prefix_capture_sentinel.v1"
+    },
+    {
+      "authority": "derived native visual evidence with exact historical custody",
+      "compatibilityRule": "Owner: fss-cli::query_cmd::hydration. Dual-gated bounded JPEG derivative; sourceCapsuleDigest is null and nativeSource binds the real canonical import, live root generation, original FSMC frame, host-monotonic timestamp, encoded bytes, decoder and privacy-screened RGB. Current mask precedes crop/resize/encoding; final authority/source/catalog/deletion verification precedes release. Applies to independently decoded frames from an exact native import or the current event\u2019s pinned sources. Predicted frames use the v2 receipt. No invented capsule, new capture or effect grant.",
+      "file": "CLI output",
+      "id": "SCHEMA-NATIVE-H3-RECEIPT-001",
+      "schema": "fss.hydration.native_h3_receipt.v1"
+    },
+    {
+      "authority": "derived native visual evidence",
+      "compatibilityRule": "The H3 frame digest binds the complete v1 source and mask fields plus the first access-unit index of the prediction range. The region from `predictionStartFrameIndex` through `frameIndex` is contiguous within the authenticated media chunk. Each contributing source must pass deletion and integrity checks. Independent frames retain v1 encoding.",
+      "file": "CLI output",
+      "id": "SCHEMA-NATIVE-H3-RECEIPT-002",
+      "schema": "fss.hydration.native_h3_receipt.v2"
     },
     {
       "authority": "derived progress",

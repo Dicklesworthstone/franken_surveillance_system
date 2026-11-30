@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "fss.daemon.detector_calibration.v1",
+  "$id": "https://franken-surveillance-system.invalid/schemas/daemon_detector_calibration.v1.json",
   "title": "Exact deployment detector score calibration",
   "description": "Measured per-class bins bound to the verified detector recipe, manifest, corpus, sampling and complete current privacy scope. Counts are declarations, not field-qualification evidence.",
   "type": "object",

@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "fss.daemon.detector_calibration_basis.v1",
+  "$id": "https://franken-surveillance-system.invalid/schemas/daemon_detector_calibration_basis.v1.json",
   "title": "Read-only daemon detector calibration basis",
   "description": "Verified detector and manifest inspection. Contains no measured counts or current privacy authority.",
   "type": "object",
