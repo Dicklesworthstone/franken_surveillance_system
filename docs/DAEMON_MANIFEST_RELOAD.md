@@ -19,8 +19,9 @@ with a drained restart rather than a live reload:
 | Bounded camera buffers | Ring frame and byte limits |
 | Resident detector contract | Minimum score threshold |
 
-The resident model cache identifies a package by digest and execution profile;
-changing its immutable score contract requires restart with the current cache.
+The resident model cache distinguishes complete RGB detector recipes, including
+score thresholds. Live threshold activation remains outside this reload contract;
+use a drained restart for an explicit threshold change.
 
 New manifest fields are refused until their live activation semantics are
 explicitly implemented. A reload mixing supported and unsupported changes is

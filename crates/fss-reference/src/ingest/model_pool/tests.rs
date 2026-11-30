@@ -262,6 +262,11 @@ fn resident_pool_pins_once_reuses_forever_and_refuses_tampered_digest() -> TestR
     let first = pool.load_or_get_activity_committed(KernelBackend::OptimizedCpuV1, &cx)?;
     assert_eq!(first.key().model_id, ACTIVITY_MODEL_ID);
     assert_eq!(first.backend(), KernelBackend::OptimizedCpuV1);
+    assert!(first.rgb_detection_contract().is_none());
+    assert_eq!(
+        first.key().execution_profile_digest,
+        pool_execution_profile_digest(KernelBackend::OptimizedCpuV1),
+    );
     assert_ne!(first.model_digest().bytes(), [0; 32]);
     assert_eq!(pool.metrics_snapshot().loads, 1);
 
@@ -531,6 +536,248 @@ fn compact_rgb_detector_fmpk_runs_bit_identically_across_workers() -> TestResult
     }
     assert!(digests.windows(2).all(|p| p[0] == p[1]));
     assert_eq!(pool.metrics_snapshot().loads, 1);
+    Ok(())
+}
+
+fn rgb_detector_recipe_batch(
+    pool: &ResidentModelPool,
+    model: &VerifiedResidentModel,
+    cx: &ScalarExecCx,
+) -> TestResult<BatchExecutionReceipt> {
+    let dimensions = [8, 8];
+    let sensor_id = sensor("sensor:recipe-check")?;
+    let pixels = vec![30_u8; 8 * 8 * 3];
+    let frame = StreamFrameInput {
+        sensor_id: sensor_id.clone(),
+        frame_sequence: 1,
+        capture_interval: capture(1)?,
+        source_digest: ContentDigest::sha256(&pixels),
+        dimensions,
+        is_keyframe: true,
+        pixels: FramePixelInput::Rgb { pixels },
+    };
+    let mut policy = CascadePolicyConfig::default_for_dimensions(dimensions);
+    policy.sentinel_on_first_keyframe = true;
+    let mut cascade = TwoStageCascade::new(policy)?;
+    cascade.register_stream(StreamRegistration {
+        sensor_id,
+        stream_order: 0,
+        priority: CameraPriorityTier::Standard,
+        dimensions,
+        ignore_regions: Vec::new(),
+    })?;
+    let mut engine = ModelPoolEngine::new(
+        cascade,
+        FairShareScheduler::new(PoolBudgetConfig::default())?,
+        WorkerPoolExecutor::new(WorkerPoolConfig::with_workers(1)?)?,
+    );
+    Ok(engine
+        .process_epoch(pool, model.key(), 1, &[frame], None, cx)?
+        .0)
+}
+
+#[test]
+fn rgb_detector_threshold_recipes_change_behavior_and_receipts() -> TestResult {
+    let replay_cx = test_replay_cx()?;
+    let cx = ScalarExecCx::new();
+    let (archive, digest) = build_compact_rgb_detector_fmpk()?;
+    let pool = ResidentModelPool::default_bounded();
+    let default = pool.load_or_get_rgb_detector(
+        &archive,
+        digest,
+        1 << 30,
+        KernelBackend::OptimizedCpuV1,
+        None,
+        &replay_cx,
+        &cx,
+    )?;
+    let high = pool.load_or_get_rgb_detector(
+        &archive,
+        digest,
+        1 << 30,
+        KernelBackend::OptimizedCpuV1,
+        Some(900_000),
+        &replay_cx,
+        &cx,
+    )?;
+    let ceiling = pool.load_or_get_rgb_detector(
+        &archive,
+        digest,
+        1 << 30,
+        KernelBackend::OptimizedCpuV1,
+        Some(1_000_000),
+        &replay_cx,
+        &cx,
+    )?;
+    assert_eq!(default.key().package_digest, high.key().package_digest);
+    assert_eq!(default.key().model_generation, high.key().model_generation);
+    assert_ne!(
+        default.key().execution_profile_digest,
+        high.key().execution_profile_digest
+    );
+    assert_ne!(default.resident_digest(), high.resident_digest());
+    let default_contract = default.rgb_detection_contract().ok_or("default head")?;
+    let high_contract = high.rgb_detection_contract().ok_or("high head")?;
+    assert_eq!(default_contract.spec().minimum_score_ppm, 300_000);
+    assert_eq!(high_contract.spec().minimum_score_ppm, 900_000);
+    assert_eq!(default_contract.spec().labels, ["person", "vehicle"]);
+    assert_ne!(default_contract.digest(), high_contract.digest());
+
+    let original = rgb_detector_recipe_batch(&pool, &default, &cx)?;
+    let filtered = rgb_detector_recipe_batch(&pool, &high, &cx)?;
+    let empty = rgb_detector_recipe_batch(&pool, &ceiling, &cx)?;
+    assert_eq!(original.detections_total, 1);
+    assert_eq!(filtered.detections_total, 0);
+    assert_eq!(empty.detections_total, 0);
+    assert_eq!(original.frames_inferred, 1);
+    assert_eq!(filtered.frames_inferred, 1);
+    assert_eq!(empty.frames_inferred, 1);
+    assert_eq!(
+        original.frames[0].inference_output_digest, filtered.frames[0].inference_output_digest,
+        "threshold changes head interpretation, never the underlying model output",
+    );
+    assert_eq!(filtered.frames[0].detections, empty.frames[0].detections);
+    assert_eq!(
+        filtered.frames[0].inference_output_digest,
+        empty.frames[0].inference_output_digest
+    );
+    assert_ne!(
+        filtered.frames[0].receipt_digest, empty.frames[0].receipt_digest,
+        "even equal empty results retain their distinct decision recipes",
+    );
+    assert_ne!(filtered.batch_digest, empty.batch_digest);
+
+    // The original immutable recipe remains addressable after a stricter one is loaded.
+    let again = pool.load_or_get_rgb_detector(
+        &archive,
+        digest,
+        0,
+        KernelBackend::OptimizedCpuV1,
+        None,
+        &replay_cx,
+        &cx,
+    )?;
+    assert!(std::sync::Arc::ptr_eq(&default, &again));
+    assert_eq!(
+        rgb_detector_recipe_batch(&pool, &again, &cx)?.batch_digest,
+        original.batch_digest
+    );
+    assert_eq!(pool.metrics_snapshot().loads, 3);
+    assert_eq!(pool.resident_count()?, 3);
+    Ok(())
+}
+
+#[test]
+fn rgb_detector_equivalent_recipes_reuse_the_exact_resident() -> TestResult {
+    let replay_cx = test_replay_cx()?;
+    let cx = ScalarExecCx::new();
+    let (archive, digest) = build_compact_rgb_detector_fmpk()?;
+    for first_threshold in [None, Some(300_000)] {
+        let pool = ResidentModelPool::default_bounded();
+        let first = pool.load_or_get_rgb_detector(
+            &archive,
+            digest,
+            1 << 30,
+            KernelBackend::OptimizedCpuV1,
+            first_threshold,
+            &replay_cx,
+            &cx,
+        )?;
+        for threshold in [None, Some(300_000), first_threshold] {
+            // A zero import allowance proves this is a verified cache hit, not another
+            // weight load that happens to produce equal bytes.
+            let again = pool.load_or_get_rgb_detector(
+                &archive,
+                digest,
+                0,
+                KernelBackend::OptimizedCpuV1,
+                threshold,
+                &replay_cx,
+                &cx,
+            )?;
+            assert!(std::sync::Arc::ptr_eq(&first, &again));
+            assert_eq!(first.key(), again.key());
+        }
+        assert_eq!(pool.metrics_snapshot().loads, 1);
+        assert_eq!(pool.metrics_snapshot().cache_hits, 3);
+        assert_eq!(pool.resident_count()?, 1);
+    }
+    Ok(())
+}
+
+#[test]
+fn rgb_detector_cached_recipe_still_refuses_invalid_thresholds() -> TestResult {
+    let replay_cx = test_replay_cx()?;
+    let cx = ScalarExecCx::new();
+    let (archive, digest) = build_compact_rgb_detector_fmpk()?;
+    for warm in [false, true] {
+        let pool = ResidentModelPool::default_bounded();
+        if warm {
+            pool.load_or_get_rgb_detector(
+                &archive,
+                digest,
+                1 << 30,
+                KernelBackend::OptimizedCpuV1,
+                None,
+                &replay_cx,
+                &cx,
+            )?;
+        }
+        let before = pool.metrics_snapshot();
+        let bytes_before = pool.resident_bytes();
+        for threshold in [1_000_001, u32::MAX] {
+            let result = pool.load_or_get_rgb_detector(
+                &archive,
+                digest,
+                1 << 30,
+                KernelBackend::OptimizedCpuV1,
+                Some(threshold),
+                &replay_cx,
+                &cx,
+            );
+            assert!(matches!(result, Err(ModelPoolError::InvalidInput(_))));
+            assert_eq!(pool.metrics_snapshot(), before);
+            assert_eq!(pool.resident_bytes(), bytes_before);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn rgb_detector_recipe_capacity_never_reuses_another_threshold() -> TestResult {
+    let replay_cx = test_replay_cx()?;
+    let cx = ScalarExecCx::new();
+    let (archive, digest) = build_compact_rgb_detector_fmpk()?;
+    let pool = ResidentModelPool::new(1, 64 * 1024 * 1024)?;
+    let first = pool.load_or_get_rgb_detector(
+        &archive,
+        digest,
+        1 << 30,
+        KernelBackend::OptimizedCpuV1,
+        None,
+        &replay_cx,
+        &cx,
+    )?;
+    let refused = pool.load_or_get_rgb_detector(
+        &archive,
+        digest,
+        1 << 30,
+        KernelBackend::OptimizedCpuV1,
+        Some(900_000),
+        &replay_cx,
+        &cx,
+    );
+    assert!(matches!(
+        refused,
+        Err(ModelPoolError::PoolCapacityExceeded { .. })
+    ));
+    assert_eq!(pool.resident_count()?, 1);
+    assert_eq!(pool.metrics_snapshot().loads, 1);
+    assert_eq!(pool.inspect(first.key())?.key(), first.key());
+    assert_eq!(
+        rgb_detector_recipe_batch(&pool, &first, &cx)?.detections_total,
+        1
+    );
     Ok(())
 }
 

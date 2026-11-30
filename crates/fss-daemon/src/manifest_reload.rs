@@ -50,8 +50,8 @@ pub(super) fn restart_required_field(
             current.retain_hot_ns != candidate.retain_hot_ns,
             "retain_hot_ns",
         ),
-        // The resident model cache does not key its immutable contract by threshold.
-        // Reusing that package would retain the old score policy despite new metadata.
+        // Threshold changes remain startup-owned until their hot activation and calibration
+        // invalidation semantics are explicitly qualified.
         (
             current.detector_min_score_ppm != candidate.detector_min_score_ppm,
             "detector_min_score_ppm",

@@ -35,6 +35,8 @@ pub use super::exec::ModelInferenceOutput;
 pub const MAX_RESIDENT_MODELS: usize = 32;
 /// Default resident memory ceiling for loaded model weights and packed panels (256 MiB).
 pub const DEFAULT_MAX_RESIDENT_BYTES: usize = 256 * 1024 * 1024;
+/// Canonical execution-profile domain binding an RGB backend to its effective head contract.
+pub const RGB_EXECUTION_PROFILE_DOMAIN: &str = "fss.model_pool.rgb_execution_profile.v1";
 
 /// Atomic load, cache-hit, and inference counters proving zero weight reloads across streams.
 #[derive(Debug, Default)]
@@ -93,6 +95,17 @@ pub fn pool_execution_profile_digest(backend: KernelBackend) -> ContentDigest {
     e.text(backend.stable_id());
     e.digest(backend.generation());
     ContentDigest::sha256(&e.finish())
+}
+
+fn rgb_execution_profile_digest(
+    backend: KernelBackend,
+    contract_digest: ContentDigest,
+) -> ContentDigest {
+    let mut encoder = CanonicalEncoder::new();
+    encoder.text(RGB_EXECUTION_PROFILE_DOMAIN);
+    encoder.digest(pool_execution_profile_digest(backend));
+    encoder.digest(contract_digest);
+    ContentDigest::sha256(&encoder.finish())
 }
 
 #[derive(Debug)]
@@ -175,6 +188,20 @@ impl VerifiedResidentModel {
     #[must_use]
     pub const fn is_rgb_detector(&self) -> bool {
         matches!(self.artifact, ResidentModelArtifact::RgbDetector { .. })
+    }
+
+    /// Effective immutable RGB postprocessing contract, including any explicit threshold.
+    /// Its digest binds the model, class vocabulary, score arithmetic, and selection rules.
+    /// Activity packages return None; no contract is inferred from their model scores.
+    #[must_use]
+    pub fn rgb_detection_contract(&self) -> Option<&RgbDetectionContract> {
+        match &self.artifact {
+            ResidentModelArtifact::RgbDetector {
+                package,
+                contract_override,
+            } => Some(contract_override.as_ref().unwrap_or_else(|| package.contract())),
+            ResidentModelArtifact::Activity { .. } => None,
+        }
     }
 
     /// Runs the verified `fss_activity_v1.fmpk` Model IR graph against an evaluated frame and
@@ -484,8 +511,15 @@ impl ResidentModelPool {
         {
             return Err(ModelPoolError::DigestMismatch);
         }
-        let exec_profile = pool_execution_profile_digest(backend);
-        if let Some(existing) = self.find_cached_by_package(expected_digest, exec_profile)? {
+        // Refuse invalid overrides before cache lookup, even on a previously loaded package.
+        if minimum_score_ppm.is_some_and(|ppm| ppm > 1_000_000) {
+            return Err(ModelPoolError::InvalidInput(
+                "RGB detector minimum score must be within 0..=1000000 ppm",
+            ));
+        }
+        if let Some(existing) =
+            self.find_cached_rgb_recipe(expected_digest, backend, minimum_score_ppm)?
+        {
             return Ok(existing);
         }
 
@@ -501,6 +535,10 @@ impl ResidentModelPool {
             None => None,
             Some(ppm) => Some(package.contract_with_threshold(ppm)?),
         };
+        let contract = contract_override
+            .as_ref()
+            .unwrap_or_else(|| package.contract());
+        let exec_profile = rgb_execution_profile_digest(backend, contract.digest());
         let manifest_digest = package.manifest_digest();
         let model_digest = package.model().digest();
         let resident_bytes = bytes.len().max(4096);
@@ -539,19 +577,37 @@ impl ResidentModelPool {
         Ok(None)
     }
 
-    fn find_cached_by_package(
+    fn find_cached_rgb_recipe(
         &self,
         package_digest: ContentDigest,
-        execution_profile_digest: ContentDigest,
+        backend: KernelBackend,
+        minimum_score_ppm: Option<u32>,
     ) -> Result<Option<Arc<VerifiedResidentModel>>, ModelPoolError> {
         let guard = self
             .models
             .read()
             .map_err(|_| ModelPoolError::LockPoisoned)?;
         for (key, model) in guard.iter() {
-            if key.package_digest == package_digest
-                && key.execution_profile_digest == execution_profile_digest
-            {
+            if key.package_digest != package_digest || model.backend() != backend {
+                continue;
+            }
+            let ResidentModelArtifact::RgbDetector {
+                package,
+                contract_override,
+            } = &model.artifact
+            else {
+                continue;
+            };
+            // Reconstruct only the bounded head from the verified package. Explicit default
+            // and omitted thresholds share the same recipe without reimporting weights.
+            let requested_digest = match minimum_score_ppm {
+                Some(ppm) => package.contract_with_threshold(ppm)?.digest(),
+                None => package.contract().digest(),
+            };
+            let effective = contract_override
+                .as_ref()
+                .unwrap_or_else(|| package.contract());
+            if effective.digest() == requested_digest {
                 self.metrics.cache_hits.fetch_add(1, Ordering::Relaxed);
                 return Ok(Some(Arc::clone(model)));
             }
