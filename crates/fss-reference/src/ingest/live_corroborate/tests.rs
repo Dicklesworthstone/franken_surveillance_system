@@ -570,3 +570,106 @@ fn uncalibrated_scores_fail_closed_and_shared_zone_cascade_bridge_works()
     ));
     Ok(())
 }
+
+#[test]
+fn bidirectional_corridor_proves_travel_in_either_direction_regardless_of_arrival_order()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut topology = SiteTopologyRegistry::new("site:two-way");
+    for (sensor, zone) in [("sensor:a", "porch"), ("sensor:b", "yard")] {
+        topology.register_camera(CameraTopologyEntry {
+            sensor_id: sensor.to_owned(),
+            failure_domains: domains(&[sensor]),
+            homography: None,
+            zones: domains(&[zone]),
+        });
+    }
+    topology.add_transit_corridor(TransitCorridor {
+        corridor_id: "corridor:path".to_owned(),
+        from_camera: "sensor:a".to_owned(),
+        from_zone: "porch".to_owned(),
+        to_camera: "sensor:b".to_owned(),
+        to_zone: "yard".to_owned(),
+        min_transit_ns: 100,
+        max_transit_ns: 200,
+        bidirectional: true,
+    });
+    let mut cfg = LiveCorroborationConfig::default_config()?;
+    cfg.fusion = cfg.fusion.with_calibration("person", sample_calibration()?);
+    let evaluate = |a: BoundedCaptureInterval,
+                    b: BoundedCaptureInterval,
+                    reverse_arrival,
+                    two_way,
+                    minimum| {
+        let mut topology = topology.clone();
+        topology.transit_corridors[0].bidirectional = two_way;
+        topology.transit_corridors[0].min_transit_ns = minimum;
+        let mut engine = LiveCorroborationEngine::new(topology, cfg.clone())?;
+        let a = make_obs("sensor:a", "porch", 1, None, 950_000, a, b"a");
+        let b = make_obs("sensor:b", "yard", 2, None, 950_000, b, b"b");
+        let [first, second] = if reverse_arrival { [b, a] } else { [a, b] };
+        assert!(engine.ingest_observation(first)?.is_empty());
+        engine.ingest_observation(second)
+    };
+    let early = BoundedCaptureInterval::new(0, 10, ClockBasis::AuthenticatedNtp)?;
+    let late = BoundedCaptureInterval::new(150, 160, ClockBasis::AuthenticatedNtp)?;
+    for (a, b, from, to) in [
+        (early, late, "sensor:a", "sensor:b"),
+        (late, early, "sensor:b", "sensor:a"),
+    ] {
+        let decisions = evaluate(a, b, false, true, 100)?;
+        assert_eq!(decisions, evaluate(a, b, true, true, 100)?);
+        let [decision] = decisions.as_slice() else {
+            return Err("expected one transit match".into());
+        };
+        assert!(matches!(
+            &decision.match_mechanism,
+            Some(MatchMechanism::TransitCorridor {
+                from_camera, to_camera, min_elapsed_ns: 140, max_elapsed_ns: 160, ..
+            }) if from_camera == from && to_camera == to
+        ));
+    }
+    assert!(evaluate(late, early, false, false, 100)?.is_empty());
+    let straddles_gate = BoundedCaptureInterval::new(95, 110, ClockBasis::AuthenticatedNtp)?;
+    assert!(evaluate(straddles_gate, early, true, true, 100)?.is_empty());
+    let simultaneous = BoundedCaptureInterval::new(110, 110, ClockBasis::AuthenticatedNtp)?;
+    assert!(evaluate(simultaneous, simultaneous, false, true, 0)?.is_empty());
+    assert_eq!(
+        evaluate(simultaneous, simultaneous, false, false, 0)?.len(),
+        1
+    );
+    Ok(())
+}
+
+#[test]
+fn homography_event_has_one_identity_for_both_arrival_orders()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut topology = SiteTopologyRegistry::new("site:homography-order");
+    for (sensor, zone) in [("sensor:a", "path"), ("sensor:b", "entry")] {
+        topology.register_camera(CameraTopologyEntry {
+            sensor_id: sensor.to_owned(),
+            failure_domains: domains(&[sensor]),
+            homography: Some(identity_homography(2.0)),
+            zones: domains(&[zone]),
+        });
+    }
+    let cfg = LiveCorroborationConfig::default_config()?;
+    let mut first = LiveCorroborationEngine::new(topology.clone(), cfg.clone())?;
+    let mut reversed = LiveCorroborationEngine::new(topology, cfg)?;
+    let time = BoundedCaptureInterval::new(0, 10, ClockBasis::AuthenticatedNtp)?;
+    let a = make_obs("sensor:a", "path", 1, Some([1.0, 2.0]), 950_000, time, b"a");
+    let b = make_obs(
+        "sensor:b",
+        "entry",
+        2,
+        Some([2.0, 2.0]),
+        950_000,
+        time,
+        b"b",
+    );
+    assert!(first.ingest_observation(a.clone())?.is_empty());
+    let expected = first.ingest_observation(b.clone())?;
+    assert_eq!(expected.len(), 1);
+    assert!(reversed.ingest_observation(b)?.is_empty());
+    assert_eq!(reversed.ingest_observation(a)?, expected);
+    Ok(())
+}

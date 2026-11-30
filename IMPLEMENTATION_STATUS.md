@@ -5,6 +5,25 @@
 **Current change qualification:** each dated section below states its exact verification boundary. Native passes for one component do not qualify other changes, and prior receipts do not qualify new bytes.
 **Release authority:** repository-owned local qualification (`scripts/qualify.sh`) and retained DSR receipts, not hosted CI
 
+## Evidence handling in cross-camera events, retained footage and storage sweeps — 2026-11-29
+
+Live corroboration holds observations that share a source digest. Bidirectional transit uses
+capture intervals to establish direction, and homography matches use a stable observation
+order. A simultaneous point sample cannot establish direction in a two-way corridor.
+The retained footage query now identifies current event revisions that explicitly cite a
+capsule on the returned page, including the relation of each evidence edge. It admits up to
+64 such links per page. Retained raw-media admission requires the reserved privacy object
+to have a valid authority-plane generation history in ledger order.
+
+A requested storage scrub now retains its operation across budgeted maintenance ticks until
+the sweep finishes or observes an empty inventory. Later requests wait for a fresh sweep.
+Interrupted owners remain identifiable for reconciliation. The receipt distinguishes a clean
+complete inventory from drift, an empty inventory and verification failures.
+
+Regression cases accompany all five changes. An independent interval calculation checked
+59,584 timing and order combinations. Native Rust execution for these changes remains
+unverified after the build host disconnected.
+
 ## Canonical privacy authority reaches live daemon perception — 2026-11-29
 
 Ordinary perception and explicit retained-frame probes now resolve the existing

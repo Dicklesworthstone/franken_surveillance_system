@@ -451,32 +451,23 @@ impl SiteTopologyRegistry {
                 && c.to_camera == sensor_a
                 && c.to_zone == zone_a;
             if forward || reverse_ref {
-                return SpatialRelation::TransitCorridor {
-                    corridor_id: c.corridor_id.clone(),
-                    from_camera: c.from_camera.clone(),
-                    from_zone: c.from_zone.clone(),
-                    to_camera: c.to_camera.clone(),
-                    to_zone: c.to_zone.clone(),
-                    min_transit_ns: c.min_transit_ns,
-                    max_transit_ns: c.max_transit_ns,
-                    direction_a_to_b: forward,
+                // In a two-way corridor the caller can propose either traversal. The
+                // temporal owner must still prove the complete directed interval.
+                let a_to_b = forward || c.bidirectional;
+                let (from_camera, from_zone, to_camera, to_zone) = if a_to_b {
+                    (sensor_a, zone_a, sensor_b, zone_b)
+                } else {
+                    (sensor_b, zone_b, sensor_a, zone_a)
                 };
-            }
-            if c.bidirectional
-                && c.to_camera == sensor_a
-                && c.to_zone == zone_a
-                && c.from_camera == sensor_b
-                && c.from_zone == zone_b
-            {
                 return SpatialRelation::TransitCorridor {
                     corridor_id: c.corridor_id.clone(),
-                    from_camera: sensor_a.to_owned(),
-                    from_zone: zone_a.to_owned(),
-                    to_camera: sensor_b.to_owned(),
-                    to_zone: zone_b.to_owned(),
+                    from_camera: from_camera.to_owned(),
+                    from_zone: from_zone.to_owned(),
+                    to_camera: to_camera.to_owned(),
+                    to_zone: to_zone.to_owned(),
                     min_transit_ns: c.min_transit_ns,
                     max_transit_ns: c.max_transit_ns,
-                    direction_a_to_b: true,
+                    direction_a_to_b: a_to_b,
                 };
             }
         }

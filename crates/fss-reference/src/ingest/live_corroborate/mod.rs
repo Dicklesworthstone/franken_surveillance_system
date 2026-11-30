@@ -381,6 +381,21 @@ impl LiveCorroborationEngine {
         obs: &LiveObservation,
         other: &LiveObservation,
     ) -> Result<Option<LiveCorroborationDecision>, LiveCorroborateError> {
+        // Geometry witnesses identify their A/B endpoints, and two-way corridors
+        // propose A as the origin. Choose a repeatable physical ordering before either
+        // calculation. Overlapping intervals still face the full worst-case time gate.
+        let capture_bounds = |observation: &LiveObservation| {
+            (
+                observation.bounded_capture.earliest_ns,
+                observation.bounded_capture.latest_ns,
+            )
+        };
+        let (obs, other) =
+            if (capture_bounds(obs), &obs.sensor_id) <= (capture_bounds(other), &other.sensor_id) {
+                (obs, other)
+            } else {
+                (other, obs)
+            };
         let max_unc = self.config.clock.max_clock_uncertainty_ns;
         let spatial = self.topology.evaluate_pair_geometry(
             &obs.sensor_id,
@@ -464,6 +479,23 @@ impl LiveCorroborationEngine {
                     max_transit_ns,
                     max_unc,
                 );
+                // Coincident point samples cannot distinguish the directions of a
+                // two-way corridor that admits zero transit. A sensor-ID tie-break
+                // is meaningful for hashing, but cannot establish travel direction.
+                if matches!(
+                    timing,
+                    MatchDisposition::TransitCompatible {
+                        min_elapsed_ns: 0,
+                        max_elapsed_ns: 0
+                    }
+                ) && self
+                    .topology
+                    .transit_corridors
+                    .iter()
+                    .any(|c| c.corridor_id == corridor_id && c.bidirectional)
+                {
+                    return Ok(None);
+                }
                 let mech = match timing {
                     MatchDisposition::TransitCompatible {
                         min_elapsed_ns,
