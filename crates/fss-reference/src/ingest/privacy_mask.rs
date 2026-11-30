@@ -500,24 +500,28 @@ fn retained_generations_from_batches(
     sensor: &SensorId,
 ) -> Result<Vec<(u64, ContentDigest, Option<u64>)>, PrivacyMaskError> {
     let object = mask_object_id(sensor)?;
-    let mut generations: Vec<(u64, ContentDigest, Option<u64>)> = batches
+    // Inspect the reserved object in ledger order. Filtering on family first would
+    // turn a malformed first generation into permission to export unmasked media.
+    let mut generations = Vec::new();
+    let mut prior: Option<u64> = None;
+    for delta in batches
         .iter()
-        .flat_map(|batch| batch.deltas.iter())
-        .filter(|delta| delta.family == FAMILY_PRIVACY_MASK_POLICY && delta.object_id == object)
-        .map(|delta| {
-            (
-                delta.new_generation,
-                delta.payload_digest,
-                delta.prior_generation,
-            )
-        })
-        .collect();
-    generations.sort_unstable();
-    for (index, (generation, _, prior)) in generations.iter().enumerate() {
-        let expected_prior = index.checked_sub(1).map(|p| p as u64 + 1);
-        if *generation != index as u64 + 1 || *prior != expected_prior {
+        .flat_map(|batch| &batch.deltas)
+        .filter(|delta| delta.object_id == object)
+    {
+        let next = prior
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or(PrivacyMaskError::InvalidRecord)?;
+        if delta.family != FAMILY_PRIVACY_MASK_POLICY
+            || delta.plane != Plane::Authority
+            || delta.prior_generation != prior
+            || delta.new_generation != next
+        {
             return Err(PrivacyMaskError::InvalidRecord);
         }
+        generations.push((next, delta.payload_digest, prior));
+        prior = Some(next);
     }
     Ok(generations)
 }

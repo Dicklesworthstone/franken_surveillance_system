@@ -335,6 +335,54 @@ fn declaration_is_approval_gated_idempotent_and_stale_approvals_are_refused() ->
 }
 
 #[test]
+fn raw_media_admission_checks_the_reserved_mask_objects_ordered_authority_history() -> TestResult {
+    let (_directory, cx, mut deployment, _) = deployment("admission")?;
+    let sensor = sensor()?;
+    let first = policy([64, 48], &[[0, 0, 8, 8]])?;
+    let second = policy([64, 48], &[[8, 0, 8, 8]])?;
+    for policy in [&first, &second] {
+        let approval = preview_mask(&deployment, policy)?.approval;
+        declare_mask(&mut deployment, policy, approval, &cx)?;
+    }
+    let object = mask_object_id(&sensor)?;
+    let history: Vec<_> = deployment
+        .ledger()
+        .batches()
+        .iter()
+        .filter(|batch| batch.deltas.iter().any(|delta| delta.object_id == object))
+        .cloned()
+        .collect();
+    assert_eq!(history.len(), 2);
+    assert!(matches!(
+        refuse_unmasked_history(&history, &sensor),
+        Err(PrivacyMaskError::UnmaskedAccessRefused)
+    ));
+
+    // A conflicting row for the exact mask object is never an explicit no-policy state.
+    for plane in [Plane::Cognition, Plane::Effect] {
+        let mut malformed = history[..1].to_vec();
+        malformed[0].deltas[0].plane = plane;
+        assert!(matches!(
+            retained_generations_from_batches(&malformed, &sensor),
+            Err(PrivacyMaskError::InvalidRecord)
+        ));
+    }
+    let mut malformed = history[..1].to_vec();
+    malformed[0].deltas[0].family = "sensor_capsule".to_owned();
+    assert!(matches!(
+        refuse_unmasked_history(&malformed, &sensor),
+        Err(PrivacyMaskError::InvalidRecord)
+    ));
+    let mut reversed = history;
+    reversed.reverse();
+    assert!(matches!(
+        retained_generations_from_batches(&reversed, &sensor),
+        Err(PrivacyMaskError::InvalidRecord)
+    ));
+    Ok(())
+}
+
+#[test]
 fn retained_decode_is_masked_bound_and_never_serves_another_lineage() -> TestResult {
     let (_directory, cx, mut deployment, request) = deployment("decode")?;
     let unmasked = RecordedFrame::decode_and_publish(
