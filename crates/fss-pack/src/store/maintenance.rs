@@ -112,8 +112,9 @@ impl PackStore {
     /// returning a verified [`TombstoneCommitProof`] required before physical compaction/unlink.
     ///
     /// Before changing either tombstone owner, rechecks direct root and metadata references
-    /// against the current catalog. A surviving reference, duplicate import, or conflicting
-    /// prior root tombstone refuses the entire batch. Callers still own hold authority and
+    /// against the current catalog. Each retiring catalog root must belong to the declared
+    /// object set of its own import. A surviving reference, mismatched root, duplicate
+    /// import, or conflicting prior root tombstone refuses the entire batch. Callers still own hold authority and
     /// format-specific child-graph revalidation; an I/O failure may leave partial durable work.
     pub fn commit_eviction_tombstones(
         &self,
@@ -498,6 +499,17 @@ fn preflight_eviction(
             ));
         }
         if let Some(entry) = catalog.get_root(&tomb.import_id) {
+            // Object-only retention entries share the catalog's ID namespace. A publication
+            // that subsequently acquires this ID may identify entirely different evidence.
+            // Match the planned closure even when a sibling retains the root's shared bytes.
+            if !tomb.object_digests.contains(&entry.record.root_digest) {
+                return Err(PackError::RetentionPolicyViolation {
+                    detail: format!(
+                        "eviction does not cover the catalog root for '{}'",
+                        tomb.import_id
+                    ),
+                });
+            }
             match &entry.status {
                 RootStatus::Live => {
                     retiring_live_roots.insert(tomb.import_id.as_str());
@@ -526,6 +538,11 @@ fn preflight_eviction(
         }
     }
     let deleted: BTreeSet<_> = digest_reasons.iter().map(|(digest, _)| *digest).collect();
+    if deleted != reclaimable {
+        return Err(PackError::RetentionPolicyViolation {
+            detail: "eviction names reclaimable bytes outside its tombstones".to_owned(),
+        });
+    }
     if deleted.is_empty() {
         return Ok(digest_reasons);
     }

@@ -240,6 +240,43 @@ fn absent_retirement_id_cannot_exempt_a_live_reference() -> TestResult {
 }
 
 #[test]
+fn object_only_plan_cannot_retire_a_later_publication_with_the_same_id() -> TestResult {
+    let dir = TestDirectory::new()?;
+    let store = PackStore::open(&dir.0, PackConfig::default())?;
+    let old = append(&store, b"object-only candidate")?;
+    let new = append(&store, b"unrelated later publication")?;
+    let batch = eviction(&[candidate("recording", &[old])])?;
+    store.publish_root(root("recording", new, Some(old))?)?;
+    assert_refused_without_mutation(
+        &store,
+        &batch,
+        &["recording"],
+        &[old, new],
+        reference_conflict,
+    )?;
+    Ok(())
+}
+
+#[test]
+fn unaccounted_reclaimable_digest_refuses_the_whole_eviction() -> TestResult {
+    let dir = TestDirectory::new()?;
+    let store = PackStore::open(&dir.0, PackConfig::default())?;
+    let target = append(&store, b"legitimate retirement")?;
+    let unrelated = append(&store, b"outside the retirement set")?;
+    store.publish_root(root("target", target, None)?)?;
+    let mut batch = eviction(&[candidate("target", &[target])])?;
+    batch.reclaimable_digests.push(unrelated);
+    assert_refused_without_mutation(
+        &store,
+        &batch,
+        &["target"],
+        &[target, unrelated],
+        reference_conflict,
+    )?;
+    Ok(())
+}
+
+#[test]
 fn duplicate_imports_and_prior_reason_conflicts_refuse_before_any_catalog_write() -> TestResult {
     for duplicate in [false, true] {
         let dir = TestDirectory::new()?;
