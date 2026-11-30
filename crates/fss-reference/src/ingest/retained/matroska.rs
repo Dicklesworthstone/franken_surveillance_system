@@ -90,6 +90,7 @@ impl RetainedFileImport {
         let maximum = source_admission(&self.manifest, read_limits)?;
         checkpoint(cx, STAGE_SOURCE)?;
         self.revalidate(deployment, read_limits, cx)?;
+        self.admit_media_range(deployment, 0, self.manifest.input_bytes, cx)?;
         let mut source = Vec::new();
         source
             .try_reserve_exact(maximum)

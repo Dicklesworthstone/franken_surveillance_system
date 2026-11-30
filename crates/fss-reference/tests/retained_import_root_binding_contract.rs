@@ -283,8 +283,8 @@ fn staged_roots_and_retroactive_publication_do_not_validate_completion() -> Test
 
 #[test]
 fn a_warm_shared_chunk_cannot_return_a_deleted_logical_member() -> TestResult {
-    let root = directory("retained-deleted-member")?;
     let context = cx("retained-deleted-member")?;
+    let root = context.root_dir().to_path_buf();
     let mut deployment = ReferenceDeployment::open(&root, "site:retained-member", &context)?;
     let receipt = FileIngestAdapter::ingest(request()?, &context, &mut deployment)?;
     let limits = RetainedReadLimits::default();
@@ -328,8 +328,8 @@ fn a_warm_shared_chunk_cannot_return_a_deleted_logical_member() -> TestResult {
 
 #[test]
 fn superseded_source_capsule_refuses_a_warmed_frame_without_invalidating_its_sibling() -> TestResult {
-    let root = directory("retained-capsule-superseded")?;
     let context = cx("retained-capsule-superseded")?;
+    let root = context.root_dir().to_path_buf();
     let mut deployment = ReferenceDeployment::open(&root, "site:retained-superseded", &context)?;
     let receipt = FileIngestAdapter::ingest(request()?, &context, &mut deployment)?;
     let limits = RetainedReadLimits::default();

@@ -164,7 +164,7 @@ impl RecordedDecodeError {
             Self::Limit
             | Self::H264(fss_codec_h264::DecodeError::Limit)
             | Self::H265(fss_codec_h265::DecodeError::Limit) => "ERR-DECODE-BOUNDS-001",
-            Self::Source(source) if matches!(**source, FileIngestError::EvidenceDeleted { .. }) => {
+            Self::Source(source) if source.stable_id() == Some("ERR-EVIDENCE-DELETED-001") => {
                 "ERR-EVIDENCE-DELETED-001"
             }
             Self::Unavailable | Self::Source(_) => "ERR-DECODE-SOURCE-UNAVAILABLE-001",

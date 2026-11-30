@@ -424,3 +424,57 @@ fn an_open_matroska_handle_cannot_select_deleted_evidence() -> TestResult {
     assert_eq!(snapshot(&f.root)?, before);
     Ok(())
 }
+
+#[test]
+fn an_unselected_deleted_frame_with_intact_chunks_refuses_both_container_queries() -> TestResult {
+    use fss_core::{Generation, ObjectId, TombstoneReason, TombstoneRecord};
+
+    let mut f = Fixture::new("matroska-deleted-member", "avc_av.mkv")?;
+    let movie = f.select(NARROW)?;
+    f.retained.select_matroska_interval(
+        &f.deployment,
+        NARROW,
+        RetainedReadLimits::default(),
+        MatroskaSelectionLimits::default(),
+        &f.context,
+    )?;
+    let manifest = f.retained.manifest();
+    let member = manifest
+        .segment_spans
+        .iter()
+        .map(|span| span.segment_sha256)
+        .find(|candidate| {
+            !manifest.ordered_chunks.contains(candidate)
+                && movie.selection.samples.iter().all(|row| {
+                    manifest.segment_spans[row.sample_index].segment_sha256 != *candidate
+                })
+        })
+        .ok_or("fixture must have a distinct unselected logical frame")?;
+    let witness = f.deployment.publisher_mut().stage_object(b"test member deletion")?;
+    let record = TombstoneRecord::new(
+        ObjectId::parse("object:test:deleted-container-frame")?,
+        Generation(2),
+        Generation(1),
+        TombstoneReason::Deleted,
+        Some(witness),
+        member,
+    )?;
+    f.deployment.publisher_mut().record_tombstone(record)?;
+    let before = snapshot(&f.root)?;
+    assert!(matches!(
+        f.select(NARROW),
+        Err(FileIngestError::DeletedMediaMember { digest }) if digest == member
+    ));
+    assert!(matches!(
+        f.retained.select_matroska_interval(
+            &f.deployment,
+            NARROW,
+            RetainedReadLimits::default(),
+            MatroskaSelectionLimits::default(),
+            &f.context,
+        ),
+        Err(FileIngestError::DeletedMediaMember { digest }) if digest == member
+    ));
+    assert_eq!(snapshot(&f.root)?, before);
+    Ok(())
+}

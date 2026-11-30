@@ -776,7 +776,9 @@ fn error_code(error: &FileIngestError) -> &'static str {
         FileIngestError::CustodyUnavailable { .. } => "custody_unavailable",
         FileIngestError::SegmentIndexOutOfBounds { .. } => "segment_index_out_of_bounds",
         FileIngestError::CorruptSegment { .. } => "corrupt_segment",
-        FileIngestError::EvidenceDeleted { .. } => "evidence_deleted",
+        FileIngestError::EvidenceDeleted { .. } | FileIngestError::DeletedMediaMember { .. } => {
+            "evidence_deleted"
+        }
         FileIngestError::CancellationRequested { .. } => "cancellation_requested",
         FileIngestError::Acquisition(_) => "acquisition_refused",
         FileIngestError::Io(_) => "io_error",
