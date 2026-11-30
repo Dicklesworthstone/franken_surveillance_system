@@ -1694,3 +1694,54 @@ fn buffered_first_picture_binds_its_own_rtp_packets() -> TestResult {
     }
     Ok(())
 }
+
+/// All fragment packets arrived in order. Their NAL was never completed, so every
+/// overlapping window loses media continuity even if the terminal record contains no RTP.
+#[test]
+fn discarded_fragment_invalidates_all_contributing_windows() -> TestResult {
+    let planned = packetize(1, MAX_PAYLOAD, 65_534, SSRC_A, 90_000, 0);
+    let last = planned.last().ok_or("empty recording")?;
+    let first_fragment = ext(planned.len());
+    for expiry in [false, true] {
+        let mut bytes = dump_planned(&planned);
+        for i in 0..6_u16 {
+            let payload = [0x7c, if i == 0 { 0x81 } else { 1 }, 42];
+            let packet = rtp_full(
+                last.seq.wrapping_add(1 + i),
+                false,
+                last.timestamp,
+                SSRC_A,
+                &payload,
+            );
+            record(&mut bytes, &packet, packet.len().try_into()?, last.offset_ms + 1);
+        }
+        let mut cfg = config_for(SSRC_A);
+        if expiry {
+            cfg.rtcp = fss_packet::RtcpMode::ReducedSize;
+            record(&mut bytes, &[0x80, 201, 0, 1, 0, 0, 0, 7], 0, last.offset_ms + 2500);
+        }
+        let result = run("retired-fu", &bytes, cfg, policy(2))?;
+        let discard = if expiry {
+            result.import.records().last().and_then(|record| record.expired.as_ref())
+        } else {
+            result.import.final_discard()
+        }
+        .ok_or("missing retirement")?;
+        assert_eq!(
+            (discard.first_sequence, discard.last_sequence),
+            (first_fragment, first_fragment + 5)
+        );
+        let mut affected = 0;
+        for window in result.report.windows() {
+            if window.end_seq < first_fragment {
+                assert!(matches!(window.outcome, RtpWindowOutcome::Verified { .. }));
+                continue;
+            }
+            assert_eq!(window.missing_positions, 0);
+            assert_eq!(evidence(window)?.lost_dimensions, [LOST_MEDIA_RECONSTRUCTION]);
+            affected += 1;
+        }
+        assert!(affected >= 3);
+    }
+    Ok(())
+}

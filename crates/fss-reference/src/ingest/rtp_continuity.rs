@@ -57,6 +57,9 @@
 //! `packet_loss = 0` yet degrades with `media_reconstruction_gap`: transport continuity alone is
 //! never presented as media continuity.
 //!
+//! An incomplete fragment chain invalidates every sequence window containing its
+//! bytes, including when a later RTCP record expires it or EOF retires it.
+//!
 //! # Absence
 //!
 //! The core coverage witness carries no interval, so a witness that certified absence on its own
@@ -114,7 +117,7 @@ use fss_core::{
     FirstFrameWitness, LedgerAnchor, MAX_HISTORY_LEN, QuiescenceReceipt, SensorCapsule,
     SourceCustody, SourceId, StreamGeneration, TimestampNs, WindowedDegradationEvidence,
 };
-use fss_packet::{H264Status, JitterEstimator, SequenceClass, arrival_ticks};
+use fss_packet::{FragmentDiscard, H264Status, JitterEstimator, SequenceClass, arrival_ticks};
 
 use crate::ReplayCx;
 use crate::ingest::file_adapter::default_adapter_identity;
@@ -561,6 +564,8 @@ struct Position {
 enum FaultAt {
     /// The extended sequence of the faulty packet itself.
     Sequence(u64),
+    /// Inclusive source positions of a retired, incomplete NAL.
+    Fragment { first: u64, last: u64 },
     /// Recorder arrival (ns since offset zero) of a fault with no sequence of its own.
     Arrival(u64),
 }
@@ -609,6 +614,20 @@ impl GenerationFacts {
         self.faults.push(Fault { at, dimension });
     }
 
+    fn retire_fragment(&mut self, receipt: &FragmentDiscard) -> Result<(), RtpContinuityError> {
+        if receipt.key.generation != self.generation || receipt.key.ssrc != self.ssrc {
+            return Err(RtpContinuityError::Binding);
+        }
+        self.fault(
+            FaultAt::Fragment {
+                first: receipt.first_sequence,
+                last: receipt.last_sequence,
+            },
+            LOST_MEDIA_RECONSTRUCTION,
+        );
+        Ok(())
+    }
+
     /// Unwrapped media time of `timestamp`, in clock ticks since the generation's first one.
     fn pts(&mut self, timestamp: u32) -> i64 {
         let extended = match self.last_timestamp {
@@ -636,15 +655,15 @@ fn collect_facts(
             || generations
                 .last()
                 .is_none_or(|g| g.generation != record.generation);
+        // Both receipts refer to previously admitted fragments. Even on a
+        // restart the replay retires the old codec before admitting the new epoch.
+        for receipt in record.expired.iter().chain(&record.discarded) {
+            generations
+                .last_mut()
+                .ok_or(RtpContinuityError::Binding)?
+                .retire_fragment(receipt)?;
+        }
         if opens {
-            if let (Some(previous), Some(_)) = (generations.last_mut(), record.discarded.as_ref()) {
-                // The restart retired the old generation's pending fragment, whose last packet is
-                // the old generation's highest position.
-                let at = previous
-                    .highest
-                    .map_or(FaultAt::Arrival(previous.last_arrival), FaultAt::Sequence);
-                previous.fault(at, LOST_MEDIA_RECONSTRUCTION);
-            }
             if generations.len() > crate::ingest::rtpdump::replay::MAX_STREAM_RESTARTS as usize {
                 return Err(RtpContinuityError::Limit);
             }
@@ -751,11 +770,17 @@ fn collect_facts(
             RecordDisposition::H264(H264Status::IgnoredNonIncreasing) => true,
             RecordDisposition::H264(_) => record.gap_before && after_baseline,
             _ => false,
-        } || record.expired.is_some()
-            || (record.discarded.is_some() && record.restart.is_none());
+        } || (record.restart.is_none()
+            && (record.expired.is_some() || record.discarded.is_some()));
         if media_fault {
             facts.fault(FaultAt::Sequence(sequence), LOST_MEDIA_RECONSTRUCTION);
         }
+    }
+    if let Some(receipt) = report.final_discard() {
+        generations
+            .last_mut()
+            .ok_or(RtpContinuityError::Binding)?
+            .retire_fragment(receipt)?;
     }
     Ok(generations)
 }
@@ -1152,6 +1177,7 @@ pub fn drive_rtp_continuity(
                 for fault in &generation.faults {
                     let before = match fault.at {
                         FaultAt::Sequence(at) => at < first.sequence,
+                        FaultAt::Fragment { first: at, .. } => at < first.sequence,
                         FaultAt::Arrival(at) => at <= first_arrival,
                     };
                     if before {
@@ -1266,6 +1292,7 @@ pub fn drive_rtp_continuity(
                 .iter()
                 .filter(|f| match f.at {
                     FaultAt::Sequence(at) => (start..=end).contains(&at),
+                    FaultAt::Fragment { first, last } => first <= end && last >= start,
                     FaultAt::Arrival(at) => {
                         arrivals.contains(&at) || (last_window && at > window_end_arrival)
                     }
