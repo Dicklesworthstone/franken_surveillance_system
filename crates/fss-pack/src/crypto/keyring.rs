@@ -7,8 +7,7 @@
 //! atomically with an [`ErasedDekTombstone`] so the erased wrapped DEK cannot be recovered from disk.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File};
-use std::io::Read;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use fss_core::{
@@ -25,8 +24,8 @@ use crate::crypto::envelope::{
 };
 use crate::crypto::erasure::{CryptoErasureReceipt, ErasedDekTombstone};
 use crate::crypto::keyring_codec::{
-    decode_catalog_bytes, encode_catalog_bytes, unwrap_dek_with_kek, wrap_dek_under_kek,
-    write_catalog_atomic,
+    decode_catalog_bytes, encode_catalog_bytes, lock_catalog_writer, read_catalog_bytes,
+    unwrap_dek_with_kek, verify_catalog_frame, wrap_dek_under_kek, write_catalog_atomic,
 };
 use crate::error::{PackError, PackIoOperation};
 use crate::format::{DurabilityMode, PackId};
@@ -198,16 +197,19 @@ impl KeyEnvelopeCatalog {
             });
         }
         let path = path.as_ref().to_path_buf();
-        if path.exists() {
-            let loaded = Self::open_existing(&path, durability)?;
-            if loaded.scope_digest != scope.scope_digest() {
-                return Err(PackError::CryptoAuthority {
-                    detail:
-                        "existing KeyEnvelopeCatalog scope digest does not match supplied scope"
-                            .to_owned(),
-                });
-            }
-            return Ok(loaded);
+        // A read-only opener needs no sidecar. Recheck an absent path after
+        // acquiring the same publication lock used by subsequent catalog updates.
+        if path
+            .try_exists()
+            .map_err(|err| PackError::io(PackIoOperation::Metadata, err))?
+        {
+            return Self::open_for_scope(&path, scope, durability);
+        }
+        let _writer = lock_catalog_writer(&path)?;
+        match fs::symlink_metadata(&path) {
+            Ok(_) => return Self::open_for_scope(&path, scope, durability),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(PackError::io(PackIoOperation::Metadata, err)),
         }
         let mut catalog = Self {
             path,
@@ -219,7 +221,7 @@ impl KeyEnvelopeCatalog {
             tombstones: BTreeMap::new(),
             catalog_digest: ContentDigest::sha256(b""),
         };
-        let digest = catalog.persist_state(
+        let digest = catalog.write_state(
             catalog.active_kek_epoch,
             &catalog.revoked_epochs,
             &catalog.envelopes,
@@ -229,33 +231,28 @@ impl KeyEnvelopeCatalog {
         Ok(catalog)
     }
 
+    fn open_for_scope(
+        path: &Path,
+        scope: &SecretScope,
+        durability: DurabilityMode,
+    ) -> Result<Self, PackError> {
+        let catalog = Self::open_existing(path, durability)?;
+        if catalog.scope_digest != scope.scope_digest() {
+            return Err(PackError::CryptoAuthority {
+                detail: "existing KeyEnvelopeCatalog scope digest does not match supplied scope"
+                    .to_owned(),
+            });
+        }
+        Ok(catalog)
+    }
+
     /// Opens and verifies an existing `FSKC` v1 catalog from disk, failing closed on corruption.
     pub fn open_existing(
         path: impl AsRef<Path>,
         durability: DurabilityMode,
     ) -> Result<Self, PackError> {
         let path = path.as_ref().to_path_buf();
-        let meta = fs::symlink_metadata(&path)
-            .map_err(|err| PackError::io(PackIoOperation::Metadata, err))?;
-        if meta.file_type().is_symlink() || !meta.is_file() {
-            return Err(PackError::CryptoFormat {
-                detail: "key envelope catalog must be a regular non-symlink file".to_owned(),
-            });
-        }
-        if meta.len() > MAX_KEY_CATALOG_BYTES {
-            return Err(PackError::CryptoFormat {
-                detail: format!(
-                    "key envelope catalog size {} exceeds maximum {MAX_KEY_CATALOG_BYTES}",
-                    meta.len()
-                ),
-            });
-        }
-        let mut file =
-            File::open(&path).map_err(|err| PackError::io(PackIoOperation::Open, err))?;
-        let mut raw = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
-        file.read_to_end(&mut raw)
-            .map_err(|err| PackError::io(PackIoOperation::Read, err))?;
-
+        let raw = read_catalog_bytes(&path)?;
         let (active_kek_epoch, scope_digest, revoked_epochs, envelopes, tombstones, catalog_digest) =
             decode_catalog_bytes(&raw)?;
 
@@ -403,6 +400,8 @@ impl KeyEnvelopeCatalog {
             )?;
             self.envelopes = staged;
             self.catalog_digest = digest;
+        } else {
+            self.ensure_current()?;
         }
         Ok(())
     }
@@ -444,6 +443,7 @@ impl KeyEnvelopeCatalog {
                 ),
             });
         }
+        self.ensure_current()?;
         unwrap_dek_with_kek(envelope, kek)
     }
 
@@ -634,7 +634,31 @@ impl KeyEnvelopeCatalog {
         Ok(())
     }
 
+    fn ensure_current(&self) -> Result<(), PackError> {
+        let raw = read_catalog_bytes(&self.path)?;
+        let (_, _, current) = verify_catalog_frame(&raw)?;
+        if current != self.catalog_digest {
+            return Err(PackError::CryptoAuthFailed {
+                detail: "key catalog snapshot superseded; reopen and revalidate the operation"
+                    .to_owned(),
+            });
+        }
+        Ok(())
+    }
+
     fn persist_state(
+        &self,
+        active_kek_epoch: KeyEpoch,
+        revoked_epochs: &BTreeSet<KeyEpoch>,
+        envelopes: &BTreeMap<DekId, WrappedDekEnvelope>,
+        tombstones: &BTreeMap<DekId, ErasedDekTombstone>,
+    ) -> Result<ContentDigest, PackError> {
+        let _writer = lock_catalog_writer(&self.path)?;
+        self.ensure_current()?;
+        self.write_state(active_kek_epoch, revoked_epochs, envelopes, tombstones)
+    }
+
+    fn write_state(
         &self,
         active_kek_epoch: KeyEpoch,
         revoked_epochs: &BTreeSet<KeyEpoch>,

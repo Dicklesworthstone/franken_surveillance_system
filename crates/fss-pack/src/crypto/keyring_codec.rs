@@ -3,7 +3,8 @@
 //! [`crate::crypto::keyring::KeyEnvelopeCatalog`].
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io::Read;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -192,6 +193,65 @@ pub(super) fn decode_catalog_bytes(
     ),
     PackError,
 > {
+    let (header_epoch, body, computed_digest) = verify_catalog_frame(raw)?;
+    let mut decoder = CanonicalDecoder::new(body);
+    let body_epoch = KeyEpoch::decode_canonical(&mut decoder)?;
+    if body_epoch != header_epoch {
+        return Err(PackError::CryptoFormat {
+            detail: "FSKC catalog header/body active_kek_epoch mismatch".to_owned(),
+        });
+    }
+    let scope_digest = decoder.digest()?;
+    let revoked_count =
+        usize::try_from(decoder.u64()?).map_err(|_| PackError::ArithmeticOverflow)?;
+    let mut revoked_epochs = BTreeSet::new();
+    for _ in 0..revoked_count {
+        let ep = KeyEpoch::decode_canonical(&mut decoder)?;
+        revoked_epochs.insert(ep);
+    }
+
+    let env_count = usize::try_from(decoder.u64()?).map_err(|_| PackError::ArithmeticOverflow)?;
+    let mut envelopes = BTreeMap::new();
+    for _ in 0..env_count {
+        let env = WrappedDekEnvelope::decode_canonical(&mut decoder)?;
+        if envelopes.insert(env.dek_id, env).is_some() {
+            return Err(PackError::CryptoFormat {
+                detail: "duplicate wrapped DEK envelope in FSKC catalog".to_owned(),
+            });
+        }
+    }
+
+    let tomb_count = usize::try_from(decoder.u64()?).map_err(|_| PackError::ArithmeticOverflow)?;
+    let mut tombstones = BTreeMap::new();
+    for _ in 0..tomb_count {
+        let tomb = ErasedDekTombstone::decode_canonical(&mut decoder)?;
+        if envelopes.contains_key(&tomb.dek_id) {
+            return Err(PackError::CryptoFormat {
+                detail: "DEK appears in both active envelopes and erased tombstones".to_owned(),
+            });
+        }
+        if tombstones.insert(tomb.dek_id, tomb).is_some() {
+            return Err(PackError::CryptoFormat {
+                detail: "duplicate erased DEK tombstone in FSKC catalog".to_owned(),
+            });
+        }
+    }
+    decoder.ensure_finished()?;
+
+    Ok((
+        body_epoch,
+        scope_digest,
+        revoked_epochs,
+        envelopes,
+        tombstones,
+        computed_digest,
+    ))
+}
+
+/// Verify framing and integrity without rebuilding every envelope during revalidation.
+pub(super) fn verify_catalog_frame(
+    raw: &[u8],
+) -> Result<(KeyEpoch, &[u8], ContentDigest), PackError> {
     if raw.len() < CATALOG_HEADER_LEN + CATALOG_TRAILER_LEN {
         return Err(PackError::CryptoFormat {
             detail: "key envelope catalog truncated".to_owned(),
@@ -252,58 +312,32 @@ pub(super) fn decode_catalog_bytes(
         });
     }
 
-    let mut decoder = CanonicalDecoder::new(&raw[CATALOG_HEADER_LEN..crc_offset]);
-    let body_epoch = KeyEpoch::decode_canonical(&mut decoder)?;
-    if body_epoch != header_epoch {
-        return Err(PackError::CryptoFormat {
-            detail: "FSKC catalog header/body active_kek_epoch mismatch".to_owned(),
-        });
-    }
-    let scope_digest = decoder.digest()?;
-    let revoked_count =
-        usize::try_from(decoder.u64()?).map_err(|_| PackError::ArithmeticOverflow)?;
-    let mut revoked_epochs = BTreeSet::new();
-    for _ in 0..revoked_count {
-        let ep = KeyEpoch::decode_canonical(&mut decoder)?;
-        revoked_epochs.insert(ep);
-    }
-
-    let env_count = usize::try_from(decoder.u64()?).map_err(|_| PackError::ArithmeticOverflow)?;
-    let mut envelopes = BTreeMap::new();
-    for _ in 0..env_count {
-        let env = WrappedDekEnvelope::decode_canonical(&mut decoder)?;
-        if envelopes.insert(env.dek_id, env).is_some() {
-            return Err(PackError::CryptoFormat {
-                detail: "duplicate wrapped DEK envelope in FSKC catalog".to_owned(),
-            });
-        }
-    }
-
-    let tomb_count = usize::try_from(decoder.u64()?).map_err(|_| PackError::ArithmeticOverflow)?;
-    let mut tombstones = BTreeMap::new();
-    for _ in 0..tomb_count {
-        let tomb = ErasedDekTombstone::decode_canonical(&mut decoder)?;
-        if envelopes.contains_key(&tomb.dek_id) {
-            return Err(PackError::CryptoFormat {
-                detail: "DEK appears in both active envelopes and erased tombstones".to_owned(),
-            });
-        }
-        if tombstones.insert(tomb.dek_id, tomb).is_some() {
-            return Err(PackError::CryptoFormat {
-                detail: "duplicate erased DEK tombstone in FSKC catalog".to_owned(),
-            });
-        }
-    }
-    decoder.ensure_finished()?;
-
     Ok((
-        body_epoch,
-        scope_digest,
-        revoked_epochs,
-        envelopes,
-        tombstones,
+        header_epoch,
+        &raw[CATALOG_HEADER_LEN..crc_offset],
         computed_digest,
     ))
+}
+
+pub(super) fn read_catalog_bytes(path: &Path) -> Result<Vec<u8>, PackError> {
+    let meta = fs::symlink_metadata(path)
+        .map_err(|err| PackError::io(PackIoOperation::Metadata, err))?;
+    if !meta.is_file() || meta.len() > MAX_KEY_CATALOG_BYTES {
+        return Err(PackError::CryptoFormat {
+            detail: "key catalog must be a bounded regular non-symlink file".to_owned(),
+        });
+    }
+    let file = File::open(path).map_err(|err| PackError::io(PackIoOperation::Open, err))?;
+    let mut raw = Vec::with_capacity(meta.len() as usize);
+    file.take(MAX_KEY_CATALOG_BYTES + 1)
+        .read_to_end(&mut raw)
+        .map_err(|err| PackError::io(PackIoOperation::Read, err))?;
+    if raw.len() as u64 > MAX_KEY_CATALOG_BYTES {
+        return Err(PackError::CryptoFormat {
+            detail: "key catalog exceeds size ceiling".to_owned(),
+        });
+    }
+    Ok(raw)
 }
 
 fn compute_catalog_domain_digest(header_and_body: &[u8]) -> ContentDigest {
@@ -311,6 +345,44 @@ fn compute_catalog_domain_digest(header_and_body: &[u8]) -> ContentDigest {
     enc.text(PACK_KEY_CATALOG_HEADER_DOMAIN);
     enc.bytes(header_and_body);
     ContentDigest::sha256(&enc.finish())
+}
+
+/// Each rename replaces the catalog inode. A persistent sidecar gives competing
+/// writers a single lock for the compare-and-publish transaction. Never unlink it.
+pub(super) fn lock_catalog_writer(path: &Path) -> Result<File, PackError> {
+    let parent = path.parent().ok_or_else(|| PackError::InvalidConfig {
+        detail: "catalog path has no parent directory".to_owned(),
+    })?;
+    fs::create_dir_all(parent).map_err(|err| PackError::io(PackIoOperation::CreateDir, err))?;
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| PackError::InvalidConfig {
+            detail: "catalog filename must be valid UTF-8".to_owned(),
+        })?;
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(VAULT_FILE_MODE);
+    }
+    let path = parent.join(format!(".{name}.writer.lock"));
+    let lock = match options.open(&path) {
+        Ok(lock) => lock,
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+            fss_vault::fs_guard::open_existing_secure_file(&path, true)?
+        }
+        Err(err) => return Err(PackError::io(PackIoOperation::Open, err)),
+    };
+    match lock.try_lock() {
+        Ok(()) => Ok(lock),
+        Err(TryLockError::WouldBlock) => Err(PackError::io(
+            PackIoOperation::Lock,
+            std::io::Error::new(std::io::ErrorKind::WouldBlock, "key catalog writer is busy"),
+        )),
+        Err(TryLockError::Error(err)) => Err(PackError::io(PackIoOperation::Lock, err)),
+    }
 }
 
 pub(super) fn write_catalog_atomic(
@@ -321,8 +393,6 @@ pub(super) fn write_catalog_atomic(
     let parent = path.parent().ok_or_else(|| PackError::InvalidConfig {
         detail: "catalog path has no parent directory".to_owned(),
     })?;
-    fs::create_dir_all(parent).map_err(|err| PackError::io(PackIoOperation::CreateDir, err))?;
-
     let seq = CATALOG_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let file_name =
         path.file_name()

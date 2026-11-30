@@ -143,15 +143,13 @@ fn validate_file_metadata(meta: &Metadata) -> Result<(), SecretError> {
     Ok(())
 }
 
-/// Reads a bounded regular file after enforcing directory, symlink, and `0600` permission checks.
-pub fn read_secure_file(path: &Path, max_bytes: usize) -> Result<Vec<u8>, SecretError> {
-    if let Some(parent) = path.parent() {
-        validate_secure_dir(parent)?;
-    }
+/// Open an existing owner-only regular file, checking its identity across open.
+/// The writer form never creates or truncates the file. The caller owns directory admission.
+pub fn open_existing_secure_file(path: &Path, writable: bool) -> Result<File, SecretError> {
     let pre_meta = validate_secure_file(path)?;
 
     let mut options = OpenOptions::new();
-    options.read(true);
+    options.read(true).write(writable);
     #[cfg(any(
         target_os = "macos",
         all(
@@ -183,6 +181,15 @@ pub fn read_secure_file(path: &Path, max_bytes: usize) -> Result<Vec<u8>, Secret
         }
     }
 
+    Ok(file)
+}
+
+/// Reads a bounded regular file after enforcing directory, symlink, and `0600` permission checks.
+pub fn read_secure_file(path: &Path, max_bytes: usize) -> Result<Vec<u8>, SecretError> {
+    if let Some(parent) = path.parent() {
+        validate_secure_dir(parent)?;
+    }
+    let file = open_existing_secure_file(path, false)?;
     let limit = u64::try_from(max_bytes)
         .unwrap_or(u64::MAX - 1)
         .saturating_add(1);
