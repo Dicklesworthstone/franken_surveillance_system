@@ -87,6 +87,19 @@ state. An enabled screen also reports progress toward clearing a hold, finding c
 the latest refusal and the latest successful observation digest. A clear visual screen
 still requires independent source continuity for coverage.
 
+Both camera-health commands check freshness at the time of the request. A connected
+camera's observation expires once its configured `stall_timeout_ms` elapses after
+its last frame or connection start. Polling the daemon cannot extend that window.
+A stopped or disconnected camera's reported state can also expire if the supervisor
+stops updating it. The client receives the retryable `ERR-COVERAGE-UNKNOWN-001`
+until the supervisor publishes a current assessment.
+
+Site-wide live status requests that include cameras require a current assessment
+for every returned camera. A single-camera health request can still read a fresh
+camera while another has expired. On expiration, `fss query --target cameras`
+reports the responding daemon as live and the camera telemetry as `not_observable`.
+Its retained sensor and coverage records describe observations at their ledger anchors.
+
 ## Durable evidence and bounded work
 
 Coverage and liveness transitions retain a canonical receipt in the same publication

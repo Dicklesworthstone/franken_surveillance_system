@@ -147,7 +147,7 @@ impl DaemonSupervisor {
                 postcondition = Some(self.observe_control_outcome(result)?);
             }
             BoundedControlOp::ProbeDetect => {
-                let outcome = self.handle_probe_detect(cmd.target_camera_id.as_deref())?;
+                let outcome = self.handle_probe_detect(cmd.target_camera_id.as_deref(), now_ns)?;
                 postcondition = Some(self.observe_control_outcome(outcome)?);
             }
         }
@@ -500,6 +500,7 @@ impl DaemonSupervisor {
     fn handle_probe_detect(
         &mut self,
         target_camera_id: Option<&str>,
+        now_ns: i128,
     ) -> Result<ControlPostcondition, DaemonError> {
         let mut probe_batch = Vec::new();
         let targets: Vec<SensorId> = match target_camera_id {
@@ -516,7 +517,15 @@ impl DaemonSupervisor {
         for sid in &targets {
             if let Some(slot) = self.sensors.get(sid)
                 && !slot.retention_blocked
+                && matches!(slot.state, SensorState::Connecting | SensorState::Streaming)
                 && let Some(frame) = slot.ring.latest()
+                && frame.stream_generation == slot.stream_generation
+                && slot.previous_frame.as_ref().is_some_and(|(stream, seq, received)| {
+                    stream == &frame.stream_id && *seq == frame.sequence && *received == frame.host_receive_ns
+                })
+                && crate::observation_freshness::source_is_current(
+                    frame.host_receive_ns, now_ns, slot.entry.stall_timeout_ms,
+                )
                 && slot
                     .health
                     .as_ref()

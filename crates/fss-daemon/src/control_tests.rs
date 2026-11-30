@@ -413,3 +413,94 @@ fn unkeyed_reload_cannot_reuse_the_old_operation_only_approval() -> TestResult {
     assert!(handler.shared.drain_control_commands().is_empty());
     Ok(())
 }
+
+#[test]
+fn expired_camera_readings_refuse_until_a_new_observation_is_published() -> TestResult {
+    use crate::observation_freshness::ObservationFreshness;
+    let handler = handler();
+    let mut ctx = context()?;
+    let now = Instant::now();
+    let expired = ObservationFreshness::new(now, 1_000_001, Some(0), 1);
+    let fresh = ObservationFreshness::new(now, 8, Some(8), 60_000);
+    let live_row = |id: &str| CameraLiveStatus {
+        camera_id: id.to_owned(),
+        running: true,
+        fps_milli: 15_000,
+        reconnect_count: 0,
+        queue_depth: 0,
+        frames_ingested: 8,
+    };
+    let timed = |id: &str, freshness| {
+        (
+            id.to_owned(),
+            TimedCameraHealth {
+                snapshot: fss_ipc::CameraHealthSnapshot {
+                    camera_id: id.to_owned(),
+                    assessed_at_ns: 0,
+                    head_commit_sequence: 8,
+                    stream_generation: 1,
+                    transport_state: "streaming".to_owned(),
+                    screen: None,
+                },
+                freshness,
+            },
+        )
+    };
+    let snapshot = ControlStatusSnapshot {
+        head_commit_sequence: 8,
+        history_root: ContentDigest::sha256(b"history"),
+        state_root: ContentDigest::sha256(b"state"),
+        cameras: vec![live_row("sensor:front"), live_row("sensor:rear")],
+        ring: RingWatermarkStatus {
+            used_bytes: 0,
+            capacity_bytes: 100,
+            watermark_percent: 0,
+        },
+        scrub: ActiveScrubStatus::Idle,
+    };
+    let publish = |front| {
+        handler.shared.publish_camera_assessments(
+            snapshot.clone(),
+            BTreeMap::new(),
+            BTreeMap::from([timed("sensor:front", front), timed("sensor:rear", fresh)]),
+        )
+    };
+    publish(expired);
+    assert_refused(
+        handler.query_camera_health(&ctx, "sensor:front"),
+        fss_ipc::ERR_IPC_CAPABILITY_DENIED_001,
+        false,
+    );
+    ctx.granted_capabilities.push(CAP_OBSERVE_STATUS.to_owned());
+    assert_refused(
+        handler.query_camera_health(&ctx, "sensor:front"),
+        fss_core::ERR_COVERAGE_UNKNOWN_001,
+        true,
+    );
+    assert_refused(
+        handler.query_live_status(&ctx, true, true),
+        fss_core::ERR_COVERAGE_UNKNOWN_001,
+        true,
+    );
+    assert_refused(
+        handler.query_camera_health(&ctx, "sensor:unknown"),
+        ERR_DAEMON_UNKNOWN_CAMERA_001,
+        false,
+    );
+    assert!(matches!(
+        handler.query_camera_health(&ctx, "sensor:rear"),
+        IpcResponse::CameraHealth { .. }
+    ));
+    assert!(
+        matches!(handler.query_live_status(&ctx, false, true), IpcResponse::LiveStatus(row) if row.cameras.is_empty() && row.ring.is_some())
+    );
+    publish(fresh);
+    assert!(matches!(
+        handler.query_camera_health(&ctx, "sensor:front"),
+        IpcResponse::CameraHealth { .. }
+    ));
+    assert!(
+        matches!(handler.query_live_status(&ctx, true, true), IpcResponse::LiveStatus(row) if row.cameras.len() == 2)
+    );
+    Ok(())
+}

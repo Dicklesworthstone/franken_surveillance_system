@@ -571,3 +571,36 @@ fn original_probe_unavailable_is_durable_and_keyed_retries_do_not_run_detection(
     supervisor.shutdown_graceful()?;
     Ok(())
 }
+
+#[test]
+fn probe_with_a_retained_frame_refuses_after_source_timeout_before_the_next_poll() -> TestResult {
+    use fss_ipc::{ControlPostcondition, ProbeUnavailableReason};
+    let dir = TempDir::new()?;
+    let (mut supervisor, _) = start_supervisor(&dir, 4)?;
+    supervisor.step_tick(START_NS + 100_000_000)?;
+    supervisor.step_tick(START_NS + 200_000_000)?;
+    let slot = supervisor.sensors.get(&SensorId::parse("sensor:a")?).ok_or("camera")?;
+    let frame = slot.ring.latest().ok_or("expected a retained camera frame")?;
+    let stale_ns = frame.host_receive_ns + i128::from(slot.entry.stall_timeout_ms) * 1_000_000 + 1;
+    let mut client = connect(&dir.0)?;
+    let op = BoundedControlOp::ProbeDetect;
+    let target = Some("sensor:a");
+    let approval = control_op_approval_digest(SITE_ID, op, target);
+    let key = ContentDigest::sha256(b"probe before stale source poll");
+    let submit = |client: &mut IpcClient| {
+        let id = client.next_request_id();
+        client.submit_idempotent_control(id, key, op, target.map(str::to_owned), approval)
+    };
+    assert!(matches!(submit(&mut client)?, IpcResponse::ControlAccepted { .. }));
+    supervisor.process_control_commands_step(stale_ns, TimestampNs(stale_ns))?;
+    assert!(matches!(
+        submit(&mut client)?,
+        IpcResponse::ControlReplayedWithOutcome { outcome, .. }
+            if matches!(outcome.postcondition, ControlPostcondition::ProbeUnavailable {
+                reason: ProbeUnavailableReason::NoAdmissibleFrames,
+            })
+    ));
+    drop(client);
+    supervisor.shutdown_graceful()?;
+    Ok(())
+}

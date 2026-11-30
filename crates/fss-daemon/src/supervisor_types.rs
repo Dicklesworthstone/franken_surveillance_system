@@ -373,10 +373,11 @@ impl CameraSlot {
 }
 
 pub(crate) fn build_camera_health(
+    tick_start: std::time::Instant,
     head: &StorageHeadSnapshot,
     sensors: &BTreeMap<SensorId, CameraSlot>,
     now_ns: i128,
-) -> BTreeMap<String, fss_ipc::CameraHealthSnapshot> {
+) -> BTreeMap<String, crate::control::TimedCameraHealth> {
     sensors.iter().map(|(id, slot)| {
         let camera_id = id.as_str().to_owned();
         let screen = slot.health.as_ref().map(|health| {
@@ -390,14 +391,20 @@ pub(crate) fn build_camera_health(
                 observation_digest: row.observation_digest,
             }
         });
-        (camera_id.clone(), fss_ipc::CameraHealthSnapshot {
+        let progress_ns = matches!(slot.state, SensorState::Connecting | SensorState::Streaming)
+            .then_some(slot.session_progress_ns);
+        let freshness = crate::observation_freshness::ObservationFreshness::new(
+            tick_start, now_ns, progress_ns, slot.entry.stall_timeout_ms,
+        );
+        let snapshot = fss_ipc::CameraHealthSnapshot {
             camera_id,
             assessed_at_ns: now_ns,
             head_commit_sequence: head.commit_sequence,
             stream_generation: slot.stream_generation,
             transport_state: slot.state.as_str().to_owned(),
             screen,
-        })
+        };
+        (id.as_str().to_owned(), crate::control::TimedCameraHealth {snapshot, freshness})
     }).collect()
 }
 

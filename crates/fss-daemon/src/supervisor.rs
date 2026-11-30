@@ -89,6 +89,7 @@ pub struct DaemonSupervisor {
 impl DaemonSupervisor {
     /// Starts an always-on [`DaemonSupervisor`] owning the full Asupersync/canonical region tree.
     pub fn start(mut config: DaemonStartConfig) -> Result<Self, DaemonError> {
+        let tick_start = Instant::now();
         let now_ns = config.started_at_ns;
         let now = TimestampNs(now_ns);
         let root_dir = config
@@ -243,15 +244,16 @@ impl DaemonSupervisor {
             config.manifest.site_id.clone(),
             fss_ipc::deployment_root_digest(&ipc_root),
             known_cameras,
-            initial_status,
+            initial_status.clone(),
             storage.forward_writer(),
             control_journal,
         );
         shared.configure_manifest_reload(config.manifest_path.clone(), config.manifest.digest())?;
         let control = if config.enable_ipc {
             shared.publish_camera_assessments(
+                initial_status,
                 storage.camera_retention_forecasts(sensors.keys(), now),
-                build_camera_health(&head, &sensors, now_ns),
+                build_camera_health(tick_start, &head, &sensors, now_ns),
             );
             Some(ControlPlaneServer::start(
                 ipc_root,
@@ -309,6 +311,7 @@ impl DaemonSupervisor {
     }
 
     fn step_tick_inner(&mut self, now_ns: i128) -> Result<TickReport, DaemonError> {
+        let tick_start = Instant::now();
         self.tick_count = self.tick_count.saturating_add(1);
         self.last_now_ns = now_ns;
         let now = TimestampNs(now_ns);
@@ -363,13 +366,15 @@ impl DaemonSupervisor {
 
         let head = self.storage.head_snapshot()?;
         if let Some(shared) = &self.control_shared {
-            shared.publish_status(build_control_status(&head, &self.sensors, now_ns));
+            let live = build_control_status(&head, &self.sensors, now_ns);
             if self.control.is_some() {
                 shared.publish_camera_assessments(
-                    self.storage
-                        .camera_retention_forecasts(self.sensors.keys(), now),
-                    build_camera_health(&head, &self.sensors, now_ns),
+                    live,
+                    self.storage.camera_retention_forecasts(self.sensors.keys(), now),
+                    build_camera_health(tick_start, &head, &self.sensors, now_ns),
                 );
+            } else {
+                shared.publish_status(live);
             }
         }
         let telemetry = self.build_telemetry_snapshot(&head);

@@ -11,6 +11,7 @@ mod frame_rate;
 pub mod health;
 pub mod manifest;
 mod manifest_parse;
+mod observation_freshness;
 pub mod perception;
 pub mod regions;
 pub mod ring;

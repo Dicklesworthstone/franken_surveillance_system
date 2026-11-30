@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 //! `AOP-005 query --target cameras` — live `fss-daemon` telemetry over `fss-ipc` with automatic
-//! read-only MVCC/deployment fallback when the daemon is offline.
+//! read-only MVCC/deployment fallback when live camera telemetry is unavailable.
 //!
 //! Semantic plane: `"cognition"` (strictly read-only observation; grants no control authority).
 
@@ -142,9 +142,11 @@ fn run<'a>(
             }
             Err(err) => {
                 let reason = err.to_string();
-                let fp = fingerprint_offline(&snapshot, req.camera_id.as_deref(), &reason);
-                let payload = render_offline_payload(
+                let expired = err.error_id() == fss_core::ERR_COVERAGE_UNKNOWN_001;
+                let fp = fingerprint_fallback(&snapshot, req.camera_id.as_deref(), &reason);
+                let payload = render_retained_payload(
                     &snapshot,
+                    expired,
                     req.camera_id.as_deref(),
                     &reason,
                     retained_liveness,
@@ -154,16 +156,24 @@ fn run<'a>(
                     snapshot.anchor.state_root.to_text(),
                     snapshot.ledger_root.to_text(),
                 ];
-                let warnings = vec![
-                    "fss-daemon is offline; live FPS, reconnect counts, queue depths, and ring pressure are not_observable. Returned read-only retained deployment snapshot.".to_owned(),
-                ];
+                let (warning, completed) = if expired {
+                    (
+                        "fss-daemon is reachable. Camera telemetry expired. Retained liveness and coverage describe past observations.",
+                        "Read the retained deployment snapshot after the live camera observation expired.",
+                    )
+                } else {
+                    (
+                        "fss-daemon is offline; live FPS, reconnect counts, queue depths, and ring pressure are not_observable. Returned read-only retained deployment snapshot.",
+                        "fss-daemon unavailable; completed read-only MVCC/deployment fallback inspection with retained sensor liveness and coverage summary.",
+                    )
+                };
                 (
                     payload,
                     KnowledgeState::NotObservable,
-                    warnings,
+                    vec![warning.to_owned()],
                     proofs,
                     fp,
-                    "fss-daemon unavailable; completed read-only MVCC/deployment fallback inspection with retained sensor liveness and coverage summary.".to_owned(),
+                    completed.to_owned(),
                 )
             }
         };
@@ -367,8 +377,9 @@ fn render_live_payload(
     ])
 }
 
-fn render_offline_payload(
+fn render_retained_payload(
     snapshot: &DeploymentSnapshot,
+    daemon_reachable: bool,
     filter: Option<&str>,
     reason: &str,
     retained_liveness: String,
@@ -377,7 +388,7 @@ fn render_offline_payload(
     object(&[
         ("schema", string(CAMERAS_PAYLOAD_SCHEMA)),
         ("siteLineage", string(&snapshot.site_lineage)),
-        ("daemonLive", "false".to_owned()),
+        ("daemonLive", daemon_reachable.to_string()),
         ("fallbackMode", string("readonly_mvcc_deployment_snapshot")),
         ("fallbackReason", string(reason)),
         (
@@ -418,7 +429,7 @@ fn fingerprint_live(
     ContentDigest::sha256(&enc.finish())
 }
 
-fn fingerprint_offline(
+fn fingerprint_fallback(
     snapshot: &DeploymentSnapshot,
     filter: Option<&str>,
     reason: &str,
