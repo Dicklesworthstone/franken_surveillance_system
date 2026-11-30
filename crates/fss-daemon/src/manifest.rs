@@ -33,6 +33,7 @@ use fss_reference::ingest::osd_mask::{
 };
 use fss_vault::{AdapterFamily, SecretId};
 
+use crate::calibration::DetectorCalibrationProfile;
 use crate::error::DaemonError;
 use crate::manifest_parse::{
     opt_text, opt_u8, opt_u64, parse_camera_entry, parse_topology, reject_forbidden_secret_keys,
@@ -247,6 +248,8 @@ pub struct SiteManifest {
     pub detector_package_digest: Option<ContentDigest>,
     /// Optional detection score threshold override in parts per million (`1..=1_000_000`).
     pub detector_min_score_ppm: Option<u32>,
+    /// Optional exact deployment/model/privacy-bound measured score calibration.
+    pub detector_calibration: Option<DetectorCalibrationProfile>,
     /// Supervised camera entries (`1..=MAX_SENSOR_REGIONS`).
     pub cameras: Vec<CameraManifestEntry>,
     /// Site overlap, homography, and transit-corridor topology feeding `C8`.
@@ -354,6 +357,10 @@ impl SiteManifest {
             None => None,
         };
 
+        let detector_calibration = match root.get("detector_calibration") {
+            None | Some(Value::Null) => None,
+            Some(value) => Some(DetectorCalibrationProfile::from_value(value)?),
+        };
         let raw_cameras = root.get("cameras").and_then(Value::array).ok_or_else(|| {
             DaemonError::InvalidManifest {
                 detail: "manifest requires a `cameras` array".to_owned(),
@@ -382,6 +389,7 @@ impl SiteManifest {
             detector_package_path,
             detector_package_digest,
             detector_min_score_ppm,
+            detector_calibration,
             cameras,
             topology,
         };
@@ -512,6 +520,9 @@ impl SiteManifest {
 
         // Validate full C8 site topology compatibility eagerly.
         let _ = self.to_site_topology()?;
+        if let Some(calibration) = &self.detector_calibration {
+            calibration.validate_manifest(self)?;
+        }
         Ok(())
     }
 
@@ -577,6 +588,22 @@ impl SiteManifest {
     /// Computes the canonical domain-separated SHA-256 commitment under [`DAEMON_SITE_MANIFEST_DOMAIN`].
     #[must_use]
     pub fn digest(&self) -> ContentDigest {
+        let mut enc = self.encode_calibration_basis();
+        if let Some(calibration) = &self.detector_calibration {
+            enc.text("detector_calibration");
+            enc.digest(calibration.digest());
+        }
+        ContentDigest::sha256(&enc.finish())
+    }
+
+    /// Exact existing manifest commitment excluding only the optional calibration profile.
+    /// This avoids a circular profile commitment and preserves legacy manifest identities.
+    #[must_use]
+    pub fn calibration_basis_digest(&self) -> ContentDigest {
+        ContentDigest::sha256(&self.encode_calibration_basis().finish())
+    }
+
+    fn encode_calibration_basis(&self) -> CanonicalEncoder {
         let mut enc = CanonicalEncoder::new();
         enc.text("fss.canonical.v1");
         enc.text(DAEMON_SITE_MANIFEST_DOMAIN);
@@ -649,7 +676,7 @@ impl SiteManifest {
             enc.digest(pkg_digest);
             enc.u32(self.detector_min_score_ppm.unwrap_or(0));
         }
-        ContentDigest::sha256(&enc.finish())
+        enc
     }
 }
 

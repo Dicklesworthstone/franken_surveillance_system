@@ -36,6 +36,7 @@ use fss_reference::ingest::model_pool::{
 use fss_reference::ingest::privacy_mask::MaskBinding;
 use fss_reference::{KernelBackend, ReplayCx, ScalarExecCx};
 
+use crate::calibration::{DetectorCalibrationProfile, calibrated_epoch_bytes};
 use crate::error::DaemonError;
 use crate::manifest::SiteManifest;
 use crate::sensor::CameraFrame;
@@ -95,12 +96,16 @@ impl Default for PerceptionConfig {
 /// Complete deterministic output of one perception epoch tick.
 #[derive(Clone, Debug)]
 pub struct PerceptionTickOutcome {
+    /// Exact declared profile retained with this epoch, including when privacy drift disables it.
+    pub detector_calibration: Option<DetectorCalibrationProfile>,
+    /// Whether the declared deployment calibration matched the complete current privacy scope.
+    pub detector_calibration_active: bool,
     /// Canonical `C5` batch execution receipt (including `UnsampledGapLedger`).
     pub batch_receipt: BatchExecutionReceipt,
     /// Exact policy generations and masked model inputs for frames with a declared mask.
     /// Original source custody and the underlying C5 receipts remain unchanged.
     pub privacy_receipts: Vec<PerceptionPrivacyReceipt>,
-    /// Binds the C5 batch to its privacy receipts; equals the C5 batch digest when none apply.
+    /// Binds the C5 batch to privacy and declared calibration; legacy unscoped bytes are unchanged.
     pub receipt_digest: ContentDigest,
     /// Detector proposals with wholly unmasked pixel support, before cross-camera matching.
     pub visible_detection_count: u64,
@@ -122,6 +127,8 @@ pub struct PerceptionTickOutcome {
 
 /// Cognition-plane orchestrator executing `C3` + `C5` + `C8` across all supervised cameras.
 pub struct PerceptionEngine {
+    calibration_manifest: SiteManifest,
+    calibration_active: bool,
     config: PerceptionConfig,
     pool: ResidentModelPool,
     model_key: ResidentModelKey,
@@ -145,17 +152,23 @@ impl PerceptionEngine {
     /// `.fmpk` (e.g., YOLOX-Nano) is verified and pinned; otherwise the committed pure-Rust
     /// activity `.fmpk` package is pinned.
     pub fn new(manifest: &SiteManifest, config: PerceptionConfig) -> Result<Self, DaemonError> {
+        manifest.validate()?;
         let scalar_cx = ScalarExecCx::new();
         let pool = ResidentModelPool::default_bounded();
         let (model_key, rgb_detector_active) =
             resolve_resident_model(&pool, manifest, &config, &scalar_cx)?;
+        if let Some(calibration) = &manifest.detector_calibration {
+            calibration.admit(manifest, &config, pool.inspect(&model_key)?.as_ref())?;
+        }
 
         let model_engine = build_model_engine(manifest, &config)?;
-        let corroborator = build_corroborator(manifest, &config)?;
+        let corroborator = build_corroborator(manifest, &config, None)?;
         let tracking = LiveTracking::new(manifest.cameras.iter().map(|cam| cam.sensor_id.clone()))
             .map_err(tracking_error)?;
 
         Ok(Self {
+            calibration_manifest: manifest.clone(),
+            calibration_active: false,
             config,
             pool,
             model_key,
@@ -177,20 +190,75 @@ impl PerceptionEngine {
         self.rgb_detector_active
     }
 
+    /// Reports the verified recipe and deployment basis needed to author measured calibration.
+    /// This is inspection only: no camera is polled and no privacy binding is assumed.
+    pub fn detector_calibration_basis_json(&self) -> Result<String, DaemonError> {
+        let resident = self.pool.inspect(&self.model_key)?;
+        let contract =
+            resident
+                .rgb_detection_contract()
+                .ok_or_else(|| DaemonError::InvalidManifest {
+                    detail: "calibration basis requires a configured verified RGB detector"
+                        .to_owned(),
+                })?;
+        let classes = contract
+            .spec()
+            .labels
+            .iter()
+            .enumerate()
+            .map(|(index, label)| {
+                format!(
+                    "{{\"class_index\":{index},\"label\":\"{}\"}}",
+                    crate::escape_json(label)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let cameras = self
+            .calibration_manifest
+            .cameras
+            .iter()
+            .map(|camera| format!("\"{}\"", crate::escape_json(camera.sensor_id.as_str())))
+            .collect::<Vec<_>>()
+            .join(",");
+        Ok(format!(
+            "{{\"schema\":\"fss.daemon.detector_calibration_basis.v1\",\"manifest_basis_digest\":\"{}\",\"package_digest\":\"{}\",\"execution_profile_digest\":\"{}\",\"detector_contract_digest\":\"{}\",\"sentinel_interval_frames\":{},\"min_foreground_pixels_trigger\":{},\"cameras\":[{}],\"classes\":[{}],\"no_policy_binding_digest\":\"{}\"}}",
+            self.calibration_manifest.calibration_basis_digest(),
+            self.model_key.package_digest,
+            self.model_key.execution_profile_digest,
+            contract.digest(),
+            self.config.sentinel_interval_frames,
+            self.config.min_foreground_pixels_trigger,
+            cameras,
+            classes,
+            MaskBinding::NoPolicy.digest(),
+        ))
+    }
+
     /// Rebuilds the cascade, fair-share quotas, and site corroboration topology from a newly
     /// validated `SiteManifest` while retaining the already-pinned `ResidentModelPool` with
     /// zero weight reloads when the pinned detector package is unchanged (or verifying and
     /// pinning an updated manifest detector package when explicitly changed).
     pub fn reload_manifest(&mut self, manifest: &SiteManifest) -> Result<(), DaemonError> {
+        manifest.validate()?;
         let (model_key, rgb_detector_active) =
             resolve_resident_model(&self.pool, manifest, &self.config, &self.scalar_cx)?;
+        if let Some(calibration) = &manifest.detector_calibration {
+            calibration.admit(
+                manifest,
+                &self.config,
+                self.pool.inspect(&model_key)?.as_ref(),
+            )?;
+        }
         let model_engine = build_model_engine(manifest, &self.config)?;
-        let corroborator = build_corroborator(manifest, &self.config)?;
+        let corroborator = build_corroborator(manifest, &self.config, None)?;
         let tracking = self
             .tracking
             .reconfigured(manifest.cameras.iter().map(|cam| cam.sensor_id.clone()))
             .map_err(tracking_error)?;
         self.model_key = model_key;
+        self.calibration_manifest = manifest.clone();
+        self.calibration_active = false;
         self.rgb_detector_active = rgb_detector_active;
         self.model_engine = model_engine;
         self.stream_registrations = stream_registrations(manifest);
@@ -397,8 +465,20 @@ impl PerceptionEngine {
 
         let pressure = batch_receipt.pressure;
         let privacy_receipts: Vec<_> = privacy_receipts.into_values().collect();
-        let receipt_digest = privacy::batch_digest(batch_receipt.batch_digest, &privacy_receipts)?;
+        let privacy_digest = privacy::batch_digest(batch_receipt.batch_digest, &privacy_receipts)?;
+        let detector_calibration = self.calibration_manifest.detector_calibration.clone();
+        let receipt_digest = detector_calibration
+            .as_ref()
+            .map_or(privacy_digest, |profile| {
+                ContentDigest::sha256(&calibrated_epoch_bytes(
+                    privacy_digest,
+                    profile.digest(),
+                    self.calibration_active,
+                ))
+            });
         Ok(Some(PerceptionTickOutcome {
+            detector_calibration,
+            detector_calibration_active: self.calibration_active,
             batch_receipt,
             privacy_receipts,
             receipt_digest,
@@ -429,6 +509,32 @@ impl PerceptionEngine {
     #[must_use]
     pub const fn corroborator(&self) -> &LiveCorroborationEngine {
         &self.corroborator
+    }
+
+    /// Whether the admitted deployment profile currently matches native privacy authority.
+    #[must_use]
+    pub const fn detector_calibration_active(&self) -> bool {
+        self.calibration_active
+    }
+
+    fn refresh_detector_calibration(
+        &mut self,
+        bindings: &BTreeMap<SensorId, MaskBinding>,
+    ) -> Result<(), DaemonError> {
+        let profile = self.calibration_manifest.detector_calibration.as_ref();
+        let active = profile.is_some_and(|profile| profile.matches_privacy(bindings));
+        if active != self.calibration_active {
+            // A fresh window and clock model cannot borrow evidence across applicability
+            // changes. Privacy drift removes numeric authority while recording continues.
+            let corroborator = build_corroborator(
+                &self.calibration_manifest,
+                &self.config,
+                profile.filter(|_| active),
+            )?;
+            self.corroborator = corroborator;
+            self.calibration_active = active;
+        }
+        Ok(())
     }
 
     fn build_probe_engine(
@@ -610,6 +716,8 @@ impl PerceptionEngine {
 #[path = "perception/tests.rs"]
 mod tests;
 
+/// Scope camera-local tracks to the exact source and resident detector identity.
+/// Individual frame/receipt digests remain revision evidence, never continuity identity.
 fn live_incident_scope(receipt: &CascadeFrameReceipt, frame: &CameraFrame) -> ContentDigest {
     let mut enc = fss_core::CanonicalEncoder::new();
     enc.text("fss.daemon.live_incident_scope.v1");
@@ -785,6 +893,7 @@ fn build_model_engine(
 fn build_corroborator(
     manifest: &SiteManifest,
     config: &PerceptionConfig,
+    calibration: Option<&DetectorCalibrationProfile>,
 ) -> Result<LiveCorroborationEngine, DaemonError> {
     let topology = manifest.to_site_topology()?;
     let mut fusion_cfg = LiveFusionConfig::default_policy()?;
@@ -793,6 +902,11 @@ fn build_corroborator(
     }
     for (label, cal) in &config.class_calibrations {
         fusion_cfg = fusion_cfg.with_calibration(label.clone(), cal.clone());
+    }
+    if let Some(calibration) = calibration {
+        for (label, table) in calibration.tables()? {
+            fusion_cfg = fusion_cfg.with_calibration(label, table);
+        }
     }
     let live_cfg = LiveCorroborationConfig {
         clock: config.clock_config,

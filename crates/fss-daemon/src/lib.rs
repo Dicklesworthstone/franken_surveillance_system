@@ -3,6 +3,7 @@
 //!
 //! Semantic plane: `"authority"`.
 
+pub mod calibration;
 pub mod control;
 mod control_client;
 pub mod error;
@@ -25,6 +26,7 @@ mod supervisor_tick;
 mod supervisor_types;
 pub mod telemetry;
 
+pub use calibration::DetectorCalibrationProfile;
 pub use control::{
     ControlPlaneServer, ControlPlaneShared, ControlStatusSnapshot,
     DAEMON_RUNTIME_DESCRIPTOR_DOMAIN, DAEMON_RUNTIME_DESCRIPTOR_SCHEMA,

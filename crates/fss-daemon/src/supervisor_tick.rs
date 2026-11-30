@@ -565,11 +565,14 @@ impl DaemonSupervisor {
             MeaningfulDeltaClass::Hypothesis,
             DeltaPriority::Normal,
             format!(
-                "probe_detect_completed target={label} frames={} ran_ml={} detections={} decisions={}",
+                "probe_detect_completed target={label} frames={} ran_ml={} detections={} decisions={} calibration_active={} calibration_profile={}",
                 probe_batch.len(),
                 ran_ml_count,
                 total_detections,
-                outcome.decisions.len()
+                outcome.decisions.len(),
+                outcome.detector_calibration_active,
+                outcome.detector_calibration.as_ref()
+                    .map_or_else(|| "none".to_owned(), |profile| profile.digest().to_text())
             ),
         );
         Ok(ControlPostcondition::ProbeEvaluated {

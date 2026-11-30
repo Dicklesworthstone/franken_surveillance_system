@@ -1,0 +1,154 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "fss.daemon.detector_calibration.v1",
+  "title": "Exact deployment detector score calibration",
+  "description": "Measured per-class bins bound to the verified detector recipe, manifest, corpus, sampling and complete current privacy scope. Counts are declarations, not field-qualification evidence.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "manifest_basis_digest",
+    "package_digest",
+    "execution_profile_digest",
+    "detector_contract_digest",
+    "corpus_digest",
+    "sentinel_interval_frames",
+    "min_foreground_pixels_trigger",
+    "masks",
+    "classes"
+  ],
+  "properties": {
+    "schema": {
+      "const": "fss.daemon.detector_calibration.v1"
+    },
+    "manifest_basis_digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "package_digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "execution_profile_digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "detector_contract_digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "corpus_digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "sentinel_interval_frames": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 18446744073709551615
+    },
+    "min_foreground_pixels_trigger": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 18446744073709551615
+    },
+    "masks": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 64,
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "sensor_id",
+          "binding_digest",
+          "generation"
+        ],
+        "properties": {
+          "sensor_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "binding_digest": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          },
+          "generation": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 18446744073709551615
+              }
+            ]
+          }
+        }
+      }
+    },
+    "classes": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 256,
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "class_index",
+          "label",
+          "bins"
+        ],
+        "properties": {
+          "class_index": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 255
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+          },
+          "bins": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 64,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "lo_ppm",
+                "positives",
+                "negatives"
+              ],
+              "properties": {
+                "lo_ppm": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 1000000
+                },
+                "positives": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 1000000
+                },
+                "negatives": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 1000000
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "$comment": "Native admission additionally requires unique sensors/labels/class indices, all registered cameras, exact model vocabulary, first bin at zero, strictly increasing edges, positive class totals, at most 1,000,000 outcomes per class and 1,024 bins overall. Null generation must name the exact NoPolicy digest. All profiles must match the effective runtime recipe before use."
+}
+

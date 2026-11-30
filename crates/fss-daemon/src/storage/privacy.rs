@@ -20,7 +20,7 @@ use crate::error::DaemonError;
 pub(crate) const MAX_PRIVACY_READ_BYTES: u64 =
     (2 * MAX_SENSOR_REGIONS * (MAX_MASK_POLICY_BYTES + PACK_RECORD_OVERHEAD_LEN)) as u64;
 
-const MAX_PRIVACY_PROOF_OBJECTS: usize = 1 + 3 * 8_192;
+const MAX_PRIVACY_PROOF_OBJECTS: usize = 3 + 3 * 8_192;
 const MAX_PRIVACY_PROOF_BYTES: usize = 16 * 1024 * 1024;
 
 enum PerceptionRefusalKind {

@@ -127,6 +127,7 @@ pub(super) fn restart_required_field(
     let mut permitted = current.clone();
     permitted.detector_package_path = candidate.detector_package_path.clone();
     permitted.detector_package_digest = candidate.detector_package_digest;
+    permitted.detector_calibration = candidate.detector_calibration.clone();
     permitted.topology = candidate.topology.clone();
     permitted.cameras.clear();
     for camera in &candidate.cameras {
@@ -154,6 +155,7 @@ pub(super) fn restart_required_field(
 pub(super) fn perception_changed(current: &SiteManifest, candidate: &SiteManifest) -> bool {
     current.detector_package_path != candidate.detector_package_path
         || current.detector_package_digest != candidate.detector_package_digest
+        || current.detector_calibration != candidate.detector_calibration
         || current.detector_min_score_ppm != candidate.detector_min_score_ppm
         || current.topology != candidate.topology
         || current.cameras.len() != candidate.cameras.len()

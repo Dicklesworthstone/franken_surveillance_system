@@ -35,6 +35,7 @@ fn main() -> ExitCode {
         "retention-forecast" => retention_forecast_cmd(&args[1..]),
         "stop" => stop_cmd(&args[1..]),
         "control-history" => control_history_cmd(&args[1..]),
+        "calibration-basis" => calibration_basis_cmd(&args[1..]),
         other => {
             eprintln!("ERR-DAEMON-MANIFEST-INVALID-001: unknown subcommand `{other}`");
             ExitCode::from(2)
@@ -49,6 +50,53 @@ const FORBIDDEN_ARGV_SECRET_FLAGS: &[&str] = &[
     "--token",
     "--api-key",
 ];
+
+fn calibration_basis_cmd(args: &[String]) -> ExitCode {
+    let mut path = None;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--manifest" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return fail_json(
+                        true,
+                        "ERR-DAEMON-MANIFEST-INVALID-001",
+                        "missing --manifest value",
+                    );
+                };
+                path = Some(PathBuf::from(value));
+            }
+            "--json" => {}
+            _ => {
+                return fail_json(
+                    true,
+                    "ERR-DAEMON-MANIFEST-INVALID-001",
+                    "unknown calibration-basis option",
+                );
+            }
+        }
+        index += 1;
+    }
+    let Some(path) = path else {
+        return fail_json(
+            true,
+            "ERR-DAEMON-MANIFEST-INVALID-001",
+            "--manifest is required",
+        );
+    };
+    let result = SiteManifest::from_file(&path).and_then(|manifest| {
+        fss_daemon::PerceptionEngine::new(&manifest, fss_daemon::PerceptionConfig::default())?
+            .detector_calibration_basis_json()
+    });
+    match result {
+        Ok(basis) => {
+            println!("{basis}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => fail_json(true, error.error_id(), &error.to_string()),
+    }
+}
 
 fn run_cmd(args: &[String]) -> ExitCode {
     let mut manifest_path: Option<PathBuf> = None;
@@ -438,5 +486,5 @@ fn fail_json(json: bool, error_id: &str, message: &str) -> ExitCode {
 }
 
 const fn help_text() -> &'static str {
-    "fss-daemon — Always-on Asupersync-owned multi-camera supervisor\n\nUSAGE:\n  fss-daemon run --manifest <site.json> [--root <deploy>] [--once-ticks <N>] [--tick-ms <N>] [--sensor-health conservative-v1] [--json]\n  fss-daemon status --root <deploy> [--site-id <id>] [--json]\n  fss-daemon retention-forecast <camera-id> --root <deploy> [--site-id <id>] [--json]\n  fss-daemon stop --root <deploy> [--site-id <id>] [--json]\n  fss-daemon control-history --root <deploy> --site-id <id> [--json]  (daemon stopped)\n  fss-daemon version\n  fss-daemon help"
+    "fss-daemon — Always-on Asupersync-owned multi-camera supervisor\n\nUSAGE:\n  fss-daemon run --manifest <site.json> [--root <deploy>] [--once-ticks <N>] [--tick-ms <N>] [--sensor-health conservative-v1] [--json]\n  fss-daemon status --root <deploy> [--site-id <id>] [--json]\n  fss-daemon retention-forecast <camera-id> --root <deploy> [--site-id <id>] [--json]\n  fss-daemon stop --root <deploy> [--site-id <id>] [--json]\n  fss-daemon control-history --root <deploy> --site-id <id> [--json]  (daemon stopped)\n  fss-daemon calibration-basis --manifest <site.json> [--json]\n  fss-daemon version\n  fss-daemon help"
 }

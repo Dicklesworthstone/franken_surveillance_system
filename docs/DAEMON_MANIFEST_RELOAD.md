@@ -29,14 +29,19 @@ refused as a whole.
 
 ## Supported live changes
 
-The daemon can apply detector package path/digest, topology, OSD ignore
+The daemon can apply detector package path/digest, measured detector calibration, topology, OSD ignore
 rectangles, priority, zone memberships, failure domains, reconnect bounds, stall
 timeout, and GOP frame count. A detector package requires its exact digest and
-successful local loading before activation.
+successful local loading before activation. A calibration profile must match the
+exact manifest basis and loaded detector recipe before replacement; activation
+then requires a fresh complete native privacy snapshot. See
+[measured detector calibration](DAEMON_DETECTOR_CALIBRATION.md).
 
 An identical manifest emits `manifest_reload_unchanged` without rebuilding the
 perception pipeline. Timing or GOP changes preserve accumulated clock and
-perception state. Changing reconnect bounds rebuilds only the affected camera's
+perception state when no calibration profile must be reissued for the changed
+manifest basis. Reissuing a profile rebuilds perception without borrowing old
+observations. Changing reconnect bounds rebuilds only the affected camera's
 backoff; an already scheduled reconnect is rescheduled within the new bounds.
 
 Every reload outcome includes the queued operation ID. A

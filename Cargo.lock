@@ -603,6 +603,7 @@ dependencies = [
  "fss-fusion",
  "fss-ipc",
  "fss-ledger",
+ "fss-model-ir",
  "fss-object",
  "fss-pack",
  "fss-packet",
@@ -610,6 +611,7 @@ dependencies = [
  "fss-publication",
  "fss-reference",
  "fss-runtime",
+ "fss-tensor",
  "fss-vault",
 ]
 

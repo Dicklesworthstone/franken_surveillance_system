@@ -12,6 +12,7 @@ use fss_reference::ingest::privacy_mask::{
 };
 
 use super::{PerceptionEngine, PerceptionTickOutcome, tracking_error};
+use crate::calibration::calibrated_epoch_bytes;
 use crate::{CameraFrame, DaemonError};
 
 /// Canonical frame derivative proof, including the exact retained policy generation.
@@ -98,27 +99,51 @@ impl PerceptionPrivacyReceipt {
 
 impl PerceptionTickOutcome {
     /// Canonical epoch proof to retain alongside events or an explicit operator probe.
-    /// No-policy epochs keep their existing C5 receipt bytes and return None.
+    /// No-policy epochs return None; an optional calibration wrapper is verified separately.
     pub fn privacy_receipt_bytes(&self) -> Result<Option<Vec<u8>>, DaemonError> {
         let bytes = epoch_bytes(self.batch_receipt.batch_digest, &self.privacy_receipts)?;
-        let expected = bytes
+        let base = bytes
             .as_ref()
             .map_or(self.batch_receipt.batch_digest, |bytes| {
                 ContentDigest::sha256(bytes)
             });
+        let expected = match &self.detector_calibration {
+            Some(profile) => ContentDigest::sha256(&calibrated_epoch_bytes(
+                base,
+                profile.digest(),
+                self.detector_calibration_active,
+            )),
+            None if !self.detector_calibration_active => base,
+            None => return Err(PrivacyMaskError::InvalidRecord.into()),
+        };
         if expected != self.receipt_digest {
             return Err(PrivacyMaskError::InvalidRecord.into());
         }
         Ok(bytes)
     }
 
-    /// Content-addressed metadata required to resolve the privacy identities in emitted
-    /// events: the epoch proof, each frame proof, and its model/cascade lineage objects.
-    /// Sorted and deduplicated by digest; no-policy epochs return an empty collection.
+    /// Content-addressed metadata required to resolve emitted privacy and calibration
+    /// identities: epoch/frame proofs, model/cascade lineage, and the declared profile.
+    /// Sorted and deduplicated by digest. Legacy no-policy epochs retain no extra objects.
     pub fn retained_privacy_objects(&self) -> Result<Vec<(ContentDigest, Vec<u8>)>, DaemonError> {
-        let Some(epoch) = self.privacy_receipt_bytes()? else {
-            return Ok(Vec::new());
+        let epoch = self.privacy_receipt_bytes()?;
+        let mut objects = BTreeMap::new();
+        let base = epoch
+            .as_ref()
+            .map_or(self.batch_receipt.batch_digest, |bytes| {
+                ContentDigest::sha256(bytes)
+            });
+        if let Some(profile) = &self.detector_calibration {
+            objects.insert(profile.digest(), profile.to_bytes());
+            objects.insert(
+                self.receipt_digest,
+                calibrated_epoch_bytes(base, profile.digest(), self.detector_calibration_active),
+            );
+        }
+        let Some(epoch) = epoch else {
+            return Ok(objects.into_iter().collect());
         };
+        objects.insert(base, epoch);
         if self.batch_receipt.frames.len() > MAX_PRIVACY_FRAMES_PER_EPOCH {
             return Err(PrivacyMaskError::InvalidRecord.into());
         }
@@ -131,7 +156,6 @@ impl PerceptionTickOutcome {
                 return Err(PrivacyMaskError::InvalidRecord.into());
             }
         }
-        let mut objects = BTreeMap::from([(self.receipt_digest, epoch)]);
         for privacy in &self.privacy_receipts {
             objects.insert(privacy.receipt_digest, privacy.to_bytes()?);
             let receipt = frames
@@ -228,15 +252,18 @@ impl PerceptionEngine {
                 .cascade_mut()
                 .register_stream(registration)?;
         }
+        self.refresh_detector_calibration(bindings)?;
         self.privacy_bindings = bindings.clone();
         Ok(())
     }
 
     /// Fails closed after a resolver or publication revalidation refusal. No later frame
     /// can reuse the invalidated authority, motion reference, or matching window.
-    /// Clock evidence is independent of pixel privacy and retains its conservative anomalies.
+    /// Clock evidence is retained when calibration applicability is unchanged. An applicability
+    /// change starts fresh conservative clock models along with the new matching scope.
     pub fn invalidate_privacy(&mut self) -> Result<(), DaemonError> {
         self.privacy_bindings.clear();
+        self.refresh_detector_calibration(&BTreeMap::new())?;
         for registration in &self.stream_registrations {
             self.corroborator
                 .invalidate_observations(registration.sensor_id.as_str())?;

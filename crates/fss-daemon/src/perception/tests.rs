@@ -436,6 +436,10 @@ fn canonical_long_stream_ids_reach_the_live_observation_window() -> TestResult {
 #[path = "privacy_tests.rs"]
 mod privacy_tests;
 
+#[path = "calibration_fixture.rs"]
+mod calibration_fixture;
+#[path = "calibration_tests.rs"]
+mod calibration_tests;
 
 #[test]
 fn tracked_frame_updates_keep_one_incident_until_source_or_model_changes() -> TestResult {

@@ -36,3 +36,5 @@ asupersync = { version = "=0.5.0", default-features = false }
 [dev-dependencies]
 fss-core = { path = "../fss-core", features = ["test-support"] }
 fss-codec-jpeg-encode = { path = "../fss-codec-jpeg-encode" }
+fss-model-ir = { path = "../fss-model-ir" }
+fss-tensor = { path = "../fss-tensor" }
