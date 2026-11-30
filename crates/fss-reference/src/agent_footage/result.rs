@@ -1,23 +1,80 @@
 #![forbid(unsafe_code)]
 //! Native query plan, exact continuation owner and epistemic projection.
 
+use std::collections::BTreeSet;
 use std::ops::RangeInclusive;
 
 use super::*;
 use crate::agent_follow::snapshot_anchor_token;
-use crate::agent_orient::DeploymentSnapshot;
+use crate::agent_orient::{DeploymentSnapshot, RetainedEvent};
 use fss_core::{
     AgentQueryPlan, AgentView, BudgetQuantitiesSpec, BudgetVector, ContinuationCursor,
     ContinuationEntry, ContinuationPage, ContinuationScope, ContinuationStream,
     ContinuationStreamPublishParams, EnvelopeCoverage, EnvelopeEpistemic, EnvelopeProposition,
-    KnowledgeState, MissionId, QueryCompletenessRequested, QueryInterpretation, QueryReadReceipt,
+    EventId, EventKind, EventState, EvidenceEdgeRelation, KnowledgeState, MissionId, QueryCompletenessRequested, QueryInterpretation, QueryReadReceipt,
     SessionId, TimestampNs, admit_query_read, reference_contract_basis,
 };
+
+/// Maximum explicit current-revision evidence links returned for one capsule page.
+pub(super) const MAX_ANALYSIS_LINKS: usize = 64;
+
+/// A committed event evidence edge that explicitly names a capsule on this page.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct AnalysisLink {
+    capsule: ContentDigest,
+    event_id: EventId,
+    revision: u64,
+    state: EventState,
+    kind: EventKind,
+    event_root: ContentDigest,
+    revision_digest: ContentDigest,
+    edge_index: usize,
+    evidence: ContentDigest,
+    relation: EvidenceEdgeRelation,
+}
+
+fn page_analysis(
+    events: &[RetainedEvent],
+    rows: &[FootageQueryRow],
+) -> Result<Vec<AnalysisLink>, FootageQueryError> {
+    let capsules: BTreeSet<_> = rows.iter().map(|row| row.capsule_digest).collect();
+    let mut links = Vec::new();
+    if capsules.is_empty() {
+        return Ok(links);
+    }
+    // Snapshot events are ordered by event ID. Preserve canonical evidence-edge order
+    // within each latest revision, including contradicting and derived-from relations.
+    for retained in events {
+        let event = &retained.event;
+        for (edge_index, edge) in event.evidence.iter().enumerate() {
+            let Some(capsule) = edge.capsule_digest.filter(|digest| capsules.contains(digest)) else {
+                continue;
+            };
+            if links.len() == MAX_ANALYSIS_LINKS {
+                return Err(FootageQueryError::OverBudget);
+            }
+            links.push(AnalysisLink {
+                capsule,
+                event_id: event.event_id.clone(),
+                revision: event.revision,
+                state: event.state,
+                kind: event.kind,
+                event_root: retained.event_root,
+                revision_digest: retained.revision_digest,
+                edge_index,
+                evidence: edge.digest,
+                relation: edge.relation,
+            });
+        }
+    }
+    Ok(links)
+}
 
 /// One exact verified page with the native read receipt and complete-index selection witness.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeploymentFootageQuery {
     filter: FootageQueryFilter,
+    analysis: Vec<AnalysisLink>,
     /// Full verified metadata snapshot at the query's committed head.
     pub snapshot: DeploymentSnapshot,
     /// Native AOP-005 compiled metadata query plan.
@@ -99,6 +156,30 @@ impl DeploymentFootageQuery {
                     evidence: vec![self.selection_witness.to_text()],
                 });
             }
+        }
+        propositions.push(EnvelopeProposition {
+            id: "claim:footage:analysis-index".to_owned(),
+            statement: format!(
+                "{} evidence edges in the latest committed event revisions explicitly name a capsule on this page. Other forms of analysis and older revisions are outside this lookup. An unlinked capsule may still have been analyzed.",
+                self.analysis.len()
+            ),
+            state: KnowledgeState::Known,
+            provenance: "derived".to_owned(),
+            evidence: vec![self.decision_digest.to_text()],
+        });
+        for link in &self.analysis {
+            propositions.push(EnvelopeProposition {
+                id: format!("claim:footage:analysis:{}:{}", hex(link.revision_digest), link.edge_index),
+                statement: format!(
+                    "Recorded event evidence link: capsule_digest={}, event_id={}, revision={}, event_root={}, revision_digest={}, kind={}, state={}, evidence_digest={}, relation={}. The event classification is the retained hypothesis.",
+                    link.capsule, link.event_id.as_str(), link.revision, link.event_root,
+                    link.revision_digest, link.kind.as_str(), link.state.as_str(), link.evidence,
+                    link.relation.as_str(),
+                ),
+                state: KnowledgeState::Known,
+                provenance: "derived".to_owned(),
+                evidence: vec![link.capsule.to_text(), link.revision_digest.to_text(), link.evidence.to_text()],
+            });
         }
         for row in &self.rows {
             let c = &row.capsule;
@@ -207,9 +288,8 @@ pub(super) fn compile(
     };
     let basis = reference_contract_basis();
     let mut e = CanonicalEncoder::new();
-    // A broader adapter domain must never reinterpret a cursor issued for the file-only v1
-    // query. Row v2 also binds the exact declared adapter, generation and origin identity.
-    e.text("fss.agent_footage.scope.v2");
+    // Earlier cursors did not bind the current event evidence returned alongside each page.
+    e.text("fss.agent_footage.scope.v3");
     basis.encode_canonical(&mut e);
     e.text(&anchor_token);
     request.principal.encode_canonical(&mut e);
@@ -272,7 +352,7 @@ pub(super) fn compile(
         snapshot.anchor.clone(),
         request.filter.description(),
         targets,
-        vec!["sensor_capsule".to_owned()],
+        vec!["sensor_capsule".to_owned(), "event_revision".to_owned()],
         vec![crate::agent_query::CAPABILITY_QUERY.to_owned()],
         vec!["metadata_only".to_owned()],
         QueryCompletenessRequested::Bounded,
@@ -341,13 +421,20 @@ pub(super) fn compile(
     e.digest(cursor.cursor_digest);
     let request_digest = ContentDigest::sha256(&e.finish());
     let mut e = CanonicalEncoder::new();
-    e.text("fss.agent_footage.decision.v1");
+    let analysis = page_analysis(&snapshot.events, &rows)?;
+    e.text("fss.agent_footage.decision.v2");
     e.digest(request_digest);
     e.digest(selection_witness);
     e.digest(admission.receipt_digest());
     e.u64(rows.len() as u64);
     for row in &rows {
         e.digest(row.row_digest());
+    }
+    e.u64(analysis.len() as u64);
+    for link in &analysis {
+        e.digest(link.event_root);
+        e.digest(link.revision_digest);
+        e.u64(link.edge_index as u64);
     }
     e.bool(page.next_cursor.is_some());
     if let Some(next) = &page.next_cursor {
@@ -356,6 +443,7 @@ pub(super) fn compile(
     let decision_digest = ContentDigest::sha256(&e.finish());
     Ok(DeploymentFootageQuery {
         filter: request.filter.clone(),
+        analysis,
         snapshot,
         plan,
         admission,

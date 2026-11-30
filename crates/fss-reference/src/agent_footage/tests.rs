@@ -164,6 +164,89 @@ fn paged_read_is_deterministic_exact_and_never_writes_or_claims_payload_availabi
 }
 
 #[test]
+fn footage_pages_link_only_explicit_capsule_edges_from_committed_analysis() -> TestResult {
+    use fss_core::{
+        DecisionPath, EventEvidence, EventHypothesis, EventId, EventKind, EventState, EvidenceClass,
+        EvidenceEdgeRelation, ProbabilityInterval,
+    };
+
+    let (root, _) = fixture("analysis-links")?;
+    let mut req = request()?;
+    req.max_entries = 1;
+    let first = query(&root, &req)?;
+    let row = &first.rows[0];
+    let edge = EventEvidence {
+        digest: ContentDigest::sha256(b"analysis-evidence"),
+        class: EvidenceClass::Derived,
+        failure_domain: "sensor:footage-camera".to_owned(),
+        supports: false,
+        relation: EvidenceEdgeRelation::Contradicts,
+        capsule_digest: Some(row.capsule_digest),
+        identity_digest: None,
+    };
+    let event = EventHypothesis {
+        schema: EventHypothesis::SCHEMA.to_owned(),
+        event_id: EventId::parse("event:footage:analysis")?,
+        revision: 1,
+        supersedes: None,
+        state: EventState::Hypothesized,
+        kind: EventKind::UnknownPresence,
+        interval: row.capsule.capture,
+        uncertainty_reason: None,
+        zone_ids: Vec::new(),
+        track_ids: Vec::new(),
+        probability: ProbabilityInterval::new(0.0, 1.0)?,
+        evidence: vec![
+            edge.clone(),
+            // An equal generic digest, with no typed capsule reference, is insufficient.
+            EventEvidence {
+                digest: row.capsule_digest,
+                capsule_digest: None,
+                ..edge
+            },
+        ],
+        model_receipts: Vec::new(),
+        decision_path: DecisionPath {
+            policy_generation: ContentDigest::sha256(b"policy"),
+            fingerprint: ContentDigest::sha256(b"hold"),
+            abstained: true,
+            abstention_reason: Some("fixture hypothesis".to_owned()),
+        },
+    };
+    let context = cx(&root)?;
+    let mut deployment = ReferenceDeployment::open(&root, SITE, &context)?;
+    deployment.publish_event(
+        &crate::ReferencePolicyDecision { event, action: crate::ReferencePolicyAction::Hold },
+        &context,
+    )?;
+    drop(deployment);
+    let result = query(&root, &req)?;
+    let epistemic = result.epistemic();
+    let links: Vec<_> = epistemic.propositions.iter()
+        .filter(|p| p.id.starts_with("claim:footage:analysis:")).collect();
+    assert_eq!(links.len(), 1);
+    assert!(links[0].statement.contains("event_id=event:footage:analysis"));
+    assert!(links[0].statement.contains("relation=contradicts"));
+    assert!(links[0].evidence.contains(&row.capsule_digest.to_text()));
+    req.continuation = Some(result.page.next_cursor.as_ref().ok_or("second page")?.token().to_owned());
+    assert!(!query(&root, &req)?.epistemic().propositions.iter()
+        .any(|p| p.id.starts_with("claim:footage:analysis:")));
+
+    // Refuse rather than discard excess evidence edges, even for a single capsule.
+    let retained = result.snapshot.events.first().ok_or("retained event")?.clone();
+    let mut crowded = retained;
+    crowded.event.evidence = vec![crowded.event.evidence[0].clone(); super::result::MAX_ANALYSIS_LINKS + 1];
+    let mut snapshot = result.snapshot.clone();
+    snapshot.events = vec![crowded];
+    req.continuation = None;
+    assert!(matches!(
+        super::result::compile(snapshot, &req, &FootageQueryLimits::default(), result.rows, 0),
+        Err(FootageQueryError::OverBudget)
+    ));
+    Ok(())
+}
+
+#[test]
 fn row_identity_binds_adapter_generation_and_declared_origin_without_source_reads() -> TestResult {
     let (root, _) = fixture("adapter-identity")?;
     let result = query(&root, &request()?)?;
