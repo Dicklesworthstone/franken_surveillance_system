@@ -9,7 +9,7 @@
 71c2eb1a55ece8d6003118973f6bd106e2862372a52b9d8792c883e027a2058b  crates/fss-cli/src/bin/fss-event/health_optical.rs
 01cc4f926a05f89f2acd76ed24246de664e8940586815afe729125c9f53556f1  crates/fss-cli/src/bin/fss_mcp/control.rs
 64996647a8e6141832f440fd9a94c943539c2e94847327a3af4bbcec95cda24a  crates/fss-cli/src/bin/fss_mcp/ops.rs
-45e53597004727b9daf7223d49f2825d58acfeb4b60844198e34d5ca736a22e6  crates/fss-cli/src/envelope_dispatch.rs
+a08b38725af41dcc3581180d99728afc24e17fba342a1dda96e11680c832f7cc  crates/fss-cli/src/envelope_dispatch.rs
 49e2c56b4de838e2bd4c05cd8956e018b805673b953942fc83e517cdc5075042  crates/fss-cli/src/follow_cmd.rs
 b252e87e922bde1d4a9b2d30b2a01b782279825b6f594c37ccc0ce1fc02ea214  crates/fss-cli/src/footage_query_cmd.rs
 dc52ba4181d3e5409bbb20e4bf0394110d23163459d53b9e87926bb793e3f918  crates/fss-cli/src/fss_cmd.rs

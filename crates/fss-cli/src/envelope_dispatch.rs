@@ -78,7 +78,6 @@ use fss_reference::deployment_session::{
 use crate::agent_json::{self, array, object, optional_string, string, strings};
 use crate::claim_cmd::ClaimArgs;
 use crate::crosswalk::lookup_by_operation_id;
-use crate::diagnostic::escape_json_str;
 use crate::effect_cmd::EffectCommand;
 use crate::error::{ERR_CLI_READ_CANCELLED, ExitIdentity};
 use crate::feedback_cmd::parse_feedback_args;
@@ -961,7 +960,7 @@ pub fn dispatch_envelope_json_with_control(
     if let Some(ref pinned_anchor) = validated.input_anchor {
         match read_deployment(&authority.root, &OrientLimits::default()) {
             Ok(snapshot) => {
-                if let Err(err) = refuse_stale_anchor(pinned_anchor, &snapshot.anchor) {
+                if refuse_stale_anchor(pinned_anchor, &snapshot.anchor).is_err() {
                     return build_refusal_outcome(
                         authority,
                         RefusalSpec {
@@ -982,7 +981,7 @@ pub fn dispatch_envelope_json_with_control(
                             recovery_class: "rebase_required",
                             safe_retry: ResponseSafeRetry::YesAfterRefresh,
                             resnapshot_required: true,
-                            detail: sanitize_and_truncate(&err.to_string(), 320),
+                            detail: "Pinned inputAnchor is stale for the current deployment head.".to_owned(),
                             remediation: "Orient on the current deployment head and rebuild the request against the fresh anchor.".to_owned(),
                             request_payload_schema: validated.payload_schema,
                             request_digest: validated.request_digest,
@@ -991,7 +990,7 @@ pub fn dispatch_envelope_json_with_control(
                     );
                 }
             }
-            Err(err) => {
+            Err(_) => {
                 return build_refusal_outcome(
                     authority,
                     RefusalSpec {
@@ -1006,10 +1005,8 @@ pub fn dispatch_envelope_json_with_control(
                         recovery_class: "refresh_and_retry",
                         safe_retry: ResponseSafeRetry::YesAfterRefresh,
                         resnapshot_required: true,
-                        detail: format!(
-                            "Could not verify pinned inputAnchor against deployment head: {}",
-                            sanitize_and_truncate(&err.to_string(), 240)
-                        ),
+                        detail: "Could not verify pinned inputAnchor against deployment head."
+                            .to_owned(),
                         remediation:
                             "Inspect deployment health with AOP-014 doctor before retrying."
                                 .to_owned(),
@@ -1413,7 +1410,7 @@ fn validate_response_envelope_for_target(
 
     if schema != AgentResponseEnvelope::SCHEMA {
         return Err(format!(
-            "unexpected response schema `{schema}`; expected {}",
+            "unexpected response schema. Expected {}",
             AgentResponseEnvelope::SCHEMA
         ));
     }
@@ -1424,7 +1421,7 @@ fn validate_response_envelope_for_target(
         .ok_or_else(|| "response envelope missing `operationId`".to_owned())?;
     if op_id != operation.id() {
         return Err(format!(
-            "response operationId `{op_id}` != requested `{}`",
+            "response operationId must match requested `{}`",
             operation.id()
         ));
     }
@@ -1434,10 +1431,7 @@ fn validate_response_envelope_for_target(
         .and_then(Value::text)
         .ok_or_else(|| "response envelope missing `principalId`".to_owned())?;
     if principal_id != expected_principal.as_str() {
-        return Err(format!(
-            "response principalId `{principal_id}` != authenticated `{}`",
-            expected_principal.as_str()
-        ));
+        return Err("response principalId differs from the authenticated principal".to_owned());
     }
 
     if root.get("contractBasis").and_then(Value::object).is_none() {
@@ -1449,9 +1443,7 @@ fn validate_response_envelope_for_target(
         .and_then(Value::text)
         .ok_or_else(|| "response envelope missing `effectiveViewId`".to_owned())?;
     if AgentView::from_id(effective_view).is_err() {
-        return Err(format!(
-            "response envelope has unregistered `effectiveViewId` `{effective_view}`"
-        ));
+        return Err("response envelope has unregistered `effectiveViewId`".to_owned());
     }
 
     let epistemic_state = root
@@ -1470,9 +1462,7 @@ fn validate_response_envelope_for_target(
             | "indeterminate"
             | "not_applicable"
     ) {
-        return Err(format!(
-            "response envelope has invalid `epistemicState` `{epistemic_state}`"
-        ));
+        return Err("response envelope has invalid `epistemicState`".to_owned());
     }
 
     let completeness = root
@@ -1489,9 +1479,7 @@ fn validate_response_envelope_for_target(
             | "unauthorized"
             | "stale"
     ) {
-        return Err(format!(
-            "response envelope has invalid `completeness` `{completeness}`"
-        ));
+        return Err("response envelope has invalid `completeness`".to_owned());
     }
 
     let recovery_class = root
@@ -1509,9 +1497,7 @@ fn validate_response_envelope_for_target(
             | "operator_action_required"
             | "resume_from_continuation"
     ) {
-        return Err(format!(
-            "response envelope has invalid `recoveryClass` `{recovery_class}`"
-        ));
+        return Err("response envelope has invalid `recoveryClass`".to_owned());
     }
 
     let safe_retry = root
@@ -1522,9 +1508,7 @@ fn validate_response_envelope_for_target(
         safe_retry,
         "yes_same_request" | "yes_after_refresh" | "yes_after_reconcile" | "no" | "not_applicable"
     ) {
-        return Err(format!(
-            "response envelope has invalid `safeRetry` `{safe_retry}`"
-        ));
+        return Err("response envelope has invalid `safeRetry`".to_owned());
     }
 
     if root
@@ -1574,7 +1558,7 @@ fn validate_response_envelope_for_target(
     if let Some(ops_schema) = expected_ops_subtarget_schema {
         if payload_schema != ops_schema {
             return Err(format!(
-                "operational sub-target response payloadSchema `{payload_schema}` != expected `{ops_schema}`"
+                "operational sub-target response payloadSchema must be `{ops_schema}`"
             ));
         }
     } else {
@@ -1583,7 +1567,7 @@ fn validate_response_envelope_for_target(
             .ok_or_else(|| "operation has no response allowlist under active basis".to_owned())?;
         if !allowlist.contains(&payload_schema) {
             return Err(format!(
-                "response payloadSchema `{payload_schema}` is not in {} allowlist {allowlist:?}",
+                "response payloadSchema is not in {} allowlist {allowlist:?}",
                 operation.id()
             ));
         }
@@ -1597,17 +1581,15 @@ fn validate_response_envelope_for_target(
         outcome,
         "ok" | "error" | "cancelled" | "panicked" | "partial" | "indeterminate" | "refused"
     ) {
-        return Err(format!(
-            "response envelope has invalid `outcome` `{outcome}`"
-        ));
+        return Err("response envelope has invalid `outcome`".to_owned());
     }
     let error_id = match root.get("errorId") {
         None | Some(Value::Null) => None,
         Some(Value::Text(s)) => {
             if !is_valid_error_id(s) {
-                return Err(format!(
-                    "response envelope `errorId` `{s}` does not match ^ERR-[A-Z0-9-]+-[0-9]{{3}}$"
-                ));
+                return Err(
+                    "response envelope `errorId` must match ^ERR-[A-Z0-9-]+-[0-9]{3}$".to_owned(),
+                );
             }
             Some(s.clone())
         }
@@ -1715,12 +1697,8 @@ fn parse_and_validate_request(
         .and_then(Value::text)
         .and_then(|id| AgentOperation::from_id(id).ok())
         .unwrap_or(AgentOperation::Doctor);
-    let schema_hint = root
-        .get("payloadSchema")
-        .and_then(Value::text)
-        .filter(|s| !s.is_empty() && s.len() <= 256)
-        .unwrap_or_else(|| op_hint.request_payload_schema())
-        .to_owned();
+    // A refusal receipt can outlive the request. Only registry-owned schema names belong in it.
+    let schema_hint = op_hint.request_payload_schema().to_owned();
 
     // Enforce additionalProperties: false and presence of every required field.
     for key in root.keys() {
@@ -1729,7 +1707,7 @@ fn parse_and_validate_request(
                 op_hint,
                 req_id_hint,
                 schema_hint,
-                format!("Unexpected top-level AgentRequestEnvelope field `{key}`."),
+                "Unexpected top-level AgentRequestEnvelope field.".to_owned(),
                 "Remove unrecognized fields; schemas/agent_request_envelope.v1.json sets additionalProperties=false.",
             ));
         }
@@ -1761,7 +1739,7 @@ fn parse_and_validate_request(
             req_id_hint,
             schema_hint,
             format!(
-                "Unsupported request envelope schema `{schema}`; expected `{}`.",
+                "Unsupported request envelope schema. Expected `{}`.",
                 AgentRequestEnvelope::SCHEMA
             ),
             "Use `fss.agent_request_envelope.v1`.",
@@ -1801,7 +1779,7 @@ fn parse_and_validate_request(
             AgentOperation::Doctor,
             request_id.clone(),
             schema_hint.clone(),
-            format!("Unregistered operationId `{operation_id_raw}`."),
+            "Unregistered operationId.".to_owned(),
             "Address only registered AOP-001..AOP-014 operations from architecture/agent_operations.json.",
         )
     })?;
@@ -1883,7 +1861,7 @@ fn parse_and_validate_request(
             operation,
             request_id.clone(),
             schema_hint.clone(),
-            format!("Unregistered viewId `{view_id_raw}`."),
+            "Unregistered viewId.".to_owned(),
             "Supply a registered AVIEW-001..AVIEW-008 identifier from architecture/agent_views.json.",
         )
     })?;
@@ -1906,9 +1884,9 @@ fn parse_and_validate_request(
         return Err(proto_err(
             operation,
             request_id,
-            payload_schema.clone(),
+            schema_hint,
             format!(
-                "Operation {} ({}) requires payloadSchema `{}`, got `{payload_schema}`.",
+                "Operation {} ({}) requires payloadSchema `{}`.",
                 operation.id(),
                 operation.name(),
                 operation.request_payload_schema()
@@ -1952,11 +1930,7 @@ fn parse_and_validate_request(
             recovery_class: "operator_action_required",
             safe_retry: ResponseSafeRetry::No,
             resnapshot_required: false,
-            detail: format!(
-                "Request principalId `{}` does not match authenticated launcher principal `{}`.",
-                principal_id.as_str(),
-                authority.principal.as_str()
-            ),
+            detail: "Request principalId does not match the authenticated launcher principal.".to_owned(),
             remediation: "Authenticate as the target principal; request envelopes cannot impersonate another principal.".to_owned(),
             request_payload_schema: payload_schema,
             request_digest: raw_digest,
@@ -2193,9 +2167,7 @@ fn parse_and_validate_request(
                 recovery_class: "operator_action_required",
                 safe_retry: ResponseSafeRetry::No,
                 resnapshot_required: false,
-                detail: format!(
-                    "Requested capability `{req_cap}` exceeds launcher-granted authority."
-                ),
+                detail: "A requested capability exceeds launcher-granted authority.".to_owned(),
                 remediation: "Request only capabilities granted to this principal, or obtain operator authorization.".to_owned(),
                 request_payload_schema: payload_schema,
                 request_digest: raw_digest,
@@ -2616,7 +2588,7 @@ fn basis_error_to_refusal(
             ResponseSafeRetry::No
         },
         resnapshot_required: is_stale,
-        detail: sanitize_and_truncate(&err.to_string(), 320),
+        detail: format!("Request failed contract validation ({}).", err.error_id()),
         remediation,
         request_payload_schema: payload_schema,
         request_digest,
@@ -2741,7 +2713,9 @@ fn compile_operation_payload(
                 argv.push(format!("--budget-tokens={n}").into());
             }
             argv.push(principal_flag());
-            parse_fss_args(argv).map_err(|e| bad_payload(&e.to_string()))
+            parse_fss_args(argv).map_err(|_| {
+                bad_payload("Payload arguments do not match the registered operation.")
+            })
         }
         AgentOperation::SessionResume => {
             allow_only(args, &["handoff"]).map_err(bad_payload)?;
@@ -2750,7 +2724,9 @@ fn compile_operation_payload(
             argv.insert(1, "resume".into());
             argv.push(format!("--handoff={handoff}").into());
             argv.push(principal_flag());
-            parse_fss_args(argv).map_err(|e| bad_payload(&e.to_string()))
+            parse_fss_args(argv).map_err(|_| {
+                bad_payload("Payload arguments do not match the registered operation.")
+            })
         }
         AgentOperation::SessionOrient => {
             allow_only(args, &["session", "view", "budget_tokens"]).map_err(bad_payload)?;
@@ -2773,7 +2749,9 @@ fn compile_operation_payload(
                 argv.push(format!("--budget-tokens={n}").into());
             }
             argv.push(principal_flag());
-            parse_fss_args(argv).map_err(|e| bad_payload(&e.to_string()))
+            parse_fss_args(argv).map_err(|_| {
+                bad_payload("Payload arguments do not match the registered operation.")
+            })
         }
         AgentOperation::SessionFollow => {
             allow_only(
@@ -2848,7 +2826,9 @@ fn compile_operation_payload(
                 }
             }
             argv.push(principal_flag());
-            parse_fss_args(argv).map_err(|e| bad_payload(&e.to_string()))
+            parse_fss_args(argv).map_err(|_| {
+                bad_payload("Payload arguments do not match the registered operation.")
+            })
         }
         AgentOperation::Query => compile_query_payload(authority, req, bad_payload),
         AgentOperation::Investigate => {
@@ -2871,7 +2851,9 @@ fn compile_operation_payload(
             argv.push(format!("--operation={op_id}").into());
             argv.push(format!("--deadline-ms={deadline}").into());
             argv.push(principal_flag());
-            parse_fss_args(argv).map_err(|e| bad_payload(&e.to_string()))
+            parse_fss_args(argv).map_err(|_| {
+                bad_payload("Payload arguments do not match the registered operation.")
+            })
         }
         AgentOperation::Cancel => {
             let mut argv = base("cancel");
@@ -2890,7 +2872,9 @@ fn compile_operation_payload(
                 argv.push(format!("--approve={approve}").into());
             }
             argv.push(principal_flag());
-            let command = parse_fss_args(argv).map_err(|e| bad_payload(&e.to_string()))?;
+            let command = parse_fss_args(argv).map_err(|_| {
+                bad_payload("Payload arguments do not match the registered operation.")
+            })?;
             match &command {
                 FssCommand::Effect(eff)
                     if matches!(
@@ -3051,7 +3035,9 @@ fn compile_operation_payload(
                 argv.push(format!("--budget-tokens={n}").into());
             }
             argv.push(principal_flag());
-            parse_fss_args(argv).map_err(|e| bad_payload(&e.to_string()))
+            parse_fss_args(argv).map_err(|_| {
+                bad_payload("Payload arguments do not match the registered operation.")
+            })
         }
         AgentOperation::Handoff => {
             allow_only(args, &["session", "note"]).map_err(bad_payload)?;
@@ -3064,7 +3050,9 @@ fn compile_operation_payload(
                 argv.push(format!("--note={note}").into());
             }
             argv.push(principal_flag());
-            parse_fss_args(argv).map_err(|e| bad_payload(&e.to_string()))
+            parse_fss_args(argv).map_err(|_| {
+                bad_payload("Payload arguments do not match the registered operation.")
+            })
         }
         AgentOperation::Feedback => {
             allow_only(
@@ -3131,7 +3119,9 @@ fn compile_operation_payload(
                 .collect();
             parse_feedback_args(&tokens)
                 .map(|fb| FssCommand::Feedback(Box::new(fb)))
-                .map_err(|e| bad_payload(&e.to_string()))
+                .map_err(|_| {
+                    bad_payload("Payload arguments do not match the registered operation.")
+                })
         }
         AgentOperation::Doctor => {
             if !args.is_empty() {
@@ -3140,7 +3130,9 @@ fn compile_operation_payload(
                 ));
             }
             let argv = base("doctor");
-            parse_fss_args(argv).map_err(|e| bad_payload(&e.to_string()))
+            parse_fss_args(argv).map_err(|_| {
+                bad_payload("Payload arguments do not match the registered operation.")
+            })
         }
     }
 }
@@ -3536,7 +3528,8 @@ where
         _ => return Err(bad_payload("unsupported query target")),
     }
     argv.push(format!("--principal={}", authority.principal.as_str()).into());
-    parse_fss_args(argv).map_err(|e| bad_payload(&e.to_string()))
+    parse_fss_args(argv)
+        .map_err(|_| bad_payload("Payload arguments do not match the registered operation."))
 }
 
 fn compile_investigate_payload<F>(
@@ -3804,7 +3797,9 @@ where
             let draft_val = args
                 .get("draft")
                 .ok_or_else(|| bad_payload("investigate open requires draft object"))?;
-            let draft = decode_case_draft(draft_val).map_err(|e| bad_payload(&e.to_string()))?;
+            let draft = decode_case_draft(draft_val).map_err(|_| {
+                bad_payload("Payload arguments do not match the registered operation.")
+            })?;
             CaseAction::Open(Box::new(draft))
         }
         "expand" => {
@@ -3812,8 +3807,9 @@ where
             let exp_val = args
                 .get("expansion")
                 .ok_or_else(|| bad_payload("investigate expand requires expansion object"))?;
-            let (hypothesis, discriminator, probe) =
-                decode_expansion(exp_val).map_err(|e| bad_payload(&e.to_string()))?;
+            let (hypothesis, discriminator, probe) = decode_expansion(exp_val).map_err(|_| {
+                bad_payload("Payload arguments do not match the registered operation.")
+            })?;
             CaseAction::Expand {
                 case_id: req_id_field("case")?,
                 expected: req_digest("expected")?,
@@ -4083,7 +4079,8 @@ where
         }
         _ => return Err(bad_payload("unsupported plan intent")),
     }
-    let command = parse_fss_args(argv).map_err(|e| bad_payload(&e.to_string()))?;
+    let command = parse_fss_args(argv)
+        .map_err(|_| bad_payload("Payload arguments do not match the registered operation."))?;
     match &command {
         FssCommand::Effect(eff)
             if matches!(
@@ -4156,7 +4153,8 @@ where
         }
         _ => return Err(bad_payload("unsupported commit intent")),
     }
-    let command = parse_fss_args(argv).map_err(|e| bad_payload(&e.to_string()))?;
+    let command = parse_fss_args(argv)
+        .map_err(|_| bad_payload("Payload arguments do not match the registered operation."))?;
     match &command {
         FssCommand::Effect(eff)
             if matches!(
@@ -4366,7 +4364,8 @@ fn build_dispatch_receipt(
 
 fn parse_contract_basis_json(val: Option<&Value>) -> Result<ContractBasis, String> {
     let value = val.ok_or_else(|| "`contractBasis` must be a JSON object".to_owned())?;
-    ContractBasis::from_json_value(value).map_err(|err| err.to_string())
+    ContractBasis::from_json_value(value)
+        .map_err(|err| format!("Invalid contractBasis ({})", err.error_id()))
 }
 
 fn parse_evidence_anchor_json(
@@ -4411,9 +4410,7 @@ fn parse_evidence_anchor_json(
     ];
     for key in obj.keys() {
         if !ALLOWED.contains(&key.as_str()) {
-            return Err(format!(
-                "unexpected inputAnchor field `{key}` (additionalProperties=false)"
-            ));
+            return Err("unexpected inputAnchor field (additionalProperties=false)".to_owned());
         }
     }
     for req in REQUIRED {
@@ -4426,9 +4423,7 @@ fn parse_evidence_anchor_json(
         .and_then(Value::text)
         .ok_or_else(|| "inputAnchor missing `schema`".to_owned())?;
     if schema != "fss.evidence_anchor.v1" {
-        return Err(format!(
-            "inputAnchor.schema `{schema}` != `fss.evidence_anchor.v1`"
-        ));
+        return Err("inputAnchor.schema must be `fss.evidence_anchor.v1`".to_owned());
     }
     let deployment_id = obj
         .get("deploymentId")
@@ -4536,7 +4531,7 @@ fn parse_budget_vector_json(val: Option<&Value>) -> Result<BudgetVector, String>
     ];
     for key in obj.keys() {
         if !KEYS.contains(&key.as_str()) {
-            return Err(format!("unexpected budget field `{key}`"));
+            return Err("unexpected budget field".to_owned());
         }
     }
     for key in KEYS {
@@ -4590,9 +4585,7 @@ fn parse_privacy_projection(val: Option<&Value>) -> Result<PrivacyProjection, St
     ];
     for key in obj.keys() {
         if !KEYS.contains(&key.as_str()) {
-            return Err(format!(
-                "unexpected requestedPrivacyProjection field `{key}`"
-            ));
+            return Err("unexpected requestedPrivacyProjection field".to_owned());
         }
     }
     for key in KEYS {
@@ -4635,7 +4628,7 @@ fn parse_request_taint(val: Option<&Value>) -> Result<RequestTaint, String> {
         .ok_or_else(|| "`taint` must be a JSON object".to_owned())?;
     for key in obj.keys() {
         if !matches!(key.as_str(), "containsUntrustedControlText" | "sources") {
-            return Err(format!("unexpected taint field `{key}`"));
+            return Err("unexpected taint field".to_owned());
         }
     }
     let contains_untrusted_control_text = obj
@@ -4653,10 +4646,7 @@ fn parse_target_uris(val: Option<&Value>) -> Result<Vec<String>, String> {
     let list = parse_bounded_strings(val, 256, 2048, "targetUris")?;
     for uri in &list {
         if !uri.starts_with("fss://") {
-            return Err(format!(
-                "targetUri `{}` must start with `fss://`",
-                escape_json_str(&sanitize_and_truncate(uri, 64))
-            ));
+            return Err("targetUris entries must start with `fss://`".to_owned());
         }
     }
     Ok(list)
@@ -4666,10 +4656,9 @@ fn parse_requested_capabilities(val: Option<&Value>) -> Result<Vec<String>, Stri
     let list = parse_bounded_strings(val, 256, 128, "requestedCapabilities")?;
     for cap in &list {
         if !is_valid_capability_id(cap) {
-            return Err(format!(
-                "requested capability `{}` does not match ^CAP-[A-Z0-9-]+-[0-9]{{3}}$",
-                sanitize_and_truncate(cap, 64)
-            ));
+            return Err(
+                "requestedCapabilities entries must match ^CAP-[A-Z0-9-]+-[0-9]{3}$".to_owned(),
+            );
         }
     }
     Ok(list)
@@ -5095,6 +5084,84 @@ mod tests {
     }
 
     #[test]
+    fn rejected_input_is_absent_from_responses_and_serialized_receipts() -> TestResult {
+        let auth = test_authority()?;
+        const CANARY: &str = "PRIVATE-CANARY";
+        let spec = RequestEnvelopeSpec::for_operation(
+            AgentOperation::Doctor,
+            "req:private-admission",
+            auth.principal.clone(),
+            "{}",
+        );
+        let base = spec.to_json();
+        let schema = spec.operation.request_payload_schema();
+        let mut foreign_uri = spec.clone();
+        foreign_uri.target_uris = vec![format!("rtsp://camera:{CANARY}@example.invalid")];
+        let mut malformed_cap = spec.clone();
+        malformed_cap.requested_capabilities = vec![CANARY.to_owned()];
+        let mut ungranted_cap = spec.clone();
+        ungranted_cap.requested_capabilities = vec![format!("CAP-{CANARY}-999")];
+        let mut mismatched = spec.clone();
+        mismatched.payload_schema = CANARY.to_owned();
+        let unregistered_schema = mismatched.to_json();
+        for (request, expected_id) in [
+            (foreign_uri.to_json(), ERR_AGENT_PROTOCOL),
+            (malformed_cap.to_json(), ERR_AGENT_PROTOCOL),
+            (ungranted_cap.to_json(), ERR_AUTH_DENIED),
+            (unregistered_schema.clone(), ERR_AGENT_PROTOCOL),
+            (
+                unregistered_schema.replacen('{', &format!("{{\"{CANARY}\":0,"), 1),
+                ERR_AGENT_PROTOCOL,
+            ),
+            (
+                base.replace(AgentRequestEnvelope::SCHEMA, CANARY),
+                ERR_AGENT_PROTOCOL,
+            ),
+            (
+                base.replace(spec.operation.id(), CANARY),
+                ERR_AGENT_PROTOCOL,
+            ),
+            (base.replace(spec.view.id(), CANARY), ERR_AGENT_PROTOCOL),
+            (
+                base.replace(auth.principal.as_str(), CANARY),
+                ERR_AUTH_DENIED,
+            ),
+            (
+                base.replacen(
+                    r#""contractBasis":{"#,
+                    &format!(r#""contractBasis":{{"{CANARY}":0,"#),
+                    1,
+                ),
+                ERR_AGENT_PROTOCOL,
+            ),
+            (
+                base.replacen(r#""budget":{"#, &format!(r#""budget":{{"{CANARY}":0,"#), 1),
+                ERR_AGENT_PROTOCOL,
+            ),
+            (
+                base.replacen(
+                    r#""requestedPrivacyProjection":{"#,
+                    &format!(r#""requestedPrivacyProjection":{{"{CANARY}":0,"#),
+                    1,
+                ),
+                ERR_AGENT_PROTOCOL,
+            ),
+            (
+                base.replacen(r#""taint":{"#, &format!(r#""taint":{{"{CANARY}":0,"#), 1),
+                ERR_AGENT_PROTOCOL,
+            ),
+        ] {
+            assert!(request.contains(CANARY));
+            let out = dispatch_envelope_json(&auth, &request);
+            assert_eq!(out.receipt.error_id.as_deref(), Some(expected_id));
+            assert_eq!(out.receipt.request_payload_schema, schema);
+            assert!(!out.response_json.contains(CANARY));
+            assert!(!out.receipt.to_json().contains(CANARY));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn authority_overrides_capability_denial_tainted_effects_and_idempotency_fail_closed()
     -> TestResult {
         let auth = test_authority()?;
@@ -5190,6 +5257,30 @@ mod tests {
         )
         .map_err(|e| format!("expected valid envelope: {e}"))?;
         assert_eq!(meta.decision_fingerprint, Some(ContentDigest::parse(d)?));
+        // A rejected adapter response can contain raw values in any metadata field.
+        for observed in [
+            AgentResponseEnvelope::SCHEMA,
+            "AOP-003",
+            principal.as_str(),
+            "AVIEW-002",
+            "known",
+            "complete",
+            "safe_read_retry",
+            "yes_same_request",
+            "fss.situation_capsule.v1",
+            "ok",
+        ] {
+            let invalid = valid.replace(&string(observed), &string("PRIVATE-RESPONSE-CANARY"));
+            let detail = validate_response_envelope_against_registry(
+                &invalid,
+                AgentOperation::SessionOrient,
+                &basis,
+                &principal,
+            )
+            .err()
+            .ok_or("a response with unregistered metadata must be refused")?;
+            assert!(!detail.contains("PRIVATE-RESPONSE-CANARY"), "{observed}");
+        }
 
         // Refused/error envelope missing errorId MUST fail closed
         let missing_err_id = valid.replace(r#""outcome":"ok""#, r#""outcome":"refused""#);
