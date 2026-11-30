@@ -287,6 +287,10 @@ impl DaemonSupervisor {
         })
     }
 
+    pub(crate) fn has_requested_scrub(&self) -> bool {
+        !self.pending_scrub_operations.is_empty() || !self.active_scrub_operations.is_empty()
+    }
+
     /// Executes one deterministic supervision tick across control commands, all cameras,
     /// storage group-commit, perception cascade + live corroboration, retention compaction,
     /// incremental scrubbing, and telemetry publication.
@@ -295,9 +299,7 @@ impl DaemonSupervisor {
             return Err(DaemonError::ShutdownRequested);
         }
         let result = self.step_tick_inner(now_ns);
-        if result.is_err()
-            && (!self.pending_scrub_operations.is_empty() || !self.active_scrub_operations.is_empty())
-        {
+        if result.is_err() && self.has_requested_scrub() {
             self.request_shutdown();
         }
         result
@@ -318,7 +320,7 @@ impl DaemonSupervisor {
             }
             slot.retention_blocked = blocked;
         }
-        let cmd_gaps = self.process_control_commands_step(now_ns, now)?;
+        let (force_scrub, cmd_gaps) = self.process_control_commands_step(now_ns, now)?;
         let poll = self.poll_all_cameras_step(&sensor_ids, now_ns, now)?;
         let (perception_batch, fanout_frames_committed) = self.fanout_rings_step(&sensor_ids)?;
         let frames_committed = poll
@@ -339,7 +341,7 @@ impl DaemonSupervisor {
             self.regions.storage_pack_cx(),
             self.regions.region_tree(),
             now,
-            !self.active_scrub_operations.is_empty(),
+            force_scrub,
         )?;
         self.observe_requested_sweep(maint.scrub_report.as_ref())?;
         if maint.quota_pinned {

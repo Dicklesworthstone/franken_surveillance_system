@@ -57,10 +57,10 @@ impl DaemonSupervisor {
         &mut self,
         now_ns: i128,
         now: TimestampNs,
-    ) -> Result<u64, DaemonError> {
+    ) -> Result<(bool, u64), DaemonError> {
         let mut coverage_gaps = 0_u64;
         let Some(shared) = self.control_shared.as_ref().map(Arc::clone) else {
-            return Ok(0);
+            return Ok((false, 0));
         };
         // Snapshot the allowance, not the contents: later admissions cannot extend
         // this turn indefinitely, and an execution error cannot drop an unstarted tail.
@@ -108,7 +108,8 @@ impl DaemonSupervisor {
                 }
             }
         }
-        Ok(coverage_gaps)
+        let force_scrub = self.has_requested_scrub();
+        Ok((force_scrub, coverage_gaps))
     }
 
     fn execute_control_command_step(
