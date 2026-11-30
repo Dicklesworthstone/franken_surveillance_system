@@ -1,17 +1,15 @@
 #![forbid(unsafe_code)]
-//! Independent-frame decoding. Inter-picture references are deliberately not reconstructed
-//! from guessed neighbouring GOPs: AVC requires in-band SPS/PPS and IDR, HEVC VPS/SPS/PPS and
-//! IRAP. The native codecs still validate all syntax and require exactly one output picture.
+//! Bounded, privacy-screened decode from exact members of one retained recording.
+
+mod video;
 
 use fss_codec_mjpeg::color::{RgbDecodeLimits, RgbDecodeReceipt, decode_rgb};
 use fss_codec_mjpeg::{ComponentInterpretation, DecodeBudget, DecodeError};
 use fss_core::ContentDigest;
-use fss_pack::{MEDIA_FRAME_FLAG_KEYFRAME, MediaChunkView, MediaCodec};
+use fss_pack::{MediaChunkView, MediaCodec};
 
 use super::{NativeFrameProvenance, NativeRetainedImport, RecordedDecodeError, corrupt};
 use crate::ingest::privacy_mask::MaskBinding;
-use crate::ingest::recorded_decode::h264::h264_decoder_identity;
-use crate::ingest::recorded_decode::h265::{h265_decoder_identity, h265_tiles_decoder_identity};
 use crate::ingest::recorded_decode::video_rgb::{i420_to_rgb, video_rgb_receipt};
 
 /// Complete privacy-screened native RGB image. Raw decoded pixels never escape this owner.
@@ -27,9 +25,9 @@ pub struct NativeMaskedFrame {
 }
 
 impl NativeRetainedImport<'_, '_> {
-    /// Decode one exact independently decodable source frame, applying privacy before any
+    /// Decode one exact source frame, applying privacy before any
     /// caller receives pixels. The enclosing owner must pass final `revalidate` before the
-    /// caller may release a derivative. There is no dependency-chain or unmasked fallback.
+    /// caller may release a derivative. Video prediction is confined to verified members of this immutable chunk.
     pub fn decode_frame(
         &self, index: usize,
         cancelled: &(dyn Fn() -> bool + Sync),
@@ -42,23 +40,22 @@ impl NativeRetainedImport<'_, '_> {
         check()?;
         let media = MediaChunkView::parse(&self.source).map_err(|_| corrupt("native chunk is invalid"))?;
         let entry = media.frame_entry(index).map_err(|_| corrupt("native frame index is unavailable"))?;
-        self.owner.check_native_digest_available(entry.digest, true)?;
-        let encoded = media.frame_bytes_verified(index)
-            .map_err(|_| RecordedDecodeError::CustodyMismatch)?;
-        if encoded.len() > 16 * 1024 * 1024 { return Err(RecordedDecodeError::Limit); }
-        let (rgb, receipt, work) = match media.codec() {
-            MediaCodec::Mjpeg => jpeg(encoded, entry.digest, cancelled)?,
-            MediaCodec::H264 => {
-                if entry.flags & MEDIA_FRAME_FLAG_KEYFRAME == 0 {
-                    return Err(RecordedDecodeError::H264RangeNotIdr { segment: index });
-                }
-                avc(encoded, entry.digest, index, &self.mask, &check)?
+        let (rgb, receipt, work, prediction_start) = match media.codec() {
+            MediaCodec::Mjpeg => {
+                self.owner.check_native_digest_available(entry.digest, true)?;
+                if entry.payload_len > 16 * 1024 * 1024 { return Err(RecordedDecodeError::Limit); }
+                let encoded = media.frame_bytes_verified(index)
+                    .map_err(|_| RecordedDecodeError::CustodyMismatch)?;
+                let (rgb, receipt, work) = jpeg(encoded, entry.digest, cancelled)?;
+                (rgb, receipt, work, None)
             }
-            MediaCodec::H265 => {
-                if entry.flags & MEDIA_FRAME_FLAG_KEYFRAME == 0 {
-                    return Err(RecordedDecodeError::H265RangeNotIrap { segment: index });
-                }
-                hevc(encoded, entry.digest, index, &self.mask, &check)?
+            codec => {
+                let range = video::VideoRange::open(&media, index, &check, |digest| {
+                    self.owner.check_native_digest_available(digest, true)?;
+                    Ok(())
+                })?;
+                let (rgb, receipt, work) = range.decode(codec, entry.digest, &self.mask, &check)?;
+                (rgb, receipt, work, (range.first != index).then_some(range.first))
             }
         };
         check()?;
@@ -72,7 +69,7 @@ impl NativeRetainedImport<'_, '_> {
             stream_generation: self.stream_generation, frame_index: index,
             sequence: entry.sequence, host_receive_ns: entry.timestamp_ns.0,
             source_digest: entry.digest, source_bytes: entry.payload_len as u64,
-            codec: media.codec(), flags: entry.flags,
+            codec: media.codec(), flags: entry.flags, prediction_start,
             decoder_identity: ContentDigest::new(fss_core::DigestAlgorithm::Sha256, receipt.decoder),
             masked_rgb_sha256: ContentDigest::sha256(&rgb),
         };
@@ -97,97 +94,6 @@ fn jpeg(
         Err(error) => return Err(error.into()),
     };
     Ok((image.pixels().to_vec(), image.receipt(), budget.used()))
-}
-
-fn avc(
-    encoded: &[u8], source: ContentDigest, index: usize, mask: &MaskBinding,
-    check: &dyn Fn() -> Result<(), RecordedDecodeError>,
-) -> Result<(Vec<u8>, RgbDecodeReceipt, u64), RecordedDecodeError> {
-    let mut sps = false;
-    let mut pps = false;
-    let mut idr = false;
-    let mut units = Vec::new();
-    for nal in fss_codec_h264::annex_b_nal_units(encoded) {
-        check()?;
-        if units.len() >= 4096 { return Err(RecordedDecodeError::Limit); }
-        match nal.first().copied().ok_or(RecordedDecodeError::InvalidReceipt)? & 31 {
-            7 => sps = true,
-            8 => pps = true,
-            5 => idr = true,
-            1..=4 => return Err(RecordedDecodeError::H264RangeNotIdr { segment: index }),
-            _ => {}
-        }
-        units.push(nal);
-    }
-    if !sps || !pps || !idr { return Err(RecordedDecodeError::H264RangeNotIdr { segment: index }); }
-    let mut decoder = fss_codec_h264::Decoder::new(fss_codec_h264::DecoderLimits {
-        max_pictures: 1, max_macroblocks: 16_384, ..Default::default()
-    })?;
-    let mut pictures = Vec::new();
-    for nal in units {
-        check()?;
-        if let Some(picture) = decoder.decode_nal(nal)? { pictures.push(picture); }
-        while let Some(picture) = decoder.next_output() { pictures.push(picture); }
-    }
-    check()?;
-    pictures.extend(decoder.finish()?);
-    if pictures.len() != 1 || !pictures[0].is_idr() {
-        return Err(RecordedDecodeError::H264AccessUnit { segment: index });
-    }
-    let picture = &pictures[0];
-    let dimensions = [picture.width(), picture.height()];
-    let (rgb, receipt) = masked_video_rgb(source, h264_decoder_identity(),
-        picture.luma(), picture.cb(), picture.cr(), dimensions, mask)?;
-    Ok((rgb, receipt, encoded.len() as u64 + u64::from(dimensions[0]) * u64::from(dimensions[1])))
-}
-
-fn hevc(
-    encoded: &[u8], source: ContentDigest, index: usize, mask: &MaskBinding,
-    check: &dyn Fn() -> Result<(), RecordedDecodeError>,
-) -> Result<(Vec<u8>, RgbDecodeReceipt, u64), RecordedDecodeError> {
-    let mut vps = false;
-    let mut sps = false;
-    let mut pps = false;
-    let mut irap = false;
-    let mut units = Vec::new();
-    for nal in fss_codec_h265::annex_b_nal_units(encoded) {
-        check()?;
-        if units.len() >= 4096 { return Err(RecordedDecodeError::Limit); }
-        match (nal.first().copied().ok_or(RecordedDecodeError::InvalidReceipt)? >> 1) & 63 {
-            32 => vps = true,
-            33 => sps = true,
-            34 => pps = true,
-            16..=21 => irap = true,
-            0..=31 => return Err(RecordedDecodeError::H265RangeNotIrap { segment: index }),
-            _ => {}
-        }
-        units.push(nal);
-    }
-    if !vps || !sps || !pps || !irap { return Err(RecordedDecodeError::H265RangeNotIrap { segment: index }); }
-    let mut decoder = fss_codec_h265::Decoder::new(fss_codec_h265::DecoderLimits {
-        max_pictures: 1, max_luma_samples: 4_194_304, ..Default::default()
-    })?;
-    let mut pictures = Vec::new();
-    for nal in units {
-        check()?;
-        if let Some(picture) = decoder.decode_nal(nal)? { pictures.push(picture); }
-        while let Some(picture) = decoder.next_output() { pictures.push(picture); }
-    }
-    check()?;
-    pictures.extend(decoder.finish()?);
-    if pictures.len() != 1 || !pictures[0].is_irap() {
-        return Err(RecordedDecodeError::H265AccessUnit { segment: index });
-    }
-    let picture = &pictures[0];
-    let dimensions = [picture.width(), picture.height()];
-    let decoder_identity = if picture.uses_tiles() {
-        h265_tiles_decoder_identity()
-    } else {
-        h265_decoder_identity()
-    };
-    let (rgb, receipt) = masked_video_rgb(source, decoder_identity,
-        picture.luma(), picture.cb(), picture.cr(), dimensions, mask)?;
-    Ok((rgb, receipt, encoded.len() as u64 + u64::from(dimensions[0]) * u64::from(dimensions[1])))
 }
 
 /// Match the established recorded-video owner: mask every luma sample and every chroma

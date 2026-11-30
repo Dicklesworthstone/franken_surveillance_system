@@ -11,16 +11,25 @@ publish a new core H0–H4 descriptor or grant source/effect authority.
 
 ## What can be viewed
 
-| Native source | Supported independent frame |
+| Native source | Frame selection |
 | --- | --- |
-| MJPEG | One verified JPEG frame |
-| AVC / H.264 | A self-contained IDR access unit with in-band SPS and PPS |
-| HEVC / H.265 | A self-contained IRAP access unit with in-band VPS, SPS and PPS |
+| MJPEG | Any verified JPEG frame |
+| AVC / H.264 | A self-contained IDR with SPS/PPS, or a predicted frame with a verified reference chain from that IDR |
+| HEVC / H.265 | A self-contained IRAP with VPS/SPS/PPS, or a predicted frame with a verified reference chain from that IRAP |
 
-The codec must produce exactly one independently decodable picture. A keyframe flag
-alone cannot authorize missing configuration or inter-picture references. The
-hydrator refuses those frames instead of guessing a neighboring GOP or decoding a
-different frame.
+For a predicted frame, the reader searches the same immutable chunk for the nearest
+marked keyframe. It verifies in-band configuration and random-access syntax, checks
+deletion authority and the exact digest for every source frame in the range, and
+requires consecutive sequence numbers. A discontinuity is allowed only at the starting
+keyframe. Each access unit must complete one picture. A leading HEVC RASL picture
+skipped by the decoder makes the range unavailable. Selection uses decode index so
+a B picture emitted in a different display order still carries its own source identity.
+
+A reconstruction admits up to 64 access units, 16 MiB of encoded input and 4,096 NAL
+units per access unit. The per-picture coded pixel ceiling is the smaller of 4,194,304
+and 134,217,728 divided by the range length, rounded down to whole macroblocks for AVC.
+Decode work includes the encoded bytes and visible pixel count of every decoded picture.
+A chunk that starts mid-GOP becomes viewable at its next self-contained random-access frame.
 
 Both `--allow-visual-hydration` and `CAP-AGENT-HYDRATE-H3-001` remain mandatory.
 Existing limits remain: at most four frames, at most 512 KiB total encoded JPEG
@@ -111,7 +120,9 @@ torn catalog/deletion tail refuses the request without repairing storage.
 
 ## Native receipt
 
-Native frame receipts use `fss.hydration.native_h3_receipt.v1`. They set
+Independent frame receipts use `fss.hydration.native_h3_receipt.v1`. Predicted frames
+use `fss.hydration.native_h3_receipt.v2` and bind `predictionStartFrameIndex` and the
+selected index within the exact source chunk. Both forms set
 `sourceCapsuleDigest` to null and include `nativeSource`, binding:
 
 - Original root ID, root-record digest and publication generation.
@@ -150,8 +161,8 @@ cargo +nightly-2026-08-31 test --locked --offline -p fss-cli --test hydration_h2
 
 Complete native records and final rereads share the cumulative read allowance.
 Pre-existing broad v2 cold epoch/header scans remain outside the new payload work
-accounting claim. Mixed migrated legacy projection metadata, native inter-picture
-reconstruction, unpinned native candidate discovery, complete descriptor integration and
+accounting claim. Mixed migrated legacy projection metadata, prediction across native
+chunk boundaries, unpinned native candidate discovery, complete descriptor integration and
 cross-surface H0–H4 qualification remain separate work.
 
 ## Logical-frame deletion enforcement

@@ -5,7 +5,7 @@ use fss_core::ContentDigest;
 
 use super::h2::H2HydrationAnswer;
 use super::h3::{H3FrameReceipt, H3HydrationAnswer};
-use super::{CropBox, H2_PAYLOAD_SCHEMA, H2_RECEIPT_DOMAIN, H3_PAYLOAD_SCHEMA, H3_RECEIPT_DOMAIN};
+use super::{CropBox, H2_PAYLOAD_SCHEMA, H2_RECEIPT_DOMAIN, H3_PAYLOAD_SCHEMA};
 use crate::json_output::{array, object, string, strings};
 
 pub(super) fn render_h2_answer_json(answer: &H2HydrationAnswer) -> String {
@@ -182,7 +182,7 @@ pub(super) fn render_h2_answer_json(answer: &H2HydrationAnswer) -> String {
 
 pub(super) fn render_h3_frame_receipt_json(receipt: &H3FrameReceipt) -> String {
     let mut fields = vec![
-        ("schema", string(if receipt.native_source.is_some() { super::NATIVE_H3_RECEIPT_DOMAIN } else { H3_RECEIPT_DOMAIN })),
+        ("schema", string(super::frame_receipt_domain(receipt.native_source.as_ref()))),
         ("receiptDigest", string(&receipt.receipt_digest.to_text())),
         ("segmentIndex", receipt.segment_index.to_string()),
         (
@@ -243,7 +243,7 @@ pub(super) fn render_h3_frame_receipt_json(receipt: &H3FrameReceipt) -> String {
         ),
     ];
     if let Some(source) = &receipt.native_source {
-        fields.push(("nativeSource", object(&[
+        let mut native = vec![
             ("rootId", string(&source.root_id)),
             ("rootRecordDigest", string(&source.root_record_digest.to_text())),
             ("rootGeneration", source.root_generation.to_string()),
@@ -267,7 +267,11 @@ pub(super) fn render_h3_frame_receipt_json(receipt: &H3FrameReceipt) -> String {
             ("flags", source.flags.to_string()),
             ("decoderIdentity", string(&source.decoder_identity.to_text())),
             ("maskedRgbSha256", string(&source.masked_rgb_sha256.to_text())),
-        ])));
+        ];
+        if let Some(first) = source.prediction_start {
+            native.push(("predictionStartFrameIndex", first.to_string()));
+        }
+        fields.push(("nativeSource", object(&native)));
     }
     object(&fields)
 }

@@ -21,7 +21,7 @@ use fss_reference::retained_source::native::NativeFrameProvenance;
 
 use super::h2_provenance::extract_event_provenance;
 use super::h3::{H3FrameReceipt, H3HydrationRequest};
-use super::{CropBox, H3_RECEIPT_DOMAIN, HydrationError, HydrationTarget, is_valid_sha256};
+use super::{CropBox, HydrationError, HydrationTarget, is_valid_sha256};
 
 pub(super) fn resolve_h3_target(
     owner: &ImmutableRetainedSource<'_>,
@@ -402,7 +402,7 @@ pub(super) fn seal_h3_frame_receipt(
     encoder_receipt_digest: ContentDigest,
 ) -> H3FrameReceipt {
     let mut enc = CanonicalEncoder::new();
-    enc.text(if native_source.is_some() { super::NATIVE_H3_RECEIPT_DOMAIN } else { H3_RECEIPT_DOMAIN });
+    enc.text(super::frame_receipt_domain(native_source.as_ref()));
     anchor.encode_canonical(&mut enc);
     enc.u64(segment_index as u64);
     enc.digest(source_import_id);

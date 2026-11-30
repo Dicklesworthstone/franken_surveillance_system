@@ -31,6 +31,7 @@ const SITE: &str = "site-native-h3";
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
 mod event_tests;
+mod prediction;
 
 struct Fixture {
     root: PathBuf,
@@ -63,6 +64,11 @@ fn jpeg() -> Test<Vec<u8>> {
 
 impl Fixture {
     fn new(codec: MediaCodec, encoded: Vec<u8>, keyframe: bool, count: usize) -> Test<Self> {
+        Self::from_frames(codec, vec![(encoded, keyframe); count])
+    }
+
+    fn from_frames(codec: MediaCodec, frames: Vec<(Vec<u8>, bool)>) -> Test<Self> {
+        let count = frames.len();
         let serial = NEXT.fetch_add(1, Ordering::Relaxed);
         let root = std::env::temp_dir().join(format!("fss-native-h3-{}-{serial}", std::process::id()));
         fs::create_dir(&root)?;
@@ -80,8 +86,8 @@ impl Fixture {
         }"#)?;
         let regions = DaemonRegionTree::initialize(&manifest, "principal:native-h3", TimestampNs(0))?;
         let mut storage = StorageEngine::open(&manifest, Some(&root))?;
-        let encoded_digest = ContentDigest::sha256(&encoded);
-        for index in 0..count {
+        let encoded_digest = ContentDigest::sha256(&frames.first().ok_or("empty fixture")?.0);
+        for (index, (encoded, keyframe)) in frames.into_iter().enumerate() {
             let frame = CameraFrame {
                 sensor_id: SensorId::parse("sensor:native")?,
                 stream_generation: 1,
@@ -95,8 +101,8 @@ impl Fixture {
                 is_keyframe: keyframe,
                 discontinuity_before: false,
                 dimensions: [128, 96],
-                source_digest: encoded_digest,
-                encoded_payload: encoded.clone(),
+                source_digest: ContentDigest::sha256(&encoded),
+                encoded_payload: encoded,
                 pixels: FramePixelInput::Luma { pixels: vec![0; 128 * 96] },
                 zone_id: "driveway".to_owned(),
                 synthetic_detections: Vec::new(),

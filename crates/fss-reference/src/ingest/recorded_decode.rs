@@ -1328,7 +1328,7 @@ pub mod h265;
 /// Retained receipts of source-determined decode refusals, and the per-capsule outcome
 /// composition (fss-2h5zq.41).
 pub mod refusal;
-mod video_access_unit;
+pub(crate) mod video_access_unit;
 /// Conservative cumulative admission accounting for retained H.264/H.265 range decoding.
 pub mod video_budget;
 /// Declared BT.601 limited-range conversion of retained H.264/H.265 4:2:0 pictures to RGB.

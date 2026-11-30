@@ -249,6 +249,8 @@ pub struct NativeFrameProvenance {
     pub flags: u16,
     /// Native decoder and declared colour-transform identity, including privacy binding.
     pub decoder_identity: ContentDigest,
+    /// First verified access unit for a predicted picture, in the same immutable media chunk.
+    pub prediction_start: Option<usize>,
     /// SHA-256 of the complete privacy-screened RGB image before crop or downscale.
     pub masked_rgb_sha256: ContentDigest,
 }
@@ -273,6 +275,9 @@ impl CanonicalEncode for NativeFrameProvenance {
         e.u32(u32::from(self.flags));
         e.digest(self.decoder_identity);
         e.digest(self.masked_rgb_sha256);
+        if let Some(first) = self.prediction_start {
+            e.u64(first as u64);
+        }
     }
 }
 

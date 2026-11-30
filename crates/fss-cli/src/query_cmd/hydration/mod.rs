@@ -57,6 +57,17 @@ pub const H2_RECEIPT_DOMAIN: &str = "fss.hydration.h2_receipt.v1";
 pub const H3_RECEIPT_DOMAIN: &str = "fss.hydration.h3_receipt.v1";
 /// Native daemon FSMC source and privacy-screened decode receipt, without a SensorCapsule.
 pub const NATIVE_H3_RECEIPT_DOMAIN: &str = "fss.hydration.native_h3_receipt.v1";
+/// Native H3 receipt that additionally binds the first access unit of the prediction range.
+pub const NATIVE_PREDICTED_H3_RECEIPT_DOMAIN: &str = "fss.hydration.native_h3_receipt.v2";
+
+fn frame_receipt_domain(source: Option<&fss_reference::retained_source::native::NativeFrameProvenance>) -> &'static str {
+    match source {
+        Some(source) if source.prediction_start.is_some() => NATIVE_PREDICTED_H3_RECEIPT_DOMAIN,
+        Some(_) => NATIVE_H3_RECEIPT_DOMAIN,
+        None => H3_RECEIPT_DOMAIN,
+    }
+}
+
 /// Registered response payload schema for H2 analytic hydration projections.
 pub const H2_PAYLOAD_SCHEMA: &str = "fss.agent_hydration_h2.v1";
 /// Registered response payload schema for H3 visual keyframe/crop hydration projections.
