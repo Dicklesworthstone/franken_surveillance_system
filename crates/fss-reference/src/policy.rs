@@ -869,8 +869,16 @@ pub(crate) fn zone_entry_decision_path(
 
 /// Digest domain for the calibrated `fss-fusion`-backed unknown-presence decision path
 /// (`SCHEMA-DOMAIN-REFERENCE-CALIBRATED-PRESENCE-POLICY-001`).
+/// Version 2 requires complete coverage and certified fusion rejection before rejecting presence.
 pub const CALIBRATED_UNKNOWN_PRESENCE_POLICY: &str =
-    "fss.reference_calibrated_unknown_presence_policy.v1";
+    "fss.reference_calibrated_unknown_presence_policy.v2";
+
+/// A benign classification cannot reject unknown presence outside complete effective coverage.
+const CALIBRATED_REJECTION_COVERAGE_INCOMPLETE: &str =
+    "incomplete_coverage_cannot_reject_unknown_presence";
+/// Fusion must explicitly admit rejection; a structural benign label is not sufficient.
+const CALIBRATED_REJECTION_NOT_CERTIFIED: &str =
+    "uncertified_fusion_cannot_reject_unknown_presence";
 
 /// One retained model observation paired with optional measured `fss-fusion` likelihood calibration
 /// and any additional declared common-cause failure domains (e.g. shared UPS, network switch, or
@@ -947,6 +955,9 @@ pub struct CalibratedPolicyDecision {
 /// - **Coverage gap never certifies absence:** Under [`fss_fusion::Coverage::Gap`] or
 ///   [`fss_fusion::Coverage::Degraded`], `fss-fusion` never emits `Reject`, and this function never
 ///   downgrades the event to [`EventState::Rejected`].
+/// - **Rejection requires agreement:** Complete coverage, admitted calibration, and a fusion
+///   `Reject` decision are all required. A benign structural classification cannot turn a fusion
+///   hold, disagreement, operator-review request, or uncalibrated result into certified absence.
 /// - **No authority escalation:** Structural corroboration checks (no unresolved abstentions, no
 ///   open tamper, distinct sensors/capture roots/domains) and `fss-fusion` both must agree before
 ///   [`ReferencePolicyAction::PrepareAlert`] is surfaced; `PrepareAlert` remains an affordance,
@@ -1046,7 +1057,7 @@ pub fn evaluate_unknown_presence_calibrated(
         ProbabilityInterval::new(0.0, 1.0)?
     };
 
-    let (state, action, uncertainty_reason) = if !calibrated {
+    let (mut state, action, mut uncertainty_reason) = if !calibrated {
         (
             baseline.event.state,
             ReferencePolicyAction::Hold,
@@ -1105,11 +1116,7 @@ pub fn evaluate_unknown_presence_calibrated(
                 )
             }
             _ => {
-                let state = if baseline.event.state == EventState::Rejected
-                    && !matches!(coverage, fss_fusion::Coverage::Complete)
-                {
-                    EventState::Indeterminate
-                } else if baseline.event.state == EventState::Corroborated {
+                let state = if baseline.event.state == EventState::Corroborated {
                     // Fusion did not support an alert (e.g. insufficient independent clusters or
                     // below threshold): never expose PrepareAlert.
                     if fusion.supporting_clusters >= 1 {
@@ -1131,6 +1138,26 @@ pub fn evaluate_unknown_presence_calibrated(
             }
         }
     };
+
+    // The structural baseline may reject an animal-only explanation even when fusion
+    // withholds rejection. Apply every absence floor after all branches and before sealing
+    // the decision fingerprint. A benign label neither fills a coverage gap nor replaces
+    // missing calibration or the fusion layer's explicit decision.
+    let rejection_certified = calibrated
+        && matches!(coverage, fss_fusion::Coverage::Complete)
+        && matches!(fusion.decision, fss_fusion::Decision::Reject);
+    if state == EventState::Rejected && !rejection_certified {
+        state = EventState::Indeterminate;
+        let reason = if matches!(coverage, fss_fusion::Coverage::Complete) {
+            CALIBRATED_REJECTION_NOT_CERTIFIED
+        } else {
+            CALIBRATED_REJECTION_COVERAGE_INCOMPLETE
+        };
+        uncertainty_reason = Some(match uncertainty_reason {
+            Some(prior) => format!("{prior};{reason}"),
+            None => reason.to_owned(),
+        });
+    }
 
     let decision_path = calibrated_policy_decision_path(
         &event_id,
