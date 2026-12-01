@@ -297,6 +297,51 @@ pub(super) fn verify_batches_from_epochs(
     head_history_root: ContentDigest,
     budget: ReceiptProofBudget,
 ) -> Result<VerifiedCanonicalBatchSet, EpochLedgerError> {
+    verify_batch_range_from_epochs(
+        epochs_dir,
+        target_sequences,
+        offered,
+        None,
+        active_epoch_id,
+        head_anchor,
+        head_history_root,
+        budget,
+    )
+}
+
+/// Complete history uses the same metered scanner and endpoint proof as selected receipts.
+/// Its additional genesis fence makes omitted prefixes a refusal, never negative evidence.
+pub(super) fn verify_history_from_epochs(
+    epochs_dir: &Path,
+    genesis: &LedgerAnchor,
+    active_epoch_id: u64,
+    head_anchor: &LedgerAnchor,
+    head_history_root: ContentDigest,
+    budget: ReceiptProofBudget,
+) -> Result<VerifiedCanonicalBatchSet, EpochLedgerError> {
+    verify_batch_range_from_epochs(
+        epochs_dir,
+        &[1],
+        None,
+        Some(genesis),
+        active_epoch_id,
+        head_anchor,
+        head_history_root,
+        budget,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn verify_batch_range_from_epochs(
+    epochs_dir: &Path,
+    target_sequences: &[u64],
+    offered: Option<&EvidenceDeltaBatch>,
+    genesis: Option<&LedgerAnchor>,
+    active_epoch_id: u64,
+    head_anchor: &LedgerAnchor,
+    head_history_root: ContentDigest,
+    budget: ReceiptProofBudget,
+) -> Result<VerifiedCanonicalBatchSet, EpochLedgerError> {
     validate_receipt_batch_selection(target_sequences)?;
     let target_sequence = target_sequences[0];
     let mut meter = ReceiptProofMeter::new(budget);
@@ -314,10 +359,19 @@ pub(super) fn verify_batches_from_epochs(
                 ))?;
     };
 
+    if let Some(genesis) = genesis
+        && (first_header.first_commit_seq != 1
+            || first_header.prev_history_root != super::genesis_history_root_v2(genesis)?)
+    {
+        return Err(EpochLedgerError::LiveStateDivergence(
+            "complete history proof does not start at the verified genesis",
+        ));
+    }
+
     let expected_payload = offered.map(encode_batch).transpose()?;
     let mut next_sequence = first_header.first_commit_seq;
     let mut history_root = first_header.prev_history_root;
-    let mut previous_anchor: Option<LedgerAnchor> = None;
+    let mut previous_anchor: Option<LedgerAnchor> = genesis.cloned();
     let mut head_batch_digest = None;
     let mut selected = Vec::with_capacity(target_sequences.len());
 
@@ -385,7 +439,7 @@ pub(super) fn verify_batches_from_epochs(
                     kind: EpochCorruptionKind::HistoryRootMismatch,
                 });
             }
-            if target_sequences.binary_search(&record.commit_seq).is_ok() {
+            if genesis.is_some() || target_sequences.binary_search(&record.commit_seq).is_ok() {
                 if offered.is_some_and(|offered| &batch != offered)
                     || expected_payload
                         .as_ref()
@@ -424,7 +478,14 @@ pub(super) fn verify_batches_from_epochs(
             "receipt proof does not reach the verified current history head",
         ));
     }
-    if selected.len() != target_sequences.len() {
+    let expected_count = if genesis.is_some() {
+        usize::try_from(head_anchor.commit_sequence).map_err(|_| {
+            EpochLedgerError::LiveStateDivergence("complete history length is not representable")
+        })?
+    } else {
+        target_sequences.len()
+    };
+    if selected.len() != expected_count {
         return Err(EpochLedgerError::LiveStateDivergence(
             "a requested canonical batch is absent from its retained epoch history",
         ));

@@ -291,6 +291,15 @@ pub trait CommitSink: Send {
         Ok(None)
     }
 
+    /// Reads complete genesis-to-head history within one cumulative proof allowance.
+    /// Unsupported sinks leave the request unresolved; no partial prefix may be returned.
+    fn verified_history(
+        &self,
+        _budget: ReceiptProofBudget,
+    ) -> Result<Option<PublishedCanonicalBatchSet>, CombinerError> {
+        Ok(None)
+    }
+
     /// Commits an exact prepared batch as a singleton under the combiner's sink mutex.
     ///
     /// Implementations must preserve every anchor, delta, child, and the original batch identity.
@@ -537,6 +546,38 @@ impl CommitSink for LedgerPackProjectionSink {
                     .map(|revision| (delta.object_id.clone(), revision))
             })
             .collect();
+        Ok(Some(PublishedCanonicalBatchSet {
+            selection,
+            anchor,
+            current_revisions,
+        }))
+    }
+
+    fn verified_history(
+        &self,
+        budget: ReceiptProofBudget,
+    ) -> Result<Option<PublishedCanonicalBatchSet>, CombinerError> {
+        let Some(selection) = self.ledger.verified_history(budget)? else {
+            return Ok(None);
+        };
+        let snapshot = self.projection.try_snapshot_latest()?;
+        let anchor = snapshot.anchor();
+        if snapshot.history_mode != HistoryChainMode::V2MerkleEpoch
+            || anchor.commit_sequence != selection.head_anchor.commit_sequence
+            || anchor.authority_root != selection.head_anchor.state_root
+            || anchor.history_root != selection.head_history_root
+            || anchor.high_water_digest != selection.head_batch_digest
+        {
+            return Err(ProjectionError::AnchorMismatch {
+                expected_sequence: selection.head_anchor.commit_sequence,
+                actual_sequence: anchor.commit_sequence,
+                detail: "complete canonical history has no matching materialized head publication",
+            }
+            .into());
+        }
+        // Every canonical object appears in the complete proof, so this is a complete
+        // inventory (including tombstones), bounded by the same history byte/record limits.
+        let current_revisions = self.ledger.snapshot_objects();
         Ok(Some(PublishedCanonicalBatchSet {
             selection,
             anchor,

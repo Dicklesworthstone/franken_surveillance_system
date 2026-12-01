@@ -24,7 +24,7 @@ use super::checkpoint::{
 use super::receipt::{
     ReceiptProofBudget, ReceiptProofUsage, VerifiedBatchReceipt, VerifiedCanonicalBatch,
     VerifiedCanonicalBatchSet, validate_receipt_batch_selection, verify_batches_from_epochs,
-    verify_receipt_from_epochs,
+    verify_history_from_epochs, verify_receipt_from_epochs,
 };
 use super::segment::{
     EPOCH_HEADER_LEN, EpochHeader, create_epoch_file_atomic, list_epoch_ids, scan_epoch_from,
@@ -476,6 +476,40 @@ impl MerkleEpochLedger {
         {
             return Err(EpochLedgerError::LiveStateDivergence(
                 "selected canonical batches disagree with the verified owner index or head",
+            ));
+        }
+        Ok(Some(verified))
+    }
+
+    /// Reads every canonical batch from the verified genesis through this exact owner head.
+    ///
+    /// The existing receipt scanner charges every epoch probe, record and byte to one shared
+    /// allowance before retaining it. Unlike selected receipts this can return more than 256
+    /// batches; the caller's record and byte limits bound both traversal and retained output.
+    /// Missing/pruned history, corruption, an unresolved append or exhausted allowance refuse
+    /// the entire proof. `None` means this reconciled owner is still at genesis, never a gap.
+    pub fn verified_history(
+        &self,
+        budget: ReceiptProofBudget,
+    ) -> Result<Option<VerifiedCanonicalBatchSet>, EpochLedgerError> {
+        self.active_writer.ensure_reconciled()?;
+        if self.head_anchor.commit_sequence == 0 {
+            return Ok(None);
+        }
+        let verified = verify_history_from_epochs(
+            &self.epochs_dir,
+            &self.genesis,
+            self.active_writer.epoch_id(),
+            &self.head_anchor,
+            self.history_root,
+            budget,
+        )?;
+        if verified.batches.iter().any(|(batch, receipt)| {
+            self.batch_index.get(&batch.batch_id) != Some(&(receipt.sequence, batch.batch_digest))
+        }) || Some(verified.head_batch_digest) != self.head_batch_digest
+        {
+            return Err(EpochLedgerError::LiveStateDivergence(
+                "complete canonical history disagrees with the verified owner index or head",
             ));
         }
         Ok(Some(verified))

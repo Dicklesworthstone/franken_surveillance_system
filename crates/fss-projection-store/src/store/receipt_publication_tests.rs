@@ -110,6 +110,14 @@ fn poisoned_publication_refuses_current_and_historical_receipt_recovery() -> Tes
         .receipt_for_exact_head(&second)?
         .ok_or("current receipt should be published before the poison fault")?;
     assert_eq!(head.sequence, second_outcome.commit_sequence);
+    let complete = combiner
+        .verified_history(ReceiptProofBudget::default())?
+        .ok_or("complete canonical history is absent")?;
+    assert_eq!(complete.selection.batches.len(), 2);
+    assert_eq!(complete.current_revisions.len(), 2);
+    assert_eq!(complete.anchor, projection.head_anchor());
+    assert_eq!(complete.selection.batches[0].0, first);
+    assert_eq!(complete.selection.batches[1].0, second);
 
     let fault = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
         || -> Result<(), ProjectionError> {
@@ -140,6 +148,10 @@ fn poisoned_publication_refuses_current_and_historical_receipt_recovery() -> Tes
     }
     assert!(matches!(
         combiner.receipt_for_exact_head(&second),
+        Err(CombinerError::Projection(ProjectionError::LockPoisoned))
+    ));
+    assert!(matches!(
+        combiner.verified_history(ReceiptProofBudget::default()),
         Err(CombinerError::Projection(ProjectionError::LockPoisoned))
     ));
     assert!(combiner.receipt_for_exact_head(&first)?.is_none());

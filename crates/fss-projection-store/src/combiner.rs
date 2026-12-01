@@ -269,6 +269,16 @@ impl<S: CommitSink> CommitCombiner<S> {
         sink.verified_batches_at(sequences, budget)
     }
 
+    /// Reads complete bounded canonical history at one fully materialized current head.
+    /// This proves absence only within the complete returned history, never a partial page.
+    pub fn verified_history(
+        &self,
+        budget: ReceiptProofBudget,
+    ) -> Result<Option<PublishedCanonicalBatchSet>, CombinerError> {
+        let sink = self.sink.lock().map_err(|_| CombinerError::LockPoisoned)?;
+        sink.verified_history(budget)
+    }
+
     /// Returns cumulative coalescing and fsync amortization telemetry.
     pub fn stats(&self) -> Result<CommitCombinerStats, CombinerError> {
         let state = self.queue.lock().map_err(|_| CombinerError::LockPoisoned)?;

@@ -1,9 +1,31 @@
 # Implementation status
 
-**As of:** 2026-11-30 America/New_York (dated feature sections retain their original verification scope)
+**As of:** 2026-12-01 America/New_York (dated feature sections retain their original verification scope)
 **Project state:** prior retained snapshots are locally qualified on `darwin-arm64` across policy, scale, crash-recovery, daemon soak, lab, media, archive, privacy, model, geometry, threat, agent, adapter-loopback, and macOS parity lanes; multi-target DSR release matrix (`linux-x86_64`, `windows-x86_64`) and physical hardware-tuple field qualification remain open
 **Current change qualification:** each dated section below states its exact verification boundary. Native passes for one component do not qualify other changes, and prior receipts do not qualify new bytes.
 **Release authority:** repository-owned local qualification (`scripts/qualify.sh`) and retained DSR receipts, not hosted CI
+
+## Native alert admission can prove complete canonical history — 2026-12-01
+
+The epoch ledger and publication combiner now expose a bounded genesis-to-current-head
+proof. Native notification admission needs this complete history to account for older
+tamper and health invalidators that a latest-object projection cannot establish.
+The proof reuses the existing canonical receipt scanner, verifies genesis, every
+contiguous batch, the owner's index and the exact materialized publication head,
+and retains all returned batches within one cumulative epoch/record/byte allowance.
+
+Pruned prefixes, unresolved appends, corrupt history, publication poison and exceeded
+budgets refuse the whole proof. The selected-receipt limit remains unchanged; complete
+history can cover more than 256 batches only within its explicit proof budget.
+Three real-ledger regressions cover 257-batch traversal, exact and exhausted budgets,
+reopen, a pruned prefix despite a valid checkpoint, and an indeterminate append.
+The projection publication-poison regression also covers this API.
+
+**Verification boundary:** source/API review and pinned formatting passed. Native
+execution of these new regressions is pending; the broader daemon check timed out
+in an unchanged dependency. This is the bounded evidence prerequisite for native
+FSS-085/FSS-086 dispatch, and does not itself authorize a notification or qualify
+the full alert delivery requirement.
 
 ## Terminal incident footage holds have an explicit native release path — 2026-11-30
 

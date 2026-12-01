@@ -1,6 +1,9 @@
 #![forbid(unsafe_code)]
 //! Canonical head receipt recovery is read-only, exact, and fenced by unresolved appends.
 
+#[path = "exact_head_receipt_contract/complete_history.rs"]
+mod complete_history;
+
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
