@@ -3,6 +3,8 @@
 dfb86f1d69f635d7321a15c9fa73b1fd01b8b51a3ceea0e51c3ba066526cf24b  IMPLEMENTATION_STATUS.md
 279e9872f46417808b4ecf448172e4b653682f8e1461de5c261904655ddc1e08  architecture/semantic_plane_registry.json
 05c3b73075329bd269899e8e9630967f2fc08a51a9e5b64c7d41a95a1745270c  crates/fss-cli/src/agent_json.rs
+0f10ccded681ff4cd506e32e8437f879af9359754aef263b96c59a5c4da36730  crates/fss-cli/src/bin/fss-archive.rs
+d81e04baec6bed37c11e48b230c19dc3ae9dff25b3412b71597d450fc058555b  crates/fss-cli/src/bin/fss-archive/mirror_sealed.rs
 aa7e02b1b5468c483b8b3b1157ebd472093b68ddb253ff9996fc6d1490ce2681  crates/fss-cli/src/bin/fss-decode-rtp.rs
 429988735467a2f6c53f85cd3987a3f157616dd94db52f3f384852abf3f63476  crates/fss-cli/src/bin/fss-decode-rtp/continuity.rs
 4382a630cf1b69f9751b7342b8e70a1c495816ef869a68db3ab58b2081720239  crates/fss-cli/src/bin/fss-evaluate.rs

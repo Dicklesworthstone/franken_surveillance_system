@@ -9,6 +9,8 @@ use std::process::ExitCode;
 mod hevc_author;
 #[path = "fss-archive/http.rs"]
 mod http;
+#[path = "fss-archive/mirror_sealed.rs"]
+mod mirror_sealed;
 #[path = "fss-archive/pins.rs"]
 mod pins;
 #[path = "fss-archive/recipes.rs"]
@@ -24,6 +26,9 @@ mod work;
 
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).take(66).collect();
+    if mirror_sealed::handles(&args) {
+        return mirror_sealed::dispatch(&args);
+    }
     if hevc_author::handles(&args) {
         return hevc_author::dispatch(&args);
     }
@@ -50,7 +55,7 @@ fn main() -> ExitCode {
     } else {
         match parse_archive_args(&args) {
             Ok(None) => Ok(format!(
-                "{HELP}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+                "{HELP}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
                 work::HELP,
                 pins::HELP,
                 recipes::HELP,
@@ -59,7 +64,8 @@ fn main() -> ExitCode {
                 upload::HELP,
                 replay::HELP,
                 replay::TIME_HELP,
-                s3::HELP
+                s3::HELP,
+                mirror_sealed::HELP
             )),
             Ok(Some(options)) => execute_archive(&options),
             Err(error) => Err(error),
