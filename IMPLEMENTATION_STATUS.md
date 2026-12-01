@@ -5,6 +5,56 @@
 **Current change qualification:** each dated section below states its exact verification boundary. Native passes for one component do not qualify other changes, and prior receipts do not qualify new bytes.
 **Release authority:** repository-owned local qualification (`scripts/qualify.sh`) and retained DSR receipts, not hosted CI
 
+## Native events have an explicitly approved HTTPS delivery path — 2026-12-01
+
+`fss-daemon alert preview|dispatch|status` now connects a current native v2 event to
+one signed, pinned HTTPS webhook attempt. The offline preview exposes the exact
+event, current canonical head, decision and contract basis, source/sensor references,
+normalized destination, TLS SPKI pin, vault secret handle, timeout, operation and
+obligation identities, and approval digest. Dispatch requires the exact approval
+before credential access and recomputes the full native proof under the existing
+publication/retention gate. Ordinary daemon regions gain no dispatch authority.
+
+Admission requires an exact Corroborated/PrepareAlert decision, complete canonical
+history and event lineage, domain-wide tamper checks, current and overlapping
+historical health checks, actual retained native source frames with active event-owned
+pins, and current source-bound model/cascade privacy derivatives. Restored authority,
+missing/pruned proof, released source protection, privacy drift and stale heads refuse.
+A clean recorder stop does not rewrite valid historical evidence as a health failure.
+
+The existing fixed effect journal is exclusively opened with bounded replay, and
+preparation/commitment are durable before dispatch. Its native-specific storage opener
+cannot initialize a journal erased after preflight. Same-event/same-endpoint duplicate
+identity survives route relabeling, equivalent URL spelling, key/pin/timeout rotation,
+operator changes and approval refresh. Committed, accepted, uncertain and terminal
+operations never automatically resend. Lost acknowledgements and post-write HTTP
+rejections preserve uncertainty; outcome-journal failures remain explicit refusals.
+
+Accepted requests retain a bounded canonical DNS/TLS/request/protocol observation
+before AdapterAccepted publication. Status verifies that retained observation after
+restart and remains usable after the source event becomes ineligible. Relay acceptance
+leaves its obligation pending; this version refuses unsupported Observed/Verified
+native states without a dedicated owner-attested reconciliation path. CLI results
+preserve operation identities and retained outcomes across post-attempt cleanup errors.
+The wire profile is references-v1 only. See `docs/DAEMON_NATIVE_ALERTS.md`.
+
+**Verification boundary:** 25 real native ledger integration tests passed for the
+complete-history and existing-only custody prerequisites. Eleven native authority,
+nine native delivery (including three real storage/TLS loopback cases), and four CLI
+parser/scope regressions are authored, independently source/API-reviewed and formatted,
+but remain unexecuted. Three bounded daemon builds stopped in unchanged Asupersync
+before reaching these sources: one timeout and two compiler SIGKILLs, including a
+serial shipping-library attempt with debug information disabled. No daemon native
+typecheck, end-to-end delivery pass, hardware or release qualification is claimed.
+
+This implements the explicit offline operator slice of FSS-085/FSS-086. Automatic
+outbox delivery, escalation and native independent delivery/human-ack reconciliation
+remain open. DNS and internal TLS reads use cooperative deadline checks/socket waits;
+a slow resolver or peer may hold the offline call beyond its nominal timeout, while
+late successful transport is refused before application write. Existing physical
+journal identity support is Unix-only and unsupported platforms refuse. No real
+external notification was sent during this implementation.
+
 ## Existing effect custody cannot be silently initialized — 2026-12-01
 
 A new existing-only exclusive journal opener verifies and replays the exact locked

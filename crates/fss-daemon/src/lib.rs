@@ -11,6 +11,7 @@ mod frame_rate;
 pub mod health;
 pub mod manifest;
 mod manifest_parse;
+pub mod notification_delivery;
 pub mod notification_outbox;
 mod observation_freshness;
 pub mod perception;
@@ -19,9 +20,9 @@ pub mod ring;
 pub mod sensor;
 mod sensor_network;
 mod sensor_synthetic;
-mod source_clock;
 /// Cross-platform service and daemon lifecycle management (`DOC-019`).
 pub mod service_lifecycle;
+mod source_clock;
 pub mod storage;
 mod storage_types;
 pub mod supervisor;

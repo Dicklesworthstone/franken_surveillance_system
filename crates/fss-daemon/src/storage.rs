@@ -9,6 +9,7 @@ mod events;
 pub(crate) mod forward_requests;
 mod gop;
 mod integrity;
+pub(crate) mod notification_authority;
 pub(crate) mod notification_candidates;
 pub(crate) mod privacy;
 mod retention;
@@ -63,6 +64,7 @@ use retention::{
 pub use crate::storage_types::{
     MaintenanceTickReport, StorageCommitReceipt, StorageHeadSnapshot, StorageShutdownSummary,
 };
+pub use notification_authority::NativeNotificationAuthority;
 pub use retention::{EventHoldReleaseEntry, EventHoldReleasePreview, EventHoldReleaseReport};
 
 /// Authority-plane storage engine owning v2 packs, segmented Merkle epochs, MVCC projections,
@@ -108,7 +110,7 @@ impl StorageEngine {
         manifest: &SiteManifest,
         root_override: Option<&Path>,
     ) -> Result<Self, DaemonError> {
-        Self::open_with_retirement_recovery(manifest, root_override, true)
+        Self::open_with_retirement_recovery(manifest, root_override, true, None)
     }
 
     /// Exclusively opens an existing deployment for terminal incident hold management.
@@ -130,13 +132,40 @@ impl StorageEngine {
                     .to_owned(),
             });
         }
-        Self::open_with_retirement_recovery(manifest, root_override, false)
+        Self::open_with_retirement_recovery(manifest, root_override, false, None)
+    }
+
+    /// Exclusively opens native alert authority without initializing lost effect custody.
+    ///
+    /// Source retirements remain deferred. Unlike ordinary daemon initialization, the effect
+    /// journal must already exist and pass bounded exclusive replay even if it disappears
+    /// after the caller's preflight. A deleted journal can never become a fresh dispatch ledger.
+    pub fn open_for_native_notification(
+        manifest: &SiteManifest,
+        root_override: Option<&Path>,
+    ) -> Result<Self, DaemonError> {
+        let root = root_override.unwrap_or(&manifest.deployment_root);
+        let layout = fs::symlink_metadata(root.join(DEPLOYMENT_LAYOUT_FILENAME))
+            .map_err(|error| DaemonError::io("native_alert_existing_layout", error))?;
+        if !layout.file_type().is_file() || layout.file_type().is_symlink() {
+            return Err(DaemonError::InvalidConfig {
+                detail: "native notifications require an existing regular deployment LAYOUT"
+                    .to_owned(),
+            });
+        }
+        Self::open_with_retirement_recovery(
+            manifest,
+            root_override,
+            false,
+            Some(crate::notification_delivery::MAX_NATIVE_NOTIFICATION_JOURNAL_BYTES),
+        )
     }
 
     fn open_with_retirement_recovery(
         manifest: &SiteManifest,
         root_override: Option<&Path>,
         resume_retirements: bool,
+        existing_effect_journal_limit: Option<usize>,
     ) -> Result<Self, DaemonError> {
         let mut retention_config = RetentionRingConfig::new(
             manifest.retain_hot_ns,
@@ -234,15 +263,27 @@ impl StorageEngine {
             .collect();
         let effects_path =
             root_dir.join(fss_reference::reference_deployment::RELATIVE_PATH_EFFECTS);
-        if let Some(effects_parent) = effects_path.parent() {
+        if existing_effect_journal_limit.is_none()
+            && let Some(effects_parent) = effects_path.parent()
+        {
             fs::create_dir_all(effects_parent)
                 .map_err(|err| DaemonError::io("create_effects_dir", err))?;
         }
-        let _effects_journal =
-            fss_reference::DurableEffectJournal::open(&effects_path, IncompleteTailPolicy::Reject)
-                .map_err(|err| DaemonError::InvalidConfig {
-                    detail: format!("failed to initialize v2 effects journal: {err}"),
-                })?;
+        let _effects_journal = match existing_effect_journal_limit {
+            Some(maximum_bytes) => {
+                fss_reference::DurableEffectJournal::open_existing_exclusive_bounded(
+                    &effects_path,
+                    maximum_bytes,
+                )
+            }
+            None => fss_reference::DurableEffectJournal::open(
+                &effects_path,
+                IncompleteTailPolicy::Reject,
+            ),
+        }
+        .map_err(|err| DaemonError::InvalidConfig {
+            detail: format!("failed to open v2 effects journal: {err}"),
+        })?;
         if needs_layout_write {
             let limits_digest = DeploymentLimits::standard()
                 .canonical_digest()
