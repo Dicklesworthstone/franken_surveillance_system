@@ -1,0 +1,127 @@
+#![forbid(unsafe_code)]
+//! Bounded canonical review references. Decoding creates no live grant or dispatch permit.
+
+use fss_core::{CanonicalDecoder, CanonicalEncoder, ContentDigest, DigestAlgorithm, EventId, EventState};
+use fss_runtime::effect_journal::EffectPersistenceError;
+
+use super::{
+    MAX_NOTIFICATION_RECORD_BYTES, NOTIFICATION_OUTBOX_DOMAIN, NotificationCandidate, Scope, invalid,
+};
+
+fn text_valid(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 256 && !value.bytes().any(|byte| byte.is_ascii_control())
+}
+
+fn digest_valid(value: ContentDigest) -> bool {
+    value.algorithm() == DigestAlgorithm::Sha256
+        && !value.is_laboratory()
+        && value.bytes() != [0; 32]
+}
+
+pub(super) fn header(scope: &Scope) -> Result<Vec<u8>, EffectPersistenceError> {
+    if !text_valid(&scope.deployment_id)
+        || !digest_valid(scope.root_digest)
+        || !digest_valid(scope.basis_digest)
+    {
+        return Err(invalid("invalid notification outbox scope"));
+    }
+    let mut enc = CanonicalEncoder::new();
+    enc.text(NOTIFICATION_OUTBOX_DOMAIN);
+    enc.tag(0);
+    enc.text(&scope.deployment_id);
+    enc.digest(scope.root_digest);
+    enc.digest(scope.basis_digest);
+    enc.finish_checked()
+        .map_err(|_| invalid("notification scope encoding"))
+}
+
+pub(super) fn scope_digest(scope: &Scope) -> Result<ContentDigest, EffectPersistenceError> {
+    Ok(ContentDigest::sha256(&header(scope)?))
+}
+
+pub(super) fn candidate_id(
+    scope: &Scope,
+    event_id: &EventId,
+) -> Result<ContentDigest, EffectPersistenceError> {
+    if !text_valid(event_id.as_str()) {
+        return Err(invalid("invalid notification event identity"));
+    }
+    let mut enc = CanonicalEncoder::new();
+    enc.text("fss.daemon.notification_candidate.v1");
+    enc.digest(scope_digest(scope)?);
+    enc.text(event_id.as_str());
+    let bytes = enc
+        .finish_checked()
+        .map_err(|_| invalid("notification candidate identity encoding"))?;
+    Ok(ContentDigest::sha256(&bytes))
+}
+
+pub(super) fn encode(
+    scope: &Scope,
+    candidate: &NotificationCandidate,
+) -> Result<Vec<u8>, EffectPersistenceError> {
+    if !text_valid(candidate.event_id.as_str())
+        || candidate.event_revision == 0
+        || candidate.commit_sequence == 0
+        || !digest_valid(candidate.event_digest)
+        || !digest_valid(candidate.decision_fingerprint)
+        || !digest_valid(candidate.history_root)
+        || !digest_valid(candidate.state_root)
+    {
+        return Err(invalid("invalid notification event observation"));
+    }
+    let mut enc = CanonicalEncoder::new();
+    enc.text(NOTIFICATION_OUTBOX_DOMAIN);
+    enc.digest(scope_digest(scope)?);
+    enc.tag(1);
+    enc.text(candidate.event_id.as_str());
+    enc.u64(candidate.event_revision);
+    enc.digest(candidate.event_digest);
+    enc.digest(candidate.decision_fingerprint);
+    enc.tag(candidate.state.to_u8());
+    enc.bool(candidate.prepare_alert);
+    enc.u64(candidate.commit_sequence);
+    enc.digest(candidate.history_root);
+    enc.digest(candidate.state_root);
+    let bytes = enc
+        .finish_checked()
+        .map_err(|_| invalid("notification record encoding"))?;
+    if bytes.len() > MAX_NOTIFICATION_RECORD_BYTES {
+        return Err(EffectPersistenceError::Capacity);
+    }
+    Ok(bytes)
+}
+
+pub(super) fn decode(
+    scope: &Scope,
+    bytes: &[u8],
+) -> Result<NotificationCandidate, EffectPersistenceError> {
+    if bytes.len() > MAX_NOTIFICATION_RECORD_BYTES {
+        return Err(EffectPersistenceError::Capacity);
+    }
+    let malformed = |_| invalid("notification record decoding");
+    let mut dec = CanonicalDecoder::new(bytes);
+    if dec.text().map_err(malformed)? != NOTIFICATION_OUTBOX_DOMAIN
+        || dec.digest().map_err(malformed)? != scope_digest(scope)?
+        || dec.tag().map_err(malformed)? != 1
+    {
+        return Err(invalid("notification record domain, scope, or version mismatch"));
+    }
+    let candidate = NotificationCandidate {
+        event_id: EventId::parse(dec.text().map_err(malformed)?).map_err(malformed)?,
+        event_revision: dec.u64().map_err(malformed)?,
+        event_digest: dec.digest().map_err(malformed)?,
+        decision_fingerprint: dec.digest().map_err(malformed)?,
+        state: EventState::from_u8(dec.tag().map_err(malformed)?)
+            .map_err(|_| invalid("invalid notification event state"))?,
+        prepare_alert: dec.bool().map_err(malformed)?,
+        commit_sequence: dec.u64().map_err(malformed)?,
+        history_root: dec.digest().map_err(malformed)?,
+        state_root: dec.digest().map_err(malformed)?,
+    };
+    dec.ensure_finished().map_err(malformed)?;
+    if encode(scope, &candidate)? != bytes {
+        return Err(invalid("noncanonical notification record"));
+    }
+    Ok(candidate)
+}

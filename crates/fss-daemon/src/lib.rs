@@ -12,6 +12,7 @@ pub mod health;
 pub mod manifest;
 mod manifest_parse;
 mod observation_freshness;
+pub mod notification_outbox;
 pub mod perception;
 pub mod regions;
 pub mod ring;
