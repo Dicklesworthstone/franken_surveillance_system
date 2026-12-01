@@ -316,6 +316,29 @@ impl RtspAvcClient {
             .as_ref()
             .map_or(0, AvcReceiver::retained_nal_bytes)
     }
+    /// Replay a recorded UDP SETUP and its matching 461 response before TCP negotiation.
+    /// No request is sent. The unchanged selected track must still acknowledge a fresh
+    /// TCP SETUP and PLAY before a single media datagram can enter this receiver.
+    pub fn observe_udp_setup_refusal(
+        &mut self,
+        request: &super::RtspRequest,
+        sent_ns: u64,
+        response: &super::RtspResponse,
+        now_ns: u64,
+    ) -> Result<u32, AvcClientError> {
+        self.check_time(sent_ns)?;
+        if self.closed || self.input_ended {
+            return Err(AvcClientError::Closed);
+        }
+        if self.events.len() != 0 || self.retry.is_some() || self.buffered_wire_bytes() != 0 {
+            return Err(AvcClientError::Backpressure);
+        }
+        let cseq = self.session.observe_udp_setup_refusal(request, sent_ns, response, now_ns)
+            .map_err(AvcClientError::Session)?;
+        self.last_ns = now_ns;
+        Ok(cseq)
+    }
+
     /// Prepare a request; no actual socket write occurs here.
     pub fn request(
         &mut self,

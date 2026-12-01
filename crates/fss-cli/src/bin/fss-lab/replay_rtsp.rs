@@ -92,6 +92,7 @@ struct Summary {
     gaps: usize,
     states: Vec<&'static str>,
     ended: bool,
+    refused_udp_setup: Option<u32>,
 }
 
 fn request(
@@ -292,11 +293,21 @@ fn render_epochs(epochs: &[Epoch]) -> Result<String, String> {
         } else {
             "recording_ends_during_session"
         };
+        let fallback = epoch.summary.refused_udp_setup.map_or_else(
+            || "null".to_owned(),
+            |cseq| format!(
+                concat!(
+                    "{{\"udp_setup_cseq\":{},\"udp_response\":461,\"tcp_setup_cseq\":{},",
+                    "\"media_transport\":\"tcp_interleaved\",\"rtp_channel\":0,\"rtcp_channel\":1}}"
+                ),
+                cseq, u64::from(cseq) + 1
+            ),
+        );
         rows.push(format!(
             concat!(
                 "{{\"replay_generation\":{},\"ending\":\"{}\",\"bound_ssrc\":{},",
                 "\"pending_cseq\":{},\"remote_session_may_exist\":{},",
-                "\"partial_server_bytes\":{},\"nal_bytes_at_local_cancel\":{},{}}}"
+                "\"partial_server_bytes\":{},\"nal_bytes_at_local_cancel\":{},\"transport_fallback\":{},{}}}"
             ),
             index + 1,
             end,
@@ -307,6 +318,7 @@ fn render_epochs(epochs: &[Epoch]) -> Result<String, String> {
             epoch
                 .nal_bytes_at_local_cancel
                 .map_or_else(|| "null".into(), |n| n.to_string()),
+            fallback,
             epoch.fields()
         ));
     }
@@ -317,6 +329,53 @@ fn render_epochs(epochs: &[Epoch]) -> Result<String, String> {
         ),
         rows.join(",")
     ))
+}
+
+struct RecordedUdpOffer {
+    request: RtspRequest,
+    sent_ns: u64,
+    reply: RtspParser,
+    partial_since: Option<u64>,
+}
+
+impl RecordedUdpOffer {
+    fn matches(request: &RtspRequest) -> bool {
+        request.method == RtspMethod::Setup
+            && request.headers.get("Transport")
+                .and_then(|value| value.split(';').next())
+                .is_some_and(|profile| {
+                    let p = profile.trim();
+                    p.eq_ignore_ascii_case("RTP/AVP") || p.eq_ignore_ascii_case("RTP/AVP/UDP")
+                })
+    }
+
+    fn accept(
+        &mut self,
+        chunk: &[u8],
+        now: u64,
+        client: &mut RtspAvcClient,
+    ) -> Result<Option<u32>, String> {
+        if self.partial_since.is_some_and(|start| {
+            now.saturating_sub(start) >= fss_reference::rtsp::framed::WIRE_LIFETIME_NS
+        }) {
+            return Err("partial UDP refusal response expired".into());
+        }
+        let events = self.reply.feed(chunk).map_err(|e| e.to_string())?;
+        if events.is_empty() {
+            self.partial_since.get_or_insert(now);
+            return Ok(None);
+        }
+        let [RtspEvent::Response(response)] = events.as_slice() else {
+            return Err("expected exactly one recorded UDP refusal".into());
+        };
+        if !self.reply.feed(&[]).map_err(|e| e.to_string())?.is_empty()
+            || self.reply.buffered_bytes() != 0
+        {
+            return Err("extra input following UDP refusal".into());
+        }
+        client.observe_udp_setup_refusal(&self.request, self.sent_ns, response, now)
+            .map(Some).map_err(|e| e.to_string())
+    }
 }
 
 fn replay_epoch(
@@ -331,6 +390,7 @@ fn replay_epoch(
     let mut client: Option<RtspAvcClient> = None;
     let mut teardown: Option<RtspParser> = None;
     let mut final_response = false;
+    let mut udp_offer: Option<RecordedUdpOffer> = None;
     let mut previous = 0;
     let mut summary = Summary::default();
     for record in &records {
@@ -344,6 +404,13 @@ fn replay_epoch(
             check()?;
             if record.direction == TranscriptDirection::ServerToClient {
                 let c = client.as_mut().ok_or("response precedes request")?;
+                if let Some(offer) = &mut udp_offer {
+                    if let Some(cseq) = offer.accept(chunk, now, c)? {
+                        summary.refused_udp_setup = Some(cseq);
+                        udp_offer = None;
+                    }
+                    continue;
+                }
                 // The native client's successful retirement can discard its parser. Validate
                 // all bytes following the recorded TEARDOWN separately before retirement.
                 if let Some(tail) = &mut teardown {
@@ -362,6 +429,9 @@ fn replay_epoch(
                 c.ingest(chunk, now).map_err(|e| e.to_string())?;
                 summary.drain(c, now)?;
             } else {
+                if udp_offer.is_some() {
+                    return Err("request precedes recorded UDP refusal".into());
+                }
                 for event in outgoing.feed(chunk).map_err(|e| e.to_string())? {
                     let RtspEvent::Request(cmd) = event else {
                         return Err("client direction contains a non-request".into());
@@ -391,6 +461,25 @@ fn replay_epoch(
                         client = Some(receiver);
                     }
                     let active = client.as_mut().ok_or("missing session")?;
+                    if udp_offer.is_some() {
+                        return Err("request precedes recorded UDP refusal".into());
+                    }
+                    if allow_open_prefix && RecordedUdpOffer::matches(&cmd) {
+                        if summary.refused_udp_setup.is_some()
+                            || outgoing.buffered_bytes() != 0
+                            || active.state() != ClientState::Described
+                            || active.buffered_wire_bytes() != 0
+                        {
+                            return Err("UDP offer is outside initial media negotiation".into());
+                        }
+                        udp_offer = Some(RecordedUdpOffer {
+                            request: cmd,
+                            sent_ns: now,
+                            reply: RtspParser::new(),
+                            partial_since: None,
+                        });
+                        continue;
+                    }
                     request(&cmd, active, now, &presentation)?;
                     if cmd.method == RtspMethod::Teardown {
                         if active.buffered_wire_bytes() != 0 {
@@ -401,6 +490,9 @@ fn replay_epoch(
                 }
             }
         }
+    }
+    if udp_offer.is_some() {
+        return Err("missing complete recorded UDP refusal".into());
     }
     // A parser may return valid events first and defer the following error to its next feed.
     if !outgoing.feed(&[]).map_err(|e| e.to_string())?.is_empty() {
@@ -550,6 +642,78 @@ mod tests {
         ));
         assert!(report.contains("\"source_continuity_asserted\":false"));
         assert!(!report.contains("independent-second-session"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_matched_udp_refusal_then_tcp_setup_keeps_the_original_interleaved_media() -> Result<(), Box<dyn Error>> {
+        use fss_reference::media_fixture::TranscriptRecord;
+
+        let mut records = parse_transcript(&fixture("clean.transcript")?)?;
+        let setup = records.iter().position(|r| r.bytes.starts_with(b"SETUP ")).ok_or("missing SETUP")?;
+        let mut udp = records[setup].clone();
+        let offer = "RTP/AVP;unicast;client_port=5000-5001";
+        udp.bytes = std::str::from_utf8(&udp.bytes)?
+            .replace("RTP/AVP/TCP;unicast;interleaved=0-1", offer).into_bytes();
+        for record in &mut records[setup..] {
+            if record.bytes.starts_with(b"$") {
+                continue;
+            }
+            let mut text = std::str::from_utf8(&record.bytes)?.to_string();
+            for old in (3..=5).rev() {
+                text = text.replace(&format!("CSeq: {old}\r\n"), &format!("CSeq: {}\r\n", old + 1));
+            }
+            record.bytes = text.into_bytes();
+        }
+        let reply = b"RTSP/1.0 461 Unsupported Transport\r\nCSeq: 3\r\n\r\n";
+        let fragment = |bytes: &[u8]| TranscriptRecord {
+            direction: TranscriptDirection::ServerToClient,
+            offset_ms: udp.offset_ms,
+            bytes: bytes.to_vec(),
+        };
+        records.splice(setup..setup, [udp.clone(), fragment(&reply[..11]), fragment(&reply[11..])]);
+        let input = serialize_transcript(&records);
+        assert!(replay(&input, || Ok(())).is_err());
+        let epoch = replay_epoch(&input, 1, true, || Ok(()))?;
+        assert_eq!(epoch.summary.refused_udp_setup, Some(3));
+        assert_eq!((epoch.summary.rtp, epoch.summary.rtcp), (15, 3));
+        let report = render_epochs(&[epoch])?;
+        assert!(report.contains("\"udp_setup_cseq\":3,\"udp_response\":461,\"tcp_setup_cseq\":4"));
+        assert!(report.contains("\"media_transport\":\"tcp_interleaved\""));
+        assert!(!report.contains("client_port"));
+
+        for (from, to) in [
+            ("461 Unsupported Transport", "200 OK"),
+            ("461 Unsupported Transport", "401 Unauthorized"),
+            ("CSeq: 3", "CSeq: 33"),
+            ("CSeq: 3", "CSeq: 3\r\nSession: ambiguous"),
+        ] {
+            let mut bad = records.clone();
+            bad[setup + 1].bytes = std::str::from_utf8(reply)?.replace(from, to).into_bytes();
+            bad.remove(setup + 2);
+            assert!(replay_epoch(&serialize_transcript(&bad), 1, true, || Ok(())).is_err());
+        }
+        for bad_offer in [
+            "RTP/AVP;multicast;client_port=5000-5001",
+            "RTP/AVP;unicast;client_port=5000-5004",
+            "RTP/AVP;unicast;client_port=5000-5001;destination=elsewhere.invalid",
+        ] {
+            let mut bad = records.clone();
+            bad[setup].bytes = std::str::from_utf8(&udp.bytes)?.replace(offer, bad_offer).into_bytes();
+            assert!(replay_epoch(&serialize_transcript(&bad), 1, true, || Ok(())).is_err());
+        }
+        let mut premature_offer = records.clone();
+        premature_offer[setup].bytes.extend_from_slice(b"SET");
+        premature_offer[setup + 3].bytes.drain(..3);
+        assert!(replay_epoch(&serialize_transcript(&premature_offer), 1, true, || Ok(())).is_err());
+        let mut wrong_channel = records.clone();
+        let media = wrong_channel.iter_mut().find(|r| r.bytes.starts_with(b"$\x00")).ok_or("missing RTP")?;
+        media.bytes[1] = 4;
+        assert!(replay_epoch(&serialize_transcript(&wrong_channel), 1, true, || Ok(())).is_err());
+
+        // No media-bearing byte is consumed between the refusal and fresh TCP SETUP.
+        records.insert(setup + 3, fragment(b"$\x00\x00\x01x"));
+        assert!(replay_epoch(&serialize_transcript(&records), 1, true, || Ok(())).is_err());
         Ok(())
     }
 
