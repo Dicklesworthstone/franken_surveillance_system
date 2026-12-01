@@ -9,7 +9,7 @@ use crate::localization::{
     FeatureFrame, LocalizationAtlas, LocalizationCamera, LocalizationError, MatchOptions,
     MatchReport,
 };
-use fss_geometry::{GeometryError, RigidPose, WorkBudget};
+use fss_geometry::{GeometryBasis, GeometryError, RigidPose, WorkBudget};
 
 /// A frozen camera calibration snapshot under validity monitoring: its identifier plus the exact
 /// camera intrinsics/image domain and pose the monitor compares incoming matches against.
@@ -34,7 +34,8 @@ pub struct CalibrationMonitorPolicy {
     pub minimum_support: usize,
     /// Minimum ratio of inliers to total correspondences required for `ValidUnderPolicy`; validated to `(0, 1]`.
     pub minimum_inlier_fraction: f64,
-    /// Minimum fraction of the image width and height spanned by matched pixels below which the evidence is `Indeterminate`; validated to `[0, 1]`.
+    /// Minimum fraction of the image width and height spanned by matched pixels for
+    /// a verdict, and by inlier pixels for a passing verdict; validated to `[0, 1]`.
     pub minimum_image_span: f64,
 }
 impl Default for CalibrationMonitorPolicy {
@@ -128,9 +129,46 @@ pub struct CalibrationResidual {
     pub inlier: bool,
 }
 
+/// Exact computation binding produced only by [`monitor_calibration`].
+///
+/// A calibration identifier alone does not bind a caller-supplied pose or lens.
+/// This preserves the frozen inputs and verdict that were actually checked, so a
+/// report cannot admit a different camera or acquire a passing verdict by editing
+/// its public presentation fields. It is derived evidence, never an authority grant.
+#[derive(Clone, Copy, Debug)]
+pub struct CalibrationMonitorBinding {
+    frozen: FrozenCalibration,
+    geometry: GeometryBasis,
+    twin_digest: [u8; 32],
+    atlas_digest: [u8; 32],
+    query: crate::localization::ImageIdentity,
+    disposition: CalibrationDisposition,
+}
+impl CalibrationMonitorBinding {
+    /// Exact frozen calibration inputs used for reprojection.
+    pub fn frozen_calibration(&self) -> FrozenCalibration {
+        self.frozen
+    }
+    /// Owner-resolved property and geometry revision checked by atlas matching.
+    pub fn geometry(&self) -> GeometryBasis {
+        self.geometry
+    }
+    pub(crate) fn matches_report(&self, report: &CalibrationMonitorReport) -> bool {
+        report.calibration == self.frozen.id
+            && report.twin_digest == self.twin_digest
+            && report.atlas_digest == self.atlas_digest
+            && report.matches.atlas == self.atlas_digest
+            && report.matches.query == self.query
+            && report.disposition == self.disposition
+    }
+}
+
 /// Full monitor verdict for one comparison of current matches against a frozen calibration.
 #[derive(Debug)]
 pub struct CalibrationMonitorReport {
+    /// Exact native computation binding. Legacy or imported reports without it remain
+    /// inspectable with `None`, but cannot admit metric tracking or handoff geometry.
+    pub binding: Option<CalibrationMonitorBinding>,
     /// Identifier of the frozen calibration that was monitored.
     pub calibration: [u8; 32],
     /// Digest of the property twin the matches were computed against.
@@ -150,7 +188,11 @@ pub struct CalibrationMonitorReport {
     /// Largest inlier reprojection error in pixels, or `None` when there are no inliers.
     pub maximum_inlier_error_px: Option<f64>,
     /// Fraction of the image width and height spanned by matched pixels, per axis in `[0, 1]`.
+    /// This preserves the all-match diagnostic; outliers cannot satisfy passing support.
     pub image_span_fraction: [f64; 2],
+    /// Fraction of the image width and height spanned by inlier pixels alone.
+    /// Zero when no inliers remain; spatially clustered inliers cannot validate a whole image.
+    pub inlier_image_span_fraction: [f64; 2],
     /// Final verdict from applying the policy to the statistics above.
     pub disposition: CalibrationDisposition,
 }
@@ -195,6 +237,8 @@ pub fn monitor_calibration(
     let mut maximum = 0.0_f64;
     let mut support_min = [f64::INFINITY; 2];
     let mut support_max = [f64::NEG_INFINITY; 2];
+    let mut inlier_min = [f64::INFINITY; 2];
+    let mut inlier_max = [f64::NEG_INFINITY; 2];
     for point in &matches.correspondences {
         budget.charge(4)?;
         for axis in 0..2 {
@@ -211,6 +255,10 @@ pub fn monitor_calibration(
                     inliers += 1;
                     squared += error * error;
                     maximum = maximum.max(error);
+                    for axis in 0..2 {
+                        inlier_min[axis] = inlier_min[axis].min(point.pixel[axis]);
+                        inlier_max[axis] = inlier_max[axis].max(point.pixel[axis]);
+                    }
                 }
                 residuals.push(CalibrationResidual {
                     landmark: point.landmark,
@@ -241,9 +289,20 @@ pub fn monitor_calibration(
     };
     let rms = (inliers != 0).then(|| (squared / inliers as f64).sqrt());
     let max_error = (inliers != 0).then_some(maximum);
+    let inlier_span = if inliers == 0 {
+        [0.0; 2]
+    } else {
+        [
+            (inlier_max[0] - inlier_min[0]).max(0.0) / f64::from(dimensions[0]),
+            (inlier_max[1] - inlier_min[1]).max(0.0) / f64::from(dimensions[1]),
+        ]
+    };
     let enough_matches = matches.correspondences.len() >= policy.minimum_support;
     let enough_projected = projected >= policy.minimum_support;
     let distributed = span.iter().all(|value| *value >= policy.minimum_image_span);
+    let inliers_distributed = inlier_span
+        .iter()
+        .all(|value| *value >= policy.minimum_image_span);
     let fraction = if matches.correspondences.is_empty() {
         0.0
     } else {
@@ -255,12 +314,24 @@ pub fn monitor_calibration(
         && fraction >= policy.minimum_inlier_fraction
         && rms.is_some_and(|value| value <= policy.maximum_rms_px)
     {
-        CalibrationDisposition::ValidUnderPolicy
+        if inliers_distributed {
+            CalibrationDisposition::ValidUnderPolicy
+        } else {
+            CalibrationDisposition::Indeterminate
+        }
     } else {
         CalibrationDisposition::Invalidate
     };
     budget.charge(0)?;
     Ok(CalibrationMonitorReport {
+        binding: Some(CalibrationMonitorBinding {
+            frozen,
+            geometry: twin.basis(),
+            twin_digest: twin.digest(),
+            atlas_digest: atlas.digest(),
+            query: matches.query,
+            disposition,
+        }),
         calibration: frozen.id,
         twin_digest: twin.digest(),
         atlas_digest: atlas.digest(),
@@ -271,6 +342,7 @@ pub fn monitor_calibration(
         rms_inlier_px: rms,
         maximum_inlier_error_px: max_error,
         image_span_fraction: span,
+        inlier_image_span_fraction: inlier_span,
         disposition,
     })
 }

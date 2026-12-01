@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 //! Frontier handoff contracts: route frontier construction and handoff selection.
+#[path = "common/monitor.rs"]
+mod monitor_fixture;
 
 use fss_core::ContentDigest;
 use fss_geometry::{
@@ -7,9 +9,8 @@ use fss_geometry::{
     NanosecondInterval, NextCameraOutcome, PinholeIntrinsics, RigidPose, RouteEnd, WorkBudget,
 };
 use fss_twin::calibration_gate::{CalibrationGateBasis, admit_tracking_camera};
-use fss_twin::calibration_monitor::{CalibrationDisposition, CalibrationMonitorReport};
+use fss_twin::calibration_monitor::CalibrationDisposition;
 use fss_twin::frontier_handoff::*;
-use fss_twin::localization::{ImageIdentity, MatchReport};
 use fss_twin::monitored_handoff::MonitoredHandoffCamera;
 use fss_twin::route_frontier::{RouteFrontierOptions, build_route_frontier};
 use fss_twin::stream::{ContactTrack, TrackOptions, TrackScope};
@@ -118,32 +119,6 @@ fn observation(e: u8, exposure: u64, capture: u64, world: [f64; 3]) -> ContactOb
         visible_contact: true,
     }
 }
-fn report(twin: &PropertyTwin) -> CalibrationMonitorReport {
-    CalibrationMonitorReport {
-        calibration: [8; 32],
-        twin_digest: twin.digest(),
-        atlas_digest: [7; 32],
-        matches: MatchReport {
-            atlas: [7; 32],
-            query: ImageIdentity {
-                exposure: [6; 32],
-                pixels: [5; 32],
-                image_domain: [4; 32],
-                dimensions: [100, 100],
-            },
-            decisions: vec![],
-            correspondences: vec![],
-        },
-        residuals: vec![],
-        projected: 12,
-        inliers: 12,
-        rms_inlier_px: Some(0.),
-        maximum_inlier_error_px: Some(0.),
-        image_span_fraction: [0.4, 0.4],
-        disposition: CalibrationDisposition::ValidUnderPolicy,
-    }
-}
-
 #[test]
 fn moving_track_frontier_predicts_monitored_next_camera_without_destination_input() -> Test {
     let twin = twin()?;
@@ -188,9 +163,11 @@ fn moving_track_frontier_predicts_monitored_next_camera_without_destination_inpu
         },
         &mut budget,
     )?;
+    let report =
+        monitor_fixture::report(&twin, candidate, CalibrationDisposition::ValidUnderPolicy)?;
     let gate = CalibrationGateBasis {
         twin_digest: twin.digest(),
-        atlas_digest: [7; 32],
+        atlas_digest: report.atlas_digest,
         calibration_digest: [8; 32],
         camera: 8,
         calibration: 19,
@@ -199,7 +176,7 @@ fn moving_track_frontier_predicts_monitored_next_camera_without_destination_inpu
         clock: 13,
         checked_capture: [0, 2_000_000_000],
     };
-    let monitored = admit_tracking_camera(candidate, &report(&twin), gate)?;
+    let monitored = admit_tracking_camera(candidate, &report, gate)?;
     let view = HandoffCamera {
         id: 8,
         geometry: twin.basis(),
@@ -304,9 +281,11 @@ fn candidate_camera_monitor_must_cover_the_source_observation() -> Test {
         },
         &mut budget,
     )?;
+    let report =
+        monitor_fixture::report(&twin, candidate, CalibrationDisposition::ValidUnderPolicy)?;
     let gate = CalibrationGateBasis {
         twin_digest: twin.digest(),
-        atlas_digest: [7; 32],
+        atlas_digest: report.atlas_digest,
         calibration_digest: [8; 32],
         camera: 8,
         calibration: 19,
@@ -315,7 +294,7 @@ fn candidate_camera_monitor_must_cover_the_source_observation() -> Test {
         clock: 13,
         checked_capture: [0, 500_000_000],
     };
-    let monitored = admit_tracking_camera(candidate, &report(&twin), gate)?;
+    let monitored = admit_tracking_camera(candidate, &report, gate)?;
     let view = HandoffCamera {
         id: 8,
         geometry: twin.basis(),

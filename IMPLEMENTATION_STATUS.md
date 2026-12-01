@@ -5,6 +5,29 @@
 **Current change qualification:** each dated section below states its exact verification boundary. Native passes for one component do not qualify other changes, and prior receipts do not qualify new bytes.
 **Release authority:** repository-owned local qualification (`scripts/qualify.sh`) and retained DSR receipts, not hosted CI
 
+## Calibration admission binds the geometry actually checked — 2026-12-01
+
+The native monitor now retains an opaque binding to its exact frozen pose, complete
+intrinsics, image domain, geometry revision, source identities and computed disposition.
+Tracking and handoff admission refuse a changed camera or an edited/unbound report even
+when its calibration identifier is unchanged. Passing support must span the image using
+inliers themselves; peripheral outliers cannot turn clustered support into a pass.
+
+New retained observations identify this stricter rule as monitor policy v2. Historical
+v1 observations replay their original all-match-span rule and exact receipt bytes, keep
+their original policy visible, and remain unbound audit evidence. Unknown retained
+policies refuse before native decoding. The existing receipt/package wire layouts and
+deterministic work accounting remain unchanged. See
+`docs/RETAINED_CALIBRATION_MONITOR.md` for compatibility and admission boundaries.
+
+**Verification boundary:** all 14 focused native calibration gate, monitor and frontier
+handoff tests passed on `nightly-2026-08-31`. Pinned formatting and source review passed
+for the retained compatibility changes; their two new cold-replay/policy-refusal tests
+are authored but not yet executed. The broader twin suite did not complete under the
+available storage limit. No full reference, hardware or release qualification, and no
+completed FSS-091/FSS-097 bead, is claimed.
+
+
 ## Explicit bounded outbox delivery through the native effect owner — 2026-12-01
 
 `fss-daemon alert outbox-preview|outbox-dispatch` now connects retained incident

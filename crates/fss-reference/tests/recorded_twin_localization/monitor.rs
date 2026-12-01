@@ -4,7 +4,7 @@
 //! and replay use the production owners. No test-provided feature output enters the monitor.
 
 use super::*;
-use fss_core::DigestAlgorithm;
+use fss_core::{CanonicalDecoder, CanonicalEncoder, DigestAlgorithm};
 use fss_reference::ingest::calibration_adoption::{
     CalibrationSubject, CameraGeneration, adopt, preview_adoption, retained_adoptions,
 };
@@ -12,6 +12,7 @@ use fss_reference::ingest::calibration_invalidation::{
     InvalidationReason, InvalidationRequest, invalidate, preview_invalidation,
 };
 use fss_reference::ingest::calibration_monitor::{
+    MONITOR_APPROVAL_DOMAIN, MONITOR_PACKAGE_DOMAIN, MONITOR_POLICY, MONITOR_RECEIPT_DOMAIN,
     MonitorError, MonitorRequest, MonitorStatus, RecordedCalibrationMonitor, preview_monitor,
     replay_monitor, retain_monitor,
 };
@@ -216,6 +217,9 @@ fn measured_monitor_preview_approval_retry_and_cold_replay_use_retained_native_e
     let objects = storage(&fixture.imported.deployment);
     let proposal = fixture.observe(None)?;
     assert_eq!(proposal.status(), MonitorStatus::Proposed);
+    assert_eq!(proposal.policy(), MONITOR_POLICY);
+    assert!(proposal.to_json()?.contains(MONITOR_POLICY));
+    assert!(proposal.result().binding.is_some());
     assert_eq!(proposal.outcome(), "pass_under_policy");
     assert!(proposal.result().inliers >= 8);
     assert!(proposal.result().rms_inlier_px.is_some_and(|rms| rms < 1.5));
@@ -276,6 +280,200 @@ fn measured_monitor_preview_approval_retry_and_cold_replay_use_retained_native_e
     assert_eq!(replayed.encoded(), retained.encoded());
     assert!(jpeg.used() > 0);
     assert_eq!(fixture.imported.deployment.current_anchor(), &committed);
+    assert_eq!(storage(&fixture.imported.deployment), objects);
+    Ok(())
+}
+
+/// Reconstruct the historical v1 wire object from a real native observation. Only the
+/// policy header differs for this distributed passing fixture; every source, residual,
+/// work receipt, approval and publication edge is retained through the production owner.
+fn retain_with_policy(
+    fixture: &mut Fixture,
+    observation: &RecordedCalibrationMonitor,
+    policy: &str,
+) -> Test<(ContentDigest, ContentDigest, ContentDigest)> {
+    let mut decoder = CanonicalDecoder::new(observation.encoded());
+    assert_eq!(decoder.text()?, MONITOR_RECEIPT_DOMAIN);
+    assert_eq!(decoder.text()?, MONITOR_POLICY);
+    let mut encoder = CanonicalEncoder::new();
+    encoder.text(MONITOR_RECEIPT_DOMAIN);
+    encoder.text(policy);
+    let mut receipt_bytes = encoder.finish();
+    receipt_bytes.extend_from_slice(&observation.encoded()[decoder.offset()..]);
+    let receipt = ContentDigest::sha256(&receipt_bytes);
+
+    let mut encoder = CanonicalEncoder::new();
+    encoder.text(MONITOR_APPROVAL_DOMAIN);
+    encoder.digest(receipt);
+    let approval_bytes = encoder.finish();
+    let approval = ContentDigest::sha256(&approval_bytes);
+    let mut encoder = CanonicalEncoder::new();
+    encoder.text(MONITOR_PACKAGE_DOMAIN);
+    for pin in [
+        ContentDigest::sha256(&fixture.encoded),
+        fixture.calibration.digest()?,
+        ContentDigest::sha256(&fixture.input),
+    ] {
+        encoder.digest(pin);
+    }
+    encoder.u64(21);
+    for pin in [
+        fixture.adoption,
+        fixture.package.identity(),
+        fixture.package.publication_root(),
+        fixture.package.receipt_digest(),
+        receipt,
+    ] {
+        encoder.digest(pin);
+    }
+    let recipe = encoder.finish();
+    let identity = ContentDigest::sha256(&recipe);
+    let slot = SlotName::parse(&format!("calibration-monitor-{}", &identity.to_text()[7..]))?;
+    let manifest = ObjectManifest::new(
+        slot.as_str(),
+        vec![
+            ContentDigest::sha256(&fixture.encoded),
+            ContentDigest::sha256(&fixture.input),
+            fixture.package.publication_root(),
+            receipt,
+            approval,
+            fixture.adoption,
+        ],
+        Some(identity),
+    )?;
+    for bytes in [
+        recipe.as_slice(),
+        receipt_bytes.as_slice(),
+        fixture.encoded.as_slice(),
+        fixture.input.as_slice(),
+        approval_bytes.as_slice(),
+    ] {
+        let publisher = fixture.imported.deployment.publisher_mut();
+        let pin = publisher.stage_object(bytes)?;
+        publisher.verify_object(pin)?;
+    }
+    for pin in manifest.children() {
+        fixture
+            .imported
+            .deployment
+            .publisher_mut()
+            .verify_object(*pin)?;
+    }
+    fixture
+        .imported
+        .deployment
+        .publisher_mut()
+        .stage_manifest(&slot, &manifest)?;
+    let source = RetainedFileImport::open(
+        &fixture.imported.deployment,
+        fixture.imported.identity,
+        RetainedReadLimits::default(),
+        &fixture.imported.cx,
+    )?;
+    let capture = retained_source_capsule(&fixture.imported.deployment, &source, 0)?.capture;
+    fixture.imported.deployment.publish_and_commit(
+        &slot,
+        &manifest,
+        capture,
+        &fixture.imported.cx,
+    )?;
+    Ok((identity, manifest.root(), receipt))
+}
+
+#[test]
+fn legacy_monitor_replay_preserves_original_policy_as_unbound_historical_evidence() -> Test {
+    const LEGACY_POLICY: &str = "fss.recorded_calibration_monitor_policy.v1:frozen-pinhole:inlier-3px:rms-1.5px:support-8:fraction-0.7:span-0.08:single-retained-exposure";
+    let mut fixture = Fixture::new("monitor-legacy-policy", [0.0; 3], false)?;
+    let current = fixture.observe(None)?;
+    assert_eq!(current.policy(), MONITOR_POLICY);
+    assert_eq!(current.outcome(), "pass_under_policy");
+    let binding = current.result().binding.ok_or("native monitor binding")?;
+    let (identity, root, receipt) = retain_with_policy(&mut fixture, &current, LEGACY_POLICY)?;
+    let deployment_root = fixture.imported.directory.0.join("deployment");
+    drop(fixture.imported.deployment);
+    fixture.imported.deployment =
+        ReferenceDeployment::open(&deployment_root, SITE, &fixture.imported.cx)?;
+    let before = fixture.imported.deployment.current_anchor().clone();
+    let objects = storage(&fixture.imported.deployment);
+    let mut jpeg = DecodeBudget::new(1_000_000_000);
+    let replayed = replay_monitor(
+        &mut fixture.imported.deployment,
+        identity,
+        root,
+        receipt,
+        &mut jpeg,
+        &mut RecordedVideoDecodeBudget::new(1_000_000_000),
+        &mut WorkBudget::new(2_000_000_000),
+        &fixture.imported.cx,
+    )?;
+    assert!(jpeg.used() > 0);
+    assert_eq!(replayed.status(), MonitorStatus::Replayed);
+    assert_eq!(replayed.policy(), LEGACY_POLICY);
+    assert!(replayed.to_json()?.contains(LEGACY_POLICY));
+    assert!(!replayed.to_json()?.contains(MONITOR_POLICY));
+    assert_eq!(replayed.digest(), receipt);
+    assert_eq!(replayed.outcome(), "pass_under_policy");
+    assert!(replayed.result().binding.is_none());
+    assert_eq!(fixture.imported.deployment.current_anchor(), &before);
+    assert_eq!(storage(&fixture.imported.deployment), objects);
+
+    let frozen = binding.frozen_calibration();
+    let camera = fss_twin::TrackingCamera {
+        geometry: binding.geometry(),
+        camera: 21,
+        calibration: 1,
+        image_domain: 1,
+        clock: 1,
+        validity: [0, u64::MAX],
+        pose: frozen.pose,
+        intrinsics: frozen.camera.intrinsics,
+        error: None,
+    };
+    let basis = fss_twin::calibration_gate::CalibrationGateBasis {
+        twin_digest: replayed.result().twin_digest,
+        atlas_digest: replayed.result().atlas_digest,
+        calibration_digest: frozen.id,
+        camera: 21,
+        calibration: 1,
+        image_domain: 1,
+        image_domain_digest: frozen.camera.image_domain,
+        clock: 1,
+        checked_capture: [0, 0],
+    };
+    assert!(matches!(
+        fss_twin::calibration_gate::admit_tracking_camera(camera, replayed.result(), basis),
+        Err(fss_twin::calibration_gate::CalibrationGateError::Unbound)
+    ));
+    Ok(())
+}
+
+#[test]
+fn unknown_retained_monitor_policy_refuses_before_native_replay_without_writes() -> Test {
+    let mut fixture = Fixture::new("monitor-unknown-policy", [0.0; 3], false)?;
+    let current = fixture.observe(None)?;
+    let (identity, root, receipt) = retain_with_policy(
+        &mut fixture,
+        &current,
+        "fss.recorded_calibration_monitor_policy.v999:unknown",
+    )?;
+    let before = fixture.imported.deployment.current_anchor().clone();
+    let objects = storage(&fixture.imported.deployment);
+    let mut jpeg = DecodeBudget::new(1_000_000_000);
+    assert!(matches!(
+        replay_monitor(
+            &mut fixture.imported.deployment,
+            identity,
+            root,
+            receipt,
+            &mut jpeg,
+            &mut RecordedVideoDecodeBudget::new(1_000_000_000),
+            &mut WorkBudget::new(2_000_000_000),
+            &fixture.imported.cx,
+        ),
+        Err(MonitorError::Custody("unsupported monitor policy"))
+    ));
+    assert_eq!(jpeg.used(), 0);
+    assert_eq!(fixture.imported.deployment.current_anchor(), &before);
     assert_eq!(storage(&fixture.imported.deployment), objects);
     Ok(())
 }

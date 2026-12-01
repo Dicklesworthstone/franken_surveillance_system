@@ -28,8 +28,8 @@ use super::twin_localization::{
 use super::{RetainedFileImport, RetainedReadLimits};
 use crate::{ReferenceDeployment, ReferenceError, ReplayCx};
 use fss_core::{
-    CanonicalEncode, CanonicalEncoder, CaptureInterval, ContentDigest, ContractError,
-    DigestAlgorithm, LedgerAnchor, Plane, SensorId,
+    CanonicalDecoder, CanonicalEncode, CanonicalEncoder, CaptureInterval, ContentDigest,
+    ContractError, DigestAlgorithm, LedgerAnchor, Plane, SensorId,
 };
 use fss_geometry::{GeometryBasis, GeometryError, WorkBudget};
 use fss_object::ObjectManifest;
@@ -48,12 +48,79 @@ pub const MONITOR_RECEIPT_DOMAIN: &str = "fss.recorded_calibration_monitor_recei
 /// Deployment and restore domain for independent observation approval.
 pub const MONITOR_SCOPE_DOMAIN: &str = "fss.recorded_calibration_monitor_scope.v1";
 /// Fixed policy identity. Defaults or operator-adjusted thresholds cannot silently change a receipt.
-pub const MONITOR_POLICY: &str = "fss.recorded_calibration_monitor_policy.v1:frozen-pinhole:inlier-3px:rms-1.5px:support-8:fraction-0.7:span-0.08:single-retained-exposure";
+pub const MONITOR_POLICY: &str = "fss.recorded_calibration_monitor_policy.v2:frozen-pinhole:inlier-3px:rms-1.5px:support-8:fraction-0.7:match-span-0.08:inlier-span-0.08:single-retained-exposure";
+const LEGACY_MONITOR_POLICY: &str = "fss.recorded_calibration_monitor_policy.v1:frozen-pinhole:inlier-3px:rms-1.5px:support-8:fraction-0.7:span-0.08:single-retained-exposure";
 /// Complete observation receipt ceiling, including every bounded matched landmark residual.
 pub const MAX_MONITOR_RECEIPT_BYTES: usize = 128 * 1024;
 /// Exact scope of a passing or contradicting result.
 pub const MONITOR_CLAIM: &str =
     "measured_residuals_for_one_retained_exposure_not_continuous_camera_validity";
+
+/// Historical v1 is reachable only through the exact retained receipt, never new previews.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum MonitorPolicyVersion {
+    AllMatchSpanV1,
+    InlierSpanV2,
+}
+impl MonitorPolicyVersion {
+    const fn identity(self) -> &'static str {
+        match self {
+            Self::AllMatchSpanV1 => LEGACY_MONITOR_POLICY,
+            Self::InlierSpanV2 => MONITOR_POLICY,
+        }
+    }
+
+    #[allow(clippy::result_large_err)]
+    fn from_receipt(bytes: &[u8]) -> Result<Self> {
+        if bytes.len() > MAX_MONITOR_RECEIPT_BYTES {
+            return Err(MonitorError::Custody("monitor receipt exceeds its bound"));
+        }
+        let mut decoder = CanonicalDecoder::new(bytes);
+        if decoder.text()? != MONITOR_RECEIPT_DOMAIN {
+            return Err(MonitorError::Custody("unsupported monitor receipt domain"));
+        }
+        let policy = match decoder.text()? {
+            LEGACY_MONITOR_POLICY => Self::AllMatchSpanV1,
+            MONITOR_POLICY => Self::InlierSpanV2,
+            _ => return Err(MonitorError::Custody("unsupported monitor policy")),
+        };
+        if decoder.text()? != MONITOR_CLAIM {
+            return Err(MonitorError::Custody("unsupported monitor claim"));
+        }
+        // This selects the replay algorithm only. Complete canonical bytes, recipe,
+        // approval and publication custody are still compared after native replay.
+        Ok(policy)
+    }
+
+    fn apply_historical_verdict(self, result: &mut CalibrationMonitorReport) {
+        if self != Self::AllMatchSpanV1 {
+            return;
+        }
+        let thresholds = policy();
+        let matches = result.matches.correspondences.len();
+        result.disposition = if matches < thresholds.minimum_support
+            || result.projected < thresholds.minimum_support
+            || result
+                .image_span_fraction
+                .iter()
+                .any(|span| *span < thresholds.minimum_image_span)
+        {
+            CalibrationDisposition::Indeterminate
+        } else if result.inliers >= thresholds.minimum_support
+            && result.inliers as f64 / matches as f64 >= thresholds.minimum_inlier_fraction
+            && result
+                .rms_inlier_px
+                .is_some_and(|rms| rms <= thresholds.maximum_rms_px)
+        {
+            CalibrationDisposition::ValidUnderPolicy
+        } else {
+            CalibrationDisposition::Invalidate
+        };
+        // Reproducing the old all-match rule is forensic evidence. It cannot mint
+        // the native inlier-supported binding required by metric projection gates.
+        result.binding = None;
+    }
+}
 
 /// Explicit source and calibration pins. Original camera input is already hashed by the
 /// existing v1/v2 calibration, so no legacy record needs a new wire format.
@@ -325,6 +392,7 @@ pub struct RecordedCalibrationMonitor {
     result: CalibrationMonitorReport,
     encoded: Vec<u8>,
     geometry_work: u64,
+    policy_version: MonitorPolicyVersion,
     status: MonitorStatus,
     adoption_check: AdoptionCheck,
 }
@@ -354,13 +422,18 @@ impl RecordedCalibrationMonitor {
     pub fn source(&self) -> &RecordedLocalizationBinding {
         &self.source
     }
-    /// Actual frozen-pose residuals and support computed by the native monitor.
+    /// Native frozen-pose residuals and support. Historical v1 replay preserves its
+    /// original verdict but has no binding for metric projection admission.
     pub fn result(&self) -> &CalibrationMonitorReport {
         &self.result
     }
     /// Preview, retention or native replay state.
     pub fn status(&self) -> MonitorStatus {
         self.status
+    }
+    /// Exact algorithm identity used for this observation, including historical replay.
+    pub fn policy(&self) -> &'static str {
+        self.policy_version.identity()
     }
     /// Bounded single-exposure outcome; never a continuing camera-validity lease.
     pub fn outcome(&self) -> &'static str {
@@ -458,14 +531,14 @@ impl RecordedCalibrationMonitor {
             self.result.image_span_fraction,
             residuals.join(","),
             self.geometry_work,
-            MONITOR_POLICY,
+            self.policy(),
             MONITOR_CLAIM,
             recommendation
         ))
     }
 }
 
-#[allow(clippy::result_large_err)]
+#[allow(clippy::result_large_err, clippy::too_many_arguments)]
 fn encode_observation(
     deployment: &ReferenceDeployment,
     request: &MonitorRequest<'_>,
@@ -473,6 +546,7 @@ fn encode_observation(
     source: &RecordedLocalizationBinding,
     capsule: &fss_core::SensorCapsule,
     result: &CalibrationMonitorReport,
+    policy_version: MonitorPolicyVersion,
     work: u64,
 ) -> Result<Vec<u8>> {
     if result.matches.correspondences.len() > 512 || result.residuals.len() > 512 {
@@ -495,7 +569,7 @@ fn encode_observation(
     }
     let mut e = CanonicalEncoder::new();
     e.text(MONITOR_RECEIPT_DOMAIN);
-    e.text(MONITOR_POLICY);
+    e.text(policy_version.identity());
     e.text(MONITOR_CLAIM);
     e.digest(scope(deployment));
     for d in [
@@ -607,6 +681,7 @@ pub fn preview_monitor(
         deployment,
         request,
         AdoptionCheck::Current,
+        MonitorPolicyVersion::InlierSpanV2,
         jpeg,
         video,
         geometry,
@@ -614,11 +689,12 @@ pub fn preview_monitor(
     )
 }
 
-#[allow(clippy::result_large_err)]
+#[allow(clippy::result_large_err, clippy::too_many_arguments)]
 fn observe(
     deployment: &mut ReferenceDeployment,
     request: &MonitorRequest<'_>,
     adoption_check: AdoptionCheck,
+    policy_version: MonitorPolicyVersion,
     jpeg: &mut DecodeBudget<'_>,
     video: &mut RecordedVideoDecodeBudget,
     geometry: &mut WorkBudget<'_>,
@@ -752,7 +828,7 @@ fn observe(
             "monitor reuses atlas reference exposure or pixels",
         ));
     }
-    let result = monitor_calibration(
+    let mut result = monitor_calibration(
         &replay.twin,
         replay.atlas.atlas(),
         query,
@@ -768,6 +844,7 @@ fn observe(
         policy(),
         geometry,
     )?;
+    policy_version.apply_historical_verdict(&mut result);
     geometry.charge(0)?;
     checkpoint(cx, "calibration_monitor:observed")?;
     checked_adoption(
@@ -779,7 +856,14 @@ fn observe(
     )?;
     let work = geometry.used() - work_start;
     let encoded = encode_observation(
-        deployment, request, original, binding, &capsule, &result, work,
+        deployment,
+        request,
+        original,
+        binding,
+        &capsule,
+        &result,
+        policy_version,
+        work,
     )?;
     let recipe = Recipe {
         calibration_object: ContentDigest::sha256(request.calibration_bytes),
@@ -802,6 +886,7 @@ fn observe(
         result,
         encoded,
         geometry_work: work,
+        policy_version,
         status: MonitorStatus::Proposed,
         adoption_check,
     })
@@ -999,6 +1084,8 @@ pub fn retain_monitor(
 /// replay package. The exact adoption must have been current and unwithdrawn at the monitor's
 /// verified publication prefix; a later withdrawal or replacement remains intact. Current source
 /// and privacy custody still apply. Historical reproduction is no continuing validity lease.
+/// The retained policy is reproduced exactly; v1's all-match support verdict remains unbound
+/// historical evidence, while new observations use v2's inlier-supported policy.
 /// Nothing is staged, repaired or appended by this replay.
 #[allow(clippy::result_large_err, clippy::too_many_arguments)]
 pub fn replay_monitor(
@@ -1056,6 +1143,7 @@ pub fn replay_monitor(
         geometry,
         cx,
     )?;
+    let policy_version = MonitorPolicyVersion::from_receipt(&expected)?;
     let approved = read(
         deployment,
         recipe::approval(recipe.receipt),
@@ -1081,6 +1169,7 @@ pub fn replay_monitor(
         deployment,
         &request,
         adoption_check,
+        policy_version,
         jpeg,
         video,
         geometry,

@@ -59,11 +59,26 @@ write, including on refusal. The optional `--report-out FILE` is an explicit rep
 The JSON `fss.calibration_monitor_report.v1` includes exact calibration/adoption/source/map
 pins, privacy binding, capture interval, match and inlier counts, image span, per-landmark
 reprojection residuals, work accounting and the review approval. No pixels or descriptors are
-included. The fixed v1 policy requires at least eight matched and in-image projected landmarks,
-at least eight inliers, an inlier fraction of 0.7, and at least 0.08 image-width and image-height
-span. Inliers must be within 3 pixels; inlier RMS must be at most 1.5 pixels. Insufficient
-support, projection or span produces `indeterminate`, never a pass. Sufficient distributed
-support that fails the residual/fraction policy produces `contradicted`.
+included. The current fixed v2 policy requires at least eight matched and in-image projected
+landmarks, at least eight inliers, and an inlier fraction of 0.7. Matched pixels must span at
+least 0.08 of both image width and height for a decisive verdict; inlier pixels must
+independently span that much for a pass. Inliers must be within 3 pixels; inlier RMS must be at
+most 1.5 pixels.
+Too few matches or in-image projections, or a narrow matched-pixel span, produces
+`indeterminate`. A result meeting the inlier count, fraction and residual thresholds also
+becomes `indeterminate` when its inliers cover too little of the image. With sufficient
+distributed matched support, failure of the inlier count, fraction or residual thresholds
+produces `contradicted`.
+Peripheral outliers cannot supply the passing spatial support of clustered inliers.
+`image_span_fraction` retains its all-match diagnostic meaning; the native report separately
+exposes `inlier_image_span_fraction`.
+
+Native monitor reports also carry an opaque binding to the exact frozen pose, complete
+intrinsics, image domain, property geometry revision, twin/atlas/query identities and computed
+verdict. Metric tracking and handoff admission compare this binding with the supplied camera.
+Changing a pose or lens while keeping the calibration identifier, replacing the report's
+source identity or verdict, or supplying an unbound report refuses metric admission. Camera
+handles, capture intervals and owner authority still require their existing owner checks.
 
 The original calibration exposure and pixels are rejected as monitoring evidence. The same
 holds for atlas reference exposures and exact reference pixels, including source luma before
@@ -105,6 +120,15 @@ to be current and unwithdrawn at that point. A later owner withdrawal or newer c
 not prevent auditing the observation that motivated the change. A proposal staged before
 withdrawal but published afterward cannot acquire historical admission: its actual publication
 prefix contains the withdrawal and replay refuses it.
+
+The receipt pins its exact policy identity. New previews and retention use v2, whose identity
+explicitly names both matched-pixel and inlier-pixel span requirements. Receipt and package v1
+wire layouts remain unchanged. Historical v1 replay reproduces the original all-match-span
+rule and exact receipt bytes, including its original verdict, and displays that v1 policy in
+the report. Its native result has no metric-admission binding: even an old passing result is
+audit evidence only and the tracking gate refuses it as `Unbound`. A v1 approval cannot approve
+a new v2 observation. Unknown policy identities, receipt domains or claims are refused before
+native replay; replay never substitutes the current policy for an unknown historical one.
 
 The replay report explicitly sets `adoption_check` to `monitor_publication_prefix` and gives
 that prefix’s sequence and state root. It reports no new withdrawal recommendation. Replaying
