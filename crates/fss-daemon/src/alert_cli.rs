@@ -4,6 +4,7 @@
 mod args;
 mod cancellation;
 mod context;
+mod outbox;
 mod reconciliation;
 
 use std::path::Path;
@@ -29,6 +30,7 @@ enum Outcome {
     Cancelled(NativeNotificationCancellationReport),
     ReconciliationPreview(NativeNotificationReconciliationPlan),
     Reconciled(NativeNotificationReconcileReport),
+    Outbox(outbox::OutboxOutcome),
     Refused {
         operation_id: OperationId,
         error: NativeNotificationError,
@@ -51,6 +53,7 @@ impl Outcome {
             | Self::Cancelled(_)
             | Self::ReconciliationPreview(_)
             | Self::Reconciled(_) => true,
+            Self::Outbox(report) => report.command_succeeded(),
             Self::Dispatch(report) => {
                 report.transport_error.is_none()
                     && report.status.operation.state == EffectState::AdapterAccepted
@@ -72,6 +75,7 @@ impl Outcome {
             Self::Cancelled(report) => report.to_json(),
             Self::ReconciliationPreview(plan) => plan.to_json(),
             Self::Reconciled(report) => report.to_json(),
+            Self::Outbox(report) => report.to_json(),
             Self::Refused {
                 operation_id,
                 error,
@@ -119,6 +123,7 @@ impl Outcome {
 
     fn text(&self) -> String {
         match self {
+            Self::Outbox(report) => report.text(),
             Self::Preview(plan) => format!(
                 concat!(
                     "Native alert preview\nEvent: {} revision {}\nDestination: {}\n",
@@ -269,6 +274,9 @@ pub(crate) fn run(arguments: &[String]) -> ExitCode {
 fn execute(options: &Options) -> Result<(Outcome, Option<String>), NativeNotificationError> {
     let manifest = SiteManifest::from_file(&options.manifest)?;
     let root = options.root.as_deref().unwrap_or(&manifest.deployment_root);
+    if options.command.outbox().is_some() {
+        return outbox::execute(&options.command, &manifest, root);
+    }
     let route = options
         .command
         .route()
@@ -359,7 +367,9 @@ fn execute(options: &Options) -> Result<(Outcome, Option<String>), NativeNotific
                 | Command::CancelPreview(_)
                 | Command::Cancel { .. }
                 | Command::ReconcilePreview(_)
-                | Command::Reconcile { .. } => Err(NativeNotificationError::Invalid(
+                | Command::Reconcile { .. }
+                | Command::OutboxPreview(_)
+                | Command::OutboxDispatch { .. } => Err(NativeNotificationError::Invalid(
                     "invalid native alert action",
                 )),
             }

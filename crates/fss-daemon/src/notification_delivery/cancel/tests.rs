@@ -2,12 +2,15 @@
 //! Native owner, canonical publication and durable journal tests; no transport or vault is used.
 
 use std::collections::BTreeSet;
+use std::fs::OpenOptions;
+use std::io::{Seek, SeekFrom, Write};
 use std::time::Duration;
 
 use fss_core::{
     BudgetVector, RegionId, RegionKind, RegionTree, RootAuthoritySpec, SensorId,
     reference_contract_basis,
 };
+use fss_pack::PACK_RECORD_HEADER_LEN;
 use fss_projection_store::{CoverageStatus, ProjectionStore, SensorLivenessStatus};
 use fss_runtime::authority::AuthorityCx;
 use fss_vault::SecretId;
@@ -215,7 +218,35 @@ fn newer_head_and_unavailable_source_do_not_trap_an_unsent_preparation() -> Test
         fixture.regions.storage_ledger_cx(),
         fixture.regions.region_tree(),
     )?;
+    // A clean recorder stop advances the head without invalidating retained positive evidence.
+    // Corrupt only one retained source record so cancellation must use its canonical intent
+    // and owner request without depending on media that can no longer authorize a new send.
+    assert!(fixture.proof().is_ok());
+    let location = fixture
+        .storage
+        .pack_store()
+        .lookup(&alert.authority().source_digests()[0])?
+        .ok_or("cancellation fixture source missing")?;
+    let mut source = OpenOptions::new().write(true).open(
+        fixture
+            .storage
+            .pack_store()
+            .packs_dir()
+            .join(location.pack_id.file_name()),
+    )?;
+    source.seek(SeekFrom::Start(
+        location.offset + PACK_RECORD_HEADER_LEN as u64,
+    ))?;
+    source.write_all(&[0xff])?;
+    source.sync_all()?;
     assert!(fixture.proof().is_err());
+    assert_eq!(
+        fixture
+            .storage
+            .pack_store()
+            .read_verified(&fixture.event.revision_digest())?,
+        fixture.event.to_revision_bytes()?
+    );
     assert_eq!(
         owner.preview_cancellation(&fixture.storage, alert.operation_id(), NOW)?,
         preview

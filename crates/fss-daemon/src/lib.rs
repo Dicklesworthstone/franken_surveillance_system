@@ -11,6 +11,7 @@ mod frame_rate;
 pub mod health;
 pub mod manifest;
 mod manifest_parse;
+mod manifest_reload;
 pub mod notification_delivery;
 pub mod notification_outbox;
 mod observation_freshness;

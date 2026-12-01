@@ -3,7 +3,7 @@
 
 use fss_core::{
     EventEvidence, EventId, EventKind, EvidenceClass, EvidenceEdgeRelation, ProbabilityInterval,
-    StreamId,
+    RuntimeGrant, StreamId,
 };
 use fss_packet::access_unit::{AccessUnitAssembler, AccessUnitLimits};
 use fss_packet::h265_access_unit::{H265AccessUnitAssembler, H265AccessUnitLimits};
@@ -546,6 +546,19 @@ fn live_buffer_protects_predecessor_and_native_keyframe_starts_a_new_chunk() -> 
         storage.decode_eviction_blockers(&removing)?.is_empty(),
         "fresh IDR does not pin the ended group"
     );
+    assert!(
+        storage
+            .flush_camera_gop(
+                &SensorId::parse("sensor:retention")?,
+                CameraAdapterKind::Rtsp,
+                regions.storage_ledger_cx(),
+                regions.region_tree(),
+            )?
+            .is_some(),
+        "shutdown must publish the new IDR still owned by the live buffer"
+    );
+    assert!(storage.gop_buffers.is_empty());
+    assert_eq!(storage.candidate_roots.len(), 3);
     storage.shutdown_and_flush()?;
     Ok(())
 }
@@ -841,13 +854,30 @@ fn interleaved_sanitized_sensor_stream_codec_or_adapter_cannot_hide_a_dependency
     for different in ["sensor", "stream", "codec", "adapter"] {
         let dir = TestDirectory::new()?;
         let mut config = manifest()?;
+        // This fixture exercises retained storage identity, not live sensor admission.
+        // Keep the valid daemon ledger owner: spawning both sanitized actor names would
+        // refuse before the historical source collision reaches storage's decode checks.
+        let regions =
+            DaemonRegionTree::initialize(&config, "principal:decode-retention", TimestampNs(0))?;
         if different == "sensor" {
             let mut camera = config.cameras[0].clone();
             camera.sensor_id = SensorId::parse("sensor_retention")?;
+            assert_ne!(camera.sensor_id, config.cameras[0].sensor_id);
+            assert_eq!(
+                sanitize_object_part(camera.sensor_id.as_str()),
+                sanitize_object_part(config.cameras[0].sensor_id.as_str())
+            );
+            for grant in [
+                RuntimeGrant::LedgerAppend,
+                RuntimeGrant::ObjectStage,
+                RuntimeGrant::ObjectPublish,
+            ] {
+                regions
+                    .storage_ledger_cx()
+                    .require_grant_for(grant, camera.sensor_id.as_str())?;
+            }
             config.cameras.push(camera);
         }
-        let regions =
-            DaemonRegionTree::initialize(&config, "principal:decode-retention", TimestampNs(0))?;
         let mut storage = StorageEngine::open(&config, Some(&dir.0))?;
         let avc = units(MediaCodec::H264)?;
         ingest(
@@ -905,6 +935,11 @@ fn interleaved_sanitized_sensor_stream_codec_or_adapter_cannot_hide_a_dependency
         assert_ne!(
             storage.candidate_roots[&foreign].media_digest,
             original_digest
+        );
+        assert_eq!(
+            root_order(&original)?.0,
+            root_order(&foreign)?.0,
+            "distinct exact sources must share the sanitized group under test"
         );
         ingest(
             &mut storage,

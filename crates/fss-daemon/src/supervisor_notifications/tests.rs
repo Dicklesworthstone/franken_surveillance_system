@@ -18,7 +18,7 @@ use fss_object::SPOOL_OBJECTS_DIR;
 use fss_pack::{MediaCodec, PACK_RECORD_HEADER_LEN};
 use fss_projection_store::FootageQueryFilter;
 use fss_reference::ingest::model_pool::FramePixelInput;
-use fss_reference::policy::{ReferencePolicyAction, policy_decision_path};
+use fss_reference::{ReferencePolicyAction, policy_decision_path};
 use fss_runtime::effect_journal::EffectPersistenceError;
 
 use crate::DaemonRuntimeDescriptor;

@@ -6,7 +6,7 @@ command**: stop the recorder before opening canonical storage and effect custody
 It uses the first-party HTTPS transport, an exact leaf SPKI pin, and a vault-held
 HMAC secret. `status` inspects the retained result; `reconcile-preview|reconcile`
 records an explicitly approved operator attestation about a historical attempt.
-Only `dispatch` can send an external notification.
+Only `dispatch` and `outbox-dispatch` can send external notifications.
 
 `cancel-preview|cancel` closes an unsent `Prepared` operation and its pending
 obligation with a retained canonical cancellation request and exact approval.
@@ -17,8 +17,9 @@ possibly dispatched attempt requires reconciliation. See
 requirements, terminal proof checks and recovery behavior.
 
 This implements the native operator delivery portion of FSS-085/FSS-086. The
-supervisor notification outbox remains a durable review queue. Queue discovery does
-not authorize this command, and there is no automatic outbox dispatch worker.
+supervisor notification outbox remains a durable review queue. `outbox-preview` and
+`outbox-dispatch` connect a bounded page of that queue to the same delivery engine.
+Queue discovery does not authorize either command; there is no automatic dispatch worker.
 
 ## Preview and approve one event
 
@@ -76,6 +77,84 @@ ambiguous paths. The disclosure profile is fixed to `references-v1`: opaque even
 revision, operation, idempotency, and channel references. Event metadata, images,
 and raw source bytes are not sent. Redirects and caller-selected DNS overrides are
 not admitted by this command.
+
+## Review and dispatch a fixed outbox page
+
+Stop the recorder, then preview up to sixteen retained incidents for one destination:
+
+```sh
+fss-daemon alert outbox-preview \
+  --manifest /srv/fss/site.json \
+  --root /srv/fss/site \
+  --target-id target:owner-relay \
+  --url https://relay.example/fss \
+  --secret-id secret:notifications:owner-relay-hmac \
+  --pin-spki sha256:REPLACE_WITH_VERIFIED_SPKI_DIGEST \
+  --timeout-ms 5000 \
+  --max-entries 8 \
+  --json
+```
+
+The result includes `plan.approval_digest`, the exact outbox head, the current
+canonical head, every selected candidate, eligible current-event plans, explicit
+candidate refusals, and any retained effect status. The batch uses event-ID order,
+starting at the beginning of the inventory. `--max-entries` bounds **examined**
+incidents, including withdrawn and already attempted ones. It never fills their
+positions with unreviewed replacements. No new outbox or effect history is initialized.
+
+Use `outbox-dispatch` with the identical route/page options and add:
+
+```sh
+--approve sha256:REPLACE_WITH_EXACT_BATCH_APPROVAL \
+--vault-dir /srv/fss/vault \
+--passphrase-file /run/user/1000/fss-vault-passphrase
+```
+
+One approval binds the fixed page, all candidate revisions and refusals, route,
+principal, contract, current canonical head and physical effect owner. Each eligible
+incident still gets its own original native operation and obligation. The executor
+uses the existing fixed journal, with no parallel batch queue or batch progress file.
+Fresh source, policy and privacy verification runs again before each commitment.
+If the retained event revision is stale, the batch reports that candidate; it never
+silently substitutes a newer event revision.
+
+After interruption, repeat the **identical approved page**. The approval excludes
+mutable effect progress and the outbox's process-local recovery flag. Operations
+already committed, accepted, indeterminate, observed, verified, failed or cancelled
+are reported and skipped. Only untouched operations and exactly matching Prepared
+operations can proceed. A changed canonical head, outbox head, route, membership,
+principal or physical owner requires a fresh preview; renewed approval never resets
+an attempted operation's identity. A stale Prepared proof is refused without rewrite.
+A canonical cancellation request is also refused before credential access, including
+an interrupted cancellation whose journal still reports Prepared/Pending.
+
+Wrong approvals refuse before credential access. A page containing only refused or
+previously attempted operations does not read the passphrase or unlock the vault.
+Candidate-local refusals remain visible while other approved members can proceed.
+Shared custody loss, journal poisoning, cancellation or deadline expiry stops remaining
+work and preserves all earlier results. Mixed refused/uncertain/failed outcomes return
+a nonzero exit; relay acceptance still does not prove delivery or acknowledgement.
+
+To review the next page, repeat the preview route options with the returned cursor
+and **both** coordinates of its outbox head:
+
+```sh
+--after-event-id event:LAST_EXAMINED_INCIDENT \
+--head-sequence RETAINED_OUTBOX_SEQUENCE \
+--head-root sha256:RETAINED_OUTBOX_ROOT
+```
+
+The cursor must name an existing member of that exact inventory. Each new page needs
+its own approval. The offline newest-N `notification-outbox` inspection command is
+not used to choose delivery membership, so newer entries cannot continually displace
+the beginning of the reviewed inventory.
+
+Each attempt retains its route timeout (1–30,000 ms). A sixteen-entry page has at most
+eight minutes of configured transport budget; preparation/status work has a separate
+two-minute allowance. The operator scope uses one monotonic elapsed clock throughout
+the batch. These are cooperative checks; synchronous filesystem and resolver calls
+are not advertised as hard-interruptible. This command remains offline because the
+current native delivery API holds the storage retention gate during each attempt.
 
 ## Eligibility comes from retained native evidence
 

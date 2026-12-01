@@ -533,6 +533,7 @@ fn calibrated_rgb_supervisor_publishes_and_updates_durable_notification_candidat
     use fss_core::EventState;
     use fss_object::HostSpoolIo;
     use fss_projection_store::ProjectionStore;
+    use fss_reference::ingest::osd_mask::ImageRect;
     use fss_reference::{ReferencePolicyAction, committed_reference_policy_action};
 
     use crate::notification_outbox::inspect_notification_outbox;
@@ -579,8 +580,16 @@ fn calibrated_rgb_supervisor_publishes_and_updates_durable_notification_candidat
         for sequence in 1..=6 {
             // Execute the imported RGB graph over actual source pixels. No scripted class,
             // score, track hint or constructed EventHypothesis enters the supervisor.
-            for control in &controls {
-                control.push_spec(SyntheticFrameSpec::Quiescent { is_keyframe: true });
+            for (camera_index, control) in controls.iter().enumerate() {
+                // Identical quiescent frames have identical retained source bytes, even
+                // under different sensor IDs. Fusion must treat those as one common cause.
+                // Distinct actual pixel fields establish the independent-source premise
+                // while the imported graph still computes every detection itself.
+                control.push_spec(SyntheticFrameSpec::OsdOnlyTick {
+                    osd_rect: ImageRect::new(0, 0, 32, 32)?,
+                    luma_value: 32 + u8::try_from(camera_index)?,
+                    is_keyframe: true,
+                });
                 // End this bounded source poll after the one explicit keyframe.
                 control.push_spec(SyntheticFrameSpec::Stall);
             }
@@ -614,6 +623,19 @@ fn calibrated_rgb_supervisor_publishes_and_updates_durable_notification_candidat
                 let eligible = event.state == EventState::Corroborated
                     && committed_reference_policy_action(event)
                         == ReferencePolicyAction::PrepareAlert;
+                if eligible {
+                    let retained_sources: std::collections::BTreeSet<_> = event
+                        .evidence
+                        .iter()
+                        .filter(|edge| edge.supports)
+                        .filter_map(|edge| edge.capsule_digest)
+                        .collect();
+                    assert_eq!(
+                        retained_sources.len(),
+                        2,
+                        "independent-camera fixture must retain two distinct source digests"
+                    );
+                }
                 let entry = retained
                     .entries
                     .iter()

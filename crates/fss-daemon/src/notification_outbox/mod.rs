@@ -2,7 +2,7 @@
 //! Durable, inert notification candidates derived from already committed canonical events.
 //!
 //! Entries retain review references only. They are not grants, routes, prepared effects, or
-//! dispatch permits. Recovery never sends notifications. Any future dispatch owner must
+//! dispatch permits. Recovery never sends notifications. Every dispatch owner must
 //! revalidate the exact current canonical event and policy, then obtain explicit authority.
 
 use std::collections::BTreeMap;
@@ -18,6 +18,7 @@ use crate::telemetry::escape_json;
 mod codec;
 mod files;
 mod render;
+mod selection;
 mod snapshot;
 
 #[cfg(test)]
@@ -25,6 +26,7 @@ mod tests;
 
 pub use files::inspect_notification_outbox;
 pub use render::{render_notification_outbox_page_json, render_notification_outbox_page_text};
+pub use selection::NotificationOutboxSelection;
 pub(crate) use snapshot::NotificationOutboxSnapshot;
 
 /// Versioned canonical notification bookkeeping domain, separate from evidence and effects.
@@ -224,6 +226,19 @@ impl DurableNotificationOutbox {
         io: Arc<dyn SpoolIo>,
     ) -> Result<Self, EffectPersistenceError> {
         files::open(root, deployment_id, io, true)
+    }
+
+    /// Exclusively opens an existing review journal and its retained pins without creating
+    /// history or recovering permission to send. Missing or partial custody is refused.
+    ///
+    /// The owner retains replayed membership for bounded selection. Neither selection nor a
+    /// retained head continually verifies physical paths or grants fresh event authority.
+    pub fn open_existing(
+        root: &Path,
+        deployment_id: &str,
+        io: Arc<dyn SpoolIo>,
+    ) -> Result<Self, EffectPersistenceError> {
+        files::open(root, deployment_id, io, false)
     }
 
     fn from_store(

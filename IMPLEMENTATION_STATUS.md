@@ -5,6 +5,63 @@
 **Current change qualification:** each dated section below states its exact verification boundary. Native passes for one component do not qualify other changes, and prior receipts do not qualify new bytes.
 **Release authority:** repository-owned local qualification (`scripts/qualify.sh`) and retained DSR receipts, not hosted CI
 
+## Explicit bounded outbox delivery through the native effect owner — 2026-12-01
+
+`fss-daemon alert outbox-preview|outbox-dispatch` now connects retained incident
+review work to one explicitly approved HTTPS destination. A page examines at most
+sixteen incidents in stable event-ID order, including withheld or already-attempted
+members. Exact continuation requires the original outbox head and an existing cursor;
+refused or completed entries are never replaced with unreviewed work.
+
+The immutable approval binds deployment, principal, contract, canonical head, physical
+effect owner, exact retained membership, every current native plan or explicit refusal,
+and the complete route. Mutable journal progress and process-local recovery flags are
+excluded so an identical interrupted page can resume. Each event retains its original
+operation identity and obligation in the existing effect journal. Any previously
+committed or terminal operation is skipped; a Prepared operation must still match its
+complete original proof. Fresh native source, privacy and policy validation runs again
+before each commitment. No second queue or batch journal is introduced.
+
+The CLI scopes alert grants to selected events and adapter grants to one destination.
+Canonical cancellation requests are refused before credential access, including an
+interrupted request whose journal still reports Prepared/Pending. Other selected
+candidates can proceed. Wrong approvals and pages with no ready entries avoid opening
+the vault. A finite monotonic operator deadline bounds sequential work; per-candidate
+refusals remain visible while shared custody loss, ambiguous appends, owner cancellation
+or expiry stops the remainder. Earlier outcomes survive later refusal and cleanup errors.
+Relay acceptance continues to be separate from delivery and acknowledgement. These are
+offline operator commands; an always-on notification service and acknowledgement-aware
+escalation remain open. See `docs/DAEMON_NATIVE_ALERTS.md` for route, approval, pagination
+and recovery commands.
+
+Real execution also corrected stale test premises: reconciliation scenarios publish a
+canonical Rejected/Hold successor to invalidate eligibility, and the supervisor fixture
+supplies two distinct source pixel fields so common-source fusion recognizes independent
+evidence. The cancellation test now corrupts an actual retained source byte while proving
+canonical event custody survives. Incoming decode-retention fixtures retain exact sensor
+identity despite sanitized-name collisions and explicitly publish the final buffered IDR
+before strict shutdown. Existing calibration manifest checks share the original private
+preflight helper; production policy, independence and shutdown guards are unchanged.
+
+**Verification boundary:** the actual pinned-nightly production library and binary
+compile with the locked native dependency graph. All twenty-one new batch regressions
+execute and pass: nine native batch-proof/custody tests, four retained-selection tests,
+five real CLI execution tests, two argument tests and one scoped-authority test.
+The native notification suite passes 105/105, including the ten incoming cancellation
+cases, real loopback HTTPS, lost acknowledgements, duplicate/location custody,
+source/privacy proof, canonical reconciliation and calibrated live inference into
+retained outbox revisions. The alert CLI suite passes 19/19, the existing calibration
+manifest regression 1/1, the calibrated-policy coverage matrix 6/6, and native codec
+decode-retention regressions 10/10: 141 distinct focused native passes. The later passes
+supersede earlier compilation blockers for these exact cancellation, calibrated-policy
+and decode-retention bytes; the earlier sections retain their original attempt records.
+CLI execution fixtures use missing signing secrets to stop before DNS/socket access.
+Two additional live-IPC tests were attempted and blocked by `bind_unix_socket:
+PermissionDenied / Operation not permitted`; they are explicitly excluded from the
+105-test rerun and remain unverified in this environment. No stub dependency, alternate
+runtime, dependency-graph change or external notification was used for these results.
+Broader release and physical-camera qualification remain open.
+
 ## Native event holds and retention preserve codec predecessors — 2026-12-01
 
 Event evidence holds now include verified AVC/HEVC predecessor chunks back to a

@@ -6,6 +6,7 @@
 //! journal are all required. A committed operation is never automatically sent again, including
 //! after restart or a lost acknowledgement. Relay acceptance remains an unresolved obligation.
 
+mod batch;
 pub(crate) mod cancel;
 mod custody;
 mod location;
@@ -39,6 +40,10 @@ use crate::error::DaemonError;
 use crate::storage::{NativeNotificationAuthority, StorageEngine};
 use crate::telemetry::escape_json;
 
+pub use batch::{
+    MAX_NATIVE_NOTIFICATION_BATCH_ENTRIES, NativeNotificationBatchEntry,
+    NativeNotificationBatchPlan, NativeNotificationBatchRefusal,
+};
 pub use cancel::{
     NativeNotificationCancellationDisposition, NativeNotificationCancellationPlan,
     NativeNotificationCancellationReport,

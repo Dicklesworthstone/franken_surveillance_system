@@ -14,7 +14,7 @@ use fss_object::HostSpoolIo;
 use fss_pack::{MediaCodec, PACK_RECORD_HEADER_LEN};
 use fss_projection_store::FootageQueryFilter;
 use fss_reference::ingest::model_pool::FramePixelInput;
-use fss_reference::policy::policy_decision_path;
+use fss_reference::policy_decision_path;
 
 use super::*;
 use crate::manifest::{CameraAdapterKind, SiteManifest};

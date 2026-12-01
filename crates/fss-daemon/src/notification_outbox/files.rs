@@ -111,5 +111,5 @@ pub fn inspect_notification_outbox(
     io: Arc<dyn SpoolIo>,
     maximum: usize,
 ) -> Result<NotificationOutboxReport, EffectPersistenceError> {
-    open(root, deployment_id, io, false)?.inspect(maximum)
+    DurableNotificationOutbox::open_existing(root, deployment_id, io)?.inspect(maximum)
 }

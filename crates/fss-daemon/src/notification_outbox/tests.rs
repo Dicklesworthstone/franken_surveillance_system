@@ -62,7 +62,164 @@ fn poisoned_custody_cannot_publish_an_apparently_current_review_snapshot() -> Te
         outbox.retained_snapshot(),
         Err(EffectPersistenceError::Poisoned)
     ));
+    assert!(matches!(
+        outbox.select(1, None, None),
+        Err(EffectPersistenceError::Poisoned)
+    ));
     assert!(healthy.entries.is_empty());
+    Ok(())
+}
+
+#[test]
+fn existing_only_selection_reaches_every_incident_after_durable_reopen() -> Test {
+    let root = TempRoot::new()?;
+    let mut owner = DurableNotificationOutbox::open(&root.0, SITE, Arc::new(HostSpoolIo))?;
+    for id in ["event:z", "event:c", "event:a", "event:d", "event:b"] {
+        owner.observe(candidate(id, 1, EventState::Corroborated)?)?;
+    }
+    owner.observe(candidate("event:b", 2, EventState::Rejected)?)?;
+    let first = owner.select(2, None, None)?;
+    assert_eq!(first.deployment_id(), SITE);
+    assert_eq!(
+        first.deployment_root_digest(),
+        fss_ipc::deployment_root_digest(&root.0)
+    );
+    assert_eq!(
+        first.contract_basis_digest(),
+        reference_contract_basis().basis_digest()
+    );
+    assert_eq!(first.maximum(), 2);
+    assert!(first.after_event_id().is_none());
+    assert_eq!(first.total_entries(), 5);
+    assert_eq!(first.review_required_entries(), 4);
+    assert_eq!(first.entries()[0].latest.event_id.as_str(), "event:a");
+    assert_eq!(first.entries()[1].latest.event_id.as_str(), "event:b");
+    // A withdrawal consumes its original page slot. It must not refill from later work.
+    assert_eq!(first.entries()[1].latest.state, EventState::Rejected);
+    assert_eq!(first.next_cursor().map(EventId::as_str), Some("event:b"));
+    let head = first.head();
+    assert!(
+        DurableNotificationOutbox::open_existing(&root.0, SITE, Arc::new(HostSpoolIo)).is_err()
+    );
+    drop(owner);
+
+    let reopened = DurableNotificationOutbox::open_existing(&root.0, SITE, Arc::new(HostSpoolIo))?;
+    let repeated = reopened.select(2, None, Some(head))?;
+    assert_eq!(repeated.head(), head);
+    for (original, recovered) in first.entries().iter().zip(repeated.entries()) {
+        assert_eq!(original.candidate_id, recovered.candidate_id);
+        assert_eq!(original.first, recovered.first);
+        assert_eq!(original.latest, recovered.latest);
+        assert_eq!(original.observed_revisions, recovered.observed_revisions);
+        assert!(recovered.recovered);
+    }
+    let second = reopened.select(2, first.next_cursor(), Some(head))?;
+    assert_eq!(second.after_event_id(), first.next_cursor());
+    assert_eq!(second.entries()[0].latest.event_id.as_str(), "event:c");
+    assert_eq!(second.entries()[1].latest.event_id.as_str(), "event:d");
+    assert_eq!(second.next_cursor().map(EventId::as_str), Some("event:d"));
+    let last = reopened.select(2, second.next_cursor(), Some(head))?;
+    assert_eq!(last.entries().len(), 1);
+    assert_eq!(last.entries()[0].latest.event_id.as_str(), "event:z");
+    assert!(last.next_cursor().is_none());
+    assert_eq!(reopened.retained_head()?, head);
+    Ok(())
+}
+
+#[test]
+fn selection_preserves_exact_membership_after_owner_advances_and_closes() -> Test {
+    let root = TempRoot::new()?;
+    let mut owner = DurableNotificationOutbox::open(&root.0, SITE, Arc::new(HostSpoolIo))?;
+    owner.observe(candidate("event:a", 1, EventState::Corroborated)?)?;
+    owner.observe(candidate("event:z", 1, EventState::Corroborated)?)?;
+    let original = owner.select(1, None, None)?;
+    let retained = original.clone();
+    owner.observe(candidate("event:a", 2, EventState::Rejected)?)?;
+    owner.observe(candidate("event:b", 1, EventState::Corroborated)?)?;
+    for after in [None, original.next_cursor()] {
+        assert_eq!(
+            owner.select(1, after, Some(original.head())),
+            Err(EffectPersistenceError::PinMismatch)
+        );
+    }
+    let current = owner.select(1, None, None)?;
+    assert_ne!(current.head(), original.head());
+    assert_eq!(current.total_entries(), 3);
+    assert_eq!(current.entries()[0].latest.event_revision, 2);
+    drop(owner);
+    assert_eq!(original, retained);
+    assert_eq!(original.total_entries(), 2);
+    assert_eq!(original.entries()[0].latest.event_revision, 1);
+    assert_eq!(original.entries()[0].latest.state, EventState::Corroborated);
+    Ok(())
+}
+
+#[test]
+fn selection_requires_exact_cursor_head_and_bounds_without_mutating_history() -> Test {
+    let mut owner =
+        DurableNotificationOutbox::from_store(scope(), Box::new(MemoryStore::new(16, None)), true)?;
+    for id in ["event:c", "event:a"] {
+        owner.observe(candidate(id, 1, EventState::Corroborated)?)?;
+    }
+    let first = owner.select(1, None, None)?;
+    let head = first.head();
+    let cursor = first.next_cursor().ok_or("first page lacks continuation")?;
+    let unknown = EventId::parse("event:b")?;
+    let wrong_root = EffectJournalPin {
+        sequence: head.sequence,
+        root: ContentDigest::sha256(b"different outbox history"),
+    };
+    let wrong_sequence = EffectJournalPin {
+        sequence: head.sequence + 1,
+        root: head.root,
+    };
+    for (after, expected) in [
+        (Some(cursor), None),
+        (Some(cursor), Some(wrong_root)),
+        (Some(cursor), Some(wrong_sequence)),
+        (Some(&unknown), Some(head)),
+        (None, Some(wrong_root)),
+    ] {
+        assert_eq!(
+            owner.select(1, after, expected),
+            Err(EffectPersistenceError::PinMismatch)
+        );
+    }
+    for maximum in [0, MAX_NOTIFICATION_INSPECTION_ENTRIES + 1, usize::MAX] {
+        assert_eq!(
+            owner.select(maximum, None, None),
+            Err(EffectPersistenceError::Capacity)
+        );
+    }
+    let last = EventId::parse("event:c")?;
+    let exhausted = owner.select(1, Some(&last), Some(head))?;
+    assert!(exhausted.entries().is_empty());
+    assert!(exhausted.next_cursor().is_none());
+    assert_eq!(exhausted.total_entries(), 2);
+    assert_eq!(owner.retained_head()?, head);
+    assert!(!owner.is_poisoned());
+    Ok(())
+}
+
+#[test]
+fn existing_only_open_never_initializes_missing_or_partial_custody() -> Test {
+    let root = TempRoot::new()?;
+    assert!(
+        DurableNotificationOutbox::open_existing(&root.0, SITE, Arc::new(HostSpoolIo)).is_err()
+    );
+    assert_eq!(fs::read_dir(&root.0)?.count(), 0);
+    let owner = DurableNotificationOutbox::open(&root.0, SITE, Arc::new(HostSpoolIo))?;
+    drop(owner);
+    fs::rename(
+        root.0.join("notification-outbox-pins"),
+        root.0.join("retained-original-pins"),
+    )?;
+    assert!(
+        DurableNotificationOutbox::open_existing(&root.0, SITE, Arc::new(HostSpoolIo)).is_err()
+    );
+    assert!(!root.0.join("notification-outbox-pins").exists());
+    assert!(root.0.join("notification-outbox").is_dir());
+    assert!(root.0.join("retained-original-pins").is_dir());
     Ok(())
 }
 

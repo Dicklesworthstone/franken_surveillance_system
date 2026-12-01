@@ -10,7 +10,7 @@ use fss_core::{
 };
 use fss_pack::{MediaCodec, PackObjectInput, VirtualRootRecord};
 use fss_reference::ingest::model_pool::FramePixelInput;
-use fss_reference::policy::{ReferencePolicyAction, policy_decision_path};
+use fss_reference::{ReferencePolicyAction, policy_decision_path};
 
 use super::*;
 use crate::regions::DaemonRegionTree;

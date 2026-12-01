@@ -6,12 +6,12 @@ use std::fs;
 
 use fss_core::effect::EffectAuthority;
 use fss_core::{
-    BudgetVector, EffectIntent, EffectState, IdempotencyKey, ObligationId, RegionId, RegionKind,
-    RootAuthoritySpec, SensorId, TimestampNs,
+    BudgetVector, EffectIntent, EffectState, EventState, IdempotencyKey, ObligationId, RegionId,
+    RegionKind, RootAuthoritySpec, SensorId, TimestampNs,
 };
 use fss_projection_store::{CoverageStatus, SensorLivenessStatus};
-use fss_reference::DurableEffectJournal;
 use fss_reference::alert_reconcile::{AlertAttestation, AlertReconciliationOutcome};
+use fss_reference::{DurableEffectJournal, ReferencePolicyAction, policy_decision_path};
 
 use super::*;
 use crate::notification_delivery::{
@@ -152,22 +152,37 @@ fn delivered() -> NativeNotificationAttestation {
     })
 }
 
+fn reject_current_event(fixture: &mut NativeAlertFixture) -> TestResult {
+    fixture.event.supersedes = Some(fixture.event.revision_digest());
+    fixture.event.revision += 1;
+    fixture.event.state = EventState::Rejected;
+    fixture.event.decision_path = policy_decision_path(
+        &fixture.event.event_id,
+        &fixture.event.evidence,
+        fixture.event.state,
+        ReferencePolicyAction::Hold,
+    );
+    fixture.storage.commit_event_hypothesis(
+        &fixture.event,
+        vec![
+            SensorId::parse("sensor:alert-a")?,
+            SensorId::parse("sensor:alert-b")?,
+        ],
+        fixture.regions.storage_ledger_cx(),
+        fixture.regions.region_tree(),
+    )?;
+    Ok(())
+}
+
 #[test]
 fn preview_is_exactly_scoped_and_does_not_require_current_source_eligibility() -> TestResult {
     let mut fixture = NativeAlertFixture::new()?;
     let operation = OperationId::parse("op:native-alert:reconciliation-storage")?;
     let (cx, tree) = prepare_authority(&operation)?;
-    fixture.storage.commit_coverage_and_liveness(
-        &SensorId::parse("sensor:alert-a")?,
-        "yard",
-        CoverageStatus::NotObservable,
-        SensorLivenessStatus::Offline,
-        1,
-        TimestampNs(20),
-        TimestampNs(21),
-        fixture.regions.storage_ledger_cx(),
-        fixture.regions.region_tree(),
-    )?;
+    assert!(fixture.proof().is_ok());
+    // A clean recorder stop preserves historical evidence. A canonical rejection actually
+    // withdraws current alert eligibility while leaving reconciliation authority available.
+    reject_current_event(&mut fixture)?;
     assert!(fixture.proof().is_err());
     let basis = fixture
         .storage
@@ -316,18 +331,10 @@ fn interrupted_after_publication_resumes_exact_record_after_reopen_and_later_hea
     let root = fixture.root().to_path_buf();
     fixture.storage.shutdown_and_flush()?;
     fixture.storage = StorageEngine::open_for_native_notification(&fixture.manifest, Some(&root))?;
-    // A later source health conflict must not prevent truthful reconciliation of an attempt.
-    fixture.storage.commit_coverage_and_liveness(
-        &SensorId::parse("sensor:alert-a")?,
-        "yard",
-        CoverageStatus::NotObservable,
-        SensorLivenessStatus::Offline,
-        1,
-        TimestampNs(60),
-        TimestampNs(61),
-        fixture.regions.storage_ledger_cx(),
-        fixture.regions.region_tree(),
-    )?;
+    assert!(fixture.proof().is_ok());
+    // Rejecting the incident after restart must not erase its historical attempt or block
+    // completion of the exact operator attestation already published before interruption.
+    reject_current_event(&mut fixture)?;
     assert!(fixture.proof().is_err());
     let before_retry = fixture.storage.projection.try_snapshot_latest()?.anchor();
     let resumed: Result<_, DaemonError> = fixture.storage.with_notification_reconciliation(

@@ -151,8 +151,27 @@ impl OperatorScope {
         dispatch_target: Option<&str>,
         now: TimestampNs,
     ) -> Result<Self, DaemonError> {
+        Self::for_events(
+            basis,
+            &event.cloned().into_iter().collect::<Vec<_>>(),
+            dispatch_target,
+            None,
+            now,
+        )
+    }
+
+    /// One short-lived operator region for a fixed reviewed page. Selecting a retained
+    /// reference does not grant an effect; only these exact events and destination receive
+    /// prepare/commit capabilities. Media reads retain their separate sensor-resource domain.
+    pub(super) fn for_events(
+        basis: ContentDigest,
+        events: &[EventId],
+        dispatch_target: Option<&str>,
+        deadline: Option<TimestampNs>,
+        now: TimestampNs,
+    ) -> Result<Self, DaemonError> {
         let mut grants = vec![RuntimeGrant::ObserveStatus];
-        if event.is_some() {
+        if !events.is_empty() {
             grants.extend([
                 RuntimeGrant::ObserveEvent,
                 RuntimeGrant::ReadMedia,
@@ -160,7 +179,7 @@ impl OperatorScope {
             ]);
         }
         if dispatch_target.is_some() {
-            if event.is_none() {
+            if events.is_empty() {
                 return Err(invalid(
                     "notification dispatch requires an exact event scope",
                 ));
@@ -186,7 +205,7 @@ impl OperatorScope {
                     .iter()
                     .map(|grant| grant.as_str().to_owned())
                     .collect(),
-                deadline: None,
+                deadline,
                 priority: 1,
                 budgets: budget,
                 privacy_scope: "privacy:native-alert-references-v1".to_owned(),
@@ -200,8 +219,12 @@ impl OperatorScope {
             now,
         )?;
         let mut narrowed = authority.grants().clone();
-        if let Some(event) = event {
-            let resources = BTreeSet::from([event.as_str().to_owned()]);
+        if !events.is_empty() {
+            let resources = events
+                .iter()
+                .map(|event| event.as_str().to_owned())
+                .collect::<BTreeSet<_>>();
+            narrowed = narrowed.with_scope(RuntimeGrant::ObserveEvent, resources.clone());
             narrowed = narrowed.with_scope(RuntimeGrant::AlertPrepare, resources.clone());
             if dispatch_target.is_some() {
                 narrowed = narrowed.with_scope(RuntimeGrant::AlertCommit, resources);
@@ -612,6 +635,70 @@ mod tests {
                 .is_err()
         );
         dispatch.finish(TimestampNs(1))?;
+        Ok(())
+    }
+
+    #[test]
+    fn batch_authority_names_only_selected_events_and_one_route_and_expires()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let basis = ContentDigest::sha256(b"bounded operator batch");
+        let events = [EventId::parse("event:one")?, EventId::parse("event:two")?];
+        let scope = OperatorScope::for_events(
+            basis,
+            &events,
+            Some("route:fixed"),
+            Some(TimestampNs(50)),
+            TimestampNs(0),
+        )?;
+        for event in &events {
+            for grant in [
+                RuntimeGrant::ObserveEvent,
+                RuntimeGrant::AlertPrepare,
+                RuntimeGrant::AlertCommit,
+            ] {
+                assert!(
+                    scope
+                        .authority
+                        .require_grant_for(grant, event.as_str())
+                        .is_ok()
+                );
+                assert!(
+                    scope
+                        .authority
+                        .require_grant_for(grant, "event:replacement")
+                        .is_err()
+                );
+            }
+        }
+        for grant in [RuntimeGrant::AdapterAuth, RuntimeGrant::AdapterNet] {
+            assert!(
+                scope
+                    .authority
+                    .require_grant_for(grant, "route:fixed")
+                    .is_ok()
+            );
+            assert!(
+                scope
+                    .authority
+                    .require_grant_for(grant, "route:replacement")
+                    .is_err()
+            );
+        }
+        assert_eq!(
+            scope.tree.get(scope.authority.region())?.authority.deadline,
+            Some(TimestampNs(50))
+        );
+        assert!(
+            scope
+                .authority
+                .require_grant(RuntimeGrant::AgentPlanCommit)
+                .is_err()
+        );
+        scope.finish(TimestampNs(1))?;
+        assert!(
+            OperatorScope::for_events(basis, &[], Some("route:fixed"), None, TimestampNs(0))
+                .is_err()
+        );
         Ok(())
     }
 }

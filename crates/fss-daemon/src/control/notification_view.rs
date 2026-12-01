@@ -8,7 +8,7 @@ use fss_ipc::{
     IpcResponse, MAX_NOTIFICATION_OUTBOX_PAGE_ENTRIES, NotificationOutboxPage,
     NotificationReviewEntry, NotificationReviewObservation, RequestContext,
 };
-use fss_runtime::effect_journal::EffectJournalPin;
+use fss_runtime::effect_journal::{EffectJournalPin, EffectPersistenceError};
 
 use super::{CAP_OBSERVE_STATUS, ControlPlaneShared, DaemonIpcHandlerAdapter, make_refused};
 use crate::NotificationOutboxStatus;
@@ -199,21 +199,14 @@ fn page(
     if maximum == 0 || maximum > MAX_NOTIFICATION_OUTBOX_PAGE_ENTRIES {
         return Err(PageRefusal::Invalid);
     }
-    if after.is_some() && expected_head.is_none()
-        || expected_head.is_some_and(|head| head != index.head)
-    {
-        return Err(PageRefusal::Stale);
-    }
-    let start = match after {
-        None => 0,
-        Some(id) => index
-            .entries
-            .binary_search_by(|entry| entry.latest.event_id.cmp(id))
-            .map(|offset| offset + 1)
-            .map_err(|_| PageRefusal::Stale)?,
-    };
-    let end = start.saturating_add(maximum).min(index.entries.len());
-    let entries = index.entries[start..end]
+    let selection = index
+        .select(maximum, after, expected_head)
+        .map_err(|error| match error {
+            EffectPersistenceError::PinMismatch => PageRefusal::Stale,
+            _ => PageRefusal::Invalid,
+        })?;
+    let entries = selection
+        .entries()
         .iter()
         .map(|entry| {
             Ok(NotificationReviewEntry {
@@ -226,20 +219,16 @@ fn page(
             })
         })
         .collect::<Result<Vec<_>, PageRefusal>>()?;
-    let next_cursor = if end < index.entries.len() {
-        entries.last().map(|entry| entry.latest.event_id.clone())
-    } else {
-        None
-    };
     let page = NotificationOutboxPage {
-        deployment_id: index.deployment_id.clone(),
-        contract_basis_digest: index.contract_basis_digest,
-        head: index.head,
-        total_entries: u32::try_from(index.entries.len()).map_err(|_| PageRefusal::Invalid)?,
-        review_required_entries: u32::try_from(index.review_required_entries)
+        deployment_id: selection.deployment_id().to_owned(),
+        contract_basis_digest: selection.contract_basis_digest(),
+        head: selection.head(),
+        total_entries: u32::try_from(selection.total_entries())
+            .map_err(|_| PageRefusal::Invalid)?,
+        review_required_entries: u32::try_from(selection.review_required_entries())
             .map_err(|_| PageRefusal::Invalid)?,
         entries,
-        next_cursor,
+        next_cursor: selection.next_cursor().cloned(),
         scanned_through_sequence: status.scanned_through_sequence,
         scan_in_progress: status.scan_in_progress,
         refusal: status

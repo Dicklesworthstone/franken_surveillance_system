@@ -5,6 +5,13 @@ It is an inert backlog: an entry supplies no recipient, route, secret, capabilit
 prepared effect, or permission to send a notification. Provider acceptance, verified
 delivery, and operator acknowledgement remain separate effect states.
 
+For explicit delivery after stopping the recorder, `fss-daemon alert outbox-preview`
+and `outbox-dispatch` review and execute a fixed page of up to sixteen incidents for
+one approved route. They revalidate current native evidence and use the existing
+delivery journal to skip previously attempted operations on restart. The outbox
+itself supplies no dispatch grant. See [native event notifications](DAEMON_NATIVE_ALERTS.md#review-and-dispatch-a-fixed-outbox-page)
+for commands, exact approval, pagination and partial-progress behavior.
+
 ## Retained contract
 
 The first observation must be a corroborated event whose exact committed reference

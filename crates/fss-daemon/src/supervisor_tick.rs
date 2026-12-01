@@ -22,13 +22,11 @@ use crate::control::PendingControlCommand;
 use crate::control::journal::ControlProgress;
 use crate::error::DaemonError;
 use crate::manifest::CameraAdapterKind;
+use crate::manifest_reload;
 use crate::sensor::{CameraFrame, SensorDisconnectReason, SensorDriverEvent, SensorState};
 use crate::supervisor::{DaemonSupervisor, next_stream_generation};
 
 const MAX_POLLS_PER_CAMERA_PER_TICK: usize = 128;
-
-#[path = "manifest_reload.rs"]
-mod manifest_reload;
 
 #[path = "camera_control.rs"]
 mod camera_control;

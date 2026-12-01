@@ -6,11 +6,12 @@ use std::time::Duration;
 
 use fss_core::effect::EffectAuthority;
 use fss_core::{
-    BudgetVector, ObligationState, RegionId, RegionKind, RegionTree, RootAuthoritySpec, SensorId,
-    reference_contract_basis,
+    BudgetVector, EventState, ObligationState, RegionId, RegionKind, RegionTree, RootAuthoritySpec,
+    SensorId, reference_contract_basis,
 };
-use fss_projection_store::{CoverageStatus, ProjectionStore, SensorLivenessStatus};
+use fss_projection_store::ProjectionStore;
 use fss_reference::alert_reconcile::AlertAttestation;
+use fss_reference::{ReferencePolicyAction, policy_decision_path};
 use fss_runtime::authority::AuthorityCx;
 use fss_vault::SecretId;
 
@@ -395,14 +396,23 @@ fn stale_head_approval_refuses_then_current_historical_reconciliation_ignores_ev
     let stale =
         owner.preview_reconciliation(&fixture.storage, plan.operation_id(), &attestation, NOW)?;
     let original_journal = owner.journal.last_root();
-    fixture.storage.commit_coverage_and_liveness(
-        &SensorId::parse("sensor:alert-a")?,
-        "yard",
-        CoverageStatus::NotObservable,
-        SensorLivenessStatus::Offline,
-        1,
-        TimestampNs(20),
-        TimestampNs(21),
+    // A clean stop preserves historical source authority. Publish a real rejection to
+    // withdraw current alert eligibility without rewriting the earlier attempted effect.
+    fixture.event.supersedes = Some(fixture.event.revision_digest());
+    fixture.event.revision += 1;
+    fixture.event.state = EventState::Rejected;
+    fixture.event.decision_path = policy_decision_path(
+        &fixture.event.event_id,
+        &fixture.event.evidence,
+        fixture.event.state,
+        ReferencePolicyAction::Hold,
+    );
+    fixture.storage.commit_event_hypothesis(
+        &fixture.event,
+        vec![
+            SensorId::parse("sensor:alert-a")?,
+            SensorId::parse("sensor:alert-b")?,
+        ],
         fixture.regions.storage_ledger_cx(),
         fixture.regions.region_tree(),
     )?;

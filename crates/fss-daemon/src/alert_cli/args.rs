@@ -1,6 +1,10 @@
 #![forbid(unsafe_code)]
 //! Exact, secret-free operator arguments for native event notification.
 
+mod outbox;
+
+pub(super) use outbox::OutboxOptions;
+
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -57,6 +61,13 @@ pub(super) enum Command {
         request: ReconciliationOptions,
         approval: ContentDigest,
     },
+    OutboxPreview(OutboxOptions),
+    OutboxDispatch {
+        request: OutboxOptions,
+        approval: ContentDigest,
+        vault_dir: PathBuf,
+        passphrase_file: PathBuf,
+    },
 }
 
 impl Command {
@@ -69,17 +80,15 @@ impl Command {
             Self::Cancel { .. } => "cancel",
             Self::ReconcilePreview(_) => "reconcile-preview",
             Self::Reconcile { .. } => "reconcile",
+            Self::OutboxPreview(_) => "outbox-preview",
+            Self::OutboxDispatch { .. } => "outbox-dispatch",
         }
     }
 
     pub(super) fn route(&self) -> Option<&RouteOptions> {
         match self {
             Self::Preview(route) | Self::Dispatch { route, .. } => Some(route),
-            Self::Status(_)
-            | Self::CancelPreview(_)
-            | Self::Cancel { .. }
-            | Self::ReconcilePreview(_)
-            | Self::Reconcile { .. } => None,
+            _ => None,
         }
     }
 
@@ -98,6 +107,13 @@ impl Command {
             _ => None,
         }
     }
+
+    pub(super) fn outbox(&self) -> Option<&OutboxOptions> {
+        match self {
+            Self::OutboxPreview(request) | Self::OutboxDispatch { request, .. } => Some(request),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -113,7 +129,10 @@ impl Options {
         let action = args
             .first()
             .map(String::as_str)
-            .ok_or("alert requires preview, dispatch, status, cancel-preview, cancel, reconcile-preview or reconcile")?;
+            .ok_or("alert requires preview, dispatch, outbox-preview, outbox-dispatch, status, cancel-preview, cancel, reconcile-preview or reconcile")?;
+        if matches!(action, "outbox-preview" | "outbox-dispatch") {
+            return outbox::parse(args);
+        }
         if !matches!(
             action,
             "preview"
@@ -125,7 +144,7 @@ impl Options {
                 | "reconcile"
         ) {
             return Err(
-                "alert requires preview, dispatch, status, cancel-preview, cancel, reconcile-preview or reconcile",
+                "alert requires preview, dispatch, outbox-preview, outbox-dispatch, status, cancel-preview, cancel, reconcile-preview or reconcile",
             );
         }
         let mut manifest = None;
