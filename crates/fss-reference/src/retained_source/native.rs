@@ -6,10 +6,14 @@
 mod authority;
 mod decode;
 mod event;
+pub mod localization;
 mod prediction;
 
 pub use decode::NativeMaskedFrame;
 pub use event::{NativeEventSource, event_sources, select_event_frames};
+pub use localization::{
+    NativeLocalization, NativeLumaDecodeLimits, NativeLumaProvenance, localize_native_frame,
+};
 pub use prediction::NativePredictionChunk;
 
 use std::cell::{Cell, RefCell};

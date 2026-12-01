@@ -50,7 +50,7 @@ mod rtp_fragments;
 #[path = "fss-file/source_read.rs"]
 mod source_read;
 
-const HELP: &str = "fss-file <import|import-ts|inspect|verify|extract|select-movie|select-matroska|export-movie|decode|read-decoded|verify-decoded|motion|localize|read-localization|verify-localization> [options]\n\
+const HELP: &str = "fss-file <import|import-ts|inspect|verify|extract|select-movie|select-matroska|export-movie|decode|read-decoded|verify-decoded|motion|localize|localize-native|read-localization|verify-localization> [options]\n\
   All commands: --root DIR --site SITE [--principal ID]\n\
   Query retained recorder timestamps without the archive: fss-file query-replay-utc --help.\n\
   Source commands also accept --manifest-out FILE.\n\
@@ -173,6 +173,17 @@ const HELP: &str = "fss-file <import|import-ts|inspect|verify|extract|select-mov
           [--retain-result yes] publishes exact twin/atlas archives, source linkage, recipe\n\
           and candidate receipt as one immutable localization package. V1 requires a flat\n\
           source import; partitioned imports are refused before native work or publication.\n\
+  localize-native: --import-id sha256:HEX --frame-index N\n\
+          Reads one exact zero-based frame from native daemon recording custody.\n\
+          Uses the same pinned twin/atlas, image-mode, camera, raw lens and geometry\n\
+          options as localize, with --report-out FILE.json [--receipt-out FILE].\n\
+          [--max-dimension N --max-pixels N --work-units N] bound native decoding.\n\
+          --max-read-bytes and --max-read-objects bound metadata, prediction sources and\n\
+          final rereads together; a cooperative 60-second deadline bounds the preview.\n\
+          Derives privacy-screened luma and pose candidates without publisher ownership,\n\
+          calibration activation or coverage certification. Reports are new private files\n\
+          outside the deployment; the complete JSON report is capped at 512 KiB.\n\
+          No file-import interpretation, manual range or retain option.\n\
   read-localization/verify-localization: --localization-id sha256:HEX\n\
           --expected-root sha256:HEX --expected-receipt sha256:HEX\n\
           [--geometry-work-units N] [--receipt-out FILE]\n\
@@ -220,6 +231,7 @@ enum Action {
     Movie(movie::Action),
     Matroska(matroska::Action),
     Localize(Box<localize::Action>),
+    NativeLocalize(Box<localize::NativeAction>),
     LocalizationReplay(localization_replay::Action),
 }
 
@@ -246,7 +258,7 @@ fn is_valid_subcommand(command: &str) -> bool {
             | "select-movie"
             | "select-matroska"
     ) || media::is_command(command)
-        || command == "localize"
+        || matches!(command, "localize" | "localize-native")
         || localization_replay::is_command(command)
 }
 
@@ -276,6 +288,9 @@ fn subcommand_help(args: &[OsString]) -> Option<String> {
         }
         "decode" | "read-decoded" | "verify-decoded" => {
             "--root <dir> --site <site-id> --import-id <sha256> --segment <n> [--segment-count <m>] --interpretation gray|ycbcr [--output <file>] [--output-format pgm|mjpeg|gray-mkv] [--principal <id>] [--json] [--help]"
+        }
+        "localize-native" => {
+            "--root <dir> --site <site-id> --import-id <sha256> --frame-index <n> --twin <file> --twin-sha256 <sha256> --scene-sha256 <sha256> --property <n> --revision <n> --atlas <file> --atlas-sha256 <sha256> --atlas-provenance-sha256 <sha256> --image-mode pinhole|raw --camera W,H,FX,FY,CX,CY --image-domain <sha256> --report-out <file> [--receipt-out <file>] [--max-read-bytes <n>] [--max-read-objects <n>] [--principal <id>] [--json] [--help]"
         }
         _ => "--root <dir> --site <site-id> [options...] [--principal <id>] [--json] [--help]",
     };
@@ -445,7 +460,9 @@ fn parse(args: &[OsString]) -> ParseResult<Option<Options>> {
         }
         let replay = localization_replay::is_command(command);
         let allowed = (common.contains(&key)
-            && !((replay || command == "export-movie") && key == "--manifest-out"))
+            && !((replay || command == "export-movie") && key == "--manifest-out")
+            && !(command == "localize-native" && matches!(key, "--manifest-out"
+                | "--max-source-bytes" | "--chunk-bytes" | "--max-segment-bytes")))
             || (command == "import" && import.contains(&key))
             || mpeg_ts::accepts_option(command, key)
             || (!matches!(command, "import" | "import-ts") && !replay && key == "--import-id")
@@ -650,6 +667,7 @@ fn parse(args: &[OsString]) -> ParseResult<Option<Options>> {
             "select-movie" => Action::Movie(movie::parse(identity, &values)?),
             "select-matroska" => Action::Matroska(matroska::parse(identity, &values)?),
             "localize" => Action::Localize(Box::new(localize::parse(identity, limits, &values)?)),
+            "localize-native" => Action::NativeLocalize(Box::new(localize::parse_native(identity, limits, &values)?)),
             _ => Action::Media(media::parse(command, identity, limits, &values)?),
         }
     };
@@ -703,6 +721,9 @@ fn run(options: Options, out: &mut impl Write) -> RunResult<()> {
 }
 
 fn run_inner(options: Options, out: &mut impl Write) -> RunResult<()> {
+    if let Action::NativeLocalize(action) = &options.action {
+        return localize::run_native(action, &options, out);
+    }
     if matches!(
         &options.action,
         Action::Inspect(_)
@@ -793,7 +814,8 @@ fn run_inner(options: Options, out: &mut impl Write) -> RunResult<()> {
             | Action::Verify(_)
             | Action::Extract { .. }
             | Action::Movie(_)
-            | Action::Matroska(_) => {
+            | Action::Matroska(_)
+            | Action::NativeLocalize(_) => {
                 return Err("source reads require the immutable inspection path".into());
             }
             Action::Media(action) => (action.identity(), action.name()),
@@ -824,7 +846,8 @@ fn run_inner(options: Options, out: &mut impl Write) -> RunResult<()> {
             | Action::Verify(_)
             | Action::Extract { .. }
             | Action::Movie(_)
-            | Action::Matroska(_) => {
+            | Action::Matroska(_)
+            | Action::NativeLocalize(_) => {
                 return Err("source reads require the immutable inspection path".into());
             }
             Action::Media(action) => {

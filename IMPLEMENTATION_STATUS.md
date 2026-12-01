@@ -5,6 +5,40 @@
 **Current change qualification:** each dated section below states its exact verification boundary. Native passes for one component do not qualify other changes, and prior receipts do not qualify new bytes.
 **Release authority:** repository-owned local qualification (`scripts/qualify.sh`) and retained DSR receipts, not hosted CI
 
+## Native recordings now drive read-only camera localization — 2026-12-01
+
+`fss-file localize-native` connects an exact daemon media import and zero-based frame
+index to the existing twin/atlas camera localizer. The immutable native source owner
+supplies original JPEG, AVC or HEVC luma, including the verified retained predictor
+chain when needed. Current privacy masks exclude the full descriptor footprint and
+propagate through explicit raw-lens rectification. Source, exposure, decoder, mask,
+image interpretation, twin/atlas contents and complete candidate or abstention output
+are bound in a sealed native receipt. Host receive time stays host-monotonic.
+
+The operator command verifies pinned archives and exact site/source identity, runs
+alongside the recorder without opening a mutable deployment, and enforces read,
+decode, geometry, receipt/report and cooperative deadline limits. All computation
+and callbacks precede final source/deletion/privacy revalidation. Both output paths
+are preflighted as distinct absent external destinations before work, then exported
+as private create-new files. A runtime write failure remains an ordinary partial
+file failure, not a transactional two-file publication. The preview publishes no
+source, adopts no calibration and certifies no coverage. See
+`docs/NATIVE_TWIN_LOCALIZATION.md` for selection, raw-image options and commands.
+
+**Verification boundary:** eight real daemon-storage/operator regressions are authored
+for raw JPEG versus the actual decoder/solver, source and receipt determinism, owner-local
+geometry handles, descriptor privacy support, changed policy/deleted cached source,
+budgets/cancellation/wrong grids, live-writer CLI output, refused source and conflicting
+output destinations. Four CLI parser/export tests are authored. The existing actual
+reordered AVC/HEVC codec oracle now also compares original luma across whole/split
+chunks and checks all three decode bounds and cancellation. All fourteen changed Rust
+modules passed pinned syntax parsing; the focused new/edited modules were formatted,
+whitespace checks passed, and independent API/custody/export reviews found no remaining
+source blocker. Native typechecking and execution remain unestablished: the fresh-host
+locked offline daemon check reached `fss-core` but was killed in unchanged Asupersync
+0.5.0 after 122.455 seconds at 3,877,380 KiB peak child RSS, before daemon diagnostics.
+There is no new native runtime, hardware, multi-target or release qualification claim.
+
 ## Native H3 reconstructs held video across chunk boundaries — 2026-12-01
 
 Native H3 footage and event queries now reconstruct AVC/HEVC predicted frames from

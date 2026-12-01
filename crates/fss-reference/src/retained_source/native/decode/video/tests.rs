@@ -112,6 +112,7 @@ fn reordered_avc_and_hevc_return_the_exact_requested_source_picture() -> Test {
                     expected.push((
                         p.decode_index() as usize,
                         ContentDigest::sha256(&rgb),
+                        ContentDigest::sha256(p.luma()),
                         p.width(),
                         p.height(),
                     ));
@@ -131,7 +132,7 @@ fn reordered_avc_and_hevc_return_the_exact_requested_source_picture() -> Test {
         );
         let source = chunk(codec, &rows)?;
         let media = MediaChunkView::parse(&source.bytes)?;
-        for (index, expected_rgb, width, height) in expected {
+        for (index, expected_rgb, expected_luma, width, height) in expected {
             let range = VideoRange::open(&media, index, &|| Ok(()), |_| Ok(()))?;
             let (rgb, _, work) = range.decode(
                 codec,
@@ -148,6 +149,59 @@ fn reordered_avc_and_hevc_return_the_exact_requested_source_picture() -> Test {
                 work,
                 range.bytes as u64 + (index as u64 + 1) * u64::from(width) * u64::from(height)
             );
+            // Camera localization uses original decoded Y, never a reconstruction from
+            // privacy-screened RGB. The whole-stream codec is the independent oracle.
+            let luma = range.decode_luma(codec, NativeLumaDecodeLimits::default(), &|| Ok(()))?;
+            assert_eq!(
+                ContentDigest::sha256(&luma.pixels),
+                expected_luma,
+                "{codec:?} luma {index}"
+            );
+            assert_eq!(luma.dimensions, [width, height]);
+            assert_eq!(luma.work, work);
+
+            // The same requested coding-order picture must survive independent native
+            // chunk boundaries, including output reordered by the codec's DPB.
+            let chunks = rows[..=index]
+                .iter()
+                .map(|row| chunk(codec, std::slice::from_ref(row)))
+                .collect::<Test<Vec<_>>>()?;
+            let views = chunks
+                .iter()
+                .map(|chunk| MediaChunkView::parse(&chunk.bytes))
+                .collect::<Result<Vec<_>, _>>()?;
+            let split = VideoRange::open_chain(&views, 0, &|| Ok(()), |_| Ok(()))?;
+            let split_luma =
+                split.decode_luma(codec, NativeLumaDecodeLimits::default(), &|| Ok(()))?;
+            assert_eq!(split_luma.pixels, luma.pixels);
+            assert_eq!(split_luma.decoder_identity, luma.decoder_identity);
+            assert_eq!(split_luma.work, luma.work);
+
+            for limits in [
+                NativeLumaDecodeLimits {
+                    max_dimension: width.min(height) - 1,
+                    ..Default::default()
+                },
+                NativeLumaDecodeLimits {
+                    max_pixels: u64::from(width) * u64::from(height) - 1,
+                    ..Default::default()
+                },
+                NativeLumaDecodeLimits {
+                    max_work_units: split_luma.work - 1,
+                    ..Default::default()
+                },
+            ] {
+                assert!(
+                    split.decode_luma(codec, limits, &|| Ok(())).is_err(),
+                    "{codec:?} must enforce every caller decode bound across the complete prefix"
+                );
+            }
+            assert!(matches!(
+                split.decode_luma(codec, NativeLumaDecodeLimits::default(), &|| Err(
+                    Error::Cancelled
+                )),
+                Err(Error::Cancelled)
+            ));
         }
     }
     Ok(())

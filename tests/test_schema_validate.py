@@ -948,8 +948,9 @@ class TestSchemaConstitution(unittest.TestCase):
         # HTTP parser's process-local sensor/generation binding, plus the exact
         # read-only pack catalog/deletion observation (1177), subsequent recording and
         # perception domains, privacy-bound health and event-linked footage pages (1205),
-        # plus two native event-review and two source/retention-gap domains (1209).
-        self.assertEqual(result["digestDomainCount"], 1209)
+        # plus native event-review/source-gap domains (1209), native prediction/H3
+        # domains (1212), and three source-bound native localization domains (1215).
+        self.assertEqual(result["digestDomainCount"], 1215)
 
         # Continuation cursor is verified implemented
         implemented_names = {s["name"] for s in result["schemas"] if s["status"] == "implemented"}
@@ -1582,8 +1583,9 @@ class TestSchemaConstitutionCrossReviewRegressions(unittest.TestCase):
         # HTTP parser's process-local sensor/generation binding, plus the exact
         # read-only pack catalog/deletion observation (1177), subsequent recording and
         # perception domains, privacy-bound health and event-linked footage pages (1205),
-        # plus two native event-review and two source/retention-gap domains (1209).
-        self.assertEqual(result["digestDomainCount"], 1209)
+        # plus native event-review/source-gap domains (1209), native prediction/H3
+        # domains (1212), and three source-bound native localization domains (1215).
+        self.assertEqual(result["digestDomainCount"], 1215)
         # 36 = 28 + fss.sensor_tamper_status.v1 (owner SensorTamperStatus, fss-2uftm)
         # + fss.agent_operations.v1 / fss.agent_views.v1 / fss.agent_request_envelope.v1
         #   (owners AgentOperation / AgentView / AgentRequestEnvelope, fss-x4a.30.83.17-40)

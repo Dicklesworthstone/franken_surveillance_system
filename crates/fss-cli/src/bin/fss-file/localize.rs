@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 //! Owner-pinned retained recording -> native luma -> unactivated camera-pose candidates.
 
+mod native;
+
 use super::{ParseResult, RunResult, Values, malformed, number, text, value, write_new};
 use fss_cli::agent_json as json;
 use fss_core::{ContentDigest, DigestAlgorithm};
@@ -42,6 +44,8 @@ pub(super) struct Action {
     decode_limits: DecodeLimits,
     twin_path: PathBuf,
     twin_expected: ImportExpectation,
+    property: u64,
+    revision: u64,
     atlas_path: PathBuf,
     atlas_expected: ArchiveExpectation,
     image: RecordedImageMode,
@@ -58,8 +62,20 @@ impl Action {
     }
 }
 
+/// Separate dispatch type: native previews cannot enter the mutable file-import path.
+#[derive(Debug)]
+pub(super) struct NativeAction(Action);
+
+pub(super) fn run_native(
+    action: &NativeAction,
+    options: &super::Options,
+    out: &mut impl Write,
+) -> RunResult<()> {
+    native::run(&action.0, options, out)
+}
+
 pub(super) fn accepts_option(command: &str, option: &str) -> bool {
-    command == "localize"
+    matches!(command, "localize" | "localize-native")
         && matches!(
             option,
             "--segment"
@@ -93,6 +109,20 @@ pub(super) fn accepts_option(command: &str, option: &str) -> bool {
                 | "--receipt-out"
                 | "--retain-result"
         )
+        && !(command == "localize-native"
+            && matches!(
+                option,
+                "--segment"
+                    | "--range-start"
+                    | "--range-count"
+                    | "--interpretation"
+                    | "--retain-result"
+            ))
+        || command == "localize-native"
+            && matches!(
+                option,
+                "--frame-index" | "--max-read-bytes" | "--max-read-objects"
+            )
 }
 fn digest(values: &Values, key: &str) -> ParseResult<[u8; 32]> {
     let d = ContentDigest::parse(text(values, key)?).map_err(|_| malformed("invalid digest"))?;
@@ -136,10 +166,38 @@ pub(super) fn parse(
     read_limits: RetainedReadLimits,
     values: &Values,
 ) -> ParseResult<Action> {
-    let interpretation = match text(values, "--interpretation")? {
-        "gray" => ComponentInterpretation::Grayscale,
-        "ycbcr" => ComponentInterpretation::YCbCr,
-        _ => return Err(malformed("interpretation must be gray or ycbcr")),
+    parse_selection(identity, read_limits, values, false)
+}
+
+pub(super) fn parse_native(
+    identity: ContentDigest,
+    read_limits: RetainedReadLimits,
+    values: &Values,
+) -> ParseResult<NativeAction> {
+    if identity.bytes() == [0; 32] {
+        return Err(malformed(
+            "native import ID must be a nonzero SHA-256 digest",
+        ));
+    }
+    parse_selection(identity, read_limits, values, true).map(NativeAction)
+}
+
+fn parse_selection(
+    identity: ContentDigest,
+    read_limits: RetainedReadLimits,
+    values: &Values,
+    native: bool,
+) -> ParseResult<Action> {
+    let interpretation = if native {
+        // Native custody owns codec interpretation; this legacy field is used only
+        // by file-import dispatch, which NativeAction cannot enter.
+        ComponentInterpretation::YCbCr
+    } else {
+        match text(values, "--interpretation")? {
+            "gray" => ComponentInterpretation::Grayscale,
+            "ycbcr" => ComponentInterpretation::YCbCr,
+            _ => return Err(malformed("interpretation must be gray or ycbcr")),
+        }
     };
     let target = camera(values, "--camera")?;
     let image_domain = digest(values, "--image-domain")?;
@@ -222,7 +280,11 @@ pub(super) fn parse(
             "codec bounds: dimension 1..4096, pixels 1..4194304",
         ));
     }
-    let segment: usize = number(values, "--segment", None)?;
+    let segment: usize = number(
+        values,
+        if native { "--frame-index" } else { "--segment" },
+        None,
+    )?;
     let first: Option<usize> = values
         .contains_key("--range-start")
         .then(|| number(values, "--range-start", None))
@@ -281,6 +343,8 @@ pub(super) fn parse(
     } else {
         false
     };
+    let property = number(values, "--property", None)?;
+    let revision = number(values, "--revision", None)?;
     Ok(Action {
         identity,
         segment,
@@ -293,12 +357,11 @@ pub(super) fn parse(
         twin_expected: ImportExpectation {
             package_sha256: digest(values, "--twin-sha256")?,
             source_scene_sha256: digest(values, "--scene-sha256")?,
-            basis: GeometryBasis::new(
-                number(values, "--property", None)?,
-                number(values, "--revision", None)?,
-            )
-            .map_err(|_| malformed("invalid geometry basis"))?,
+            basis: GeometryBasis::new(property, revision)
+                .map_err(|_| malformed("invalid geometry basis"))?,
         },
+        property,
+        revision,
         atlas_path: value(values, "--atlas")?.into(),
         atlas_expected: ArchiveExpectation {
             package: digest(values, "--atlas-sha256")?,
@@ -657,6 +720,194 @@ mod tests {
             append(&mut args, key, value);
         }
         args
+    }
+
+    fn native_arguments(raw: bool) -> Vec<OsString> {
+        let mut args = if raw { raw_arguments() } else { arguments() };
+        args[0] = "localize-native".into();
+        let at = args
+            .iter()
+            .position(|arg| arg == "--segment")
+            .expect("frame selection");
+        args[at] = "--frame-index".into();
+        remove(&mut args, "--interpretation");
+        args
+    }
+
+    #[test]
+    fn native_preview_requires_exact_source_selection_and_keeps_geometry_controls() {
+        for raw in [false, true] {
+            let args = native_arguments(raw);
+            let options = super::super::parse(&args)
+                .expect("native preview")
+                .expect("action");
+            let super::super::Action::NativeLocalize(action) = options.action else {
+                panic!("native preview must have its own immutable dispatch");
+            };
+            assert_eq!(action.0.identity().bytes(), [0x11; 32]);
+            assert_eq!(action.0.segment, 2);
+            assert_eq!((action.0.first, action.0.count), (None, None));
+            assert!(!action.0.retain_result);
+            assert_eq!(action.0.twin_expected.package_sha256, [0x11; 32]);
+            assert_eq!(action.0.atlas_expected.package, [0x11; 32]);
+            assert_eq!(matches!(action.0.image, RecordedImageMode::Raw(_)), raw);
+        }
+        for required in [
+            "--import-id",
+            "--frame-index",
+            "--twin-sha256",
+            "--report-out",
+        ] {
+            let mut args = native_arguments(false);
+            remove(&mut args, required);
+            assert!(super::super::parse(&args).is_err(), "missing {required}");
+        }
+        let mut args = native_arguments(false);
+        replace(&mut args, "--import-id", ZERO);
+        assert!(super::super::parse(&args).is_err(), "zero source identity");
+        replace(&mut args, "--import-id", PIN);
+        replace(&mut args, "--frame-index", "-1");
+        assert!(super::super::parse(&args).is_err(), "negative frame index");
+    }
+
+    #[test]
+    fn native_preview_rejects_file_ranges_publication_and_unapplied_options() {
+        for (key, value) in [
+            ("--segment", "2"),
+            ("--range-start", "0"),
+            ("--range-count", "3"),
+            ("--interpretation", "gray"),
+            ("--retain-result", "yes"),
+            ("--manifest-out", "manifest.json"),
+            ("--max-source-bytes", "4096"),
+            ("--chunk-bytes", "4096"),
+            ("--max-segment-bytes", "4096"),
+        ] {
+            let mut args = native_arguments(false);
+            append(&mut args, key, value);
+            assert!(
+                super::super::parse(&args).is_err(),
+                "native preview rejects {key}"
+            );
+        }
+        let mut legacy = arguments();
+        append(&mut legacy, "--frame-index", "2");
+        assert!(
+            super::super::parse(&legacy).is_err(),
+            "file commands cannot ignore native selectors"
+        );
+    }
+
+    #[test]
+    fn native_preview_uses_canonical_cumulative_source_read_allowances() {
+        let mut args = native_arguments(false);
+        append(&mut args, "--max-read-bytes", "1048576");
+        append(&mut args, "--max-read-objects", "1024");
+        let options = super::super::parse(&args)
+            .expect("bounded preview")
+            .expect("action");
+        assert_eq!(options.read_limits.max_read_bytes, 1048576);
+        assert_eq!(options.read_limits.max_read_objects, 1024);
+        for (key, invalid) in [
+            ("--max-read-bytes", "0"),
+            ("--max-read-objects", "01"),
+            ("--max-read-bytes", "4294967297"),
+            ("--max-read-objects", "4000001"),
+        ] {
+            let mut invalid_args = args.clone();
+            replace(&mut invalid_args, key, invalid);
+            assert!(
+                super::super::parse(&invalid_args).is_err(),
+                "{key}={invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn native_output_conflicts_refuse_before_source_work_or_receipt_export() -> RunResult<()> {
+        use std::fs;
+        use std::path::Path;
+        struct Directory(PathBuf);
+        impl Drop for Directory {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let mut directory = None;
+        for serial in 0..100 {
+            let path = std::env::temp_dir().join(format!(
+                "fss-native-localize-paths-{}-{serial}",
+                std::process::id()
+            ));
+            match fs::create_dir(&path) {
+                Ok(()) => {
+                    directory = Some(Directory(path));
+                    break;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        let directory = directory.ok_or("test directory capacity")?;
+        let root = directory.0.join("deployment");
+        fs::create_dir(&root)?;
+        // Deliberately invalid source metadata proves known path refusals happen first.
+        fs::write(root.join("LAYOUT"), b"source must not be opened")?;
+        let existing = directory.0.join("existing.json");
+        fs::write(&existing, b"keep existing report")?;
+        let mut cases = vec![
+            (
+                existing.clone(),
+                directory.0.join("existing.receipt"),
+                "destination already exists",
+            ),
+            (
+                root.join("report.json"),
+                directory.0.join("inside.receipt"),
+                "outside the deployment",
+            ),
+            (
+                directory.0.join("same.output"),
+                directory.0.join("same.output"),
+                "must be distinct",
+            ),
+        ];
+        #[cfg(unix)]
+        {
+            let alias = directory.0.join("alias");
+            std::os::unix::fs::symlink(&directory.0, &alias)?;
+            cases.push((
+                alias.join("aliased.output"),
+                directory.0.join("aliased.output"),
+                "must be distinct",
+            ));
+        }
+        let set_path = |args: &mut [OsString], key: &str, path: &Path| {
+            let index = args.iter().position(|arg| arg == key).expect("path option");
+            args[index + 1] = path.as_os_str().to_owned();
+        };
+        for (report, receipt, expected) in cases {
+            let mut args = native_arguments(false);
+            set_path(&mut args, "--root", &root);
+            set_path(&mut args, "--report-out", &report);
+            args.push("--receipt-out".into());
+            args.push(receipt.as_os_str().to_owned());
+            let options = super::super::parse(&args)
+                .expect("native preview")
+                .expect("action");
+            let mut output = Vec::new();
+            let error = super::super::run(options, &mut output).expect_err("preflight refusal");
+            assert!(error.to_string().contains(expected), "{error}");
+            assert!(output.is_empty());
+            assert!(
+                !receipt.exists(),
+                "a known path conflict cannot export a receipt"
+            );
+        }
+        assert_eq!(fs::read(&existing)?, b"keep existing report");
+        assert_eq!(fs::read(root.join("LAYOUT"))?, b"source must not be opened");
+        assert_eq!(fs::read_dir(&root)?.count(), 1);
+        Ok(())
     }
 
     #[test]

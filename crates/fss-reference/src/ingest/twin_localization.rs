@@ -7,7 +7,7 @@
 //! reproducible candidate receipts, not calibration certificates, coverage, or activation.
 
 pub mod features;
-mod receipt;
+pub(crate) mod receipt;
 pub mod retained;
 
 use fss_core::{CanonicalEncode, CanonicalEncoder, ContentDigest, LedgerAnchor, SensorCapsule};
@@ -451,7 +451,7 @@ fn validate(plan: RecordedLocalizationPlan<'_>, source: &RecordedLocalizationSou
 }
 
 #[allow(clippy::result_large_err)]
-fn validate_options(options: ImageLocalizationOptions) -> Result<()> {
+pub(crate) fn validate_options(options: ImageLocalizationOptions) -> Result<()> {
     let e = options.extraction;
     let m = options.matching;
     let s = options.solving;
@@ -588,7 +588,7 @@ fn decode(
 }
 
 #[allow(clippy::result_large_err)]
-fn allowed_mask(
+pub(crate) fn allowed_mask(
     mask: &MaskBinding,
     dimensions: [u32; 2],
     budget: &mut WorkBudget<'_>,

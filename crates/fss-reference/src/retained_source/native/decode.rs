@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 //! Bounded, privacy-screened decode from exact native source chunks and their predictors.
 
+pub(super) mod luma;
 mod video;
 
 use std::collections::BTreeSet;
@@ -32,10 +33,8 @@ pub struct NativeMaskedFrame {
 const MAX_PREDICTION_PREDECESSORS: usize = 16;
 const MAX_PREDICTION_SOURCE_BYTES: usize = 16 * 1024 * 1024;
 
-struct VideoDecode {
-    rgb: Vec<u8>,
-    receipt: RgbDecodeReceipt,
-    work: u64,
+struct VideoDecode<T> {
+    pixels: T,
     prediction_start: Option<usize>,
     prediction_chain: Option<Vec<NativePredictionChunk>>,
 }
@@ -76,20 +75,21 @@ impl<'owner, 'authority> NativeRetainedImport<'owner, 'authority> {
                     .map_err(|_| RecordedDecodeError::CustodyMismatch)?;
                 let (rgb, receipt, work) = jpeg(encoded, entry.digest, cancelled)?;
                 VideoDecode {
-                    rgb,
-                    receipt,
-                    work,
+                    pixels: (rgb, receipt, work),
                     prediction_start: None,
                     prediction_chain: None,
                 }
             }
-            _ => self.decode_video(index, &media, &check)?,
+            codec => self.decode_video(index, &media, &check, |range| {
+                range.decode(codec, entry.digest, &self.mask, &check)
+            })?,
         };
         check()?;
+        let (decoded_rgb, decoded_receipt, work) = decoded.pixels;
         let (rgb, receipt) = self
             .mask
-            .mask_rgb_decode(&decoded.rgb, decoded.receipt)?
-            .unwrap_or((decoded.rgb, decoded.receipt));
+            .mask_rgb_decode(&decoded_rgb, decoded_receipt)?
+            .unwrap_or((decoded_rgb, decoded_receipt));
         check()?;
         let provenance = NativeFrameProvenance {
             root_id: self.root.root_id.clone(),
@@ -120,20 +120,18 @@ impl<'owner, 'authority> NativeRetainedImport<'owner, 'authority> {
             rgb,
             dimensions: receipt.dimensions,
             provenance,
-            decode_work_units: decoded.work,
+            decode_work_units: work,
         })
     }
 
-    fn decode_video(
+    fn decode_video<T>(
         &self,
         index: usize,
         media: &MediaChunkView<'_>,
         check: &dyn Fn() -> Result<(), RecordedDecodeError>,
-    ) -> Result<VideoDecode, RecordedDecodeError> {
+        decode: impl FnOnce(&video::VideoRange<'_>) -> Result<T, RecordedDecodeError>,
+    ) -> Result<VideoDecode<T>, RecordedDecodeError> {
         let codec = media.codec();
-        let selected = media
-            .frame_entry(index)
-            .map_err(|_| RecordedDecodeError::CustodyMismatch)?;
         let mut scan = video::PrefixScan::default();
         let available = |digest| {
             self.owner.check_native_digest_available(digest, true)?;
@@ -143,11 +141,9 @@ impl<'owner, 'authority> NativeRetainedImport<'owner, 'authority> {
         // discovery is needed when this immutable source already contains its reset.
         if scan.include(media, index, check)?.is_some() {
             let range = video::VideoRange::open(media, index, check, available)?;
-            let (rgb, receipt, work) = range.decode(codec, selected.digest, &self.mask, check)?;
+            let pixels = decode(&range)?;
             return Ok(VideoDecode {
-                rgb,
-                receipt,
-                work,
+                pixels,
                 prediction_start: (range.first != index).then_some(range.first),
                 prediction_chain: None,
             });
@@ -220,12 +216,10 @@ impl<'owner, 'authority> NativeRetainedImport<'owner, 'authority> {
                 .ok_or(RecordedDecodeError::InvalidReceipt)?;
             chain.push(source.prediction_chunk(span.first_frame_index, span.frame_count)?);
         }
-        let (rgb, receipt, work) = range.decode(codec, selected.digest, &self.mask, check)?;
+        let pixels = decode(&range)?;
         check()?;
         Ok(VideoDecode {
-            rgb,
-            receipt,
-            work,
+            pixels,
             prediction_start: None,
             prediction_chain: Some(chain),
         })

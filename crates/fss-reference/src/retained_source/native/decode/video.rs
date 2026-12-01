@@ -8,6 +8,7 @@ use fss_pack::{
     MediaFrameEntry,
 };
 
+use super::luma::{LumaPlane, NativeLumaDecodeLimits};
 use super::{MaskBinding, RecordedDecodeError as Error, masked_video_rgb};
 use crate::ingest::recorded_decode::{
     h264::h264_decoder_identity,
@@ -283,6 +284,112 @@ impl<'a> VideoRange<'a> {
             MediaCodec::Mjpeg => return Err(Error::UnsupportedMedia),
         };
         Ok((rgb, receipt, self.bytes as u64 + pixels))
+    }
+
+    /// Reconstruct original Y samples for the sealed geometry owner. Parameter-set
+    /// admission bounds every coded picture before DPB allocation, including predictors
+    /// that will not be returned. The existing RGB path and its receipts are unchanged.
+    pub(super) fn decode_luma(
+        &self,
+        codec: MediaCodec,
+        limits: NativeLumaDecodeLimits,
+        check: &dyn Fn() -> Result<(), Error>,
+    ) -> Result<LumaPlane, Error> {
+        limits.validate()?;
+        check()?;
+        let count = self.samples.len() as u64;
+        if count == 0 {
+            return Err(Error::InvalidReceipt);
+        }
+        let pixel_allowance = limits
+            .max_work_units
+            .checked_sub(self.bytes as u64)
+            .ok_or(Error::Limit)?;
+        let max_pixels = limits
+            .max_pixels
+            .min(MAX_PICTURE_PIXELS)
+            .min(MAX_RANGE_PIXELS / count)
+            .min(pixel_allowance / count);
+        let (luma, dimensions, decoder_identity, interpretation, pixels) = match codec {
+            MediaCodec::H264 => {
+                if max_pixels < 256 || limits.max_dimension < 16 {
+                    return Err(Error::Limit);
+                }
+                let decoder = fss_codec_h264::Decoder::new(fss_codec_h264::DecoderLimits {
+                    max_width: limits.max_dimension,
+                    max_height: limits.max_dimension,
+                    max_macroblocks: (max_pixels / 256) as u32,
+                    max_pictures: count,
+                    ..Default::default()
+                })?;
+                let (p, pixels) = self.reconstruct(
+                    decoder,
+                    codec,
+                    check,
+                    unit::h264,
+                    fss_codec_h264::Decoder::finish,
+                    |p| (p.decode_index(), p.is_idr(), p.width(), p.height()),
+                )?;
+                (
+                    p.luma().to_vec(),
+                    [p.width(), p.height()],
+                    h264_decoder_identity(),
+                    "h264_y",
+                    pixels,
+                )
+            }
+            MediaCodec::H265 => {
+                if max_pixels < 64 || limits.max_dimension < 8 {
+                    return Err(Error::Limit);
+                }
+                let decoder = fss_codec_h265::Decoder::new(fss_codec_h265::DecoderLimits {
+                    max_width: limits.max_dimension,
+                    max_height: limits.max_dimension,
+                    max_luma_samples: max_pixels,
+                    max_pictures: count,
+                    ..Default::default()
+                })?;
+                let (p, pixels) = self.reconstruct(
+                    decoder,
+                    codec,
+                    check,
+                    |d, nals, checkpoint| {
+                        let decoded = unit::h265(d, nals, checkpoint)?;
+                        if decoded.skipped_rasl {
+                            return Err(UnitError::Boundary);
+                        }
+                        Ok(decoded.output)
+                    },
+                    fss_codec_h265::Decoder::finish,
+                    |p| (p.decode_index(), p.is_irap(), p.width(), p.height()),
+                )?;
+                let identity = if p.uses_tiles() {
+                    h265_tiles_decoder_identity()
+                } else {
+                    h265_decoder_identity()
+                };
+                (
+                    p.luma().to_vec(),
+                    [p.width(), p.height()],
+                    identity,
+                    "h265_y",
+                    pixels,
+                )
+            }
+            MediaCodec::Mjpeg => return Err(Error::UnsupportedMedia),
+        };
+        let work = (self.bytes as u64)
+            .checked_add(pixels)
+            .filter(|work| *work <= limits.max_work_units)
+            .ok_or(Error::Limit)?;
+        check()?;
+        Ok(LumaPlane {
+            pixels: luma,
+            dimensions,
+            decoder_identity,
+            interpretation,
+            work,
+        })
     }
 
     fn reconstruct<D, P, E>(
