@@ -5,6 +5,7 @@
 
 pub mod audit;
 pub mod manifest;
+pub mod mirror;
 pub mod recovery;
 pub mod s3_pack;
 mod s3_wire;

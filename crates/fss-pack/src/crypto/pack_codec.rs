@@ -369,10 +369,20 @@ pub(crate) fn publish_restored_pack(
     bytes: &[u8],
     durability: DurabilityMode,
 ) -> Result<(), PackError> {
-    let path = parent.join(pack_id.file_name());
-    match fs::symlink_metadata(&path) {
+    publish_immutable_file(parent, &parent.join(pack_id.file_name()), bytes, durability)
+}
+
+/// Publish exact bytes without replacing a conflicting file. Both new and reused objects
+/// receive a file/directory durability barrier. The caller admits the destination directory.
+pub(crate) fn publish_immutable_file(
+    parent: &Path,
+    path: &Path,
+    bytes: &[u8],
+    durability: DurabilityMode,
+) -> Result<(), PackError> {
+    match fs::symlink_metadata(path) {
         Ok(_) => {
-            verify_existing_pack(&path, bytes, durability)?;
+            verify_immutable_file(path, bytes, durability)?;
             return sync_dir(parent, durability);
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
@@ -385,11 +395,11 @@ pub(crate) fn publish_restored_pack(
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let staged = stage_file(parent, &path, bytes, durability, &mut options)?;
-    let published = match fs::hard_link(&staged, &path) {
+    let staged = stage_file(parent, path, bytes, durability, &mut options)?;
+    let published = match fs::hard_link(&staged, path) {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-            verify_existing_pack(&path, bytes, durability)
+            verify_immutable_file(path, bytes, durability)
         }
         Err(err) => Err(PackError::io(PackIoOperation::Write, err)),
     };
@@ -400,7 +410,7 @@ pub(crate) fn publish_restored_pack(
     sync_dir(parent, durability)
 }
 
-fn verify_existing_pack(
+pub(crate) fn verify_immutable_file(
     path: &Path,
     bytes: &[u8],
     durability: DurabilityMode,

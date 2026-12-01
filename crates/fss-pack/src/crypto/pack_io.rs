@@ -31,7 +31,9 @@ pub use crate::crypto::pack_codec::{
     decrypt_and_verify_sealed_pack_file, encrypt_ledger_epoch_segment, encrypt_pack_file,
     encrypt_pack_file_with_pin,
 };
-pub(crate) use crate::crypto::pack_codec::{publish_restored_pack, write_file_atomic};
+pub(crate) use crate::crypto::pack_codec::{
+    publish_immutable_file, publish_restored_pack, verify_immutable_file, write_file_atomic,
+};
 
 /// Atomic encrypted packfile writer that NEVER writes raw plaintext bytes to disk.
 pub struct EncryptedPackWriter {
