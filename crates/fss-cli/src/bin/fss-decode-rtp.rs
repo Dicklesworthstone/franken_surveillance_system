@@ -52,6 +52,8 @@ const HELP: &str = "fss-decode-rtp <inspect|continuity|decode|receipts|verify-re
   continuity: measure transport windows from a completed retained AVC import (read-only).\n\
     [--window-packets 2..65536] [--reorder-tolerance 0..127] [--max-jitter-ns N]\n\
     [--window-offset N] shows 32 windows per page. Totals cover all judged windows.\n\
+    [--from-offset-ns FIRST --through-offset-ns LAST] asks about the entire inclusive interval.\n\
+    The query covers all windows, independently of the displayed page.\n\
     Times are recorder offsets; verified windows do not establish live coverage or absence.\n\
   decode: native ordered AVC decoding from completed retained custody, with current privacy.\n\
     [--sps sha256:HEX --pps sha256:HEX] (omit only for one unambiguous pair)\n\

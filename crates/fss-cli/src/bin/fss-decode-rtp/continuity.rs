@@ -3,19 +3,24 @@
 
 use std::io::Write;
 
+use fss_core::{CaptureInterval, TimestampNs};
+
 use fss_reference::ingest::rtp_continuity::{
-    MAX_REORDER_TOLERANCE, MAX_WINDOW_PACKETS, RtpContinuityPolicy, RtpWindowOutcome,
+    MAX_REORDER_TOLERANCE, MAX_WINDOW_PACKETS, RtpAbsenceAnswer, RtpAbsenceRefusal,
+    RtpContinuityPolicy, RtpContinuityReport, RtpWindowOutcome,
 };
 use fss_reference::ingest::rtpdump::{import::ImportEnd, recovery::inspect_rtp_continuity};
 use fss_reference::{ReferenceDeployment, ReplayCx};
 
-use super::{ERR_CLI_MALFORMED_VALUE, Options, ParseResult, Result, Values, number};
+use super::{ERR_CLI_MALFORMED_VALUE, ERR_CLI_MISSING_VALUE, Options, ParseResult, Result, Values, number};
 
-pub(super) const OPTIONS: [&str; 4] = [
+pub(super) const OPTIONS: [&str; 6] = [
     "--window-packets",
     "--reorder-tolerance",
     "--max-jitter-ns",
     "--window-offset",
+    "--from-offset-ns",
+    "--through-offset-ns",
 ];
 const PAGE: usize = 32;
 
@@ -23,6 +28,7 @@ const PAGE: usize = 32;
 pub(super) struct Settings {
     policy: RtpContinuityPolicy,
     offset: usize,
+    interval: Option<(u64, u64)>,
 }
 
 impl Settings {
@@ -41,6 +47,21 @@ impl Settings {
                 "invalid RTP continuity window or reorder tolerance",
             ));
         }
+        self.interval = match (
+            values.contains_key("--from-offset-ns"),
+            values.contains_key("--through-offset-ns"),
+        ) {
+            (false, false) => None,
+            (true, true) => {
+                let from = number(values, "--from-offset-ns", 0_u64)?;
+                let through = number(values, "--through-offset-ns", 0_u64)?;
+                if from > through {
+                    return Err((ERR_CLI_MALFORMED_VALUE, "recorder interval ends before it starts"));
+                }
+                Some((from, through))
+            }
+            _ => return Err((ERR_CLI_MISSING_VALUE, "supply both recorder interval endpoints")),
+        };
         Ok(())
     }
 }
@@ -96,6 +117,9 @@ pub(super) fn run(
             )?;
         }
     }
+    if let Some((from, through)) = settings.interval {
+        write_interval(&continuity, from, through, out)?;
+    }
     let windows = continuity.windows();
     let mut verified = 0;
     let mut degraded = 0;
@@ -136,6 +160,45 @@ pub(super) fn run(
     let next = settings.offset.saturating_add(PAGE);
     if next < windows.len() {
         writeln!(out, "next_window_offset={next}")?;
+    }
+    Ok(())
+}
+
+fn write_interval(
+    report: &RtpContinuityReport,
+    from: u64,
+    through: u64,
+    out: &mut impl Write,
+) -> Result<()> {
+    let interval = CaptureInterval::new(TimestampNs(i128::from(from)), TimestampNs(i128::from(through)))?;
+    writeln!(out, "query_from_offset_ns={from}\nquery_through_offset_ns={through}")?;
+    // Only the native interval evaluator knows whether *every* intersecting window was in
+    // one contiguous, verified generation. Its storage check runs after that condition.
+    match report.absence_over(interval) {
+        RtpAbsenceAnswer::NotCertified(RtpAbsenceRefusal::GapOverlaps { gaps }) => {
+            writeln!(out, "query_transport=gap_overlap\nquery_gap_windows={}", gaps.len())?;
+            for (generation, start, end, offsets) in gaps.iter().take(PAGE) {
+                writeln!(
+                    out,
+                    "query_gap_generation={generation} start_sequence={start} end_sequence={end} start_offset_ns={} end_offset_ns={}",
+                    offsets.earliest.0, offsets.latest.0
+                )?;
+            }
+            writeln!(out, "query_omitted_gap_windows={}", gaps.len().saturating_sub(PAGE))?;
+        }
+        RtpAbsenceAnswer::NotCertified(RtpAbsenceRefusal::NotVerified { windows }) => {
+            writeln!(out, "query_transport=window_unverified\nquery_unverified_windows={}", windows.len())?;
+        }
+        RtpAbsenceAnswer::NotCertified(RtpAbsenceRefusal::GenerationUnverified { generations }) => {
+            writeln!(out, "query_transport=generation_unverified\nquery_unverified_generations={}", generations.len())?;
+        }
+        RtpAbsenceAnswer::NotCertified(RtpAbsenceRefusal::OutsideVerifiedCoverage) => {
+            writeln!(out, "query_transport=outside_verified_coverage")?;
+        }
+        RtpAbsenceAnswer::NotCertified(RtpAbsenceRefusal::StoredWitnessRule(_))
+        | RtpAbsenceAnswer::RequiresRetention(_) => {
+            writeln!(out, "query_transport=verified")?;
+        }
     }
     Ok(())
 }

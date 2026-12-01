@@ -62,3 +62,39 @@ fn continuity_preserves_a_bad_tail_and_refuses_insufficient_custody_budget() -> 
     }
     Ok(())
 }
+
+#[test]
+fn continuity_interval_accounts_for_gaps_outside_the_displayed_page() -> TestResult {
+    let base = directory("continuity-query")?;
+    let mut packets = packetize(4, 300, 65_534, 7, 90_000, 500);
+    let first_ns = u64::from(packets[0].offset_ms) * 1_000_000;
+    let last_ns = u64::from(packets.last().ok_or("empty source")?.offset_ms) * 1_000_000;
+    packets.remove(46);
+    let (root, imported) = import_bytes(&base, &dump_planned(&packets))?;
+    let query = |from: u64, through: u64| {
+        command("continuity", &root, &imported)
+            .args(["--window-packets", "16", "--window-offset", "999"])
+            .arg("--from-offset-ns").arg(from.to_string())
+            .arg("--through-offset-ns").arg(through.to_string())
+            .output()
+    };
+    let spanning = success(query(first_ns, last_ns)?)?;
+    assert_eq!(field(&spanning, "query_transport")?, "gap_overlap");
+    assert_eq!(field(&spanning, "query_gap_windows")?, "1");
+    assert!(spanning.contains("start_sequence=65572 end_sequence=65587"));
+    assert!(!spanning.lines().any(|l| l.starts_with("window=")));
+
+    let clean = success(query(first_ns + 1, first_ns + 2)?)?;
+    assert_eq!(field(&clean, "query_transport")?, "verified");
+    assert_eq!(field(&clean, "absence_certifiable")?, "false");
+    for (from, through) in [(0, first_ns - 1), (last_ns + 1, last_ns + 1)] {
+        let outside = success(query(from, through)?)?;
+        assert_eq!(field(&outside, "query_transport")?, "outside_verified_coverage");
+    }
+    assert!(!query(last_ns, first_ns)?.status.success());
+    let missing = command("continuity", &root, &imported)
+        .args(["--through-offset-ns", "0"])
+        .output()?;
+    assert!(!missing.status.success());
+    Ok(())
+}
