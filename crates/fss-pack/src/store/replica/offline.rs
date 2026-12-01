@@ -14,7 +14,7 @@ use crate::format::{
 };
 use crate::{
     PackError, PackId, PackIoOperation, PackLocation, PackReadBudget, PackStore,
-    ReadonlyCatalogSnapshot, RootStatus, validate_root_id,
+    ReadonlyCatalogSnapshot, RootStatus, VirtualRootRecord, validate_root_id,
 };
 use fss_core::ContentDigest;
 
@@ -56,6 +56,7 @@ fn history(path: &Path, budget: &PackReadBudget) -> Result<Vec<u8>> {
 }
 
 struct Offline {
+    _lock: File,
     catalog: ReadonlyCatalogSnapshot,
     packs: PathBuf,
     locations: BTreeMap<ContentDigest, PackLocation>,
@@ -76,8 +77,52 @@ impl PackStore {
         mut check: impl FnMut() -> Result<()>,
     ) -> Result<PackReplicaReceipt> {
         check()?;
-        validate_root_id(root_id)?;
         let budget = read_budget(max_objects, max_read_bytes)?;
+        let (source, record) = Offline::open(root, root_id, pin, &budget, &mut check)?;
+        let receipt = walk(
+            &source,
+            None,
+            &record,
+            max_objects,
+            &budget,
+            &mut check,
+            |_, _, _| Ok(()),
+        )?;
+        check()?;
+        Ok(receipt)
+    }
+
+    /// Copies an exact root from an offline, shared-locked source to this writable store.
+    /// Catalog and deletion history are read without recovery. One cumulative byte budget
+    /// covers inventory, source records and destination readback. On failure the destination
+    /// can contain staged objects, but a new root is only published after complete readback.
+    pub fn copy_root_from_offline(
+        &self,
+        source_root: &Path,
+        root_id: &str,
+        expected_record: ContentDigest,
+        max_objects: usize,
+        max_read_bytes: u64,
+        mut check: impl FnMut() -> Result<()>,
+    ) -> Result<PackReplicaReceipt> {
+        check()?;
+        let budget = read_budget(max_objects, max_read_bytes)?;
+        let (source, record) = Offline::open(
+            source_root, root_id, Some(expected_record), &budget, &mut check,
+        )?;
+        self.copy_verified_replica(&source, record, max_objects, &budget, &mut check)
+    }
+}
+
+impl Offline {
+    fn open(
+        root: &Path,
+        root_id: &str,
+        pin: Option<ContentDigest>,
+        budget: &PackReadBudget,
+        check: &mut impl FnMut() -> Result<()>,
+    ) -> Result<(Self, VirtualRootRecord)> {
+        validate_root_id(root_id)?;
         let objects = root.join("objects");
         let roots = objects.join("roots");
         let packs = objects.join("packs");
@@ -93,14 +138,14 @@ impl PackStore {
         })?;
         let snap_path = roots.join("catalog.snap");
         let snapshot = match fs::symlink_metadata(&snap_path) {
-            Ok(_) => Some(history(&snap_path, &budget)?),
+            Ok(_) => Some(history(&snap_path, budget)?),
             Err(e) if e.kind() == ErrorKind::NotFound => None,
             Err(e) => return Err(PackError::io(PackIoOperation::Metadata, e)),
         };
         let catalog = ReadonlyCatalogSnapshot::decode(
             snapshot.as_deref(),
-            &history(&roots.join("catalog.fssr"), &budget)?,
-            &history(&roots.join("object-tombstones.fssr"), &budget)?,
+            &history(&roots.join("catalog.fssr"), budget)?,
+            &history(&roots.join("object-tombstones.fssr"), budget)?,
         )?;
         let entry = catalog
             .get_root(root_id)
@@ -115,28 +160,17 @@ impl PackStore {
         {
             return Err(PackError::DigestMismatch { expected, actual });
         }
-        let mut source = Offline {
+        let mut source = Self {
+            _lock: lock,
             catalog,
             packs,
             locations: BTreeMap::new(),
             records: 0,
         };
-        source.scan(&budget, &mut check)?;
-        let receipt = walk(
-            &source,
-            None,
-            &record,
-            max_objects,
-            &budget,
-            &mut check,
-            |_, _, _| Ok(()),
-        )?;
-        check()?;
-        Ok(receipt)
+        source.scan(budget, check)?;
+        Ok((source, record))
     }
-}
 
-impl Offline {
     fn insert(&mut self, digest: ContentDigest, location: PackLocation) -> Result<()> {
         if self.records >= MAX_INVENTORY_RECORDS {
             return Err(invalid("offline physical record inventory limit exceeded"));

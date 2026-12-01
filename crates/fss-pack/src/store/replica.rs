@@ -128,32 +128,44 @@ impl PackStore {
             .catalog_mutation
             .lock()
             .map_err(|_| PackError::LockPoisoned)?;
-        let _dest = destination
+        let _source_epoch = self.pin_reader_epoch()?;
+        let record = self.pinned_live_record(root_id, expected_record)?;
+        destination.copy_verified_replica(self, record, max_objects, &budget, &mut check)
+    }
+
+    fn copy_verified_replica(
+        &self,
+        source: &dyn ReplicaSource,
+        record: VirtualRootRecord,
+        max_objects: usize,
+        budget: &PackReadBudget,
+        check: &mut impl FnMut() -> Result<(), PackError>,
+    ) -> Result<PackReplicaReceipt, PackError> {
+        let _dest = self
             .catalog_mutation
             .try_lock()
             .map_err(|err| match err {
                 TryLockError::WouldBlock => PackError::StoreLocked,
                 TryLockError::Poisoned(_) => PackError::LockPoisoned,
             })?;
-        let _source_epoch = self.pin_reader_epoch()?;
-        let _dest_epoch = destination.pin_reader_epoch()?;
-        let record = self.pinned_live_record(root_id, expected_record)?;
-        let already_published = match destination.get_root(root_id)? {
+        let _dest_epoch = self.pin_reader_epoch()?;
+        let root_id = &record.root_id;
+        let already_published = match self.get_root(root_id)? {
             None => false,
             Some(entry) if entry.status == RootStatus::Live && entry.record == record => true,
-            Some(_) => return Err(PackError::RootAlreadyExists(root_id.to_owned())),
+            Some(_) => return Err(PackError::RootAlreadyExists(root_id.clone())),
         };
 
         walk(
-            self,
-            Some(destination),
+            source,
+            Some(self),
             &record,
             max_objects,
-            &budget,
-            &mut check,
+            budget,
+            check,
             |digest, location, bytes| {
                 let dest = if already_published {
-                    destination
+                    self
                         .lookup(&digest)?
                         .ok_or(PackError::MissingObject(digest))?
                 } else {
@@ -163,7 +175,7 @@ impl PackStore {
                         bytes,
                         digest,
                     );
-                    destination.append_batch(&[input])?[0]
+                    self.append_batch(&[input])?[0]
                 };
                 if dest.object_kind != location.object_kind || dest.flags != location.flags {
                     return Err(invalid(
@@ -175,17 +187,17 @@ impl PackStore {
         )?;
 
         let mut receipt = walk(
-            destination,
+            self,
             None,
             &record,
             max_objects,
-            &budget,
-            &mut check,
+            budget,
+            check,
             |_, _, _| Ok(()),
         )?;
         check()?;
         if !already_published {
-            destination
+            self
                 .catalog
                 .write()
                 .map_err(|_| PackError::LockPoisoned)?

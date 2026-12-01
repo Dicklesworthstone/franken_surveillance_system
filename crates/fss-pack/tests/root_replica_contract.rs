@@ -433,3 +433,52 @@ fn offline_budget_charges_physical_inventory_in_addition_to_the_selected_graph()
     );
     Ok(())
 }
+
+#[test]
+fn offline_copy_holds_source_lock_through_publication_and_retries_from_staged_children() -> TestResult {
+    let a = Directory::new()?;
+    let b = Directory::new()?;
+    let source = a.open()?;
+    let (record, leaf) = graph(&source, false)?;
+    let dest = b.open()?;
+    let id = &record.root_id;
+    let pin = record.record_digest();
+    assert!(matches!(
+        dest.copy_root_from_offline(&a.0, id, pin, 4, LIMIT, || Ok(())),
+        Err(PackError::StoreLocked)
+    ));
+    drop(source);
+
+    let mut observed_lock = false;
+    let cut = dest.copy_root_from_offline(&a.0, id, pin, 4, LIMIT, || {
+        if dest.lookup(&leaf)?.is_some() {
+            observed_lock = matches!(a.open(), Err(PackError::StoreLocked));
+            return Err(PackError::Cancelled);
+        }
+        Ok(())
+    });
+    assert!(matches!(cut, Err(PackError::Cancelled)));
+    assert!(observed_lock);
+    assert!(dest.get_root(id)?.is_none());
+
+    let log = a.0.join("objects/roots/object-tombstones.fssr");
+    let valid = fs::read(&log)?;
+    let mut torn = valid.clone();
+    torn.extend_from_slice(&[0xfe, 0xca]);
+    fs::write(&log, &torn)?;
+    assert!(dest.copy_root_from_offline(&a.0, id, pin, 4, LIMIT, || Ok(())).is_err());
+    assert_eq!(fs::read(&log)?, torn);
+    assert!(dest.get_root(id)?.is_none());
+    fs::write(log, valid)?;
+
+    let copied = dest.copy_root_from_offline(&a.0, id, pin, 4, LIMIT, || Ok(()))?;
+    assert_eq!(copied.objects_verified, 4);
+    assert!(!copied.already_published);
+    let retry = dest.copy_root_from_offline(&a.0, id, pin, 4, LIMIT, || Ok(()))?;
+    assert!(retry.already_published);
+    drop(dest);
+    drop(a);
+    let cold = PackStore::inspect_replica_offline(&b.0, id, Some(pin), 4, LIMIT, || Ok(()))?;
+    assert_eq!(cold, retry);
+    Ok(())
+}
