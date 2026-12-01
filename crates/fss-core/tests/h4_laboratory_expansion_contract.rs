@@ -2595,3 +2595,78 @@ fn test_h4_lab_quarantine_travels_with_the_evidence_digest() -> Result<(), Box<d
     );
     Ok(())
 }
+
+#[test]
+fn descriptor_bound_lab_outputs_reject_lone_reparsed_cells() -> Result<(), Box<dyn Error>> {
+    use fss_core::hydration::h4::LaboratoryOutputOrigins;
+
+    let handle = sample_handle_with_transform(None)?;
+    let expansion = sample_expansion_for_handle(&handle)?;
+    let artifact = expansion.to_hydration_artifact(None)?;
+    let mut origins = LaboratoryOutputOrigins::new();
+    let foreign = sample_handle_with_transform(Some("mask:foreign".to_owned()))?;
+    assert!(origins.register(&foreign, &artifact).is_err());
+    assert!(!origins.contains(artifact.payload_digest));
+    origins.register(&handle, &artifact)?;
+    origins.register(&handle, &artifact)?;
+    let observed = |root| KnowledgeCell::new(KnowledgeCellParams {
+        claim_id: "claim:neutral".to_owned(),
+        statement: "A retained observation".to_owned(),
+        knowledge_state: KnowledgeState::Known,
+        provenance: ProvenanceClass::Observed,
+        hypothesis: None,
+        evidence: vec![root],
+        contradictions: Vec::new(),
+        valid_until: None,
+        state_basis: None,
+    });
+    for root in [
+        expansion.expansion_digest(),
+        artifact.payload_digest,
+        artifact.artifact_digest,
+        expansion.quarantine().quarantine_receipt_digest,
+        expansion.quarantine().process_drain_witness,
+    ]
+    .into_iter()
+    .chain(expansion.intermediates().iter().map(|stage| stage.digest))
+    .chain(expansion.alternate_systems().iter().map(|system| system.quarantine_digest))
+    {
+        let reparsed = ContentDigest::parse(root.to_string())?;
+        for alias in [reparsed, root.with_laboratory(true)] {
+            assert!(origins.contains(alias));
+            assert_eq!(origins.check_production_cell(&observed(alias)?),
+                Err(ContractError::ProhibitedEvidencePromotion));
+        }
+    }
+    for input in [handle.subject_digest, expansion.replay_bundle().bundle_digest,
+                  expansion.replay_bundle().environment_digest] {
+        assert!(!origins.contains(input));
+        origins.check_production_cell(&observed(input)?)?;
+    }
+    // Calibration lives inside H1 content, outside the envelope's ordinary fact roots.
+    let calibration = expansion.intermediates()[0].digest;
+    let content = fss_core::H1ContentSpec {
+        facts: vec![fss_core::WorldFact::new(
+            "fact:neutral",
+            fss_core::WorldFactKind::Device,
+            handle.anchor.clone(),
+            "Sensor is online",
+            ProvenanceClass::Observed,
+            handle.subject_digest,
+            fss_core::Generation(1),
+        )?],
+        knowledge_states: BTreeSet::from([KnowledgeState::Known]),
+        provenance_classes: BTreeSet::from([ProvenanceClass::Observed]),
+        contradictions: Vec::new(),
+        quality: fss_core::SynopsisQuality::new(Completeness::Complete, None, 1, Some(calibration))?,
+        omissions: BTreeSet::new(),
+        classification: None,
+    };
+    let synopsis = handle.to_h1_synopsis(content)?.to_hydration_artifact()?;
+    assert!(!synopsis.proof_roots.contains(&calibration));
+    assert_eq!(
+        origins.check_production_artifact(&synopsis),
+        Err(ContractError::ProhibitedEvidencePromotion)
+    );
+    Ok(())
+}

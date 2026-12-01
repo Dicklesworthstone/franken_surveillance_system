@@ -126,55 +126,7 @@ impl HydrationRequest {
                 return Err(HydrationError::LaboratoryGrantRequired);
             }
 
-            // Decode H4 expansion from canonical payload
-            let expansion = H4LaboratoryExpansion::from_canonical_bytes(&artifact.payload)
-                .map_err(HydrationError::Contract)?;
-            expansion.validate()?;
-            if expansion.computed_digest() != expansion.expansion_digest() {
-                return Err(ContractError::DigestMismatch.into());
-            }
-
-            // Envelope verification against decoded expansion
-            if artifact.content_type != "application/vnd.fss.h4-laboratory-expansion+canonical" {
-                return Err(ContractError::InvalidIdentifier.into());
-            }
-            if artifact.completeness != expansion.completeness() {
-                return Err(ContractError::EvidenceRequired.into());
-            }
-            let mut expected_roots = expansion.proof_roots().clone();
-            expected_roots.insert(artifact.payload_digest);
-            if artifact.proof_roots != expected_roots {
-                return Err(ContractError::DigestMismatch.into());
-            }
-
-            // Bind expansion to this handle and request
-            if expansion.handle_id() != handle.handle_id {
-                return Err(ContractError::LaboratoryExpansionHandleMismatch.into());
-            }
-            if expansion.subject_id() != handle.subject_id {
-                return Err(ContractError::LaboratoryExpansionSubjectMismatch.into());
-            }
-            if expansion.subject_digest() != handle.subject_digest {
-                return Err(ContractError::LaboratoryExpansionSubjectDigestMismatch.into());
-            }
-            if expansion.anchor() != &handle.anchor {
-                return Err(ContractError::LaboratoryExpansionAnchorMismatch.into());
-            }
-            if expansion.contract_basis() != &handle.contract_basis {
-                return Err(ContractError::LaboratoryExpansionBasisMismatch.into());
-            }
-            if expansion.retention_until() != handle.retention_until {
-                return Err(ContractError::LaboratoryExpansionRetentionMismatch.into());
-            }
-            if now >= expansion.retention_until() {
-                return Err(ContractError::LaboratoryExpansionExpired.into());
-            }
-            if expansion.applied_transform() != handle.applied_transform.as_deref() {
-                return Err(ContractError::LaboratoryExpansionTransformMismatch.into());
-            }
-            if expansion.laboratory_access() != handle.laboratory_access {
-                return Err(HydrationError::LaboratoryGrantRequired);
-            }
+            let expansion = artifact.h4_expansion_for(handle)?;
             if expansion.purpose() != self.purpose {
                 return Err(HydrationError::LaboratoryGrantRequired);
             }
@@ -193,6 +145,67 @@ impl HydrationRequest {
 }
 
 impl HydrationArtifact {
+    // Both callers verify artifact integrity and select the descriptor independently. Serving
+    // additionally checks current grants and expiry; recording an origin grants no disclosure.
+    pub(super) fn h4_expansion_for(
+        &self,
+        handle: &SemanticHandle,
+    ) -> Result<H4LaboratoryExpansion, HydrationError> {
+        if self.level != HydrationLevel::H4 || !handle.levels.contains(&HydrationLevel::H4) {
+            return Err(HydrationError::LevelUnavailable);
+        }
+        // Decode H4 expansion from canonical payload
+        let expansion = H4LaboratoryExpansion::from_canonical_bytes(&self.payload)
+            .map_err(HydrationError::Contract)?;
+        expansion.validate()?;
+        if expansion.computed_digest() != expansion.expansion_digest() {
+            return Err(ContractError::DigestMismatch.into());
+        }
+
+        // Envelope verification against decoded expansion
+        if self.content_type != "application/vnd.fss.h4-laboratory-expansion+canonical" {
+            return Err(ContractError::InvalidIdentifier.into());
+        }
+        if self.completeness != expansion.completeness() {
+            return Err(ContractError::EvidenceRequired.into());
+        }
+        let mut expected_roots = expansion.proof_roots().clone();
+        expected_roots.insert(self.payload_digest);
+        if self.proof_roots != expected_roots {
+            return Err(ContractError::DigestMismatch.into());
+        }
+
+        // Bind expansion to this handle and request
+        if expansion.handle_id() != handle.handle_id {
+            return Err(ContractError::LaboratoryExpansionHandleMismatch.into());
+        }
+        if expansion.subject_id() != handle.subject_id {
+            return Err(ContractError::LaboratoryExpansionSubjectMismatch.into());
+        }
+        if expansion.subject_digest() != handle.subject_digest {
+            return Err(ContractError::LaboratoryExpansionSubjectDigestMismatch.into());
+        }
+        if expansion.anchor() != &handle.anchor {
+            return Err(ContractError::LaboratoryExpansionAnchorMismatch.into());
+        }
+        if expansion.contract_basis() != &handle.contract_basis {
+            return Err(ContractError::LaboratoryExpansionBasisMismatch.into());
+        }
+        if expansion.retention_until() != handle.retention_until {
+            return Err(ContractError::LaboratoryExpansionRetentionMismatch.into());
+        }
+        if expansion.applied_transform() != handle.applied_transform.as_deref()
+            || self.applied_transform != handle.applied_transform
+        {
+            return Err(ContractError::LaboratoryExpansionTransformMismatch.into());
+        }
+        if expansion.laboratory_access() != handle.laboratory_access {
+            return Err(HydrationError::LaboratoryGrantRequired);
+        }
+        Ok(expansion)
+    }
+
+
     /// Canonical content type for a descriptor-bound H0 identity artifact.
     pub const H0_CONTENT_TYPE: &'static str = "application/vnd.fss.h0-identity+canonical";
 
@@ -274,7 +287,7 @@ impl HydrationArtifact {
         Ok(())
     }
 
-    fn has_h1_synopsis_origin(&self) -> bool {
+    pub(super) fn has_h1_synopsis_origin(&self) -> bool {
         let media_type = self
             .content_type
             .split_once(';')
