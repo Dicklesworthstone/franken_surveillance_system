@@ -3,6 +3,7 @@
 
 mod args;
 mod context;
+mod reconciliation;
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -10,7 +11,8 @@ use std::process::ExitCode;
 use fss_core::{EffectState, OperationId};
 use fss_daemon::notification_delivery::{
     NativeNotificationDelivery, NativeNotificationDispatch, NativeNotificationDispatchCx,
-    NativeNotificationError, NativeNotificationPlan, NativeNotificationStatus, NativeWebhookRoute,
+    NativeNotificationError, NativeNotificationPlan, NativeNotificationReconcileReport,
+    NativeNotificationReconciliationPlan, NativeNotificationStatus, NativeWebhookRoute,
 };
 use fss_daemon::{SiteManifest, StorageEngine, escape_json};
 use fss_vault::{LocalEncryptedVault, OsEntropy};
@@ -21,6 +23,8 @@ use context::OperatorScope;
 enum Outcome {
     Preview(NativeNotificationPlan),
     Dispatch(NativeNotificationDispatch),
+    ReconciliationPreview(NativeNotificationReconciliationPlan),
+    Reconciled(NativeNotificationReconcileReport),
     Refused {
         operation_id: OperationId,
         error: NativeNotificationError,
@@ -31,19 +35,24 @@ enum Outcome {
     Status {
         operation_id: OperationId,
         status: Option<NativeNotificationStatus>,
+        canonical_refusal: Option<String>,
     },
 }
 
 impl Outcome {
     fn command_succeeded(&self) -> bool {
         match self {
-            Self::Preview(_) => true,
+            Self::Preview(_) | Self::ReconciliationPreview(_) | Self::Reconciled(_) => true,
             Self::Dispatch(report) => {
                 report.transport_error.is_none()
                     && report.status.operation.state == EffectState::AdapterAccepted
             }
             Self::Refused { .. } => false,
-            Self::Status { status, .. } => status.is_some(),
+            Self::Status {
+                status,
+                canonical_refusal,
+                ..
+            } => status.is_some() && canonical_refusal.is_none(),
         }
     }
 
@@ -51,6 +60,8 @@ impl Outcome {
         match self {
             Self::Preview(plan) => plan.to_json(),
             Self::Dispatch(report) => report.to_json(),
+            Self::ReconciliationPreview(plan) => plan.to_json(),
+            Self::Reconciled(report) => report.to_json(),
             Self::Refused {
                 operation_id,
                 error,
@@ -62,7 +73,7 @@ impl Outcome {
                     "{{\"schema\":\"fss.daemon_native_notification_refusal.v1\",",
                     "\"operation_id\":\"{}\",\"error_id\":\"{}\",\"detail\":\"{}\",",
                     "\"retained_status_checked\":{},\"retained_status\":{},",
-                    "\"status_refusal\":{},\"automatic_retry\":false,\"verified_delivery\":false}}"
+                    "\"status_refusal\":{},\"automatic_retry\":false,\"verified_delivery\":{}}}"
                 ),
                 escape_json(operation_id.as_str()),
                 escape_json(error.error_id()),
@@ -72,17 +83,26 @@ impl Outcome {
                     .as_ref()
                     .map_or_else(|| "null".to_owned(), NativeNotificationStatus::to_json),
                 optional_text(status_refusal.as_deref()),
+                retained
+                    .as_ref()
+                    .filter(|status| status.canonical_status_checked)
+                    .map_or_else(
+                        || "null".to_owned(),
+                        |status| status.verified_delivery().to_string()
+                    ),
             ),
             Self::Status {
                 operation_id,
                 status,
+                canonical_refusal,
             } => format!(
-                "{{\"operation_id\":\"{}\",\"found\":{},\"status\":{}}}",
+                "{{\"operation_id\":\"{}\",\"found\":{},\"status\":{},\"canonical_refusal\":{}}}",
                 escape_json(operation_id.as_str()),
                 status.is_some(),
                 status
                     .as_ref()
                     .map_or_else(|| "null".to_owned(), NativeNotificationStatus::to_json),
+                optional_text(canonical_refusal.as_deref()),
             ),
         }
     }
@@ -115,6 +135,27 @@ impl Outcome {
                 }
                 output
             }
+            Self::ReconciliationPreview(plan) => format!(
+                concat!(
+                    "Native alert reconciliation preview\nOperation: {}\nAttestation: {}\n",
+                    "Principal: {}\nEvidence: {}\nStatement: {}\n",
+                    "Record: {}\nApproval: {}\nProvenance: operator_asserted\n",
+                    "Reconciliation records this assertion without sending a notification.\n"
+                ),
+                plan.operation_id().as_str(),
+                plan.attestation().as_str(),
+                plan.principal_id(),
+                plan.attestation().evidence_digest().to_text(),
+                plan.attestation().statement(),
+                plan.record_digest().to_text(),
+                plan.approval_digest().to_text(),
+            ),
+            Self::Reconciled(report) => format!(
+                "Native reconciliation: {}\nAttestation: {}\nProvenance: operator_asserted\n{}",
+                report.disposition.as_str(),
+                report.plan.attestation().as_str(),
+                status_text(&report.status),
+            ),
             Self::Refused {
                 operation_id,
                 error,
@@ -139,15 +180,24 @@ impl Outcome {
             Self::Status {
                 operation_id,
                 status,
-            } => status.as_ref().map_or_else(
-                || {
-                    format!(
-                        "No retained native alert operation: {}\n",
-                        operation_id.as_str()
-                    )
-                },
-                status_text,
-            ),
+                canonical_refusal,
+            } => {
+                let mut output = status.as_ref().map_or_else(
+                    || {
+                        format!(
+                            "No retained native alert operation: {}\n",
+                            operation_id.as_str()
+                        )
+                    },
+                    status_text,
+                );
+                if let Some(refusal) = canonical_refusal {
+                    output.push_str(&format!(
+                        "Canonical attestation verification unavailable: {refusal}\n"
+                    ));
+                }
+                output
+            }
         }
     }
 }
@@ -210,26 +260,31 @@ fn execute(options: &Options) -> Result<(Outcome, Option<String>), NativeNotific
         None
     };
     let started = context::now()?;
-    let scope = OperatorScope::new(
-        manifest.digest(),
-        options.command.route().map(|route| &route.event_id),
-        dispatch_scope,
-        started,
-    )?;
+    let scope = if let Some(request) = options.command.reconciliation() {
+        OperatorScope::for_reconciliation(
+            manifest.digest(),
+            &request.operation_id,
+            fss_ipc::deployment_root_digest(root),
+            matches!(&options.command, Command::Reconcile { .. }),
+            started,
+        )?
+    } else {
+        OperatorScope::new(
+            manifest.digest(),
+            options.command.route().map(|route| &route.event_id),
+            dispatch_scope,
+            started,
+        )?
+    };
     let result = (|| {
         // This must precede every StorageEngine opener: ordinary daemon initialization may
         // create its effect journal, whereas an operator command must refuse erased custody.
         NativeNotificationDelivery::preflight(root, &scope.authority, &scope.tree)?;
-        if let Command::Status(operation_id) = &options.command {
-            let delivery = NativeNotificationDelivery::open(root, &scope.authority, &scope.tree)?;
-            let status = delivery.status(operation_id)?;
-            return Ok((
-                Outcome::Status {
-                    operation_id: operation_id.clone(),
-                    status,
-                },
-                None,
-            ));
+        if matches!(
+            &options.command,
+            Command::Status(_) | Command::ReconcilePreview(_) | Command::Reconcile { .. }
+        ) {
+            return reconciliation::execute(&options.command, &manifest, root, &scope);
         }
         let route = route.ok_or(NativeNotificationError::Invalid(
             "native alert route is absent",
@@ -261,9 +316,11 @@ fn execute(options: &Options) -> Result<(Outcome, Option<String>), NativeNotific
                     vault_dir,
                     passphrase_file,
                 ),
-                Command::Status(_) => Err(NativeNotificationError::Invalid(
-                    "invalid native alert action",
-                )),
+                Command::Status(_) | Command::ReconcilePreview(_) | Command::Reconcile { .. } => {
+                    Err(NativeNotificationError::Invalid(
+                        "invalid native alert action",
+                    ))
+                }
             }
         })();
         // Keep a retained dispatch outcome visible even if closing storage later fails.
@@ -366,11 +423,25 @@ fn optional_text(value: Option<&str>) -> String {
 }
 
 fn status_text(status: &NativeNotificationStatus) -> String {
+    let delivered = if !status.canonical_status_checked {
+        "unknown (canonical proof not checked)"
+    } else if status.verified_delivery() {
+        "yes (operator_asserted)"
+    } else {
+        "not established"
+    };
+    let acknowledged = if !status.canonical_status_checked {
+        "unknown (canonical proof not checked)"
+    } else if status.operator_acknowledged() {
+        "yes (operator_asserted)"
+    } else {
+        "not recorded"
+    };
     format!(
         concat!(
             "Operation: {}\nState: {}\nObligation: {} ({:?})\n",
             "Reconciliation required: {}\nAutomatic retry: disabled\n",
-            "Verified delivery: {}\n",
+            "Owner-attested delivery: {}\nOperator acknowledgement: {}\n",
             "Adapter acceptance alone does not establish delivery or human acknowledgement.\n"
         ),
         status.operation.intent.operation_id.as_str(),
@@ -378,6 +449,7 @@ fn status_text(status: &NativeNotificationStatus) -> String {
         status.obligation.obligation_id.as_str(),
         status.obligation.state,
         status.reconciliation_required,
-        status.operation.state == EffectState::Verified,
+        delivered,
+        acknowledged,
     )
 }

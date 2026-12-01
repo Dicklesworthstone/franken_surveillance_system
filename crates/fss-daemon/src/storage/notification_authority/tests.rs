@@ -165,6 +165,11 @@ impl NativeAlertFixture {
             RuntimeGrant::ObserveStatus,
             RuntimeGrant::AdapterNet,
             RuntimeGrant::AdapterAuth,
+            RuntimeGrant::AgentPlanPrepare,
+            RuntimeGrant::AgentPlanCommit,
+            RuntimeGrant::LedgerAppend,
+            RuntimeGrant::ObjectStage,
+            RuntimeGrant::ObjectPublish,
         ])?;
         Ok(Self {
             storage,

@@ -11,6 +11,7 @@ mod gop;
 mod integrity;
 pub(crate) mod notification_authority;
 pub(crate) mod notification_candidates;
+pub(crate) mod notification_reconciliation;
 pub(crate) mod privacy;
 mod retention;
 mod snapshot;
@@ -65,6 +66,7 @@ pub use crate::storage_types::{
     MaintenanceTickReport, StorageCommitReceipt, StorageHeadSnapshot, StorageShutdownSummary,
 };
 pub use notification_authority::NativeNotificationAuthority;
+pub use notification_reconciliation::NativeNotificationReconciliationBasis;
 pub use retention::{EventHoldReleaseEntry, EventHoldReleasePreview, EventHoldReleaseReport};
 
 /// Authority-plane storage engine owning v2 packs, segmented Merkle epochs, MVCC projections,

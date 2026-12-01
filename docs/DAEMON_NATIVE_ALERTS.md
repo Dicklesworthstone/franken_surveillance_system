@@ -1,10 +1,12 @@
 # Explicit native event notifications
 
-`fss-daemon alert preview|dispatch|status` connects an eligible native v2 event to an
+`fss-daemon alert preview|dispatch` connects an eligible native v2 event to an
 explicitly approved, signed HTTPS webhook attempt. This is an **offline operator
 command**: stop the recorder before opening canonical storage and effect custody.
 It uses the first-party HTTPS transport, an exact leaf SPKI pin, and a vault-held
-HMAC secret. No external notification is sent by preview or status.
+HMAC secret. `status` inspects the retained result; `reconcile-preview|reconcile`
+records an explicitly approved operator attestation about a historical attempt.
+Only `dispatch` can send an external notification.
 
 This implements the native operator delivery portion of FSS-085/FSS-086. The
 supervisor notification outbox remains a durable review queue. Queue discovery does
@@ -83,7 +85,7 @@ removal/rebinding, corrupt source bytes, released source pins, a terminal event,
 or a restored-deployment authority fence refuse dispatch. A normal recorder stop
 does not by itself invalidate otherwise valid historical source evidence.
 
-The exact approval binds deployment, physical root path identity, principal,
+The exact approval binds deployment, canonical root path digest, principal,
 contract basis, current canonical head, event revision, source closure, current
 privacy proof, destination, HMAC secret handle, SPKI pin, timeout and disclosure.
 Changing any bound value requires a fresh preview. The journal's operation identity
@@ -117,6 +119,11 @@ fss-daemon alert status \
 | `adapter_accepted` | The pinned HTTPS peer accepted the request. The complete secret-free transport observation is retained and verified on status reads. The delivery obligation remains pending. |
 | `failed` | A transport failure proven to precede sending was retained. This command still does not automatically retry a terminal operation. |
 | `indeterminate` | The request may have escaped, including a lost acknowledgement. The unresolved obligation survives restart; redispatch is refused. |
+| `observed` | A canonical delivered attestation is retained and its exact journal continuation has started. Repeat the same approved reconciliation to finish; do not dispatch again. |
+| `verified` | The delivery obligation is terminal against its retained canonical operator attestation. Provenance is `operator_asserted`; this is not an independently verified provider receipt. |
+
+An approved `not_delivered` attestation also produces `failed`, with the exact
+canonical attestation digest attached to both the operation and its failed obligation.
 
 The transport observation includes DNS resolution, verified TLS peer certificates
 and SPKI, the signed request digest, protocol status, operation and idempotency
@@ -124,17 +131,107 @@ identity. The journal binds its retained content digest. Missing, altered, or
 unverifiable observations cause a custody refusal. Raw responses and secret material
 are not retained in that observation.
 
-Adapter acceptance, verified delivery, read status and human acknowledgement remain
-different facts. These commands do not turn a relay response into verified delivery
-and do not provide a human acknowledgement or independent delivery-reconciliation
-command. A crash after commitment, or a journal failure while recording an outcome,
-requires inspection of the existing operation; removing history is not recovery.
+Adapter acceptance, delivery attestation, read status and operator acknowledgement
+remain different facts. A relay response does not establish recipient delivery.
+Acknowledgement is a separate immutable record and leaves the delivery operation
+and obligation unchanged. There is no automatic provider-receipt or read-receipt
+verification. A crash after commitment, or a journal failure while recording an
+outcome, requires inspection and reconciliation of the existing operation; removing
+history is not recovery.
+
+Status checks both delivery and acknowledgement slots against one complete canonical
+history. If that proof is unavailable, it may still return a readable journal-only
+diagnostic with `canonical_status_checked:false`, unknown (`null`) delivery and
+acknowledgement fields, `canonical_refusal`, and a nonzero exit. That fallback cannot
+establish that an attestation is absent. A missing or corrupt proof for a terminal
+delivery claim is refused rather than reported as verified.
 
 JSON dispatch refusals retain the operation ID and, when readable, its current
 durable status. Storage or region cleanup failures do not erase a retained outcome.
-Exit zero means the requested preview/status operation succeeded, or dispatch reached
-adapter acceptance. It does not certify human delivery. Missing operations, dispatch
-failures, uncertainty, refusals and cleanup failures produce a nonzero exit.
+Exit zero means the requested preview/status/reconciliation command succeeded, or
+dispatch reached adapter acceptance. Successful `not_delivered` reconciliation exits
+zero because it successfully records the terminal failure. Command success does not
+certify human delivery. Missing operations, failed dispatches, unresolved dispatch
+outcomes, refusals, incomplete canonical status and cleanup failures produce a
+nonzero exit.
+
+## Reconcile delivery or record operator acknowledgement
+
+Use the retained operation ID and an external evidence digest supporting the
+operator's statement. This path reads no vault secret, grants no network authority,
+and never sends or retries. It remains available when the event has since been
+corrected or resolved, or its source footage, health or privacy eligibility has
+changed. Retained canonical and effect custody must still verify.
+
+Write the statement into an owner-only regular file, mode `0600`. It must contain
+1–1,024 UTF-8 bytes, meaningful text, and no control characters. A single final LF or
+CRLF is removed before approval; symlinks and hard links are refused. The evidence
+digest is a commitment supplied by the operator, not a command to fetch or verify an
+external artifact. The statement and digest are retained as `operator_asserted`
+provenance and remain visible in the canonical record and command output.
+
+```sh
+fss-daemon alert reconcile-preview \
+  --manifest /srv/fss/site.json \
+  --root /srv/fss/site \
+  --operation-id op:native-alert:REPLACE_WITH_OPERATION_SUFFIX \
+  --outcome delivered \
+  --evidence-digest sha256:REPLACE_WITH_OWNER_EVIDENCE_DIGEST \
+  --statement-file /run/user/1000/fss-alert-attestation \
+  --json
+```
+
+Review the exact statement, principal, original prepared effect, observed operation,
+canonical basis, held effect-journal and native publication-owner pins, record digest
+and approval digest. Then repeat the same attestation inputs with that approval:
+
+```sh
+fss-daemon alert reconcile \
+  --manifest /srv/fss/site.json \
+  --root /srv/fss/site \
+  --operation-id op:native-alert:REPLACE_WITH_OPERATION_SUFFIX \
+  --outcome delivered \
+  --evidence-digest sha256:REPLACE_WITH_OWNER_EVIDENCE_DIGEST \
+  --statement-file /run/user/1000/fss-alert-attestation \
+  --approve sha256:REPLACE_WITH_EXACT_RECONCILIATION_APPROVAL \
+  --json
+```
+
+| Outcome | Durable behavior |
+| --- | --- |
+| `delivered` | Records the approved delivery assertion, advances the unresolved committed attempt through observation to `verified`, and verifies its obligation against that exact canonical record. `provider_delivery_verified` remains false. |
+| `not_delivered` | Records the approved nondelivery assertion, marks the operation and obligation `failed`, and retains the assertion as terminal proof. |
+| `acknowledged` | Records that the operator acknowledged the attempt. It does not change the effect state, establish delivery, or discharge its obligation. |
+
+Delivery reconciliation accepts unresolved `committed`, `adapter_accepted`, and
+`indeterminate` attempts. A `committed` receipt cannot reveal whether the process
+stopped before or after sending; a delivered attestation is therefore an explicit
+operator assertion. Its approved canonical record is published before the journal
+records a reconciliation-specific uncertainty marker, observation, and terminal
+result. No network inference or resend occurs.
+
+Delivery and nondelivery share one immutable per-operation slot, so contradictory
+outcomes cannot overwrite each other. Acknowledgement has its own slot and may
+precede or follow delivery reconciliation. The original relay acceptance observation
+remains verifiable even after the journal's terminal digest points to the operator
+attestation. A raw generic journal `verified` state without the native canonical
+record is not accepted as native delivery proof.
+
+The immutable record and its manifest become durable before their canonical root is
+published; only then can the journal change. If execution stops after publication
+or between journal transitions, repeat the **same** statement, evidence, outcome and
+approval. Re-preview recovers the original retained record, preserving its original
+head and receipt; exact retries add no duplicate canonical attestation. A different
+statement, principal, physical owner or outcome refuses. Before publication, head
+changes require a fresh preview and approval. The current clock is checked for live
+authority but is not included in approval bytes, so separate CLI invocations can
+reproduce the reviewed plan.
+
+Reconciliation mutation requires operation-scoped prepare/commit, ledger append,
+object stage and object publish grants. Historical read-only inspection can use a
+different authorized principal or deployment location; it conveys no mutation right.
+A restored-deployment fence refuses new reconciliation mutations. Physical-owner or
+contract changes require a retained migration rather than rewriting an old approval.
 
 ## Bounds and verification scope
 
@@ -153,9 +250,11 @@ within 256 MiB of source reads. Each metadata object is limited to 1 MiB. The fi
 effect journal is limited to 64 MiB and each request, response and retained observation
 to 16 KiB. Exhausted limits refuse the operation without treating a partial proof
 as complete. Pruned canonical history cannot authorize this native dispatch path.
+Reconciliation uses the same complete-history ceiling; each attestation record is
+limited to 16 KiB and its manifest to 1 KiB.
 
 See the dated native alert section in `IMPLEMENTATION_STATUS.md` for the exact
 executed and unexecuted validation boundary. The tests use retained synthetic native
 source data and a loopback TLS receiver; they do not send real external notifications.
-Full deployment, hardware, independent reconciliation and multi-target qualification
-remain separate requirements.
+Full deployment, hardware, independent provider-receipt verification and multi-target
+qualification remain separate requirements.

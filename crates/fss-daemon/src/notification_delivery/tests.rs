@@ -328,7 +328,7 @@ fn native_postwrite_rejection_cannot_claim_pre_send_failure() -> TestResult {
 
 fn run_loopback(reply_status: Option<u16>) -> TestResult {
     let acknowledge = reply_status == Some(202);
-    let fixture = NativeAlertFixture::new()?;
+    let mut fixture = NativeAlertFixture::new()?;
     let relay = LoopbackRelay::new()?;
     let route = relay.route()?;
     let plan = NativeNotificationPlan::new(fixture.proof()?, route.clone())?;
@@ -450,6 +450,38 @@ fn run_loopback(reply_status: Option<u16>) -> TestResult {
         matches!(relay.listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
     );
     if acknowledge {
+        // An independently approved operator assertion completes the native lifecycle while
+        // preserving the original acceptance proof. This path must never contact the relay.
+        let attestation = NativeNotificationAttestation::Delivery(
+            fss_reference::alert_reconcile::AlertAttestation {
+                outcome: fss_reference::alert_reconcile::AlertReconciliationOutcome::Delivered,
+                evidence: ContentDigest::sha256(
+                    b"synthetic recipient confirmation after loopback acceptance",
+                ),
+                statement: "Fixture operator independently confirmed this exact notification"
+                    .to_owned(),
+            },
+        );
+        let reconciliation = reopened.preview_reconciliation(
+            &fixture.storage,
+            plan.operation_id(),
+            &attestation,
+            TEST_NOW,
+        )?;
+        let result = reopened.reconcile(
+            &mut fixture.storage,
+            &reconciliation,
+            reconciliation.approval_digest(),
+            TEST_NOW,
+        )?;
+        assert!(result.status.verified_delivery());
+        assert_eq!(result.status.obligation.state, ObligationState::Verified);
+        assert!(result.status.observation.is_some());
+        assert!(!result.status.operator_acknowledged());
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert!(
+            matches!(relay.listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
+        );
         let digest = expected
             .result_digest
             .ok_or("missing retained acceptance root")?;
@@ -464,7 +496,7 @@ fn run_loopback(reply_status: Option<u16>) -> TestResult {
         *last ^= 1;
         fs::write(path, bytes)?;
         assert!(matches!(
-            reopened.status(plan.operation_id()),
+            reopened.status_with_storage(&fixture.storage, plan.operation_id()),
             Err(NativeNotificationError::Custody(_))
         ));
     }

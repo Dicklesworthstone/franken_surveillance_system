@@ -22,6 +22,21 @@ pub(super) struct RouteOptions {
     pub(super) timeout: Duration,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum AttestedOutcome {
+    Delivered,
+    NotDelivered,
+    Acknowledged,
+}
+
+#[derive(Debug)]
+pub(super) struct ReconciliationOptions {
+    pub(super) operation_id: OperationId,
+    pub(super) outcome: AttestedOutcome,
+    pub(super) evidence: ContentDigest,
+    pub(super) statement_file: PathBuf,
+}
+
 #[derive(Debug)]
 pub(super) enum Command {
     Preview(RouteOptions),
@@ -32,6 +47,11 @@ pub(super) enum Command {
         passphrase_file: PathBuf,
     },
     Status(OperationId),
+    ReconcilePreview(ReconciliationOptions),
+    Reconcile {
+        request: ReconciliationOptions,
+        approval: ContentDigest,
+    },
 }
 
 impl Command {
@@ -40,13 +60,22 @@ impl Command {
             Self::Preview(_) => "preview",
             Self::Dispatch { .. } => "dispatch",
             Self::Status(_) => "status",
+            Self::ReconcilePreview(_) => "reconcile-preview",
+            Self::Reconcile { .. } => "reconcile",
         }
     }
 
     pub(super) fn route(&self) -> Option<&RouteOptions> {
         match self {
             Self::Preview(route) | Self::Dispatch { route, .. } => Some(route),
-            Self::Status(_) => None,
+            Self::Status(_) | Self::ReconcilePreview(_) | Self::Reconcile { .. } => None,
+        }
+    }
+
+    pub(super) fn reconciliation(&self) -> Option<&ReconciliationOptions> {
+        match self {
+            Self::ReconcilePreview(request) | Self::Reconcile { request, .. } => Some(request),
+            _ => None,
         }
     }
 }
@@ -64,9 +93,12 @@ impl Options {
         let action = args
             .first()
             .map(String::as_str)
-            .ok_or("alert requires preview, dispatch or status")?;
-        if !matches!(action, "preview" | "dispatch" | "status") {
-            return Err("alert requires preview, dispatch or status");
+            .ok_or("alert requires preview, dispatch, status, reconcile-preview or reconcile")?;
+        if !matches!(
+            action,
+            "preview" | "dispatch" | "status" | "reconcile-preview" | "reconcile"
+        ) {
+            return Err("alert requires preview, dispatch, status, reconcile-preview or reconcile");
         }
         let mut manifest = None;
         let mut root = None;
@@ -80,6 +112,9 @@ impl Options {
         let mut vault_dir = None;
         let mut passphrase_file = None;
         let mut operation_id = None;
+        let mut outcome = None;
+        let mut evidence = None;
+        let mut statement_file = None;
         let mut json = false;
         let mut seen = BTreeSet::new();
         let mut index = 1;
@@ -145,6 +180,22 @@ impl Options {
                             .map_err(|_| "invalid --operation-id")?,
                     );
                 }
+                "--outcome" => {
+                    outcome = Some(match value(args, &mut index)? {
+                        "delivered" => AttestedOutcome::Delivered,
+                        "not_delivered" => AttestedOutcome::NotDelivered,
+                        "acknowledged" => AttestedOutcome::Acknowledged,
+                        _ => {
+                            return Err(
+                                "--outcome must be delivered, not_delivered or acknowledged",
+                            );
+                        }
+                    });
+                }
+                "--evidence-digest" => evidence = Some(digest(value(args, &mut index)?)?),
+                "--statement-file" => {
+                    statement_file = Some(PathBuf::from(value(args, &mut index)?))
+                }
                 "--json" => json = true,
                 // Never include an unrecognized argument or its value in the error: it may
                 // contain an accidentally supplied credential, including --token=value.
@@ -163,14 +214,52 @@ impl Options {
                 || approval.is_some()
                 || vault_dir.is_some()
                 || passphrase_file.is_some()
+                || outcome.is_some()
+                || evidence.is_some()
+                || statement_file.is_some()
             {
                 return Err("status accepts only --manifest, --root, --operation-id and --json");
             }
             Command::Status(operation_id.ok_or("status requires --operation-id")?)
+        } else if matches!(action, "reconcile-preview" | "reconcile") {
+            if event_id.is_some()
+                || target_id.is_some()
+                || url.is_some()
+                || secret_id.is_some()
+                || pin_spki.is_some()
+                || timeout_ms.is_some()
+                || vault_dir.is_some()
+                || passphrase_file.is_some()
+            {
+                return Err("reconciliation does not accept event, transport or vault options");
+            }
+            let request = ReconciliationOptions {
+                operation_id: operation_id.ok_or("reconciliation requires --operation-id")?,
+                outcome: outcome.ok_or("reconciliation requires --outcome")?,
+                evidence: evidence.ok_or("reconciliation requires --evidence-digest")?,
+                statement_file: statement_file.ok_or("reconciliation requires --statement-file")?,
+            };
+            if action == "reconcile-preview" {
+                if approval.is_some() {
+                    return Err("reconcile-preview does not accept --approve");
+                }
+                Command::ReconcilePreview(request)
+            } else {
+                Command::Reconcile {
+                    request,
+                    approval: approval.ok_or(
+                        "reconcile requires --approve from the exact reconciliation preview",
+                    )?,
+                }
+            }
         } else {
-            if operation_id.is_some() {
+            if operation_id.is_some()
+                || outcome.is_some()
+                || evidence.is_some()
+                || statement_file.is_some()
+            {
                 return Err(
-                    "--operation-id is accepted only with status; dispatch identity is derived",
+                    "dispatch identity is derived; operation and attestation options belong to status or reconciliation",
                 );
             }
             let route = RouteOptions {
@@ -221,7 +310,7 @@ fn digest(value: &str) -> Result<ContentDigest, &'static str> {
         || parsed.is_laboratory()
         || parsed.bytes() == [0; 32]
     {
-        return Err("approval and TLS pin require nonzero canonical SHA-256 digests");
+        return Err("approval, evidence and TLS pin require nonzero canonical SHA-256 digests");
     }
     Ok(parsed)
 }
@@ -327,5 +416,97 @@ mod tests {
         args.extend(["--event-id".to_owned(), "event:gate".to_owned()]);
         assert!(Options::parse(&args).is_err());
         Ok(())
+    }
+
+    fn reconciliation_request(action: &str, outcome: &str) -> Vec<String> {
+        [
+            action,
+            "--manifest",
+            "site.json",
+            "--operation-id",
+            "op:native-alert:retained",
+            "--outcome",
+            outcome,
+            "--statement-file",
+            "owner-statement",
+            "--evidence-digest",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .chain([ContentDigest::sha256(b"owner confirmation").to_text()])
+        .collect()
+    }
+
+    #[test]
+    fn all_attestation_kinds_require_complete_input_and_exact_commit_approval()
+    -> Result<(), &'static str> {
+        for (outcome, expected) in [
+            ("delivered", AttestedOutcome::Delivered),
+            ("not_delivered", AttestedOutcome::NotDelivered),
+            ("acknowledged", AttestedOutcome::Acknowledged),
+        ] {
+            let args = reconciliation_request("reconcile-preview", outcome);
+            let preview = Options::parse(&args)?;
+            assert!(matches!(preview.command, Command::ReconcilePreview(_)));
+            assert_eq!(
+                preview.command.reconciliation().map(|r| r.outcome),
+                Some(expected)
+            );
+            assert!(preview.command.route().is_none());
+            for required in [
+                "--operation-id",
+                "--outcome",
+                "--statement-file",
+                "--evidence-digest",
+            ] {
+                let mut incomplete = args.clone();
+                let position = incomplete
+                    .iter()
+                    .position(|arg| arg == required)
+                    .ok_or("test input absent")?;
+                incomplete.drain(position..position + 2);
+                assert!(Options::parse(&incomplete).is_err());
+            }
+            let mut commit = reconciliation_request("reconcile", outcome);
+            assert!(Options::parse(&commit).is_err());
+            let approval = ContentDigest::sha256(b"reviewed reconciliation");
+            commit.extend(["--approve".to_owned(), approval.to_text()]);
+            match Options::parse(&commit)?.command {
+                Command::Reconcile {
+                    approval: actual,
+                    request,
+                } => {
+                    assert_eq!(actual, approval);
+                    assert_eq!(request.outcome, expected);
+                }
+                _ => return Err("wrong parsed command"),
+            }
+            let mut preview_with_approval = args;
+            preview_with_approval.extend(["--approve".to_owned(), approval.to_text()]);
+            assert!(Options::parse(&preview_with_approval).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn reconciliation_cannot_accept_event_dispatch_or_vault_inputs() {
+        let pin = ContentDigest::sha256(b"peer pin").to_text();
+        for (flag, value) in [
+            ("--event-id", "event:gate"),
+            ("--target-id", "target:relay"),
+            ("--url", "https://relay.example/fss"),
+            ("--secret-id", "secret:notifications:relay"),
+            ("--pin-spki", pin.as_str()),
+            ("--timeout-ms", "5000"),
+            ("--vault-dir", "vault"),
+            ("--passphrase-file", "secret"),
+        ] {
+            let mut args = reconciliation_request("reconcile-preview", "delivered");
+            args.extend([flag.to_owned(), value.to_owned()]);
+            assert!(Options::parse(&args).is_err());
+        }
+        for outcome in ["accepted", "read", "verified", "", "DELIVERED"] {
+            assert!(Options::parse(&reconciliation_request("reconcile-preview", outcome)).is_err());
+        }
     }
 }

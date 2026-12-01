@@ -8,6 +8,7 @@
 
 mod custody;
 mod observation;
+pub(crate) mod reconcile;
 mod route;
 
 #[cfg(all(test, unix))]
@@ -37,6 +38,11 @@ use crate::storage::{NativeNotificationAuthority, StorageEngine};
 use crate::telemetry::escape_json;
 
 pub use observation::NativeNotificationObservation;
+pub use reconcile::{
+    NativeNotificationAttestation, NativeNotificationReconcileDisposition,
+    NativeNotificationReconcileReport, NativeNotificationReconciliationEvidence,
+    NativeNotificationReconciliationPlan,
+};
 pub use route::NativeWebhookRoute;
 
 /// Native effect class. Legacy event manifests and generic caller-supplied payloads cannot
@@ -336,9 +342,35 @@ pub struct NativeNotificationStatus {
     pub reconciliation_required: bool,
     /// Verified retained secret-free acceptance observation, if one was committed.
     pub observation: Option<NativeNotificationObservation>,
+    /// True only after complete native canonical history was checked for both statement slots.
+    /// A journal-only read cannot establish that an acknowledgement does not exist.
+    pub canonical_status_checked: bool,
+    /// Canonical independent delivery assertion, including an interrupted journal continuation.
+    pub reconciliation: Option<NativeNotificationReconciliationEvidence>,
+    /// Canonical operator acknowledgement; never discharges the delivery obligation.
+    pub acknowledgement: Option<NativeNotificationReconciliationEvidence>,
 }
 
 impl NativeNotificationStatus {
+    /// A terminal delivered result whose exact operator assertion is canonically retained.
+    /// This never claims a provider-issued receipt or human acknowledgement.
+    #[must_use]
+    pub fn verified_delivery(&self) -> bool {
+        self.canonical_status_checked
+            && self.operation.state == EffectState::Verified
+            && self.reconciliation.as_ref().is_some_and(|evidence| {
+                evidence.attestation().as_str() == "delivered"
+                    && self.operation.result_digest == Some(evidence.record_digest())
+            })
+    }
+
+    /// Whether canonical history contains the distinct operator acknowledgement.
+    /// False is authoritative absence only when `canonical_status_checked` is true.
+    #[must_use]
+    pub fn operator_acknowledged(&self) -> bool {
+        self.canonical_status_checked && self.acknowledgement.is_some()
+    }
+
     /// Renders a bounded durable status without upgrading relay acceptance to delivery.
     #[must_use]
     pub fn to_json(&self) -> String {
@@ -355,7 +387,9 @@ impl NativeNotificationStatus {
                 "\"operation\":{},\"obligation_id\":\"{}\",\"obligation_state\":\"{}\",",
                 "\"journal_root\":\"{}\",\"store_pin\":\"{}\",",
                 "\"reconciliation_required\":{},\"automatic_retry\":false,",
-                "\"verified_delivery\":{},\"observation\":{}}}"
+                "\"canonical_status_checked\":{},\"verified_delivery\":{},",
+                "\"operator_acknowledged\":{},\"provider_delivery_verified\":false,",
+                "\"observation\":{},\"reconciliation\":{},\"acknowledgement\":{}}}"
             ),
             self.operation.to_canonical_json(),
             escape_json(self.obligation.obligation_id.as_str()),
@@ -363,10 +397,28 @@ impl NativeNotificationStatus {
             self.journal_root.to_text(),
             self.store_pin.to_text(),
             self.reconciliation_required,
-            false,
+            self.canonical_status_checked,
+            if self.canonical_status_checked {
+                self.verified_delivery().to_string()
+            } else {
+                "null".to_owned()
+            },
+            if self.canonical_status_checked {
+                self.operator_acknowledged().to_string()
+            } else {
+                "null".to_owned()
+            },
             self.observation
                 .as_ref()
                 .map_or_else(|| "null".to_owned(), NativeNotificationObservation::to_json),
+            self.reconciliation.as_ref().map_or_else(
+                || "null".to_owned(),
+                NativeNotificationReconciliationEvidence::to_json
+            ),
+            self.acknowledgement.as_ref().map_or_else(
+                || "null".to_owned(),
+                NativeNotificationReconciliationEvidence::to_json
+            ),
         )
     }
 }
@@ -477,6 +529,15 @@ impl<'a> NativeNotificationDelivery<'a> {
         operation_id: &OperationId,
         cleanup: bool,
     ) -> Result<Option<NativeNotificationStatus>, NativeNotificationError> {
+        self.status_journal(operation_id, cleanup, false)
+    }
+
+    fn status_journal(
+        &self,
+        operation_id: &OperationId,
+        cleanup: bool,
+        canonical_reader: bool,
+    ) -> Result<Option<NativeNotificationStatus>, NativeNotificationError> {
         let check = || {
             if cleanup {
                 self.require_cleanup_custody()
@@ -495,10 +556,15 @@ impl<'a> NativeNotificationDelivery<'a> {
                 "operation is not a native notification",
             ));
         }
-        if matches!(
-            operation.state,
-            EffectState::Observed | EffectState::Verified
-        ) {
+        if !canonical_reader
+            && (matches!(
+                operation.state,
+                EffectState::Observed | EffectState::Verified
+            ) || operation
+                .error_code
+                .as_deref()
+                .is_some_and(|reason| reason.starts_with(reconcile::FAILED_REASON_PREFIX)))
+        {
             return Err(NativeNotificationError::Custody(
                 "native terminal reconciliation requires retained owner attestation; generic proof digests are insufficient",
             ));
@@ -539,6 +605,9 @@ impl<'a> NativeNotificationDelivery<'a> {
                     | EffectState::Indeterminate
             ),
             observation,
+            canonical_status_checked: false,
+            reconciliation: None,
+            acknowledgement: None,
         }))
     }
 

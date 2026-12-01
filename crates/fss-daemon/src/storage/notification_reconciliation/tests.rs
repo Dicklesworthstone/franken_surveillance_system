@@ -1,0 +1,601 @@
+#![forbid(unsafe_code)]
+//! Real native publication authority and immutable attestation custody regressions.
+
+use std::collections::BTreeSet;
+use std::fs;
+
+use fss_core::effect::EffectAuthority;
+use fss_core::{
+    BudgetVector, EffectIntent, EffectState, IdempotencyKey, ObligationId, RegionId, RegionKind,
+    RootAuthoritySpec, SensorId, TimestampNs,
+};
+use fss_projection_store::{CoverageStatus, SensorLivenessStatus};
+use fss_reference::DurableEffectJournal;
+use fss_reference::alert_reconcile::{AlertAttestation, AlertReconciliationOutcome};
+
+use super::*;
+use crate::notification_delivery::{
+    MAX_NATIVE_NOTIFICATION_JOURNAL_BYTES, NATIVE_NOTIFICATION_EFFECT_CLASS,
+    NATIVE_NOTIFICATION_JOURNAL, NativeNotificationAttestation,
+};
+use crate::storage::notification_authority::tests::NativeAlertFixture;
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+fn authority(
+    operation: &OperationId,
+    grants: &[RuntimeGrant],
+    principal: &str,
+) -> TestResult<(AuthorityCx, RegionTree)> {
+    let budget = BudgetVector::builder()
+        .bytes(512 * 1024 * 1024)
+        .storage_operations(524_288)
+        .cpu_millis(120_000)
+        .build()?;
+    let (mut cx, tree) = AuthorityCx::root(
+        RootAuthoritySpec {
+            trace_id: "trace:native-reconciliation-test".to_owned(),
+            operation_id: operation.clone(),
+            principal: principal.to_owned(),
+            capabilities: grants
+                .iter()
+                .map(|grant| grant.as_str().to_owned())
+                .collect(),
+            deadline: None,
+            priority: 0,
+            budgets: budget,
+            privacy_scope: "privacy:native-alert-references-v1".to_owned(),
+            retention_scope: "retention:native-alert-attestations".to_owned(),
+            anchor_universe: reference_contract_basis().basis_digest(),
+            generation: 1,
+        },
+        RegionId::new("region:native-reconciliation-test")?,
+        RegionKind::Process,
+        budget,
+        TimestampNs(0),
+    )?;
+    let mut narrowed = cx.grants().clone();
+    for grant in grants {
+        narrowed = narrowed.with_scope(*grant, BTreeSet::from([operation.as_str().to_owned()]));
+    }
+    cx.narrow_grants(narrowed).map_err(AuthorityError::Grant)?;
+    Ok((cx, tree))
+}
+
+fn prepare_authority(operation: &OperationId) -> TestResult<(AuthorityCx, RegionTree)> {
+    authority(
+        operation,
+        &[RuntimeGrant::ObserveStatus, RuntimeGrant::AgentPlanPrepare],
+        "principal:attester",
+    )
+}
+
+fn durable_record(
+    fixture: &NativeAlertFixture,
+    attestation: NativeNotificationAttestation,
+) -> TestResult<(DurableEffectJournal, NativeNotificationReconciliationRecord)> {
+    let event = fixture.proof()?;
+    let digest =
+        ContentDigest::sha256(b"native storage reconciliation operation fixture").to_text();
+    let suffix = digest
+        .strip_prefix("sha256:")
+        .ok_or("operation digest is not SHA-256")?;
+    let operation = OperationId::parse(format!("op:native-alert:{suffix}"))?;
+    let intent = EffectIntent::new(
+        operation.clone(),
+        IdempotencyKey::parse(format!("idempotency:native-alert:{suffix}"))?,
+        NATIVE_NOTIFICATION_EFFECT_CLASS,
+        ContentDigest::sha256(b"bounded native storage-only notification fixture request"),
+        event.proof_digest(),
+    )?;
+    let mut journal = DurableEffectJournal::open_existing_exclusive_bounded(
+        fixture.root().join(NATIVE_NOTIFICATION_JOURNAL),
+        MAX_NATIVE_NOTIFICATION_JOURNAL_BYTES,
+    )?;
+    journal.prepare_with_authority(
+        intent,
+        ObligationId::parse(format!("obligation:native-alert:{suffix}"))?,
+        "native notification independently reconciled; HTTPS acceptance is not verified delivery",
+        EffectAuthority::new(
+            event.principal_id(),
+            RuntimeGrant::AlertCommit.as_str(),
+            None,
+        )?,
+        TimestampNs(50),
+    )?;
+    journal.transition(
+        &operation,
+        EffectState::Committed,
+        TimestampNs(51),
+        None,
+        None,
+    )?;
+    let observed = journal
+        .mark_indeterminate(
+            &operation,
+            TimestampNs(52),
+            "storage contract fixture models an interrupted attempt; no network is performed",
+        )?
+        .clone();
+    let prepared = journal.effect_journal().prepared_record(&operation)?;
+    let basis = fixture.storage.notification_reconciliation_basis(
+        &operation,
+        &fixture.cx,
+        &fixture.tree,
+    )?;
+    let record = NativeNotificationReconciliationRecord::new(
+        basis,
+        prepared,
+        observed,
+        journal
+            .store_pin()
+            .ok_or("native fixture journal has no physical pin")?,
+        attestation,
+    )?;
+    Ok((journal, record))
+}
+
+fn delivered() -> NativeNotificationAttestation {
+    NativeNotificationAttestation::Delivery(AlertAttestation {
+        outcome: AlertReconciliationOutcome::Delivered,
+        evidence: ContentDigest::sha256(b"synthetic external operator observation"),
+        statement: "Owner observed the exact operation in the receiving application".to_owned(),
+    })
+}
+
+#[test]
+fn preview_is_exactly_scoped_and_does_not_require_current_source_eligibility() -> TestResult {
+    let mut fixture = NativeAlertFixture::new()?;
+    let operation = OperationId::parse("op:native-alert:reconciliation-storage")?;
+    let (cx, tree) = prepare_authority(&operation)?;
+    fixture.storage.commit_coverage_and_liveness(
+        &SensorId::parse("sensor:alert-a")?,
+        "yard",
+        CoverageStatus::NotObservable,
+        SensorLivenessStatus::Offline,
+        1,
+        TimestampNs(20),
+        TimestampNs(21),
+        fixture.regions.storage_ledger_cx(),
+        fixture.regions.region_tree(),
+    )?;
+    assert!(fixture.proof().is_err());
+    let basis = fixture
+        .storage
+        .notification_reconciliation_basis(&operation, &cx, &tree)?;
+    assert_eq!(basis.operation_id(), &operation);
+    assert_eq!(basis.principal_id(), "principal:attester");
+    assert_eq!(
+        basis.head(),
+        fixture.storage.projection.try_snapshot_latest()?.anchor()
+    );
+    let other = OperationId::parse("op:native-alert:other")?;
+    assert!(
+        fixture
+            .storage
+            .notification_reconciliation_basis(&other, &cx, &tree)
+            .is_err()
+    );
+    assert!(
+        cx.require_grant_for(RuntimeGrant::AgentPlanCommit, operation.as_str())
+            .is_err()
+    );
+    let mut encoded = CanonicalEncoder::new();
+    basis.encode_canonical(&mut encoded);
+    let bytes = encoded.finish_checked()?;
+    let mut decoder = CanonicalDecoder::new(&bytes);
+    assert_eq!(
+        NativeNotificationReconciliationBasis::decode_canonical(&mut decoder)?,
+        basis
+    );
+    decoder.ensure_finished()?;
+    Ok(())
+}
+
+#[test]
+fn status_reader_can_prove_absence_but_cannot_prepare_attestation_authority() -> TestResult {
+    let fixture = NativeAlertFixture::new()?;
+    let operation = OperationId::parse("op:native-alert:read-only")?;
+    let (cx, tree) = authority(
+        &operation,
+        &[RuntimeGrant::ObserveStatus],
+        "principal:reader",
+    )?;
+    assert!(
+        fixture
+            .storage
+            .read_notification_reconciliation(
+                &operation,
+                NativeNotificationReconciliationSlot::Delivery,
+                &cx,
+                &tree,
+            )?
+            .is_none()
+    );
+    assert!(
+        fixture
+            .storage
+            .notification_reconciliation_basis(&operation, &cx, &tree)
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn replacement_native_owner_refuses_a_preview_even_with_matching_history() -> TestResult {
+    let fixture = NativeAlertFixture::new()?;
+    let operation = OperationId::parse("op:native-alert:owner-replaced")?;
+    let (cx, tree) = prepare_authority(&operation)?;
+    let _basis = fixture
+        .storage
+        .notification_reconciliation_basis(&operation, &cx, &tree)?;
+    let lock = fixture.root().join("ledger/LOCK");
+    let retained = fixture.root().join("ledger/LOCK.retained-test");
+    fs::rename(&lock, &retained)?;
+    fs::copy(&retained, &lock)?;
+    assert!(
+        fixture
+            .storage
+            .notification_reconciliation_basis(&operation, &cx, &tree)
+            .is_err()
+    );
+    // Read-only inspection still reports the canonical record history, without conferring
+    // mutation authority from the displaced physical owner.
+    assert!(
+        fixture
+            .storage
+            .read_notification_reconciliation(
+                &operation,
+                NativeNotificationReconciliationSlot::Delivery,
+                &cx,
+                &tree,
+            )?
+            .is_none()
+    );
+    Ok(())
+}
+
+#[test]
+fn interrupted_after_publication_resumes_exact_record_after_reopen_and_later_head() -> TestResult {
+    let mut fixture = NativeAlertFixture::new()?;
+    let (journal, record) = durable_record(&fixture, delivered())?;
+    let before_effect = journal
+        .operation(record.operation_id())
+        .ok_or("operation absent")?
+        .clone();
+    let mut entered = false;
+    let interrupted: Result<(), DaemonError> = fixture.storage.with_notification_reconciliation(
+        &record,
+        &fixture.cx,
+        &fixture.tree,
+        |publication| {
+            entered = true;
+            assert!(!publication.already_published());
+            assert_eq!(publication.record().record_digest(), record.record_digest());
+            assert_eq!(
+                publication.head().commit_sequence,
+                record.basis().head().commit_sequence + 1
+            );
+            Err(invalid(
+                "injected interruption after canonical attestation before journal change",
+            ))
+        },
+    );
+    assert!(interrupted.is_err());
+    assert!(entered);
+    assert_eq!(
+        journal.operation(record.operation_id()),
+        Some(&before_effect)
+    );
+    let published = fixture
+        .storage
+        .read_notification_reconciliation(
+            record.operation_id(),
+            record.slot(),
+            &fixture.cx,
+            &fixture.tree,
+        )?
+        .ok_or("canonical attestation missing after interrupted callback")?;
+    assert!(published.already_published());
+    assert_eq!(
+        published.record().canonical_bytes(),
+        record.canonical_bytes()
+    );
+    drop(journal);
+    let root = fixture.root().to_path_buf();
+    fixture.storage.shutdown_and_flush()?;
+    fixture.storage = StorageEngine::open_for_native_notification(&fixture.manifest, Some(&root))?;
+    // A later source health conflict must not prevent truthful reconciliation of an attempt.
+    fixture.storage.commit_coverage_and_liveness(
+        &SensorId::parse("sensor:alert-a")?,
+        "yard",
+        CoverageStatus::NotObservable,
+        SensorLivenessStatus::Offline,
+        1,
+        TimestampNs(60),
+        TimestampNs(61),
+        fixture.regions.storage_ledger_cx(),
+        fixture.regions.region_tree(),
+    )?;
+    assert!(fixture.proof().is_err());
+    let before_retry = fixture.storage.projection.try_snapshot_latest()?.anchor();
+    let resumed: Result<_, DaemonError> = fixture.storage.with_notification_reconciliation(
+        &record,
+        &fixture.cx,
+        &fixture.tree,
+        |publication| {
+            assert!(publication.already_published());
+            assert_eq!(publication.head(), published.head());
+            Ok(publication.record().record_digest())
+        },
+    );
+    assert_eq!(resumed?, record.record_digest());
+    assert_eq!(
+        fixture.storage.projection.try_snapshot_latest()?.anchor(),
+        before_retry
+    );
+    Ok(())
+}
+
+#[test]
+fn stale_preview_never_publishes_or_enters_journal_callback() -> TestResult {
+    let mut fixture = NativeAlertFixture::new()?;
+    let (_journal, record) = durable_record(&fixture, delivered())?;
+    fixture.storage.commit_coverage_and_liveness(
+        &SensorId::parse("sensor:alert-a")?,
+        "yard",
+        CoverageStatus::Covered,
+        SensorLivenessStatus::Online,
+        0,
+        TimestampNs(60),
+        TimestampNs(61),
+        fixture.regions.storage_ledger_cx(),
+        fixture.regions.region_tree(),
+    )?;
+    let before = fixture.storage.projection.try_snapshot_latest()?.anchor();
+    let mut entered = false;
+    let result: Result<(), DaemonError> = fixture.storage.with_notification_reconciliation(
+        &record,
+        &fixture.cx,
+        &fixture.tree,
+        |_| {
+            entered = true;
+            Ok(())
+        },
+    );
+    assert!(result.is_err());
+    assert!(!entered);
+    assert_eq!(
+        fixture.storage.projection.try_snapshot_latest()?.anchor(),
+        before
+    );
+    assert!(
+        fixture
+            .storage
+            .read_notification_reconciliation(
+                record.operation_id(),
+                record.slot(),
+                &fixture.cx,
+                &fixture.tree,
+            )?
+            .is_none()
+    );
+    Ok(())
+}
+
+#[test]
+fn delivery_outcome_is_immutable_while_acknowledgement_has_a_separate_slot() -> TestResult {
+    let mut fixture = NativeAlertFixture::new()?;
+    let (journal, record) = durable_record(&fixture, delivered())?;
+    let effect_before = journal
+        .operation(record.operation_id())
+        .ok_or("operation missing")?
+        .clone();
+    let published: Result<(), DaemonError> = fixture.storage.with_notification_reconciliation(
+        &record,
+        &fixture.cx,
+        &fixture.tree,
+        |_| Ok(()),
+    );
+    published?;
+    let conflicting = NativeNotificationReconciliationRecord::new(
+        record.basis().clone(),
+        record.prepared().clone(),
+        record.observed_operation().clone(),
+        record.effect_store_pin(),
+        NativeNotificationAttestation::Delivery(AlertAttestation {
+            outcome: AlertReconciliationOutcome::NotDelivered,
+            evidence: ContentDigest::sha256(b"conflicting external assertion"),
+            statement: "Contradictory delivery outcome".to_owned(),
+        }),
+    )?;
+    let mut entered = false;
+    let rejected: Result<(), DaemonError> = fixture.storage.with_notification_reconciliation(
+        &conflicting,
+        &fixture.cx,
+        &fixture.tree,
+        |_| {
+            entered = true;
+            Ok(())
+        },
+    );
+    assert!(rejected.is_err());
+    assert!(!entered);
+    let acknowledgement = NativeNotificationReconciliationRecord::new(
+        fixture.storage.notification_reconciliation_basis(
+            record.operation_id(),
+            &fixture.cx,
+            &fixture.tree,
+        )?,
+        record.prepared().clone(),
+        record.observed_operation().clone(),
+        record.effect_store_pin(),
+        NativeNotificationAttestation::Acknowledged {
+            evidence: ContentDigest::sha256(b"operator acknowledgement evidence"),
+            statement: "Owner reviewed the incident notification".to_owned(),
+        },
+    )?;
+    assert_ne!(acknowledgement.slot(), record.slot());
+    let ack_published: Result<(), DaemonError> = fixture.storage.with_notification_reconciliation(
+        &acknowledgement,
+        &fixture.cx,
+        &fixture.tree,
+        |_| Ok(()),
+    );
+    ack_published?;
+    assert_eq!(
+        journal.operation(record.operation_id()),
+        Some(&effect_before)
+    );
+    let (reader, reader_tree) = authority(
+        record.operation_id(),
+        &[RuntimeGrant::ObserveStatus],
+        "principal:other-reader",
+    )?;
+    for expected in [&record, &acknowledgement] {
+        let actual = fixture
+            .storage
+            .read_notification_reconciliation(
+                expected.operation_id(),
+                expected.slot(),
+                &reader,
+                &reader_tree,
+            )?
+            .ok_or("separate canonical attestation missing")?;
+        assert_eq!(actual.record().record_digest(), expected.record_digest());
+    }
+    let (delivery, ack) = fixture.storage.read_notification_reconciliations(
+        record.operation_id(),
+        &reader,
+        &reader_tree,
+    )?;
+    assert_eq!(
+        delivery
+            .ok_or("delivery absent at paired cut")?
+            .record()
+            .record_digest(),
+        record.record_digest()
+    );
+    assert_eq!(
+        ack.ok_or("acknowledgement absent at paired cut")?
+            .record()
+            .record_digest(),
+        acknowledgement.record_digest()
+    );
+    Ok(())
+}
+
+#[test]
+fn publication_requires_every_operation_scoped_grant_and_original_principal() -> TestResult {
+    let mut fixture = NativeAlertFixture::new()?;
+    let (_journal, record) = durable_record(&fixture, delivered())?;
+    let all = [
+        RuntimeGrant::AgentPlanCommit,
+        RuntimeGrant::LedgerAppend,
+        RuntimeGrant::ObjectStage,
+        RuntimeGrant::ObjectPublish,
+    ];
+    let before = fixture.storage.projection.try_snapshot_latest()?.anchor();
+    for excluded in all {
+        let grants = all
+            .into_iter()
+            .filter(|grant| *grant != excluded)
+            .collect::<Vec<_>>();
+        let (cx, tree) = authority(
+            record.operation_id(),
+            &grants,
+            record.basis().principal_id(),
+        )?;
+        let mut entered = false;
+        let result: Result<(), DaemonError> =
+            fixture
+                .storage
+                .with_notification_reconciliation(&record, &cx, &tree, |_| {
+                    entered = true;
+                    Ok(())
+                });
+        assert!(result.is_err());
+        assert!(!entered);
+    }
+    for (operation, principal) in [
+        (
+            OperationId::parse("op:native-alert:wrong-scope")?,
+            record.basis().principal_id(),
+        ),
+        (record.operation_id().clone(), "principal:other-committer"),
+    ] {
+        let (cx, tree) = authority(&operation, &all, principal)?;
+        let mut entered = false;
+        let result: Result<(), DaemonError> =
+            fixture
+                .storage
+                .with_notification_reconciliation(&record, &cx, &tree, |_| {
+                    entered = true;
+                    Ok(())
+                });
+        assert!(result.is_err());
+        assert!(!entered);
+    }
+    assert_eq!(
+        fixture.storage.projection.try_snapshot_latest()?.anchor(),
+        before
+    );
+    Ok(())
+}
+
+#[test]
+fn corrupted_retained_record_never_authorizes_an_interrupted_continuation() -> TestResult {
+    use std::fs::OpenOptions;
+    use std::io::{Seek, SeekFrom, Write};
+
+    let mut fixture = NativeAlertFixture::new()?;
+    let (_journal, record) = durable_record(&fixture, delivered())?;
+    let published: Result<(), DaemonError> = fixture.storage.with_notification_reconciliation(
+        &record,
+        &fixture.cx,
+        &fixture.tree,
+        |_| Ok(()),
+    );
+    published?;
+    let location = fixture
+        .storage
+        .pack_store
+        .lookup(&record.record_digest())?
+        .ok_or("record not indexed")?;
+    let mut file = OpenOptions::new().write(true).open(
+        fixture
+            .storage
+            .pack_store
+            .packs_dir()
+            .join(location.pack_id.file_name()),
+    )?;
+    file.seek(SeekFrom::Start(
+        location.offset + fss_pack::PACK_RECORD_HEADER_LEN as u64,
+    ))?;
+    file.write_all(&[0xff])?;
+    file.sync_all()?;
+    let mut entered = false;
+    let resumed: Result<(), DaemonError> = fixture.storage.with_notification_reconciliation(
+        &record,
+        &fixture.cx,
+        &fixture.tree,
+        |_| {
+            entered = true;
+            Ok(())
+        },
+    );
+    assert!(resumed.is_err());
+    assert!(!entered);
+    assert!(
+        fixture
+            .storage
+            .read_notification_reconciliation(
+                record.operation_id(),
+                record.slot(),
+                &fixture.cx,
+                &fixture.tree,
+            )
+            .is_err()
+    );
+    Ok(())
+}

@@ -5,6 +5,49 @@
 **Current change qualification:** each dated section below states its exact verification boundary. Native passes for one component do not qualify other changes, and prior receipts do not qualify new bytes.
 **Release authority:** repository-owned local qualification (`scripts/qualify.sh`) and retained DSR receipts, not hosted CI
 
+## Native alerts retain delivery attestations and separate acknowledgement — 2026-12-01
+
+`fss-daemon alert reconcile-preview|reconcile` now closes the native historical
+delivery loop without sending another notification. Exact approval binds the original
+prepared effect and observed receipt, operation, statement, evidence digest, principal,
+deployment, contract, canonical head, and both held physical storage owners. Current
+event eligibility is not reused: resolved/corrected incidents, changed health or privacy,
+and unavailable source footage do not erase a historical delivery question.
+
+Delivered and not-delivered assertions share one immutable canonical slot. The record
+and its manifest are durable before the native authority root is appended, then the
+existing effect journal advances to Verified/Failed and retains the same proof on its
+terminal obligation. Committed crash recovery first records uncertainty bound to that
+exact published assertion; accepted and already-indeterminate attempts also reconcile.
+Interrupted publication or journal continuation resumes the original clock-free
+approval, while conflicting statements, principals, owners and outcomes refuse.
+
+Operator acknowledgement has a separate immutable slot and does not change the effect
+state, establish delivery or discharge an obligation. Every assertion retains explicit
+`operator_asserted` provenance; `provider_delivery_verified` remains false. Independent
+provider/read-receipt verification is not implemented. Canonical status verifies both
+slots against one complete retained cut and preserves the original relay observation.
+Journal-only fallback explicitly reports unknown canonical facts and a nonzero exit;
+generic terminal proof digests cannot substitute for native attestation custody.
+
+The CLI grants reconciliation authority only for the requested operation, with no
+transport or vault grants, and accepts a bounded owner-only statement file. Read-only
+history can be inspected by another authorized principal or at another deployment path.
+Mutation remains bound to the approved owners and contract and refuses restored
+authority. See `docs/DAEMON_NATIVE_ALERTS.md` for exact commands and recovery semantics.
+
+**Verification boundary:** seven new delivery/recovery regressions, eight canonical
+publication regressions and four CLI input/scope regressions are authored, independently
+source/API-reviewed and pinned-format checked; the existing real TLS loopback success
+case now continues through canonical operator reconciliation and corrupted-observation
+refusal. These daemon tests remain unexecuted. The strongest prior native daemon check
+was killed in unchanged Asupersync before reaching daemon sources (serial build, debug
+information disabled, one compiler thread); current memory is below that failed peak.
+The three held-ledger-owner tests passed separately. No native daemon typecheck,
+end-to-end qualification, provider delivery proof or completed FSS-085/FSS-086 bead is
+claimed. Automatic outbox dispatch, escalation and hardware/multi-target qualification
+remain open.
+
 ## Native reconciliation binds the held publication owner — 2026-12-01
 
 The native epoch ledger now exposes a physical identity derived from its already-open
