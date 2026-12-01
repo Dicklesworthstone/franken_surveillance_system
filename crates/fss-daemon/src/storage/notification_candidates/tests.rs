@@ -8,15 +8,18 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use fss_core::{
     CaptureInterval, EventEvidence, EventKind, EvidenceClass, EvidenceEdgeRelation,
-    ProbabilityInterval, SensorId, TimestampNs,
+    ProbabilityInterval, SensorId, StreamId, TimestampNs,
 };
 use fss_object::HostSpoolIo;
-use fss_pack::PACK_RECORD_HEADER_LEN;
+use fss_pack::{MediaCodec, PACK_RECORD_HEADER_LEN};
+use fss_projection_store::FootageQueryFilter;
+use fss_reference::ingest::model_pool::FramePixelInput;
 use fss_reference::policy::policy_decision_path;
 
 use super::*;
-use crate::manifest::SiteManifest;
+use crate::manifest::{CameraAdapterKind, SiteManifest};
 use crate::regions::DaemonRegionTree;
+use crate::sensor::CameraFrame;
 use crate::storage::StorageCommitReceipt;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -121,12 +124,76 @@ fn commit(
     regions: &DaemonRegionTree,
     event: &EventHypothesis,
 ) -> Result<StorageCommitReceipt, DaemonError> {
+    retain_event_source(storage, regions, event)?;
     storage.commit_event_hypothesis(
         event,
         vec![SensorId::parse("sensor:event")?],
         regions.storage_ledger_cx(),
         regions.region_tree(),
     )
+}
+
+/// Corroborated fixture events use the real GOP publisher and canonical source holds.
+/// Reuse existing interval coverage so an exact event retry introduces no source commit.
+fn retain_event_source(
+    storage: &mut StorageEngine,
+    regions: &DaemonRegionTree,
+    event: &EventHypothesis,
+) -> Result<(), DaemonError> {
+    if event.state != EventState::Corroborated {
+        return Ok(());
+    }
+    let sensor = SensorId::parse("sensor:event")?;
+    let source = storage.projection().try_snapshot_latest()?.query_footage(
+        &FootageQueryFilter {
+            sensor: Some(sensor.clone()),
+            from_ns: Some(event.interval.earliest.0),
+            through_ns: Some(event.interval.latest.0),
+            completed_only: true,
+            ..FootageQueryFilter::default()
+        },
+        1,
+    );
+    if !source.entries.is_empty() {
+        return Ok(());
+    }
+    let luma = vec![0; 32 * 32];
+    let mut encoded_payload = b"FSSA".to_vec();
+    encoded_payload.extend_from_slice(&event.revision.to_be_bytes());
+    encoded_payload.extend_from_slice(&10_000_u64.to_be_bytes());
+    encoded_payload.extend_from_slice(&luma);
+    let source_digest = ContentDigest::sha256(&encoded_payload);
+    let frame = CameraFrame {
+        sensor_id: sensor,
+        stream_generation: 10_000,
+        stream_id: StreamId::parse("stream:notification-fixture:g10000")?,
+        sequence: event.revision,
+        media_pts_ns: event.interval.latest.0,
+        host_receive_ns: event.interval.latest.0,
+        rtt_jitter_ns: 0,
+        node_clock_uncertainty_ns: 0,
+        codec: MediaCodec::H264,
+        is_keyframe: true,
+        discontinuity_before: false,
+        dimensions: [32, 32],
+        encoded_payload,
+        pixels: FramePixelInput::Luma { pixels: luma },
+        source_digest,
+        zone_id: "yard".to_owned(),
+        synthetic_detections: Vec::new(),
+    };
+    assert!(
+        storage
+            .ingest_frame(
+                Arc::new(frame),
+                CameraAdapterKind::Synthetic,
+                1,
+                regions.storage_ledger_cx(),
+                regions.region_tree(),
+            )?
+            .is_some()
+    );
+    Ok(())
 }
 
 fn page(
@@ -371,7 +438,7 @@ fn watermark_skips_old_heads_without_stalling_cursor_or_losing_earlier_updates()
 }
 
 #[test]
-fn corrupt_head_or_predecessor_refuses_entire_page_without_writes() -> TestResult {
+fn corrupt_head_or_predecessor_is_isolated_without_admitting_its_candidate() -> TestResult {
     for (revision, projection_payload) in [(1, false), (1, true), (2, false)] {
         let dir = TestDirectory::new()?;
         let config = manifest()?;
@@ -398,7 +465,7 @@ fn corrupt_head_or_predecessor_refuses_entire_page_without_writes() -> TestResul
             EventState::Corroborated,
             ReferencePolicyAction::PrepareAlert,
         );
-        commit(&mut storage, &regions, &next)?;
+        let receipt = commit(&mut storage, &regions, &next)?;
         let snapshot = storage.projection.try_snapshot_latest()?;
         let row = snapshot
             .get_event_revision(&first.event_id, revision)
@@ -410,7 +477,14 @@ fn corrupt_head_or_predecessor_refuses_entire_page_without_writes() -> TestResul
         };
         let before = snapshot.anchor();
         corrupt_metadata(&storage, digest)?;
-        assert!(page(&storage, &regions, None, 0, 32).is_err());
+        let result = page(&storage, &regions, None, 0, 32)?;
+        assert_eq!(result.entries.len(), 1);
+        assert_eq!(result.entries[0].candidate.event_id.as_str(), "event:a-valid");
+        assert_eq!(result.refusals.len(), 1);
+        assert_eq!(result.refusals[0].event_id, next.event_id);
+        assert_eq!(result.refusals[0].commit_sequence, receipt.commit_sequence);
+        assert_eq!(result.refusals[0].error_id, "ERR-DAEMON-STORAGE-001");
+        assert!(result.next_cursor.is_none());
         assert_eq!(storage.projection.head_anchor(), before);
     }
     Ok(())
@@ -433,8 +507,11 @@ fn skipped_old_heads_do_not_reread_retained_metadata() -> TestResult {
     let result = page(&storage, &regions, None, receipt.commit_sequence, 1)?;
     assert!(result.entries.is_empty());
     assert!(result.next_cursor.is_none());
-    // A fresh sweep with no watermark must prove custody and therefore refuses the same bytes.
-    assert!(page(&storage, &regions, None, 0, 1).is_err());
+    // A fresh sweep with no watermark must prove custody and therefore withholds this head.
+    let fresh = page(&storage, &regions, None, 0, 1)?;
+    assert!(fresh.entries.is_empty());
+    assert_eq!(fresh.refusals.len(), 1);
+    assert_eq!(fresh.refusals[0].event_id, first.event_id);
     Ok(())
 }
 
@@ -469,9 +546,13 @@ fn exact_observed_reference_is_deduplicated_without_claiming_fresh_custody() -> 
         regions.region_tree(),
     )?;
     assert!(skipped.entries.is_empty());
+    assert!(skipped.refusals.is_empty());
     assert!(skipped.next_cursor.is_none());
     // No candidate was returned: the skip is not a fresh proof of the unreadable bytes.
-    assert!(page(&storage, &regions, None, 0, 1).is_err());
+    let fresh = page(&storage, &regions, None, 0, 1)?;
+    assert!(fresh.entries.is_empty());
+    assert_eq!(fresh.refusals.len(), 1);
+    assert_eq!(fresh.refusals[0].event_id, first.event_id);
     assert_eq!(storage.projection.head_anchor(), before);
     Ok(())
 }
@@ -514,17 +595,52 @@ fn observed_older_revision_never_skips_verifying_changed_current_head() -> TestR
     assert_eq!(changed.entries[0].candidate.event_revision, 2);
     assert!(!changed.entries[0].eligible_for_notification);
     corrupt_metadata(&storage, next.revision_digest())?;
-    assert!(
-        storage
-            .verified_notification_candidates(
-                None,
-                0,
-                Some(&observed),
-                1,
-                regions.storage_ledger_cx(),
-                regions.region_tree(),
-            )
-            .is_err()
-    );
+    let refused = storage.verified_notification_candidates(
+        None,
+        0,
+        Some(&observed),
+        1,
+        regions.storage_ledger_cx(),
+        regions.region_tree(),
+    )?;
+    assert!(refused.entries.is_empty());
+    assert_eq!(refused.refusals.len(), 1);
+    assert_eq!(refused.refusals[0].event_id, next.event_id);
     Ok(())
+}
+
+#[test]
+fn shared_authority_and_store_failures_are_not_per_incident_refusals() {
+    use fss_projection_store::{CombinerError, ProjectionError};
+
+    for error in [
+        invalid("event query and canonical publication anchors differ"),
+        invalid("event publication anchor changed during admission"),
+        invalid("an unrecognized future admission failure"),
+        DaemonError::Combiner(CombinerError::Cancelled),
+        DaemonError::Combiner(CombinerError::LockPoisoned),
+        DaemonError::Projection(ProjectionError::InvalidRequest("projection unavailable")),
+        DaemonError::LockPoisoned {
+            component: "retention_gate",
+        },
+        DaemonError::Pack(PackError::LockPoisoned),
+        DaemonError::Pack(PackError::Cancelled),
+        DaemonError::Pack(PackError::StoreLocked),
+        DaemonError::Pack(PackError::CorruptIndex {
+            detail: "corrupt shared index".into(),
+        }),
+        DaemonError::Pack(PackError::CorruptCatalog {
+            detail: "corrupt shared catalog".into(),
+        }),
+        DaemonError::Pack(PackError::Io {
+            operation: PackIoOperation::Read,
+            kind: std::io::ErrorKind::Other,
+            detail: "shared device failure".into(),
+        }),
+    ] {
+        assert!(
+            !is_head_local_refusal(&error),
+            "shared failure was swallowed: {error}"
+        );
+    }
 }

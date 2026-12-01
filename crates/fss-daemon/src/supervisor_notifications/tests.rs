@@ -11,20 +11,22 @@ use std::time::Duration;
 use fss_core::{
     CaptureInterval, ContentDigest, DeltaPriority, EventEvidence, EventHypothesis, EventId,
     EventKind, EventState, EvidenceClass, EvidenceEdgeRelation, MeaningfulDeltaClass, PrincipalId,
-    ProbabilityInterval, SensorId, TimestampNs,
+    ProbabilityInterval, SensorId, StreamId, TimestampNs,
 };
 use fss_ipc::{DeltaSubscriptionItem, IpcClient, IpcClientConfig, StreamEndReason};
 use fss_object::SPOOL_OBJECTS_DIR;
-use fss_pack::PACK_RECORD_HEADER_LEN;
+use fss_pack::{MediaCodec, PACK_RECORD_HEADER_LEN};
+use fss_projection_store::FootageQueryFilter;
+use fss_reference::ingest::model_pool::FramePixelInput;
 use fss_reference::policy::{ReferencePolicyAction, policy_decision_path};
 use fss_runtime::effect_journal::EffectPersistenceError;
 
 use crate::DaemonRuntimeDescriptor;
 use crate::error::DaemonError;
-use crate::manifest::SiteManifest;
+use crate::manifest::{CameraAdapterKind, SiteManifest};
 use crate::notification_outbox::{DurableNotificationOutbox, NotificationOutboxReport};
 use crate::sensor::{
-    SensorDriver, SyntheticCameraControl, SyntheticCameraDriver, SyntheticFrameSpec,
+    CameraFrame, SensorDriver, SyntheticCameraControl, SyntheticCameraDriver, SyntheticFrameSpec,
 };
 use crate::storage::StorageCommitReceipt;
 use crate::supervisor::{DaemonStartConfig, DaemonSupervisor};
@@ -157,12 +159,80 @@ fn commit(
     supervisor: &mut DaemonSupervisor,
     event: &EventHypothesis,
 ) -> Result<StorageCommitReceipt, DaemonError> {
+    retain_event_source(supervisor, event)?;
     supervisor.storage.commit_event_hypothesis(
         event,
         vec![SensorId::parse("sensor:event")?],
         supervisor.regions.storage_ledger_cx(),
         supervisor.regions.region_tree(),
     )
+}
+
+/// Establish real retained source custody before an eligible event is published. The
+/// dedicated fixture stream does not collide with frames subsequently polled by the camera.
+fn retain_event_source(
+    supervisor: &mut DaemonSupervisor,
+    event: &EventHypothesis,
+) -> Result<(), DaemonError> {
+    if event.state != EventState::Corroborated {
+        return Ok(());
+    }
+    let sensor = SensorId::parse("sensor:event")?;
+    let source = supervisor
+        .storage
+        .projection()
+        .try_snapshot_latest()?
+        .query_footage(
+            &FootageQueryFilter {
+                sensor: Some(sensor.clone()),
+                from_ns: Some(event.interval.earliest.0),
+                through_ns: Some(event.interval.latest.0),
+                completed_only: true,
+                ..FootageQueryFilter::default()
+            },
+            1,
+        );
+    if !source.entries.is_empty() {
+        return Ok(());
+    }
+    let luma = vec![0; 32 * 32];
+    let mut encoded_payload = b"FSSA".to_vec();
+    encoded_payload.extend_from_slice(&event.revision.to_be_bytes());
+    encoded_payload.extend_from_slice(&10_000_u64.to_be_bytes());
+    encoded_payload.extend_from_slice(&luma);
+    let source_digest = ContentDigest::sha256(&encoded_payload);
+    let frame = CameraFrame {
+        sensor_id: sensor,
+        stream_generation: 10_000,
+        stream_id: StreamId::parse("stream:notification-fixture:g10000")?,
+        sequence: event.revision,
+        media_pts_ns: event.interval.latest.0,
+        host_receive_ns: event.interval.latest.0,
+        rtt_jitter_ns: 0,
+        node_clock_uncertainty_ns: 0,
+        codec: MediaCodec::H264,
+        is_keyframe: true,
+        discontinuity_before: false,
+        dimensions: [32, 32],
+        encoded_payload,
+        pixels: FramePixelInput::Luma { pixels: luma },
+        source_digest,
+        zone_id: "yard".to_owned(),
+        synthetic_detections: Vec::new(),
+    };
+    assert!(
+        supervisor
+            .storage
+            .ingest_frame(
+                Arc::new(frame),
+                CameraAdapterKind::Synthetic,
+                1,
+                supervisor.regions.storage_ledger_cx(),
+                supervisor.regions.region_tree(),
+            )?
+            .is_some()
+    );
+    Ok(())
 }
 
 fn finish_sweep(supervisor: &mut DaemonSupervisor) -> TestResult {
@@ -593,46 +663,188 @@ fn sweep_start_watermark_preserves_updates_to_an_already_traversed_event_id() ->
 }
 
 #[test]
-fn canonical_verification_refusal_preserves_cursor_and_retries_after_repair() -> TestResult {
+fn unreadable_first_incident_does_not_block_later_recovery_and_retries_after_repair() -> TestResult {
     let dir = TestDirectory::new()?;
     let (mut supervisor, _) = start(&dir)?;
-    let skipped = event(
-        "event:a",
-        EventState::Indeterminate,
-        ReferencePolicyAction::Hold,
-    )?;
-    commit(&mut supervisor, &skipped)?;
     let first = event(
+        "event:a",
+        EventState::Corroborated,
+        ReferencePolicyAction::PrepareAlert,
+    )?;
+    let later = event(
         "event:z",
         EventState::Corroborated,
         ReferencePolicyAction::PrepareAlert,
     )?;
-    commit(&mut supervisor, &first)?;
+    let first_receipt = commit(&mut supervisor, &first)?;
+    let later_receipt = commit(&mut supervisor, &later)?;
+    let canonical = supervisor.storage.head_snapshot()?;
+    let completed = supervisor.notification_scan.completed_through;
+    let (path, offset, original) = corrupt_event(&supervisor, first.revision_digest())?;
+
+    // This first page cannot retain the corrupt event, but it must allow the following
+    // healthy incident to be examined without claiming that recovery is complete.
     supervisor.catch_up_notification_outbox()?;
     assert_eq!(
         supervisor.notification_scan.cursor.as_ref(),
-        Some(&skipped.event_id)
+        Some(&first.event_id)
     );
+    assert_eq!(supervisor.notification_scan.completed_through, completed);
+    assert!(supervisor.notification_scan.sweep_had_refusal);
+    assert_eq!(supervisor.notification_outbox(8)?.total_entries, 0);
+    let refusal = supervisor.notification_outbox_status().refusal;
+    assert_eq!(refusal.as_deref(), Some("ERR-DAEMON-STORAGE-001"));
+
+    supervisor.catch_up_notification_outbox()?;
+    let recovered_later = supervisor.notification_outbox(8)?;
+    let retained = only_entry(&recovered_later)?;
+    assert_eq!(retained.latest.event_id, later.event_id);
+    assert_eq!(retained.latest.commit_sequence, later_receipt.commit_sequence);
+    assert_eq!(supervisor.notification_scan.completed_through, completed);
+    assert!(supervisor.notification_scan.cursor.is_none());
+    assert!(!supervisor.notification_outbox_status().scan_in_progress);
+    assert_eq!(supervisor.notification_outbox_status().refusal, refusal);
+    assert_eq!(supervisor.storage.head_snapshot()?, canonical);
+
+    // Another failed pass retries the first head, preserves the diagnostic even after
+    // its healthy terminal page, and does not append a duplicate later incident.
+    finish_sweep(&mut supervisor)?;
+    assert_eq!(supervisor.notification_outbox(8)?, recovered_later);
+    assert_eq!(supervisor.notification_scan.completed_through, completed);
+    assert_eq!(supervisor.notification_outbox_status().refusal, refusal);
+
+    restore_byte(&path, offset, original)?;
+    supervisor.catch_up_notification_outbox()?;
+    let report = supervisor.notification_outbox(8)?;
+    assert_eq!(report.total_entries, 2);
+    let repaired = report
+        .entries
+        .iter()
+        .find(|entry| entry.latest.event_id == first.event_id)
+        .ok_or("repaired incident was not recovered")?;
+    assert_eq!(repaired.latest.commit_sequence, first_receipt.commit_sequence);
+    assert_eq!(repaired.latest.event_digest, first.revision_digest());
+    // Repairing one head is insufficient to clear a diagnostic before the sweep finishes.
+    assert_eq!(supervisor.notification_outbox_status().refusal, refusal);
+    assert_eq!(supervisor.notification_scan.completed_through, completed);
+    finish_sweep(&mut supervisor)?;
+    assert_eq!(
+        supervisor.notification_scan.completed_through,
+        canonical.commit_sequence
+    );
+    assert!(supervisor.notification_outbox_status().refusal.is_none());
+    assert_eq!(supervisor.storage.head_snapshot()?, canonical);
+    supervisor.shutdown_graceful()?;
+    Ok(())
+}
+
+#[test]
+fn unverified_withheld_successor_never_replaces_retained_incident_or_blocks_another() -> TestResult {
+    for state in [EventState::Corroborated, EventState::Rejected] {
+        let dir = TestDirectory::new()?;
+        let (mut supervisor, _) = start(&dir)?;
+        let first = event(
+            "event:a",
+            EventState::Corroborated,
+            ReferencePolicyAction::PrepareAlert,
+        )?;
+        let first_receipt = commit(&mut supervisor, &first)?;
+        supervisor.observe_committed_notification(&first, &first_receipt);
+        finish_sweep(&mut supervisor)?;
+        let completed = supervisor.notification_scan.completed_through;
+
+        let held = successor(&first, state, ReferencePolicyAction::Hold);
+        let held_receipt = commit(&mut supervisor, &held)?;
+        let later = event(
+            "event:z",
+            EventState::Corroborated,
+            ReferencePolicyAction::PrepareAlert,
+        )?;
+        let later_receipt = commit(&mut supervisor, &later)?;
+        let (path, offset, original) = corrupt_event(&supervisor, held.revision_digest())?;
+        finish_sweep(&mut supervisor)?;
+
+        let report = supervisor.notification_outbox(8)?;
+        assert_eq!(report.total_entries, 2);
+        assert_eq!(report.review_required_entries, 2);
+        let original_entry = report
+            .entries
+            .iter()
+            .find(|entry| entry.latest.event_id == first.event_id)
+            .ok_or("original incident was lost")?;
+        assert_eq!(original_entry.latest.event_revision, 1);
+        assert_eq!(original_entry.latest.event_digest, first.revision_digest());
+        let later_entry = report
+            .entries
+            .iter()
+            .find(|entry| entry.latest.event_id == later.event_id)
+            .ok_or("later incident was blocked by a withheld successor")?;
+        assert_eq!(later_entry.latest.commit_sequence, later_receipt.commit_sequence);
+        assert_eq!(supervisor.notification_scan.completed_through, completed);
+        assert!(supervisor.notification_outbox_status().refusal.is_some());
+
+        restore_byte(&path, offset, original)?;
+        finish_sweep(&mut supervisor)?;
+        let repaired = supervisor.notification_outbox(8)?;
+        let held_entry = repaired
+            .entries
+            .iter()
+            .find(|entry| entry.latest.event_id == first.event_id)
+            .ok_or("repaired successor was not recovered")?;
+        assert_eq!(held_entry.latest.event_revision, 2);
+        assert_eq!(held_entry.latest.event_digest, held.revision_digest());
+        assert_eq!(
+            held_entry.latest.commit_sequence,
+            held_receipt.commit_sequence
+        );
+        assert_eq!(held_entry.latest.state, state);
+        assert_eq!(repaired.review_required_entries, 1);
+        assert_eq!(
+            supervisor.notification_scan.completed_through,
+            later_receipt.commit_sequence
+        );
+        assert!(supervisor.notification_outbox_status().refusal.is_none());
+        supervisor.shutdown_graceful()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn cancelled_recovery_keeps_the_cursor_and_durable_observations_unchanged() -> TestResult {
+    let dir = TestDirectory::new()?;
+    let (mut supervisor, _) = start(&dir)?;
+    for id in ["event:a", "event:z"] {
+        commit(
+            &mut supervisor,
+            &event(
+                id,
+                EventState::Corroborated,
+                ReferencePolicyAction::PrepareAlert,
+            )?,
+        )?;
+    }
+    supervisor.catch_up_notification_outbox()?;
     let cursor = supervisor.notification_scan.cursor.clone();
     let completed = supervisor.notification_scan.completed_through;
     let started = supervisor.notification_scan.sweep_started_at;
-    let canonical = supervisor.storage.head_snapshot()?;
     let before = supervisor.notification_outbox(8)?;
-    let (path, offset, original) = corrupt_event(&supervisor, first.revision_digest())?;
+    assert!(cursor.is_some());
+    supervisor
+        .regions
+        .request_shutdown(TimestampNs(START_NS + 10))?;
 
-    assert!(supervisor.catch_up_notification_outbox().is_err());
+    assert!(matches!(
+        supervisor.catch_up_notification_outbox(),
+        Err(DaemonError::Combiner(
+            fss_projection_store::CombinerError::Cancelled
+        ))
+    ));
     assert_eq!(supervisor.notification_scan.cursor, cursor);
     assert_eq!(supervisor.notification_scan.completed_through, completed);
     assert_eq!(supervisor.notification_scan.sweep_started_at, started);
+    assert!(!supervisor.notification_scan.sweep_had_refusal);
     assert_eq!(supervisor.notification_outbox(8)?, before);
-    assert_eq!(supervisor.storage.head_snapshot()?, canonical);
     assert!(supervisor.notification_outbox_status().refusal.is_some());
-    restore_byte(&path, offset, original)?;
-    supervisor.catch_up_notification_outbox()?;
-    assert_eq!(supervisor.notification_outbox(8)?.total_entries, 1);
-    assert!(!supervisor.notification_outbox_status().scan_in_progress);
-    assert!(supervisor.notification_outbox_status().refusal.is_none());
-    assert_eq!(supervisor.storage.head_snapshot()?, canonical);
     supervisor.shutdown_graceful()?;
     Ok(())
 }

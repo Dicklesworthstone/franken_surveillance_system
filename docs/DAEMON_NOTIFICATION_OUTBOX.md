@@ -43,8 +43,16 @@ canonical object and sensor bindings. The exact reference decision path must req
 already retained in a healthy outbox skip repeat proof work without asserting fresh
 custody or policy validity.
 
-The process-local event-ID cursor advances only after selected observations are
-durable. A completed sweep advances its watermark to the sequence captured at the
+The process-local event-ID cursor advances only after selected valid observations are
+durable. A damaged, missing or unverifiable incident head is reported as a refusal,
+and traversal continues so unrelated incidents can still recover. No candidate is
+invented for the refused head. A sweep containing any such refusal retains its previous
+completed watermark and starts a fresh traversal on the next recovery step; healthy
+already-retained observations deduplicate while the failed incident is retried.
+The refusal remains visible until a complete clean sweep succeeds. Shared authority,
+cancellation, anchor-drift and storage-owner failures still refuse the whole page.
+
+A fully clean sweep advances its watermark to the sequence captured at the
 start of that sweep, so a newer revision of an already traversed event is found on the
 next sweep. Restart begins a fresh inventory scan; durable observation commitments
 deduplicate its results. Recovery discovers current heads, not every historical
@@ -71,9 +79,10 @@ inspection and recovery refuse with that cause. No failed owner is silently repl
 reopened or retried during that process, even if its files or locks are repaired.
 An explicit cold restart can recover custody after repair. Telemetry distinguishes
 `ready`, `poisoned` and `quarantined`; counts are `null` when custody is unavailable,
-so a broken backlog never appears empty. A failed recovery page keeps its cursor and watermark for retry.
-Capacity or an unverifiable head can block later recovery pages, and the refusal
-remains visible; direct observations of new live commits still run independently.
+so a broken backlog never appears empty. A shared recovery failure keeps its cursor
+and watermark for retry. Outbox capacity or ambiguous write failure can still block
+further retention, while an unverifiable incident no longer blocks later event heads.
+Direct observations of new live commits still run independently.
 
 Hard limits are 4,096 incident identities, 16,384 history records including bootstrap,
 2 KiB per observation, and 256 entries per inspection. No candidate or deduplication

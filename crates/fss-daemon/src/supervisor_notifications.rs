@@ -24,6 +24,7 @@ pub(crate) struct NotificationScanState {
     pub(crate) cursor: Option<EventId>,
     pub(crate) completed_through: u64,
     pub(crate) sweep_started_at: Option<u64>,
+    pub(crate) sweep_had_refusal: bool,
     pub(crate) refusal: Option<String>,
 }
 
@@ -150,13 +151,15 @@ impl DaemonSupervisor {
                 .min(receipt.commit_sequence.saturating_sub(1));
             self.notification_scan.cursor = None;
             self.notification_scan.sweep_started_at = None;
+            self.notification_scan.sweep_had_refusal = false;
             self.record_notification_refusal(&DaemonError::NotificationHistory(error));
         }
     }
 
     /// Reconciles at most one current event head. Expensive proof work is skipped for an
     /// exact already-retained observation; changed or unknown heads use canonical admission.
-    /// Errors leave the cursor/watermark in place and remain visible while capture continues.
+    /// Head-local failures allow later heads to recover, but withhold the completed watermark
+    /// until a fully clean sweep. Shared failures leave the cursor/watermark in place.
     pub(crate) fn catch_up_notification_outbox(&mut self) -> Result<(), DaemonError> {
         let result = self.catch_up_notification_outbox_inner();
         if let Err(error) = &result {
@@ -181,6 +184,7 @@ impl DaemonSupervisor {
                 return Ok(());
             }
             self.notification_scan.sweep_started_at = Some(sequence);
+            self.notification_scan.sweep_had_refusal = false;
         }
         let page = self.storage.verified_notification_candidates(
             self.notification_scan.cursor.as_ref(),
@@ -208,16 +212,27 @@ impl DaemonSupervisor {
                     .map_err(DaemonError::NotificationHistory)?;
             }
         }
+        if let Some(refusal) = page.refusals.first() {
+            self.notification_scan.sweep_had_refusal = true;
+            self.notification_scan
+                .refusal
+                .get_or_insert_with(|| refusal.error_id.clone());
+        }
         // Advance only after every selected observation is durable. A crash before this
         // process-local cursor update is harmless because observation replay is idempotent.
         self.notification_scan.cursor = page.next_cursor;
         if self.notification_scan.cursor.is_none() {
             // Do not use the final page's anchor: an earlier event ID can change while
             // later pages are being examined. Such updates belong to the next sweep.
-            if let Some(start_sequence) = self.notification_scan.sweep_started_at.take() {
+            if let Some(start_sequence) = self.notification_scan.sweep_started_at.take()
+                && !self.notification_scan.sweep_had_refusal
+            {
                 self.notification_scan.completed_through = start_sequence;
+                self.notification_scan.refusal = None;
             }
-            self.notification_scan.refusal = None;
+            // A refused incident is retried from the unchanged watermark on the next
+            // sweep; successfully retained references deduplicate without new proof reads.
+            self.notification_scan.sweep_had_refusal = false;
         }
         Ok(())
     }

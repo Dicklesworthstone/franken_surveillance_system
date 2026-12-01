@@ -5,6 +5,24 @@
 **Current change qualification:** each dated section below states its exact verification boundary. Native passes for one component do not qualify other changes, and prior receipts do not qualify new bytes.
 **Release authority:** repository-owned local qualification (`scripts/qualify.sh`) and retained DSR receipts, not hosted CI
 
+## Damaged incidents no longer starve notification recovery — 2026-11-30
+
+Bounded notification discovery now distinguishes a refused incident from a failed
+shared authority/storage boundary. Missing or corrupt event metadata and unverifiable
+lineage are recorded as per-head refusals; later healthy incidents still reach durable
+review. Cancellation, authority loss, unknown errors, shared anchor drift and owner
+failures continue to refuse the entire page. No unverified head becomes a candidate.
+
+The supervisor advances its traversal only after healthy observations are durable,
+retains its last completed watermark across every refused sweep, and retries failed
+heads on a fresh sweep. The refusal stays visible until a complete clean traversal.
+This removes starvation without losing failed incidents or overstating recovery.
+Regression cases cover first-head damage, later independent incidents, repeated failed
+sweeps, repair, withheld successors and cancellation. Source/API review completed;
+native execution remains unverified after the current host killed two bounded core
+compilation attempts and subsequently lost its tool cache. Earlier component passes
+do not qualify these changed recovery paths.
+
 ## Live notification review reaches the complete retained backlog — 2026-11-30
 
 `fss-daemon notification-outbox --live` now queries the running daemon through its

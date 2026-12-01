@@ -9,8 +9,10 @@
 mod tests;
 
 use fss_core::{ContentDigest, EventHypothesis, EventId, EventState, RegionTree};
-use fss_pack::{PACK_KIND_METADATA, PackReadBudget};
-use fss_projection_store::{EventQueryFilter, ProjectionAnchor, ProjectionStore};
+use fss_pack::{PACK_KIND_METADATA, PackError, PackIoOperation, PackReadBudget};
+use fss_projection_store::{
+    EventQueryFilter, ProjectedEventSummary, ProjectionAnchor, ProjectionStore,
+};
 use fss_reference::alert::committed_reference_policy_action;
 use fss_reference::policy::ReferencePolicyAction;
 use fss_runtime::authority::AuthorityCx;
@@ -35,11 +37,23 @@ pub(crate) struct VerifiedNotificationCandidate {
     pub(crate) eligible_for_notification: bool,
 }
 
-/// One bounded traversal step over current event heads, verified at a single projection anchor.
+/// One selected head whose retained metadata could not be admitted. These fields identify
+/// work to retry; they are not a verified event reference or notification candidate.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct NotificationCandidateRefusal {
+    pub(crate) event_id: EventId,
+    pub(crate) commit_sequence: u64,
+    pub(crate) error_id: String,
+}
+
+/// One bounded traversal step at a single projection anchor. Only candidate entries are verified;
+/// refused selections remain diagnostics requiring a later retry.
 #[derive(Clone, Debug)]
 pub(crate) struct NotificationCandidatePage {
     pub(crate) anchor: ProjectionAnchor,
     pub(crate) entries: Vec<VerifiedNotificationCandidate>,
+    /// At most one refusal per examined head. Successful entries still pass complete admission.
+    pub(crate) refusals: Vec<NotificationCandidateRefusal>,
     /// Continue from this event ID even when entries is empty. None completes the sweep.
     pub(crate) next_cursor: Option<EventId>,
 }
@@ -60,6 +74,9 @@ impl StorageEngine {
     /// An optional healthy outbox skips exact references it already retains; that skip is only
     /// deduplication, produces no returned candidate, and makes no fresh custody or validity
     /// claim. Unknown or changed heads always take the complete verification path.
+    /// Head-local data/custody failures are reported without blocking later heads. A sweep
+    /// containing any refusal must not advance its completed watermark. Cancellation, lost
+    /// authority, shared storage failures and changed anchors still refuse the whole page.
     pub(crate) fn verified_notification_candidates(
         &self,
         after_event_id: Option<&EventId>,
@@ -81,7 +98,7 @@ impl StorageEngine {
             ));
         }
         // Publication, forwarding and retirement share this gate. The final anchor fence also
-        // rejects out-of-band projection drift; no partial page escapes a failed verification.
+        // rejects out-of-band projection drift; no partial page escapes a failed shared fence.
         let _guard = self
             .retention_gate
             .lock()
@@ -99,6 +116,7 @@ impl StorageEngine {
         );
         let head_budget = PackReadBudget::new(MAX_PAGE_HEAD_BYTES);
         let mut entries = Vec::with_capacity(selected.entries.len());
+        let mut refusals = Vec::new();
         for head in selected.entries {
             require_active(cx, tree)?;
             if head.committed_sequence <= after_commit_sequence {
@@ -119,48 +137,17 @@ impl StorageEngine {
                 // verified candidate or infer that its retained evidence remains readable.
                 continue;
             }
-            let event = self.read_notification_event(head.event_root, &head_budget)?;
-            if event.event_id != head.event_id
-                || event.revision != head.revision
-                || event.state != head.state
-                || event.revision_digest() != head.event_root
-            {
-                return Err(invalid(
-                    "notification event head differs from its retained revision",
-                ));
-            }
-            // Exact-revision admission checks every retained predecessor, canonical batch,
-            // projection payload, sensor list and current canonical object revision. Only the
-            // AlreadyCommitted result supplies a receipt; projection-only rows cannot enqueue.
-            let receipt = match self.admit_event_revision(&event, &head.sensor_ids, cx, tree)? {
-                EventAdmission::AlreadyCommitted(receipt) => receipt,
-                EventAdmission::Append { .. } => {
-                    return Err(invalid("notification event lacks canonical publication"));
+            match self.verify_notification_head(&head, &head_budget, cx, tree) {
+                Ok(entry) => entries.push(entry),
+                Err(error) if is_head_local_refusal(&error) => {
+                    refusals.push(NotificationCandidateRefusal {
+                        event_id: head.event_id,
+                        commit_sequence: head.committed_sequence,
+                        error_id: error.error_id().to_owned(),
+                    });
                 }
-            };
-            if receipt.commit_sequence != head.committed_sequence {
-                return Err(invalid(
-                    "notification event receipt differs from its selected commit",
-                ));
+                Err(error) => return Err(error),
             }
-            let prepare_alert =
-                committed_reference_policy_action(&event) == ReferencePolicyAction::PrepareAlert;
-            let eligible_for_notification =
-                event.state == EventState::Corroborated && prepare_alert;
-            entries.push(VerifiedNotificationCandidate {
-                candidate: NotificationCandidate {
-                    event_id: event.event_id,
-                    event_revision: event.revision,
-                    event_digest: head.event_root,
-                    decision_fingerprint: event.decision_path.fingerprint,
-                    state: event.state,
-                    prepare_alert,
-                    commit_sequence: receipt.commit_sequence,
-                    history_root: receipt.history_root,
-                    state_root: receipt.authority_root,
-                },
-                eligible_for_notification,
-            });
         }
         require_active(cx, tree)?;
         if self.projection.try_snapshot_latest()?.anchor() != anchor {
@@ -171,7 +158,57 @@ impl StorageEngine {
         Ok(NotificationCandidatePage {
             anchor,
             entries,
+            refusals,
             next_cursor: selected.next_cursor,
+        })
+    }
+
+    fn verify_notification_head(
+        &self,
+        head: &ProjectedEventSummary,
+        budget: &PackReadBudget,
+        cx: &AuthorityCx,
+        tree: &RegionTree,
+    ) -> Result<VerifiedNotificationCandidate, DaemonError> {
+        let event = self.read_notification_event(head.event_root, budget)?;
+        if event.event_id != head.event_id
+            || event.revision != head.revision
+            || event.state != head.state
+            || event.revision_digest() != head.event_root
+        {
+            return Err(invalid(
+                "notification event head differs from its retained revision",
+            ));
+        }
+        // Exact-revision admission checks every retained predecessor, canonical batch,
+        // projection payload, sensor list and current canonical object revision. Only the
+        // AlreadyCommitted result supplies a receipt; projection-only rows cannot enqueue.
+        let receipt = match self.admit_event_revision(&event, &head.sensor_ids, cx, tree)? {
+            EventAdmission::AlreadyCommitted(receipt) => receipt,
+            EventAdmission::Append { .. } => {
+                return Err(invalid("notification event lacks canonical publication"));
+            }
+        };
+        if receipt.commit_sequence != head.committed_sequence {
+            return Err(invalid(
+                "notification event receipt differs from its selected commit",
+            ));
+        }
+        let prepare_alert =
+            committed_reference_policy_action(&event) == ReferencePolicyAction::PrepareAlert;
+        Ok(VerifiedNotificationCandidate {
+            eligible_for_notification: event.state == EventState::Corroborated && prepare_alert,
+            candidate: NotificationCandidate {
+                event_id: event.event_id,
+                event_revision: event.revision,
+                event_digest: head.event_root,
+                decision_fingerprint: event.decision_path.fingerprint,
+                state: event.state,
+                prepare_alert,
+                commit_sequence: receipt.commit_sequence,
+                history_root: receipt.history_root,
+                state_root: receipt.authority_root,
+            },
         })
     }
 
@@ -200,6 +237,73 @@ impl StorageEngine {
             })?;
         EventHypothesis::from_revision_bytes(&bytes)
             .map_err(|_| invalid("retained notification event revision is invalid"))
+    }
+}
+
+/// Only failures confined to a selected event's content may be skipped for this sweep.
+/// Admission also uses InvalidConfig for shared anchor divergence, so unknown messages
+/// deliberately remain fatal instead of treating every configuration error as local data.
+fn is_head_local_refusal(error: &DaemonError) -> bool {
+    match error {
+        DaemonError::Contract(_) | DaemonError::EventHistoryBudgetExhausted => true,
+        DaemonError::InvalidConfig { detail } => matches!(
+            detail.as_str(),
+            "notification event metadata is unavailable"
+                | "notification event metadata exceeds its kind or byte bound"
+                | "retained notification event revision is invalid"
+                | "notification event head differs from its retained revision"
+                | "notification event lacks canonical publication"
+                | "notification event receipt differs from its selected commit"
+                | "invalid event revision"
+                | "event lineage exceeds its verified revision bound"
+                | "event successor has no committed genesis"
+                | "event object identity is already occupied"
+                | "event genesis violates lineage rules"
+                | "event publication skips a revision or exceeds its lineage bound"
+                | "event lineage has a missing revision"
+                | "event lineage lacks canonical publication"
+                | "event revision lacks canonical publication"
+                | "retained event revision is invalid"
+                | "event query revision differs from retained event"
+                | "event projection payload has the wrong family"
+                | "empty event lineage"
+                | "event publication metadata differs from its complete lineage"
+                | "event revision has no exact canonical delta"
+                | "event revision publication is ambiguous"
+                | "event head is not the current canonical publication"
+                | "conflicting immutable event revision"
+                | "committed event lineage violates revision or state rules"
+                | "event successor violates immutable lineage rules"
+                | "event revision metadata is unavailable"
+                | "event revision metadata exceeds its kind or byte bound"
+        ),
+        DaemonError::Pack(
+            PackError::UnsupportedDigestAlgorithm(_)
+            | PackError::ObjectTooLarge { .. }
+            | PackError::ReadLimitExceeded { .. }
+            | PackError::MissingObject(_)
+            | PackError::DigestMismatch { .. }
+            | PackError::CrcMismatch { .. }
+            | PackError::CorruptPack { .. }
+            | PackError::Canonical(_)
+            | PackError::EvidenceDeleted { .. }
+            | PackError::CryptoAuthFailed { .. }
+            | PackError::CryptoKeyErased { .. }
+            | PackError::CryptoKeyNotFound { .. }
+            | PackError::CryptoFormat { .. }
+            | PackError::ArchiveIntegrity { .. }
+            | PackError::ArchiveMissing { .. },
+        ) => true,
+        DaemonError::Pack(PackError::Io {
+            operation: PackIoOperation::Open | PackIoOperation::Metadata | PackIoOperation::Read,
+            kind:
+                std::io::ErrorKind::NotFound
+                | std::io::ErrorKind::UnexpectedEof
+                | std::io::ErrorKind::PermissionDenied
+                | std::io::ErrorKind::InvalidData,
+            ..
+        }) => true,
+        _ => false,
     }
 }
 
