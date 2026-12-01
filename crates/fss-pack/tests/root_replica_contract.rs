@@ -240,3 +240,60 @@ fn opaque_child_cannot_expand_the_authorized_transfer_graph() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn deletion_of_an_embedded_frame_blocks_cold_verification_and_transfer_before_staging() -> TestResult {
+    // Exercise the daemon root and a media chunk nested under a canonical manifest.
+    for nested in [false, true] {
+        for delete_at_destination in [false, true] {
+            let a = Directory::new()?;
+            let b = Directory::new()?;
+            let source = a.open()?;
+            let mut builder = MediaChunkBuilder::new("cam", MediaCodec::H264, ClockBasis::DeviceMonotonic)?;
+            builder.push_frame(1, TimestampNs(1), 0, b"retained-first-frame")?;
+            let deleted = builder.push_frame(2, TimestampNs(2), 0, b"withdrawn-second-frame")?.digest;
+            let chunk = builder.build()?;
+            let media = append(&source, PACK_KIND_MEDIA_CHUNK, &chunk.bytes)?;
+            let record = if nested {
+                let manifest = ObjectManifest::new("event", [media], None)?;
+                append(&source, PACK_KIND_OBJECT_MANIFEST, &manifest.canonical_bytes())?;
+                VirtualRootRecord::from_manifest(
+                    &SlotName::parse("recording")?, &manifest, chunk.bytes.len() as u64, 1, TimestampNs(2),
+                )?
+            } else {
+                let metadata = append(&source, PACK_KIND_METADATA, b"metadata")?;
+                VirtualRootRecord::new(
+                    "recording", media, "media-gop-v2", 2, chunk.bytes.len() as u64 + 8,
+                    1, TimestampNs(2), Some(metadata),
+                )?
+            };
+            source.publish_root(record.clone())?;
+            drop(source);
+            drop(b.open()?);
+            let owner = if delete_at_destination { &b } else { &a };
+            let reason = ContentDigest::sha256(b"authorized frame deletion");
+            let mut log = fss_pack::ObjectTombstoneLog::open(
+                &owner.0.join("objects/roots/object-tombstones.fssr"), fss_pack::DurabilityMode::Fsync,
+            )?;
+            log.append_batch(&[(deleted, reason)])?;
+            drop(log);
+
+            let source = a.open()?;
+            let dest = b.open()?;
+            let pin = record.record_digest();
+            if !delete_at_destination {
+                assert!(matches!(
+                    source.verify_replica_root("recording", pin, 4, LIMIT, || Ok(())),
+                    Err(PackError::EvidenceDeleted { digest, reason_digest }) if digest == deleted && reason_digest == reason
+                ));
+            }
+            assert!(matches!(
+                source.replicate_root_to(&dest, "recording", pin, 4, LIMIT, || Ok(())),
+                Err(PackError::EvidenceDeleted { digest, reason_digest }) if digest == deleted && reason_digest == reason
+            ));
+            assert!(dest.lookup(&media)?.is_none());
+            assert!(dest.get_root("recording")?.is_none());
+        }
+    }
+    Ok(())
+}

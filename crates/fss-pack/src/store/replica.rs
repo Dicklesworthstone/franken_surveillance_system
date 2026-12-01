@@ -12,7 +12,7 @@ use fss_object::independent_reconstruct::{
 
 use super::{PackReadBudget, PackStore};
 use crate::{
-    MediaChunkView, PACK_KIND_MEDIA_CHUNK, PACK_KIND_METADATA, PACK_KIND_OBJECT_MANIFEST, PackError,
+    MEDIA_CHUNK_MAGIC, MediaChunkView, PACK_KIND_MEDIA_CHUNK, PACK_KIND_METADATA, PACK_KIND_OBJECT_MANIFEST, PackError,
     PackLocation, PackObjectInput, RootStatus, VirtualRootRecord,
 };
 
@@ -74,7 +74,7 @@ impl PackStore {
         let _source = self.catalog_mutation.lock().map_err(|_| PackError::LockPoisoned)?;
         let _epoch = self.pin_reader_epoch()?;
         let record = self.pinned_live_record(root_id, expected_record)?;
-        let receipt = walk(self, &record, max_objects, &budget, &mut check, |_, _, _| Ok(()))?;
+        let receipt = walk(self, None, &record, max_objects, &budget, &mut check, |_, _, _| Ok(()))?;
         check()?;
         Ok(receipt)
     }
@@ -109,7 +109,7 @@ impl PackStore {
             Some(_) => return Err(PackError::RootAlreadyExists(root_id.to_owned())),
         };
 
-        walk(self, &record, max_objects, &budget, &mut check, |digest, location, bytes| {
+        walk(self, Some(destination), &record, max_objects, &budget, &mut check, |digest, location, bytes| {
             let dest = if already_published {
                 destination.lookup(&digest)?.ok_or(PackError::MissingObject(digest))?
             } else {
@@ -122,7 +122,7 @@ impl PackStore {
             Ok(())
         })?;
 
-        let mut receipt = walk(destination, &record, max_objects, &budget, &mut check, |_, _, _| Ok(()))?;
+        let mut receipt = walk(destination, None, &record, max_objects, &budget, &mut check, |_, _, _| Ok(()))?;
         check()?;
         if !already_published {
             destination.catalog.write().map_err(|_| PackError::LockPoisoned)?.publish_root(record)?;
@@ -133,12 +133,12 @@ impl PackStore {
 }
 
 fn walk(
-    store: &PackStore, record: &VirtualRootRecord, max_objects: usize, budget: &PackReadBudget,
-    check: &mut impl FnMut() -> Result<(), PackError>,
+    store: &PackStore, destination: Option<&PackStore>, record: &VirtualRootRecord,
+    max_objects: usize, budget: &PackReadBudget, check: &mut impl FnMut() -> Result<(), PackError>,
     mut stage: impl FnMut(ContentDigest, PackLocation, &[u8]) -> Result<(), PackError>,
 ) -> Result<PackReplicaReceipt, PackError> {
     let mut traversal = Traversal {
-        store, record, max_objects, budget, done: BTreeSet::new(), active: BTreeSet::new(), payload_bytes: 0,
+        store, destination, record, max_objects, budget, done: BTreeSet::new(), active: BTreeSet::new(), payload_bytes: 0,
     };
     traversal.visit(record.root_digest, 0, check, &mut stage)?;
     if record.kind == "media-gop-v2" && traversal.payload_bytes != record.total_payload_bytes {
@@ -152,7 +152,8 @@ fn walk(
 }
 
 struct Traversal<'a> {
-    store: &'a PackStore, record: &'a VirtualRootRecord, max_objects: usize, budget: &'a PackReadBudget,
+    store: &'a PackStore, destination: Option<&'a PackStore>, record: &'a VirtualRootRecord,
+    max_objects: usize, budget: &'a PackReadBudget,
     done: BTreeSet<ContentDigest>, active: BTreeSet<ContentDigest>, payload_bytes: u64,
 }
 
@@ -172,7 +173,8 @@ impl Traversal<'_> {
         check()?;
         let location = self.store.lookup(&digest)?.ok_or(PackError::MissingObject(digest))?;
         let bytes = self.store.read_verified_with_budget(&digest, self.budget)?;
-        let children = self.children(digest, location, &bytes, depth == 0)?;
+        let frames = self.verify_media_members(location, &bytes, check)?;
+        let children = self.children(digest, location, &bytes, depth == 0, frames)?;
         for child in children {
             self.visit(child, depth + 1, check, stage)?;
         }
@@ -184,7 +186,38 @@ impl Traversal<'_> {
         Ok(())
     }
 
-    fn children(&self, digest: ContentDigest, location: PackLocation, bytes: &[u8], root: bool) -> Result<Vec<ContentDigest>, PackError> {
+    /// A frame can be permanently deleted even when its enclosing pack object still exists.
+    /// Check both owners before staging any chunk bytes, including chunks under event manifests.
+    fn verify_media_members(
+        &self,
+        location: PackLocation,
+        bytes: &[u8],
+        check: &mut impl FnMut() -> Result<(), PackError>,
+    ) -> Result<Option<usize>, PackError> {
+        if location.object_kind != PACK_KIND_MEDIA_CHUNK {
+            if bytes.starts_with(&MEDIA_CHUNK_MAGIC) {
+                return Err(invalid("media chunk requires a typed record to verify logical deletions"));
+            }
+            return Ok(None);
+        }
+        let chunk = MediaChunkView::parse(bytes)?;
+        for index in 0..chunk.frame_count() {
+            check()?;
+            let digest = chunk.frame_entry(index)?.digest;
+            for owner in std::iter::once(self.store).chain(self.destination) {
+                if let Some(reason_digest) = owner.object_tombstone(&digest)? {
+                    return Err(PackError::EvidenceDeleted { digest, reason_digest });
+                }
+            }
+            chunk.frame_bytes_verified(index)?;
+        }
+        Ok(Some(chunk.frame_count()))
+    }
+
+    fn children(
+        &self, digest: ContentDigest, location: PackLocation, bytes: &[u8],
+        root: bool, frame_count: Option<usize>,
+    ) -> Result<Vec<ContentDigest>, PackError> {
         // Opaque payloads cannot grant authority to follow additional object digests.
         // A legacy ambiguous child fails closed until its physical kind is established.
         if !root && location.object_kind != PACK_KIND_OBJECT_MANIFEST
@@ -201,11 +234,9 @@ impl Traversal<'_> {
             }
             let metadata = self.record.metadata_digest.filter(|d| *d != digest)
                 .ok_or_else(|| invalid("media root requires distinct attached metadata"))?;
-            let chunk = MediaChunkView::parse(bytes)?;
-            if location.object_kind != PACK_KIND_MEDIA_CHUNK || chunk.frame_count() as u64 != self.record.child_count {
+            if frame_count.map(|count| count as u64) != Some(self.record.child_count) {
                 return Err(invalid("media root chunk kind or frame count disagrees with descriptor"));
             }
-            chunk.verify_all_frames()?;
             return Ok(vec![metadata]);
         }
         if root || location.object_kind == PACK_KIND_OBJECT_MANIFEST {
