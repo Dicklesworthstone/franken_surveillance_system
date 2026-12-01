@@ -160,6 +160,22 @@ pub trait DaemonIpcHandler: Send + Sync + 'static {
         include_ring: bool,
     ) -> IpcResponse;
 
+    /// Returns bounded inert notification references; unsupported handlers fail closed.
+    fn query_notification_outbox(
+        &self,
+        ctx: &RequestContext,
+        _max_entries: u32,
+        _after_event_id: Option<&fss_core::EventId>,
+        _expected_head: Option<fss_runtime::effect_journal::EffectJournalPin>,
+    ) -> IpcResponse {
+        crate::server_conn::make_refused(
+            ctx.request_id,
+            crate::ERR_IPC_CAPABILITY_DENIED_001,
+            "notification review is unavailable",
+            false,
+        )
+    }
+
     /// Returns the last camera assessment or a refusal when unavailable.
     fn query_camera_health(&self, ctx: &RequestContext, _camera_id: &str) -> IpcResponse {
         crate::server_conn::make_refused(

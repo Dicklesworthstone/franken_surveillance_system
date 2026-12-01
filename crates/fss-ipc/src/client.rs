@@ -527,6 +527,7 @@ fn response_outcome_label(response: &IpcResponse) -> &str {
         | IpcResponse::CameraHealth { .. }
         | IpcResponse::RetentionForecast { .. }
         | IpcResponse::ManifestReloadPreview { .. }
+        | IpcResponse::NotificationOutbox { .. }
         | IpcResponse::LiveStatus(_)
         | IpcResponse::DeltaEvent { .. }
         | IpcResponse::ControlAccepted { .. } => "ok",

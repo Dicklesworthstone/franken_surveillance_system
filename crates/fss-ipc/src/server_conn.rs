@@ -447,6 +447,46 @@ fn execute_one(
             );
             send_response(writer, FrameFlags::RESPONSE, &resp)
         }
+        IpcRequest::QueryNotificationOutbox {
+            max_entries,
+            after_event_id,
+            expected_head,
+            ..
+        } => {
+            let response = if !ctx
+                .granted_capabilities
+                .iter()
+                .any(|cap| cap == "CAP-OBSERVE-STATUS-001")
+            {
+                make_refused(
+                    ctx.request_id,
+                    crate::ERR_IPC_CAPABILITY_DENIED_001,
+                    "notification review requires CAP-OBSERVE-STATUS-001",
+                    false,
+                )
+            } else if crate::notification_outbox::validate_query(
+                max_entries,
+                after_event_id.as_ref(),
+                expected_head,
+            )
+            .is_err()
+            {
+                make_refused(
+                    ctx.request_id,
+                    crate::ERR_IPC_WIRE_CORRUPT_001,
+                    "invalid notification review page request",
+                    false,
+                )
+            } else {
+                shared.handler.query_notification_outbox(
+                    ctx,
+                    max_entries,
+                    after_event_id.as_ref(),
+                    expected_head,
+                )
+            };
+            send_response(writer, FrameFlags::RESPONSE, &response)
+        }
         IpcRequest::QueryCameraHealth { camera_id, .. } => {
             let resp = shared.handler.query_camera_health(ctx, &camera_id);
             send_response(writer, FrameFlags::RESPONSE, &resp)

@@ -3,7 +3,7 @@
 
 use fss_core::{
     CanonicalDecode, CanonicalDecoder, CanonicalEncode, CanonicalEncoder, ContentDigest,
-    ContractError, DigestAlgorithm, ErrorId, OperationId,
+    ContractError, DigestAlgorithm, ErrorId, EventId, OperationId,
 };
 
 pub use crate::control::{
@@ -18,8 +18,11 @@ pub use crate::status::{
     ActiveScrubStatus, CameraLiveStatus, CameraRetentionForecast, LiveDaemonStatus,
     MAX_CAMERA_ID_BYTES, MAX_CAMERAS_IN_STATUS, OldestRetentionWindow, RingWatermarkStatus,
 };
-use crate::transport::MAX_REQUEST_PAYLOAD_BYTES;
+use fss_runtime::effect_journal::EffectJournalPin;
+
 use crate::control_outcome::ControlOutcomeReceipt;
+use crate::notification_outbox::{NotificationOutboxPage, decode_event_id, validate_query};
+use crate::transport::MAX_REQUEST_PAYLOAD_BYTES;
 
 /// Canonical digest domain for [`IpcRequest`].
 pub const IPC_REQUEST_DIGEST_DOMAIN: &str = "fss.ipc.request.v1";
@@ -35,7 +38,8 @@ pub const MAX_DELTA_SUMMARY_BYTES: usize = 256 * 1024;
 
 /// Strictly narrow, capability-scoped typed requests accepted over the local UDS channel.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum IpcRequest {    /// Forward a canonical `EvidenceDeltaBatch` write to the owning single-writer daemon.
+pub enum IpcRequest {
+    /// Forward a canonical `EvidenceDeltaBatch` write to the owning single-writer daemon.
     SubmitDeltaBatch {
         /// Client-assigned correlation identifier.
         request_id: u64,
@@ -64,6 +68,17 @@ pub enum IpcRequest {    /// Forward a canonical `EvidenceDeltaBatch` write to t
     PreviewManifestReload {
         /// Client-assigned correlation identifier.
         request_id: u64,
+    },
+    /// Read a bounded page of inert notification review references from the live owner.
+    QueryNotificationOutbox {
+        /// Client-assigned correlation identifier.
+        request_id: u64,
+        /// Maximum returned entries, in 1..=256.
+        max_entries: u32,
+        /// Exclusive lower event-ID bound; requires the previous page's exact head.
+        after_event_id: Option<EventId>,
+        /// Exact retained journal generation; a mismatch requires a fresh first page.
+        expected_head: Option<EffectJournalPin>,
     },
     /// Query live supervisor telemetry and ledger head state.
     QueryLiveStatus {
@@ -125,6 +140,7 @@ impl IpcRequest {
             | Self::QueryRetentionForecast { request_id, .. }
             | Self::PreviewManifestReload { request_id }
             | Self::QueryLiveStatus { request_id, .. }
+            | Self::QueryNotificationOutbox { request_id, .. }
             | Self::SubscribeDeltas { request_id, .. }
             | Self::SubmitBoundedControl { request_id, .. }
             | Self::SubmitIdempotentControl { request_id, .. } => *request_id,
@@ -141,6 +157,7 @@ impl IpcRequest {
             Self::QueryRetentionForecast { .. } => "query_retention_forecast",
             Self::PreviewManifestReload { .. } => "preview_manifest_reload",
             Self::QueryLiveStatus { .. } => "query_live_status",
+            Self::QueryNotificationOutbox { .. } => "query_notification_outbox",
             Self::SubscribeDeltas { .. } => "subscribe_deltas",
             Self::SubmitBoundedControl { .. } => "submit_bounded_control",
             Self::SubmitIdempotentControl { .. } => "submit_idempotent_control",
@@ -176,7 +193,10 @@ impl CanonicalEncode for IpcRequest {
                     None => encoder.bool(false),
                 }
             }
-            Self::QueryCameraHealth { request_id, camera_id } => {
+            Self::QueryCameraHealth {
+                request_id,
+                camera_id,
+            } => {
                 encoder.tag(9);
                 encoder.u64(*request_id);
                 encoder.text(camera_id);
@@ -192,6 +212,25 @@ impl CanonicalEncode for IpcRequest {
             Self::PreviewManifestReload { request_id } => {
                 encoder.tag(8);
                 encoder.u64(*request_id);
+            }
+            Self::QueryNotificationOutbox {
+                request_id,
+                max_entries,
+                after_event_id,
+                expected_head,
+            } => {
+                encoder.tag(10);
+                encoder.u64(*request_id);
+                encoder.u32(*max_entries);
+                encoder.bool(after_event_id.is_some());
+                if let Some(id) = after_event_id {
+                    encoder.text(id.as_str());
+                }
+                encoder.bool(expected_head.is_some());
+                if let Some(pin) = expected_head {
+                    encoder.u64(pin.sequence);
+                    encoder.digest(pin.root);
+                }
             }
             Self::QueryLiveStatus {
                 request_id,
@@ -302,14 +341,44 @@ impl CanonicalDecode for IpcRequest {
                 }
                 let camera_id = camera_id.to_owned();
                 Ok(if tag == 9 {
-                    Self::QueryCameraHealth {request_id, camera_id}
+                    Self::QueryCameraHealth {
+                        request_id,
+                        camera_id,
+                    }
                 } else {
-                    Self::QueryRetentionForecast {request_id, camera_id}
+                    Self::QueryRetentionForecast {
+                        request_id,
+                        camera_id,
+                    }
                 })
             }
             8 => Ok(Self::PreviewManifestReload {
                 request_id: decoder.u64()?,
             }),
+            10 => {
+                let request_id = decoder.u64()?;
+                let max_entries = decoder.u32()?;
+                let after_event_id = if decoder.bool()? {
+                    Some(decode_event_id(decoder)?)
+                } else {
+                    None
+                };
+                let expected_head = if decoder.bool()? {
+                    Some(EffectJournalPin {
+                        sequence: decoder.u64()?,
+                        root: decoder.digest()?,
+                    })
+                } else {
+                    None
+                };
+                validate_query(max_entries, after_event_id.as_ref(), expected_head)?;
+                Ok(Self::QueryNotificationOutbox {
+                    request_id,
+                    max_entries,
+                    after_event_id,
+                    expected_head,
+                })
+            }
             2 => Ok(Self::QueryLiveStatus {
                 request_id: decoder.u64()?,
                 include_cameras: decoder.bool()?,
@@ -371,7 +440,8 @@ impl CanonicalDecode for IpcRequest {
 
 /// Strictly typed responses emitted by the local daemon over the UDS channel.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum IpcResponse {    /// Confirms root-last commit of a forwarded `EvidenceDeltaBatch`.
+pub enum IpcResponse {
+    /// Confirms root-last commit of a forwarded `EvidenceDeltaBatch`.
     DeltaBatchCommitted {
         /// Correlated client request identifier.
         request_id: u64,
@@ -407,6 +477,13 @@ pub enum IpcResponse {    /// Confirms root-last commit of a forwarded `Evidence
         candidate_manifest_digest: ContentDigest,
         /// Exact approval required with a durable retry key for reload admission.
         approval_digest: ContentDigest,
+    },
+    /// Returns one retained, ordered notification review page without effect authority.
+    NotificationOutbox {
+        /// Correlated client request identifier.
+        request_id: u64,
+        /// Bounded retained observations and canonical recovery progress.
+        page: NotificationOutboxPage,
     },
     /// Returns live daemon telemetry for `QueryLiveStatus`.
     LiveStatus(LiveDaemonStatus),
@@ -495,6 +572,7 @@ impl IpcResponse {
             | Self::CameraHealth { request_id, .. }
             | Self::RetentionForecast { request_id, .. }
             | Self::ManifestReloadPreview { request_id, .. }
+            | Self::NotificationOutbox { request_id, .. }
             | Self::Refused { request_id, .. } => *request_id,
             Self::LiveStatus(status) => status.request_id,
         }
@@ -522,7 +600,10 @@ impl CanonicalEncode for IpcResponse {
                 encoder.digest(*history_root);
                 encoder.digest(*state_root);
             }
-            Self::CameraHealth { request_id, snapshot } => {
+            Self::CameraHealth {
+                request_id,
+                snapshot,
+            } => {
                 encoder.tag(12);
                 encoder.u64(*request_id);
                 snapshot.encode_canonical(encoder);
@@ -546,6 +627,11 @@ impl CanonicalEncode for IpcResponse {
                 encoder.digest(*active_manifest_digest);
                 encoder.digest(*candidate_manifest_digest);
                 encoder.digest(*approval_digest);
+            }
+            Self::NotificationOutbox { request_id, page } => {
+                encoder.tag(13);
+                encoder.u64(*request_id);
+                page.encode_canonical(encoder);
             }
             Self::LiveStatus(status) => {
                 encoder.tag(2);
@@ -591,7 +677,11 @@ impl CanonicalEncode for IpcResponse {
                 encoder.bool(*recovered);
             }
             Self::ControlReplayedWithOutcome {
-                request_id, operation_id, progress, recovered, outcome,
+                request_id,
+                operation_id,
+                progress,
+                recovered,
+                outcome,
             } => {
                 encoder.tag(11);
                 encoder.u64(*request_id);
@@ -620,7 +710,13 @@ impl CanonicalEncode for IpcResponse {
     }
 
     fn try_canonical_bytes(&self) -> Result<Vec<u8>, ContractError> {
-        if let Self::ControlReplayedWithOutcome { operation_id, progress, outcome, .. } = self {
+        if let Self::ControlReplayedWithOutcome {
+            operation_id,
+            progress,
+            outcome,
+            ..
+        } = self
+        {
             validate_outcome_replay(operation_id, *progress, outcome)?;
         }
         let mut encoder = CanonicalEncoder::new();
@@ -651,6 +747,10 @@ impl CanonicalDecode for IpcResponse {
                 active_manifest_digest: decoder.digest()?,
                 candidate_manifest_digest: decoder.digest()?,
                 approval_digest: decoder.digest()?,
+            }),
+            13 => Ok(Self::NotificationOutbox {
+                request_id: decoder.u64()?,
+                page: NotificationOutboxPage::decode_canonical(decoder)?,
             }),
             2 => Ok(Self::LiveStatus(LiveDaemonStatus::decode_canonical(
                 decoder,
@@ -693,7 +793,11 @@ impl CanonicalDecode for IpcResponse {
                 let outcome = ControlOutcomeReceipt::decode_canonical(decoder)?;
                 validate_outcome_replay(&operation_id, progress, &outcome)?;
                 Ok(Self::ControlReplayedWithOutcome {
-                    request_id, operation_id, progress, recovered, outcome,
+                    request_id,
+                    operation_id,
+                    progress,
+                    recovered,
+                    outcome,
                 })
             }
             6 => Ok(Self::Cancelled {
@@ -726,7 +830,10 @@ fn validate_outcome_replay(
 ) -> Result<(), ContractError> {
     outcome.validate()?;
     if &outcome.operation_id != operation_id
-        || !matches!(progress, RetainedControlProgress::DispatchStarted | RetainedControlProgress::SubsystemReturned)
+        || !matches!(
+            progress,
+            RetainedControlProgress::DispatchStarted | RetainedControlProgress::SubsystemReturned
+        )
     {
         return Err(ContractError::InvalidIdentifier);
     }

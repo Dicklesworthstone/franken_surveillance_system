@@ -15,9 +15,9 @@
 //! - Automatic offline direct read-only fallback (`DeploymentClient::connect_or_direct`) with
 //!   explicit `ERR-DAEMON-OFFLINE-001` refusal guidance for live-only mutations.
 
+mod camera_health;
 /// Cooperative request cancellation tokens backed by atomics and detached Asupersync `Cx`.
 pub mod cancel;
-mod camera_health;
 pub use camera_health::{CameraHealthSnapshot, VisualScreenSnapshot};
 /// Owner-authenticated client and delta subscription iterator.
 pub mod client;
@@ -31,6 +31,8 @@ pub mod deployment;
 pub mod error;
 /// Mutually pinned handshake request and response messages.
 pub mod handshake;
+/// Bounded inert notification review pages from the owning daemon.
+pub mod notification_outbox;
 /// Canonical serde-free request, control, and response messages.
 pub mod protocol;
 /// Owner-only runtime directory/socket security validation and stale-socket recovery.
@@ -50,8 +52,8 @@ pub use client::{DeltaSubscription, DeltaSubscriptionItem, IpcClient, IpcClientC
 pub use control::DAEMON_STOP_TARGET;
 pub use control_outcome::{
     CONTROL_OUTCOME_DIGEST_DOMAIN, ControlOutcomeReceipt, ControlPostcondition,
-    MAX_SNAPSHOT_ROOT_ID_BYTES, ManifestReloadRefusal, SnapshotSourceReceipt,
-    SnapshotUnavailableReason, ScrubObservationVerdict, ProbeUnavailableReason,
+    MAX_SNAPSHOT_ROOT_ID_BYTES, ManifestReloadRefusal, ProbeUnavailableReason,
+    ScrubObservationVerdict, SnapshotSourceReceipt, SnapshotUnavailableReason,
 };
 pub use deployment::{DeploymentChannel, DeploymentClient};
 pub use error::{
@@ -64,6 +66,11 @@ pub use error::{
 pub use handshake::{
     HandshakeAccepted, HandshakeRejected, HandshakeRequest, HandshakeResponse,
     IPC_HANDSHAKE_DIGEST_DOMAIN, MAX_DEPLOYMENT_ID_BYTES, MAX_REASON_BYTES,
+};
+pub use notification_outbox::{
+    MAX_NOTIFICATION_OUTBOX_HISTORY_RECORDS, MAX_NOTIFICATION_OUTBOX_PAGE_ENTRIES,
+    MAX_NOTIFICATION_OUTBOX_TOTAL_ENTRIES, MAX_NOTIFICATION_REVIEW_EVENT_ID_BYTES,
+    NotificationOutboxPage, NotificationReviewEntry, NotificationReviewObservation,
 };
 pub use protocol::{
     BoundedControlOp, ControlOperationState, DeltaEventSummary, IPC_DELTA_SUMMARY_DIGEST_DOMAIN,
