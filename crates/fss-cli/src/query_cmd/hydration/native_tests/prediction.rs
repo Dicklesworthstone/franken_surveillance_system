@@ -2,6 +2,8 @@
 
 use super::*;
 
+mod cross_chunk;
+
 const AVC: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../fss-codec-h264/tests/fixtures/decode/m_b_spatial.h264"

@@ -47,6 +47,19 @@ changed source was checked. These new regressions are unexecuted; there is no ne
 native compilation, runtime, hardware or release qualification claim. The earlier
 141 focused passes below qualify their original bytes only.
 
+Ten additional CLI integration regressions now exercise real AVC/HEVC recordings
+split into independently committed 2+2+1-frame chunks, comparing exact reconstructed
+RGB, JPEG output and decode work with one-chunk replay. They cover complete source
+and hold provenance, full and odd-coordinate shared-chroma privacy masks, crop and
+downscale, deleted/corrupt/retired/retargeted predecessors, final dependency rehash,
+exhausted shared read and response budgets, actual daemon event holds outside the
+event interval, released-hold refusal, and the unchanged MCP translator through the
+real CLI parser and shared hydration executor. Launcher/capability and H1-cursor
+refusals remain on that same path. The fixture publishes real native video adapter
+identities so the ordinary daemon retention closure supplies its predecessor holds.
+These bring the new regression count to twenty-two; all remain unexecuted under
+the compilation boundary above.
+
 ## Native incidents have an explicit operator review path — 2026-12-01
 
 `fss-daemon event-review show|preview|commit` now operates on the native daemon's

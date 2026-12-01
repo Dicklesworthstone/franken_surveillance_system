@@ -194,6 +194,18 @@ both killed by signal 9 in unchanged `fss-core` before the changed sources were 
 These tests remain authored but unexecuted; this change is not native runtime or
 release qualification.
 
+Ten CLI integration regressions additionally exercise real native AVC/HEVC chunk
+publication, event retention and held predecessors outside the output interval,
+exact RGB/JPEG parity with one-chunk replay, full and odd-pixel chroma masking,
+source deletion/corruption/retirement/retargeting, final dependency rehash, shared
+read/output budgets, and the actual MCP translator through the CLI parser and shared
+library. These tests are also authored but unexecuted under the same host limitation.
+
+```sh
+cargo +nightly-2026-08-31 test --locked -p fss-reference --lib retained_source::native
+cargo +nightly-2026-08-31 test --locked -p fss-cli --lib native_tests
+```
+
 ## Verification and remaining scope
 
 The initial implementation authored fifteen focused regressions for real daemon-produced JPEG
