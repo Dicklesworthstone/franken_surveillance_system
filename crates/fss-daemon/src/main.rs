@@ -3,6 +3,7 @@
 //!
 //! Semantic plane: `"authority"`.
 
+mod event_holds_cli;
 mod notification_cli;
 
 use std::env;
@@ -40,6 +41,7 @@ fn main() -> ExitCode {
         "stop" => stop_cmd(&args[1..]),
         "control-history" => control_history_cmd(&args[1..]),
         "notification-outbox" => notification_cli::run(&args[1..]),
+        "event-holds" => event_holds_cli::run(&args[1..]),
         "calibration-basis" => calibration_basis_cmd(&args[1..]),
         other => {
             eprintln!("ERR-DAEMON-MANIFEST-INVALID-001: unknown subcommand `{other}`");
@@ -515,5 +517,5 @@ fn fail_json(json: bool, error_id: &str, message: &str) -> ExitCode {
 }
 
 const fn help_text() -> &'static str {
-    "fss-daemon — Always-on Asupersync-owned multi-camera supervisor\n\nUSAGE:\n  fss-daemon run --manifest <site.json> [--root <deploy>] [--once-ticks <N>] [--tick-ms <N>] [--sensor-health conservative-v1] [--json]\n  fss-daemon status --root <deploy> [--site-id <id>] [--json]\n  fss-daemon camera-health <camera-id> --root <deploy> [--site-id <id>] [--json]\n  fss-daemon retention-forecast <camera-id> --root <deploy> [--site-id <id>] [--json]\n  fss-daemon stop --root <deploy> [--site-id <id>] [--json]\n  fss-daemon control-history --root <deploy> --site-id <id> [--json]  (daemon stopped)\n  fss-daemon notification-outbox --root <deploy> --site-id <id> [--max-entries <1..256>] [--json]  (daemon stopped; review only)\n  fss-daemon notification-outbox --live --root <deploy> [--site-id <id>] [--max-entries <1..256>] [--json]\n    [--after-event-id <id> --head-sequence <N> --head-root <sha256:digest>]  (same retained inventory; review only)\n  fss-daemon calibration-basis --manifest <site.json> [--json]\n  fss-daemon version\n  fss-daemon help"
+    "fss-daemon — Always-on Asupersync-owned multi-camera supervisor\n\nUSAGE:\n  fss-daemon run --manifest <site.json> [--root <deploy>] [--once-ticks <N>] [--tick-ms <N>] [--sensor-health conservative-v1] [--json]\n  fss-daemon status --root <deploy> [--site-id <id>] [--json]\n  fss-daemon camera-health <camera-id> --root <deploy> [--site-id <id>] [--json]\n  fss-daemon retention-forecast <camera-id> --root <deploy> [--site-id <id>] [--json]\n  fss-daemon stop --root <deploy> [--site-id <id>] [--json]\n  fss-daemon control-history --root <deploy> --site-id <id> [--json]  (daemon stopped)\n  fss-daemon notification-outbox --root <deploy> --site-id <id> [--max-entries <1..256>] [--json]  (daemon stopped; review only)\n  fss-daemon notification-outbox --live --root <deploy> [--site-id <id>] [--max-entries <1..256>] [--json]\n    [--after-event-id <id> --head-sequence <N> --head-root <sha256:digest>]  (same retained inventory; review only)\n  fss-daemon event-holds preview --manifest <site.json> [--root <deploy>] --event-id <id> [--json]  (daemon stopped)\n  fss-daemon event-holds release --manifest <site.json> [--root <deploy>] --event-id <id> --approve <sha256:digest> [--json]\n  fss-daemon calibration-basis --manifest <site.json> [--json]\n  fss-daemon version\n  fss-daemon help"
 }

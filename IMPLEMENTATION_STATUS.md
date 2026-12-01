@@ -5,6 +5,28 @@
 **Current change qualification:** each dated section below states its exact verification boundary. Native passes for one component do not qualify other changes, and prior receipts do not qualify new bytes.
 **Release authority:** repository-owned local qualification (`scripts/qualify.sh`) and retained DSR receipts, not hosted CI
 
+## Terminal incident footage holds have an explicit native release path — 2026-11-30
+
+`fss-daemon event-holds preview|release` now exposes complete, explicitly approved
+release of the native recording pins owned by one Resolved or Rejected incident.
+The storage API proves original pin provenance and current canonical generations,
+binds approval to deployment/root/principal/event/head/closure, and atomically commits
+only that incident's active releases. Stale approval, unresolved events, incomplete
+proofs and scope/cancellation failures refuse. Fresh empty closures append no history.
+Other incident/operator holds, repair obligations and catalog references remain intact.
+
+The offline command defers existing footage retirements while opening storage, so
+preview and release delete no source bytes. Ordinary retention maintenance remains
+responsible for any later eligible reclamation. Canonical receipts survive projection
+or postcommit cleanup failure, with explicit recovery-required output. Native pin
+creation also refuses hold-ID collisions instead of overwriting unrelated protection.
+See `docs/DAEMON_EVENT_HOLD_RELEASE.md` for commands and result semantics.
+
+Real-storage and CLI regressions are authored and source/API review is complete.
+Native execution remains unverified on the current host, which killed bounded core
+compilation attempts and lost its Rust tool cache. Earlier component passes do not
+qualify these new paths; no release or reclamation claim is inferred from source review.
+
 ## Damaged incidents no longer starve notification recovery — 2026-11-30
 
 Bounded notification discovery now distinguishes a refused incident from a failed

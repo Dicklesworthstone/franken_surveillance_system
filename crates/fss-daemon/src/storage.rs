@@ -63,6 +63,7 @@ use retention::{
 pub use crate::storage_types::{
     MaintenanceTickReport, StorageCommitReceipt, StorageHeadSnapshot, StorageShutdownSummary,
 };
+pub use retention::{EventHoldReleaseEntry, EventHoldReleasePreview, EventHoldReleaseReport};
 
 /// Authority-plane storage engine owning v2 packs, segmented Merkle epochs, MVCC projections,
 /// group-commit coalescing, hold-safe ring compaction, and incremental scrubbing.
@@ -106,6 +107,36 @@ impl StorageEngine {
     pub fn open(
         manifest: &SiteManifest,
         root_override: Option<&Path>,
+    ) -> Result<Self, DaemonError> {
+        Self::open_with_retirement_recovery(manifest, root_override, true)
+    }
+
+    /// Exclusively opens an existing deployment for terminal incident hold management.
+    ///
+    /// Canonical verification and projection recovery still run, but previously committed
+    /// footage retirements are deferred. A preview or approved hold release therefore cannot
+    /// retire unrelated source bytes as a side effect of opening storage. Normal daemon open
+    /// and authorized retention maintenance retain their existing retirement recovery path.
+    pub fn open_for_event_hold_management(
+        manifest: &SiteManifest,
+        root_override: Option<&Path>,
+    ) -> Result<Self, DaemonError> {
+        let root = root_override.unwrap_or(&manifest.deployment_root);
+        let layout = fs::symlink_metadata(root.join(DEPLOYMENT_LAYOUT_FILENAME))
+            .map_err(|error| DaemonError::io("event_hold_existing_layout", error))?;
+        if !layout.file_type().is_file() || layout.file_type().is_symlink() {
+            return Err(DaemonError::InvalidConfig {
+                detail: "event hold management requires an existing regular deployment LAYOUT"
+                    .to_owned(),
+            });
+        }
+        Self::open_with_retirement_recovery(manifest, root_override, false)
+    }
+
+    fn open_with_retirement_recovery(
+        manifest: &SiteManifest,
+        root_override: Option<&Path>,
+        resume_retirements: bool,
     ) -> Result<Self, DaemonError> {
         let mut retention_config = RetentionRingConfig::new(
             manifest.retain_hot_ns,
@@ -272,8 +303,10 @@ impl StorageEngine {
         };
         engine.refresh_retention_pins()?;
         engine.refresh_catalog_reference_pins()?;
-        engine.resume_committed_retention_intents()?;
-        engine.resume_pending_retention_deletions()?;
+        if resume_retirements {
+            engine.resume_committed_retention_intents()?;
+            engine.resume_pending_retention_deletions()?;
+        }
         let current = engine.retention_plan_candidates()?;
         engine.assess_retention_pressure(&current);
         Ok(engine)

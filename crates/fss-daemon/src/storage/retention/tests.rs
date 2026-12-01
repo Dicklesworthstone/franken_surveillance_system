@@ -4,9 +4,13 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use fss_core::StreamId;
+use fss_core::{
+    EventEvidence, EventId, EventKind, EvidenceClass, EvidenceEdgeRelation, ProbabilityInterval,
+    StreamId,
+};
 use fss_pack::{MediaCodec, PackObjectInput, VirtualRootRecord};
 use fss_reference::ingest::model_pool::FramePixelInput;
+use fss_reference::policy::{ReferencePolicyAction, policy_decision_path};
 
 use super::*;
 use crate::regions::DaemonRegionTree;
@@ -239,6 +243,269 @@ pub(super) fn targets(storage: &StorageEngine) -> Vec<ContentDigest> {
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect()
+}
+
+fn event_pin_subject() -> Result<EventHypothesis, Box<dyn std::error::Error>> {
+    let event_id = EventId::parse("event:pin-identity")?;
+    let evidence = ["power:a", "power:b"]
+        .into_iter()
+        .map(|domain| EventEvidence {
+            digest: ContentDigest::sha256(domain.as_bytes()),
+            class: EvidenceClass::Derived,
+            failure_domain: domain.to_owned(),
+            supports: true,
+            relation: EvidenceEdgeRelation::Supports,
+            capsule_digest: None,
+            identity_digest: None,
+        })
+        .collect::<Vec<_>>();
+    let decision_path = policy_decision_path(
+        &event_id,
+        &evidence,
+        EventState::Corroborated,
+        ReferencePolicyAction::PrepareAlert,
+    );
+    Ok(EventHypothesis {
+        schema: EventHypothesis::SCHEMA.to_owned(),
+        event_id,
+        revision: 1,
+        supersedes: None,
+        state: EventState::Corroborated,
+        kind: EventKind::UnknownPresence,
+        interval: CaptureInterval::point(TimestampNs(10)),
+        uncertainty_reason: None,
+        zone_ids: vec!["driveway".to_owned()],
+        track_ids: Vec::new(),
+        probability: ProbabilityInterval::new(0.0, 1.0)?,
+        evidence,
+        model_receipts: Vec::new(),
+        decision_path,
+    })
+}
+
+fn event_pin_successor(prior: &EventHypothesis) -> EventHypothesis {
+    let mut next = prior.clone();
+    next.revision += 1;
+    next.supersedes = Some(prior.revision_digest());
+    next.evidence[0].digest = ContentDigest::sha256(&next.revision.to_be_bytes());
+    next.decision_path = policy_decision_path(
+        &next.event_id,
+        &next.evidence,
+        next.state,
+        ReferencePolicyAction::PrepareAlert,
+    );
+    next
+}
+
+fn commit_pin_fixture_hold(
+    storage: &mut StorageEngine,
+    regions: &DaemonRegionTree,
+    hold_id: &str,
+    scope: &str,
+    target: ContentDigest,
+    active: bool,
+) -> Result<(), DaemonError> {
+    let (object, delta) = storage.hold_delta(
+        hold_id.to_owned(),
+        scope.to_owned(),
+        target,
+        active,
+        TimestampNs(10),
+    )?;
+    let object_id = delta.object_id.clone();
+    let generation = delta.new_generation;
+    storage.combiner.submit_with_authority(
+        regions.storage_ledger_cx(),
+        regions.region_tree(),
+        CommitProposal {
+            request_digest: delta.payload_digest,
+            sensor_scope: "retention:event-pin-fixture".to_owned(),
+            objects: vec![object],
+            deltas: vec![delta],
+            batch_id_prefix: "event-pin-fixture".to_owned(),
+        },
+    )?;
+    storage.record_object_generation(object_id, generation)?;
+    storage.refresh_retention_pins()?;
+    Ok(())
+}
+
+#[test]
+fn event_pin_collision_never_reassigns_active_or_inactive_foreign_protection() -> TestResult {
+    for active in [true, false] {
+        for collision in ["operator", "other-event", "other-target"] {
+            let dir = TestDirectory::new()?;
+            let config = manifest()?;
+            let regions = DaemonRegionTree::initialize(
+                &config,
+                "principal:retention-test",
+                TimestampNs(0),
+            )?;
+            let mut storage = StorageEngine::open(&config, Some(&dir.0))?;
+            ingest_number(&mut storage, &regions, 1)?;
+            ingest_number(&mut storage, &regions, 2)?;
+            let (source_id, source) = storage
+                .candidate_roots
+                .iter()
+                .find(|(_, root)| root.capture_interval.latest == TimestampNs(10))
+                .map(|(id, root)| (id.clone(), root.media_digest))
+                .ok_or("missing event source")?;
+            let other = storage
+                .candidate_roots
+                .values()
+                .find(|root| root.capture_interval.latest == TimestampNs(11))
+                .ok_or("missing unrelated source")?
+                .media_digest;
+            assert_ne!(source, other);
+            let event = event_pin_subject()?;
+            let scope = format!("{EVENT_HOLD_SCOPE}{}", event.event_id.as_str());
+            let key = ContentDigest::sha256(
+                format!("{}\0{}", event.event_id.as_str(), source.to_text()).as_bytes(),
+            );
+            let hold_id = format!("hold:event-gop:{}", key.to_text());
+            match collision {
+                "operator" => {
+                    assert!(storage.set_candidate_hold(
+                        &source_id,
+                        hold_id.clone(),
+                        active,
+                        regions.storage_ledger_cx(),
+                        regions.region_tree(),
+                    )?);
+                }
+                "other-event" => commit_pin_fixture_hold(
+                    &mut storage,
+                    &regions,
+                    &hold_id,
+                    "daemon:event:event:unrelated",
+                    source,
+                    active,
+                )?,
+                _ => commit_pin_fixture_hold(
+                    &mut storage,
+                    &regions,
+                    &hold_id,
+                    &scope,
+                    other,
+                    active,
+                )?,
+            }
+            let before = storage.projection.try_snapshot_latest()?;
+            let previous = before
+                .get_hold(&hold_id)
+                .ok_or("missing preexisting hold")?
+                .clone();
+            let refused = storage.commit_event_hypothesis(
+                &event,
+                vec![SensorId::parse("sensor:retention")?],
+                regions.storage_ledger_cx(),
+                regions.region_tree(),
+            );
+            assert!(matches!(
+                refused,
+                Err(DaemonError::InvalidConfig { ref detail })
+                    if detail == "event evidence hold identity belongs to another target or scope"
+            ));
+            let after = storage.projection.try_snapshot_latest()?;
+            assert_eq!(after.anchor(), before.anchor());
+            assert_eq!(after.get_hold(&hold_id), Some(&previous));
+            assert!(after.get_event(&event.event_id).is_none());
+            assert!(storage.pack_store.read_verified(&source).is_ok());
+            assert!(storage.pack_store.read_verified(&other).is_ok());
+            storage.shutdown_and_flush()?;
+
+            let reopened = StorageEngine::open(&config, Some(&dir.0))?;
+            let retained = reopened.projection.try_snapshot_latest()?;
+            assert_eq!(retained.anchor(), before.anchor());
+            assert_eq!(retained.get_hold(&hold_id), Some(&previous));
+            assert!(retained.get_event(&event.event_id).is_none());
+            reopened.shutdown_and_flush()?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn matching_native_pin_repeats_and_reactivates_without_changing_identity() -> TestResult {
+    let dir = TestDirectory::new()?;
+    let config = manifest()?;
+    let regions =
+        DaemonRegionTree::initialize(&config, "principal:retention-test", TimestampNs(0))?;
+    let mut storage = StorageEngine::open(&config, Some(&dir.0))?;
+    ingest(&mut storage, &regions)?;
+    let first = event_pin_subject()?;
+    let sensor = SensorId::parse("sensor:retention")?;
+    let first_receipt = storage.commit_event_hypothesis(
+        &first,
+        vec![sensor.clone()],
+        regions.storage_ledger_cx(),
+        regions.region_tree(),
+    )?;
+    let initial = storage.projection.try_snapshot_latest()?;
+    let held = initial
+        .holds()
+        .next()
+        .ok_or("missing native event pin")?
+        .clone();
+    assert!(held.active);
+    let replay = storage.commit_event_hypothesis(
+        &first,
+        vec![sensor.clone()],
+        regions.storage_ledger_cx(),
+        regions.region_tree(),
+    )?;
+    assert_eq!(replay.commit_sequence, first_receipt.commit_sequence);
+    assert_eq!(storage.projection.head_anchor(), initial.anchor());
+    let second = event_pin_successor(&first);
+    storage.commit_event_hypothesis(
+        &second,
+        vec![sensor.clone()],
+        regions.storage_ledger_cx(),
+        regions.region_tree(),
+    )?;
+    assert_eq!(
+        storage
+            .projection
+            .try_snapshot_latest()?
+            .get_hold(&held.hold_id),
+        Some(&held)
+    );
+
+    // Model an explicitly released native row through the real canonical hold publisher.
+    commit_pin_fixture_hold(
+        &mut storage,
+        &regions,
+        &held.hold_id,
+        &held.scope,
+        held.target_digest,
+        false,
+    )?;
+    assert!(
+        !storage
+            .projection
+            .try_snapshot_latest()?
+            .get_hold(&held.hold_id)
+            .ok_or("missing released native pin")?
+            .active
+    );
+    let third = event_pin_successor(&second);
+    let receipt = storage.commit_event_hypothesis(
+        &third,
+        vec![sensor],
+        regions.storage_ledger_cx(),
+        regions.region_tree(),
+    )?;
+    let final_snapshot = storage.projection.try_snapshot_latest()?;
+    let reactivated = final_snapshot
+        .get_hold(&held.hold_id)
+        .ok_or("missing reactivated pin")?;
+    assert!(reactivated.active);
+    assert_eq!(reactivated.scope, held.scope);
+    assert_eq!(reactivated.target_digest, held.target_digest);
+    assert_eq!(reactivated.committed_sequence, receipt.commit_sequence);
+    assert_eq!(final_snapshot.holds().count(), 1);
+    storage.shutdown_and_flush()?;
+    Ok(())
 }
 
 #[test]

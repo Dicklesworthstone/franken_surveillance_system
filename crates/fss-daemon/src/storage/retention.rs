@@ -1,12 +1,14 @@
 #![forbid(unsafe_code)]
 //! Rebuildable media retention, durable pins, and canonical retirement before pack reclaim.
 
+mod event_release;
 mod recovery;
 #[cfg(test)]
 mod tests;
 
 use recovery::{PENDING_RETIREMENT_BLOCKER, RETENTION_INTENT_PREFIX, UNPROVEN_RETIREMENT_BLOCKER};
 pub(super) use recovery::{RetentionIntent, recover_retention_intents};
+pub use event_release::{EventHoldReleaseEntry, EventHoldReleasePreview, EventHoldReleaseReport};
 
 use std::collections::BTreeSet;
 
@@ -446,10 +448,18 @@ impl StorageEngine {
                 format!("{}\0{}", event.event_id.as_str(), target.to_text()).as_bytes(),
             );
             let hold_id = format!("hold:event-gop:{}", key.to_text());
-            if snapshot.get_hold(&hold_id).is_some_and(|hold| {
-                hold.active && hold.target_digest == target && hold.scope == scope
-            }) {
-                continue;
+            if let Some(hold) = snapshot.get_hold(&hold_id) {
+                // A released hold still owns its identity. Never redirect an operator or
+                // another event's protection into this event's automatically managed pin.
+                if hold.target_digest != target || hold.scope != scope {
+                    return Err(DaemonError::InvalidConfig {
+                        detail: "event evidence hold identity belongs to another target or scope"
+                            .to_owned(),
+                    });
+                }
+                if hold.active {
+                    continue;
+                }
             }
             let (object, delta) =
                 self.hold_delta(hold_id, scope.clone(), target, true, event.interval.latest)?;
