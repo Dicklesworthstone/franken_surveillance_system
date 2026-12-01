@@ -278,9 +278,15 @@ fn deletion_of_an_embedded_frame_blocks_cold_verification_and_transfer_before_st
             log.append_batch(&[(deleted, reason)])?;
             drop(log);
 
+            let pin = record.record_digest();
+            if !delete_at_destination {
+                assert!(matches!(
+                    PackStore::inspect_replica_offline(&a.0, "recording", Some(pin), 4, LIMIT, || Ok(())),
+                    Err(PackError::EvidenceDeleted { digest, reason_digest }) if digest == deleted && reason_digest == reason
+                ));
+            }
             let source = a.open()?;
             let dest = b.open()?;
-            let pin = record.record_digest();
             if !delete_at_destination {
                 assert!(matches!(
                     source.verify_replica_root("recording", pin, 4, LIMIT, || Ok(())),

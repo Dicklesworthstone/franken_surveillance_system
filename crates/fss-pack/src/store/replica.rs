@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 //! Verified, bounded transfer of immutable pack roots between operator-selected local stores.
 
+mod offline;
+
 use std::collections::BTreeSet;
 use std::sync::TryLockError;
 
@@ -132,8 +134,31 @@ impl PackStore {
     }
 }
 
+/// Both the open writer's index and an offline catalog must validate deletion before bytes
+/// reach the shared manifest and media-member traversal.
+trait ReplicaSource {
+    fn read_object(
+        &self, digest: ContentDigest, budget: &PackReadBudget,
+    ) -> Result<(PackLocation, Vec<u8>), PackError>;
+
+    fn deletion(&self, digest: ContentDigest) -> Result<Option<ContentDigest>, PackError>;
+}
+
+impl ReplicaSource for PackStore {
+    fn read_object(
+        &self, digest: ContentDigest, budget: &PackReadBudget,
+    ) -> Result<(PackLocation, Vec<u8>), PackError> {
+        let location = self.lookup(&digest)?.ok_or(PackError::MissingObject(digest))?;
+        Ok((location, self.read_verified_with_budget(&digest, budget)?))
+    }
+
+    fn deletion(&self, digest: ContentDigest) -> Result<Option<ContentDigest>, PackError> {
+        self.object_tombstone(&digest)
+    }
+}
+
 fn walk(
-    store: &PackStore, destination: Option<&PackStore>, record: &VirtualRootRecord,
+    store: &dyn ReplicaSource, destination: Option<&dyn ReplicaSource>, record: &VirtualRootRecord,
     max_objects: usize, budget: &PackReadBudget, check: &mut impl FnMut() -> Result<(), PackError>,
     mut stage: impl FnMut(ContentDigest, PackLocation, &[u8]) -> Result<(), PackError>,
 ) -> Result<PackReplicaReceipt, PackError> {
@@ -152,7 +177,7 @@ fn walk(
 }
 
 struct Traversal<'a> {
-    store: &'a PackStore, destination: Option<&'a PackStore>, record: &'a VirtualRootRecord,
+    store: &'a dyn ReplicaSource, destination: Option<&'a dyn ReplicaSource>, record: &'a VirtualRootRecord,
     max_objects: usize, budget: &'a PackReadBudget,
     done: BTreeSet<ContentDigest>, active: BTreeSet<ContentDigest>, payload_bytes: u64,
 }
@@ -167,12 +192,15 @@ impl Traversal<'_> {
             return Err(invalid("replica manifest depth exceeds limit"));
         }
         if self.done.contains(&digest) { return Ok(()); }
-        if self.done.len() + self.active.len() >= self.max_objects || !self.active.insert(digest) {
-            return Err(invalid("replica exceeds object budget or contains a cycle"));
+        if self.active.contains(&digest) {
+            return Err(invalid("replica contains a manifest cycle"));
         }
+        if self.done.len() + self.active.len() >= self.max_objects {
+            return Err(PackError::InvalidConfig { detail: "replica closure exceeds object limit".to_owned() });
+        }
+        self.active.insert(digest);
         check()?;
-        let location = self.store.lookup(&digest)?.ok_or(PackError::MissingObject(digest))?;
-        let bytes = self.store.read_verified_with_budget(&digest, self.budget)?;
+        let (location, bytes) = self.store.read_object(digest, self.budget)?;
         let frames = self.verify_media_members(location, &bytes, check)?;
         let children = self.children(digest, location, &bytes, depth == 0, frames)?;
         for child in children {
@@ -205,7 +233,7 @@ impl Traversal<'_> {
             check()?;
             let digest = chunk.frame_entry(index)?.digest;
             for owner in std::iter::once(self.store).chain(self.destination) {
-                if let Some(reason_digest) = owner.object_tombstone(&digest)? {
+                if let Some(reason_digest) = owner.deletion(digest)? {
                     return Err(PackError::EvidenceDeleted { digest, reason_digest });
                 }
             }

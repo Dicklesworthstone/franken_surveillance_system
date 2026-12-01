@@ -48,6 +48,9 @@ fn independently_saved_pin_still_verifies_after_source_is_removed() -> Result<()
         PackObjectInput::new(PACK_KIND_RAW_PAYLOAD, 0, data),
         PackObjectInput::new(PACK_KIND_OBJECT_MANIFEST, 0, &body),
     ], root.clone())?;
+    let locked = run("pin-root", &original, &[])?;
+    assert!(!locked.status.success());
+    assert!(std::str::from_utf8(&locked.stdout)?.contains("ERR-PACK-STORE-LOCKED-001"));
     drop(store);
 
     let pin_result = run("pin-root", &original, &[])?;
@@ -61,6 +64,7 @@ fn independently_saved_pin_still_verifies_after_source_is_removed() -> Result<()
     let store = PackStore::open(&original, PackConfig::default())?;
     let mirror = PackStore::open(&destination, PackConfig::default())?;
     store.replicate_root_to(&mirror, "test-root", root.record_digest(), 2, 65536, || Ok(()))?;
+    mirror.seal_active_pack()?;
     drop(mirror);
     drop(store);
     fs::remove_dir_all(&original)?;
@@ -74,7 +78,46 @@ fn independently_saved_pin_still_verifies_after_source_is_removed() -> Result<()
     assert!(!run("verify-replica", &destination, &[])?.status.success());
     assert!(!run("verify-replica", &destination, &["--expected-record", &leaf.to_text()])?.status.success());
     assert!(!run("verify-replica", &destination, &["--expected-record", pin, "--max-objects", "1"])?.status.success());
+    // A cold inspection must never repair a torn catalog or discard a deletion record.
+    // Both verbs must leave every stored byte and directory entry unchanged.
+    let roots = destination.join("objects/roots");
+    for name in ["catalog.fssr", "object-tombstones.fssr"] {
+        let file = roots.join(name);
+        let intact = fs::read(&file)?;
+        let mut torn = intact.clone();
+        torn.extend_from_slice(&[0xca, 0xfe]);
+        fs::write(&file, &torn)?;
+        let before = contents(&destination)?;
+        for (verb, opts) in [("pin-root", &[][..]), ("verify-replica", &args[..])] {
+            assert!(!run(verb, &destination, opts)?.status.success());
+            assert_eq!(contents(&destination)?, before);
+        }
+        fs::remove_file(&file)?;
+        assert!(!run("verify-replica", &destination, &args)?.status.success());
+        assert!(!file.exists());
+        fs::write(file, intact)?;
+    }
+    let before = contents(&destination)?;
+    assert!(run("verify-replica", &destination, &args)?.status.success());
+    assert_eq!(contents(&destination)?, before);
+    let budget = run("pin-root", &destination, &["--max-read-bytes", "1"])?;
+    assert!(!budget.status.success());
+    assert!(std::str::from_utf8(&budget.stdout)?.contains("byte allowance"));
     assert!(!run("verify-replica", &original, &args)?.status.success());
     assert!(!original.exists());
     Ok(())
+}
+
+fn contents(root: &Path) -> std::io::Result<std::collections::BTreeMap<PathBuf, Vec<u8>>> {
+    let mut out = std::collections::BTreeMap::new();
+    for child in fs::read_dir(root)? {
+        let path = child?.path();
+        if path.is_dir() {
+            out.insert(path.clone(), Vec::new());
+            out.extend(contents(&path)?);
+        } else {
+            out.insert(path.clone(), fs::read(path)?);
+        }
+    }
+    Ok(out)
 }

@@ -8,7 +8,7 @@ use super::{PACK_ARCHIVE_CLI_SCHEMA, err_json, object, parse_digest, string};
 use crate::{ArgToken, ExitIdentity, RequestControl};
 use fss_core::{ContentDigest, DigestAlgorithm};
 use fss_object::independent_reconstruct::{MAX_RECONSTRUCT_NODES, MAX_RECONSTRUCT_TOTAL_BYTES};
-use fss_pack::{PackConfig, PackError, PackStore};
+use fss_pack::{PackError, PackStore};
 
 type Response = (String, ExitIdentity);
 type Result<T> = std::result::Result<T, Response>;
@@ -74,36 +74,28 @@ fn storage_failure(error: PackError) -> Response {
         PackError::Cancelled => ("ERR-CLI-READ-CANCELLED-001", "replica inspection cancelled"),
         PackError::StoreLocked => ("ERR-PACK-STORE-LOCKED-001", "an offline pack store is required"),
         PackError::EvidenceDeleted { .. } => ("ERR-EVIDENCE-DELETED-001", "selected evidence was deleted"),
-        _ => ("ERR-PACK-ARCHIVE-001", "unable to verify the selected live root and its contents within the supplied bounds"),
+        PackError::RootNotFound(_) => ("ERR-PACK-ARCHIVE-001", "root identifier absent from the verified catalog"),
+        PackError::RootNotLive(_) => ("ERR-PACK-ARCHIVE-001", "catalog descriptor is retired"),
+        PackError::MissingObject(_) => ("ERR-PACK-ARCHIVE-001", "reachable object is missing from the offline copy"),
+        PackError::ReadLimitExceeded { .. } => ("ERR-PACK-ARCHIVE-001", "catalog, inventory, or record reads exceed the supplied byte allowance"),
+        PackError::InvalidConfig { .. } => ("ERR-PACK-ARCHIVE-001", "replica inspection exceeds the selected object limit or allowed profile"),
+        PackError::DigestMismatch { .. } => ("ERR-PACK-ARCHIVE-001", "root pin or reachable content digest mismatch"),
+        PackError::CorruptCatalog { .. } => ("ERR-PACK-ARCHIVE-001", "catalog or deletion history is incomplete or corrupt"),
+        PackError::CorruptPack { .. } | PackError::CrcMismatch { .. } | PackError::InvalidMediaChunk { .. } =>
+            ("ERR-PACK-ARCHIVE-001", "pack or media record integrity check failed"),
+        PackError::InvalidRootRecord { .. } => ("ERR-PACK-ARCHIVE-001", "unsupported or inconsistent pack layout or root closure"),
+        PackError::Io { kind: std::io::ErrorKind::NotFound, .. } =>
+            ("ERR-PACK-ARCHIVE-001", "required store file or deletion history is missing"),
+        _ => ("ERR-PACK-ARCHIVE-001", "offline source could not be verified"),
     };
     err_json(id, reason, ExitIdentity::RUNTIME_FAILURE)
 }
 
-fn existing_pack_store(root: &Path) -> bool {
-    root.symlink_metadata().is_ok_and(|m| m.is_dir())
-        && ["objects", "objects/packs", "objects/index", "objects/roots"].iter()
-            .all(|name| root.join(name).symlink_metadata().is_ok_and(|m| m.is_dir()))
-        && ["LOCK", "objects/roots/catalog.fssr"].iter()
-            .all(|name| root.join(name).symlink_metadata().is_ok_and(|m| m.is_file()))
-}
-
 fn inspect(verb: &str, args: &[ArgToken], control: &RequestControl<'_>) -> Result<Response> {
     let options = parse(verb, args)?;
-    // Native open can recover an interrupted store. Never initialize a missing one here.
-    if !existing_pack_store(options.root) {
-        return Err(err_json("ERR-PACK-ARCHIVE-001", "an existing offline pack store is required", ExitIdentity::RUNTIME_FAILURE));
-    }
     let check = || if control.is_cancelled() { Err(PackError::Cancelled) } else { Ok(()) };
-    check().map_err(storage_failure)?;
-    let store = PackStore::open(options.root, PackConfig::default()).map_err(storage_failure)?;
-    let expected = match options.expected {
-        Some(pin) => pin,
-        None => store.inspect_live_root(options.root_id, |record| Ok::<_, PackError>(record.record_digest()))
-            .map_err(storage_failure)?
-            .ok_or_else(|| storage_failure(PackError::RootNotLive(options.root_id.to_owned())))?,
-    };
-    let receipt = store.verify_replica_root(
-        options.root_id, expected, options.max_objects, options.max_bytes, check,
+    let receipt = PackStore::inspect_replica_offline(
+        options.root, options.root_id, options.expected, options.max_objects, options.max_bytes, check,
     ).map_err(storage_failure)?;
     Ok((object(&[
         ("schema", string(PACK_ARCHIVE_CLI_SCHEMA)),
