@@ -31,10 +31,10 @@ use fss_reference::ingest::rtpdump::recovery::{
 };
 use fss_reference::{ADP_REPLAY_ROW_ID, ReferenceDeployment, ReplayCx};
 
-#[path = "fss-file/rtp_fragments.rs"]
-mod rtp_fragments;
 #[path = "fss-file/pgm_stream.rs"]
 mod pgm_stream;
+#[path = "fss-file/rtp_fragments.rs"]
+mod rtp_fragments;
 
 #[path = "fss-decode-rtp/continuity.rs"]
 mod continuity;
@@ -55,7 +55,7 @@ const HELP: &str = "fss-decode-rtp <inspect|continuity|decode|receipts|verify-re
     Both preserve the authority and effect journals and require an established deployment.\n\
   continuity: measure transport windows from a completed retained AVC import.\n\
     [--window-packets 2..65536] [--reorder-tolerance 0..127] [--max-jitter-ns N]\n\
-    [--window-offset N] shows 32 windows per page. Totals cover all judged windows.\n\
+    [--window-offset N] [--generation-offset N] page windows and generations independently (32 each). Totals cover the recording.\n\
     [--from-offset-ns FIRST --through-offset-ns LAST] asks about the entire inclusive interval.\n\
     The query covers all windows, independently of the displayed page.\n\
     Times are recorder offsets; verified windows do not establish live coverage or absence.\n\
@@ -154,14 +154,22 @@ fn parse(args: &[OsString]) -> ParseResult<Option<Options>> {
     if args.is_empty() || (args.len() == 1 && matches!(args[0].to_str(), Some("--help" | "-h"))) {
         return Ok(None);
     }
-    if args.len() == 2 && args[0] == "continuity" && matches!(args[1].to_str(), Some("-h" | "--help")) {
+    if args.len() == 2
+        && args[0] == "continuity"
+        && matches!(args[1].to_str(), Some("-h" | "--help"))
+    {
         return Ok(None);
     }
     let mut mode = match args[0].to_str() {
         Some("inspect") => Mode::Inspect,
         Some("continuity") => Mode::Continuity(continuity::Settings::default()),
         Some("decode") => Mode::Decode,
-        _ => return Err((ERR_CLI_UNKNOWN_COMMAND, "expected inspect, continuity or decode")),
+        _ => {
+            return Err((
+                ERR_CLI_UNKNOWN_COMMAND,
+                "expected inspect, continuity or decode",
+            ));
+        }
     };
     let common = [
         "--root",
@@ -365,7 +373,9 @@ fn run_with<W: Write>(
         generation: 1,
     })?;
     let cx = match options.mode {
-        Mode::Inspect | Mode::Continuity(_) => ReplayCx::from_context_authority_read_only(&authority, &root)?,
+        Mode::Inspect | Mode::Continuity(_) => {
+            ReplayCx::from_context_authority_read_only(&authority, &root)?
+        }
         Mode::Decode => ReplayCx::from_context_authority(&authority, &root)?,
     };
     let result = execute(&options, &root, &cx, out);
@@ -458,8 +468,12 @@ fn execute(
     match options.mode {
         Mode::Continuity(settings) => return continuity::run(options, settings, cx, out),
         Mode::Inspect => {
-            let retained =
-                inspect_existing_rtp_import(&options.site, options.source_root, options.policy, cx)?;
+            let retained = inspect_existing_rtp_import(
+                &options.site,
+                options.source_root,
+                options.policy,
+                cx,
+            )?;
             write_import_summary(options.mode, &retained, cx, out)?;
             rtp_fragments::write_report(retained.report(), options.fragment_offset, out)?;
             return Ok(());

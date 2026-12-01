@@ -104,7 +104,13 @@ fn cold_continuity_reads_retained_original_and_preserves_sequence_gaps() -> Test
     let bytes = dump_planned(&planned);
     let mut dep = ReferenceDeployment::open(&dir, "site:cold-continuity", &cx)?;
     let receipt = publish_rtp_import(
-        prepare_rtp_import(&bytes, scope()?, config_for(7), RtpImportLimits::default(), &cx)?,
+        prepare_rtp_import(
+            &bytes,
+            scope()?,
+            config_for(7),
+            RtpImportLimits::default(),
+            &cx,
+        )?,
         &cx,
         &mut dep,
     )?;
@@ -123,14 +129,19 @@ fn cold_continuity_reads_retained_original_and_preserves_sequence_gaps() -> Test
     assert_eq!(original.source(), bytes);
     assert_eq!(continuity.generations().len(), 1);
     assert!(continuity.generations()[0].first_picture.is_some());
-    let gap = continuity.windows().iter()
+    let gap = continuity
+        .windows()
+        .iter()
         .find(|w| (w.start_seq..=w.end_seq).contains(&(65_534 + 46)))
         .ok_or("lost packet has no window")?;
     assert_eq!(gap.outcome.as_str(), "degraded");
     assert_eq!(gap.missing_positions, 1);
-    assert!(continuity.windows().iter().any(|w| {
-        w.start_seq > gap.end_seq && w.outcome.as_str() == "verified"
-    }));
+    assert!(
+        continuity
+            .windows()
+            .iter()
+            .any(|w| { w.start_seq > gap.end_seq && w.outcome.as_str() == "verified" })
+    );
     assert_eq!(dep.current_anchor(), &anchor);
     Ok(())
 }

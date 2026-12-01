@@ -22,12 +22,36 @@ fn continuity_measures_cold_source_loss_and_preserves_totals_across_pages() -> T
     assert!(first.contains("first_picture=verified"));
     assert!(first.contains("outcome=degraded"));
     assert!(first.contains("packet_loss"));
-    assert_eq!(first.lines().filter(|l| l.starts_with("window=")).count(), 32);
+    assert_eq!(
+        first.lines().filter(|l| l.starts_with("window=")).count(),
+        32
+    );
     assert!(!first.contains("window=32 "));
+    let without_generations = success(
+        command("continuity", &root, &imported)
+            .args(["--window-packets", "2", "--generation-offset", "1"])
+            .output()?,
+    )?;
+    assert_eq!(field(&without_generations, "generations")?, "1");
+    assert!(
+        !without_generations
+            .lines()
+            .any(|line| line.starts_with("generation="))
+    );
+    assert!(without_generations.contains("window=0 "));
+    assert_eq!(
+        field(&without_generations, "window_missing_positions")?,
+        "1"
+    );
     let second = success(page("32")?)?;
     assert!(second.contains("window=32 "));
     assert!(!second.contains("window=31 "));
-    for key in ["windows", "verified_windows", "degraded_windows", "window_missing_positions"] {
+    for key in [
+        "windows",
+        "verified_windows",
+        "degraded_windows",
+        "window_missing_positions",
+    ] {
         assert_eq!(field(&first, key)?, field(&second, key)?);
     }
     for report in [&first, &second] {
@@ -56,7 +80,9 @@ fn continuity_preserves_a_bad_tail_and_refuses_insufficient_custody_budget() -> 
         ["--reorder-tolerance", "128"],
         ["--output", "unrequested"],
     ] {
-        let refused = command("continuity", &root, &imported).args(args).output()?;
+        let refused = command("continuity", &root, &imported)
+            .args(args)
+            .output()?;
         assert!(!refused.status.success());
         assert!(!text(&refused).contains("verified_windows="));
     }
@@ -74,8 +100,10 @@ fn continuity_interval_accounts_for_gaps_outside_the_displayed_page() -> TestRes
     let query = |from: u64, through: u64| {
         command("continuity", &root, &imported)
             .args(["--window-packets", "16", "--window-offset", "999"])
-            .arg("--from-offset-ns").arg(from.to_string())
-            .arg("--through-offset-ns").arg(through.to_string())
+            .arg("--from-offset-ns")
+            .arg(from.to_string())
+            .arg("--through-offset-ns")
+            .arg(through.to_string())
             .output()
     };
     let spanning = success(query(first_ns, last_ns)?)?;
@@ -89,7 +117,10 @@ fn continuity_interval_accounts_for_gaps_outside_the_displayed_page() -> TestRes
     assert_eq!(field(&clean, "absence_certifiable")?, "false");
     for (from, through) in [(0, first_ns - 1), (last_ns + 1, last_ns + 1)] {
         let outside = success(query(from, through)?)?;
-        assert_eq!(field(&outside, "query_transport")?, "outside_verified_coverage");
+        assert_eq!(
+            field(&outside, "query_transport")?,
+            "outside_verified_coverage"
+        );
     }
     assert!(!query(last_ns, first_ns)?.status.success());
     let missing = command("continuity", &root, &imported)
@@ -163,5 +194,46 @@ fn inspections_refuse_an_empty_directory_without_initializing_it() -> TestResult
         assert!(!result.status.success());
         assert!(std::fs::read_dir(&root)?.next().is_none());
     }
+    Ok(())
+}
+
+#[test]
+fn multiple_source_restarts_have_independent_generation_pages() -> TestResult {
+    use super::rtpdump_support::Planned;
+    let base = directory("continuity-restarts")?;
+    let mut packets = Vec::new();
+    for epoch in 0..33_u32 {
+        for sequence in 1..=4_u16 {
+            packets.push(Planned {
+                seq: sequence,
+                timestamp: epoch * 3600,
+                ssrc: 7 + epoch,
+                offset_ms: epoch * 40 + u32::from(sequence),
+                marker: false,
+                payload: vec![0x09, 0xf0],
+                vcl: false,
+            });
+        }
+    }
+    let (root, imported) = import_bytes(&base, &dump_planned(&packets))?;
+    let first = success(command("continuity", &root, &imported).output()?)?;
+    assert_eq!(field(&first, "generations")?, "33");
+    assert_eq!(
+        first
+            .lines()
+            .filter(|l| l.starts_with("generation="))
+            .count(),
+        32
+    );
+    assert_eq!(field(&first, "next_generation_offset")?, "32");
+    let final_page = success(
+        command("continuity", &root, &imported)
+            .args(["--generation-offset", "32", "--window-offset", "9999"])
+            .output()?,
+    )?;
+    assert_eq!(field(&final_page, "generations")?, "33");
+    assert!(final_page.lines().any(|l| l.starts_with("generation=33 ")));
+    assert!(!final_page.contains("next_generation_offset="));
+    assert_eq!(field(&first, "windows")?, field(&final_page, "windows")?);
     Ok(())
 }

@@ -5,20 +5,25 @@ use std::io::Write;
 
 use fss_core::{CaptureInterval, TimestampNs};
 
+use fss_reference::ReplayCx;
 use fss_reference::ingest::rtp_continuity::{
     MAX_REORDER_TOLERANCE, MAX_WINDOW_PACKETS, RtpAbsenceAnswer, RtpAbsenceRefusal,
     RtpContinuityPolicy, RtpContinuityReport, RtpWindowOutcome,
 };
-use fss_reference::ingest::rtpdump::{import::ImportEnd, recovery::inspect_existing_rtp_continuity};
-use fss_reference::ReplayCx;
+use fss_reference::ingest::rtpdump::{
+    import::ImportEnd, recovery::inspect_existing_rtp_continuity,
+};
 
-use super::{ERR_CLI_MALFORMED_VALUE, ERR_CLI_MISSING_VALUE, Options, ParseResult, Result, Values, number};
+use super::{
+    ERR_CLI_MALFORMED_VALUE, ERR_CLI_MISSING_VALUE, Options, ParseResult, Result, Values, number,
+};
 
-pub(super) const OPTIONS: [&str; 6] = [
+pub(super) const OPTIONS: [&str; 7] = [
     "--window-packets",
     "--reorder-tolerance",
     "--max-jitter-ns",
     "--window-offset",
+    "--generation-offset",
     "--from-offset-ns",
     "--through-offset-ns",
 ];
@@ -28,6 +33,7 @@ const PAGE: usize = 32;
 pub(super) struct Settings {
     policy: RtpContinuityPolicy,
     offset: usize,
+    generation_offset: usize,
     interval: Option<(u64, u64)>,
 }
 
@@ -39,6 +45,7 @@ impl Settings {
             number(values, "--reorder-tolerance", p.reorder_tolerance_packets)?;
         p.max_jitter_threshold_ns = number(values, "--max-jitter-ns", p.max_jitter_threshold_ns)?;
         self.offset = number(values, "--window-offset", 0)?;
+        self.generation_offset = number(values, "--generation-offset", 0)?;
         if !(2..=MAX_WINDOW_PACKETS).contains(&p.window_packets)
             || p.reorder_tolerance_packets > MAX_REORDER_TOLERANCE
         {
@@ -56,11 +63,19 @@ impl Settings {
                 let from = number(values, "--from-offset-ns", 0_u64)?;
                 let through = number(values, "--through-offset-ns", 0_u64)?;
                 if from > through {
-                    return Err((ERR_CLI_MALFORMED_VALUE, "recorder interval ends before it starts"));
+                    return Err((
+                        ERR_CLI_MALFORMED_VALUE,
+                        "recorder interval ends before it starts",
+                    ));
                 }
                 Some((from, through))
             }
-            _ => return Err((ERR_CLI_MISSING_VALUE, "supply both recorder interval endpoints")),
+            _ => {
+                return Err((
+                    ERR_CLI_MISSING_VALUE,
+                    "supply both recorder interval endpoints",
+                ));
+            }
         };
         Ok(())
     }
@@ -83,7 +98,9 @@ pub(super) fn run(
     writeln!(
         out,
         "operation=retained_rtp_continuity\nsource_root={}\nsource_sha256={}\nsource_records={}\nimport_complete=true\ncontainer_end={end}",
-        retained.root(), source.input_digest(), source.records().len()
+        retained.root(),
+        source.input_digest(),
+        source.records().len()
     )?;
     writeln!(
         out,
@@ -95,7 +112,12 @@ pub(super) fn run(
         p.window_packets, p.reorder_tolerance_packets, p.max_jitter_threshold_ns, p.clock_rate
     )?;
     writeln!(out, "generations={}", continuity.generations().len())?;
-    for generation in continuity.generations() {
+    for generation in continuity
+        .generations()
+        .iter()
+        .skip(settings.generation_offset)
+        .take(PAGE)
+    {
         let cause = generation.cause.map_or("initial", |why| why.as_str());
         write!(
             out,
@@ -118,6 +140,10 @@ pub(super) fn run(
     }
     if let Some((from, through)) = settings.interval {
         write_interval(&continuity, from, through, out)?;
+    }
+    let next_generation = settings.generation_offset.saturating_add(PAGE);
+    if next_generation < continuity.generations().len() {
+        writeln!(out, "next_generation_offset={next_generation}")?;
     }
     let windows = continuity.windows();
     let mut verified = 0;
@@ -169,13 +195,23 @@ fn write_interval(
     through: u64,
     out: &mut impl Write,
 ) -> Result<()> {
-    let interval = CaptureInterval::new(TimestampNs(i128::from(from)), TimestampNs(i128::from(through)))?;
-    writeln!(out, "query_from_offset_ns={from}\nquery_through_offset_ns={through}")?;
+    let interval = CaptureInterval::new(
+        TimestampNs(i128::from(from)),
+        TimestampNs(i128::from(through)),
+    )?;
+    writeln!(
+        out,
+        "query_from_offset_ns={from}\nquery_through_offset_ns={through}"
+    )?;
     // Only the native interval evaluator knows whether *every* intersecting window was in
     // one contiguous, verified generation. Its storage check runs after that condition.
     match report.absence_over(interval) {
         RtpAbsenceAnswer::NotCertified(RtpAbsenceRefusal::GapOverlaps { gaps }) => {
-            writeln!(out, "query_transport=gap_overlap\nquery_gap_windows={}", gaps.len())?;
+            writeln!(
+                out,
+                "query_transport=gap_overlap\nquery_gap_windows={}",
+                gaps.len()
+            )?;
             for (generation, start, end, offsets) in gaps.iter().take(PAGE) {
                 writeln!(
                     out,
@@ -183,13 +219,25 @@ fn write_interval(
                     offsets.earliest.0, offsets.latest.0
                 )?;
             }
-            writeln!(out, "query_omitted_gap_windows={}", gaps.len().saturating_sub(PAGE))?;
+            writeln!(
+                out,
+                "query_omitted_gap_windows={}",
+                gaps.len().saturating_sub(PAGE)
+            )?;
         }
         RtpAbsenceAnswer::NotCertified(RtpAbsenceRefusal::NotVerified { windows }) => {
-            writeln!(out, "query_transport=window_unverified\nquery_unverified_windows={}", windows.len())?;
+            writeln!(
+                out,
+                "query_transport=window_unverified\nquery_unverified_windows={}",
+                windows.len()
+            )?;
         }
         RtpAbsenceAnswer::NotCertified(RtpAbsenceRefusal::GenerationUnverified { generations }) => {
-            writeln!(out, "query_transport=generation_unverified\nquery_unverified_generations={}", generations.len())?;
+            writeln!(
+                out,
+                "query_transport=generation_unverified\nquery_unverified_generations={}",
+                generations.len()
+            )?;
         }
         RtpAbsenceAnswer::NotCertified(RtpAbsenceRefusal::OutsideVerifiedCoverage) => {
             writeln!(out, "query_transport=outside_verified_coverage")?;

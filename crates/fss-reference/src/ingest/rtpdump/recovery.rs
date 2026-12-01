@@ -11,7 +11,8 @@ use super::{
     replay::{ReplayedNal, RtpReplayConfig},
 };
 use crate::ingest::rtp_continuity::{
-    RtpContinuityError, RtpContinuityPolicy, RtpContinuityReport, RtpContinuityScope, judge_recording,
+    RtpContinuityError, RtpContinuityPolicy, RtpContinuityReport, RtpContinuityScope,
+    judge_recording,
 };
 use crate::{ReferenceDeployment, ReplayCx};
 use fss_core::{
@@ -378,12 +379,17 @@ pub fn inspect_existing_rtp_continuity(
     inspect_rtp_continuity(root, recovery_policy, continuity_policy, cx, &deployment)
 }
 
-fn existing_inspection_deployment(site_lineage: &str, cx: &ReplayCx) -> Result<ReferenceDeployment> {
-    Ok(ReferenceDeployment::open_existing_without_effect_reconciliation(
-        cx.root_dir(),
-        site_lineage,
-        cx,
-    )?)
+fn existing_inspection_deployment(
+    site_lineage: &str,
+    cx: &ReplayCx,
+) -> Result<ReferenceDeployment> {
+    Ok(
+        ReferenceDeployment::open_existing_without_effect_reconciliation(
+            cx.root_dir(),
+            site_lineage,
+            cx,
+        )?,
+    )
 }
 
 fn checkpoint(cx: &ReplayCx) -> Result<()> {
