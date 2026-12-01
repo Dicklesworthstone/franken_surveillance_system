@@ -4669,6 +4669,13 @@
       "schema": "fss.daemon_control_outcome.v1"
     },
     {
+      "authority": "operator assertion and native canonical publication report",
+      "compatibilityRule": "Owner: fss-daemon::event_review_cli. Closed show/preview/commit outcomes identify the exact event revision, lifecycle state, operator_asserted statement and original publication or immutable native approval. Successful writes retain their canonical receipt through projection or cleanup failure; exact duplicates report no new append. Historical evidence remains immutable, external_effects_dispatched and holds_released remain zero, and recovery_required preserves incomplete postcommit maintenance. JSON presentation grants no capability, sensor corroboration, provider truth or retention authority.",
+      "file": "CLI output",
+      "id": "SCHEMA-DAEMON-NATIVE-EVENT-REVIEW-001",
+      "schema": "fss.daemon_native_event_review.v1"
+    },
+    {
       "authority": "policy/evidence",
       "compatibilityRule": "hard constraints and alternatives retained; no silent rewrite",
       "file": "schemas/decision_card.v1.json",
@@ -4919,6 +4926,13 @@
       "file": "CLI output",
       "id": "SCHEMA-NATIVE-H3-RECEIPT-002",
       "schema": "fss.hydration.native_h3_receipt.v2"
+    },
+    {
+      "authority": "derived native visual evidence",
+      "compatibilityRule": "Cross-chunk prediction binds an oldest-to-target predictionChain of exact root descriptors, publication generations, chunk/import and metadata digests, commit sequences, consumed frame ranges, logical source digests and current event hold proofs. The selected nativeSource remains the requested frame. All predecessors share the immutable read owner, privacy binding, deletion checks and final custody rehash. Event dependencies require active exact source pins and never expand output selection. Existing v1/v2 bytes remain unchanged.",
+      "file": "CLI output",
+      "id": "SCHEMA-NATIVE-H3-RECEIPT-003",
+      "schema": "fss.hydration.native_h3_receipt.v3"
     },
     {
       "authority": "derived progress",

@@ -5,6 +5,7 @@
 mod selection;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use fss_core::{ContentDigest, DigestAlgorithm, EventHypothesis, EventId, ObjectRevision, Plane};
 use fss_pack::{MediaChunkView, PACK_KIND_METADATA};
@@ -103,9 +104,11 @@ pub fn event_sources<'owner, 'authority>(
     )?;
     let complete = EventHypothesis::from_revision_bytes(&event_bytes)?;
     if complete != retained.event || complete.revision_digest() != revision {
-        return Err(corrupt("native event source differs from the complete witnessed revision").into());
+        return Err(
+            corrupt("native event source differs from the complete witnessed revision").into(),
+        );
     }
-    let authority = authority::current_projection(owner)?;
+    let authority = Rc::new(authority::current_projection(owner)?);
     let summary = authority
         .snapshot
         .get_event(event_id)
@@ -191,7 +194,9 @@ pub fn event_sources<'owner, 'authority>(
                 || delta.witness_digest != Some(hold.target_digest)
                 || authority.latest.get(&delta.object_id) != Some(&ObjectRevision::from(delta))
             {
-                return Err(corrupt("native event pin differs from its current declaration").into());
+                return Err(
+                    corrupt("native event pin differs from its current declaration").into(),
+                );
             }
             hold_proofs.insert(payload.hold_id, delta.payload_digest);
         }
@@ -212,6 +217,14 @@ pub fn event_sources<'owner, 'authority>(
             .or_default()
             .insert(*proof);
     }
+    // Preserve every exact active pin as decode authority, including predecessor chunks
+    // outside the event interval. Output selection below remains limited to cited frames.
+    let event_pins = Rc::new(
+        targets
+            .iter()
+            .map(|(identity, proofs)| (*identity, proofs.iter().copied().collect::<Vec<_>>()))
+            .collect::<BTreeMap<_, _>>(),
+    );
     let mut candidates = Vec::new();
     for (identity, proofs) in targets {
         owner.admit()?;
@@ -231,7 +244,14 @@ pub fn event_sources<'owner, 'authority>(
             continue;
         }
         let current = authority::current_import_from_projection(owner, identity, &authority)?;
-        let source = NativeRetainedImport::from_current_import(owner, identity, current)?;
+        let source = NativeRetainedImport::from_current_import(
+            owner,
+            identity,
+            current,
+            Rc::clone(&authority),
+            Some(Rc::clone(&event_pins)),
+            None,
+        )?;
         let media = MediaChunkView::parse(&source.source)
             .map_err(|_| corrupt("native event chunk is invalid"))?;
         let mut frame_indices = Vec::new();

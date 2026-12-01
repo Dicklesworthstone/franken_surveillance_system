@@ -55,7 +55,7 @@ Frame-count and byte ceilings still apply, and dependency verification still ins
 the actual retained syntax. Older count-bounded recordings use the same predecessor
 verification without a format migration.
 
-## Work bounds and query limit
+## Work bounds and native queries
 
 Payload verification is lazy. The inventory index uses existing root identifiers;
 it does not read every archived media object. A scanner has a cumulative limit of
@@ -65,11 +65,13 @@ pass and final preparation fence has a separate non-refillable balance, so a mai
 tick can enter at most four such bounded stages. Metadata, access-unit and NAL parsing
 have additional fixed limits.
 
-**Native H3/query hydration still assembles prediction within one immutable chunk.**
-This change preserves the predecessor bytes needed by a future cross-chunk query
-assembler; it does not implement that assembler. The new regression fixtures explicitly
-collect retained source chunks and replay their actual AVC/HEVC pictures to check the
-preservation contract.
+Native H3/query hydration now consumes the retained predecessor closure through its
+ordinary immutable read owner. It admits up to 16 predecessor chunks, 16 MiB of
+additional whole-chunk reads, 64 access units and 16 MiB of encoded decoder input.
+Event queries require the exact active event hold on every predecessor and continue
+to return only cited frames inside the event interval. Ordered v3 receipts bind each
+source range and hold proof. See [native visual hydration](NATIVE_VISUAL_HYDRATION.md)
+for query authority, privacy, accounting and refusal behavior.
 
 ## Verification boundary
 

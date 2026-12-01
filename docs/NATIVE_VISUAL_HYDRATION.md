@@ -17,8 +17,10 @@ publish a new core H0–H4 descriptor or grant source/effect authority.
 | AVC / H.264 | A self-contained IDR with SPS/PPS, or a predicted frame with a verified reference chain from that IDR |
 | HEVC / H.265 | A self-contained IRAP with VPS/SPS/PPS, or a predicted frame with a verified reference chain from that IRAP |
 
-For a predicted frame, the reader searches the same immutable chunk for the nearest
-marked keyframe. It verifies in-band configuration and random-access syntax, checks
+For a predicted frame, the reader searches backward for the nearest marked keyframe,
+starting inside the selected immutable chunk and then admitting earlier canonical
+publications for the exact sensor, stream, adapter and stream generation. It verifies
+in-band configuration and random-access syntax, checks
 deletion authority and the exact digest for every source frame in the range, and
 requires consecutive sequence numbers. A discontinuity is allowed only at the starting
 keyframe. Each access unit must complete one picture. A leading HEVC RASL picture
@@ -29,7 +31,20 @@ A reconstruction admits up to 64 access units, 16 MiB of encoded input and 4,096
 units per access unit. The per-picture coded pixel ceiling is the smaller of 4,194,304
 and 134,217,728 divided by the range length, rounded down to whole macroblocks for AVC.
 Decode work includes the encoded bytes and visible pixel count of every decoded picture.
-A chunk that starts mid-GOP becomes viewable at its next self-contained random-access frame.
+A chunk that starts mid-GOP is viewable when its complete predecessor chain is still
+authorized and retained. Discovery admits at most 16 predecessor chunks and 16 MiB
+of additional whole-chunk reads, with each chunk's declared length checked before its
+payload is loaded. The 64-access-unit and 16-MiB encoded-prefix limits apply across
+the entire chain. All metadata, source reads and final rehashes also consume the
+same immutable owner's cumulative allowance.
+
+The predecessor index comes from the pinned canonical projection. Numeric publication
+order is scoped by the complete source identity; a sanitized catalog name cannot join
+unrelated cameras. Deleted, superseded, ambiguous or malformed publications cannot be
+skipped to reach older bytes. Every boundary must preserve codec, consecutive source
+sequence, monotonic receive order and the current privacy binding. Missing dependencies
+refuse the complete request. Earlier pictures remain decoder inputs and do not become
+additional requested frames.
 
 Both `--allow-visual-hydration` and `CAP-AGENT-HYDRATE-H3-001` remain mandatory.
 Existing limits remain: at most four frames, at most 512 KiB total encoded JPEG
@@ -100,6 +115,13 @@ read allowance. The dedicated native media counter includes their source reads a
 final rehashes; H3 reads it after final custody and session revalidation. Current
 per-sensor masks apply before crop and encoding on every selected camera.
 
+Cross-chunk reconstruction requires an exact active event hold for every predecessor,
+including chunks before the event interval. The daemon's decode-aware event retention
+publishes these holds. They authorize decoder inputs only: the event's interval,
+sensor citations and selected frame indices still determine every returned image.
+A released or missing predecessor hold refuses event hydration even when the source
+bytes survive and an ordinary explicitly authorized footage query could read them.
+
 ## Source and privacy checks
 
 A native source must close over all of the following:
@@ -130,8 +152,11 @@ torn catalog/deletion tail refuses the request without repairing storage.
 ## Native receipt
 
 Independent frame receipts use `fss.hydration.native_h3_receipt.v1`. Predicted frames
-use `fss.hydration.native_h3_receipt.v2` and bind `predictionStartFrameIndex` and the
-selected index within the exact source chunk. Both forms set
+contained in one chunk use `fss.hydration.native_h3_receipt.v2` and bind
+`predictionStartFrameIndex` and the selected index within the exact source chunk.
+Prediction across chunk boundaries uses `fss.hydration.native_h3_receipt.v3` with
+an ordered `predictionChain`, from the first random-access input to the selected frame.
+All three forms set
 `sourceCapsuleDigest` to null and include `nativeSource`, binding:
 
 - Original root ID, root-record digest and publication generation.
@@ -139,6 +164,15 @@ selected index within the exact source chunk. Both forms set
 - Sensor, logical stream, stream generation, frame index and original sequence.
 - Host-monotonic receive timestamp, codec, flags and exact original encoded bytes.
 - Decoder/colour-transform identity and the complete privacy-screened RGB digest.
+
+Each v3 chain entry binds its root ID and descriptor digest, publication generation,
+whole-chunk/import digest, canonical metadata digest and commit sequence, exact first
+frame index and count, first/last source sequence, and every consumed logical frame
+digest. Event entries additionally bind the current hold payload proofs. Every
+dependency is included in the response proof pointers. The selected frame's ordinary
+`nativeSource` identity remains the requested target; `predictionStartFrameIndex` is
+omitted for cross-chunk reconstruction. V1 and v2 canonical bytes and JSON shapes are
+unchanged. Receipt and proof sizes participate in the existing complete-output budget.
 
 The outer frame receipt also binds the observation anchor, current mask policy and
 generation, crop/resize parameters, encoder receipt and exact returned JPEG digest.
@@ -148,6 +182,17 @@ a derivative of retained source, not a new physical camera exposure.
 Legacy file-import receipts keep their original canonical bytes and JSON shape.
 The Rust receipt now represents source-capsule identity as optional to distinguish
 the native source type truthfully.
+
+## Cross-chunk verification — 2026-12-01
+
+Twelve reference regressions cover actual reordered AVC/HEVC split-versus-whole
+pixels and work, exact source spans, suffix resets, global frame/byte limits,
+corruption and cancellation, and canonical predecessor ordering and alias barriers.
+The changed Rust sources pass pinned nightly formatting and parsing and independent
+API review. The locked native test build and a metadata-only production check were
+both killed by signal 9 in unchanged `fss-core` before the changed sources were reached.
+These tests remain authored but unexecuted; this change is not native runtime or
+release qualification.
 
 ## Verification and remaining scope
 
@@ -170,8 +215,8 @@ cargo +nightly-2026-08-31 test --locked --offline -p fss-cli --test hydration_h2
 
 Complete native records and final rereads share the cumulative read allowance.
 Pre-existing broad v2 cold epoch/header scans remain outside the new payload work
-accounting claim. Mixed migrated legacy projection metadata, prediction across native
-chunk boundaries, unpinned native candidate discovery, complete descriptor integration and
+accounting claim. Mixed migrated legacy projection metadata, unpinned native candidate
+discovery, complete descriptor integration and
 cross-surface H0–H4 qualification remain separate work.
 
 ## Logical-frame deletion enforcement

@@ -40,9 +40,9 @@ mod render_json;
 pub use base64::{decode_base64, encode_base64};
 
 #[cfg(test)]
-mod tests;
-#[cfg(test)]
 mod native_tests;
+#[cfg(test)]
+mod tests;
 
 /// Required capability for H2 structured analytic hydration.
 pub const CAP_AGENT_HYDRATE_H2: &str = "CAP-AGENT-HYDRATE-H2-001";
@@ -60,9 +60,14 @@ pub const H3_RECEIPT_DOMAIN: &str = "fss.hydration.h3_receipt.v1";
 pub const NATIVE_H3_RECEIPT_DOMAIN: &str = "fss.hydration.native_h3_receipt.v1";
 /// Native H3 receipt that additionally binds the first access unit of the prediction range.
 pub const NATIVE_PREDICTED_H3_RECEIPT_DOMAIN: &str = "fss.hydration.native_h3_receipt.v2";
+/// Native H3 receipt binding the ordered retained chunks used for inter-chunk prediction.
+pub const NATIVE_CROSS_CHUNK_H3_RECEIPT_DOMAIN: &str = "fss.hydration.native_h3_receipt.v3";
 
-fn frame_receipt_domain(source: Option<&fss_reference::retained_source::native::NativeFrameProvenance>) -> &'static str {
+fn frame_receipt_domain(
+    source: Option<&fss_reference::retained_source::native::NativeFrameProvenance>,
+) -> &'static str {
     match source {
+        Some(source) if source.prediction_chain.is_some() => NATIVE_CROSS_CHUNK_H3_RECEIPT_DOMAIN,
         Some(source) if source.prediction_start.is_some() => NATIVE_PREDICTED_H3_RECEIPT_DOMAIN,
         Some(_) => NATIVE_H3_RECEIPT_DOMAIN,
         None => H3_RECEIPT_DOMAIN,

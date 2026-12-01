@@ -1,4 +1,6 @@
 #![forbid(unsafe_code)]
+
+mod chain;
 use super::*;
 use crate::ingest::recorded_decode::video_rgb::i420_to_rgb;
 use fss_core::{ClockBasis, TimestampNs};

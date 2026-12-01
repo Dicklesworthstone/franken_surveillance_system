@@ -5,6 +5,48 @@
 **Current change qualification:** each dated section below states its exact verification boundary. Native passes for one component do not qualify other changes, and prior receipts do not qualify new bytes.
 **Release authority:** repository-owned local qualification (`scripts/qualify.sh`) and retained DSR receipts, not hosted CI
 
+## Native H3 reconstructs held video across chunk boundaries — 2026-12-01
+
+Native H3 footage and event queries now reconstruct AVC/HEVC predicted frames from
+verified predecessor publications. The requested frame keeps its original import,
+local index, source digest and receive timestamp. Earlier frames are decoder inputs;
+event output remains restricted to cited frames inside the current event interval.
+Every event dependency must have its own exact active canonical daemon source hold.
+Releasing a predecessor hold refuses event hydration even when its bytes survive.
+
+One pinned canonical replay indexes exact current declarations and numeric native
+publication order by sensor, stream, adapter kind/identity and generation. Deleted,
+retargeted, superseded, malformed or ambiguous boundaries cannot be skipped to find
+older surviving bytes. Every admitted predecessor passes the ordinary live catalog,
+metadata, source, logical-frame deletion and privacy checks under the original read
+owner. Final custody rehashes cover all dependencies. Masks still apply to luma and
+shared chroma before RGB, crop, resize and JPEG encoding.
+
+Reconstruction admits at most sixteen predecessor chunks and sixteen MiB of
+additional whole-chunk reads, with length checked before payload I/O. The existing
+sixty-four-access-unit, sixteen-MiB encoded-prefix and 128-MiPixel aggregate decode
+limits span the entire chain. Gaps, codec/source changes, discontinuities, missing
+configuration, skipped pictures and exhausted allowances refuse the complete result.
+Display reordering is resolved by the actual codec decode index.
+
+The v3 native H3 receipt binds an oldest-to-target chain of exact root descriptors,
+publication generations, imports, metadata, commit sequences, consumed frame ranges,
+logical digests and event hold proofs. The full dependency set appears in proof
+pointers and output pricing. Existing independent-frame v1 and same-chunk v2 bytes
+remain unchanged. CLI and MCP use the existing shared decoder and admission path.
+See `docs/NATIVE_VISUAL_HYDRATION.md` for behavior and limits.
+
+**Verification boundary:** twelve reference regressions are authored for real
+reordered AVC/HEVC split-versus-whole pixels and work, exact source spans, reset
+suffixes, global work ceilings, boundary corruption/gaps/cancellation, false resets,
+canonical alias precedence, numeric ordering and unavailable source barriers.
+Independent source/API review and pinned `nightly-2026-08-31` formatting/parsing pass.
+The actual locked native test build and a lower-memory metadata-only production
+check were both killed by signal 9 while compiling unchanged `fss-core`, before any
+changed source was checked. These new regressions are unexecuted; there is no new
+native compilation, runtime, hardware or release qualification claim. The earlier
+141 focused passes below qualify their original bytes only.
+
 ## Native incidents have an explicit operator review path — 2026-12-01
 
 `fss-daemon event-review show|preview|commit` now operates on the native daemon's

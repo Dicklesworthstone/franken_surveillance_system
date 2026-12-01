@@ -24,23 +24,22 @@ use fss_core::{
 };
 use fss_reference::agent_follow::{AnchorToken, snapshot_anchor_token};
 use fss_reference::ingest::privacy_mask::{MaskBinding, current_mask};
+use fss_reference::ingest::recorded_decode::RecordedDecodeError;
 use fss_reference::ingest::recorded_decode::retained_source_capsule;
 use fss_reference::ingest::{RetainedReadLimits, VerifiedChunkCache};
 use fss_reference::retained_source::native::NativeFrameProvenance;
-use fss_reference::ingest::recorded_decode::RecordedDecodeError;
 
 use super::budget::{HydrationBudgetReport, HydrationCostInputs, PricingProfile, compute_budget};
 use super::descriptor::{self, DescriptorScope};
 use super::h3_media::{
-    crop_rgb_and_mask, decode_segment_rgb, downscale_rgb_masked,
-    seal_h3_frame_receipt,
+    crop_rgb_and_mask, decode_segment_rgb, downscale_rgb_masked, seal_h3_frame_receipt,
 };
 use super::h3_sources::{VisualSource, prepare_sources};
 use super::render_json::{render_h3_answer_json, render_h3_frame_receipt_json};
 use super::{
     CAP_AGENT_HYDRATE_H3, CapabilityGrantContext, CropBox, DEFAULT_H3_JPEG_QUALITY,
-    H3_RECEIPT_DOMAIN, H3Limits, HydrationError, HydrationTarget, build_readonly_cx,
-    encode_base64, open_readonly_source,
+    H3_RECEIPT_DOMAIN, H3Limits, HydrationError, HydrationTarget, build_readonly_cx, encode_base64,
+    open_readonly_source,
 };
 
 /// Explicit request for H3 privacy-masked visual keyframe/crop hydration.
@@ -191,7 +190,9 @@ pub fn hydrate_h3(
     // A session grant is considered only after native session admission below. Without
     // a session, missing explicit capability refuses before the deployment is opened.
     if request.session_id.is_none() {
-        request.capabilities.require_h3(&request.capabilities.granted_capabilities)?;
+        request
+            .capabilities
+            .require_h3(&request.capabilities.granted_capabilities)?;
     }
 
     request.limits.validate()?;
@@ -221,8 +222,11 @@ pub fn hydrate_h3(
         }
     }
 
-    let cx = build_readonly_cx(&request.root, &request.principal,
-        &request.capabilities.granted_capabilities)?;
+    let cx = build_readonly_cx(
+        &request.root,
+        &request.principal,
+        &request.capabilities.granted_capabilities,
+    )?;
     let owner = open_readonly_source(&request.root, &cx, cancelled)?;
     let snapshot = owner.snapshot();
     let anchor_token = snapshot_anchor_token(snapshot);
@@ -234,18 +238,25 @@ pub fn hydrate_h3(
         ));
     }
 
-    let descriptor = descriptor::admit(&owner, DescriptorScope {
-        principal: &request.principal,
-        target: &request.target,
-        expected_descriptor: request.expected_descriptor,
-        session_id: request.session_id.as_ref(),
-        session_generation: request.session_generation,
-        required_capability: CAP_AGENT_HYDRATE_H3,
-        explicit_capabilities: &request.capabilities.granted_capabilities,
-    })?;
+    let descriptor = descriptor::admit(
+        &owner,
+        DescriptorScope {
+            principal: &request.principal,
+            target: &request.target,
+            expected_descriptor: request.expected_descriptor,
+            session_id: request.session_id.as_ref(),
+            session_generation: request.session_generation,
+            required_capability: CAP_AGENT_HYDRATE_H3,
+            explicit_capabilities: &request.capabilities.granted_capabilities,
+        },
+    )?;
 
     let sources = prepare_sources(&owner, request, &cx, cancelled)?;
-    let selected_count: usize = sources.entries.iter().map(|source| source.frame_indices.len()).sum();
+    let selected_count: usize = sources
+        .entries
+        .iter()
+        .map(|source| source.frame_indices.len())
+        .sum();
     if selected_count == 0 || selected_count > request.limits.max_h3_frames {
         return Err(HydrationError::BoundsExceeded(format!(
             "selected {selected_count} frames violates 1..={} bound",
@@ -270,47 +281,90 @@ pub fn hydrate_h3(
             if cancelled() {
                 return Err(HydrationError::Cancelled);
             }
-            let (mut rgb, source_dims, seg_media_bytes, seg_decode_work, sensor_id,
-                capsule_digest, mask_binding, native_source) = match &selected.source {
+            let (
+                mut rgb,
+                source_dims,
+                seg_media_bytes,
+                seg_decode_work,
+                sensor_id,
+                capsule_digest,
+                mask_binding,
+                native_source,
+            ) = match &selected.source {
                 VisualSource::Native(native) => {
                     if seg_index >= native.frame_count() {
                         return Err(HydrationError::NotFound(format!(
-                            "native frame index {seg_index} out of range (total {})", native.frame_count()
+                            "native frame index {seg_index} out of range (total {})",
+                            native.frame_count()
                         )));
                     }
-                    let frame = native.decode_frame(seg_index, cancelled).map_err(native_h3_error)?;
-                    (frame.rgb, frame.dimensions, 0, frame.decode_work_units, native.sensor_id().clone(),
-                        None, native.mask_binding().clone(), Some(frame.provenance))
+                    let frame = native
+                        .decode_frame(seg_index, cancelled)
+                        .map_err(native_h3_error)?;
+                    (
+                        frame.rgb,
+                        frame.dimensions,
+                        0,
+                        frame.decode_work_units,
+                        native.sensor_id().clone(),
+                        None,
+                        native.mask_binding().clone(),
+                        Some(frame.provenance),
+                    )
                 }
-                VisualSource::File { retained, event_capsules } => {
+                VisualSource::File {
+                    retained,
+                    event_capsules,
+                } => {
                     if seg_index >= retained.manifest().segment_spans.len() {
                         return Err(HydrationError::NotFound(format!(
                             "segment index {seg_index} out of range (total {})",
                             retained.manifest().segment_spans.len()
                         )));
                     }
-                    let capsule = retained_source_capsule(&owner, retained, seg_index).map_err(native_h3_error)?;
-                    let capsule_digest = ContentDigest::sha256(
-                        &capsule.try_canonical_bytes().map_err(|_| {
+                    let capsule = retained_source_capsule(&owner, retained, seg_index)
+                        .map_err(native_h3_error)?;
+                    let capsule_digest =
+                        ContentDigest::sha256(&capsule.try_canonical_bytes().map_err(|_| {
                             HydrationError::CustodyFailure("capsule encoding failed".into())
-                        })?,
-                    );
-                    if event_capsules.as_ref().is_some_and(|pins| pins.get(&seg_index) != Some(&capsule_digest)) {
-                        return Err(HydrationError::CustodyFailure("selected capsule differs from the event citation".into()));
+                        })?);
+                    if event_capsules
+                        .as_ref()
+                        .is_some_and(|pins| pins.get(&seg_index) != Some(&capsule_digest))
+                    {
+                        return Err(HydrationError::CustodyFailure(
+                            "selected capsule differs from the event citation".into(),
+                        ));
                     }
                     // Resolve active privacy policy before decoding any file-import pixels.
                     let mask_binding = current_mask(&owner, &capsule.sensor_id).map_err(|err| {
                         HydrationError::PrivacyRefused {
-                            error_id: err.stable_id(), detail: err.to_string(),
+                            error_id: err.stable_id(),
+                            detail: err.to_string(),
                         }
                     })?;
                     verified_masks.push((capsule.sensor_id.clone(), mask_binding.clone()));
                     let (rgb, source_dims, seg_media_bytes, seg_decode_work) = decode_segment_rgb(
-                        &owner, retained, seg_index, &capsule, &mask_binding, read_limits,
-                        &mut chunk_cache, &cx, cancelled,
+                        &owner,
+                        retained,
+                        seg_index,
+                        &capsule,
+                        &mask_binding,
+                        read_limits,
+                        &mut chunk_cache,
+                        &cx,
+                        cancelled,
                     )?;
-                    (rgb, source_dims, seg_media_bytes, seg_decode_work, capsule.sensor_id,
-                        Some(capsule_digest), mask_binding, None)
+                    (
+                        rgb,
+                        source_dims,
+                        seg_media_bytes,
+                        seg_decode_work,
+                        capsule.sensor_id,
+                        Some(capsule_digest),
+                        mask_binding,
+                        None,
+                    )
                 }
             };
             media_bytes_read = media_bytes_read.saturating_add(seg_media_bytes);
@@ -324,13 +378,12 @@ pub fn hydrate_h3(
                     error_id: err.stable_id(),
                     detail: err.to_string(),
                 })?;
-            let allowed =
-                mask_binding
-                    .allowed(source_dims)
-                    .map_err(|err| HydrationError::PrivacyRefused {
-                        error_id: err.stable_id(),
-                        detail: err.to_string(),
-                    })?;
+            let allowed = mask_binding.allowed(source_dims).map_err(|err| {
+                HydrationError::PrivacyRefused {
+                    error_id: err.stable_id(),
+                    detail: err.to_string(),
+                }
+            })?;
 
             let (cropped_rgb, cropped_allowed, cropped_dims) = match request.crop_box {
                 Some(crop) => {
@@ -473,8 +526,34 @@ pub fn hydrate_h3(
                 pointers.push(capsule.to_text());
             }
             if let Some(native) = &f.receipt.native_source {
-                pointers.extend([native.source_digest, native.media_chunk_digest,
-                    native.import_metadata_digest, native.root_record_digest].map(|digest| digest.to_text()));
+                pointers.extend(
+                    [
+                        native.source_digest,
+                        native.media_chunk_digest,
+                        native.import_metadata_digest,
+                        native.root_record_digest,
+                    ]
+                    .map(|digest| digest.to_text()),
+                );
+                if let Some(chain) = &native.prediction_chain {
+                    for chunk in chain {
+                        pointers.extend(
+                            [
+                                chunk.root_record_digest,
+                                chunk.media_chunk_digest,
+                                chunk.import_metadata_digest,
+                            ]
+                            .map(|digest| digest.to_text()),
+                        );
+                        pointers.extend(chunk.source_digests.iter().map(|digest| digest.to_text()));
+                        pointers.extend(
+                            chunk
+                                .event_hold_proofs
+                                .iter()
+                                .map(|digest| digest.to_text()),
+                        );
+                    }
+                }
             }
             pointers
         })
@@ -547,14 +626,22 @@ pub(super) fn native_h3_error(error: RecordedDecodeError) -> HydrationError {
         RecordedDecodeError::Source(source) => {
             if source.stable_id() == Some("ERR-EVIDENCE-DELETED-001") {
                 HydrationError::EvidenceDeleted(source.to_string())
-            } else if matches!(*source, fss_reference::ingest::FileIngestError::CancellationRequested { .. }) {
+            } else if matches!(
+                *source,
+                fss_reference::ingest::FileIngestError::CancellationRequested { .. }
+            ) {
                 HydrationError::Cancelled
-            } else { HydrationError::CustodyFailure(source.to_string()) }
+            } else {
+                HydrationError::CustodyFailure(source.to_string())
+            }
         }
         RecordedDecodeError::PrivacyMask(error) => HydrationError::PrivacyRefused {
-            error_id: error.stable_id(), detail: error.to_string(),
+            error_id: error.stable_id(),
+            detail: error.to_string(),
         },
-        RecordedDecodeError::Limit => HydrationError::BoundsExceeded("native H3 decode bound exceeded".into()),
+        RecordedDecodeError::Limit => {
+            HydrationError::BoundsExceeded("native H3 decode bound exceeded".into())
+        }
         other => HydrationError::CodecFailure(other.to_string()),
     }
 }

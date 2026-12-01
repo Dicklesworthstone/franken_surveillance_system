@@ -1,10 +1,11 @@
 #![forbid(unsafe_code)]
-//! Reconstruct a selected access unit within one verified, continuous native chunk.
+//! Reconstruct one exact access unit from a bounded, verified native prediction prefix.
 
 use fss_codec_mjpeg::color::RgbDecodeReceipt;
-use fss_core::ContentDigest;
+use fss_core::{ClockBasis, ContentDigest};
 use fss_pack::{
     MEDIA_FRAME_FLAG_DISCONTINUITY, MEDIA_FRAME_FLAG_KEYFRAME, MediaChunkView, MediaCodec,
+    MediaFrameEntry,
 };
 
 use super::{MaskBinding, RecordedDecodeError as Error, masked_video_rgb};
@@ -21,10 +22,90 @@ const MAX_NALS_PER_FRAME: usize = 4096;
 const MAX_RANGE_PIXELS: u64 = 128 * 1024 * 1024;
 const MAX_PICTURE_PIXELS: u64 = 4_194_304;
 
+/// One selected portion of an input chunk, in decode order.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct ChunkSpan {
+    pub(super) chunk_index: usize,
+    pub(super) first_frame_index: usize,
+    pub(super) frame_count: usize,
+}
+
+/// One cumulative backward scan, shared across every source chunk. Flags choose a
+/// possible reset; the native codec still has to validate complete configured pictures.
+#[derive(Default)]
+pub(super) struct PrefixScan {
+    frames: usize,
+    bytes: usize,
+    next: Option<MediaFrameEntry>,
+    complete: bool,
+}
+
+impl PrefixScan {
+    pub(super) fn include(
+        &mut self,
+        media: &MediaChunkView<'_>,
+        end: usize,
+        check: &dyn Fn() -> Result<(), Error>,
+    ) -> Result<Option<usize>, Error> {
+        if self.complete {
+            return Err(Error::InvalidReceipt);
+        }
+        let mut index = end;
+        loop {
+            check()?;
+            let entry = media
+                .frame_entry(index)
+                .map_err(|_| Error::CustodyMismatch)?;
+            if self.next.is_some_and(|next| {
+                entry.sequence.checked_add(1) != Some(next.sequence)
+                    || entry.timestamp_ns > next.timestamp_ns
+            }) {
+                return Err(gap(media.codec(), index));
+            }
+            self.frames = self
+                .frames
+                .checked_add(1)
+                .filter(|count| *count <= MAX_FRAMES)
+                .ok_or(Error::Limit)?;
+            self.bytes = self
+                .bytes
+                .checked_add(entry.payload_len as usize)
+                .filter(|bytes| *bytes <= MAX_BYTES)
+                .ok_or(Error::Limit)?;
+            self.next = Some(entry);
+            if entry.flags & MEDIA_FRAME_FLAG_KEYFRAME != 0 {
+                self.complete = true;
+                return Ok(Some(index));
+            }
+            if entry.flags & MEDIA_FRAME_FLAG_DISCONTINUITY != 0 {
+                return Err(gap(media.codec(), index));
+            }
+            if index == 0 {
+                return Ok(None);
+            }
+            index -= 1;
+        }
+    }
+
+    /// Refuse before opening another immutable object if no further sample fits.
+    pub(super) fn admit_predecessor(&self) -> Result<(), Error> {
+        if self.complete || self.frames >= MAX_FRAMES || self.bytes >= MAX_BYTES {
+            return Err(Error::Limit);
+        }
+        Ok(())
+    }
+}
+
+struct VideoSample<'a> {
+    bytes: &'a [u8],
+    frame_index: usize,
+}
+
 pub(super) struct VideoRange<'a> {
     pub(super) first: usize,
-    samples: Vec<&'a [u8]>,
+    samples: Vec<VideoSample<'a>>,
     bytes: usize,
+    spans: Vec<ChunkSpan>,
 }
 
 impl<'a> VideoRange<'a> {
@@ -34,51 +115,95 @@ impl<'a> VideoRange<'a> {
         check: &dyn Fn() -> Result<(), Error>,
         available: impl Fn(ContentDigest) -> Result<(), Error>,
     ) -> Result<Self, Error> {
-        let entry_at = |index| media.frame_entry(index).map_err(|_| Error::CustodyMismatch);
-        let mut first = target;
-        loop {
+        Self::open_chain(std::slice::from_ref(media), target, check, available)
+    }
+
+    /// Chunks are ordered oldest-to-target. Only the final chunk uses the target
+    /// index; each necessary predecessor contributes through its final frame.
+    /// Every input's source authority and privacy identity is checked by the native
+    /// owner before this pure byte-prefix operation may run.
+    pub(super) fn open_chain(
+        media: &[MediaChunkView<'a>],
+        target: usize,
+        check: &dyn Fn() -> Result<(), Error>,
+        available: impl Fn(ContentDigest) -> Result<(), Error>,
+    ) -> Result<Self, Error> {
+        let selected = media.last().ok_or(Error::InvalidReceipt)?;
+        let codec = selected.codec();
+        if !matches!(codec, MediaCodec::H264 | MediaCodec::H265)
+            || selected.clock_basis() != ClockBasis::HostMonotonic
+        {
+            return Err(Error::UnsupportedMedia);
+        }
+        let mut scan = PrefixScan::default();
+        let mut start = None;
+        for chunk_index in (0..media.len()).rev() {
             check()?;
-            let entry = entry_at(first)?;
-            if entry.flags & MEDIA_FRAME_FLAG_KEYFRAME != 0 {
+            let chunk = &media[chunk_index];
+            if chunk.codec() != codec
+                || chunk.stream_id() != selected.stream_id()
+                || chunk.clock_basis() != selected.clock_basis()
+            {
+                return Err(Error::CustodyMismatch);
+            }
+            let end = if chunk_index + 1 == media.len() {
+                target
+            } else {
+                chunk
+                    .frame_count()
+                    .checked_sub(1)
+                    .ok_or(Error::CustodyMismatch)?
+            };
+            if let Some(first) = scan.include(chunk, end, check)? {
+                start = Some((chunk_index, first));
                 break;
             }
-            if entry.flags & MEDIA_FRAME_FLAG_DISCONTINUITY != 0 {
-                return Err(gap(media.codec(), first));
-            }
-            if first == 0 {
-                return Err(missing_key(media.codec(), first));
-            }
-            if target - first + 1 == MAX_FRAMES {
-                return Err(Error::Limit);
-            }
-            first -= 1;
         }
-        let mut samples = Vec::with_capacity(target - first + 1);
-        let mut bytes = 0usize;
-        let mut last: Option<u64> = None;
-        for index in first..=target {
-            check()?;
-            let entry = entry_at(index)?;
-            if last.is_some_and(|sequence| sequence.checked_add(1) != Some(entry.sequence)) {
-                return Err(gap(media.codec(), index));
+        let (first_chunk, first) = start.ok_or_else(|| missing_key(codec, 0))?;
+        let mut samples = Vec::with_capacity(scan.frames);
+        let mut spans = Vec::with_capacity(media.len() - first_chunk);
+        for (chunk_index, chunk) in media.iter().enumerate().skip(first_chunk) {
+            let first_frame_index = if chunk_index == first_chunk { first } else { 0 };
+            let end = if chunk_index + 1 == media.len() {
+                target
+            } else {
+                chunk
+                    .frame_count()
+                    .checked_sub(1)
+                    .ok_or(Error::CustodyMismatch)?
+            };
+            for index in first_frame_index..=end {
+                check()?;
+                let entry = chunk
+                    .frame_entry(index)
+                    .map_err(|_| Error::CustodyMismatch)?;
+                available(entry.digest)?;
+                samples.push(VideoSample {
+                    bytes: chunk
+                        .frame_bytes_verified(index)
+                        .map_err(|_| Error::CustodyMismatch)?,
+                    frame_index: index,
+                });
             }
-            last = Some(entry.sequence);
-            bytes = bytes
-                .checked_add(entry.payload_len as usize)
-                .filter(|size| *size <= MAX_BYTES)
-                .ok_or(Error::Limit)?;
-            available(entry.digest)?;
-            samples.push(
-                media
-                    .frame_bytes_verified(index)
-                    .map_err(|_| Error::CustodyMismatch)?,
-            );
+            spans.push(ChunkSpan {
+                chunk_index,
+                first_frame_index,
+                frame_count: end - first_frame_index + 1,
+            });
+        }
+        if samples.len() != scan.frames {
+            return Err(Error::InvalidReceipt);
         }
         Ok(Self {
             first,
             samples,
-            bytes,
+            bytes: scan.bytes,
+            spans,
         })
+    }
+
+    pub(super) fn spans(&self) -> &[ChunkSpan] {
+        &self.spans
     }
 
     pub(super) fn decode(
@@ -89,6 +214,9 @@ impl<'a> VideoRange<'a> {
         check: &dyn Fn() -> Result<(), Error>,
     ) -> Result<(Vec<u8>, RgbDecodeReceipt, u64), Error> {
         let count = self.samples.len() as u64;
+        if count == 0 {
+            return Err(Error::InvalidReceipt);
+        }
         let max_pixels = MAX_PICTURE_PIXELS.min(MAX_RANGE_PIXELS / count);
         let (rgb, receipt, pixels) = match codec {
             MediaCodec::H264 => {
@@ -176,7 +304,7 @@ impl<'a> VideoRange<'a> {
         let count = self.samples.len();
         let mut seen = vec![false; count];
         let mut selected = None;
-        let mut pixels = 0;
+        let mut pixels = 0_u64;
         // Display order can differ from source order. Keep the requested decode index only.
         let mut observe = |pictures: Vec<P>| -> Result<(), Error> {
             for p in pictures {
@@ -188,17 +316,20 @@ impl<'a> VideoRange<'a> {
                     return Err(Error::InvalidReceipt);
                 }
                 *delivered = true;
-                pixels += u64::from(width) * u64::from(height);
+                pixels = pixels
+                    .checked_add(u64::from(width) * u64::from(height))
+                    .filter(|total| *total <= MAX_RANGE_PIXELS)
+                    .ok_or(Error::Limit)?;
                 if offset + 1 == count {
                     selected = Some(p);
                 }
             }
             Ok(())
         };
-        for (offset, bytes) in self.samples.iter().enumerate() {
+        for (offset, sample) in self.samples.iter().enumerate() {
             check()?;
-            let index = self.first + offset;
-            let nals = sample_nals(bytes, codec, index, offset == 0, check)?;
+            let index = sample.frame_index;
+            let nals = sample_nals(sample.bytes, codec, index, offset == 0, check)?;
             let mut refusal = None;
             let output = feed(&mut decoder, &nals, &mut || {
                 check().map_err(|error| {
@@ -215,7 +346,8 @@ impl<'a> VideoRange<'a> {
         check()?;
         observe(finish(&mut decoder)?)?;
         if seen.contains(&false) {
-            return Err(boundary(codec, self.first + count - 1));
+            let last = self.samples.last().ok_or(Error::InvalidReceipt)?;
+            return Err(boundary(codec, last.frame_index));
         }
         Ok((selected.ok_or(Error::InvalidReceipt)?, pixels))
     }
@@ -274,14 +406,14 @@ fn sample_nals<'a>(
     Ok(nals)
 }
 
-fn gap(codec: MediaCodec, segment: usize) -> Error {
+pub(super) fn gap(codec: MediaCodec, segment: usize) -> Error {
     match codec {
         MediaCodec::H264 => Error::H264SourceGap { segment },
         MediaCodec::H265 => Error::H265SourceGap { segment },
         MediaCodec::Mjpeg => Error::UnsupportedMedia,
     }
 }
-fn missing_key(codec: MediaCodec, segment: usize) -> Error {
+pub(super) fn missing_key(codec: MediaCodec, segment: usize) -> Error {
     match codec {
         MediaCodec::H264 => Error::H264RangeNotIdr { segment },
         MediaCodec::H265 => Error::H265RangeNotIrap { segment },

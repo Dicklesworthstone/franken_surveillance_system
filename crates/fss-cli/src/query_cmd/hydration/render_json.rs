@@ -182,7 +182,10 @@ pub(super) fn render_h2_answer_json(answer: &H2HydrationAnswer) -> String {
 
 pub(super) fn render_h3_frame_receipt_json(receipt: &H3FrameReceipt) -> String {
     let mut fields = vec![
-        ("schema", string(super::frame_receipt_domain(receipt.native_source.as_ref()))),
+        (
+            "schema",
+            string(super::frame_receipt_domain(receipt.native_source.as_ref())),
+        ),
         ("receiptDigest", string(&receipt.receipt_digest.to_text())),
         ("segmentIndex", receipt.segment_index.to_string()),
         (
@@ -191,7 +194,9 @@ pub(super) fn render_h3_frame_receipt_json(receipt: &H3FrameReceipt) -> String {
         ),
         (
             "sourceCapsuleDigest",
-            receipt.source_capsule_digest.map_or_else(|| "null".to_owned(), |digest| string(&digest.to_text())),
+            receipt
+                .source_capsule_digest
+                .map_or_else(|| "null".to_owned(), |digest| string(&digest.to_text())),
         ),
         ("sensorId", string(&receipt.sensor_id)),
         ("privacyMaskBinding", string(receipt.privacy_mask_binding)),
@@ -245,11 +250,23 @@ pub(super) fn render_h3_frame_receipt_json(receipt: &H3FrameReceipt) -> String {
     if let Some(source) = &receipt.native_source {
         let mut native = vec![
             ("rootId", string(&source.root_id)),
-            ("rootRecordDigest", string(&source.root_record_digest.to_text())),
+            (
+                "rootRecordDigest",
+                string(&source.root_record_digest.to_text()),
+            ),
             ("rootGeneration", source.root_generation.to_string()),
-            ("mediaChunkDigest", string(&source.media_chunk_digest.to_text())),
-            ("importMetadataDigest", string(&source.import_metadata_digest.to_text())),
-            ("importCommitSequence", source.import_commit_sequence.to_string()),
+            (
+                "mediaChunkDigest",
+                string(&source.media_chunk_digest.to_text()),
+            ),
+            (
+                "importMetadataDigest",
+                string(&source.import_metadata_digest.to_text()),
+            ),
+            (
+                "importCommitSequence",
+                source.import_commit_sequence.to_string(),
+            ),
             ("sensorId", string(source.sensor_id.as_str())),
             ("streamId", string(source.stream_id.as_str())),
             ("streamGeneration", source.stream_generation.to_string()),
@@ -259,17 +276,70 @@ pub(super) fn render_h3_frame_receipt_json(receipt: &H3FrameReceipt) -> String {
             ("clockBasis", string("host_monotonic")),
             ("sourceDigest", string(&source.source_digest.to_text())),
             ("sourceBytes", source.source_bytes.to_string()),
-            ("codec", string(match source.codec {
-                fss_pack::MediaCodec::Mjpeg => "mjpeg",
-                fss_pack::MediaCodec::H264 => "h264",
-                fss_pack::MediaCodec::H265 => "h265",
-            })),
+            (
+                "codec",
+                string(match source.codec {
+                    fss_pack::MediaCodec::Mjpeg => "mjpeg",
+                    fss_pack::MediaCodec::H264 => "h264",
+                    fss_pack::MediaCodec::H265 => "h265",
+                }),
+            ),
             ("flags", source.flags.to_string()),
-            ("decoderIdentity", string(&source.decoder_identity.to_text())),
-            ("maskedRgbSha256", string(&source.masked_rgb_sha256.to_text())),
+            (
+                "decoderIdentity",
+                string(&source.decoder_identity.to_text()),
+            ),
+            (
+                "maskedRgbSha256",
+                string(&source.masked_rgb_sha256.to_text()),
+            ),
         ];
         if let Some(first) = source.prediction_start {
             native.push(("predictionStartFrameIndex", first.to_string()));
+        }
+        if let Some(chain) = &source.prediction_chain {
+            let chunks = chain
+                .iter()
+                .map(|chunk| {
+                    let digests = chunk
+                        .source_digests
+                        .iter()
+                        .map(|digest| string(&digest.to_text()))
+                        .collect::<Vec<_>>();
+                    let holds = chunk
+                        .event_hold_proofs
+                        .iter()
+                        .map(|digest| string(&digest.to_text()))
+                        .collect::<Vec<_>>();
+                    object(&[
+                        ("rootId", string(&chunk.root_id)),
+                        (
+                            "rootRecordDigest",
+                            string(&chunk.root_record_digest.to_text()),
+                        ),
+                        ("rootGeneration", chunk.root_generation.to_string()),
+                        (
+                            "mediaChunkDigest",
+                            string(&chunk.media_chunk_digest.to_text()),
+                        ),
+                        (
+                            "importMetadataDigest",
+                            string(&chunk.import_metadata_digest.to_text()),
+                        ),
+                        (
+                            "importCommitSequence",
+                            chunk.import_commit_sequence.to_string(),
+                        ),
+                        ("firstFrameIndex", chunk.first_frame_index.to_string()),
+                        ("frameCount", chunk.frame_count.to_string()),
+                        ("firstSequence", chunk.first_sequence.to_string()),
+                        ("lastSequence", chunk.last_sequence.to_string()),
+                        ("sourceDigests", format!("[{}]", digests.join(","))),
+                        ("eventHoldProofs", format!("[{}]", holds.join(","))),
+                    ])
+                })
+                .collect::<Vec<_>>();
+            native.push(("predictionChain", format!("[{}]", chunks.join(","))));
         }
         fields.push(("nativeSource", object(&native)));
     }
