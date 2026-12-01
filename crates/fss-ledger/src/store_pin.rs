@@ -34,6 +34,9 @@ pub const STORE_PIN_DOMAIN: &str = "fss.durable_store_pin.v1";
 /// Role of the authority ledger journal in a store pin.
 pub const STORE_ROLE_AUTHORITY_LEDGER: &str = "authority_ledger";
 
+/// Role of the retained exclusive owner of a segmented native authority ledger.
+pub const STORE_ROLE_EPOCH_LEDGER_OWNER: &str = "epoch_ledger_owner";
+
 /// Role of the durable effect journal in a store pin.
 pub const STORE_ROLE_EFFECT_JOURNAL: &str = "effect_journal";
 

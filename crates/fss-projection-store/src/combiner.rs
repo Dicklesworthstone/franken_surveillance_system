@@ -279,6 +279,15 @@ impl<S: CommitSink> CommitCombiner<S> {
         sink.verified_history(budget)
     }
 
+    /// Observes the held physical publication owner under the commit admission lock.
+    ///
+    /// Unsupported platforms and displaced owner paths return `None`. A caller must separately
+    /// verify canonical history and materialized publication before using the owner as authority.
+    pub fn current_store_pin(&self) -> Result<Option<ContentDigest>, CombinerError> {
+        let sink = self.sink.lock().map_err(|_| CombinerError::LockPoisoned)?;
+        Ok(sink.current_store_pin())
+    }
+
     /// Returns cumulative coalescing and fsync amortization telemetry.
     pub fn stats(&self) -> Result<CommitCombinerStats, CombinerError> {
         let state = self.queue.lock().map_err(|_| CombinerError::LockPoisoned)?;

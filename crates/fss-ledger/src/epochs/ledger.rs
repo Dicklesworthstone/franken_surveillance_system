@@ -276,6 +276,34 @@ impl MerkleEpochLedger {
         &self.root_dir
     }
 
+    /// Physical identity of the already-open exclusive ledger owner descriptor.
+    ///
+    /// A byte copy of a deployment has a different owner even when all canonical roots match.
+    /// Platforms without a supported file identity return `None`; callers requiring pinned
+    /// publication authority must refuse there. This pin alone makes no history-validity claim.
+    #[must_use]
+    pub fn store_pin(&self) -> Option<ContentDigest> {
+        self._lock_file.metadata().ok().and_then(|metadata| {
+            crate::store_pin_of(crate::STORE_ROLE_EPOCH_LEDGER_OWNER, &metadata)
+        })
+    }
+
+    /// Whether the owner path still directly names the regular file this handle locked.
+    ///
+    /// Replacing or unlinking `LOCK`, including replacing it with a symlink, invalidates the
+    /// held authority. Reopening the original unchanged owner preserves its pin.
+    #[must_use]
+    pub fn store_pin_is_current(&self) -> bool {
+        let path = self.root_dir.join("LOCK");
+        let Ok(metadata) = fs::symlink_metadata(path) else {
+            return false;
+        };
+        let pin = self.store_pin();
+        metadata.file_type().is_file()
+            && pin.is_some()
+            && crate::store_pin_of(crate::STORE_ROLE_EPOCH_LEDGER_OWNER, &metadata) == pin
+    }
+
     /// Active configuration bounds.
     #[must_use]
     pub const fn config(&self) -> EpochLedgerConfig {

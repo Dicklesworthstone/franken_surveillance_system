@@ -5,6 +5,25 @@
 **Current change qualification:** each dated section below states its exact verification boundary. Native passes for one component do not qualify other changes, and prior receipts do not qualify new bytes.
 **Release authority:** repository-owned local qualification (`scripts/qualify.sh`) and retained DSR receipts, not hosted CI
 
+## Native reconciliation binds the held publication owner — 2026-12-01
+
+The native epoch ledger now exposes a physical identity derived from its already-open
+exclusive owner descriptor. The publication combiner returns that identity only while
+the regular owner path still names the held file. Identical copied bytes, a replaced
+or missing owner, and a symlink cannot substitute for that retained authority.
+Unsupported physical identity refuses rather than manufacturing a portable pin.
+
+This supplies the second storage-owner binding needed for exact native delivery
+reconciliation approval, alongside the existing effect-journal pin. Canonical history
+and current publication are still verified separately; a physical pin alone makes no
+semantic-history claim.
+
+**Verification boundary:** all three real native `native_owner_pin_contract` tests
+passed on the pinned toolchain, covering unchanged reopen, replacement with identical
+bytes, missing/symlinked owner refusal and the unsupported-platform contract. Source/API
+review and pinned formatting passed. The combiner forwarding API is source-reviewed;
+these component tests do not qualify the full daemon reconciliation path.
+
 ## Native events have an explicitly approved HTTPS delivery path — 2026-12-01
 
 `fss-daemon alert preview|dispatch|status` now connects a current native v2 event to

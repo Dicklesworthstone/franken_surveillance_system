@@ -172,8 +172,8 @@ pub use storage_qualification::{
     StorageApiQualifier, StorageQualificationError,
 };
 pub use store_pin::{
-    STORE_PIN_DOMAIN, STORE_ROLE_AUTHORITY_LEDGER, STORE_ROLE_EFFECT_JOURNAL, pin_is_current,
-    store_pin_at, store_pin_of,
+    STORE_PIN_DOMAIN, STORE_ROLE_AUTHORITY_LEDGER, STORE_ROLE_EFFECT_JOURNAL,
+    STORE_ROLE_EPOCH_LEDGER_OWNER, pin_is_current, store_pin_at, store_pin_of,
 };
 pub use witness::{
     HierarchicalWitness, LEDGER_SEMANTIC_WITNESS_DOMAIN, MAX_HIERARCHICAL_CHILDREN,

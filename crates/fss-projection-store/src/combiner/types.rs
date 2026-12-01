@@ -244,6 +244,12 @@ pub trait CommitSink: Send {
     /// Returns the currently committed generation of `object_id` (`None` if not yet created).
     fn current_object_generation(&self, object_id: &ObjectId) -> Option<u64>;
 
+    /// Physical pin of the held publication owner only while its path still names that owner.
+    /// Unsupported or displaced owners return `None`; this does not attest canonical history.
+    fn current_store_pin(&self) -> Option<ContentDigest> {
+        None
+    }
+
     /// Observes an exact durable head receipt without appending or changing any state.
     ///
     /// Unsupported sinks leave the request unresolved. Implementations must also verify
@@ -414,6 +420,13 @@ impl LedgerPackProjectionSink {
 impl CommitSink for LedgerPackProjectionSink {
     fn current_object_generation(&self, object_id: &ObjectId) -> Option<u64> {
         self.ledger.get_object(object_id).map(|rev| rev.generation)
+    }
+
+    fn current_store_pin(&self) -> Option<ContentDigest> {
+        self.ledger
+            .store_pin_is_current()
+            .then(|| self.ledger.store_pin())
+            .flatten()
     }
 
     fn receipt_for_exact_head(
