@@ -50,6 +50,14 @@ enum FrameMutation {
     Sensor(SensorId),
     Stream(StreamId),
     ReceiveTime(i128),
+    Timing {
+        received_ns: i128,
+        media_pts_ns: i128,
+        rtt_jitter_ns: u64,
+        node_clock_uncertainty_ns: u64,
+        discontinuity: bool,
+    },
+    OversizedAt(i128),
     Discontinuity,
     MalformedPixels,
 }
@@ -63,6 +71,16 @@ enum Input {
 impl Input {
     fn frame() -> Self {
         Self::Frame(FrameMutation::Normal)
+    }
+
+    fn at(received_ns: i128, discontinuity: bool) -> Self {
+        Self::Frame(FrameMutation::Timing {
+            received_ns,
+            media_pts_ns: received_ns - START_NS - 9_000_000_000,
+            rtt_jitter_ns: 4_000_000,
+            node_clock_uncertainty_ns: 1_000_000,
+            discontinuity,
+        })
     }
 }
 
@@ -115,6 +133,25 @@ impl SensorDriver for ReadinessDriver {
                     FrameMutation::Stream(stream_id) => frame_mut.stream_id = stream_id,
                     FrameMutation::ReceiveTime(received_ns) => {
                         frame_mut.host_receive_ns = received_ns;
+                    }
+                    FrameMutation::Timing {
+                        received_ns,
+                        media_pts_ns,
+                        rtt_jitter_ns,
+                        node_clock_uncertainty_ns,
+                        discontinuity,
+                    } => {
+                        frame_mut.host_receive_ns = received_ns;
+                        frame_mut.media_pts_ns = media_pts_ns;
+                        frame_mut.rtt_jitter_ns = rtt_jitter_ns;
+                        frame_mut.node_clock_uncertainty_ns = node_clock_uncertainty_ns;
+                        frame_mut.discontinuity_before = discontinuity;
+                    }
+                    FrameMutation::OversizedAt(received_ns) => {
+                        frame_mut.host_receive_ns = received_ns;
+                        frame_mut.pixels = FramePixelInput::Luma {
+                            pixels: vec![0; 65536],
+                        };
                     }
                     FrameMutation::Discontinuity => frame_mut.discontinuity_before = true,
                     FrameMutation::MalformedPixels => {
@@ -265,6 +302,28 @@ impl Fixture {
         assert_eq!(report.leaked_obligations, 0);
         Ok(())
     }
+
+    fn coverage_history(
+        &self,
+        after: u64,
+        through: u64,
+    ) -> Result<Vec<ProjectedCoverageState>, TestError> {
+        let projection = self.supervisor.storage().projection();
+        let mut history = Vec::new();
+        for sequence in after + 1..=through {
+            let snapshot = projection.snapshot_at(sequence)?;
+            if let Some(coverage) = snapshot.get_coverage(&self.sensor_id, "yard")
+                && coverage.committed_sequence == sequence
+            {
+                let live = snapshot
+                    .get_sensor_liveness(&self.sensor_id)
+                    .ok_or("missing paired liveness")?;
+                assert_eq!(live.committed_sequence, sequence);
+                history.push(coverage.clone());
+            }
+        }
+        Ok(history)
+    }
 }
 
 #[test]
@@ -377,8 +436,14 @@ fn an_idle_restarted_session_and_its_retry_never_advance_last_seen() -> TestResu
     let opened_at = TimestampNs(START_NS + 60_000_000_000);
     let mut fixture = Fixture::open_at(first._dir, opened_at.0, 64, 4, false)?;
     let liveness = |fixture: &Fixture| {
-        fixture.supervisor.storage().projection().snapshot_latest()
-            .get_sensor_liveness(&fixture.sensor_id).cloned().ok_or("missing sensor liveness")
+        fixture
+            .supervisor
+            .storage()
+            .projection()
+            .snapshot_latest()
+            .get_sensor_liveness(&fixture.sensor_id)
+            .cloned()
+            .ok_or("missing sensor liveness")
     };
     let timeout = TimestampNs(opened_at.0 + 5_000_000_001);
     let lost = fixture.supervisor.step_tick(timeout.0)?;
@@ -386,7 +451,10 @@ fn an_idle_restarted_session_and_its_retry_never_advance_last_seen() -> TestResu
     assert_eq!(fixture.view()?.state, SensorState::GapBackoff);
     assert_eq!(liveness(&fixture)?.state, SensorLivenessStatus::Offline);
     assert_eq!(liveness(&fixture)?.last_seen_ns, frame_at);
-    assert_eq!(fixture.coverage()?.window, CaptureInterval::new(opened_at, timeout)?);
+    assert_eq!(
+        fixture.coverage()?.window,
+        CaptureInterval::new(opened_at, timeout)?
+    );
 
     let retry_at = TimestampNs(timeout.0 + 1_000_000_000);
     let retry = fixture.supervisor.step_tick(retry_at.0)?;
@@ -394,7 +462,10 @@ fn an_idle_restarted_session_and_its_retry_never_advance_last_seen() -> TestResu
     assert_eq!(retry.frames_received, 0);
     assert_eq!(liveness(&fixture)?.state, SensorLivenessStatus::Unknown);
     assert_eq!(liveness(&fixture)?.last_seen_ns, frame_at);
-    assert_eq!(fixture.coverage()?.window, CaptureInterval::new(timeout, retry_at)?);
+    assert_eq!(
+        fixture.coverage()?.window,
+        CaptureInterval::new(timeout, retry_at)?
+    );
 
     // A fresh observation may advance last-seen even when the same poll ends in a drop.
     let observed = TimestampNs(retry_at.0 + 100_000_000);
@@ -590,6 +661,13 @@ fn source_discontinuity_and_sequence_gaps_require_new_continuity() -> TestResult
     assert_eq!(gap.coverage_gaps_emitted, 1);
     assert_eq!(fixture.view()?.state, SensorState::Connecting);
     assert_eq!(fixture.coverage()?.status, CoverageStatus::NotObservable);
+    assert_eq!(
+        fixture.coverage()?.window,
+        CaptureInterval::new(
+            TimestampNs(START_NS + 95_000_000),
+            TimestampNs(START_NS + 201_000_000),
+        )?
+    );
 
     fixture.queue([Input::frame()])?;
     fixture.supervisor.step_tick(START_NS + 300_000_000)?;
@@ -604,6 +682,161 @@ fn source_discontinuity_and_sequence_gaps_require_new_continuity() -> TestResult
     fixture.supervisor.step_tick(START_NS + 500_000_000)?;
     assert_eq!(fixture.view()?.state, SensorState::Streaming);
     assert_eq!(fixture.coverage()?.status, CoverageStatus::Covered);
+    fixture.finish()
+}
+
+#[test]
+fn every_source_gap_in_a_burst_survives_recovery_and_canonical_rebuild() -> TestResult {
+    let mut fixture = Fixture::new(64)?;
+    fixture.queue([Input::frame(), Input::frame()])?;
+    fixture.supervisor.step_tick(START_NS + 100_000_000)?;
+    let before = fixture.coverage()?.committed_sequence;
+    fixture.queue([
+        Input::at(START_NS + 200_000_000, false),
+        Input::at(START_NS + 300_000_000, true),
+        Input::at(START_NS + 400_000_000, false),
+        Input::at(START_NS + 500_000_000, true),
+        Input::at(START_NS + 600_000_000, false),
+    ])?;
+    let tick = fixture.supervisor.step_tick(START_NS + 1_000_000_000)?;
+    assert_eq!(tick.frames_received, 5);
+    assert_eq!(tick.coverage_gaps_emitted, 2);
+    let recovered = fixture.coverage()?;
+    assert_eq!(recovered.status, CoverageStatus::Covered);
+    assert_eq!(
+        recovered.window,
+        CaptureInterval::point(TimestampNs(START_NS + 600_000_000))
+    );
+    let history = fixture.coverage_history(before, recovered.committed_sequence)?;
+    assert_eq!(history.len(), 3);
+    for (index, (previous_ms, current_ms)) in [(200, 300), (400, 500)].into_iter().enumerate() {
+        let gap = &history[index];
+        assert_eq!(gap.status, CoverageStatus::NotObservable);
+        assert!(gap.active_gaps > 0);
+        assert_eq!(
+            gap.window,
+            CaptureInterval::new(
+                TimestampNs(START_NS + previous_ms * 1_000_000 - 5_000_000),
+                TimestampNs(START_NS + current_ms * 1_000_000 + 1_000_000),
+            )?
+        );
+        let snapshot = fixture
+            .supervisor
+            .storage()
+            .projection()
+            .snapshot_at(gap.committed_sequence)?;
+        let live = snapshot
+            .get_sensor_liveness(&fixture.sensor_id)
+            .ok_or("missing gap liveness")?;
+        assert_eq!(
+            live.last_seen_ns,
+            TimestampNs(START_NS + current_ms * 1_000_000)
+        );
+        assert_eq!(live.observed_at_ns, live.last_seen_ns);
+    }
+    assert_eq!(history[2], recovered);
+    fixture.supervisor.shutdown_graceful()?;
+    // Destroy only this test's derived snapshot: the canonical batches and custody
+    // objects must reconstruct both losses after their final Covered replacement.
+    fs::write(
+        fixture
+            ._dir
+            .0
+            .join(fss_reference::agent_orient::projection_bridge::PROJECTION_SUBDIR)
+            .join("mvcc.snap"),
+        b"damaged derived cache",
+    )?;
+    let reopened = Fixture::open_at(fixture._dir, START_NS + 2_000_000_000, 64, 4, false)?;
+    assert_eq!(
+        reopened.coverage_history(before, recovered.committed_sequence)?,
+        history
+    );
+    reopened.finish()
+}
+
+#[test]
+fn source_gap_includes_both_clock_envelopes_without_fabricating_arrival_time() -> TestResult {
+    let mut fixture = Fixture::new(64)?;
+    fixture.queue([
+        Input::at(START_NS + 100_000_000, false),
+        Input::Frame(FrameMutation::Timing {
+            received_ns: START_NS + 200_000_000,
+            media_pts_ns: 900_000_000_000,
+            rtt_jitter_ns: 50_000_000,
+            node_clock_uncertainty_ns: 100_000_000,
+            discontinuity: false,
+        }),
+    ])?;
+    fixture.supervisor.step_tick(START_NS + 200_000_000)?;
+    assert_eq!(fixture.coverage()?.status, CoverageStatus::Covered);
+    fixture.queue([Input::Frame(FrameMutation::Timing {
+        received_ns: START_NS + 250_000_000,
+        media_pts_ns: -900_000_000_000,
+        rtt_jitter_ns: 400_000_000,
+        node_clock_uncertainty_ns: 20_000_000,
+        discontinuity: true,
+    })])?;
+    let tick = fixture.supervisor.step_tick(START_NS + 1_000_000_000)?;
+    assert_eq!(tick.coverage_gaps_emitted, 1);
+    let gap = fixture.coverage()?;
+    assert_eq!(gap.status, CoverageStatus::NotObservable);
+    assert_eq!(
+        gap.window,
+        CaptureInterval::new(
+            TimestampNs(START_NS - 170_000_000),
+            TimestampNs(START_NS + 300_000_000),
+        )?
+    );
+    let snapshot = fixture.supervisor.storage().projection().snapshot_latest();
+    let live = snapshot
+        .get_sensor_liveness(&fixture.sensor_id)
+        .ok_or("missing liveness")?;
+    assert_eq!(live.last_seen_ns, TimestampNs(START_NS + 250_000_000));
+    assert_eq!(live.observed_at_ns, live.last_seen_ns);
+    fixture.finish()
+}
+
+#[test]
+fn interleaved_retention_and_source_losses_preserve_order_and_latest_arrival() -> TestResult {
+    let mut fixture = Fixture::new(64)?;
+    fixture.queue([Input::frame(), Input::frame()])?;
+    fixture.supervisor.step_tick(START_NS + 100_000_000)?;
+    let before = fixture.coverage()?.committed_sequence;
+    fixture.queue([
+        Input::Frame(FrameMutation::OversizedAt(START_NS + 200_000_000)),
+        Input::at(START_NS + 300_000_000, true),
+        Input::Frame(FrameMutation::OversizedAt(START_NS + 400_000_000)),
+        Input::at(START_NS + 500_000_000, true),
+    ])?;
+    let tick = fixture.supervisor.step_tick(START_NS + 1_000_000_000)?;
+    assert_eq!(tick.frames_received, 4);
+    assert_eq!(tick.frames_shed, 2);
+    assert_eq!(tick.coverage_gaps_emitted, 4);
+    assert_eq!(fixture.view()?.state, SensorState::Connecting);
+    let final_gap = fixture.coverage()?;
+    let history = fixture.coverage_history(before, final_gap.committed_sequence)?;
+    assert_eq!(
+        history.iter().map(|gap| gap.status).collect::<Vec<_>>(),
+        vec![
+            CoverageStatus::Stale,
+            CoverageStatus::NotObservable,
+            CoverageStatus::Stale,
+            CoverageStatus::NotObservable,
+        ]
+    );
+    for (index, gap) in history.iter().enumerate() {
+        let received_at = TimestampNs(START_NS + (index as i128 + 2) * 100_000_000);
+        let snapshot = fixture
+            .supervisor
+            .storage()
+            .projection()
+            .snapshot_at(gap.committed_sequence)?;
+        let live = snapshot
+            .get_sensor_liveness(&fixture.sensor_id)
+            .ok_or("missing loss liveness")?;
+        assert_eq!(live.last_seen_ns, received_at);
+        assert_eq!(live.observed_at_ns, received_at);
+    }
     fixture.finish()
 }
 

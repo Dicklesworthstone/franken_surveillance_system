@@ -334,6 +334,18 @@ pub struct CameraRuntimeView {
     pub sensor_health: Option<CameraHealthStatus>,
 }
 
+/// Small source high-water retained even when the corresponding ring frame is shed.
+#[derive(Clone)]
+pub(crate) struct SourceFramePoint {
+    pub(crate) stream_id: fss_core::StreamId,
+    pub(crate) stream_generation: u64,
+    pub(crate) sequence: u64,
+    pub(crate) media_pts_ns: i128,
+    pub(crate) received: fss_core::TimestampNs,
+    pub(crate) capture: fss_core::CaptureInterval,
+    pub(crate) digest: ContentDigest,
+}
+
 pub(crate) struct CameraSlot {
     pub(crate) entry: CameraManifestEntry,
     pub(crate) driver: Box<dyn SensorDriver>,
@@ -346,7 +358,7 @@ pub(crate) struct CameraSlot {
     pub(crate) stream_generation: u64,
     // Source identity, sequence, and receive high-water for this generation, including
     // valid frames shed locally. Retention loss must never permit source identity replay.
-    pub(crate) previous_frame: Option<(fss_core::StreamId, u64, i128)>,
+    pub(crate) previous_frame: Option<SourceFramePoint>,
     // Contiguous admitted samples since the latest source or retention gap, capped at two.
     pub(crate) continuity_frames: u8,
     pub(crate) input_rate: crate::frame_rate::RecentFrameRate,

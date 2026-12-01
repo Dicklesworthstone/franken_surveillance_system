@@ -5,6 +5,27 @@
 **Current change qualification:** each dated section below states its exact verification boundary. Native passes for one component do not qualify other changes, and prior receipts do not qualify new bytes.
 **Release authority:** repository-owned local qualification (`scripts/qualify.sh`) and retained DSR receipts, not hosted CI
 
+## Recorder bursts preserve every source and retention loss — 2026-12-01
+
+The native supervisor now publishes source gaps, health transitions and retention sheds
+in source-observation order instead of replacing earlier losses with the last loss of a
+poll burst. The queue remains bounded by the existing 128-poll camera budget. Source
+gaps cover the conservative hull of both adjacent host capture envelopes, including
+clock uncertainty; unrelated media PTS remains provenance rather than a host-time bound.
+Actual arrival time is recorded separately so uncertainty cannot invent a later arrival.
+Canonical loss receipts retain both source endpoints and continuity policy, and a frame
+that is itself shed still records its transport discontinuity. Later health, shed or
+disconnect observations prevent transient coverage recovery.
+
+**Verification boundary:** three new native recorder regressions cover repeated gaps
+through canonical rebuild, asymmetric clock uncertainty with inverted media PTS, and
+interleaved source gaps and oversized-frame sheds. Independent source review, pinned
+formatting and whitespace checks passed. The real native check, including the existing
+readiness/health/supervisor targets, was killed in unchanged Asupersync before reaching
+FSS sources, both with ordinary and single-threaded compiler settings. These new daemon
+tests remain unexecuted; no native daemon check, hardware field proof or completed NS-3
+bead is claimed.
+
 ## Calibration admission binds the geometry actually checked — 2026-12-01
 
 The native monitor now retains an opaque binding to its exact frozen pose, complete

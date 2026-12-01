@@ -481,6 +481,7 @@ impl StorageEngine {
             active_gaps,
             health_conflicts,
             last_seen,
+            window.latest,
             window,
             None,
             cx,
@@ -510,6 +511,7 @@ impl StorageEngine {
             active_gaps,
             0,
             last_seen_ns,
+            now_ns,
             CaptureInterval::new(last_seen_ns.min(now_ns), now_ns)?,
             None,
             cx,
@@ -582,6 +584,44 @@ impl StorageEngine {
             active_gaps,
             health_conflicts,
             last_seen_ns,
+            window.latest,
+            window,
+            Some(evidence),
+            cx,
+            tree,
+        )
+    }
+
+    /// Retains source or retention loss without treating its validity window as a new arrival.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn commit_observation_loss(
+        &mut self,
+        sensor_id: &SensorId,
+        zone_id: &str,
+        status: CoverageStatus,
+        active_gaps: u32,
+        health_conflicts: u32,
+        received_at: TimestampNs,
+        window: CaptureInterval,
+        evidence: &[u8],
+        cx: &AuthorityCx,
+        tree: &RegionTree,
+    ) -> Result<StorageCommitReceipt, DaemonError> {
+        if evidence.is_empty() || evidence.len() > 64 * 1024 {
+            return Err(DaemonError::InvalidConfig {
+                detail: "observation loss evidence must contain 1..=65536 canonical bytes"
+                    .to_owned(),
+            });
+        }
+        self.commit_coverage_and_liveness_with_evidence(
+            sensor_id,
+            zone_id,
+            status,
+            SensorLivenessStatus::Degraded,
+            active_gaps,
+            health_conflicts,
+            received_at,
+            received_at,
             window,
             Some(evidence),
             cx,
@@ -599,6 +639,7 @@ impl StorageEngine {
         active_gaps: u32,
         health_conflicts: u32,
         last_seen_ns: TimestampNs,
+        observed_at_ns: TimestampNs,
         window: CaptureInterval,
         evidence: Option<&[u8]>,
         cx: &AuthorityCx,
@@ -621,7 +662,6 @@ impl StorageEngine {
         } else {
             status
         };
-        let now_ns = window.latest;
         let cov_bytes = ProjectionRecordPayload::CoverageWitness(CoverageWitnessPayload {
             sensor_id: sensor_id.clone(),
             zone_id: zone_id.to_owned(),
@@ -636,7 +676,7 @@ impl StorageEngine {
             sensor_id: sensor_id.clone(),
             state: liveness,
             last_seen_ns,
-            observed_at_ns: now_ns,
+            observed_at_ns,
         })
         .encode_bytes()?;
         let live_digest = ContentDigest::sha256(&live_bytes);

@@ -7,7 +7,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use fss_core::{
-    CaptureInterval, DeltaPriority, MeaningfulDeltaClass, ResourcePressure, SensorId, TimestampNs,
+    CanonicalEncode, CanonicalEncoder, CaptureInterval, DeltaPriority, MeaningfulDeltaClass,
+    ResourcePressure, SensorId, TimestampNs,
 };
 use fss_ipc::{
     BoundedControlOp, ControlOutcomeReceipt, ControlPostcondition, ManifestReloadRefusal,
@@ -21,12 +22,82 @@ use fss_reference::ingest::live_corroborate::{CorroborationOutcome, LiveCorrobor
 use crate::control::PendingControlCommand;
 use crate::control::journal::ControlProgress;
 use crate::error::DaemonError;
+use crate::health::HealthTransition;
 use crate::manifest::CameraAdapterKind;
 use crate::manifest_reload;
 use crate::sensor::{CameraFrame, SensorDisconnectReason, SensorDriverEvent, SensorState};
 use crate::supervisor::{DaemonSupervisor, next_stream_generation};
+use crate::supervisor_types::SourceFramePoint;
 
 const MAX_POLLS_PER_CAMERA_PER_TICK: usize = 128;
+
+enum CameraCoverageEvent {
+    SourceGap {
+        evidence: Vec<u8>,
+        window: CaptureInterval,
+        last_seen: TimestampNs,
+        generation: u64,
+        previous_sequence: u64,
+        sequence: u64,
+        zone: String,
+        gaps: u32,
+        conflicts: u32,
+    },
+    Health {
+        transition: HealthTransition,
+        conflicts: u32,
+        zone: String,
+        last_seen: TimestampNs,
+        gaps: u32,
+    },
+    Shed {
+        evidence: Vec<u8>,
+        count: u64,
+        pressure: ResourcePressure,
+        zone: String,
+        last_seen: TimestampNs,
+        gaps: u32,
+        conflicts: u32,
+    },
+}
+
+impl SourceFramePoint {
+    fn observe(frame: &CameraFrame) -> Self {
+        Self {
+            stream_id: frame.stream_id.clone(),
+            stream_generation: frame.stream_generation,
+            sequence: frame.sequence,
+            media_pts_ns: frame.media_pts_ns,
+            received: TimestampNs(frame.host_receive_ns),
+            // Media PTS has an independent origin. Use only the admitted host-clock
+            // envelope, including uncertainty, when withdrawing time-domain coverage.
+            capture: CaptureInterval {
+                earliest: TimestampNs(
+                    frame
+                        .host_receive_ns
+                        .saturating_sub(i128::from(frame.rtt_jitter_ns))
+                        .saturating_sub(i128::from(frame.node_clock_uncertainty_ns)),
+                ),
+                latest: TimestampNs(
+                    frame
+                        .host_receive_ns
+                        .saturating_add(i128::from(frame.node_clock_uncertainty_ns)),
+                ),
+            },
+            digest: frame.source_digest,
+        }
+    }
+
+    fn encode(&self, encoder: &mut CanonicalEncoder) {
+        encoder.text(self.stream_id.as_str());
+        encoder.u64(self.stream_generation);
+        encoder.u64(self.sequence);
+        encoder.i128(self.media_pts_ns);
+        encoder.i128(self.received.0);
+        self.capture.encode_canonical(encoder);
+        encoder.digest(self.digest);
+    }
+}
 
 #[path = "camera_control.rs"]
 mod camera_control;
@@ -518,14 +589,11 @@ impl DaemonSupervisor {
                 && matches!(slot.state, SensorState::Connecting | SensorState::Streaming)
                 && let Some(frame) = slot.ring.latest()
                 && frame.stream_generation == slot.stream_generation
-                && slot
-                    .previous_frame
-                    .as_ref()
-                    .is_some_and(|(stream, seq, received)| {
-                        stream == &frame.stream_id
-                            && *seq == frame.sequence
-                            && *received == frame.host_receive_ns
-                    })
+                && slot.previous_frame.as_ref().is_some_and(|previous| {
+                    previous.stream_id == frame.stream_id
+                        && previous.sequence == frame.sequence
+                        && previous.received.0 == frame.host_receive_ns
+                })
                 && crate::observation_freshness::source_is_current(
                     frame.host_receive_ns.min(slot.freshness_progress_ns()),
                     now_ns,
@@ -643,11 +711,11 @@ impl DaemonSupervisor {
             let mut reconnect_ev: Option<(u64, String, u32)> = None;
             let mut first_frame_ev: Option<(String, TimestampNs, u32)> = None;
             let mut recovery_ev: Option<(String, TimestampNs)> = None;
-            let mut source_gap_ev: Option<(String, TimestampNs, u32)> = None;
-            let mut shed_ev: Option<(u64, String, TimestampNs, u32, ResourcePressure)> = None;
-            // At most one transition per poll, bounded by the camera's 128-poll limit.
-            // Retain every boundary; bursts must not overwrite earlier hold evidence.
-            let mut health_events = Vec::new();
+            let mut retention_gap_observed = false;
+            // At most one source gap, two health transitions and one shed per bounded poll.
+            // Keep source order: a later gap must neither replace an earlier one nor
+            // publish before an older health observation and rewind source liveness.
+            let mut coverage_events = Vec::new();
             let mut invalidate_perception = false;
 
             if let Some(slot) = self.sensors.get_mut(sid) {
@@ -698,13 +766,11 @@ impl DaemonSupervisor {
                                     || frame.host_receive_ns > now_ns
                                     || frame.host_receive_ns < slot.session_progress_ns
                                     || now_ns.saturating_sub(frame.host_receive_ns) > stall_ns
-                                    || slot.previous_frame.as_ref().is_some_and(
-                                        |(stream_id, sequence, received_ns)| {
-                                            frame.stream_id != *stream_id
-                                                || frame.sequence <= *sequence
-                                                || frame.host_receive_ns < *received_ns
-                                        },
-                                    );
+                                    || slot.previous_frame.as_ref().is_some_and(|previous| {
+                                        frame.stream_id != previous.stream_id
+                                            || frame.sequence <= previous.sequence
+                                            || frame.host_receive_ns < previous.received.0
+                                    });
                                 if invalid_frame {
                                     slot.driver.disconnect();
                                     slot.state = SensorState::GapBackoff;
@@ -730,18 +796,17 @@ impl DaemonSupervisor {
                                     break;
                                 }
 
-                                let had_frame = slot.previous_frame.is_some();
-                                let contiguous = slot.previous_frame.as_ref().is_some_and(
-                                    |(_, sequence, received_ns)| {
-                                        sequence.checked_add(1) == Some(frame.sequence)
-                                            && !frame.discontinuity_before
-                                            && frame.host_receive_ns.saturating_sub(*received_ns)
-                                                <= stall_ns
-                                    },
-                                );
+                                let previous = slot.previous_frame.take();
+                                let had_frame = previous.is_some();
+                                let contiguous = previous.as_ref().is_some_and(|previous| {
+                                    previous.sequence.checked_add(1) == Some(frame.sequence)
+                                        && !frame.discontinuity_before
+                                        && frame.host_receive_ns.saturating_sub(previous.received.0)
+                                            <= stall_ns
+                                });
                                 let received_ns = frame.host_receive_ns;
-                                slot.previous_frame =
-                                    Some((frame.stream_id.clone(), frame.sequence, received_ns));
+                                let current = SourceFramePoint::observe(&frame);
+                                slot.previous_frame = Some(current.clone());
                                 slot.peak_concurrent_sessions = slot
                                     .peak_concurrent_sessions
                                     .max(slot.driver.active_session_count());
@@ -781,7 +846,41 @@ impl DaemonSupervisor {
                                     None
                                 };
                                 let conflicts = u32::from(slot.sender_clock.held())
-                                    + u32::from(slot.health.as_ref().is_some_and(|h| !h.allows_coverage()));
+                                    + u32::from(
+                                        slot.health.as_ref().is_some_and(|h| !h.allows_coverage()),
+                                    );
+                                if !contiguous && let Some(previous) = previous {
+                                    invalidate_perception = true;
+                                    slot.state = SensorState::Connecting;
+                                    recovery_ev = None;
+                                    slot.active_gaps = slot.active_gaps.saturating_add(1);
+                                    // Transport loss remains evidence even when this frame
+                                    // also causes a local retention shed below.
+                                    let window = CaptureInterval::new(
+                                        previous.capture.earliest.min(current.capture.earliest),
+                                        previous.capture.latest.max(current.capture.latest),
+                                    )?;
+                                    let mut evidence = CanonicalEncoder::new();
+                                    evidence.text("fss.daemon.source_continuity_gap.v1");
+                                    evidence.text(sid.as_str());
+                                    evidence.text(&slot.entry.primary_zone);
+                                    previous.encode(&mut evidence);
+                                    current.encode(&mut evidence);
+                                    evidence.bool(frame.discontinuity_before);
+                                    evidence.i128(stall_ns);
+                                    window.encode_canonical(&mut evidence);
+                                    coverage_events.push(CameraCoverageEvent::SourceGap {
+                                        evidence: evidence.finish(),
+                                        window,
+                                        last_seen: current.received,
+                                        generation: current.stream_generation,
+                                        previous_sequence: previous.sequence,
+                                        sequence: current.sequence,
+                                        zone: slot.entry.primary_zone.clone(),
+                                        gaps: slot.active_gaps,
+                                        conflicts,
+                                    });
+                                }
                                 for transition in
                                     [health_transition, clock_transition].into_iter().flatten()
                                 {
@@ -791,13 +890,13 @@ impl DaemonSupervisor {
                                         recovery_ev = None;
                                         invalidate_perception = true;
                                     }
-                                    health_events.push((
+                                    coverage_events.push(CameraCoverageEvent::Health {
                                         transition,
                                         conflicts,
-                                        slot.entry.primary_zone.clone(),
-                                        TimestampNs(received_ns),
-                                        slot.active_gaps,
-                                    ));
+                                        zone: slot.entry.primary_zone.clone(),
+                                        last_seen: TimestampNs(received_ns),
+                                        gaps: slot.active_gaps,
+                                    });
                                 }
                                 let push = slot.ring.push(frame);
                                 if !contiguous {
@@ -817,33 +916,35 @@ impl DaemonSupervisor {
                                     invalidate_perception = true;
                                     recovery_ev = None;
                                     slot.active_gaps = slot.active_gaps.saturating_add(1);
-                                    shed_ev = Some((
-                                        push.shed_frames,
-                                        slot.entry.primary_zone.clone(),
-                                        TimestampNs(received_ns),
-                                        slot.active_gaps,
-                                        push.pressure,
-                                    ));
+                                    retention_gap_observed = true;
+                                    let mut evidence = CanonicalEncoder::new();
+                                    evidence.text("fss.daemon.ring_retention_gap.v1");
+                                    evidence.text(sid.as_str());
+                                    evidence.text(&slot.entry.primary_zone);
+                                    current.encode(&mut evidence);
+                                    evidence.bool(push.admitted);
+                                    evidence.u64(push.shed_frames);
+                                    evidence.u64(push.shed_bytes);
+                                    coverage_events.push(CameraCoverageEvent::Shed {
+                                        evidence: evidence.finish(),
+                                        count: push.shed_frames,
+                                        pressure: push.pressure,
+                                        zone: slot.entry.primary_zone.clone(),
+                                        last_seen: TimestampNs(received_ns),
+                                        gaps: slot.active_gaps,
+                                        conflicts,
+                                    });
                                 } else if push.admitted {
                                     slot.continuity_frames = if contiguous {
                                         slot.continuity_frames.saturating_add(1).min(2)
                                     } else {
                                         1
                                     };
-                                    if had_frame && !contiguous {
-                                        invalidate_perception = true;
-                                        slot.state = SensorState::Connecting;
-                                        recovery_ev = None;
-                                        slot.active_gaps = slot.active_gaps.saturating_add(1);
-                                        source_gap_ev = Some((
-                                            slot.entry.primary_zone.clone(),
-                                            TimestampNs(received_ns),
-                                            slot.active_gaps,
-                                        ));
-                                    } else if slot.continuity_frames >= 2
+                                    if slot.continuity_frames >= 2
                                         && slot.state == SensorState::Connecting
-                                        && shed_ev.is_none()
-                                        && (!slot.has_sender_timestamps() || slot.sender_clock.ready())
+                                        && !retention_gap_observed
+                                        && (!slot.has_sender_timestamps()
+                                            || slot.sender_clock.ready())
                                         && slot
                                             .health
                                             .as_ref()
@@ -947,31 +1048,92 @@ impl DaemonSupervisor {
                 out.reconnects_completed = out.reconnects_completed.saturating_add(1);
             }
 
-            let source_gap_observed = source_gap_ev.is_some();
-            if let Some((zone, last_seen, gaps)) = source_gap_ev {
-                let receipt = self.storage.commit_coverage_and_liveness(
-                    sid,
-                    &zone,
-                    CoverageStatus::NotObservable,
-                    SensorLivenessStatus::Degraded,
-                    gaps,
-                    last_seen,
-                    now,
-                    self.regions.storage_ledger_cx(),
-                    self.regions.region_tree(),
-                )?;
-                self.broadcast_delta(
-                    receipt.commit_sequence,
-                    receipt.batch_digest,
-                    MeaningfulDeltaClass::CoverageLoss,
-                    DeltaPriority::High,
-                    format!("source_continuity_gap sensor={}", sid.as_str()),
-                );
-                out.coverage_gaps_emitted = out.coverage_gaps_emitted.saturating_add(1);
-            }
-
-            let health_transition_observed = !health_events.is_empty();
-            for (transition, conflicts, zone, last_seen, gaps) in health_events {
+            let source_gap_observed = coverage_events
+                .iter()
+                .any(|event| matches!(event, CameraCoverageEvent::SourceGap { .. }));
+            let health_transition_observed = coverage_events
+                .iter()
+                .any(|event| matches!(event, CameraCoverageEvent::Health { .. }));
+            for event in coverage_events {
+                let (transition, conflicts, zone, last_seen, gaps) = match event {
+                    CameraCoverageEvent::SourceGap {
+                        evidence,
+                        window,
+                        last_seen,
+                        generation,
+                        previous_sequence,
+                        sequence,
+                        zone,
+                        gaps,
+                        conflicts,
+                    } => {
+                        let receipt = self.storage.commit_observation_loss(
+                            sid,
+                            &zone,
+                            CoverageStatus::NotObservable,
+                            gaps,
+                            conflicts,
+                            last_seen,
+                            window,
+                            &evidence,
+                            self.regions.storage_ledger_cx(),
+                            self.regions.region_tree(),
+                        )?;
+                        self.broadcast_delta(
+                            receipt.commit_sequence,
+                            receipt.batch_digest,
+                            MeaningfulDeltaClass::CoverageLoss,
+                            DeltaPriority::High,
+                            format!(
+                                "source_continuity_gap sensor={} gen={generation} previous={previous_sequence} current={sequence}",
+                                sid.as_str(),
+                            ),
+                        );
+                        out.coverage_gaps_emitted = out.coverage_gaps_emitted.saturating_add(1);
+                        continue;
+                    }
+                    CameraCoverageEvent::Shed {
+                        evidence,
+                        count,
+                        pressure,
+                        zone,
+                        last_seen,
+                        gaps,
+                        conflicts,
+                    } => {
+                        let receipt = self.storage.commit_observation_loss(
+                            sid,
+                            &zone,
+                            CoverageStatus::Stale,
+                            gaps,
+                            conflicts,
+                            last_seen,
+                            CaptureInterval::new(last_seen, now)?,
+                            &evidence,
+                            self.regions.storage_ledger_cx(),
+                            self.regions.region_tree(),
+                        )?;
+                        self.broadcast_delta(
+                            receipt.commit_sequence,
+                            receipt.batch_digest,
+                            MeaningfulDeltaClass::BudgetPressure,
+                            DeltaPriority::High,
+                            format!(
+                                "ring_backpressure_shed sensor={} dropped={count} pressure={pressure:?}",
+                                sid.as_str(),
+                            ),
+                        );
+                        out.coverage_gaps_emitted = out.coverage_gaps_emitted.saturating_add(1);
+                        continue;
+                    }
+                    CameraCoverageEvent::Health {
+                        transition,
+                        conflicts,
+                        zone,
+                        last_seen,
+                        gaps,
+                    } => (transition, conflicts, zone, last_seen, gaps),
+                };
                 // A clear measurement only releases this screen's hold. Keep coverage
                 // withheld until the final continuity check below, so a later loss in
                 // this same poll can never emit a transient Covered recovery.
@@ -991,8 +1153,16 @@ impl DaemonSupervisor {
                 self.broadcast_delta(
                     receipt.commit_sequence,
                     receipt.batch_digest,
-                    if transition.held { MeaningfulDeltaClass::CoverageLoss } else { MeaningfulDeltaClass::SensorHealth },
-                    if transition.held { DeltaPriority::High } else { DeltaPriority::Normal },
+                    if transition.held {
+                        MeaningfulDeltaClass::CoverageLoss
+                    } else {
+                        MeaningfulDeltaClass::SensorHealth
+                    },
+                    if transition.held {
+                        DeltaPriority::High
+                    } else {
+                        DeltaPriority::Normal
+                    },
                     format!(
                         "{} sensor={} policy={} held={} reason={} clear_does_not_certify_coverage",
                         if transition.policy == "conservative-v1" {
@@ -1000,7 +1170,10 @@ impl DaemonSupervisor {
                         } else {
                             "sensor_clock_progress"
                         },
-                        sid.as_str(), transition.policy, transition.held, transition.reason
+                        sid.as_str(),
+                        transition.policy,
+                        transition.held,
+                        transition.reason
                     ),
                 );
                 if transition.held {
@@ -1008,31 +1181,7 @@ impl DaemonSupervisor {
                 }
             }
 
-            let readiness_blocked = shed_ev.is_some() || disconnect_ev.is_some();
-            if let Some((shed_count, zone, last_seen, gaps, pressure)) = shed_ev {
-                let receipt = self.storage.commit_coverage_and_liveness(
-                    sid,
-                    &zone,
-                    CoverageStatus::Stale,
-                    SensorLivenessStatus::Degraded,
-                    gaps,
-                    last_seen,
-                    now,
-                    self.regions.storage_ledger_cx(),
-                    self.regions.region_tree(),
-                )?;
-                self.broadcast_delta(
-                    receipt.commit_sequence,
-                    receipt.batch_digest,
-                    MeaningfulDeltaClass::BudgetPressure,
-                    DeltaPriority::High,
-                    format!(
-                        "ring_backpressure_shed sensor={} dropped={shed_count} pressure={pressure:?}",
-                        sid.as_str()
-                    ),
-                );
-                out.coverage_gaps_emitted = out.coverage_gaps_emitted.saturating_add(1);
-            }
+            let readiness_blocked = retention_gap_observed || disconnect_ev.is_some();
 
             if let Some((reason, zone, since, gaps)) = disconnect_ev {
                 let (adapter, last_observation) = self
@@ -1192,7 +1341,9 @@ impl DaemonSupervisor {
                     slot.ring.read_for_cursor(&mut slot.perception_cursor, 8);
                 let clock_current = !slot.has_sender_timestamps()
                     || crate::observation_freshness::source_is_current(
-                        slot.freshness_progress_ns(), now_ns, slot.entry.stall_timeout_ms,
+                        slot.freshness_progress_ns(),
+                        now_ns,
+                        slot.entry.stall_timeout_ms,
                     );
                 perc_frames.retain(|frame| {
                     clock_current
