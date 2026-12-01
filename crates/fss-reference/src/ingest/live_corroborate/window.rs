@@ -152,6 +152,12 @@ impl LiveObservation {
     /// Computes the canonical SHA-256 identity digest under [`LIVE_CORROBORATE_OBSERVATION_DOMAIN`].
     #[must_use]
     pub fn observation_digest(&self) -> ContentDigest {
+        ContentDigest::sha256(&self.canonical_bytes())
+    }
+
+    /// Exact existing observation-digest preimage; no source pixels are included.
+    #[must_use]
+    pub fn canonical_bytes(&self) -> Vec<u8> {
         let mut encoder = CanonicalEncoder::new();
         encoder.text(LIVE_CORROBORATE_OBSERVATION_DOMAIN);
         encoder.text(&self.sensor_id);
@@ -180,7 +186,7 @@ impl LiveObservation {
         encoder.digest(self.source_capsule_digest);
         encoder.digest(self.model_receipt_digest);
         encoder.digest(self.cascade_receipt_digest);
-        ContentDigest::sha256(&encoder.finish())
+        encoder.finish()
     }
 }
 

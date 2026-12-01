@@ -59,21 +59,28 @@ impl DaemonSupervisor {
             let Some(outcome) = outcome else {
                 return Ok(None);
             };
+            // Admit all privacy/calibration and matched explanation preimages under one
+            // epoch allowance before writing any object. Earlier-window observations are
+            // included by the producer's immutable pair proof, never reconstructed here.
+            let prepared = outcome.prepare_retained_evidence(&|| {
+                if self.regions.storage_pack_cx().is_cancel_requested(self.regions.region_tree())? {
+                    return Err(fss_projection_store::CombinerError::Cancelled.into());
+                }
+                Ok(())
+            })?;
             self.storage.revalidate_privacy_bindings(
                 &bindings,
                 &budget,
                 self.regions.storage_pack_cx(),
                 self.regions.region_tree(),
             )?;
-            // A masked observation can join a later epoch's event even when this epoch
-            // has no decision. Retain its lineage before leaving it in the live window.
-            self.storage.retain_perception_privacy_objects(
-                &outcome.retained_privacy_objects()?,
+            let evidence = self.storage.retain_perception_evidence(
+                prepared,
                 &bindings,
                 self.regions.storage_pack_cx(),
                 self.regions.region_tree(),
             )?;
-            self.commit_perception_decisions(&outcome.decisions, &bindings)?;
+            self.commit_perception_decisions(&outcome.decisions, &bindings, &evidence)?;
             self.perception_privacy_refusal = None;
             self.perception_event_history_refusal = None;
             Ok(Some(outcome))

@@ -48,7 +48,9 @@ use tracking::{LiveTracking, TrackingDetection, TrackingError, TrackingFrame, Tr
 const MAX_DETECTOR_PACKAGE_BYTES: u64 = 64 * 1024 * 1024;
 const DEFAULT_DETECTOR_IMPORT_WORK: u64 = 64_000_000;
 
+mod evidence;
 mod privacy;
+pub(crate) use evidence::{DecisionAccumulator, MAX_PERCEPTION_EVIDENCE_BYTES, PreparedPerceptionEvidence};
 pub use privacy::PerceptionPrivacyReceipt;
 
 /// Configuration for [`PerceptionEngine`].
@@ -417,7 +419,7 @@ impl PerceptionEngine {
             )?
         };
 
-        let mut decisions = Vec::new();
+        let mut decisions = DecisionAccumulator::default();
         let mut visible_detection_count = 0_u64;
         for frame_receipt in &batch_receipt.frames {
             let Some(orig_frame) = frame_lookup.get(&(
@@ -431,7 +433,7 @@ impl PerceptionEngine {
                     visible_detection_count += 1;
                 }
             }
-            decisions.append(&mut self.ingest_frame_receipt(
+            decisions.append(self.ingest_frame_receipt(
                 frame_receipt,
                 orig_frame,
                 !force_stage2_probe,
@@ -439,8 +441,9 @@ impl PerceptionEngine {
                     frame_receipt.sensor_id.clone(),
                     frame_receipt.frame_sequence,
                 )),
-            )?);
+            )?)?;
         }
+        let decisions = decisions.into_decisions();
 
         let mut corroborated_count = 0_u64;
         let mut shared_domain_held_count = 0_u64;
@@ -648,7 +651,7 @@ impl PerceptionEngine {
         };
         let bounded_capture =
             corroborator.observe_clock_sample(frame.sensor_id.as_str(), clock_sample)?;
-        let mut decisions = Vec::new();
+        let mut decisions = DecisionAccumulator::default();
         let mut next_track_id = prepared.next_track_id;
         if !visible_detections.is_empty() {
             let continuity_scope = live_incident_scope(receipt, frame);
@@ -666,8 +669,8 @@ impl PerceptionEngine {
                     privacy.bind_observation(&mut observation);
                 }
                 decisions.append(
-                    &mut corroborator.ingest_tracked_observation(observation, continuity_scope)?,
-                );
+                    corroborator.ingest_tracked_observation(observation, continuity_scope)?,
+                )?;
             }
         } else if receipt.stage_decision == StageDecision::MotionTriggered
             && privacy_receipt.is_none()
@@ -702,13 +705,13 @@ impl PerceptionEngine {
                     model_receipt_digest: model_digest,
                     cascade_receipt_digest: receipt.receipt_digest,
                 };
-                decisions.append(&mut corroborator.ingest_observation(observation)?);
+                decisions.append(corroborator.ingest_observation(observation)?)?;
             }
         }
         self.corroborator = corroborator;
         self.next_track_id = next_track_id;
         self.tracking.commit(prepared);
-        Ok(decisions)
+        Ok(decisions.into_decisions())
     }
 }
 

@@ -124,7 +124,9 @@
     "crates/fss-reference/src/agent_orient/frontier.rs",
     "crates/fss-reference/src/agent_orient/snapshot.rs",
     "crates/fss-reference/src/agent_orient/types.rs",
-    "crates/fss-cli/src/orient_cmd/explain_exec.rs"
+    "crates/fss-cli/src/orient_cmd/explain_exec.rs",
+    "crates/fss-daemon/src/storage/live_evidence.rs",
+    "crates/fss-reference/src/retained_source/native/privacy.rs"
   ],
   "module_declarations": {
     "crates/fss-cli/src/agent_json.rs": "support",
@@ -1035,6 +1037,10 @@
     "crates/fss-core/tests/onvif_tracklet_contract.rs": "support",
     "crates/fss-core/tests/onvif_tracklet_json_contract.rs": "support",
     "crates/fss-core/tests/onvif_vendor_zones_contract.rs": "support",
+    "crates/fss-daemon/src/perception/evidence.rs": "cognition",
+    "crates/fss-daemon/src/storage/live_evidence.rs": "authority",
+    "crates/fss-daemon/src/storage/live_evidence/tests.rs": "support",
+    "crates/fss-daemon/src/supervisor_live_evidence_tests.rs": "support",
     "crates/fss-fusion/src/ablation.rs": "cognition",
     "crates/fss-fusion/src/calibration.rs": "cognition",
     "crates/fss-fusion/src/conformal.rs": "cognition",
@@ -1663,6 +1669,11 @@
     "crates/fss-reference/src/ingest/live_corroborate/homography.rs": "cognition",
     "crates/fss-reference/src/ingest/live_corroborate/match_time.rs": "cognition",
     "crates/fss-reference/src/ingest/live_corroborate/mod.rs": "cognition",
+    "crates/fss-reference/src/ingest/live_corroborate/proof.rs": "cognition",
+    "crates/fss-reference/src/ingest/live_corroborate/proof/codec.rs": "cognition",
+    "crates/fss-reference/src/ingest/live_corroborate/proof/legacy.rs": "cognition",
+    "crates/fss-reference/src/ingest/live_corroborate/proof/tests.rs": "support",
+    "crates/fss-reference/src/ingest/live_corroborate/proof/verify.rs": "cognition",
     "crates/fss-reference/src/ingest/live_corroborate/receipt.rs": "cognition",
     "crates/fss-reference/src/ingest/live_corroborate/tests.rs": "support",
     "crates/fss-reference/src/ingest/live_corroborate/topology.rs": "cognition",
@@ -2043,6 +2054,8 @@
     "crates/fss-reference/src/retained_source/native/localization.rs": "cognition",
     "crates/fss-reference/src/retained_source/native/localization/receipt.rs": "cognition",
     "crates/fss-reference/src/retained_source/native/prediction.rs": "authority",
+    "crates/fss-reference/src/retained_source/native/privacy.rs": "authority",
+    "crates/fss-reference/src/retained_source/native/privacy/tests.rs": "support",
     "crates/fss-reference/src/review_media.rs": "effect",
     "crates/fss-reference/src/review_media/delivery.rs": "effect",
     "crates/fss-reference/src/review_media/delivery/wire.rs": "authority",
@@ -3425,6 +3438,31 @@
       "file": "crates/fss-core/src/calibration_certificate.rs",
       "plane": "authority",
       "description": "Canonical immutable multi-sensor calibration certificate realizing SCHEMA-CALIBRATION-CERT-001 (fss.calibration_certificate.v1); generation immutable, invalidation creates a new state at strictly higher generation, and grants no effect authority."
+    },
+    "LiveExplanationProof": {
+      "file": "crates/fss-reference/src/ingest/live_corroborate/proof.rs",
+      "plane": "cognition",
+      "description": "Acyclic historical inputs for a producing live event; no present calibration activation, raw custody or effect authority."
+    },
+    "VerifiedLiveExplanation": {
+      "file": "crates/fss-reference/src/ingest/live_corroborate/proof.rs",
+      "plane": "cognition",
+      "description": "Strict replay of event-named calibration counts, geometry, common causes, fusion and counterfactuals; current privacy remains external."
+    },
+    "PreparedPerceptionEvidence": {
+      "file": "crates/fss-daemon/src/perception/evidence.rs",
+      "plane": "cognition",
+      "description": "Private bounded complete epoch proof batch binding exact event revisions and sensors before storage admission."
+    },
+    "RetainedPerceptionEvidence": {
+      "file": "crates/fss-daemon/src/storage/live_evidence.rs",
+      "plane": "authority",
+      "description": "Owner-bound staged metadata custody with a shared read allowance; current privacy and deletion must still pass the event publication gate."
+    },
+    "VerifiedObservationPrivacy": {
+      "file": "crates/fss-reference/src/retained_source/native/privacy.rs",
+      "plane": "authority",
+      "description": "Exact current mask binding and original daemon model/cascade frame lineage, with all referenced deletion identities."
     }
   }
 }

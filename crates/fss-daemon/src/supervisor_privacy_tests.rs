@@ -24,6 +24,9 @@ const START_NS: i128 = 1_700_000_000_000_000_000;
 #[path = "supervisor_event_history_tests.rs"]
 mod event_history_tests;
 
+#[path = "supervisor_live_evidence_tests.rs"]
+mod live_evidence_tests;
+
 struct TempDir(PathBuf);
 
 impl TempDir {

@@ -31,6 +31,8 @@ pub mod homography;
 mod incidents;
 /// Conservative temporal interval and transit-corridor matching.
 pub mod match_time;
+/// Bounded retained historical inputs and pure replay of live-event explanations.
+pub mod proof;
 /// Canonical corroboration decision receipts and structured zero-serde JSONL audit traces.
 pub mod receipt;
 /// Site overlap, ground-plane homography, transit-corridor, and failure-domain topology registry.
@@ -51,6 +53,11 @@ pub use clock::{
 };
 pub use fusion::LiveFusionConfig;
 pub use incidents::MAX_RETAINED_INCIDENTS;
+pub use proof::{
+    LiveDecisionArtifacts, LiveDecisionOutcomeProof, LiveDecisionProof, LiveExplanationProof,
+    VerifiedLiveExplanation, LIVE_EXPLANATION_DOMAIN, LIVE_EXPLANATION_FAILURE_DOMAIN,
+    MAX_LIVE_EXPLANATION_BYTES, MAX_LIVE_EXPLANATION_OBJECTS, verify_live_explanation,
+};
 pub use receipt::{
     CorroborationOutcome, LIVE_CORROBORATE_DECISION_DOMAIN, LiveCorroborationDecision,
     MatchMechanism,
@@ -71,6 +78,26 @@ pub use window::{
 
 /// Maximum JSONL audit trace lines retained in memory by [`LiveCorroborationEngine`].
 pub const MAX_RETAINED_TRACE_LINES: usize = 1_024;
+
+/// Maximum complete explanation bytes returned by one observation or cascade ingest.
+/// Repeated topology and shared inputs are charged before any result is accumulated.
+pub const MAX_LIVE_DECISION_BATCH_BYTES: usize = 16 * 1024 * 1024;
+
+fn admit_decision_bytes(
+    used: usize,
+    decision: &LiveCorroborationDecision,
+) -> Result<usize, LiveCorroborateError> {
+    let Some(proof) = decision.retained_proof() else {
+        return Ok(used);
+    };
+    proof.objects().iter().try_fold(used, |total, (_, bytes)| {
+        total.checked_add(bytes.len())
+            .filter(|next| *next <= MAX_LIVE_DECISION_BATCH_BYTES)
+            .ok_or(LiveCorroborateError::InvalidObservation(
+                "matched decisions exceed the retained explanation byte limit",
+            ))
+    })
+}
 
 /// Typed non-disclosing error surface for live multi-camera corroboration.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -406,11 +433,28 @@ impl LiveCorroborationEngine {
             counterparts.extend(latest.into_values());
         }
         let mut decisions = Vec::new();
+        let mut retained_bytes = 0_usize;
         for other in &counterparts {
             if !self.classes_compatible(&observation, other) {
                 continue;
             }
-            if let Some(decision) = self.evaluate_pair(&observation, other)? {
+            let evaluated = match self.evaluate_pair(&observation, other) {
+                Ok(evaluated) => evaluated,
+                Err(error) => {
+                    self.invalidate_observations(&observation.sensor_id)?;
+                    return Err(error);
+                }
+            };
+            if let Some(decision) = evaluated {
+                retained_bytes = match admit_decision_bytes(retained_bytes, &decision) {
+                    Ok(bytes) => bytes,
+                    Err(error) => {
+                        // No partial decision vector is returned. Its remembered pair
+                        // revisions must not seed a later, unpublished continuation.
+                        self.invalidate_observations(&observation.sensor_id)?;
+                        return Err(error);
+                    }
+                };
                 self.record_trace(&decision);
                 decisions.push(decision);
             }
@@ -431,6 +475,7 @@ impl LiveCorroborationEngine {
         let bounded_capture =
             self.observe_clock_sample(receipt.sensor_id.as_str(), clock_sample)?;
         let mut all_decisions = Vec::new();
+        let mut retained_bytes = 0_usize;
         for (offset, detection) in receipt.detections.iter().enumerate() {
             let track_id = base_track_id
                 .checked_add(offset as u64)
@@ -443,7 +488,23 @@ impl LiveCorroborationEngine {
                 track_id,
                 bounded_capture,
             )?;
-            all_decisions.append(&mut self.ingest_observation(obs)?);
+            let mut incoming = match self.ingest_observation(obs) {
+                Ok(incoming) => incoming,
+                Err(error) => {
+                    self.invalidate_observations(receipt.sensor_id.as_str())?;
+                    return Err(error);
+                }
+            };
+            for decision in &incoming {
+                retained_bytes = match admit_decision_bytes(retained_bytes, decision) {
+                    Ok(bytes) => bytes,
+                    Err(error) => {
+                        self.invalidate_observations(receipt.sensor_id.as_str())?;
+                        return Err(error);
+                    }
+                };
+            }
+            all_decisions.append(&mut incoming);
         }
         Ok(all_decisions)
     }
@@ -608,6 +669,7 @@ impl LiveCorroborationEngine {
                 pair,
                 mechanism,
                 receipts,
+                max_unc,
                 continuation.as_ref(),
             )?;
             if let Some(continuation) = continuation

@@ -444,6 +444,13 @@ impl FusionQuery {
     /// order, so caller order never changes it).
     #[must_use]
     pub fn digest(&self) -> ContentDigest {
+        ContentDigest::sha256(&self.canonical_bytes())
+    }
+
+    /// Exact existing query-digest preimage, with identity-ordered collections.
+    /// These historical inputs do not activate a calibration or policy.
+    #[must_use]
+    pub fn canonical_bytes(&self) -> Vec<u8> {
         let mut encoder = CanonicalEncoder::new();
         encoder.text(crate::FUSION_QUERY_DOMAIN);
         encoder.text(crate::IMPLEMENTATION_ID);
@@ -520,7 +527,7 @@ impl FusionQuery {
         self.policy.encode(&mut encoder);
         encoder.u32(self.looks);
         encoder.u64(self.now_ns);
-        ContentDigest::sha256(&encoder.finish())
+        encoder.finish()
     }
 }
 
@@ -752,6 +759,14 @@ pub struct FusionOutcome {
 
 impl FusionOutcome {
     pub(crate) fn seal(mut self) -> Self {
+        self.decision_digest = ContentDigest::sha256(&self.canonical_bytes());
+        self
+    }
+
+    /// Exact existing decision preimage, including every cluster and counterfactual.
+    /// Readers verify this historical result by replaying its admitted query.
+    #[must_use]
+    pub fn canonical_bytes(&self) -> Vec<u8> {
         let mut encoder = CanonicalEncoder::new();
         encoder.text(crate::FUSION_DECISION_DOMAIN);
         encoder.text(&self.query_digest.to_text());
@@ -803,7 +818,6 @@ impl FusionOutcome {
             counterfactual.posterior.encode(&mut encoder);
             counterfactual.decision.encode(&mut encoder);
         }
-        self.decision_digest = ContentDigest::sha256(&encoder.finish());
-        self
+        encoder.finish()
     }
 }

@@ -26,6 +26,7 @@ use crate::health::HealthTransition;
 use crate::manifest::CameraAdapterKind;
 use crate::manifest_reload;
 use crate::sensor::{CameraFrame, SensorDisconnectReason, SensorDriverEvent, SensorState};
+use crate::storage::RetainedPerceptionEvidence;
 use crate::supervisor::{DaemonSupervisor, next_stream_generation};
 use crate::supervisor_types::SourceFramePoint;
 
@@ -1455,26 +1456,20 @@ impl DaemonSupervisor {
             SensorId,
             fss_reference::ingest::privacy_mask::MaskBinding,
         >,
+        evidence: &RetainedPerceptionEvidence,
     ) -> Result<(), DaemonError> {
-        let events: Vec<_> = decisions
+        let events = decisions
             .iter()
-            .filter_map(|decision| {
-                decision.outcome.event().map(|event| {
-                    let sensors = decision
-                        .clock_receipts
-                        .iter()
-                        .filter_map(|receipt| SensorId::parse(&receipt.sensor_id).ok())
-                        .collect();
-                    (event, sensors)
-                })
-            })
-            .collect();
+            .filter_map(|decision| decision.outcome.event())
+            .map(|event| Ok((event, evidence.event_sensors(event)?)))
+            .collect::<Result<Vec<_>, DaemonError>>()?;
         let published_before = self.storage.head_snapshot()?.commit_sequence;
         let mut receipts = self
             .storage
             .commit_event_hypotheses_with_privacy(
                 &events,
                 bindings,
+                evidence,
                 self.regions.storage_ledger_cx(),
                 self.regions.region_tree(),
             )?

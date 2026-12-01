@@ -230,9 +230,18 @@ pub struct LiveCorroborationDecision {
     pub outcome: CorroborationOutcome,
     /// Domain-separated canonical SHA-256 digest (`LIVE_CORROBORATE_DECISION_DOMAIN`).
     pub decision_digest: ContentDigest,
+    /// Immutable publication inputs, excluded from the original sealed decision identity.
+    pub(crate) retained_proof: Option<super::proof::LiveDecisionArtifacts>,
 }
 
 impl LiveCorroborationDecision {
+    /// Complete input proof closure to retain before publishing this decision's event.
+    /// Temporal abstentions have no event and no retained explanation closure.
+    #[must_use]
+    pub fn retained_proof(&self) -> Option<&super::proof::LiveDecisionArtifacts> {
+        self.retained_proof.as_ref()
+    }
+
     /// Renders a single-line structured JSONL audit record without external serialization crates.
     #[must_use]
     pub fn to_jsonl(&self) -> String {
@@ -442,6 +451,7 @@ pub(crate) fn seal_decision(
         match_mechanism,
         outcome,
         decision_digest: ContentDigest::sha256(&enc.finish()),
+        retained_proof: None,
     }
 }
 

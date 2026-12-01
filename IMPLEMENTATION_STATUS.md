@@ -5,6 +5,38 @@
 **Current change qualification:** each dated section below states its exact verification boundary. Native passes for one component do not qualify other changes, and prior receipts do not qualify new bytes.
 **Release authority:** repository-owned local qualification (`scripts/qualify.sh`) and retained DSR receipts, not hosted CI
 
+## Live event publication now retains replayable decision inputs — 2026-12-01
+
+New native live incidents carry an acyclic explanation reference before their event
+revision is sealed. The retained metadata includes the actual two observations
+(including a prior-epoch window match), topology, available clock receipts, original
+match mechanism, historical score-calibration count tables, fusion query and complete
+fusion outcome. Strict replay reconstructs the tables, validates geometry and common
+causes, reruns fusion and its removal counterfactuals, and checks the producing event.
+A declared calibration generation alone cannot authorize a calibrated explanation.
+
+The daemon admits each complete epoch before writing, stages immutable metadata before
+publishing events, and rechecks object kind/hash, permanent deletion, owner identity and
+current privacy under the existing event publication gate. The shared allowance bounds
+repeated proof work and final reads; early per-ingest, frame and epoch accumulators
+also bound proof allocation before final admission; missing or failed proof publication invalidates
+the live window. Generic event publication refuses new explanation-bearing live events
+without the checked perception owner. Existing physical source retention policy is
+unchanged: this checkpoint retains analytic metadata, not new raw-GOP holds.
+A historical reference deletion record/completion (including a later object alias) or
+reserved deletion batch is a conservative publication barrier until the daemon gains
+explicit reference deletion-owner integration. Ordinary native FSPP retention, capture,
+unmatched privacy metadata and plain event publication continue; this barrier never
+treats unverified deletion authority as absence of deletion.
+
+**Verification boundary:** 26 focused regressions are authored across pure proof replay
+(11), shared privacy lineage (6), storage admission/faults (7) and actual supervisor
+cross-epoch/failure behavior (2). They have not executed on these bytes. The execution
+host became unavailable before formatting, native typechecking or tests could run.
+Static source review and independent Git blob/tree/integrity checks do not constitute
+native runtime qualification. Native H2 reader/CLI integration is a separate following
+checkpoint; broad calibrated-fusion and hydration beads remain open.
+
 ## Native recordings now drive read-only camera localization — 2026-12-01
 
 `fss-file localize-native` connects an exact daemon media import and zero-based frame

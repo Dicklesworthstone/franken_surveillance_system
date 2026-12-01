@@ -10,6 +10,7 @@ mod events;
 pub(crate) mod forward_requests;
 mod gop;
 mod integrity;
+mod live_evidence;
 pub(crate) mod notification_authority;
 pub(crate) mod notification_cancellation;
 pub(crate) mod notification_candidates;
@@ -37,7 +38,7 @@ use fss_pack::{
     RetentionPlanOutcome, RetentionRingConfig, ScrubBudget, SensorRetentionPolicy, plan_retention,
 };
 use fss_projection_store::{
-    CommitCombiner, CommitCombinerConfig, CommitProposal, CoverageStatus, CoverageWitnessPayload,
+    CanonicalBatchSource, CommitCombiner, CommitCombinerConfig, CommitProposal, CoverageStatus, CoverageWitnessPayload,
     DoctorScrubReceipt, EventRevisionPayload, FAMILY_COVERAGE_WITNESS, FAMILY_EVENT_REVISION,
     FAMILY_SENSOR_LIVENESS, LedgerPackProjectionSink, MvccProjectionStore, OwnedPackObject,
     PackStorePayloadResolver, ProjectionRecordPayload, ProjectionStore, SensorLivenessPayload,
@@ -55,7 +56,7 @@ use crate::error::DaemonError;
 use crate::manifest::{CameraAdapterKind, SiteManifest};
 use crate::sensor::CameraFrame;
 use crate::storage_types::{
-    CombinerForwardWriter, map_scrub_verdict, sanitize_object_part, scrub_report_to_ipc_status,
+    CombinerForwardWriter, has_reference_deletion_authority, map_scrub_verdict, sanitize_object_part, scrub_report_to_ipc_status,
 };
 use forward_requests::ForwardRequestStore;
 use gop::{GopBuffer, PendingGopPublication, recover_unpublished_gops};
@@ -71,6 +72,7 @@ pub use event_review::{
     NativeEventReviewError, NativeEventReviewInspection, NativeEventReviewPreview,
     NativeEventReviewReport,
 };
+pub(crate) use live_evidence::RetainedPerceptionEvidence;
 pub use notification_authority::NativeNotificationAuthority;
 pub use notification_reconciliation::NativeNotificationReconciliationBasis;
 pub use retention::{EventHoldReleaseEntry, EventHoldReleasePreview, EventHoldReleaseReport};
@@ -87,6 +89,8 @@ pub struct StorageEngine {
     forward_requests: Arc<ForwardRequestStore>,
     object_generations: Arc<Mutex<BTreeMap<ObjectId, u64>>>,
     retention_gate: Arc<Mutex<()>>,
+    // Native pack tombstones do not replace the separate reference deletion-plan authority.
+    unverified_reference_deletions: Arc<AtomicBool>,
     quota_pinned: Arc<AtomicBool>,
     pinned_bytes: Arc<AtomicU64>,
     sensor_pinned_bytes: BTreeMap<String, u64>,
@@ -260,6 +264,16 @@ impl StorageEngine {
             IncompleteTailPolicy::Reject,
         )?;
         let canonical_objects = ledger.snapshot_objects();
+        // A later alias can replace a deletion object's current family without revoking
+        // permanent denial. Inspect the verified history once at startup, streaming one
+        // batch at a time; ordinary perception never scans the archive for this barrier.
+        let mut unverified_reference_deletions = false;
+        if ledger.head_anchor().commit_sequence > 0 {
+            ledger.visit_batches_range(1, ledger.head_anchor().commit_sequence, &mut |batch| {
+                unverified_reference_deletions |= has_reference_deletion_authority(batch);
+                Ok(())
+            })?;
+        }
 
         let resolver = PackStorePayloadResolver::new(&pack_store);
         let projection = Arc::new(MvccProjectionStore::open_or_rebuild(
@@ -334,6 +348,7 @@ impl StorageEngine {
             forward_requests,
             object_generations: Arc::new(Mutex::new(initial_gens)),
             retention_gate: Arc::new(Mutex::new(())),
+            unverified_reference_deletions: Arc::new(AtomicBool::new(unverified_reference_deletions)),
             quota_pinned: Arc::new(AtomicBool::new(false)),
             pinned_bytes: Arc::new(AtomicU64::new(0)),
             sensor_pinned_bytes: BTreeMap::new(),
@@ -382,6 +397,7 @@ impl StorageEngine {
             projection: Arc::clone(&self.projection),
             object_generations: Arc::clone(&self.object_generations),
             retention_gate: Arc::clone(&self.retention_gate),
+            unverified_reference_deletions: Arc::clone(&self.unverified_reference_deletions),
             quota_pinned: Arc::clone(&self.quota_pinned),
             pinned_bytes: Arc::clone(&self.pinned_bytes),
             cap_bytes: self.retention_config.max_total_deployment_bytes,
@@ -785,6 +801,7 @@ impl StorageEngine {
         &mut self,
         events: &[(&EventHypothesis, Vec<SensorId>)],
         bindings: &BTreeMap<SensorId, fss_reference::ingest::privacy_mask::MaskBinding>,
+        evidence: &RetainedPerceptionEvidence,
         cx: &AuthorityCx,
         tree: &RegionTree,
     ) -> Result<Vec<StorageCommitReceipt>, DaemonError> {
@@ -802,6 +819,7 @@ impl StorageEngine {
             component: "retention_gate",
         })?;
         self.require_current_privacy_bindings(bindings)?;
+        self.require_current_live_evidence(evidence, events, bindings, cx, tree)?;
         events
             .iter()
             .map(|(event, sensors)| {
@@ -828,6 +846,15 @@ impl StorageEngine {
             return Err(fss_projection_store::CombinerError::Cancelled.into());
         }
         event.validate()?;
+        if bindings.is_none()
+            && event.evidence.iter().any(|edge| {
+                edge.failure_domain == "live-corroborate:explanation"
+            })
+        {
+            return Err(fss_projection_store::CombinerError::InvalidProposal(
+                "native live explanations require the checked perception publication owner",
+            ).into());
+        }
         // Pack keys hash the stored bytes. Preserve the domain-separated revision identity
         // already used by ledger witnesses and supersession links.
         let revision_bytes = event.to_revision_bytes()?;

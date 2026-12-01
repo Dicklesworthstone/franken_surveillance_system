@@ -8,6 +8,7 @@ mod decode;
 mod event;
 pub mod localization;
 mod prediction;
+mod privacy;
 
 pub use decode::NativeMaskedFrame;
 pub use event::{NativeEventSource, event_sources, select_event_frames};
@@ -15,6 +16,7 @@ pub use localization::{
     NativeLocalization, NativeLumaDecodeLimits, NativeLumaProvenance, localize_native_frame,
 };
 pub use prediction::NativePredictionChunk;
+pub use privacy::{VerifiedObservationPrivacy, verify_observation_privacy};
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;

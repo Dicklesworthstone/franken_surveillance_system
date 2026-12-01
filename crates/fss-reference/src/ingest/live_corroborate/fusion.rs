@@ -27,6 +27,7 @@ use super::LiveCorroborateError;
 use super::clock::ClockOffsetReceipt;
 use super::incidents::Continuation;
 use super::receipt::seal_decision;
+use super::proof::{LiveDecisionArtifacts, LIVE_EXPLANATION_FAILURE_DOMAIN};
 pub use super::receipt::{
     CorroborationOutcome, LIVE_CORROBORATE_DECISION_DOMAIN, LiveCorroborationDecision,
     MatchMechanism,
@@ -141,6 +142,7 @@ pub(crate) fn evaluate_matched_pair(
     obs_pair: [&LiveObservation; 2],
     mechanism: MatchMechanism,
     clock_receipts: Vec<ClockOffsetReceipt>,
+    max_clock_uncertainty_ns: u64,
     continuation: Option<&Continuation>,
 ) -> Result<LiveCorroborationDecision, LiveCorroborateError> {
     let mut ordered = obs_pair;
@@ -195,7 +197,7 @@ pub(crate) fn evaluate_matched_pair(
     let now_ns = u64::try_from(latest_ns.max(0)).unwrap_or(u64::MAX);
     let event_kind = classify_event_kind(ordered);
 
-    let fusion_outcome = fuse(&FusionQuery {
+    let fusion_query = FusionQuery {
         hypothesis: event_id.as_str().to_owned(),
         kind: event_kind.as_str().to_owned(),
         prior: config.prior,
@@ -207,7 +209,28 @@ pub(crate) fn evaluate_matched_pair(
         policy: config.policy.clone(),
         looks: continuation.map_or(1, |c| c.looks),
         now_ns,
-    })?;
+    };
+    let fusion_outcome = fuse(&fusion_query)?;
+
+    if topology.digest() != topology_digest {
+        return Err(LiveCorroborateError::InvalidTopology("topology identity changed"));
+    }
+    let previous = continuation.and_then(|c| c.chain.last());
+    let event_revision = match previous {
+        Some(previous) => previous.revision.checked_add(1)
+            .ok_or(LiveCorroborateError::ArithmeticOverflow)?,
+        None => 1,
+    };
+    let artifacts = LiveDecisionArtifacts::prepare(
+        event_id.clone(), event_revision, previous.map(EventHypothesis::revision_digest), sequence,
+        topology, obs_pair, &clock_receipts, mechanism.clone(), max_clock_uncertainty_ns,
+        config.allow_class_mismatch,
+        obs_pair.iter().map(|observation| {
+            config.calibrations.get(&observation.class_label)
+                .or(config.default_calibration.as_ref()).cloned()
+        }).collect(),
+        &fusion_query, &fusion_outcome,
+    )?;
 
     let interval = CaptureInterval::new(TimestampNs(earliest_ns), TimestampNs(latest_ns))?;
     let probability = if !fusion_outcome.clusters.is_empty() {
@@ -221,7 +244,7 @@ pub(crate) fn evaluate_matched_pair(
         ProbabilityInterval::new(0.0, 1.0)?
     };
 
-    let mut evidence_edges = Vec::with_capacity(ordered.len() + 1);
+    let mut evidence_edges = Vec::with_capacity(ordered.len() + 2);
     for (idx, obs) in ordered.iter().enumerate() {
         evidence_edges.push(EventEvidence {
             digest: obs_digests[idx],
@@ -237,6 +260,15 @@ pub(crate) fn evaluate_matched_pair(
         digest: fusion_outcome.decision_digest,
         class: EvidenceClass::Derived,
         failure_domain: "live-corroborate:fss-fusion".to_owned(),
+        supports: false,
+        relation: EvidenceEdgeRelation::DerivedFrom,
+        capsule_digest: None,
+        identity_digest: None,
+    });
+    evidence_edges.push(EventEvidence {
+        digest: artifacts.explanation_digest(),
+        class: EvidenceClass::Derived,
+        failure_domain: LIVE_EXPLANATION_FAILURE_DOMAIN.to_owned(),
         supports: false,
         relation: EvidenceEdgeRelation::DerivedFrom,
         capsule_digest: None,
@@ -377,14 +409,16 @@ pub(crate) fn evaluate_matched_pair(
         }
     };
 
-    Ok(seal_decision(
+    let mut decision = seal_decision(
         sequence,
         topology_digest,
         clock_receipts,
         obs_digests,
         Some(mechanism),
         outcome,
-    ))
+    );
+    decision.retained_proof = Some(artifacts);
+    Ok(decision)
 }
 
 /// Seals a [`LiveCorroborationDecision`] when temporal matching abstained due to clock uncertainty.
@@ -527,7 +561,7 @@ fn classify_event_kind(ordered: [&LiveObservation; 2]) -> EventKind {
     }
 }
 
-fn format_bounded_track_id(sensor_id: &str, track_id: u64) -> String {
+pub(super) fn format_bounded_track_id(sensor_id: &str, track_id: u64) -> String {
     let full = format!("{sensor_id}:{track_id}");
     if full.len() <= MAX_TRACK_ID_LEN {
         return full;
@@ -542,7 +576,7 @@ fn format_bounded_track_id(sensor_id: &str, track_id: u64) -> String {
     truncate_utf8(&format!("s:{short}:{track_id}"), MAX_TRACK_ID_LEN)
 }
 
-fn truncate_utf8(input: &str, max_bytes: usize) -> String {
+pub(super) fn truncate_utf8(input: &str, max_bytes: usize) -> String {
     if input.len() <= max_bytes {
         return input.to_owned();
     }

@@ -239,6 +239,12 @@ impl SiteTopologyRegistry {
     /// Order-invariant canonical SHA-256 commitment under [`LIVE_CORROBORATE_TOPOLOGY_DOMAIN`].
     #[must_use]
     pub fn digest(&self) -> ContentDigest {
+        ContentDigest::sha256(&self.canonical_bytes())
+    }
+
+    /// Exact existing topology-digest preimage, preserving historical declarations.
+    #[must_use]
+    pub fn canonical_bytes(&self) -> Vec<u8> {
         let mut enc = CanonicalEncoder::new();
         enc.text(LIVE_CORROBORATE_TOPOLOGY_DOMAIN);
         enc.text(&self.site_id);
@@ -277,7 +283,7 @@ impl SiteTopologyRegistry {
             enc.u64(c.max_transit_ns);
             enc.bool(c.bidirectional);
         }
-        ContentDigest::sha256(&enc.finish())
+        enc.finish()
     }
 
     /// Returns declared failure domains union intrinsic `sensor:<sensor_id>`.
