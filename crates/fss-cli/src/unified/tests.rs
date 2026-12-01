@@ -106,6 +106,7 @@ fn all_fourteen_domains_and_key_verbs_are_registered() {
             "archive",
             &[
                 "pin-root",
+                "copy-root",
                 "verify-replica",
                 "seal",
                 "verify",

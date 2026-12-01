@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 //! Source pins and independent offline verification for native pack replicas.
 
+mod copy;
+
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -16,6 +18,7 @@ type Result<T> = std::result::Result<T, Response>;
 struct Options<'a> {
     root: &'a Path,
     root_id: &'a str,
+    destination: Option<&'a Path>,
     expected: Option<ContentDigest>,
     max_objects: usize,
     max_bytes: u64,
@@ -34,7 +37,8 @@ fn parse<'a>(verb: &str, args: &'a [ArgToken]) -> Result<Options<'a>> {
         }
         let (key, inline) = raw.split_once('=').map_or((raw, None), |(k, v)| (k, Some(v)));
         if !matches!(key, "--root" | "--root-id" | "--max-objects" | "--max-read-bytes")
-            && !(key == "--expected-record" && verb == "verify-replica")
+            && !(key == "--expected-record" && verb != "pin-root")
+            && !(key == "--destination" && verb == "copy-root")
         {
             return Err(malformed("unknown or inapplicable replica option"));
         }
@@ -50,7 +54,8 @@ fn parse<'a>(verb: &str, args: &'a [ArgToken]) -> Result<Options<'a>> {
     let root = Path::new(required("--root")?);
     let root_id = required("--root-id")?;
     fss_pack::validate_root_id(root_id).map_err(|_| malformed("invalid pack root identifier"))?;
-    let expected = if verb == "verify-replica" {
+    let destination = if verb == "copy-root" { Some(Path::new(required("--destination")?)) } else { None };
+    let expected = if verb != "pin-root" {
         let pin = parse_digest("--expected-record", required("--expected-record")?)?;
         if pin.algorithm() != DigestAlgorithm::Sha256 || pin.bytes() == [0; 32] {
             return Err(malformed("expected a nonzero SHA-256 root record pin"));
@@ -65,7 +70,7 @@ fn parse<'a>(verb: &str, args: &'a [ArgToken]) -> Result<Options<'a>> {
     let max_bytes = flags.get("--max-read-bytes").copied().unwrap_or("67108864").parse::<u64>()
         .ok().filter(|n| (1..=MAX_RECONSTRUCT_TOTAL_BYTES).contains(n))
         .ok_or_else(|| malformed("max-read-bytes must be in 1..=1073741824"))?;
-    Ok(Options { root, root_id, expected, max_objects, max_bytes })
+    Ok(Options { root, root_id, destination, expected, max_objects, max_bytes })
 }
 
 fn storage_failure(error: PackError) -> Response {
@@ -94,9 +99,14 @@ fn storage_failure(error: PackError) -> Response {
 fn inspect(verb: &str, args: &[ArgToken], control: &RequestControl<'_>) -> Result<Response> {
     let options = parse(verb, args)?;
     let check = || if control.is_cancelled() { Err(PackError::Cancelled) } else { Ok(()) };
-    let receipt = PackStore::inspect_replica_offline(
-        options.root, options.root_id, options.expected, options.max_objects, options.max_bytes, check,
-    ).map_err(storage_failure)?;
+    let receipt = if let (Some(destination), Some(pin)) = (options.destination, options.expected) {
+        copy::execute(&options, destination, pin, check)?
+    } else {
+        PackStore::inspect_replica_offline(
+            options.root, options.root_id, options.expected,
+            options.max_objects, options.max_bytes, check,
+        ).map_err(storage_failure)?
+    };
     Ok((object(&[
         ("schema", string(PACK_ARCHIVE_CLI_SCHEMA)),
         ("action", string(verb)),

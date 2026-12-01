@@ -129,14 +129,14 @@ pub fn execute_pack_archive_command(
         "seal" => exec_seal(args),
         "verify" => exec_verify(args),
         "audit" => audit::execute(args, control),
-        "pin-root" | "verify-replica" => replica::execute(verb, args, control),
+        "pin-root" | "verify-replica" | "copy-root" => replica::execute(verb, args, control),
         "upload" => exec_upload(args),
         "restore" => exec_restore(args, control),
         "crypto-erase" => exec_crypto_erase(args),
         other => err_json(
             "ERR-CLI-UNKNOWN-COMMAND-001",
             &format!(
-                "unknown archive verb `{other}` (expected seal, verify, pin-root, verify-replica, upload, audit, restore, or crypto-erase)"
+                "unknown archive verb `{other}` (expected seal, verify, pin-root, copy-root, verify-replica, upload, audit, restore, or crypto-erase)"
             ),
             ExitIdentity::UNKNOWN_COMMAND,
         ),

@@ -61,12 +61,34 @@ fn independently_saved_pin_still_verifies_after_source_is_removed() -> Result<()
     let pin = fields.get("root_record_digest").and_then(Value::text).ok_or("missing pin")?;
     assert_eq!(pin, root.record_digest().to_text());
 
-    let store = PackStore::open(&original, PackConfig::default())?;
-    let mirror = PackStore::open(&destination, PackConfig::default())?;
-    store.replicate_root_to(&mirror, "test-root", root.record_digest(), 2, 65536, || Ok(()))?;
-    mirror.seal_active_pack()?;
-    drop(mirror);
-    drop(store);
+    let destination_text = destination.to_str().ok_or("test destination encoding")?;
+    let copy_args = ["--expected-record", pin, "--destination", destination_text];
+    let before_source = contents(&original)?;
+    let wrong_pin = leaf.to_text();
+    let refused = run("copy-root", &original, &["--expected-record", &wrong_pin, "--destination", destination_text])?;
+    assert!(!refused.status.success());
+    let limited = run("copy-root", &original, &["--expected-record", pin, "--destination", destination_text, "--max-read-bytes", "1"])?;
+    assert!(!limited.status.success());
+    assert!(!destination.exists());
+    assert_eq!(fs::read_dir(&tmp.0)?.count(), 1, "private staging survived refusal");
+    let nested = original.join("nested");
+    assert!(!run("copy-root", &original, &["--expected-record", pin, "--destination", nested.to_str().ok_or("nested destination encoding")?])?.status.success());
+    let copied = run("copy-root", &original, &copy_args)?;
+    assert!(copied.status.success(), "{}", String::from_utf8_lossy(&copied.stdout));
+    let Value::Object(copy_report) = parse(std::str::from_utf8(&copied.stdout)?)? else {
+        return Err("copy report was not an object".into());
+    };
+    assert_eq!(copy_report.get("root_record_digest").and_then(Value::text), Some(pin));
+    assert_eq!(contents(&original)?, before_source);
+    assert_eq!(fs::read_dir(&tmp.0)?.count(), 2);
+    let before_target = contents(&destination)?;
+    assert!(!run("copy-root", &original, &copy_args)?.status.success());
+    assert_eq!(contents(&destination)?, before_target);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(fs::metadata(&destination)?.permissions().mode() & 0o077, 0);
+    }
     fs::remove_dir_all(&original)?;
     let args = ["--expected-record", pin];
     let verified = run("verify-replica", &destination, &args)?;
