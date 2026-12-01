@@ -6,7 +6,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use fss_core::{ContentDigest, SensorId};
+use fss_core::{CaptureInterval, ContentDigest, SensorId, TimestampNs};
 use fss_daemon::{
     CameraAdapterKind, CameraHealthStatus, DaemonStartConfig, DaemonSupervisor,
     SensorDisconnectReason, SensorDriver, SensorDriverEvent, SensorHealthPolicy, SensorHealthState,
@@ -292,6 +292,83 @@ fn frozen_images_with_advancing_source_sequences_hold_coverage_and_preserve_cust
     assert_eq!(views[&fixture.sensor_id].active_sessions, 1);
     assert_eq!(views[&fixture.sensor_id].frames_ingested, 16);
     fixture.assert_all_sources_retained()?;
+    fixture.finish()
+}
+
+#[test]
+fn frozen_run_and_recovery_warmup_are_one_retained_blind_interval() -> TestResult {
+    let mut fixture = Fixture::new(true)?;
+    fixture.acquire()?;
+    fixture.step([textured(20).into()])?;
+    let first_repeat = TimestampNs(fixture.now);
+    for _ in 1..8 {
+        fixture.step([textured(20).into()])?;
+    }
+    let held = fixture.coverage()?;
+    assert_eq!(held.status, CoverageStatus::NotObservable);
+    assert_eq!(
+        held.window,
+        CaptureInterval::new(first_repeat, TimestampNs(fixture.now))?
+    );
+    let current = fixture.supervisor.storage().projection().snapshot_latest();
+    assert_eq!(
+        current
+            .get_sensor_liveness(&fixture.sensor_id)
+            .ok_or("missing liveness")?
+            .last_seen_ns,
+        TimestampNs(fixture.now),
+        "withdrawing the repeated prefix must not backdate source liveness"
+    );
+    for n in 30..38 {
+        fixture.step([textured(n).into()])?;
+    }
+    let recovered = fixture.coverage()?;
+    assert_eq!(recovered.status, CoverageStatus::Covered);
+    assert_eq!(
+        recovered.window,
+        CaptureInterval::point(TimestampNs(fixture.now))
+    );
+    let projection = fixture.supervisor.storage().projection();
+    let at_release = projection.snapshot_at(recovered.committed_sequence - 1)?;
+    let blind = at_release
+        .get_coverage(&fixture.sensor_id, "yard")
+        .ok_or("missing hold")?;
+    assert_eq!(blind.status, CoverageStatus::NotObservable);
+    assert_eq!(
+        blind.window,
+        CaptureInterval::new(first_repeat, TimestampNs(fixture.now))?
+    );
+    fixture.assert_all_sources_retained()?;
+    fixture.finish()
+}
+
+#[test]
+fn disconnect_during_visual_hold_seals_clipped_prefix_and_entire_unrecovered_period() -> TestResult
+{
+    let mut fixture = Fixture::new(true)?;
+    fixture.acquire()?;
+    fixture.step([flat(0).into()])?;
+    let first_dark = TimestampNs(fixture.now);
+    fixture.step([flat(0).into()])?;
+    fixture.step([flat(0).into()])?;
+    assert_eq!(fixture.coverage()?.window.earliest, first_dark);
+    fixture.step([textured(30).into()])?;
+    let last_source = TimestampNs(fixture.now);
+    fixture.step([SyntheticFrameSpec::Disconnect(SensorDisconnectReason::NetworkDrop).into()])?;
+    let lost = fixture.coverage()?;
+    assert_eq!(lost.status, CoverageStatus::NotObservable);
+    assert_eq!(
+        lost.window,
+        CaptureInterval::new(first_dark, TimestampNs(fixture.now))?
+    );
+    let current = fixture.supervisor.storage().projection().snapshot_latest();
+    assert_eq!(
+        current
+            .get_sensor_liveness(&fixture.sensor_id)
+            .ok_or("missing liveness")?
+            .last_seen_ns,
+        last_source
+    );
     fixture.finish()
 }
 

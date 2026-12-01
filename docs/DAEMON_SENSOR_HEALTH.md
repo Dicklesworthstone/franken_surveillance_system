@@ -70,6 +70,13 @@ same poll prevents a transient `Covered` publication. Multiple health transition
 within a poll retain separate ordered receipts; a clear boundary alone cannot publish
 usable coverage before the final continuity decision.
 
+When a temporal finding crosses its threshold, the coverage witness begins at the
+first source arrival in the qualifying run. The associated liveness record still
+names the most recently observed frame. On recovery the daemon seals the full
+unobservable interval through the clear observation before publishing a point
+recovery. A recorder disconnect during the hold also seals the interval. Overlapping
+timestamps at the release boundary are ordered by the committed ledger sequence.
+
 `CameraRuntimeView.sensor_health` exposes the policy, `warming` / `held` / `clear`
 state, recovery progress, observation and sample counters, latest observation digest,
 findings, and refusal reason. It contains no image pixels.

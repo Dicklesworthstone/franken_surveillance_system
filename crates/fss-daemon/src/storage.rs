@@ -384,9 +384,18 @@ impl StorageEngine {
             })
             .unwrap_or(window.latest)
             .min(window.latest);
-        let health_conflicts = snapshot
-            .get_coverage(sensor_id, zone_id)
-            .map_or(0, |coverage| coverage.health_conflicts);
+        let previous = snapshot.get_coverage(sensor_id, zone_id);
+        let health_conflicts = previous.map_or(0, |coverage| coverage.health_conflicts);
+        // If capture ends mid-hold, seal the visual loss through the recorder boundary.
+        let window = if let Some(prior) = previous
+            && prior.status == CoverageStatus::NotObservable
+            && prior.health_conflicts > 0
+            && prior.window.latest <= window.latest
+        {
+            CaptureInterval::new(prior.window.earliest.min(window.earliest), window.latest)?
+        } else {
+            window
+        };
         self.commit_coverage_and_liveness_with_evidence(
             sensor_id,
             zone_id,
@@ -451,6 +460,37 @@ impl StorageEngine {
         cx: &AuthorityCx,
         tree: &RegionTree,
     ) -> Result<StorageCommitReceipt, DaemonError> {
+        self.commit_health_window(
+            sensor_id,
+            zone_id,
+            status,
+            liveness,
+            active_gaps,
+            health_conflicts,
+            last_seen_ns,
+            CaptureInterval::new(last_seen_ns.min(now_ns), now_ns)?,
+            evidence,
+            cx,
+            tree,
+        )
+    }
+
+    /// Retains a coverage interval independently of the latest actual source arrival.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn commit_health_window(
+        &mut self,
+        sensor_id: &SensorId,
+        zone_id: &str,
+        status: CoverageStatus,
+        liveness: SensorLivenessStatus,
+        active_gaps: u32,
+        health_conflicts: u32,
+        last_seen_ns: TimestampNs,
+        window: CaptureInterval,
+        evidence: &[u8],
+        cx: &AuthorityCx,
+        tree: &RegionTree,
+    ) -> Result<StorageCommitReceipt, DaemonError> {
         if evidence.is_empty() || evidence.len() > 64 * 1024 {
             return Err(DaemonError::InvalidConfig {
                 detail: "health transition evidence must contain 1..=65536 canonical bytes"
@@ -465,7 +505,7 @@ impl StorageEngine {
             active_gaps,
             health_conflicts,
             last_seen_ns,
-            CaptureInterval::new(last_seen_ns.min(now_ns), now_ns)?,
+            window,
             Some(evidence),
             cx,
             tree,

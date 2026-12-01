@@ -960,7 +960,7 @@ impl DaemonSupervisor {
                 // A clear measurement only releases this screen's hold. Keep coverage
                 // withheld until the final continuity check below, so a later loss in
                 // this same poll can never emit a transient Covered recovery.
-                let receipt = self.storage.commit_health_coverage_and_liveness(
+                let receipt = self.storage.commit_health_window(
                     sid,
                     &zone,
                     CoverageStatus::NotObservable,
@@ -968,7 +968,7 @@ impl DaemonSupervisor {
                     gaps,
                     u32::from(transition.held),
                     last_seen,
-                    now,
+                    CaptureInterval::new(transition.blind_since, last_seen)?,
                     &transition.evidence,
                     self.regions.storage_ledger_cx(),
                     self.regions.region_tree(),

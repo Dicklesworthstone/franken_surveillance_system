@@ -2,6 +2,8 @@
 //! Opt-in source-bound visual degradation holds. These measurements can withhold
 //! coverage and cognition; a clear screen cannot establish either coverage or absence.
 
+use std::collections::VecDeque;
+
 use fss_core::{CanonicalEncode, CanonicalEncoder, CaptureInterval, ContentDigest, TimestampNs};
 use fss_reference::ingest::privacy_mask::{MaskBinding, PrivacyMaskError};
 use fss_reference::ingest::sensor_health::{
@@ -90,6 +92,8 @@ pub(crate) struct HealthTransition {
     pub(crate) evidence: Vec<u8>,
     pub(crate) held: bool,
     pub(crate) reason: &'static str,
+    /// First source receive time excluded by this hold, including its qualifying prefix.
+    pub(crate) blind_since: TimestampNs,
 }
 
 pub(crate) struct CameraHealth {
@@ -99,6 +103,9 @@ pub(crate) struct CameraHealth {
     generation: Option<ContentDigest>,
     admitted_since: Option<(u64, u64)>,
     latest: Option<HealthObservation>,
+    // Only the longest finding horizon is needed to identify its first source arrival.
+    recent_arrivals: VecDeque<TimestampNs>,
+    blind_since: Option<TimestampNs>,
     latest_evidence: Option<Vec<u8>>,
     luma: Vec<u8>,
 }
@@ -121,6 +128,8 @@ impl CameraHealth {
             generation: None,
             admitted_since: None,
             latest: None,
+            recent_arrivals: VecDeque::new(),
+            blind_since: None,
             latest_evidence: None,
             luma: Vec::new(),
         }
@@ -152,6 +161,8 @@ impl CameraHealth {
         self.generation = None;
         self.admitted_since = None;
         self.latest = None;
+        self.recent_arrivals.clear();
+        self.blind_since = None;
         self.latest_evidence = None;
         self.status.state = SensorHealthState::Warming;
         self.status.consecutive_clear_frames = 0;
@@ -174,8 +185,12 @@ impl CameraHealth {
         let before = self.status.state;
         let generation = source_generation(frame, binding);
         let old_refusal = self.status.refusal;
+        let received = TimestampNs(frame.host_receive_ns);
         if self.generation != Some(generation) || !contiguous {
+            // A new comparison baseline cannot end an already observed blind interval.
+            let blind_since = self.blind_since;
             self.reset();
+            self.blind_since = blind_since.or(Some(received));
             self.generation = Some(generation);
             self.screen = Some(SequentialHealthScreen::new(generation));
         }
@@ -184,6 +199,10 @@ impl CameraHealth {
         });
         match measurement {
             Ok(observation) => {
+                if self.recent_arrivals.len() == usize::from(SENSOR_HEALTH_CLEAR_FRAMES) {
+                    self.recent_arrivals.pop_front();
+                }
+                self.recent_arrivals.push_back(received);
                 self.status.observations = self.status.observations.saturating_add(1);
                 self.status.observation_digest = Some(observation.digest());
                 if observation.findings.is_empty() {
@@ -202,6 +221,20 @@ impl CameraHealth {
                 } else {
                     self.status.state = SensorHealthState::Held;
                     self.status.consecutive_clear_frames = 0;
+                    // The threshold confirms a run which started before this observation.
+                    // All fixed-policy findings require three positions except exact repeats.
+                    let run = if observation
+                        .findings
+                        .contains(&HealthFinding::ExactFrameRepetition)
+                    {
+                        8
+                    } else {
+                        3
+                    };
+                    let first =
+                        self.recent_arrivals[self.recent_arrivals.len().saturating_sub(run)];
+                    self.blind_since =
+                        Some(self.blind_since.map_or(first, |since| since.min(first)));
                     self.status.findings = observation.findings.clone();
                     self.status.refusal = None;
                     self.admitted_since = None;
@@ -216,9 +249,15 @@ impl CameraHealth {
                 self.status.refusal = Some(reason);
                 self.admitted_since = None;
                 self.latest = None;
+                self.blind_since.get_or_insert(received);
+                self.recent_arrivals.clear();
                 // Never compare later measurements across refused decoded input.
                 self.screen = Some(SequentialHealthScreen::new(generation));
             }
+        }
+        let blind_since = self.blind_since.unwrap_or(received);
+        if self.allows_coverage() {
+            self.blind_since = None;
         }
         let evidence = self.encode_evidence(frame, generation, binding);
         self.latest_evidence = Some(evidence.clone());
@@ -227,6 +266,7 @@ impl CameraHealth {
                 evidence,
                 held: !self.allows_coverage(),
                 reason: self.reason(),
+                blind_since,
             }
         })
     }
