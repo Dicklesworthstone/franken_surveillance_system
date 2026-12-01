@@ -62,17 +62,21 @@ fn independently_saved_pin_still_verifies_after_source_is_removed() -> Result<()
     assert_eq!(pin, root.record_digest().to_text());
 
     let destination_text = destination.to_str().ok_or("test destination encoding")?;
-    let copy_args = ["--expected-record", pin, "--destination", destination_text];
+    let unapproved = run("copy-root", &original, &["--expected-record", pin, "--destination", destination_text])?;
+    assert!(!unapproved.status.success());
+    assert!(std::str::from_utf8(&unapproved.stdout)?.contains("--allow-originals"));
+    assert!(!destination.exists());
+    let copy_args = ["--allow-originals", "--expected-record", pin, "--destination", destination_text];
     let before_source = contents(&original)?;
     let wrong_pin = leaf.to_text();
-    let refused = run("copy-root", &original, &["--expected-record", &wrong_pin, "--destination", destination_text])?;
+    let refused = run("copy-root", &original, &["--allow-originals", "--expected-record", &wrong_pin, "--destination", destination_text])?;
     assert!(!refused.status.success());
-    let limited = run("copy-root", &original, &["--expected-record", pin, "--destination", destination_text, "--max-read-bytes", "1"])?;
+    let limited = run("copy-root", &original, &["--expected-record", pin, "--destination", destination_text, "--allow-originals", "--max-read-bytes", "1"])?;
     assert!(!limited.status.success());
     assert!(!destination.exists());
     assert_eq!(fs::read_dir(&tmp.0)?.count(), 1, "private staging survived refusal");
     let nested = original.join("nested");
-    assert!(!run("copy-root", &original, &["--expected-record", pin, "--destination", nested.to_str().ok_or("nested destination encoding")?])?.status.success());
+    assert!(!run("copy-root", &original, &["--expected-record", pin, "--allow-originals", "--destination", nested.to_str().ok_or("nested destination encoding")?])?.status.success());
     let copied = run("copy-root", &original, &copy_args)?;
     assert!(copied.status.success(), "{}", String::from_utf8_lossy(&copied.stdout));
     let Value::Object(copy_report) = parse(std::str::from_utf8(&copied.stdout)?)? else {

@@ -30,8 +30,16 @@ fn malformed(message: &str) -> Response {
 
 fn parse<'a>(verb: &str, args: &'a [ArgToken]) -> Result<Options<'a>> {
     let mut flags = BTreeMap::new();
+    let mut allow_originals = false;
     let mut tokens = args.iter().map(ArgToken::as_str);
     while let Some(raw) = tokens.next() {
+        if raw == "--allow-originals" && verb == "copy-root" {
+            if allow_originals {
+                return Err(malformed("duplicate original-custody grant"));
+            }
+            allow_originals = true;
+            continue;
+        }
         if raw == "--json" {
             continue;
         }
@@ -54,7 +62,14 @@ fn parse<'a>(verb: &str, args: &'a [ArgToken]) -> Result<Options<'a>> {
     let root = Path::new(required("--root")?);
     let root_id = required("--root-id")?;
     fss_pack::validate_root_id(root_id).map_err(|_| malformed("invalid pack root identifier"))?;
-    let destination = if verb == "copy-root" { Some(Path::new(required("--destination")?)) } else { None };
+    let destination = if verb == "copy-root" {
+        if !allow_originals {
+            return Err(malformed("--allow-originals is required to copy original evidence"));
+        }
+        Some(Path::new(required("--destination")?))
+    } else {
+        None
+    };
     let expected = if verb != "pin-root" {
         let pin = parse_digest("--expected-record", required("--expected-record")?)?;
         if pin.algorithm() != DigestAlgorithm::Sha256 || pin.bytes() == [0; 32] {
