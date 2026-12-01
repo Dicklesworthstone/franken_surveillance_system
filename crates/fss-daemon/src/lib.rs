@@ -24,6 +24,7 @@ pub mod service_lifecycle;
 pub mod storage;
 mod storage_types;
 pub mod supervisor;
+mod supervisor_notifications;
 mod supervisor_tick;
 mod supervisor_types;
 pub mod telemetry;
@@ -68,6 +69,7 @@ pub use storage::{
     MaintenanceTickReport, StorageCommitReceipt, StorageEngine, StorageHeadSnapshot,
     StorageShutdownSummary,
 };
+pub use supervisor_notifications::NotificationOutboxStatus;
 pub use supervisor::{
     CameraRuntimeView, DAEMON_CONTROL_DISPOSITION_DOMAIN, DAEMON_SHUTDOWN_RECEIPT_DOMAIN,
     DaemonControlDisposition, DaemonShutdownReport, DaemonStartConfig, DaemonSupervisor,

@@ -26,6 +26,7 @@ use crate::control::journal::{ControlHistoryReport, ControlProgress, DurableCont
 use crate::control::{ControlPlaneServer, ControlPlaneShared};
 use crate::error::DaemonError;
 use crate::manifest::{CameraAdapterKind, CameraManifestEntry, SiteManifest};
+use crate::notification_outbox::DurableNotificationOutbox;
 use crate::perception::PerceptionEngine;
 use crate::regions::DaemonRegionTree;
 use crate::ring::{BoundedFrameRing, RingConsumerCursor};
@@ -33,6 +34,7 @@ use crate::sensor::{
     BackoffSchedule, NetworkAdapterDriver, SensorDriver, SensorState, default_driver_for_camera,
 };
 use crate::storage::{StorageEngine, StorageHeadSnapshot};
+use crate::supervisor_notifications::NotificationScanState;
 pub use crate::supervisor_types::{
     CameraRuntimeView, DAEMON_CONTROL_DISPOSITION_DOMAIN, DAEMON_SHUTDOWN_RECEIPT_DOMAIN,
     DaemonControlDisposition, DaemonShutdownReport, DaemonStartConfig, TickReport,
@@ -70,6 +72,8 @@ pub struct DaemonSupervisor {
     pub(crate) tick_count: u64,
     pub(crate) regions: DaemonRegionTree,
     pub(crate) storage: StorageEngine,
+    pub(crate) notification_outbox: DurableNotificationOutbox,
+    pub(crate) notification_scan: NotificationScanState,
     pub(crate) perception: PerceptionEngine,
     pub(crate) perception_privacy_refusal: Option<&'static str>,
     pub(crate) perception_event_history_refusal: Option<&'static str>,
@@ -109,6 +113,12 @@ impl DaemonSupervisor {
             Arc::new(fss_object::HostSpoolIo),
         )
         .map_err(DaemonError::ControlHistory)?;
+        let notification_outbox = DurableNotificationOutbox::open(
+            &root_dir,
+            &config.manifest.site_id,
+            Arc::new(fss_object::HostSpoolIo),
+        )
+        .map_err(DaemonError::NotificationHistory)?;
         // Every admitted generation publishes at least one canonical transition. A
         // verified, replayed head therefore bounds earlier stream ordinals, including
         // generations whose GOPs never filled or whose footage has since expired.
@@ -267,7 +277,7 @@ impl DaemonSupervisor {
             None
         };
 
-        Ok(Self {
+        let mut supervisor = Self {
             manifest: config.manifest,
             manifest_path: config.manifest_path,
             daemon_instance_id,
@@ -276,6 +286,8 @@ impl DaemonSupervisor {
             tick_count: 0,
             regions,
             storage,
+            notification_outbox,
+            notification_scan: NotificationScanState::default(),
             perception,
             perception_privacy_refusal: None,
             perception_event_history_refusal: None,
@@ -289,7 +301,11 @@ impl DaemonSupervisor {
             shared_domain_held_events: 0,
             coverage_gaps,
             telemetry_jsonl: VecDeque::with_capacity(64),
-        })
+        };
+        // Recovery is incremental and inert. A blocked review backlog is reported separately
+        // from source custody; it does not authorize a send or stop camera acquisition.
+        let _ = supervisor.catch_up_notification_outbox();
+        Ok(supervisor)
     }
 
     pub(crate) fn has_requested_scrub(&self) -> bool {
@@ -342,6 +358,10 @@ impl DaemonSupervisor {
             .saturating_add(tick_shared_held);
         self.coverage_gaps = self.coverage_gaps.saturating_add(coverage_gaps_emitted);
 
+        // Complete at most one event-head recovery step per tick. This method retains any
+        // refusal in telemetry without retracting events or changing delta-stream order.
+        let _ = self.catch_up_notification_outbox();
+
         self.start_requested_sweep()?;
         let maint = self.storage.run_maintenance_tick(
             self.regions.storage_pack_cx(),
@@ -381,6 +401,7 @@ impl DaemonSupervisor {
         self.record_telemetry_lines(&telemetry);
 
         Ok(TickReport {
+            notification_outbox: self.notification_outbox_status(),
             perception_privacy_refusal: self.perception_privacy_refusal.map(str::to_owned),
             perception_event_history_refusal: self
                 .perception_event_history_refusal
@@ -777,6 +798,7 @@ impl DaemonSupervisor {
             .collect();
 
         DaemonTelemetrySnapshot {
+            notification_outbox: self.notification_outbox_status(),
             site_id: self.manifest.site_id.clone(),
             daemon_instance_id: self.daemon_instance_id.clone(),
             tick: self.tick_count,

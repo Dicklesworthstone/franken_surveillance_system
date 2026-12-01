@@ -80,6 +80,8 @@ impl SensorTelemetryRecord {
 /// Site-wide structured daemon telemetry summary emitted per tick or on status queries.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DaemonTelemetrySnapshot {
+    /// Inert notification review inventory and recovery refusal, separate from source health.
+    pub notification_outbox: crate::NotificationOutboxStatus,
     /// Stable site identifier.
     pub site_id: String,
     /// Stable daemon instance identifier.
@@ -128,7 +130,7 @@ impl DaemonTelemetrySnapshot {
                 "\"ring_cap_bytes\":{},\"pressure\":\"{}\",\"quota_pinned\":{},",
                 "\"corroborated_events\":{},\"shared_domain_held_events\":{},",
                 "\"coverage_gaps\":{},\"active_tasks\":{},\"leaked_obligations\":{},",
-                "\"sensor_count\":{}}}"
+                "\"sensor_count\":{},\"notification_outbox\":{}}}"
             ),
             escape_json(&self.site_id),
             escape_json(&self.daemon_instance_id),
@@ -146,6 +148,7 @@ impl DaemonTelemetrySnapshot {
             self.active_tasks,
             self.leaked_obligations,
             self.sensors.len(),
+            self.notification_outbox.to_json(),
         );
         out
     }

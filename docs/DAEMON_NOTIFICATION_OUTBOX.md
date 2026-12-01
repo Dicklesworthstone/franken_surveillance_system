@@ -26,6 +26,30 @@ candidate identities use `fss.daemon.notification_candidate.v1`. Canonical field
 are written explicitly, including the scope digest and record tag. Control JSON does
 not define durable bytes.
 
+## Live publication and recovery
+
+Successful daemon perception publication observes each event with its exact canonical
+commit receipt, including idempotent publication retries. An outbox write failure does
+not retract that commit, misreport it as a publication failure, or stop source capture
+after startup. Recovery status appears in tick reports and daemon telemetry: retained
+and review-required counts, completed scan sequence, active-sweep status, and a stable
+refusal identity. Outbox refusals do not inject synthetic canonical event-stream deltas.
+
+Startup and each normal tick examine at most one current event head. Unknown or
+changed heads must pass the existing complete event-lineage admission, including
+retained revision bytes, predecessor history, original commit receipt, current
+canonical object and sensor bindings. The exact reference decision path must request
+`PrepareAlert`; a naked fingerprint cannot grant eligibility. Exact references
+already retained in a healthy outbox skip repeat proof work without asserting fresh
+custody or policy validity.
+
+The process-local event-ID cursor advances only after selected observations are
+durable. A completed sweep advances its watermark to the sequence captured at the
+start of that sweep, so a newer revision of an already traversed event is found on the
+next sweep. Restart begins a fresh inventory scan; durable observation commitments
+deduplicate its results. Recovery discovers current heads, not every historical
+notification opportunity whose incident has already become ineligible.
+
 ## Recovery and bounds
 
 Exact historical retries append nothing and cannot regress the latest observation.
@@ -40,11 +64,21 @@ cold recovery; it does not authorize retry or delivery. The trusted local pin fi
 are part of the existing local-storage trust boundary, not independent protection
 against an adversary replacing the complete deployment.
 
+The daemon opens outbox custody before connecting camera drivers. Missing, corrupt,
+mismatched or competing preexisting custody therefore refuses startup; it is never
+silently replaced. Continuing source capture on outbox failure applies to an already
+running supervisor. A failed recovery page keeps its cursor and watermark for retry.
+Capacity or an unverifiable head can block later recovery pages, and the refusal
+remains visible; direct observations of new live commits still run independently.
+
 Hard limits are 4,096 incident identities, 16,384 history records including bootstrap,
 2 KiB per observation, and 256 entries per inspection. No candidate or deduplication
 identity is evicted to make space. Capacity refusal leaves the candidate unrecorded
 and requires visible backpressure from the caller. Storage I/O work is also bounded;
-exhaustion can require a cold reopen before the record-count limit.
+exhaustion can require a cold reopen before the record-count limit. Recovery additionally
+bounds each head object to 1 MiB and page-head reads to 32 MiB; full lineage admission
+uses its existing separate per-event metadata and ledger proof budgets. The supervisor
+requests one head per step to limit this work on the capture path.
 
 ## Operator inspection
 
@@ -64,9 +98,19 @@ fresh policy or delivery guarantee.
 
 ## Verification boundary
 
-Focused tests cover canonical round-trip and malformed input, exact replay and
-immutable conflicts, later withholding, capacity, scope binding, poisoned append,
-and file-journal reopening/custody failures. Test source is retained with the module.
-The execution host became unavailable before compilation in this session, so these
-new tests have not been executed and no native or release qualification is claimed.
-The broader FSS-085/FSS-086 requirements remain open.
+Twenty-six focused tests are authored across the outbox, canonical discovery reader
+and supervisor integration. They cover exact replay, immutable conflicts, withholding,
+capacity, original commit roots, scope and custody failures, malformed data, crash-gap
+recovery, changes behind an active cursor, corruption refusal/retry and continued
+synthetic-camera capture after a runtime outbox failure. A local IPC regression
+asserts that a failed outbox write cannot overtake ordered canonical announcements.
+
+Pinned nightly-2026-08-31 rustfmt parsed the first outbox increment and reported
+formatting differences. Native compilation and test execution remain unverified:
+the execution host disconnected before the bounded cargo test could launch. Existing
+push CI is queued, not a passing receipt. No native or release qualification is claimed.
+
+Automatic delivery, recipient/route admission, prepared-effect approval, provider
+reconciliation and acknowledgement are not supplied by this backlog. Existing
+notification effect APIs remain the authority for those operations; the broader
+FSS-085/FSS-086 requirements remain open.

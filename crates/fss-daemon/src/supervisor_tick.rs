@@ -1302,6 +1302,9 @@ impl DaemonSupervisor {
                     detail: "perception event publication returned an incomplete receipt set"
                         .into(),
                 })?;
+                // Stage review work only after canonical publication succeeds, including
+                // exact retries that may be repairing a prior commit-to-outbox crash gap.
+                self.observe_committed_notification(event, &receipt);
                 // An exact retry returns its original receipt without a new batch.
                 // Preserve delta-stream order and avoid reannouncing that history.
                 if receipt.commit_sequence <= published_before

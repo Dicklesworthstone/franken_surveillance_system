@@ -79,6 +79,9 @@ impl DaemonStartConfig {
 /// Complete output of one supervision tick.
 #[derive(Clone, Debug)]
 pub struct TickReport {
+    /// Durable notification review backlog and independent canonical recovery progress.
+    /// A refusal here does not retract published events or claim external delivery.
+    pub notification_outbox: crate::NotificationOutboxStatus,
     /// Privacy-admission failure withholding analytics while source custody continues.
     /// A later successful admission clears this diagnostic, without certifying zone coverage.
     pub perception_privacy_refusal: Option<String>,

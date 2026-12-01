@@ -1,9 +1,44 @@
 # Implementation status
 
-**As of:** 2026-11-29 America/New_York (dated feature sections retain their original verification scope)
+**As of:** 2026-11-30 America/New_York (dated feature sections retain their original verification scope)
 **Project state:** prior retained snapshots are locally qualified on `darwin-arm64` across policy, scale, crash-recovery, daemon soak, lab, media, archive, privacy, model, geometry, threat, agent, adapter-loopback, and macOS parity lanes; multi-target DSR release matrix (`linux-x86_64`, `windows-x86_64`) and physical hardware-tuple field qualification remain open
 **Current change qualification:** each dated section below states its exact verification boundary. Native passes for one component do not qualify other changes, and prior receipts do not qualify new bytes.
 **Release authority:** repository-owned local qualification (`scripts/qualify.sh`) and retained DSR receipts, not hosted CI
+
+## Committed incidents reach a durable notification review backlog — 2026-11-30
+
+The daemon retains notification review references only after successful canonical
+event publication, with the exact event revision, decision, original commit roots
+and stable incident identity. Later policy-withheld and terminal revisions update
+the same entry; exact publication/recovery retries append nothing. The bounded
+journal and independent local pin custody refuse conflicts, corrupt/missing history,
+scope changes and ambiguous writes. No retained entry grants delivery authority.
+
+Startup and normal ticks recover missed handoffs through one current event head per
+step. Unknown or changed heads use the existing complete canonical admission; exact
+already-retained references skip repeat proof work without claiming fresh validity.
+Recovery captures its watermark at the start of each event-ID sweep, preventing a
+mid-sweep update behind the cursor from being lost. Refusals preserve recovery
+progress and appear in tick/daemon telemetry without reordering canonical deltas.
+Runtime notification failures leave successful publication and source capture intact;
+invalid preexisting outbox custody still refuses startup before camera connection.
+
+The offline `fss-daemon notification-outbox` command exposes retained first/latest
+references, review-required counts and explicit absence of dispatch authority.
+Recovery covers current heads, not every historical eligible revision. Fixed capacity
+and unverifiable heads can block further recovery and remain visible. Automatic
+notification dispatch, route approval, provider reconciliation and acknowledgements
+remain separate work. See [durable notification review](docs/DAEMON_NOTIFICATION_OUTBOX.md).
+This advances `fss-x4a.16.5` and `fss-x4a.16.6` without closing their broader requirements.
+
+**Verification boundary:** 26 focused outbox, canonical-discovery and supervisor
+regressions are authored, including file custody, original commit roots, exact retry,
+policy withdrawal, crash-gap recovery, mid-sweep changes, corruption and source
+continuity and ordered IPC announcements. Independent source/API review caught and removed a refusal broadcast
+that could reorder canonical announcements. Pinned nightly rustfmt parsed the first
+increment and reported formatting differences. Native compilation and execution
+remain unverified after the execution host disconnected before cargo test launched.
+Queued push CI does not supply a passing receipt or repository release qualification.
 
 ## Evidence handling in cross-camera events, retained footage and storage sweeps — 2026-11-29
 

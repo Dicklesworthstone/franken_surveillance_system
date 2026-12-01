@@ -9,6 +9,7 @@ mod events;
 pub(crate) mod forward_requests;
 mod gop;
 mod integrity;
+pub(crate) mod notification_candidates;
 pub(crate) mod privacy;
 mod retention;
 mod snapshot;
