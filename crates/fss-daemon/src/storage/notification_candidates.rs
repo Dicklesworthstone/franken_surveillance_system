@@ -23,8 +23,7 @@ use crate::notification_outbox::{DurableNotificationOutbox, NotificationCandidat
 /// Maximum event heads examined by one notification discovery page.
 pub(crate) const MAX_NOTIFICATION_CANDIDATE_PAGE: usize = 32;
 const MAX_EVENT_OBJECT_BYTES: u64 = 1024 * 1024;
-const MAX_PAGE_HEAD_BYTES: u64 =
-    MAX_NOTIFICATION_CANDIDATE_PAGE as u64 * MAX_EVENT_OBJECT_BYTES;
+const MAX_PAGE_HEAD_BYTES: u64 = MAX_NOTIFICATION_CANDIDATE_PAGE as u64 * MAX_EVENT_OBJECT_BYTES;
 
 /// A retained current revision and the exact committed policy's notification affordance.
 #[derive(Clone, Debug)]
@@ -71,7 +70,9 @@ impl StorageEngine {
         tree: &RegionTree,
     ) -> Result<NotificationCandidatePage, DaemonError> {
         if limit == 0 || limit > MAX_NOTIFICATION_CANDIDATE_PAGE {
-            return Err(invalid("notification candidate page limit is outside 1..=32"));
+            return Err(invalid(
+                "notification candidate page limit is outside 1..=32",
+            ));
         }
         require_active(cx, tree)?;
         if observed.is_some_and(DurableNotificationOutbox::is_poisoned) {
@@ -144,7 +145,8 @@ impl StorageEngine {
             }
             let prepare_alert =
                 committed_reference_policy_action(&event) == ReferencePolicyAction::PrepareAlert;
-            let eligible_for_notification = event.state == EventState::Corroborated && prepare_alert;
+            let eligible_for_notification =
+                event.state == EventState::Corroborated && prepare_alert;
             entries.push(VerifiedNotificationCandidate {
                 candidate: NotificationCandidate {
                     event_id: event.event_id,

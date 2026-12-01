@@ -98,17 +98,27 @@ fresh policy or delivery guarantee.
 
 ## Verification boundary
 
-Twenty-six focused tests are authored across the outbox, canonical discovery reader
+Twenty-seven focused tests are authored across the outbox, canonical discovery reader
 and supervisor integration. They cover exact replay, immutable conflicts, withholding,
 capacity, original commit roots, scope and custody failures, malformed data, crash-gap
 recovery, changes behind an active cursor, corruption refusal/retry and continued
 synthetic-camera capture after a runtime outbox failure. A local IPC regression
 asserts that a failed outbox write cannot overtake ordered canonical announcements.
+A further integration test runs real pixel-only camera frames through the executable
+RGB model, admitted measured calibration, fusion, canonical publication, continuing
+incident revisions and durable cold inspection. Its uncalibrated comparison must
+retain an empty review backlog.
 
-Pinned nightly-2026-08-31 rustfmt parsed the first outbox increment and reported
-formatting differences. Native compilation and test execution remain unverified:
-the execution host disconnected before the bounded cargo test could launch. Existing
-push CI is queued, not a passing receipt. No native or release qualification is claimed.
+Changed Rust sources passed parsing and formatting checks with pinned
+nightly-2026-08-31; locked dependency fetching and source/API review also completed.
+The bounded `cargo test --locked --offline -p fss-daemon --lib notification` build
+and the lighter `cargo check --locked --offline -p fss-daemon --tests` both stopped
+when rustc was externally SIGKILLed while compiling the unchanged Asupersync 0.5.0
+dependency. Neither reached daemon source diagnostics or executed these tests.
+The kill cause was not established, and the resource watchdog did not fire. No
+further heavyweight retry was started. Existing push CI remains queued/pending.
+Native type checking, test execution and repository release qualification remain
+unverified; authored regression coverage is not a passing receipt.
 
 Automatic delivery, recipient/route admission, prepared-effect approval, provider
 reconciliation and acknowledgement are not supplied by this backlog. Existing

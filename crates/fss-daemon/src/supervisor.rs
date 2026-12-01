@@ -40,8 +40,8 @@ pub use crate::supervisor_types::{
     DaemonControlDisposition, DaemonShutdownReport, DaemonStartConfig, TickReport,
 };
 use crate::supervisor_types::{
-    CameraSlot, build_camera_health, build_control_status, combined_pressure_label, compute_shutdown_digest,
-    monotonic_wall_ns,
+    CameraSlot, build_camera_health, build_control_status, combined_pressure_label,
+    compute_shutdown_digest, monotonic_wall_ns,
 };
 use crate::telemetry::{DaemonTelemetrySnapshot, SensorTelemetryRecord};
 
@@ -390,7 +390,8 @@ impl DaemonSupervisor {
             if self.control.is_some() {
                 shared.publish_camera_assessments(
                     live,
-                    self.storage.camera_retention_forecasts(self.sensors.keys(), now),
+                    self.storage
+                        .camera_retention_forecasts(self.sensors.keys(), now),
                     build_camera_health(tick_start, &head, &self.sensors, now_ns),
                 );
             } else {

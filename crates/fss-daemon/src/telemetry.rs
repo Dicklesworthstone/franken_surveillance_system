@@ -164,10 +164,21 @@ pub fn render_camera_health(
     let quote = |s: &str| format!("\"{}\"", escape_json(s));
     if !json {
         let state = row.screen.as_ref().map_or("disabled", |s| s.state.as_str());
-        let mut report = format!("camera={} assessed_at_ns={} generation={} transport={} visual_screen={}",
-            escape_json(&row.camera_id), row.assessed_at_ns, row.stream_generation, row.transport_state, state);
+        let mut report = format!(
+            "camera={} assessed_at_ns={} generation={} transport={} visual_screen={}",
+            escape_json(&row.camera_id),
+            row.assessed_at_ns,
+            row.stream_generation,
+            row.transport_state,
+            state
+        );
         if let Some(s) = &row.screen {
-            let _ = write!(report, " clear_frames={} findings=[{}]", s.consecutive_clear_frames, s.findings.join(","));
+            let _ = write!(
+                report,
+                " clear_frames={} findings=[{}]",
+                s.consecutive_clear_frames,
+                s.findings.join(",")
+            );
             if let Some(reason) = &s.refusal {
                 let _ = write!(report, " refusal={reason}");
             }
@@ -184,9 +195,17 @@ pub fn render_camera_health(
                 quote(&s.policy), quote(&s.state), s.consecutive_clear_frames, findings, refusal, digest)
         }
     );
-    format!(r#"{{"schema":"fss.daemon_camera_health.v1","site_id":{},"daemon_instance_id":{},"camera_id":{},"assessed_at_ns":"{}","head_commit_sequence":{},"stream_generation":{},"transport_state":{},"visual_screen":{},"coverage":"not_assessed_by_this_query"}}"#,
-        quote(&desc.site_id), quote(&desc.daemon_instance_id), quote(&row.camera_id), row.assessed_at_ns, row.head_commit_sequence,
-        row.stream_generation, quote(&row.transport_state), screen)
+    format!(
+        r#"{{"schema":"fss.daemon_camera_health.v1","site_id":{},"daemon_instance_id":{},"camera_id":{},"assessed_at_ns":"{}","head_commit_sequence":{},"stream_generation":{},"transport_state":{},"visual_screen":{},"coverage":"not_assessed_by_this_query"}}"#,
+        quote(&desc.site_id),
+        quote(&desc.daemon_instance_id),
+        quote(&row.camera_id),
+        row.assessed_at_ns,
+        row.head_commit_sequence,
+        row.stream_generation,
+        quote(&row.transport_state),
+        screen
+    )
 }
 
 /// Render an operator status summary and one row per camera from the same live IPC snapshot.

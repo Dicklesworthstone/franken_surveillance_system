@@ -11,8 +11,8 @@ mod frame_rate;
 pub mod health;
 pub mod manifest;
 mod manifest_parse;
-mod observation_freshness;
 pub mod notification_outbox;
+mod observation_freshness;
 pub mod perception;
 pub mod regions;
 pub mod ring;
@@ -35,8 +35,8 @@ pub use control::{
     DAEMON_RUNTIME_DESCRIPTOR_DOMAIN, DAEMON_RUNTIME_DESCRIPTOR_SCHEMA,
     DAEMON_RUNTIME_META_FILENAME, DAEMON_SHUTDOWN_APPROVAL_DOMAIN, DAEMON_STOP_TARGET,
     DaemonRuntimeDescriptor, ForwardBatchReceipt, ForwardBatchWriter, PendingControlCommand,
-    control_op_approval_digest, daemon_stop_approval_digest, query_camera_health, query_camera_retention_forecast,
-    query_live_daemon_status, request_live_daemon_stop,
+    control_op_approval_digest, daemon_stop_approval_digest, query_camera_health,
+    query_camera_retention_forecast, query_live_daemon_status, request_live_daemon_stop,
 };
 pub use error::{
     DaemonError, ERR_DAEMON_CONTROL_APPROVAL_001, ERR_DAEMON_IO_001, ERR_DAEMON_IPC_001,
@@ -69,13 +69,13 @@ pub use storage::{
     MaintenanceTickReport, StorageCommitReceipt, StorageEngine, StorageHeadSnapshot,
     StorageShutdownSummary,
 };
-pub use supervisor_notifications::NotificationOutboxStatus;
 pub use supervisor::{
     CameraRuntimeView, DAEMON_CONTROL_DISPOSITION_DOMAIN, DAEMON_SHUTDOWN_RECEIPT_DOMAIN,
     DaemonControlDisposition, DaemonShutdownReport, DaemonStartConfig, DaemonSupervisor,
     TickReport,
 };
+pub use supervisor_notifications::NotificationOutboxStatus;
 pub use telemetry::{
-    DaemonTelemetrySnapshot, SensorTelemetryRecord, escape_json, render_camera_health, render_live_status_json,
-    render_live_status_text, render_stop_accepted_json,
+    DaemonTelemetrySnapshot, SensorTelemetryRecord, escape_json, render_camera_health,
+    render_live_status_json, render_live_status_text, render_stop_accepted_json,
 };

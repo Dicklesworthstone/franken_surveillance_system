@@ -31,14 +31,19 @@ notification dispatch, route approval, provider reconciliation and acknowledgeme
 remain separate work. See [durable notification review](docs/DAEMON_NOTIFICATION_OUTBOX.md).
 This advances `fss-x4a.16.5` and `fss-x4a.16.6` without closing their broader requirements.
 
-**Verification boundary:** 26 focused outbox, canonical-discovery and supervisor
+**Verification boundary:** 27 focused outbox, canonical-discovery and supervisor
 regressions are authored, including file custody, original commit roots, exact retry,
 policy withdrawal, crash-gap recovery, mid-sweep changes, corruption and source
-continuity and ordered IPC announcements. Independent source/API review caught and removed a refusal broadcast
-that could reorder canonical announcements. Pinned nightly rustfmt parsed the first
-increment and reported formatting differences. Native compilation and execution
-remain unverified after the execution host disconnected before cargo test launched.
-Queued push CI does not supply a passing receipt or repository release qualification.
+continuity and ordered IPC announcements. A real executable-RGB-model regression
+compares uncalibrated and measured-profile supervisor ticks, exact publication
+bindings, continuing incident updates and cold outbox recovery. Independent source/API
+review caught and removed a refusal broadcast that could reorder canonical announcements.
+Changed Rust sources passed pinned nightly-2026-08-31 parsing/formatting checks and
+locked dependency fetching completed. Both the bounded daemon test build and a lighter
+`cargo check --tests` stopped when rustc was externally SIGKILLed compiling unchanged
+Asupersync 0.5.0, before daemon source diagnostics or test execution. The watchdog did
+not fire and the kill cause is unconfirmed. Native type checking and all 27 new tests
+remain unverified; queued push CI does not supply a passing receipt or release qualification.
 
 ## Evidence handling in cross-camera events, retained footage and storage sweeps — 2026-11-29
 

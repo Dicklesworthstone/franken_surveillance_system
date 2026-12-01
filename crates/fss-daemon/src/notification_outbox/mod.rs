@@ -77,7 +77,9 @@ impl NotificationCandidate {
             EventState::Adjudicated => "policy_review_required",
             EventState::AlertDelivered => "event_reports_delivery",
             EventState::Resolved | EventState::Rejected => "terminal_event",
-            EventState::Hypothesized | EventState::Witnessed | EventState::Indeterminate => "withheld",
+            EventState::Hypothesized | EventState::Witnessed | EventState::Indeterminate => {
+                "withheld"
+            }
         }
     }
 
@@ -422,19 +424,25 @@ fn classify(
         return if *retained == commitment {
             Ok(NotificationObserveOutcome::Duplicate)
         } else {
-            Err(invalid("notification event revision changed immutable bindings"))
+            Err(invalid(
+                "notification event revision changed immutable bindings",
+            ))
         };
     }
     if let Some(entry) = entries.get(&candidate.event_id) {
         if candidate.event_revision <= entry.latest.event_revision
             || candidate.commit_sequence <= entry.latest.commit_sequence
         {
-            return Err(invalid("notification observation regresses canonical revision"));
+            return Err(invalid(
+                "notification observation regresses canonical revision",
+            ));
         }
         return Ok(NotificationObserveOutcome::Updated);
     }
     if !candidate.is_review_required() {
-        return Err(invalid("initial notification observation is not review eligible"));
+        return Err(invalid(
+            "initial notification observation is not review eligible",
+        ));
     }
     if entries.len() >= MAX_NOTIFICATION_CANDIDATES {
         return Err(EffectPersistenceError::Capacity);

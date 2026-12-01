@@ -22,7 +22,9 @@ use crate::DaemonRuntimeDescriptor;
 use crate::error::DaemonError;
 use crate::manifest::SiteManifest;
 use crate::notification_outbox::NotificationOutboxReport;
-use crate::sensor::{SensorDriver, SyntheticCameraControl, SyntheticCameraDriver, SyntheticFrameSpec};
+use crate::sensor::{
+    SensorDriver, SyntheticCameraControl, SyntheticCameraDriver, SyntheticFrameSpec,
+};
 use crate::storage::StorageCommitReceipt;
 use crate::supervisor::{DaemonStartConfig, DaemonSupervisor};
 
@@ -146,8 +148,7 @@ fn successor(
     next.evidence[0].digest = ContentDigest::sha256(
         format!("{}:revision:{}", next.event_id.as_str(), next.revision).as_bytes(),
     );
-    next.decision_path =
-        policy_decision_path(&next.event_id, &next.evidence, next.state, action);
+    next.decision_path = policy_decision_path(&next.event_id, &next.evidence, next.state, action);
     next
 }
 
@@ -221,7 +222,11 @@ fn cold_catchup_closes_commit_to_outbox_gap_and_retains_original_receipt() -> Te
     let receipt = commit(&mut supervisor, &first)?;
     commit(
         &mut supervisor,
-        &event("event:z", EventState::Indeterminate, ReferencePolicyAction::Hold)?,
+        &event(
+            "event:z",
+            EventState::Indeterminate,
+            ReferencePolicyAction::Hold,
+        )?,
     )?;
     assert_eq!(supervisor.notification_outbox(8)?.total_entries, 0);
     // Deliberately omit observe_committed_notification and drop the live owner to model
@@ -285,7 +290,11 @@ fn live_observation_deduplicates_and_missed_policy_hold_withdraws_review() -> Te
     finish_sweep(&mut supervisor)?;
     assert_eq!(supervisor.notification_outbox(8)?.head, initial.head);
 
-    let held = successor(&first, EventState::Corroborated, ReferencePolicyAction::Hold);
+    let held = successor(
+        &first,
+        EventState::Corroborated,
+        ReferencePolicyAction::Hold,
+    );
     let held_receipt = commit(&mut supervisor, &held)?;
     // Recovery must send noneligible later revisions to an existing candidate.
     finish_sweep(&mut supervisor)?;
@@ -302,7 +311,10 @@ fn live_observation_deduplicates_and_missed_policy_hold_withdraws_review() -> Te
     let terminal_receipt = commit(&mut supervisor, &terminal)?;
     supervisor.observe_committed_notification(&terminal, &terminal_receipt);
     let terminal_report = supervisor.notification_outbox(8)?;
-    assert_eq!(only_entry(&terminal_report)?.latest.state, EventState::Rejected);
+    assert_eq!(
+        only_entry(&terminal_report)?.latest.state,
+        EventState::Rejected
+    );
     assert_eq!(terminal_report.review_required_entries, 0);
     // An exact old original-commit callback is inert even after terminal progression.
     supervisor.observe_committed_notification(&first, &first_receipt);
@@ -324,24 +336,45 @@ fn sweep_start_watermark_preserves_updates_to_an_already_traversed_event_id() ->
     commit(&mut supervisor, &first)?;
     commit(
         &mut supervisor,
-        &event("event:z", EventState::Indeterminate, ReferencePolicyAction::Hold)?,
+        &event(
+            "event:z",
+            EventState::Indeterminate,
+            ReferencePolicyAction::Hold,
+        )?,
     )?;
     let starting_sequence = supervisor.storage.head_snapshot()?.commit_sequence;
     supervisor.catch_up_notification_outbox()?;
-    assert_eq!(supervisor.notification_scan.cursor.as_ref(), Some(&first.event_id));
-    assert_eq!(supervisor.notification_scan.sweep_started_at, Some(starting_sequence));
+    assert_eq!(
+        supervisor.notification_scan.cursor.as_ref(),
+        Some(&first.event_id)
+    );
+    assert_eq!(
+        supervisor.notification_scan.sweep_started_at,
+        Some(starting_sequence)
+    );
     assert!(supervisor.notification_outbox_status().scan_in_progress);
 
-    let held = successor(&first, EventState::Corroborated, ReferencePolicyAction::Hold);
+    let held = successor(
+        &first,
+        EventState::Corroborated,
+        ReferencePolicyAction::Hold,
+    );
     let held_receipt = commit(&mut supervisor, &held)?;
     supervisor.catch_up_notification_outbox()?;
     assert!(!supervisor.notification_outbox_status().scan_in_progress);
     assert_eq!(
-        supervisor.notification_outbox_status().scanned_through_sequence,
+        supervisor
+            .notification_outbox_status()
+            .scanned_through_sequence,
         starting_sequence,
     );
     assert!(starting_sequence < held_receipt.commit_sequence);
-    assert_eq!(only_entry(&supervisor.notification_outbox(8)?)?.latest.event_revision, 1);
+    assert_eq!(
+        only_entry(&supervisor.notification_outbox(8)?)?
+            .latest
+            .event_revision,
+        1
+    );
 
     // The next sweep uses the captured starting watermark, so the earlier ID is not skipped.
     supervisor.catch_up_notification_outbox()?;
@@ -350,7 +383,9 @@ fn sweep_start_watermark_preserves_updates_to_an_already_traversed_event_id() ->
     assert_eq!(report.review_required_entries, 0);
     finish_sweep(&mut supervisor)?;
     assert_eq!(
-        supervisor.notification_outbox_status().scanned_through_sequence,
+        supervisor
+            .notification_outbox_status()
+            .scanned_through_sequence,
         held_receipt.commit_sequence,
     );
     supervisor.shutdown_graceful()?;
@@ -361,7 +396,11 @@ fn sweep_start_watermark_preserves_updates_to_an_already_traversed_event_id() ->
 fn canonical_verification_refusal_preserves_cursor_and_retries_after_repair() -> TestResult {
     let dir = TestDirectory::new()?;
     let (mut supervisor, _) = start(&dir)?;
-    let skipped = event("event:a", EventState::Indeterminate, ReferencePolicyAction::Hold)?;
+    let skipped = event(
+        "event:a",
+        EventState::Indeterminate,
+        ReferencePolicyAction::Hold,
+    )?;
     commit(&mut supervisor, &skipped)?;
     let first = event(
         "event:z",
@@ -370,7 +409,10 @@ fn canonical_verification_refusal_preserves_cursor_and_retries_after_repair() ->
     )?;
     commit(&mut supervisor, &first)?;
     supervisor.catch_up_notification_outbox()?;
-    assert_eq!(supervisor.notification_scan.cursor.as_ref(), Some(&skipped.event_id));
+    assert_eq!(
+        supervisor.notification_scan.cursor.as_ref(),
+        Some(&skipped.event_id)
+    );
     let cursor = supervisor.notification_scan.cursor.clone();
     let completed = supervisor.notification_scan.completed_through;
     let started = supervisor.notification_scan.sweep_started_at;
@@ -401,7 +443,11 @@ fn outbox_write_failure_reports_refusal_and_preserves_source_ingest() -> TestRes
     let (mut supervisor, control) = start(&dir)?;
     commit(
         &mut supervisor,
-        &event("event:a", EventState::Indeterminate, ReferencePolicyAction::Hold)?,
+        &event(
+            "event:a",
+            EventState::Indeterminate,
+            ReferencePolicyAction::Hold,
+        )?,
     )?;
     let first = event(
         "event:z",
@@ -435,7 +481,12 @@ fn outbox_write_failure_reports_refusal_and_preserves_source_ingest() -> TestRes
     assert!(tick.frames_received > 0);
     assert!(supervisor.notification_outbox_status().refusal.is_some());
     assert_eq!(supervisor.notification_outbox_status().retained_entries, 0);
-    assert_eq!(supervisor.notification_outbox_status().review_required_entries, 0);
+    assert_eq!(
+        supervisor
+            .notification_outbox_status()
+            .review_required_entries,
+        0
+    );
     let shutdown = supervisor.shutdown_graceful()?;
     assert_eq!(shutdown.active_tasks, 0);
     assert_eq!(shutdown.leaked_obligations, 0);
@@ -443,7 +494,8 @@ fn outbox_write_failure_reports_refusal_and_preserves_source_ingest() -> TestRes
 }
 
 #[test]
-fn outbox_failure_does_not_precede_canonical_announcements_with_an_unsolicited_delta() -> TestResult {
+fn outbox_failure_does_not_precede_canonical_announcements_with_an_unsolicited_delta() -> TestResult
+{
     let dir = TestDirectory::new()?;
     let (mut supervisor, _) = start_with_ipc(&dir, true)?;
     let since = supervisor.storage.head_snapshot()?.commit_sequence;

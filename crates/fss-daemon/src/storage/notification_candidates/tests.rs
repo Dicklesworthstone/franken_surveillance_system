@@ -3,8 +3,8 @@
 use std::fs::{self, OpenOptions};
 use std::io::{Seek, SeekFrom, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use fss_core::{
     CaptureInterval, EventEvidence, EventKind, EvidenceClass, EvidenceEdgeRelation,
@@ -112,8 +112,7 @@ fn successor(
     next.evidence[0].digest = ContentDigest::sha256(
         format!("{}:revision:{}", next.event_id.as_str(), next.revision).as_bytes(),
     );
-    next.decision_path =
-        policy_decision_path(&next.event_id, &next.evidence, next.state, action);
+    next.decision_path = policy_decision_path(&next.event_id, &next.evidence, next.state, action);
     next
 }
 
@@ -239,7 +238,10 @@ fn restart_recovers_exact_current_event_and_original_receipt() -> TestResult {
     assert_eq!(candidate.event_id, eligible.event_id);
     assert_eq!(candidate.event_revision, eligible.revision);
     assert_eq!(candidate.event_digest, eligible.revision_digest());
-    assert_eq!(candidate.decision_fingerprint, eligible.decision_path.fingerprint);
+    assert_eq!(
+        candidate.decision_fingerprint,
+        eligible.decision_path.fingerprint
+    );
     assert_eq!(candidate.commit_sequence, receipt.commit_sequence);
     assert_eq!(candidate.history_root, receipt.history_root);
     assert_eq!(candidate.state_root, receipt.authority_root);
@@ -305,7 +307,10 @@ fn current_held_and_terminal_successors_replace_earlier_eligible_heads() -> Test
         assert_eq!(entry.candidate.event_revision, 2);
         assert_eq!(entry.candidate.event_digest, next.revision_digest());
         assert_eq!(entry.candidate.state, next_state);
-        assert_eq!(entry.candidate.commit_sequence, next_receipt.commit_sequence);
+        assert_eq!(
+            entry.candidate.commit_sequence,
+            next_receipt.commit_sequence
+        );
         assert!(!entry.eligible_for_notification);
         assert!(!entry.candidate.prepare_alert);
     }

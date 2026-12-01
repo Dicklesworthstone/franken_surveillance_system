@@ -170,11 +170,20 @@ fn real_file_recovery_preserves_first_latest_and_historical_retry_identity() -> 
     let held = candidate("event:door", 2, EventState::Indeterminate)?;
     let latest = candidate("event:door", 3, EventState::Corroborated)?;
     let mut outbox = DurableNotificationOutbox::open(&root.0, SITE, Arc::new(HostSpoolIo))?;
-    assert_eq!(outbox.observe(first.clone())?, NotificationObserveOutcome::Added);
+    assert_eq!(
+        outbox.observe(first.clone())?,
+        NotificationObserveOutcome::Added
+    );
     let id = outbox.inspect(1)?.entries[0].candidate_id;
-    assert_eq!(outbox.observe(held.clone())?, NotificationObserveOutcome::Updated);
+    assert_eq!(
+        outbox.observe(held.clone())?,
+        NotificationObserveOutcome::Updated
+    );
     assert_eq!(outbox.review_required_count(), 0);
-    assert_eq!(outbox.observe(latest.clone())?, NotificationObserveOutcome::Updated);
+    assert_eq!(
+        outbox.observe(latest.clone())?,
+        NotificationObserveOutcome::Updated
+    );
     let before = outbox.inspect(1)?;
     assert_eq!(before.head.sequence, 4);
     assert_eq!(before.entries[0].first, first);
@@ -185,7 +194,10 @@ fn real_file_recovery_preserves_first_latest_and_historical_retry_identity() -> 
 
     let mut reopened = DurableNotificationOutbox::open(&root.0, SITE, Arc::new(HostSpoolIo))?;
     for observation in [first.clone(), held, latest.clone()] {
-        assert_eq!(reopened.observe(observation)?, NotificationObserveOutcome::Duplicate);
+        assert_eq!(
+            reopened.observe(observation)?,
+            NotificationObserveOutcome::Duplicate
+        );
     }
     let after = reopened.inspect(1)?;
     assert_eq!(after.head, before.head);
@@ -241,8 +253,14 @@ fn conflicts_and_unseen_older_revisions_preserve_acknowledged_history() -> Test 
         assert_eq!(outbox.inspect(1)?, before);
         assert!(!outbox.is_poisoned());
     }
-    assert_eq!(outbox.observe(first)?, NotificationObserveOutcome::Duplicate);
-    assert_eq!(outbox.observe(latest)?, NotificationObserveOutcome::Duplicate);
+    assert_eq!(
+        outbox.observe(first)?,
+        NotificationObserveOutcome::Duplicate
+    );
+    assert_eq!(
+        outbox.observe(latest)?,
+        NotificationObserveOutcome::Duplicate
+    );
     assert_eq!(outbox.inspect(1)?, before);
     Ok(())
 }
@@ -274,7 +292,10 @@ fn policy_holds_and_terminal_updates_withdraw_review_without_replacing_identity(
     held.prepare_alert = false;
     outbox.observe(held.clone())?;
     assert_eq!(outbox.review_required_count(), 0);
-    assert_eq!(outbox.inspect(1)?.entries[0].latest.review_status(), "withheld_by_policy");
+    assert_eq!(
+        outbox.inspect(1)?.entries[0].latest.review_status(),
+        "withheld_by_policy"
+    );
     outbox.observe(candidate("event:door", 3, EventState::Indeterminate)?)?;
     assert_eq!(outbox.review_required_count(), 0);
     outbox.observe(candidate("event:door", 4, EventState::Corroborated)?)?;
@@ -287,15 +308,29 @@ fn policy_holds_and_terminal_updates_withdraw_review_without_replacing_identity(
     assert_eq!(entry.latest.review_status(), "terminal_event");
     let DurableNotificationOutbox { scope, store, .. } = outbox;
     let mut recovered = DurableNotificationOutbox::from_store(scope, store, false)?;
-    assert_eq!(recovered.observe(held)?, NotificationObserveOutcome::Duplicate);
-    assert_eq!(recovered.candidate(&id).ok_or("candidate missing")?.latest.state, EventState::Rejected);
+    assert_eq!(
+        recovered.observe(held)?,
+        NotificationObserveOutcome::Duplicate
+    );
+    assert_eq!(
+        recovered
+            .candidate(&id)
+            .ok_or("candidate missing")?
+            .latest
+            .state,
+        EventState::Rejected
+    );
     assert_eq!(recovered.inspect(1)?.review_required_entries, 0);
     Ok(())
 }
 
 #[test]
 fn append_faults_fence_inspection_and_recover_only_the_durable_prefix() -> Test {
-    for fault in [Fault::BeforeAppend, Fault::LostAcknowledgement, Fault::WrongReceipt] {
+    for fault in [
+        Fault::BeforeAppend,
+        Fault::LostAcknowledgement,
+        Fault::WrongReceipt,
+    ] {
         for failure_record in [2, 3] {
             let mut outbox = DurableNotificationOutbox::from_store(
                 scope(),
@@ -311,7 +346,10 @@ fn append_faults_fence_inspection_and_recover_only_the_durable_prefix() -> Test 
             };
             assert!(outbox.observe(attempted.clone()).is_err());
             assert!(outbox.is_poisoned());
-            assert!(matches!(outbox.inspect(1), Err(EffectPersistenceError::Poisoned)));
+            assert!(matches!(
+                outbox.inspect(1),
+                Err(EffectPersistenceError::Poisoned)
+            ));
             assert!(matches!(
                 outbox.observe(first.clone()),
                 Err(EffectPersistenceError::Poisoned)
@@ -327,7 +365,10 @@ fn append_faults_fence_inspection_and_recover_only_the_durable_prefix() -> Test 
             } else {
                 assert_eq!(recovered.len(), 1);
                 assert_eq!(recovered.inspect(1)?.entries[0].latest, attempted);
-                assert_eq!(recovered.observe(attempted)?, NotificationObserveOutcome::Duplicate);
+                assert_eq!(
+                    recovered.observe(attempted)?,
+                    NotificationObserveOutcome::Duplicate
+                );
                 assert!(recovered.inspect(1)?.entries[0].recovered);
             }
         }
@@ -346,11 +387,17 @@ fn capacity_refusal_keeps_exact_retries_available_without_poisoning_or_eviction(
         candidate("event:door", 2, EventState::Rejected)?,
         candidate("event:window", 1, EventState::Corroborated)?,
     ] {
-        assert!(matches!(outbox.observe(full), Err(EffectPersistenceError::Capacity)));
+        assert!(matches!(
+            outbox.observe(full),
+            Err(EffectPersistenceError::Capacity)
+        ));
         assert_eq!(outbox.inspect(1)?, before);
         assert!(!outbox.is_poisoned());
     }
-    assert_eq!(outbox.observe(first)?, NotificationObserveOutcome::Duplicate);
+    assert_eq!(
+        outbox.observe(first)?,
+        NotificationObserveOutcome::Duplicate
+    );
     assert_eq!(outbox.inspect(1)?, before);
     Ok(())
 }
@@ -374,14 +421,21 @@ fn distinct_event_capacity_and_bounded_inspection_preserve_omitted_entries() -> 
     assert_eq!(before.review_required_entries, MAX_NOTIFICATION_CANDIDATES);
     assert!(before.entries[0].latest.commit_sequence < before.entries[1].latest.commit_sequence);
     assert!(outbox.entry_for_event(&oldest.event_id).is_some());
-    assert_eq!(outbox.observe(oldest)?, NotificationObserveOutcome::Duplicate);
+    assert_eq!(
+        outbox.observe(oldest)?,
+        NotificationObserveOutcome::Duplicate
+    );
     assert!(matches!(
         outbox.observe(candidate("event:overflow", 1, EventState::Corroborated)?),
         Err(EffectPersistenceError::Capacity)
     ));
     assert_eq!(outbox.inspect(2)?, before);
     assert!(outbox.inspect(0).is_err());
-    assert!(outbox.inspect(MAX_NOTIFICATION_INSPECTION_ENTRIES + 1).is_err());
+    assert!(
+        outbox
+            .inspect(MAX_NOTIFICATION_INSPECTION_ENTRIES + 1)
+            .is_err()
+    );
     Ok(())
 }
 
@@ -397,7 +451,10 @@ fn complete_history_bound_refuses_new_revisions_but_preserves_old_retry_commitme
         outbox.observe(candidate("event:door", revision, EventState::Corroborated)?)?;
     }
     let before = outbox.inspect(1)?;
-    assert_eq!(before.head.sequence as usize, MAX_NOTIFICATION_HISTORY_RECORDS);
+    assert_eq!(
+        before.head.sequence as usize,
+        MAX_NOTIFICATION_HISTORY_RECORDS
+    );
     assert!(matches!(
         outbox.observe(candidate(
             "event:door",
@@ -407,7 +464,10 @@ fn complete_history_bound_refuses_new_revisions_but_preserves_old_retry_commitme
         Err(EffectPersistenceError::Capacity)
     ));
     assert!(!outbox.is_poisoned());
-    assert_eq!(outbox.observe(first)?, NotificationObserveOutcome::Duplicate);
+    assert_eq!(
+        outbox.observe(first)?,
+        NotificationObserveOutcome::Duplicate
+    );
     assert_eq!(outbox.inspect(1)?, before);
     Ok(())
 }
@@ -467,7 +527,11 @@ fn retained_duplicate_or_nonqualifying_genesis_is_invalid_history() -> Test {
         let first = candidate(
             "event:door",
             1,
-            if duplicate { EventState::Corroborated } else { EventState::Indeterminate },
+            if duplicate {
+                EventState::Corroborated
+            } else {
+                EventState::Indeterminate
+            },
         )?;
         let bytes = codec::encode(&scope, &first)?;
         let head = store.head();

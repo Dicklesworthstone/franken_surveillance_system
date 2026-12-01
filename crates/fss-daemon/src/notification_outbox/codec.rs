@@ -1,11 +1,14 @@
 #![forbid(unsafe_code)]
 //! Bounded canonical review references. Decoding creates no live grant or dispatch permit.
 
-use fss_core::{CanonicalDecoder, CanonicalEncoder, ContentDigest, DigestAlgorithm, EventId, EventState};
+use fss_core::{
+    CanonicalDecoder, CanonicalEncoder, ContentDigest, DigestAlgorithm, EventId, EventState,
+};
 use fss_runtime::effect_journal::EffectPersistenceError;
 
 use super::{
-    MAX_NOTIFICATION_RECORD_BYTES, NOTIFICATION_OUTBOX_DOMAIN, NotificationCandidate, Scope, invalid,
+    MAX_NOTIFICATION_RECORD_BYTES, NOTIFICATION_OUTBOX_DOMAIN, NotificationCandidate, Scope,
+    invalid,
 };
 
 fn text_valid(value: &str) -> bool {
@@ -105,7 +108,9 @@ pub(super) fn decode(
         || dec.digest().map_err(malformed)? != scope_digest(scope)?
         || dec.tag().map_err(malformed)? != 1
     {
-        return Err(invalid("notification record domain, scope, or version mismatch"));
+        return Err(invalid(
+            "notification record domain, scope, or version mismatch",
+        ));
     }
     let candidate = NotificationCandidate {
         event_id: EventId::parse(dec.text().map_err(malformed)?).map_err(malformed)?,

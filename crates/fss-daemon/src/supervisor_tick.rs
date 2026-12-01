@@ -520,11 +520,18 @@ impl DaemonSupervisor {
                 && matches!(slot.state, SensorState::Connecting | SensorState::Streaming)
                 && let Some(frame) = slot.ring.latest()
                 && frame.stream_generation == slot.stream_generation
-                && slot.previous_frame.as_ref().is_some_and(|(stream, seq, received)| {
-                    stream == &frame.stream_id && *seq == frame.sequence && *received == frame.host_receive_ns
-                })
+                && slot
+                    .previous_frame
+                    .as_ref()
+                    .is_some_and(|(stream, seq, received)| {
+                        stream == &frame.stream_id
+                            && *seq == frame.sequence
+                            && *received == frame.host_receive_ns
+                    })
                 && crate::observation_freshness::source_is_current(
-                    frame.host_receive_ns, now_ns, slot.entry.stall_timeout_ms,
+                    frame.host_receive_ns,
+                    now_ns,
+                    slot.entry.stall_timeout_ms,
                 )
                 && slot
                     .health

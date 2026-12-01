@@ -12,8 +12,9 @@ use std::time::Duration;
 use fss_core::PrincipalId;
 use fss_daemon::{
     DaemonStartConfig, DaemonSupervisor, SensorHealthPolicy, SiteManifest, escape_json,
-    query_camera_health, render_camera_health, query_camera_retention_forecast, query_live_daemon_status, render_live_status_json,
-    render_live_status_text, render_stop_accepted_json, request_live_daemon_stop,
+    query_camera_health, query_camera_retention_forecast, query_live_daemon_status,
+    render_camera_health, render_live_status_json, render_live_status_text,
+    render_stop_accepted_json, request_live_daemon_stop,
 };
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -290,11 +291,10 @@ fn camera_health_cmd(args: &[String]) -> ExitCode {
     let Ok(principal) = PrincipalId::parse("principal:local-operator") else {
         return fail_json(json, "ERR-DAEMON-IPC-001", "invalid operator principal");
     };
-    let (desc, row) =
-        match query_camera_health(&root, site_id.as_deref(), principal, camera_id) {
-            Ok(v) => v,
-            Err(err) => return fail_json(json, err.error_id(), &err.to_string()),
-        };
+    let (desc, row) = match query_camera_health(&root, site_id.as_deref(), principal, camera_id) {
+        Ok(v) => v,
+        Err(err) => return fail_json(json, err.error_id(), &err.to_string()),
+    };
     println!("{}", render_camera_health(&desc, &row, json));
     ExitCode::SUCCESS
 }

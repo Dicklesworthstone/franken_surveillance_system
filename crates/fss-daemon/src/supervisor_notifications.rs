@@ -8,9 +8,7 @@ use fss_reference::alert::committed_reference_policy_action;
 use fss_reference::policy::ReferencePolicyAction;
 
 use crate::error::DaemonError;
-use crate::notification_outbox::{
-    NotificationCandidate, NotificationOutboxReport,
-};
+use crate::notification_outbox::{NotificationCandidate, NotificationOutboxReport};
 use crate::storage::StorageCommitReceipt;
 use crate::supervisor::DaemonSupervisor;
 use crate::telemetry::escape_json;
@@ -104,13 +102,17 @@ impl DaemonSupervisor {
             event_digest: event.revision_digest(),
             decision_fingerprint: event.decision_path.fingerprint,
             state: event.state,
-            prepare_alert: committed_reference_policy_action(event) == ReferencePolicyAction::PrepareAlert,
+            prepare_alert: committed_reference_policy_action(event)
+                == ReferencePolicyAction::PrepareAlert,
             commit_sequence: receipt.commit_sequence,
             history_root: receipt.history_root,
             state_root: receipt.authority_root,
         };
         if !candidate.is_review_required()
-            && self.notification_outbox.entry_for_event(&event.event_id).is_none()
+            && self
+                .notification_outbox
+                .entry_for_event(&event.event_id)
+                .is_none()
         {
             return;
         }

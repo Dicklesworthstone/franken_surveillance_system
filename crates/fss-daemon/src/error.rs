@@ -191,7 +191,9 @@ impl DaemonError {
             Self::Corroborate(err) => err.stable_id(),
             Self::Vault(err) => err.error_id(),
             Self::ControlHistory(EffectPersistenceError::Capacity)
-            | Self::NotificationHistory(EffectPersistenceError::Capacity) => "ERR-BUDGET-EXHAUSTED-001",
+            | Self::NotificationHistory(EffectPersistenceError::Capacity) => {
+                "ERR-BUDGET-EXHAUSTED-001"
+            }
             Self::ControlHistory(_) | Self::NotificationHistory(_) => {
                 fss_core::ERR_OP_RECONCILIATION_REQUIRED_001
             }

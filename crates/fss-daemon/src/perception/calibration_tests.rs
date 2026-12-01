@@ -527,3 +527,168 @@ fn ordinary_site_json_loads_the_profile_and_legacy_manifest_identity_is_unchange
     assert!(PerceptionEngine::new(&parsed, fixture.config.clone())?.is_rgb_detector_active());
     Ok(())
 }
+
+#[test]
+fn calibrated_rgb_supervisor_publishes_and_updates_durable_notification_candidates() -> TestResult {
+    use fss_core::EventState;
+    use fss_object::HostSpoolIo;
+    use fss_projection_store::ProjectionStore;
+    use fss_reference::{ReferencePolicyAction, committed_reference_policy_action};
+
+    use crate::notification_outbox::inspect_notification_outbox;
+    use crate::{
+        DaemonStartConfig, DaemonSupervisor, SensorDriver, SyntheticCameraControl,
+        SyntheticCameraDriver, SyntheticFrameSpec,
+    };
+
+    let fixture = Fixture::new()?;
+    let start_ns = 50_000_000_000_i128;
+    for calibrated in [false, true] {
+        let manifest = if calibrated {
+            fixture.calibrated_manifest(&fixture.bindings())?
+        } else {
+            fixture.manifest.clone()
+        };
+        let root = fixture.directory.join(if calibrated {
+            "calibrated-supervisor"
+        } else {
+            "uncalibrated-supervisor"
+        });
+        let mut drivers: BTreeMap<SensorId, Box<dyn SensorDriver>> = BTreeMap::new();
+        let mut controls = Vec::new();
+        for camera in &manifest.cameras {
+            let control = SyntheticCameraControl::new(camera.sensor_id.clone());
+            drivers.insert(
+                camera.sensor_id.clone(),
+                Box::new(SyntheticCameraDriver::new(camera, Arc::clone(&control))),
+            );
+            controls.push(control);
+        }
+        let mut config = DaemonStartConfig::new(manifest);
+        config.root_override = Some(root.clone());
+        config.custom_drivers = drivers;
+        config.perception_config = fixture.config.clone();
+        config.started_at_ns = start_ns;
+        config.enable_ipc = false;
+        let mut supervisor = DaemonSupervisor::start(config)?;
+        assert!(supervisor.perception().is_rgb_detector_active());
+        let mut first_observations = BTreeMap::new();
+        let mut saw_eligible = false;
+        let mut saw_revision_update = false;
+
+        for sequence in 1..=6 {
+            // Execute the imported RGB graph over actual source pixels. No scripted class,
+            // score, track hint or constructed EventHypothesis enters the supervisor.
+            for control in &controls {
+                control.push_spec(SyntheticFrameSpec::Quiescent { is_keyframe: true });
+                // End this bounded source poll after the one explicit keyframe.
+                control.push_spec(SyntheticFrameSpec::Stall);
+            }
+            let tick = supervisor.step_tick(start_ns + i128::from(sequence) * 100_000_000)?;
+            assert_eq!(tick.frames_received, 2);
+            assert!(tick.perception_privacy_refusal.is_none());
+            assert!(tick.perception_event_history_refusal.is_none());
+            assert!(tick.notification_outbox.refusal.is_none());
+            assert_eq!(tick.telemetry.notification_outbox, tick.notification_outbox);
+            assert_eq!(
+                supervisor.perception().detector_calibration_active(),
+                calibrated
+            );
+            let retained = supervisor.notification_outbox(256)?;
+            if !calibrated {
+                assert_eq!(tick.corroborated_events, 0);
+                assert_eq!(retained.total_entries, 0);
+                continue;
+            }
+
+            // A tick may revise one incident more than once as each sensor's new frame
+            // enters fusion. The outbox must retain the final committed revision per ID.
+            let mut current_events = BTreeMap::new();
+            for decision in &tick.decisions {
+                if let Some(event) = decision.outcome.event() {
+                    current_events.insert(event.event_id.clone(), event);
+                }
+            }
+            let snapshot = supervisor.storage().projection().try_snapshot_latest()?;
+            for event in current_events.values() {
+                let eligible = event.state == EventState::Corroborated
+                    && committed_reference_policy_action(event)
+                        == ReferencePolicyAction::PrepareAlert;
+                let entry = retained
+                    .entries
+                    .iter()
+                    .find(|entry| entry.latest.event_id == event.event_id);
+                if !eligible && entry.is_none() {
+                    continue;
+                }
+                let entry = entry.ok_or("live eligible event missing from durable outbox")?;
+                let projected = snapshot
+                    .get_event(&event.event_id)
+                    .ok_or("published live event missing from projection")?;
+                assert_eq!(entry.latest.event_revision, event.revision);
+                assert_eq!(entry.latest.event_digest, event.revision_digest());
+                assert_eq!(
+                    entry.latest.decision_fingerprint,
+                    event.decision_path.fingerprint
+                );
+                assert_eq!(entry.latest.state, event.state);
+                assert_eq!(entry.latest.is_review_required(), eligible);
+                assert_eq!(entry.latest.commit_sequence, projected.committed_sequence);
+                assert_eq!(entry.latest.event_digest, projected.event_root);
+                assert_eq!(
+                    supervisor
+                        .storage()
+                        .pack_store()
+                        .read_verified(&entry.latest.event_digest)?,
+                    event.to_revision_bytes()?
+                );
+                let first = first_observations
+                    .entry(event.event_id.clone())
+                    .or_insert_with(|| entry.first.clone());
+                assert_eq!(&entry.first, &*first);
+                saw_eligible |= eligible;
+                if entry.latest.event_revision > entry.first.event_revision {
+                    assert!(entry.observed_revisions >= 2);
+                    saw_revision_update = true;
+                }
+            }
+        }
+        if calibrated {
+            assert!(
+                saw_eligible,
+                "measured-profile live fusion must stage review work"
+            );
+            assert!(
+                saw_revision_update,
+                "tracked live RGB observations must update the same retained incident"
+            );
+        }
+        assert_eq!(supervisor.perception().pool_metrics().loads, 1);
+        let before_shutdown = supervisor.notification_outbox(256)?;
+        let shutdown = supervisor.shutdown_graceful()?;
+        assert_eq!(shutdown.active_tasks, 0);
+        assert_eq!(shutdown.leaked_obligations, 0);
+
+        // Cold inspection proves the supervisor populated durable custody, not merely
+        // a process-local view. It cannot prepare or send a notification.
+        let recovered = inspect_notification_outbox(
+            &root,
+            &fixture.manifest.site_id,
+            Arc::new(HostSpoolIo),
+            256,
+        )?;
+        assert_eq!(recovered.head, before_shutdown.head);
+        assert_eq!(recovered.total_entries, before_shutdown.total_entries);
+        for old in &before_shutdown.entries {
+            let current = recovered
+                .entries
+                .iter()
+                .find(|entry| entry.candidate_id == old.candidate_id)
+                .ok_or("live candidate missing after cold recovery")?;
+            assert_eq!(current.first, old.first);
+            assert_eq!(current.latest, old.latest);
+            assert!(current.recovered);
+        }
+    }
+    Ok(())
+}
