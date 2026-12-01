@@ -13,8 +13,7 @@ use fss_pack::{PACK_KIND_METADATA, PackError, PackIoOperation, PackReadBudget};
 use fss_projection_store::{
     EventQueryFilter, ProjectedEventSummary, ProjectionAnchor, ProjectionStore,
 };
-use fss_reference::alert::committed_reference_policy_action;
-use fss_reference::policy::ReferencePolicyAction;
+use fss_reference::{ReferencePolicyAction, committed_reference_policy_action};
 use fss_runtime::authority::AuthorityCx;
 
 use super::StorageEngine;

@@ -44,7 +44,8 @@ impl OperatorScope {
             .bytes(512 * 1024 * 1024)
             .storage_operations(524_288)
             .cpu_millis(120_000)
-            .build()?;
+            .build()
+            .map_err(|_| invalid("native alert reconciliation budget is invalid"))?;
         let (mut authority, tree) = AuthorityCx::root(
             RootAuthoritySpec {
                 trace_id: "trace:daemon:native-alert-reconcile".to_owned(),
@@ -115,7 +116,8 @@ impl OperatorScope {
             .bytes(512 * 1024 * 1024)
             .storage_operations(524_288)
             .cpu_millis(120_000)
-            .build()?;
+            .build()
+            .map_err(|_| invalid("native alert operator budget is invalid"))?;
         let (mut authority, tree) = AuthorityCx::root(
             RootAuthoritySpec {
                 trace_id: "trace:daemon:native-alert-operator".to_owned(),
@@ -182,7 +184,8 @@ pub(super) fn secret_context(
 ) -> Result<SecretAccessCx, DaemonError> {
     let budget = BudgetVector::builder()
         .bytes(MAX_SECRET_BYTES as u64)
-        .build()?;
+        .build()
+        .map_err(|_| invalid("native alert secret budget is invalid"))?;
     let authority = ContextAuthority::new_root(RootAuthoritySpec {
         trace_id: "trace:daemon:native-alert-vault".to_owned(),
         operation_id: operation.clone(),

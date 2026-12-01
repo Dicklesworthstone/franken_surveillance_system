@@ -5,6 +5,23 @@
 **Current change qualification:** each dated section below states its exact verification boundary. Native passes for one component do not qualify other changes, and prior receipts do not qualify new bytes.
 **Release authority:** repository-owned local qualification (`scripts/qualify.sh`) and retained DSR receipts, not hosted CI
 
+## Native alert production build verified on the pinned toolchain — 2026-12-01
+
+The first complete native daemon compilation exposed private reference-module imports
+in alert authority, recovery discovery and supervisor notification capture, an owned
+string passed to the reconciliation slot parser, and three missing budget-error mappings
+in operator authority construction. These are corrected without changing the dependency
+graph, effect identities, storage formats or notification policy.
+
+**Verification boundary:** `cargo check -p fss-daemon --lib --bins --locked --offline
+-j 1 --config profile.dev.debug=0` passes with the repository-pinned
+`nightly-2026-08-31` toolchain, `CARGO_INCREMENTAL=0` and `RUSTFLAGS=-Zthreads=1`.
+This verifies the actual production library and binary against the locked native
+workspace, including Asupersync; it supersedes the earlier production compile blocker.
+The separate test-enabled dependency compilation was killed in `fss-reference` before
+daemon test diagnostics. No daemon test execution or broader release qualification is
+claimed by this build repair. Prior feature sections retain their original boundaries.
+
 ## Native alerts retain delivery attestations and separate acknowledgement — 2026-12-01
 
 `fss-daemon alert reconcile-preview|reconcile` now closes the native historical

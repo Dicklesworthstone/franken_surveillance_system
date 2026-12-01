@@ -497,7 +497,7 @@ fn slot_name(
     let suffix = digest
         .strip_prefix("sha256:")
         .ok_or_else(|| invalid("native reconciliation slot digest is not SHA-256"))?;
-    SlotName::parse(format!("native-alert-reconcile-{suffix}"))
+    SlotName::parse(&format!("native-alert-reconcile-{suffix}"))
         .map_err(|_| invalid("native reconciliation slot identity is invalid"))
 }
 

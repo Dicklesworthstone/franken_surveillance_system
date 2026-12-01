@@ -22,8 +22,7 @@ use fss_pack::{PACK_KIND_METADATA, PackReadBudget};
 use fss_projection_store::{
     ProjectionAnchor, ProjectionRecordPayload, ProjectionStore, PublishedCanonicalBatchSet,
 };
-use fss_reference::alert::committed_reference_policy_action;
-use fss_reference::policy::ReferencePolicyAction;
+use fss_reference::{ReferencePolicyAction, committed_reference_policy_action};
 use fss_runtime::authority::{AuthorityCx, AuthorityError};
 
 use super::StorageEngine;
