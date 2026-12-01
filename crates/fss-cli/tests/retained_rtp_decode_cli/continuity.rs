@@ -1,0 +1,64 @@
+#![forbid(unsafe_code)]
+
+use super::rtpdump_support::{dump_planned, packetize};
+use super::{TestResult, command, directory, field, import_bytes, success, text};
+
+#[test]
+fn continuity_measures_cold_source_loss_and_preserves_totals_across_pages() -> TestResult {
+    let base = directory("continuity-pages")?;
+    let mut packets = packetize(5, 300, 65_534, 7, 90_000, 0);
+    packets.remove(46);
+    let (root, imported) = import_bytes(&base, &dump_planned(&packets))?;
+    let page = |offset: &str| {
+        command("continuity", &root, &imported)
+            .args(["--window-packets", "2", "--window-offset", offset])
+            .output()
+    };
+    let first = success(page("0")?)?;
+    assert_eq!(field(&first, "source_root")?, imported);
+    assert_eq!(field(&first, "window_missing_positions")?, "1");
+    assert!(field(&first, "degraded_windows")?.parse::<usize>()? >= 1);
+    assert_eq!(field(&first, "next_window_offset")?, "32");
+    assert!(first.contains("first_picture=verified"));
+    assert!(first.contains("outcome=degraded"));
+    assert!(first.contains("packet_loss"));
+    assert_eq!(first.lines().filter(|l| l.starts_with("window=")).count(), 32);
+    assert!(!first.contains("window=32 "));
+    let second = success(page("32")?)?;
+    assert!(second.contains("window=32 "));
+    assert!(!second.contains("window=31 "));
+    for key in ["windows", "verified_windows", "degraded_windows", "window_missing_positions"] {
+        assert_eq!(field(&first, key)?, field(&second, key)?);
+    }
+    for report in [&first, &second] {
+        assert_eq!(field(report, "absence_certifiable")?, "false");
+        assert_eq!(field(report, "live_coverage")?, "false");
+        assert_eq!(field(report, "capture_time_class")?, "unknown");
+        assert!(!report.contains("luma_sha256"));
+    }
+    Ok(())
+}
+
+#[test]
+fn continuity_preserves_a_bad_tail_and_refuses_insufficient_custody_budget() -> TestResult {
+    let base = directory("continuity-tail")?;
+    let mut bytes = dump_planned(&packetize(2, 300, 65_534, 7, 90_000, 0));
+    bytes.extend_from_slice(&[0, 20, 0, 12]);
+    let (root, imported) = import_bytes(&base, &bytes)?;
+    let report = success(command("continuity", &root, &imported).output()?)?;
+    assert_eq!(field(&report, "container_end")?, "framing_refused");
+    assert_eq!(field(&report, "absence_certifiable")?, "false");
+    assert_eq!(field(&report, "import_complete")?, "true");
+    assert!(report.contains("first_picture=verified"));
+    for args in [
+        ["--max-source-bytes", "1"],
+        ["--window-packets", "1"],
+        ["--reorder-tolerance", "128"],
+        ["--output", "unrequested"],
+    ] {
+        let refused = command("continuity", &root, &imported).args(args).output()?;
+        assert!(!refused.status.success());
+        assert!(!text(&refused).contains("verified_windows="));
+    }
+    Ok(())
+}

@@ -2,6 +2,8 @@
 //! Real process import -> cold native decode -> current-mask PGM export.
 #[path = "../../fss-reference/tests/rtpdump_support/mod.rs"]
 mod rtpdump_support;
+#[path = "retained_rtp_decode_cli/continuity.rs"]
+mod continuity;
 use fss_core::{ContentDigest, SensorId};
 use fss_reference::ReferenceDeployment;
 use fss_reference::ingest::privacy_mask::{PrivacyMaskPolicy, declare_mask, preview_mask};
@@ -45,11 +47,14 @@ fn field<'a>(text: &'a str, key: &str) -> Result<&'a str, Error> {
         .ok_or_else(|| format!("missing report field {key}").into())
 }
 fn import(base: &Path, damaged: bool) -> Result<(PathBuf, String), Error> {
-    let source = base.join("original.rtpdump");
     let mut bytes = real_dump(true);
     if damaged {
         bytes.extend_from_slice(&[0, 10, 0]);
     }
+    import_bytes(base, &bytes)
+}
+fn import_bytes(base: &Path, bytes: &[u8]) -> Result<(PathBuf, String), Error> {
+    let source = base.join("original.rtpdump");
     std::fs::write(&source, bytes)?;
     let root = base.join("deployment");
     let report = success(

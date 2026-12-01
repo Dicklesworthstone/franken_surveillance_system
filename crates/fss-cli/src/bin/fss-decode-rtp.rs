@@ -34,6 +34,8 @@ mod rtp_fragments;
 #[path = "fss-file/pgm_stream.rs"]
 mod pgm_stream;
 
+#[path = "fss-decode-rtp/continuity.rs"]
+mod continuity;
 #[path = "fss-decode-rtp/detect_cmd.rs"]
 mod detect_cmd;
 #[path = "fss-decode-rtp/motion_cmd.rs"]
@@ -43,10 +45,14 @@ mod receipt_cmd;
 #[path = "fss-decode-rtp/track_cmd.rs"]
 mod track_cmd;
 
-const HELP: &str = "fss-decode-rtp <inspect|decode|receipts|verify-receipts|motion|detect|cascade|track|track-stream|verify-tracks> --root DIR --site SITE --source-root sha256:HEX\n\
+const HELP: &str = "fss-decode-rtp <inspect|continuity|decode|receipts|verify-receipts|motion|detect|cascade|track|track-stream|verify-tracks> --root DIR --site SITE --source-root sha256:HEX\n\
   inspect: verifies one retained original RTP graph and lists in-source SPS/PPS candidates.\n\
     [--fragment-offset N] lists up to 32 retired fragment chains from zero-based index N,\n\
     with generation, packet range and reason. Totals include expiry, interruption and EOF.\n\
+  continuity: measure transport windows from a completed retained AVC import (read-only).\n\
+    [--window-packets 2..65536] [--reorder-tolerance 0..127] [--max-jitter-ns N]\n\
+    [--window-offset N] shows 32 windows per page. Totals cover all judged windows.\n\
+    Times are recorder offsets; verified windows do not establish live coverage or absence.\n\
   decode: native ordered AVC decoding from completed retained custody, with current privacy.\n\
     [--sps sha256:HEX --pps sha256:HEX] (omit only for one unambiguous pair)\n\
     [--output FRAMES.pgm] [--recovery stop|next-idr] [--max-frames N]\n\
@@ -96,6 +102,7 @@ type Values = BTreeMap<String, OsString>;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Mode {
     Inspect,
+    Continuity(continuity::Settings),
     Decode,
 }
 
@@ -141,10 +148,14 @@ fn parse(args: &[OsString]) -> ParseResult<Option<Options>> {
     if args.is_empty() || (args.len() == 1 && matches!(args[0].to_str(), Some("--help" | "-h"))) {
         return Ok(None);
     }
-    let mode = match args[0].to_str() {
+    if args.len() == 2 && args[0] == "continuity" && matches!(args[1].to_str(), Some("-h" | "--help")) {
+        return Ok(None);
+    }
+    let mut mode = match args[0].to_str() {
         Some("inspect") => Mode::Inspect,
+        Some("continuity") => Mode::Continuity(continuity::Settings::default()),
         Some("decode") => Mode::Decode,
-        _ => return Err((ERR_CLI_UNKNOWN_COMMAND, "expected inspect or decode")),
+        _ => return Err((ERR_CLI_UNKNOWN_COMMAND, "expected inspect, continuity or decode")),
     };
     let common = [
         "--root",
@@ -177,6 +188,7 @@ fn parse(args: &[OsString]) -> ParseResult<Option<Options>> {
             .to_str()
             .ok_or((ERR_CLI_INVALID_UNICODE, "option name must be UTF-8"))?;
         let supported = common.contains(&key)
+            || (matches!(mode, Mode::Continuity(_)) && continuity::OPTIONS.contains(&key))
             || (mode == Mode::Decode && decoding.contains(&key))
             || (mode == Mode::Inspect && key == "--fragment-offset");
         if !supported {
@@ -192,6 +204,9 @@ fn parse(args: &[OsString]) -> ParseResult<Option<Options>> {
             return Err((ERR_CLI_DUPLICATE_OPTION, "duplicate option"));
         }
         at += 2;
+    }
+    if let Mode::Continuity(settings) = &mut mode {
+        settings.read_options(&values)?;
     }
     let root = PathBuf::from(required(&values, "--root")?);
     let site = text(&values, "--site")?.to_owned();
@@ -392,6 +407,9 @@ fn execute(
     out: &mut impl Write,
 ) -> Result<()> {
     let deployment = ReferenceDeployment::reopen(root, &options.site, cx)?;
+    if let Mode::Continuity(settings) = options.mode {
+        return continuity::run(options, settings, cx, &deployment, out);
+    }
     let retained = inspect_rtp_import(options.source_root, 1, options.policy, cx, &deployment)?;
     let candidates = retained.h264_parameters(cx)?;
     writeln!(
