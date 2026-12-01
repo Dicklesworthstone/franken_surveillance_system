@@ -6,6 +6,7 @@
 use fss_core::{EventHypothesis, EventId};
 use fss_reference::alert::committed_reference_policy_action;
 use fss_reference::policy::ReferencePolicyAction;
+use fss_runtime::effect_journal::EffectPersistenceError;
 
 use crate::error::DaemonError;
 use crate::notification_outbox::{NotificationCandidate, NotificationOutboxReport};
@@ -29,10 +30,14 @@ pub(crate) struct NotificationScanState {
 /// Inert review backlog and recovery progress, without notification effect authority.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NotificationOutboxStatus {
+    /// `ready`, `poisoned` after a live custody failure, or `quarantined` after open failed.
+    pub custody_state: &'static str,
     /// All retained incident identities, including withheld and terminal entries.
-    pub retained_entries: usize,
+    /// Unknown while custody is quarantined or poisoned; never implies an empty backlog.
+    pub retained_entries: Option<usize>,
     /// Entries whose last observed event was corroborated with a PrepareAlert decision.
-    pub review_required_entries: usize,
+    /// Unknown while custody is quarantined or poisoned.
+    pub review_required_entries: Option<usize>,
     /// Canonical sequence at the start of the last fully completed inventory sweep.
     pub scanned_through_sequence: u64,
     /// Whether further event-ID pages remain in the current sweep.
@@ -50,14 +55,21 @@ impl NotificationOutboxStatus {
             || "null".to_owned(),
             |error| format!("\"{}\"", escape_json(error)),
         );
+        let retained_entries = self
+            .retained_entries
+            .map_or_else(|| "null".to_owned(), |count| count.to_string());
+        let review_required_entries = self
+            .review_required_entries
+            .map_or_else(|| "null".to_owned(), |count| count.to_string());
         format!(
             concat!(
-                "{{\"retained_entries\":{},\"review_required_entries\":{},",
+                "{{\"custody_state\":\"{}\",\"retained_entries\":{},\"review_required_entries\":{},",
                 "\"scanned_through_sequence\":{},\"scan_in_progress\":{},\"refusal\":{},",
                 "\"dispatch_authority\":false,\"exact_current_event_revalidation_required\":true}}"
             ),
-            self.retained_entries,
-            self.review_required_entries,
+            self.custody_state,
+            retained_entries,
+            review_required_entries,
             self.scanned_through_sequence,
             self.scan_in_progress,
             refusal,
@@ -73,6 +85,8 @@ impl DaemonSupervisor {
         maximum: usize,
     ) -> Result<NotificationOutboxReport, DaemonError> {
         self.notification_outbox
+            .as_ref()
+            .ok_or_else(|| unavailable_error(self.notification_outbox_open_error.as_ref()))?
             .inspect(maximum)
             .map_err(DaemonError::NotificationHistory)
     }
@@ -80,9 +94,20 @@ impl DaemonSupervisor {
     /// Reports recovery progress separately from source capture and notification delivery.
     #[must_use]
     pub fn notification_outbox_status(&self) -> NotificationOutboxStatus {
+        let (custody_state, retained_entries, review_required_entries) =
+            match &self.notification_outbox {
+                Some(outbox) if !outbox.is_poisoned() => (
+                    "ready",
+                    Some(outbox.len()),
+                    Some(outbox.review_required_count()),
+                ),
+                Some(_) => ("poisoned", None, None),
+                None => ("quarantined", None, None),
+            };
         NotificationOutboxStatus {
-            retained_entries: self.notification_outbox.len(),
-            review_required_entries: self.notification_outbox.review_required_count(),
+            custody_state,
+            retained_entries,
+            review_required_entries,
             scanned_through_sequence: self.notification_scan.completed_through,
             scan_in_progress: self.notification_scan.sweep_started_at.is_some(),
             refusal: self.notification_scan.refusal.clone(),
@@ -96,6 +121,11 @@ impl DaemonSupervisor {
         event: &EventHypothesis,
         receipt: &StorageCommitReceipt,
     ) {
+        let Some(outbox) = self.notification_outbox.as_mut() else {
+            let error = unavailable_error(self.notification_outbox_open_error.as_ref());
+            self.record_notification_refusal(&error);
+            return;
+        };
         let candidate = NotificationCandidate {
             event_id: event.event_id.clone(),
             event_revision: event.revision,
@@ -108,15 +138,10 @@ impl DaemonSupervisor {
             history_root: receipt.history_root,
             state_root: receipt.authority_root,
         };
-        if !candidate.is_review_required()
-            && self
-                .notification_outbox
-                .entry_for_event(&event.event_id)
-                .is_none()
-        {
+        if !candidate.is_review_required() && outbox.entry_for_event(&event.event_id).is_none() {
             return;
         }
-        if let Err(error) = self.notification_outbox.observe(candidate) {
+        if let Err(error) = outbox.observe(candidate) {
             // Revisit the whole unfinished suffix. An exact older publication retry can
             // expose a missing candidate below the last completed watermark as well.
             self.notification_scan.completed_through = self
@@ -141,9 +166,13 @@ impl DaemonSupervisor {
     }
 
     fn catch_up_notification_outbox_inner(&mut self) -> Result<(), DaemonError> {
-        if self.notification_outbox.is_poisoned() {
+        let outbox = self
+            .notification_outbox
+            .as_mut()
+            .ok_or_else(|| unavailable_error(self.notification_outbox_open_error.as_ref()))?;
+        if outbox.is_poisoned() {
             return Err(DaemonError::NotificationHistory(
-                fss_runtime::effect_journal::EffectPersistenceError::Poisoned,
+                EffectPersistenceError::Poisoned,
             ));
         }
         if self.notification_scan.sweep_started_at.is_none() {
@@ -156,7 +185,7 @@ impl DaemonSupervisor {
         let page = self.storage.verified_notification_candidates(
             self.notification_scan.cursor.as_ref(),
             self.notification_scan.completed_through,
-            Some(&self.notification_outbox),
+            Some(outbox),
             1,
             self.regions.storage_ledger_cx(),
             self.regions.region_tree(),
@@ -172,12 +201,9 @@ impl DaemonSupervisor {
         }
         for entry in page.entries {
             if entry.eligible_for_notification
-                || self
-                    .notification_outbox
-                    .entry_for_event(&entry.candidate.event_id)
-                    .is_some()
+                || outbox.entry_for_event(&entry.candidate.event_id).is_some()
             {
-                self.notification_outbox
+                outbox
                     .observe(entry.candidate)
                     .map_err(DaemonError::NotificationHistory)?;
             }
@@ -202,4 +228,10 @@ impl DaemonSupervisor {
         // successfully published batch may still be awaiting ordered announcement.
         self.notification_scan.refusal = Some(error.error_id().to_owned());
     }
+}
+
+fn unavailable_error(error: Option<&EffectPersistenceError>) -> DaemonError {
+    DaemonError::NotificationHistory(error.cloned().unwrap_or(
+        EffectPersistenceError::InvalidHistory("notification outbox owner is unavailable"),
+    ))
 }

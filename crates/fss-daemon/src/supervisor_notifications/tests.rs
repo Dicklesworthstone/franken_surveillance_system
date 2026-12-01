@@ -17,11 +17,12 @@ use fss_ipc::{DeltaSubscriptionItem, IpcClient, IpcClientConfig, StreamEndReason
 use fss_object::SPOOL_OBJECTS_DIR;
 use fss_pack::PACK_RECORD_HEADER_LEN;
 use fss_reference::policy::{ReferencePolicyAction, policy_decision_path};
+use fss_runtime::effect_journal::EffectPersistenceError;
 
 use crate::DaemonRuntimeDescriptor;
 use crate::error::DaemonError;
 use crate::manifest::SiteManifest;
-use crate::notification_outbox::NotificationOutboxReport;
+use crate::notification_outbox::{DurableNotificationOutbox, NotificationOutboxReport};
 use crate::sensor::{
     SensorDriver, SyntheticCameraControl, SyntheticCameraDriver, SyntheticFrameSpec,
 };
@@ -207,6 +208,205 @@ fn restore_byte(path: &Path, offset: u64, original: u8) -> TestResult {
     file.seek(SeekFrom::Start(offset))?;
     file.write_all(&[original])?;
     file.sync_all()?;
+    Ok(())
+}
+
+fn assert_quarantined(
+    supervisor: &DaemonSupervisor,
+    expected: &EffectPersistenceError,
+) -> TestResult {
+    match supervisor.notification_outbox(8) {
+        Err(DaemonError::NotificationHistory(error)) => assert_eq!(&error, expected),
+        result => return Err(format!("expected original custody refusal, got {result:?}").into()),
+    }
+    let status = supervisor.notification_outbox_status();
+    assert_eq!(status.custody_state, "quarantined");
+    assert_eq!(status.retained_entries, None);
+    assert_eq!(status.review_required_entries, None);
+    assert_eq!(status.scanned_through_sequence, 0);
+    assert!(!status.scan_in_progress);
+    assert_eq!(
+        status.refusal.as_deref(),
+        Some(DaemonError::NotificationHistory(expected.clone()).error_id()),
+    );
+    let json = status.to_json();
+    assert!(json.contains("\"custody_state\":\"quarantined\""));
+    assert!(json.contains("\"retained_entries\":null"));
+    assert!(json.contains("\"review_required_entries\":null"));
+    assert!(json.contains("\"dispatch_authority\":false"));
+    assert!(supervisor.notification_scan.cursor.is_none());
+    assert!(supervisor.notification_outbox.is_none());
+    assert_eq!(
+        supervisor.notification_outbox_open_error.as_ref(),
+        Some(expected)
+    );
+    Ok(())
+}
+
+fn assert_quarantined_capture(
+    supervisor: &mut DaemonSupervisor,
+    control: &SyntheticCameraControl,
+    expected: &EffectPersistenceError,
+    now_ns: i128,
+) -> TestResult {
+    assert_quarantined(supervisor, expected)?;
+    match supervisor.catch_up_notification_outbox() {
+        Err(DaemonError::NotificationHistory(error)) => assert_eq!(&error, expected),
+        result => {
+            return Err(format!("expected quarantined recovery refusal, got {result:?}").into());
+        }
+    }
+    let sources_before = supervisor.storage.retention_candidates().len();
+    for _ in 0..8 {
+        control.push_spec(SyntheticFrameSpec::Quiescent { is_keyframe: true });
+    }
+    let tick = supervisor.step_tick(now_ns)?;
+    assert!(tick.frames_received > 0);
+    assert!(tick.frames_committed > 0);
+    assert!(supervisor.storage.retention_candidates().len() > sources_before);
+    assert!(!supervisor.is_shutdown_requested());
+    assert_eq!(control.active_session_count(), 1);
+    assert_quarantined(supervisor, expected)
+}
+
+#[test]
+fn corrupt_startup_outbox_is_quarantined_while_source_recording_continues() -> TestResult {
+    let dir = TestDirectory::new()?;
+    let (supervisor, _) = start(&dir)?;
+    let before = supervisor.notification_outbox(8)?;
+    supervisor.shutdown_graceful()?;
+    let object = fs::read_dir(dir.0.join("notification-outbox").join(SPOOL_OBJECTS_DIR))?
+        .next()
+        .ok_or("missing outbox bootstrap")??;
+    let original = fs::read(object.path())?;
+    let corrupt = b"corrupted notification bootstrap before daemon startup";
+    fs::write(object.path(), corrupt)?;
+
+    let expected = DurableNotificationOutbox::open(
+        &dir.0,
+        "site-supervisor-notifications",
+        Arc::new(fss_object::HostSpoolIo),
+    )
+    .err()
+    .ok_or("corrupt outbox unexpectedly reopened")?;
+    let (mut degraded, control) = start(&dir)?;
+    assert_quarantined_capture(&mut degraded, &control, &expected, START_NS + 100_000_000)?;
+    assert_eq!(fs::read(object.path())?, corrupt);
+
+    let first = event(
+        "event:quarantined",
+        EventState::Corroborated,
+        ReferencePolicyAction::PrepareAlert,
+    )?;
+    let receipt = commit(&mut degraded, &first)?;
+    let canonical = degraded.storage.head_snapshot()?;
+    degraded.observe_committed_notification(&first, &receipt);
+    assert_eq!(degraded.storage.head_snapshot()?, canonical);
+    assert_quarantined(&degraded, &expected)?;
+
+    // Repairing files while capture runs does not give this process a new custody owner.
+    fs::write(object.path(), original)?;
+    assert_quarantined_capture(&mut degraded, &control, &expected, START_NS + 200_000_000)?;
+    let shutdown = degraded.shutdown_graceful()?;
+    assert_eq!(shutdown.active_tasks, 0);
+    assert_eq!(shutdown.leaked_obligations, 0);
+
+    let (mut recovered, _) = start(&dir)?;
+    finish_sweep(&mut recovered)?;
+    let report = recovered.notification_outbox(8)?;
+    assert_eq!(
+        only_entry(&report)?.first.event_digest,
+        first.revision_digest()
+    );
+    assert_eq!(report.head.sequence, before.head.sequence + 1);
+    assert_eq!(
+        recovered.notification_outbox_status().custody_state,
+        "ready"
+    );
+    assert_eq!(
+        recovered.notification_outbox_status().retained_entries,
+        Some(1)
+    );
+    recovered.shutdown_graceful()?;
+    Ok(())
+}
+
+#[test]
+fn missing_startup_custody_is_never_recreated_while_cameras_keep_recording() -> TestResult {
+    for missing in ["notification-outbox", "notification-outbox-pins"] {
+        let dir = TestDirectory::new()?;
+        let (supervisor, _) = start(&dir)?;
+        let before = supervisor.notification_outbox(8)?;
+        supervisor.shutdown_graceful()?;
+        let missing_path = dir.0.join(missing);
+        let preserved_path = dir.0.join("preserved-notification-custody");
+        fs::rename(&missing_path, &preserved_path)?;
+        let expected = EffectPersistenceError::InvalidHistory(
+            "notification history or pin custody is missing or partially initialized",
+        );
+
+        let (mut degraded, control) = start(&dir)?;
+        assert_quarantined_capture(&mut degraded, &control, &expected, START_NS + 100_000_000)?;
+        assert!(!missing_path.exists());
+        assert!(preserved_path.is_dir());
+        fs::rename(&preserved_path, &missing_path)?;
+        assert_quarantined_capture(&mut degraded, &control, &expected, START_NS + 200_000_000)?;
+        degraded.shutdown_graceful()?;
+
+        let (recovered, _) = start(&dir)?;
+        assert_eq!(recovered.notification_outbox(8)?.head, before.head);
+        assert_eq!(
+            recovered.notification_outbox_status().custody_state,
+            "ready"
+        );
+        recovered.shutdown_graceful()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn competing_outbox_owner_quarantines_review_without_stopping_cameras() -> TestResult {
+    let dir = TestDirectory::new()?;
+    let owner = DurableNotificationOutbox::open(
+        &dir.0,
+        "site-supervisor-notifications",
+        Arc::new(fss_object::HostSpoolIo),
+    )?;
+    let before = owner.inspect(8)?;
+    let (mut degraded, control) = start(&dir)?;
+    let expected = degraded
+        .notification_outbox_open_error
+        .clone()
+        .ok_or("competing outbox owner was not refused")?;
+    assert_quarantined_capture(&mut degraded, &control, &expected, START_NS + 100_000_000)?;
+    assert_eq!(owner.inspect(8)?, before);
+    drop(owner);
+    assert_quarantined_capture(&mut degraded, &control, &expected, START_NS + 200_000_000)?;
+    degraded.shutdown_graceful()?;
+
+    let (recovered, _) = start(&dir)?;
+    assert_eq!(recovered.notification_outbox(8)?.head, before.head);
+    assert_eq!(
+        recovered.notification_outbox_status().custody_state,
+        "ready"
+    );
+    recovered.shutdown_graceful()?;
+    Ok(())
+}
+
+#[test]
+fn invalid_initial_outbox_path_is_preserved_while_cameras_keep_recording() -> TestResult {
+    let dir = TestDirectory::new()?;
+    let blocked_path = dir.0.join("notification-outbox");
+    let original = b"existing custody path is not a directory";
+    fs::write(&blocked_path, original)?;
+    let expected =
+        EffectPersistenceError::InvalidHistory("notification custody path is not a real directory");
+    let (mut degraded, control) = start(&dir)?;
+    assert_quarantined_capture(&mut degraded, &control, &expected, START_NS + 100_000_000)?;
+    assert_eq!(fs::read(blocked_path)?, original);
+    assert!(!dir.0.join("notification-outbox-pins").exists());
+    degraded.shutdown_graceful()?;
     Ok(())
 }
 
@@ -465,7 +665,12 @@ fn outbox_write_failure_reports_refusal_and_preserves_source_ingest() -> TestRes
     fs::write(object.path(), b"corrupted notification bootstrap")?;
 
     supervisor.observe_committed_notification(&first, &receipt);
-    assert!(supervisor.notification_outbox.is_poisoned());
+    assert!(
+        supervisor
+            .notification_outbox
+            .as_ref()
+            .is_some_and(DurableNotificationOutbox::is_poisoned)
+    );
     assert!(supervisor.notification_outbox(8).is_err());
     assert!(supervisor.notification_outbox_status().refusal.is_some());
     assert!(supervisor.notification_scan.cursor.is_none());
@@ -480,12 +685,19 @@ fn outbox_write_failure_reports_refusal_and_preserves_source_ingest() -> TestRes
     let tick = supervisor.step_tick(START_NS + 100_000_000)?;
     assert!(tick.frames_received > 0);
     assert!(supervisor.notification_outbox_status().refusal.is_some());
-    assert_eq!(supervisor.notification_outbox_status().retained_entries, 0);
+    assert_eq!(
+        supervisor.notification_outbox_status().custody_state,
+        "poisoned"
+    );
+    assert_eq!(
+        supervisor.notification_outbox_status().retained_entries,
+        None
+    );
     assert_eq!(
         supervisor
             .notification_outbox_status()
             .review_required_entries,
-        0
+        None
     );
     let shutdown = supervisor.shutdown_graceful()?;
     assert_eq!(shutdown.active_tasks, 0);

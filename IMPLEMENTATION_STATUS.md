@@ -5,6 +5,24 @@
 **Current change qualification:** each dated section below states its exact verification boundary. Native passes for one component do not qualify other changes, and prior receipts do not qualify new bytes.
 **Release authority:** repository-owned local qualification (`scripts/qualify.sh`) and retained DSR receipts, not hosted CI
 
+## Notification custody failures preserve camera recording — 2026-11-30
+
+Notification-outbox open/create failures now quarantine review work while the daemon
+continues starting cameras and retaining source recordings. The original custody error
+remains available to inspection and recovery. No failed owner is recreated or reopened
+during that process, including after an operator repairs files or releases a competing
+lock. A cold restart can recover the repaired backlog. Status distinguishes ready,
+poisoned and quarantined custody, and unavailable counts are null rather than zero.
+
+Four filesystem/synthetic-camera integration regressions cover corrupt bootstrap,
+missing journal or pins, competing ownership and invalid initial paths, including
+continued frame/GOP retention and recovery only after restart. Pinned formatting and
+independent source/API review passed; these supervisor tests remain unexecuted. The
+original 11 durable-outbox tests now pass in a native component build using actual
+core, journal, spool and file-custody sources. Full daemon compilation still lacks a
+passing result after the earlier unchanged Asupersync compiler SIGKILL. This section
+supersedes the earlier startup-refusal limitation; it grants no delivery authority.
+
 ## Committed incidents reach a durable notification review backlog — 2026-11-30
 
 The daemon retains notification review references only after successful canonical

@@ -17,6 +17,7 @@ use fss_core::{
 };
 use fss_pack::ERR_STORAGE_QUOTA_PINNED_001;
 use fss_projection_store::SensorLivenessStatus;
+use fss_runtime::effect_journal::EffectPersistenceError;
 use fss_vault::{
     CAP_SECRET_READ_001, LocalEncryptedVault, MAX_SECRET_BYTES, SecretAccessCx, SecretBytes,
     SecretError, SecretScope, SecretStore,
@@ -72,7 +73,9 @@ pub struct DaemonSupervisor {
     pub(crate) tick_count: u64,
     pub(crate) regions: DaemonRegionTree,
     pub(crate) storage: StorageEngine,
-    pub(crate) notification_outbox: DurableNotificationOutbox,
+    pub(crate) notification_outbox: Option<DurableNotificationOutbox>,
+    // Failed custody stays unavailable for this process, even if its files are later repaired.
+    pub(crate) notification_outbox_open_error: Option<EffectPersistenceError>,
     pub(crate) notification_scan: NotificationScanState,
     pub(crate) perception: PerceptionEngine,
     pub(crate) perception_privacy_refusal: Option<&'static str>,
@@ -113,12 +116,17 @@ impl DaemonSupervisor {
             Arc::new(fss_object::HostSpoolIo),
         )
         .map_err(DaemonError::ControlHistory)?;
-        let notification_outbox = DurableNotificationOutbox::open(
-            &root_dir,
-            &config.manifest.site_id,
-            Arc::new(fss_object::HostSpoolIo),
-        )
-        .map_err(DaemonError::NotificationHistory)?;
+        // Notification review custody is independent of source recording. Preserve the
+        // original refusal and quarantine this owner without recreating or retrying it.
+        let (notification_outbox, notification_outbox_open_error) =
+            match DurableNotificationOutbox::open(
+                &root_dir,
+                &config.manifest.site_id,
+                Arc::new(fss_object::HostSpoolIo),
+            ) {
+                Ok(outbox) => (Some(outbox), None),
+                Err(error) => (None, Some(error)),
+            };
         // Every admitted generation publishes at least one canonical transition. A
         // verified, replayed head therefore bounds earlier stream ordinals, including
         // generations whose GOPs never filled or whose footage has since expired.
@@ -287,6 +295,7 @@ impl DaemonSupervisor {
             regions,
             storage,
             notification_outbox,
+            notification_outbox_open_error,
             notification_scan: NotificationScanState::default(),
             perception,
             perception_privacy_refusal: None,

@@ -64,10 +64,14 @@ cold recovery; it does not authorize retry or delivery. The trusted local pin fi
 are part of the existing local-storage trust boundary, not independent protection
 against an adversary replacing the complete deployment.
 
-The daemon opens outbox custody before connecting camera drivers. Missing, corrupt,
-mismatched or competing preexisting custody therefore refuses startup; it is never
-silently replaced. Continuing source capture on outbox failure applies to an already
-running supervisor. A failed recovery page keeps its cursor and watermark for retry.
+The daemon attempts to open outbox custody before connecting camera drivers. Missing,
+corrupt, mismatched, competing or unavailable custody quarantines notification review
+while camera acquisition and recording continue. The original opening error is retained;
+inspection and recovery refuse with that cause. No failed owner is silently replaced,
+reopened or retried during that process, even if its files or locks are repaired.
+An explicit cold restart can recover custody after repair. Telemetry distinguishes
+`ready`, `poisoned` and `quarantined`; counts are `null` when custody is unavailable,
+so a broken backlog never appears empty. A failed recovery page keeps its cursor and watermark for retry.
 Capacity or an unverifiable head can block later recovery pages, and the refusal
 remains visible; direct observations of new live commits still run independently.
 
@@ -97,6 +101,14 @@ authority. Review-required counts describe retained observations and are not a
 fresh policy or delivery guarantee.
 
 ## Verification boundary
+
+The follow-up startup-isolation change adds four real filesystem/synthetic-camera
+regressions for corrupted bootstrap, either missing custodian, competing ownership and
+an invalid initial path. These check continuing frame/GOP retention and the absence of
+automatic reopening; the supervisor tests remain unexecuted. The original 11 outbox
+component tests now pass on pinned nightly against the actual core, effect journal,
+spool I/O and file-custody implementations in a smaller dependency build. This is
+component validation, not daemon, live IPC or release qualification.
 
 Twenty-seven focused tests are authored across the outbox, canonical discovery reader
 and supervisor integration. They cover exact replay, immutable conflicts, withholding,
