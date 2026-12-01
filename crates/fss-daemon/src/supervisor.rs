@@ -227,6 +227,7 @@ impl DaemonSupervisor {
                     previous_frame: None,
                     continuity_frames: 0,
                     input_rate: Default::default(),
+                    sender_clock: Default::default(),
                     health: config
                         .sensor_health_policy
                         .map(|policy| crate::health::CameraHealth::new(policy, entry.dimensions)),
@@ -360,7 +361,7 @@ impl DaemonSupervisor {
         }
         let (force_scrub, cmd_gaps) = self.process_control_commands_step(now_ns, now)?;
         let poll = self.poll_all_cameras_step(&sensor_ids, now_ns, now)?;
-        let (perception_batch, fanout_frames_committed) = self.fanout_rings_step(&sensor_ids)?;
+        let (perception_batch, fanout_frames_committed) = self.fanout_rings_step(&sensor_ids, now_ns)?;
         let frames_committed = poll
             .frames_handed_off
             .saturating_add(fanout_frames_committed);

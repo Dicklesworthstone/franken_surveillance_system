@@ -43,6 +43,7 @@ impl Drop for TempDir {
 struct Input {
     spec: SyntheticFrameSpec,
     malformed_decoded_pixels: bool,
+    sender_pts: Option<i128>,
     discontinuity: bool,
 }
 
@@ -51,6 +52,7 @@ impl From<SyntheticFrameSpec> for Input {
         Self {
             spec,
             malformed_decoded_pixels: false,
+            sender_pts: None,
             discontinuity: false,
         }
     }
@@ -88,6 +90,9 @@ impl SensorDriver for Driver {
                 frame.pixels = FramePixelInput::Luma { pixels: vec![0] };
             }
             frame.discontinuity_before |= input.discontinuity;
+            if let Some(pts) = input.sender_pts {
+                frame.media_pts_ns = pts;
+            }
             if let Ok(mut digests) = self.source_digests.lock() {
                 digests.push(frame.source_digest);
             }
@@ -124,6 +129,15 @@ impl Fixture {
     }
 
     fn new_with_ipc(enabled: bool, enable_ipc: bool) -> Result<Self, TestError> {
+        Self::with_source(enabled, enable_ipc, false)
+    }
+
+    fn with_source(enabled: bool, enable_ipc: bool, rtp: bool) -> Result<Self, TestError> {
+        let (adapter, endpoint, timeout_ms) = if rtp {
+            ("rtsp", "rtsp://127.0.0.1/health", 200)
+        } else {
+            ("synthetic", "synthetic://health", 5000)
+        };
         let dir = TempDir::new()?;
         let root = dir.0.to_string_lossy();
         let manifest = SiteManifest::parse_json(&format!(
@@ -131,10 +145,10 @@ impl Fixture {
             "schema":"fss.site_manifest.v1","site_id":"site-health",
             "deployment_root":"{root}","ring_cap_bytes":67108864,
             "pack_target_bytes":65536,"scrub_budget_bytes_per_tick":1048576,
-            "cameras":[{{"sensor_id":"sensor:health","adapter":"synthetic",
-                "endpoint":"synthetic://health","zone_id":"yard","dimensions":[32,32],
+            "cameras":[{{"sensor_id":"sensor:health","adapter":"{adapter}",
+                "endpoint":"{endpoint}","zone_id":"yard","dimensions":[32,32],
                 "failure_domains":["power:health"],"reconnect_min_ms":200,
-                "reconnect_max_ms":2000,"stall_timeout_ms":5000,"ring_max_frames":64,
+                "reconnect_max_ms":2000,"stall_timeout_ms":{timeout_ms},"ring_max_frames":64,
                 "ring_max_bytes":262144,"gop_frames":1}}]
         }}"#
         ))?;
@@ -291,6 +305,49 @@ fn frozen_images_with_advancing_source_sequences_hold_coverage_and_preserve_cust
     let views = fixture.supervisor.camera_views();
     assert_eq!(views[&fixture.sensor_id].active_sessions, 1);
     assert_eq!(views[&fixture.sensor_id].frames_ingested, 16);
+    fixture.assert_all_sources_retained()?;
+    fixture.finish()
+}
+
+#[test]
+fn stalled_rtp_clock_with_changing_images_withdraws_coverage_and_keeps_recording() -> TestResult {
+    // Inject a driver supplying the network frame contract; no socket is opened.
+    let mut fixture = Fixture::with_source(false, false, true)?;
+    let input = |n, pts| {
+        let mut frame: Input = textured(n).into();
+        frame.sender_pts = Some(pts);
+        frame
+    };
+    fixture.step([input(1, 10)])?;
+    fixture.step([input(2, 10)])?;
+    assert_eq!(fixture.coverage()?.status, CoverageStatus::NotObservable);
+    fixture.step([input(3, 20)])?;
+    let first_stalled = TimestampNs(fixture.now);
+    assert_eq!(fixture.coverage()?.status, CoverageStatus::Covered);
+    fixture.step([input(4, 15)])?; // A normal bounded B-picture inversion.
+    fixture.step([input(5, 20)])?;
+    assert_eq!(fixture.coverage()?.status, CoverageStatus::Covered);
+    fixture.step([input(6, 20)])?;
+    let lost = fixture.coverage()?;
+    assert_eq!(lost.status, CoverageStatus::NotObservable);
+    assert_eq!(lost.health_conflicts, 1);
+    assert_eq!(
+        lost.window,
+        CaptureInterval::new(first_stalled, TimestampNs(fixture.now))?
+    );
+    let before = fixture.supervisor.camera_views()[&fixture.sensor_id].frames_decoded;
+    fixture.step([input(7, 21)])?;
+    assert_eq!(fixture.coverage()?.status, CoverageStatus::NotObservable);
+    assert_eq!(fixture.supervisor.camera_views()[&fixture.sensor_id].frames_decoded, before);
+    fixture.step([input(8, 22)])?;
+    let recovered = fixture.coverage()?;
+    assert_eq!(recovered.status, CoverageStatus::Covered);
+    assert_eq!(recovered.window, CaptureInterval::point(TimestampNs(fixture.now)));
+    assert_eq!(
+        fixture.supervisor.camera_views()[&fixture.sensor_id].frames_decoded,
+        before + 1
+    );
+    assert_eq!(fixture.supervisor.camera_views()[&fixture.sensor_id].active_sessions, 1);
     fixture.assert_all_sources_retained()?;
     fixture.finish()
 }

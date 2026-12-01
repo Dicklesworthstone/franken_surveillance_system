@@ -529,10 +529,11 @@ impl DaemonSupervisor {
                             && *received == frame.host_receive_ns
                     })
                 && crate::observation_freshness::source_is_current(
-                    frame.host_receive_ns,
+                    frame.host_receive_ns.min(slot.freshness_progress_ns()),
                     now_ns,
                     slot.entry.stall_timeout_ms,
                 )
+                && slot.admits_sender_frame(&frame)
                 && slot
                     .health
                     .as_ref()
@@ -657,6 +658,7 @@ impl DaemonSupervisor {
                     match slot.driver.connect(next_gen) {
                         Ok(()) => {
                             slot.stream_generation = next_gen;
+                            slot.sender_clock = Default::default();
                             slot.input_rate = Default::default();
                             slot.state = SensorState::Connecting;
                             slot.previous_frame = None;
@@ -771,7 +773,20 @@ impl DaemonSupervisor {
                                 } else {
                                     None
                                 };
-                                if let Some(transition) = health_transition {
+                                let clock_transition = if slot.has_sender_timestamps() {
+                                    slot.sender_clock.observe(
+                                        &frame,
+                                        contiguous,
+                                        slot.entry.stall_timeout_ms,
+                                    )
+                                } else {
+                                    None
+                                };
+                                let conflicts = u32::from(slot.sender_clock.held())
+                                    + u32::from(slot.health.as_ref().is_some_and(|h| !h.allows_coverage()));
+                                for transition in
+                                    [health_transition, clock_transition].into_iter().flatten()
+                                {
                                     if transition.held {
                                         slot.state = SensorState::Connecting;
                                         slot.active_gaps = slot.active_gaps.max(1);
@@ -780,6 +795,7 @@ impl DaemonSupervisor {
                                     }
                                     health_events.push((
                                         transition,
+                                        conflicts,
                                         slot.entry.primary_zone.clone(),
                                         TimestampNs(received_ns),
                                         slot.active_gaps,
@@ -829,6 +845,7 @@ impl DaemonSupervisor {
                                     } else if slot.continuity_frames >= 2
                                         && slot.state == SensorState::Connecting
                                         && shed_ev.is_none()
+                                        && (!slot.has_sender_timestamps() || slot.sender_clock.ready())
                                         && slot
                                             .health
                                             .as_ref()
@@ -956,7 +973,7 @@ impl DaemonSupervisor {
             }
 
             let health_transition_observed = !health_events.is_empty();
-            for (transition, zone, last_seen, gaps) in health_events {
+            for (transition, conflicts, zone, last_seen, gaps) in health_events {
                 // A clear measurement only releases this screen's hold. Keep coverage
                 // withheld until the final continuity check below, so a later loss in
                 // this same poll can never emit a transient Covered recovery.
@@ -966,7 +983,7 @@ impl DaemonSupervisor {
                     CoverageStatus::NotObservable,
                     SensorLivenessStatus::Degraded,
                     gaps,
-                    u32::from(transition.held),
+                    conflicts,
                     last_seen,
                     CaptureInterval::new(transition.blind_since, last_seen)?,
                     &transition.evidence,
@@ -979,8 +996,13 @@ impl DaemonSupervisor {
                     if transition.held { MeaningfulDeltaClass::CoverageLoss } else { MeaningfulDeltaClass::SensorHealth },
                     if transition.held { DeltaPriority::High } else { DeltaPriority::Normal },
                     format!(
-                        "sensor_visual_screen sensor={} policy=conservative-v1 held={} reason={} clear_does_not_certify_coverage",
-                        sid.as_str(), transition.held, transition.reason
+                        "{} sensor={} policy={} held={} reason={} clear_does_not_certify_coverage",
+                        if transition.policy == "conservative-v1" {
+                            "sensor_visual_screen"
+                        } else {
+                            "sensor_clock_progress"
+                        },
+                        sid.as_str(), transition.policy, transition.held, transition.reason
                     ),
                 );
                 if transition.held {
@@ -1159,6 +1181,7 @@ impl DaemonSupervisor {
     pub(crate) fn fanout_rings_step(
         &mut self,
         sensor_ids: &[SensorId],
+        now_ns: i128,
     ) -> Result<(Vec<Arc<CameraFrame>>, u64), DaemonError> {
         let mut perception_batch: Vec<Arc<CameraFrame>> = Vec::new();
         let mut frames_committed = 0_u64;
@@ -1169,13 +1192,18 @@ impl DaemonSupervisor {
                 };
                 let (mut perc_frames, _) =
                     slot.ring.read_for_cursor(&mut slot.perception_cursor, 8);
-                if slot.retention_blocked {
-                    perc_frames.clear();
-                } else if let Some(health) = &slot.health {
-                    perc_frames.retain(|frame| {
-                        slot.state == SensorState::Streaming && health.admits_frame(frame)
-                    });
-                }
+                let clock_current = !slot.has_sender_timestamps()
+                    || crate::observation_freshness::source_is_current(
+                        slot.freshness_progress_ns(), now_ns, slot.entry.stall_timeout_ms,
+                    );
+                perc_frames.retain(|frame| {
+                    clock_current
+                        && !slot.retention_blocked
+                        && slot.admits_sender_frame(frame)
+                        && slot.health.as_ref().is_none_or(|health| {
+                            slot.state == SensorState::Streaming && health.admits_frame(frame)
+                        })
+                });
                 slot.frames_decoded = slot.frames_decoded.saturating_add(perc_frames.len() as u64);
                 perception_batch.extend(perc_frames);
                 let _ = slot.ring.read_for_cursor(&mut slot.preview_cursor, 16);

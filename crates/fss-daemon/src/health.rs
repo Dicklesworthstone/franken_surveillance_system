@@ -90,6 +90,7 @@ pub struct CameraHealthStatus {
 
 pub(crate) struct HealthTransition {
     pub(crate) evidence: Vec<u8>,
+    pub(crate) policy: &'static str,
     pub(crate) held: bool,
     pub(crate) reason: &'static str,
     /// First source receive time excluded by this hold, including its qualifying prefix.
@@ -264,6 +265,7 @@ impl CameraHealth {
         (before != self.status.state || self.status.refusal != old_refusal).then(|| {
             HealthTransition {
                 evidence,
+                policy: self.status.policy.as_str(),
                 held: !self.allows_coverage(),
                 reason: self.reason(),
                 blind_since,

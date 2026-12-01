@@ -14,7 +14,7 @@ use fss_reference::ingest::live_corroborate::LiveCorroborationDecision;
 
 use crate::control::ControlStatusSnapshot;
 use crate::health::{CameraHealth, CameraHealthStatus, SensorHealthPolicy};
-use crate::manifest::{CameraManifestEntry, SiteManifest};
+use crate::manifest::{CameraAdapterKind, CameraManifestEntry, SiteManifest};
 use crate::perception::PerceptionConfig;
 use crate::regions::RegionShutdownProof;
 use crate::ring::{BoundedFrameRing, RingConsumerCursor, RingStats};
@@ -351,6 +351,7 @@ pub(crate) struct CameraSlot {
     pub(crate) continuity_frames: u8,
     pub(crate) input_rate: crate::frame_rate::RecentFrameRate,
     pub(crate) health: Option<CameraHealth>,
+    pub(crate) sender_clock: crate::source_clock::SenderClock,
     // Starts at session admission to bound idle acquisition and reject older frames.
     pub(crate) session_progress_ns: i128,
     // Actual receive time survives reconnects. None defers to durable liveness on restart.
@@ -367,6 +368,29 @@ pub(crate) struct CameraSlot {
 }
 
 impl CameraSlot {
+    pub(crate) fn has_sender_timestamps(&self) -> bool {
+        matches!(
+            self.entry.adapter,
+            CameraAdapterKind::Rtsp | CameraAdapterKind::RtspHevc
+        )
+    }
+
+    pub(crate) fn freshness_progress_ns(&self) -> i128 {
+        if self.state == SensorState::Streaming && self.has_sender_timestamps() {
+            self.sender_clock
+                .progress_ns()
+                .unwrap_or(self.session_progress_ns)
+                .min(self.session_progress_ns)
+        } else {
+            self.session_progress_ns
+        }
+    }
+
+    pub(crate) fn admits_sender_frame(&self, frame: &CameraFrame) -> bool {
+        !self.has_sender_timestamps()
+            || (self.state == SensorState::Streaming && self.sender_clock.admits_frame(frame))
+    }
+
     pub(crate) fn input_fps_milli(&self, now_ns: i128) -> u32 {
         match self.state {
             SensorState::Connecting | SensorState::Streaming => self.input_rate.milli_fps(now_ns),
@@ -398,7 +422,7 @@ pub(crate) fn build_camera_health(
             });
             let progress_ns =
                 matches!(slot.state, SensorState::Connecting | SensorState::Streaming)
-                    .then_some(slot.session_progress_ns);
+                    .then_some(slot.freshness_progress_ns());
             let freshness = crate::observation_freshness::ObservationFreshness::new(
                 tick_start,
                 now_ns,

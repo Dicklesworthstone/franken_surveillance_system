@@ -20,6 +20,20 @@ their stream identity changes within a generation, their sequence is zero or doe
 not increase, or their host receive timestamp is before session acceptance,
 regresses, lies in the future, or is older than the configured stall timeout.
 
+For RTSP AVC and HEVC, source readiness also requires an advance of the sender's
+extended presentation clock. Equal or reordered PTS values are tolerated while
+the most recent forward timestamp is within the camera's configured stall
+timeout. Freshly arriving pictures with changing pixels and sequence numbers
+can still have a stalled sender clock. Once that deadline passes, the daemon
+records a source-bound clock witness, withdraws coverage from the last observed
+advance, and withholds that camera's buffered pictures from perception and
+detection probes. Encoded source recording continues on the same connection.
+Two later forward timestamps release a clock hold. Restored coverage is a point
+at the actual recovery observation. Live camera status, detection probes and
+perception also expire a streaming camera's clock assessment at the deadline
+while the last packet arrival can still appear fresh. HTTP MJPEG uses a local arrival timestamp
+and does not supply an independent sender clock for this check.
+
 An accepted connection without usable frames remains subject to the stall timeout
 and bounded reconnect backoff. A reconnect starts a fresh generation and must
 establish continuity again; connection count alone cannot establish readiness.
