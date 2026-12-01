@@ -22,10 +22,12 @@ use fss_reference::ingest::rtpdump::recovery::checked_decode::{
     CheckedRetainedRtpH264Decoder, RtpCustodyDecodeLimits,
 };
 use fss_reference::ingest::rtpdump::recovery::decode::{
-    RetainedRtpDecodeRequest, RetainedRtpDecodeStats, RetainedRtpDecodeStep, RetainedRtpH264Decoder,
+    RetainedAvcParameters, RetainedRtpDecodeRequest, RetainedRtpDecodeStats, RetainedRtpDecodeStep,
+    RetainedRtpH264Decoder,
 };
 use fss_reference::ingest::rtpdump::recovery::{
-    RtpRecoveryPolicy, RtpRecoveryState, inspect_rtp_import,
+    RecoveredRtpImport, RtpRecoveryPolicy, RtpRecoveryState, inspect_existing_rtp_import,
+    inspect_rtp_import,
 };
 use fss_reference::{ADP_REPLAY_ROW_ID, ReferenceDeployment, ReplayCx};
 
@@ -49,7 +51,9 @@ const HELP: &str = "fss-decode-rtp <inspect|continuity|decode|receipts|verify-re
   inspect: verifies one retained original RTP graph and lists in-source SPS/PPS candidates.\n\
     [--fragment-offset N] lists up to 32 retired fragment chains from zero-based index N,\n\
     with generation, packet range and reason. Totals include expiry, interruption and EOF.\n\
-  continuity: measure transport windows from a completed retained AVC import (read-only).\n\
+  inspect and continuity use the existing publisher lock and local publisher recovery.\n\
+    Both preserve the authority and effect journals and require an established deployment.\n\
+  continuity: measure transport windows from a completed retained AVC import.\n\
     [--window-packets 2..65536] [--reorder-tolerance 0..127] [--max-jitter-ns N]\n\
     [--window-offset N] shows 32 windows per page. Totals cover all judged windows.\n\
     [--from-offset-ns FIRST --through-offset-ns LAST] asks about the entire inclusive interval.\n\
@@ -360,7 +364,10 @@ fn run_with<W: Write>(
         anchor_universe: options.source_root,
         generation: 1,
     })?;
-    let cx = ReplayCx::from_context_authority(&authority, &root)?;
+    let cx = match options.mode {
+        Mode::Inspect | Mode::Continuity(_) => ReplayCx::from_context_authority_read_only(&authority, &root)?,
+        Mode::Decode => ReplayCx::from_context_authority(&authority, &root)?,
+    };
     let result = execute(&options, &root, &cx, out);
     cx.drain_and_finalize();
     result
@@ -402,22 +409,17 @@ impl DecodeOwner<'_> {
         }
     }
 }
-fn execute(
-    options: &Options,
-    root: &std::path::Path,
+fn write_import_summary(
+    mode: Mode,
+    retained: &RecoveredRtpImport,
     cx: &ReplayCx,
     out: &mut impl Write,
-) -> Result<()> {
-    let deployment = ReferenceDeployment::reopen(root, &options.site, cx)?;
-    if let Mode::Continuity(settings) = options.mode {
-        return continuity::run(options, settings, cx, &deployment, out);
-    }
-    let retained = inspect_rtp_import(options.source_root, 1, options.policy, cx, &deployment)?;
+) -> Result<RetainedAvcParameters> {
     let candidates = retained.h264_parameters(cx)?;
     writeln!(
         out,
         "operation=retained_rtp_{:?}\nsource_root={}\nsource_sha256={}\nsource_bytes={}",
-        options.mode,
+        mode,
         retained.root(),
         retained.report().input_digest(),
         retained.report().input_bytes()
@@ -444,10 +446,29 @@ fn execute(
     for digest in &candidates.picture {
         writeln!(out, "pps_candidate={digest}")?;
     }
-    if options.mode == Mode::Inspect {
-        rtp_fragments::write_report(retained.report(), options.fragment_offset, out)?;
-        return Ok(());
+    Ok(candidates)
+}
+
+fn execute(
+    options: &Options,
+    root: &std::path::Path,
+    cx: &ReplayCx,
+    out: &mut impl Write,
+) -> Result<()> {
+    match options.mode {
+        Mode::Continuity(settings) => return continuity::run(options, settings, cx, out),
+        Mode::Inspect => {
+            let retained =
+                inspect_existing_rtp_import(&options.site, options.source_root, options.policy, cx)?;
+            write_import_summary(options.mode, &retained, cx, out)?;
+            rtp_fragments::write_report(retained.report(), options.fragment_offset, out)?;
+            return Ok(());
+        }
+        Mode::Decode => {}
     }
+    let deployment = ReferenceDeployment::reopen(root, &options.site, cx)?;
+    let retained = inspect_rtp_import(options.source_root, 1, options.policy, cx, &deployment)?;
+    let candidates = write_import_summary(options.mode, &retained, cx, out)?;
     let parameters = options
         .parameters
         .or_else(|| candidates.unique_pair())

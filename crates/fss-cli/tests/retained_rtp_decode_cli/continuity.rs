@@ -98,3 +98,70 @@ fn continuity_interval_accounts_for_gaps_outside_the_displayed_page() -> TestRes
     assert!(!missing.status.success());
     Ok(())
 }
+
+#[test]
+fn inspections_preserve_committed_effects_on_success_and_refusal() -> TestResult {
+    use fss_core::{
+        ContentDigest, EffectIntent, EffectState, IdempotencyKey, ObligationId, OperationId,
+        TimestampNs,
+    };
+    use fss_reference::ReferenceDeployment;
+    use fss_reference::reference_deployment::{RELATIVE_PATH_EFFECTS, RELATIVE_PATH_LEDGER};
+
+    let base = directory("continuity-effects")?;
+    let bytes = dump_planned(&packetize(2, 300, 65_534, 7, 90_000, 0));
+    let (root, imported) = import_bytes(&base, &bytes)?;
+    let cx = super::rtpdump_support::cx()?;
+    let mut deployment = ReferenceDeployment::reopen(&root, "site:rtp-cli", &cx)?;
+    let intent = EffectIntent::new(
+        OperationId::parse("operation:continuity-unrelated")?,
+        IdempotencyKey::parse("idempotency:continuity-unrelated")?,
+        "fixture:notification",
+        ContentDigest::sha256(b"pending notification"),
+        ContentDigest::sha256(b"notification authority"),
+    )?;
+    deployment.effects_mut().prepare(
+        intent.clone(),
+        ObligationId::parse("obligation:continuity-unrelated")?,
+        "notification observed",
+        TimestampNs(1),
+    )?;
+    deployment.effects_mut().transition(
+        &intent.operation_id,
+        EffectState::Committed,
+        TimestampNs(2),
+        None,
+        None,
+    )?;
+    drop(deployment);
+
+    let effects = root.join(RELATIVE_PATH_EFFECTS);
+    let ledger = root.join(RELATIVE_PATH_LEDGER);
+    let effects_before = std::fs::read(&effects)?;
+    let ledger_before = std::fs::read(&ledger)?;
+    for mode in ["inspect", "continuity"] {
+        let report = success(command(mode, &root, &imported).output()?)?;
+        assert_eq!(field(&report, "container_end")?, "ended");
+        assert_eq!(std::fs::read(&effects)?, effects_before);
+        assert_eq!(std::fs::read(&ledger)?, ledger_before);
+        let refused = command(mode, &root, &imported)
+            .args(["--max-source-bytes", "1"])
+            .output()?;
+        assert!(!refused.status.success());
+        assert_eq!(std::fs::read(&effects)?, effects_before);
+        assert_eq!(std::fs::read(&ledger)?, ledger_before);
+    }
+    Ok(())
+}
+
+#[test]
+fn inspections_refuse_an_empty_directory_without_initializing_it() -> TestResult {
+    let root = directory("continuity-empty")?;
+    let pin = fss_core::ContentDigest::sha256(b"missing import").to_string();
+    for mode in ["inspect", "continuity"] {
+        let result = command(mode, &root, &pin).output()?;
+        assert!(!result.status.success());
+        assert!(std::fs::read_dir(&root)?.next().is_none());
+    }
+    Ok(())
+}

@@ -351,6 +351,41 @@ pub fn inspect_rtp_continuity(
     Ok((retained, report))
 }
 
+/// Inspects an existing import at the deployment bound to `cx`. The publisher lock and
+/// local publisher recovery apply. Opening this inspection preserves both journals and
+/// refuses an uninitialized directory.
+pub fn inspect_existing_rtp_import(
+    site_lineage: &str,
+    root: ContentDigest,
+    recovery_policy: RtpRecoveryPolicy,
+    cx: &ReplayCx,
+) -> Result<RecoveredRtpImport> {
+    let deployment = existing_inspection_deployment(site_lineage, cx)?;
+    inspect_rtp_import(root, 1, recovery_policy, cx, &deployment)
+}
+
+/// Measures one retained recording at the deployment bound to `cx`, using the same
+/// existing-only open as [`inspect_existing_rtp_import`].
+pub fn inspect_existing_rtp_continuity(
+    site_lineage: &str,
+    root: ContentDigest,
+    recovery_policy: RtpRecoveryPolicy,
+    continuity_policy: RtpContinuityPolicy,
+    cx: &ReplayCx,
+) -> std::result::Result<(RecoveredRtpImport, RtpContinuityReport), RtpContinuityError> {
+    let deployment =
+        existing_inspection_deployment(site_lineage, cx).map_err(RtpContinuityError::Custody)?;
+    inspect_rtp_continuity(root, recovery_policy, continuity_policy, cx, &deployment)
+}
+
+fn existing_inspection_deployment(site_lineage: &str, cx: &ReplayCx) -> Result<ReferenceDeployment> {
+    Ok(ReferenceDeployment::open_existing_without_effect_reconciliation(
+        cx.root_dir(),
+        site_lineage,
+        cx,
+    )?)
+}
+
 fn checkpoint(cx: &ReplayCx) -> Result<()> {
     cx.checkpoint("rtpdump:recover")
         .map_err(|_| RtpImportError::Cancelled)

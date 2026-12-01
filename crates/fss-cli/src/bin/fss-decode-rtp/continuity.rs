@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! Read-only operator inspection of recorded transport windows.
+//! Operator inspection of recorded transport windows without effect reconciliation.
 
 use std::io::Write;
 
@@ -9,8 +9,8 @@ use fss_reference::ingest::rtp_continuity::{
     MAX_REORDER_TOLERANCE, MAX_WINDOW_PACKETS, RtpAbsenceAnswer, RtpAbsenceRefusal,
     RtpContinuityPolicy, RtpContinuityReport, RtpWindowOutcome,
 };
-use fss_reference::ingest::rtpdump::{import::ImportEnd, recovery::inspect_rtp_continuity};
-use fss_reference::{ReferenceDeployment, ReplayCx};
+use fss_reference::ingest::rtpdump::{import::ImportEnd, recovery::inspect_existing_rtp_continuity};
+use fss_reference::ReplayCx;
 
 use super::{ERR_CLI_MALFORMED_VALUE, ERR_CLI_MISSING_VALUE, Options, ParseResult, Result, Values, number};
 
@@ -70,12 +70,11 @@ pub(super) fn run(
     options: &Options,
     settings: Settings,
     cx: &ReplayCx,
-    deployment: &ReferenceDeployment,
     out: &mut impl Write,
 ) -> Result<()> {
     let p = settings.policy;
     let (retained, continuity) =
-        inspect_rtp_continuity(options.source_root, options.policy, p, cx, deployment)?;
+        inspect_existing_rtp_continuity(&options.site, options.source_root, options.policy, p, cx)?;
     let source = retained.report();
     let end = match source.end() {
         ImportEnd::Ended => "ended",
