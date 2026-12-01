@@ -99,6 +99,47 @@ physical owner. The native storage opener also uses existing-only journal admiss
 so a journal removed after preflight cannot be initialized by an intermediate open.
 There is no command option for selecting a fresh journal path.
 
+## Keep dispatch bound to its original deployment
+
+Operation identities include the canonical deployment path. Before the first native
+preparation, dispatch durably appends an immutable custody record to the **existing
+effect journal itself**, binding that path digest to the journal's physical owner.
+It then publishes the matching `effects/native-notification-location.fssl` sidecar.
+Both are required for dispatch; the sidecar alone conveys no authority.
+
+Checks run before vault access and within fresh authority validation. Moving or
+hard-linking the same journal between deployments, even returning it to an old root
+with an old sidecar, cannot establish another location binding. Replacing it with
+identical bytes cannot reuse its original physical pin. Published operation and
+idempotency IDs keep their original encoding. The custody record is metadata and
+creates no effect, operation or obligation.
+
+Missing custody may bootstrap only when native operation history is empty or
+Prepared-only. A deployment with any non-Prepared native history and no binding
+requires a future retained migration before further dispatch. This also applies to
+legacy attempts made before the binding existed. A sidecar without its journal
+binding, or a missing sidecar after native commitment, refuses dispatch. Corrupt or
+conflicting custody is never repaired by erasing or rewriting history.
+
+An interruption after the journal binding but before sidecar publication can resume
+the exact binding at its original location while native history remains empty or
+Prepared-only. A fully written staging record can finish publication; a partial
+stage is preserved and refused. A journal append with an ambiguous result requires
+reopening and inspecting retained custody before continuation.
+
+This adds effect-journal record kind `5`, with a fixed native dispatch purpose and
+a maximum 512-byte payload. Updated readers preserve old effect receipts and reject
+duplicate bindings, unknown records and subsequent transition-version downgrade.
+**Older binaries refuse journals containing the new record kind.** Retained legacy
+webhook observations remain verifiable with updated readers, including when custody
+metadata is interposed in their history.
+
+Historical status and reconciliation do not use dispatch-location admission. Their
+own journal and canonical evidence checks still apply. Moving a deployment does not
+itself grant reconciliation mutation authority or migrate previously approved
+physical owners. Deployment relocation and legacy dispatch migration are not yet
+implemented.
+
 ## Inspect the retained result after restart
 
 Keep the preview's operation ID. Status needs no vault credential or current event
@@ -225,7 +266,9 @@ head and receipt; exact retries add no duplicate canonical attestation. A differ
 statement, principal, physical owner or outcome refuses. Before publication, head
 changes require a fresh preview and approval. The current clock is checked for live
 authority but is not included in approval bytes, so separate CLI invocations can
-reproduce the reviewed plan.
+reproduce the reviewed plan. Elapsed time since entry is checked again after history
+reads, immediately before canonical submission, and before journal continuation;
+expired authority refuses even an exact retained retry.
 
 Reconciliation mutation requires operation-scoped prepare/commit, ledger append,
 object stage and object publish grants. Historical read-only inspection can use a

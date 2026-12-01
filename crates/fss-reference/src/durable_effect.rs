@@ -4,6 +4,13 @@
 //! Reconstructs exact in-memory `EffectJournal` state across process restarts and ensures
 //! every prepare, transition, and reconciliation is durably committed before taking effect.
 
+mod custody;
+
+pub use custody::{
+    EFFECT_CUSTODY_BINDING_RECORD_KIND, EffectJournalCustodyBinding,
+    MAX_EFFECT_CUSTODY_BINDING_BYTES, NATIVE_NOTIFICATION_CUSTODY_NAMESPACE,
+};
+
 use std::error::Error;
 use std::fmt;
 use std::path::Path;
@@ -342,6 +349,9 @@ pub enum ObligationLedgerState {
 pub struct DurableEffectJournal {
     journal: Journal,
     memory: EffectJournal,
+    // Immutable metadata travels inside this journal's hash chain. It is not an effect,
+    // operation or obligation, and never grants dispatch authority.
+    custody_binding: Option<EffectJournalCustodyBinding>,
     /// Store pin of the journal file this handle opened (fss-1s6ac).
     store_pin: Option<ContentDigest>,
 }
@@ -419,11 +429,12 @@ impl DurableEffectJournal {
         journal: Journal,
         report: RecoveryReport,
     ) -> Result<Self, DurableEffectError> {
-        let memory = replay_report(&report)?;
+        let replayed = replay_state(report.records())?;
         let store_pin = journal.store_pin(fss_ledger::STORE_ROLE_EFFECT_JOURNAL);
         Ok(Self {
             journal,
-            memory,
+            memory: replayed.memory,
+            custody_binding: replayed.custody_binding,
             store_pin,
         })
     }
@@ -1465,9 +1476,36 @@ fn replay_report(report: &RecoveryReport) -> Result<EffectJournal, DurableEffect
 pub(crate) fn replay_records(
     records: &[JournalRecord],
 ) -> Result<EffectJournal, DurableEffectError> {
+    Ok(replay_state(records)?.memory)
+}
+
+struct ReplayedEffectState {
+    memory: EffectJournal,
+    custody_binding: Option<EffectJournalCustodyBinding>,
+}
+
+fn replay_state(records: &[JournalRecord]) -> Result<ReplayedEffectState, DurableEffectError> {
     let mut transitions = Vec::with_capacity(records.len());
     let mut newest = EffectRecordVersion::V1;
+    let mut custody_binding = None;
     for record in records {
+        if record.kind() == EFFECT_CUSTODY_BINDING_RECORD_KIND {
+            let binding = EffectJournalCustodyBinding::from_canonical_bytes(record.payload())
+                .map_err(|error| DurableEffectError::Decode {
+                    sequence: record.sequence(),
+                    error,
+                })?;
+            if custody_binding.replace(binding).is_some() {
+                // The writer never appends an exact repeat. Even a duplicate identical
+                // binding is noncanonical, rather than a second mutable assignment.
+                return Err(DurableEffectError::Decode {
+                    sequence: record.sequence(),
+                    error: ContractError::IdempotencyConflict,
+                });
+            }
+            newest = EffectRecordVersion::V3;
+            continue;
+        }
         let version = match record.kind() {
             EFFECT_TRANSITION_RECORD_KIND => EffectRecordVersion::V1,
             EFFECT_TRANSITION_V2_RECORD_KIND => EffectRecordVersion::V2,
@@ -1497,6 +1535,8 @@ pub(crate) fn replay_records(
     }
     // The sealed durable-replay constructor: only this durable file path may reach the legacy
     // rules and v1 receipts (fss-8dnfo).
-    let journal = EffectJournal::replay_durable(transitions)?;
-    Ok(journal)
+    Ok(ReplayedEffectState {
+        memory: EffectJournal::replay_durable(transitions)?,
+        custody_binding,
+    })
 }

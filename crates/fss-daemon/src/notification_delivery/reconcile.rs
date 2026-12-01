@@ -51,6 +51,7 @@ impl NativeNotificationDelivery<'_> {
         attestation: &NativeNotificationAttestation,
         now: TimestampNs,
     ) -> Result<NativeNotificationReconciliationPlan, NativeNotificationError> {
+        let began = Instant::now();
         self.require_reconciliation_authority(operation, false, now)?;
         attestation.validate()?;
         self.require_same_storage(storage)?;
@@ -90,7 +91,10 @@ impl NativeNotificationDelivery<'_> {
                 attestation.clone(),
             )?
         };
-        self.require_reconciliation_authority(operation, false, now)?;
+        let current = elapsed_now(now, began).ok_or(NativeNotificationError::Invalid(
+            "native reconciliation preview clock exceeded its bound",
+        ))?;
+        self.require_reconciliation_authority(operation, false, current)?;
         Ok(NativeNotificationReconciliationPlan { record })
     }
 
@@ -108,8 +112,15 @@ impl NativeNotificationDelivery<'_> {
         if approval != plan.approval_digest() {
             return Err(NativeNotificationError::ApprovalMismatch);
         }
-        let fresh =
-            self.preview_reconciliation(storage, plan.operation_id(), plan.attestation(), now)?;
+        let preview_now = elapsed_now(now, began).ok_or(NativeNotificationError::Invalid(
+            "native reconciliation clock exceeded its bound before preview",
+        ))?;
+        let fresh = self.preview_reconciliation(
+            storage,
+            plan.operation_id(),
+            plan.attestation(),
+            preview_now,
+        )?;
         if &fresh != plan {
             return Err(NativeNotificationError::ApprovalMismatch);
         }
@@ -135,6 +146,8 @@ impl NativeNotificationDelivery<'_> {
             &plan.record,
             authority,
             regions,
+            now,
+            began,
             |publication| {
                 if publication.record().canonical_bytes() != plan.record.canonical_bytes() {
                     return Err(NativeNotificationError::Custody(

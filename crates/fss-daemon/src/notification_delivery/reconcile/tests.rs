@@ -251,6 +251,8 @@ fn committed_delivery_recovery_resumes_publication_marker_and_observed_crash_bou
             &preview.record,
             &fixture.cx,
             &fixture.tree,
+            NOW,
+            Instant::now(),
             |_| Ok::<(), NativeNotificationError>(()),
         )?;
         if interrupted_stage >= 1 {

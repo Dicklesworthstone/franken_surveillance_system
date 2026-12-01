@@ -48,6 +48,51 @@ end-to-end qualification, provider delivery proof or completed FSS-085/FSS-086 b
 claimed. Automatic outbox dispatch, escalation and hardware/multi-target qualification
 remain open.
 
+## Native dispatch refuses relocated or replaced custody — 2026-12-01
+
+Native notification operation IDs keep their existing encoding, including the canonical
+deployment path digest. Before native preparation, dispatch now durably records one
+immutable custody binding inside the existing effect journal's hash chain, then
+publishes its matching bounded location sidecar. The binding names the canonical path
+and actual held physical journal pin. It creates no operation, effect receipt or
+obligation. Moving or hard-linking the same journal between roots, including returning
+to an old root with a stale sidecar, cannot create a second dispatch namespace. A
+byte-identical copy cannot reuse the original physical pin.
+
+Read-only admission runs before vault access. Durable binding runs inside fresh
+canonical authority validation, with exact Prepared-intent checking and live grants
+and attempt-budget checks before and after the custody write. Only empty or Prepared-only
+native history may bootstrap missing custody. Non-Prepared legacy history without a
+binding, orphan sidecars, missing postcommit sidecars, conflicts, corrupt records and
+unsupported physical identity refuse. An interrupted metadata-only binding can finish
+at its original location without inventing an effect. Status and reconciliation remain
+independent of dispatch-location admission and retain their own proof requirements.
+
+The distinct effect-journal record kind 5 has a fixed purpose and a 512-byte canonical
+payload ceiling. All durable open, inspection and replay paths validate its one immutable
+slot, preserve legacy receipts, and refuse duplicates, malformed records and later
+version downgrade. Exact writer retries append nothing and still check current physical
+ownership and the committed tail. Retained legacy webhook verification now validates the
+whole typed history before skipping this metadata; unknown records cannot hide after an
+earlier accepted observation. Older binaries refuse the new record kind, so this is not a
+backward-readable journal-format upgrade. No automatic relocation or legacy migration
+is provided; deleting history or custody files is not recovery.
+
+Reconciliation also rechecks elapsed live authority after history reads, immediately
+before canonical submission, and before journal continuation. The original monotonic
+clock pair covers work since entry without changing approval bytes; expired exact
+retries cannot publish or invoke the continuation.
+
+**Verification boundary:** eleven native location regressions, eight durable custody
+regressions and one retained-webhook compatibility regression, plus an elapsed-deadline publication
+regression, are authored, independently
+source/API-reviewed and pinned-format checked. They cover moved/hard-linked/copied
+journals, stale and orphan sidecars, metadata-only crash recovery, ambiguous append
+boundaries, exact retries, legacy receipt preservation, version barriers and unknown
+records. These twenty-one regressions remain unexecuted because the actual reference/daemon
+dependency closure includes unchanged Asupersync, whose compiler was killed before these
+sources. No substitute runtime, sliced-source harness or native pass is claimed.
+
 ## Native reconciliation binds the held publication owner — 2026-12-01
 
 The native epoch ledger now exposes a physical identity derived from its already-open

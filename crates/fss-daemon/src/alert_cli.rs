@@ -368,6 +368,7 @@ fn dispatch(
                 existing.operation.state,
             ));
         }
+        delivery.require_dispatch_custody()?;
         let passphrase = context::read_passphrase(passphrase_file)?;
         let mut vault = LocalEncryptedVault::open(vault_dir);
         vault

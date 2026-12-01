@@ -556,6 +556,9 @@ fn recovered_committed_intent_is_never_resubmitted_even_without_an_observation()
     let (vault, secret_cx) = open_vault(&fixture, &route)?;
     let mut owner =
         NativeNotificationDelivery::open(fixture.storage.root_dir(), &fixture.cx, &fixture.tree)?;
+    // Model the production crash boundary: location custody is retained before preparation.
+    // Separate location tests cover older committed histories that have no such binding.
+    location::bind(&mut owner)?;
     owner.journal.prepare_with_authority(
         plan.intent.clone(),
         plan.obligation_id.clone(),

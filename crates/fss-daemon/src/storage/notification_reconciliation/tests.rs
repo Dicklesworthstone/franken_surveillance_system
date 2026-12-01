@@ -27,6 +27,15 @@ fn authority(
     grants: &[RuntimeGrant],
     principal: &str,
 ) -> TestResult<(AuthorityCx, RegionTree)> {
+    authority_with_deadline(operation, grants, principal, None)
+}
+
+fn authority_with_deadline(
+    operation: &OperationId,
+    grants: &[RuntimeGrant],
+    principal: &str,
+    deadline: Option<TimestampNs>,
+) -> TestResult<(AuthorityCx, RegionTree)> {
     let budget = BudgetVector::builder()
         .bytes(512 * 1024 * 1024)
         .storage_operations(524_288)
@@ -41,7 +50,7 @@ fn authority(
                 .iter()
                 .map(|grant| grant.as_str().to_owned())
                 .collect(),
-            deadline: None,
+            deadline,
             priority: 0,
             budgets: budget,
             privacy_scope: "privacy:native-alert-references-v1".to_owned(),
@@ -268,6 +277,8 @@ fn interrupted_after_publication_resumes_exact_record_after_reopen_and_later_hea
         &record,
         &fixture.cx,
         &fixture.tree,
+        TimestampNs(100),
+        Instant::now(),
         |publication| {
             entered = true;
             assert!(!publication.already_published());
@@ -323,6 +334,8 @@ fn interrupted_after_publication_resumes_exact_record_after_reopen_and_later_hea
         &record,
         &fixture.cx,
         &fixture.tree,
+        TimestampNs(100),
+        Instant::now(),
         |publication| {
             assert!(publication.already_published());
             assert_eq!(publication.head(), published.head());
@@ -358,6 +371,8 @@ fn stale_preview_never_publishes_or_enters_journal_callback() -> TestResult {
         &record,
         &fixture.cx,
         &fixture.tree,
+        TimestampNs(100),
+        Instant::now(),
         |_| {
             entered = true;
             Ok(())
@@ -395,6 +410,8 @@ fn delivery_outcome_is_immutable_while_acknowledgement_has_a_separate_slot() -> 
         &record,
         &fixture.cx,
         &fixture.tree,
+        TimestampNs(100),
+        Instant::now(),
         |_| Ok(()),
     );
     published?;
@@ -414,6 +431,8 @@ fn delivery_outcome_is_immutable_while_acknowledgement_has_a_separate_slot() -> 
         &conflicting,
         &fixture.cx,
         &fixture.tree,
+        TimestampNs(100),
+        Instant::now(),
         |_| {
             entered = true;
             Ok(())
@@ -440,6 +459,8 @@ fn delivery_outcome_is_immutable_while_acknowledgement_has_a_separate_slot() -> 
         &acknowledgement,
         &fixture.cx,
         &fixture.tree,
+        TimestampNs(100),
+        Instant::now(),
         |_| Ok(()),
     );
     ack_published?;
@@ -507,13 +528,17 @@ fn publication_requires_every_operation_scoped_grant_and_original_principal() ->
             record.basis().principal_id(),
         )?;
         let mut entered = false;
-        let result: Result<(), DaemonError> =
-            fixture
-                .storage
-                .with_notification_reconciliation(&record, &cx, &tree, |_| {
-                    entered = true;
-                    Ok(())
-                });
+        let result: Result<(), DaemonError> = fixture.storage.with_notification_reconciliation(
+            &record,
+            &cx,
+            &tree,
+            TimestampNs(100),
+            Instant::now(),
+            |_| {
+                entered = true;
+                Ok(())
+            },
+        );
         assert!(result.is_err());
         assert!(!entered);
     }
@@ -526,13 +551,17 @@ fn publication_requires_every_operation_scoped_grant_and_original_principal() ->
     ] {
         let (cx, tree) = authority(&operation, &all, principal)?;
         let mut entered = false;
-        let result: Result<(), DaemonError> =
-            fixture
-                .storage
-                .with_notification_reconciliation(&record, &cx, &tree, |_| {
-                    entered = true;
-                    Ok(())
-                });
+        let result: Result<(), DaemonError> = fixture.storage.with_notification_reconciliation(
+            &record,
+            &cx,
+            &tree,
+            TimestampNs(100),
+            Instant::now(),
+            |_| {
+                entered = true;
+                Ok(())
+            },
+        );
         assert!(result.is_err());
         assert!(!entered);
     }
@@ -540,6 +569,102 @@ fn publication_requires_every_operation_scoped_grant_and_original_principal() ->
         fixture.storage.projection.try_snapshot_latest()?.anchor(),
         before
     );
+    Ok(())
+}
+
+#[test]
+fn elapsed_deadline_refuses_at_the_write_boundary_and_on_exact_retained_retry() -> TestResult {
+    let mut fixture = NativeAlertFixture::new()?;
+    let (journal, record) = durable_record(&fixture, delivered())?;
+    let now = TimestampNs(100);
+    let deadline = TimestampNs(1_000_000_000);
+    assert!(
+        now < deadline,
+        "the caller's original timestamp is still admissible"
+    );
+    let began = Instant::now()
+        .checked_sub(std::time::Duration::from_secs(2))
+        .ok_or("cannot represent elapsed test clock")?;
+    let (cx, tree) = authority_with_deadline(
+        record.operation_id(),
+        &[
+            RuntimeGrant::AgentPlanCommit,
+            RuntimeGrant::LedgerAppend,
+            RuntimeGrant::ObjectStage,
+            RuntimeGrant::ObjectPublish,
+        ],
+        record.basis().principal_id(),
+        Some(deadline),
+    )?;
+    let before = fixture.storage.projection.try_snapshot_latest()?.anchor();
+    let journal_before = journal.last_root();
+    // Exercise the exact write boundary after all preview/history work is assumed complete.
+    // A check only at the public entry point would let this helper publish expired authority.
+    {
+        let gate = Arc::clone(&fixture.storage.retention_gate);
+        let _guard = gate.lock().map_err(|_| "test retention gate poisoned")?;
+        let error = fixture
+            .storage
+            .publish_reconciliation_locked(&record, &cx, &tree, now, began)
+            .err()
+            .ok_or("expired authority reached canonical publication")?;
+        assert!(
+            matches!(error, DaemonError::InvalidConfig { detail } if detail.contains("expired"))
+        );
+    }
+    assert_eq!(
+        fixture.storage.projection.try_snapshot_latest()?.anchor(),
+        before
+    );
+    assert!(
+        fixture
+            .storage
+            .read_notification_reconciliation(
+                record.operation_id(),
+                record.slot(),
+                &fixture.cx,
+                &fixture.tree,
+            )?
+            .is_none()
+    );
+    let mut entered = false;
+    let expired: Result<(), DaemonError> =
+        fixture
+            .storage
+            .with_notification_reconciliation(&record, &cx, &tree, now, began, |_| {
+                entered = true;
+                Ok(())
+            });
+    assert!(expired.is_err());
+    assert!(!entered);
+    assert_eq!(
+        fixture.storage.projection.try_snapshot_latest()?.anchor(),
+        before
+    );
+    let published: Result<(), DaemonError> = fixture.storage.with_notification_reconciliation(
+        &record,
+        &fixture.cx,
+        &fixture.tree,
+        now,
+        Instant::now(),
+        |_| Ok(()),
+    );
+    published?;
+    let retained = fixture.storage.projection.try_snapshot_latest()?.anchor();
+    let expired_retry: Result<(), DaemonError> =
+        fixture
+            .storage
+            .with_notification_reconciliation(&record, &cx, &tree, now, began, |_| {
+                entered = true;
+                Ok(())
+            });
+    assert!(expired_retry.is_err());
+    assert!(!entered);
+    assert_eq!(
+        fixture.storage.projection.try_snapshot_latest()?.anchor(),
+        retained
+    );
+    assert_eq!(journal.last_root(), journal_before);
     Ok(())
 }
 
@@ -554,6 +679,8 @@ fn corrupted_retained_record_never_authorizes_an_interrupted_continuation() -> T
         &record,
         &fixture.cx,
         &fixture.tree,
+        TimestampNs(100),
+        Instant::now(),
         |_| Ok(()),
     );
     published?;
@@ -579,6 +706,8 @@ fn corrupted_retained_record_never_authorizes_an_interrupted_continuation() -> T
         &record,
         &fixture.cx,
         &fixture.tree,
+        TimestampNs(100),
+        Instant::now(),
         |_| {
             entered = true;
             Ok(())

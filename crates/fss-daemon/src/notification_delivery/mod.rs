@@ -7,6 +7,7 @@
 //! after restart or a lost acknowledgement. Relay acceptance remains an unresolved obligation.
 
 mod custody;
+mod location;
 mod observation;
 pub(crate) mod reconcile;
 mod route;
@@ -611,6 +612,13 @@ impl<'a> NativeNotificationDelivery<'a> {
         }))
     }
 
+    /// Read-only preflight before vault access: a moved or copied effect owner cannot create
+    /// another dispatch identity. Historical status and reconciliation remain available.
+    pub fn require_dispatch_custody(&self) -> Result<(), NativeNotificationError> {
+        self.require_custody()?;
+        location::check(self)
+    }
+
     /// Revalidates exact current native authority under the storage gate, retains the immutable
     /// preparation and commitment, then performs at most one signed HTTPS attempt.
     ///
@@ -624,7 +632,7 @@ impl<'a> NativeNotificationDelivery<'a> {
         approval: ContentDigest,
         cx: NativeNotificationDispatchCx<'_>,
     ) -> Result<NativeNotificationDispatch, NativeNotificationError> {
-        self.require_custody()?;
+        self.require_dispatch_custody()?;
         if approval != plan.approval_digest() {
             return Err(NativeNotificationError::ApprovalMismatch);
         }
@@ -664,10 +672,20 @@ impl<'a> NativeNotificationDelivery<'a> {
         started: Instant,
     ) -> Result<NativeNotificationDispatch, NativeNotificationError> {
         self.require_custody()?;
-        let prepared_at = elapsed_now(cx.now, started).ok_or(NativeNotificationError::Invalid(
+        let checked_at = elapsed_now(cx.now, started).ok_or(NativeNotificationError::Invalid(
             "native notification clock exceeded its bound",
         ))?;
-        require_dispatch_authority(plan, cx.authority, cx.regions, cx.secret_cx, prepared_at)?;
+        require_dispatch_authority(plan, cx.authority, cx.regions, cx.secret_cx, checked_at)?;
+        if plan
+            .route
+            .timeout()
+            .checked_sub(started.elapsed())
+            .is_none_or(|left| left.is_zero())
+        {
+            return Err(NativeNotificationError::Invalid(
+                "native notification expired before binding its deployment owner",
+            ));
+        }
         if self
             .journal
             .committed_len()
@@ -684,8 +702,39 @@ impl<'a> NativeNotificationDelivery<'a> {
             None,
         )
         .map_err(|_| NativeNotificationError::Invalid("invalid native effect authority"))?;
+        // Refuse an incompatible existing preparation before even adding custody metadata.
+        // The durable prepare below repeats this guard after the binding has been retained.
+        self.journal
+            .effect_journal()
+            .validate_prepare_with_authority(
+                &plan.intent,
+                &plan.obligation_id,
+                TERMINAL_PREDICATE,
+                &effect_authority,
+            )
+            .map(|_| ())
+            .map_err(DurableEffectError::from)?;
         // Exact re-prepare is intentional. Comparing only payload/route would allow a stale
         // Prepared record to retain authority from a different canonical head or operator.
+        location::bind(self)?;
+        // The immutable location record shares this journal's durable append boundary. Its
+        // fsync may outlast the caller's deadline: retain the binding, but do not prepare an
+        // effect until current authority and the remaining attempt budget are checked again.
+        let prepared_at = elapsed_now(cx.now, started).ok_or(NativeNotificationError::Invalid(
+            "native notification clock exceeded its bound while binding custody",
+        ))?;
+        self.require_custody()?;
+        require_dispatch_authority(plan, cx.authority, cx.regions, cx.secret_cx, prepared_at)?;
+        if plan
+            .route
+            .timeout()
+            .checked_sub(started.elapsed())
+            .is_none_or(|left| left.is_zero())
+        {
+            return Err(NativeNotificationError::Invalid(
+                "native notification expired before preparation",
+            ));
+        }
         self.journal
             .prepare_with_authority(
                 plan.intent.clone(),

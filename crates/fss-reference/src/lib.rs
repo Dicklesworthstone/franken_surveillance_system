@@ -309,9 +309,11 @@ pub use doctor::{
     DoctorSeverity, DoctorValue, DoctorVerdict, inspect_deployment, inspect_deployment_with,
 };
 pub use durable_effect::{
-    DurableEffectError, DurableEffectJournal, EFFECT_TRANSITION_RECORD_KIND,
-    EFFECT_TRANSITION_V2_RECORD_KIND, EFFECT_TRANSITION_V3_RECORD_KIND, EffectJournalInspection,
-    EffectJournalStatus, IndeterminateOperationInfo, LedgeredObligation, ObligationCounts,
+    DurableEffectError, DurableEffectJournal, EFFECT_CUSTODY_BINDING_RECORD_KIND,
+    EFFECT_TRANSITION_RECORD_KIND, EFFECT_TRANSITION_V2_RECORD_KIND,
+    EFFECT_TRANSITION_V3_RECORD_KIND, EffectJournalCustodyBinding, EffectJournalInspection,
+    EffectJournalStatus, IndeterminateOperationInfo, LedgeredObligation,
+    MAX_EFFECT_CUSTODY_BINDING_BYTES, NATIVE_NOTIFICATION_CUSTODY_NAMESPACE, ObligationCounts,
     ObligationLedgerState, PendingLedgerObligation, RESTART_RECONCILIATION_PENDING_OBSERVATION,
 };
 pub use encoded_fixture::{

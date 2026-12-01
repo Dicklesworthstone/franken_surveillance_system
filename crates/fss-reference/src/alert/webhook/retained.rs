@@ -23,6 +23,8 @@ use crate::{DurableEffectError, ReferenceDeployment, ReferenceError, ReplayAdmis
 
 mod codec;
 mod read_only;
+#[cfg(all(test, unix))]
+mod tests;
 
 pub use read_only::{
     read_retained_webhook_evidence_from_root, read_retained_webhook_evidence_from_root_with_io,
@@ -388,6 +390,10 @@ fn verify_history_binding(
     prepared: &PreparedEffect,
     observation: &codec::Observation,
 ) -> Result<bool, WebhookRetentionError> {
+    // Validate every record through the one durable replay contract before selectively
+    // reading transitions. Custody metadata is part of this same chain, never an effect;
+    // malformed, duplicated, downgraded or unknown records must not be silently skipped.
+    let _ = crate::durable_effect::replay_records(records)?;
     let position = records
         .iter()
         .position(|record| record.root() == observation.commitment_root)
@@ -412,6 +418,9 @@ fn verify_history_binding(
         _ => EffectState::Indeterminate,
     };
     for record in &records[position + 1..] {
+        if record.kind() == crate::durable_effect::EFFECT_CUSTODY_BINDING_RECORD_KIND {
+            continue;
+        }
         if let EffectJournalTransition::Transition {
             operation_id,
             next,

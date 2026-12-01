@@ -106,6 +106,8 @@ impl StorageEngine {
         record: &NativeNotificationReconciliationRecord,
         cx: &AuthorityCx,
         tree: &RegionTree,
+        now: TimestampNs,
+        began: Instant,
     ) -> Result<NativeNotificationReconciliationPublication, DaemonError> {
         if record.canonical_bytes().len() as u64 > MAX_RECORD_BYTES
             || ContentDigest::sha256(record.canonical_bytes()) != record.record_digest()
@@ -159,6 +161,7 @@ impl StorageEngine {
         // The common sink durably writes both child and manifest before its one authority
         // append, then materializes the matching projection. Ambiguous publication never enters
         // the journal callback; reopening can discover this immutable slot without duplicating it.
+        require_commit(cx, tree, record.operation_id(), now, began)?;
         let committed = self.combiner.submit_with_authority(cx, tree, proposal)?;
         self.record_object_generation(object, 1)?;
         let history = self.reconciliation_history()?;

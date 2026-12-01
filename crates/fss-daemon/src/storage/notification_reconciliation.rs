@@ -11,11 +11,12 @@ mod publication;
 mod tests;
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use fss_core::{
     CanonicalDecoder, CanonicalEncode, CanonicalEncoder, CaptureInterval, ContentDigest,
     ContractError, EvidenceDelta, ObjectId, ObjectRevision, OperationId, Plane, RegionTree,
-    RuntimeGrant, reference_contract_basis,
+    RuntimeGrant, TimestampNs, reference_contract_basis,
 };
 use fss_ledger::{CommitReceipt, ReceiptProofBudget};
 use fss_object::ObjectManifest;
@@ -261,22 +262,27 @@ impl StorageEngine {
     /// can resume after unrelated commits; its original basis and publication must still be
     /// proven in complete history. The retained gate covers publication and the bounded callback.
     /// No terminal effect or obligation projection is fabricated before the journal transitions.
+    /// `now` and `began` are the caller's live clock pair from before preview/history work;
+    /// elapsed time is rechecked at publication and continuation and is never encoded in approval.
     pub(crate) fn with_notification_reconciliation<T, E>(
         &mut self,
         record: &NativeNotificationReconciliationRecord,
         cx: &AuthorityCx,
         tree: &RegionTree,
+        now: TimestampNs,
+        began: Instant,
         action: impl FnOnce(&NativeNotificationReconciliationPublication) -> Result<T, E>,
     ) -> Result<T, E>
     where
         E: From<DaemonError>,
     {
-        require_commit(cx, tree, record.operation_id())?;
+        require_commit(cx, tree, record.operation_id(), now, began)?;
         let gate = Arc::clone(&self.retention_gate);
         let _guard = gate.lock().map_err(|_| DaemonError::LockPoisoned {
             component: "retention_gate",
         })?;
         let history = self.reconciliation_history()?;
+        require_commit(cx, tree, record.operation_id(), now, began)?;
         refuse_restore(&history)?;
         let current =
             self.reconciliation_basis_locked(record.operation_id(), &history, cx, tree)?;
@@ -301,11 +307,10 @@ impl StorageEngine {
             if current.head != record.basis().head {
                 return Err(invalid("native reconciliation head changed since preview").into());
             }
-            require_commit(cx, tree, record.operation_id())?;
+            require_commit(cx, tree, record.operation_id(), now, began)?;
             self.reconciliation_current_fence(&history, Some(current.publication_store_pin))?;
-            self.publish_reconciliation_locked(record, cx, tree)?
+            self.publish_reconciliation_locked(record, cx, tree, now, began)?
         };
-        require_commit(cx, tree, record.operation_id())?;
         let current_pin = self
             .combiner
             .current_store_pin()
@@ -313,6 +318,7 @@ impl StorageEngine {
         if current_pin != Some(record.basis().publication_store_pin) {
             return Err(invalid("native reconciliation publication owner lost custody").into());
         }
+        require_commit(cx, tree, record.operation_id(), now, began)?;
         action(&publication)
     }
 
@@ -423,6 +429,8 @@ fn require_commit(
     cx: &AuthorityCx,
     tree: &RegionTree,
     operation: &OperationId,
+    now: TimestampNs,
+    began: Instant,
 ) -> Result<(), DaemonError> {
     for grant in [
         RuntimeGrant::AgentPlanCommit,
@@ -431,6 +439,26 @@ fn require_commit(
         RuntimeGrant::ObjectPublish,
     ] {
         require(cx, tree, operation, grant)?;
+    }
+    let elapsed = Instant::now()
+        .checked_duration_since(began)
+        .and_then(|elapsed| i128::try_from(elapsed.as_nanos()).ok())
+        .ok_or_else(|| invalid("native reconciliation monotonic clock is invalid"))?;
+    let current = now
+        .0
+        .checked_add(elapsed)
+        .map(TimestampNs)
+        .ok_or_else(|| invalid("native reconciliation current time exceeds its bound"))?;
+    if now.0 < 0
+        || tree
+            .get(cx.region())?
+            .authority
+            .deadline
+            .is_some_and(|deadline| current >= deadline)
+    {
+        return Err(invalid(
+            "native reconciliation live commit authority has expired",
+        ));
     }
     Ok(())
 }
