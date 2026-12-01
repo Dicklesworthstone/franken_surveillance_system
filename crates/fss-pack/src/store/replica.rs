@@ -14,8 +14,9 @@ use fss_object::independent_reconstruct::{
 
 use super::{PackReadBudget, PackStore};
 use crate::{
-    MEDIA_CHUNK_MAGIC, MediaChunkView, PACK_KIND_MEDIA_CHUNK, PACK_KIND_METADATA, PACK_KIND_OBJECT_MANIFEST, PackError,
-    PackLocation, PackObjectInput, RootStatus, VirtualRootRecord,
+    MEDIA_CHUNK_MAGIC, MediaChunkView, PACK_KIND_MEDIA_CHUNK, PACK_KIND_METADATA,
+    PACK_KIND_OBJECT_MANIFEST, PackError, PackLocation, PackObjectInput, RootStatus,
+    VirtualRootRecord,
 };
 
 /// Exact readback from one local store. This is a point-in-time custody observation.
@@ -34,7 +35,9 @@ pub struct PackReplicaReceipt {
 }
 
 fn invalid(detail: &str) -> PackError {
-    PackError::InvalidRootRecord { detail: detail.to_owned() }
+    PackError::InvalidRootRecord {
+        detail: detail.to_owned(),
+    }
 }
 
 fn read_budget(max_objects: usize, max_read_bytes: u64) -> Result<PackReadBudget, PackError> {
@@ -50,9 +53,13 @@ fn read_budget(max_objects: usize, max_read_bytes: u64) -> Result<PackReadBudget
 
 impl PackStore {
     fn pinned_live_record(
-        &self, root_id: &str, expected: ContentDigest,
+        &self,
+        root_id: &str,
+        expected: ContentDigest,
     ) -> Result<VirtualRootRecord, PackError> {
-        let entry = self.get_root(root_id)?.ok_or_else(|| PackError::RootNotFound(root_id.to_owned()))?;
+        let entry = self
+            .get_root(root_id)?
+            .ok_or_else(|| PackError::RootNotFound(root_id.to_owned()))?;
         if entry.status != RootStatus::Live {
             return Err(PackError::RootNotLive(root_id.to_owned()));
         }
@@ -68,15 +75,30 @@ impl PackStore {
     /// verify all frame hashes and attached metadata bytes. Neither verifies ledger history.
     /// The callback checks caller authority/cancellation and must not mutate either store.
     pub fn verify_replica_root(
-        &self, root_id: &str, expected_record: ContentDigest, max_objects: usize, max_read_bytes: u64,
+        &self,
+        root_id: &str,
+        expected_record: ContentDigest,
+        max_objects: usize,
+        max_read_bytes: u64,
         mut check: impl FnMut() -> Result<(), PackError>,
     ) -> Result<PackReplicaReceipt, PackError> {
         check()?;
         let budget = read_budget(max_objects, max_read_bytes)?;
-        let _source = self.catalog_mutation.lock().map_err(|_| PackError::LockPoisoned)?;
+        let _source = self
+            .catalog_mutation
+            .lock()
+            .map_err(|_| PackError::LockPoisoned)?;
         let _epoch = self.pin_reader_epoch()?;
         let record = self.pinned_live_record(root_id, expected_record)?;
-        let receipt = walk(self, None, &record, max_objects, &budget, &mut check, |_, _, _| Ok(()))?;
+        let receipt = walk(
+            self,
+            None,
+            &record,
+            max_objects,
+            &budget,
+            &mut check,
+            |_, _, _| Ok(()),
+        )?;
         check()?;
         Ok(receipt)
     }
@@ -88,8 +110,13 @@ impl PackStore {
     /// Caller owns the authority/privacy decision on both storage locations. Local readback
     /// proves neither independent hardware failure domains nor provider residency.
     pub fn replicate_root_to(
-        &self, destination: &PackStore, root_id: &str, expected_record: ContentDigest,
-        max_objects: usize, max_read_bytes: u64, mut check: impl FnMut() -> Result<(), PackError>,
+        &self,
+        destination: &PackStore,
+        root_id: &str,
+        expected_record: ContentDigest,
+        max_objects: usize,
+        max_read_bytes: u64,
+        mut check: impl FnMut() -> Result<(), PackError>,
     ) -> Result<PackReplicaReceipt, PackError> {
         check()?;
         let budget = read_budget(max_objects, max_read_bytes)?;
@@ -97,11 +124,17 @@ impl PackStore {
             return Err(invalid("replica requires a distinct destination store"));
         }
         // Never wait for a second fence while holding the first (reverse transfers can race).
-        let _source = self.catalog_mutation.lock().map_err(|_| PackError::LockPoisoned)?;
-        let _dest = destination.catalog_mutation.try_lock().map_err(|err| match err {
-            TryLockError::WouldBlock => PackError::StoreLocked,
-            TryLockError::Poisoned(_) => PackError::LockPoisoned,
-        })?;
+        let _source = self
+            .catalog_mutation
+            .lock()
+            .map_err(|_| PackError::LockPoisoned)?;
+        let _dest = destination
+            .catalog_mutation
+            .try_lock()
+            .map_err(|err| match err {
+                TryLockError::WouldBlock => PackError::StoreLocked,
+                TryLockError::Poisoned(_) => PackError::LockPoisoned,
+            })?;
         let _source_epoch = self.pin_reader_epoch()?;
         let _dest_epoch = destination.pin_reader_epoch()?;
         let record = self.pinned_live_record(root_id, expected_record)?;
@@ -111,23 +144,52 @@ impl PackStore {
             Some(_) => return Err(PackError::RootAlreadyExists(root_id.to_owned())),
         };
 
-        walk(self, Some(destination), &record, max_objects, &budget, &mut check, |digest, location, bytes| {
-            let dest = if already_published {
-                destination.lookup(&digest)?.ok_or(PackError::MissingObject(digest))?
-            } else {
-                let input = PackObjectInput::with_digest(location.object_kind, location.flags, bytes, digest);
-                destination.append_batch(&[input])?[0]
-            };
-            if dest.object_kind != location.object_kind || dest.flags != location.flags {
-                return Err(invalid("destination record kind or flags conflict with source"));
-            }
-            Ok(())
-        })?;
+        walk(
+            self,
+            Some(destination),
+            &record,
+            max_objects,
+            &budget,
+            &mut check,
+            |digest, location, bytes| {
+                let dest = if already_published {
+                    destination
+                        .lookup(&digest)?
+                        .ok_or(PackError::MissingObject(digest))?
+                } else {
+                    let input = PackObjectInput::with_digest(
+                        location.object_kind,
+                        location.flags,
+                        bytes,
+                        digest,
+                    );
+                    destination.append_batch(&[input])?[0]
+                };
+                if dest.object_kind != location.object_kind || dest.flags != location.flags {
+                    return Err(invalid(
+                        "destination record kind or flags conflict with source",
+                    ));
+                }
+                Ok(())
+            },
+        )?;
 
-        let mut receipt = walk(destination, None, &record, max_objects, &budget, &mut check, |_, _, _| Ok(()))?;
+        let mut receipt = walk(
+            destination,
+            None,
+            &record,
+            max_objects,
+            &budget,
+            &mut check,
+            |_, _, _| Ok(()),
+        )?;
         check()?;
         if !already_published {
-            destination.catalog.write().map_err(|_| PackError::LockPoisoned)?.publish_root(record)?;
+            destination
+                .catalog
+                .write()
+                .map_err(|_| PackError::LockPoisoned)?
+                .publish_root(record)?;
         }
         receipt.already_published = already_published;
         Ok(receipt)
@@ -138,7 +200,9 @@ impl PackStore {
 /// reach the shared manifest and media-member traversal.
 trait ReplicaSource {
     fn read_object(
-        &self, digest: ContentDigest, budget: &PackReadBudget,
+        &self,
+        digest: ContentDigest,
+        budget: &PackReadBudget,
     ) -> Result<(PackLocation, Vec<u8>), PackError>;
 
     fn deletion(&self, digest: ContentDigest) -> Result<Option<ContentDigest>, PackError>;
@@ -146,9 +210,13 @@ trait ReplicaSource {
 
 impl ReplicaSource for PackStore {
     fn read_object(
-        &self, digest: ContentDigest, budget: &PackReadBudget,
+        &self,
+        digest: ContentDigest,
+        budget: &PackReadBudget,
     ) -> Result<(PackLocation, Vec<u8>), PackError> {
-        let location = self.lookup(&digest)?.ok_or(PackError::MissingObject(digest))?;
+        let location = self
+            .lookup(&digest)?
+            .ok_or(PackError::MissingObject(digest))?;
         Ok((location, self.read_verified_with_budget(&digest, budget)?))
     }
 
@@ -158,45 +226,71 @@ impl ReplicaSource for PackStore {
 }
 
 fn walk(
-    store: &dyn ReplicaSource, destination: Option<&dyn ReplicaSource>, record: &VirtualRootRecord,
-    max_objects: usize, budget: &PackReadBudget, check: &mut impl FnMut() -> Result<(), PackError>,
+    store: &dyn ReplicaSource,
+    destination: Option<&dyn ReplicaSource>,
+    record: &VirtualRootRecord,
+    max_objects: usize,
+    budget: &PackReadBudget,
+    check: &mut impl FnMut() -> Result<(), PackError>,
     mut stage: impl FnMut(ContentDigest, PackLocation, &[u8]) -> Result<(), PackError>,
 ) -> Result<PackReplicaReceipt, PackError> {
     let mut traversal = Traversal {
-        store, destination, record, max_objects, budget, done: BTreeSet::new(), active: BTreeSet::new(), payload_bytes: 0,
+        store,
+        destination,
+        record,
+        max_objects,
+        budget,
+        done: BTreeSet::new(),
+        active: BTreeSet::new(),
+        payload_bytes: 0,
     };
     traversal.visit(record.root_digest, 0, check, &mut stage)?;
     if record.kind == "media-gop-v2" && traversal.payload_bytes != record.total_payload_bytes {
-        return Err(invalid("media root byte count differs from chunk and metadata"));
+        return Err(invalid(
+            "media root byte count differs from chunk and metadata",
+        ));
     }
     Ok(PackReplicaReceipt {
         root_record_digest: record.record_digest(),
-        root_digest: record.root_digest, objects_verified: traversal.done.len(),
-        payload_bytes: traversal.payload_bytes, already_published: true,
+        root_digest: record.root_digest,
+        objects_verified: traversal.done.len(),
+        payload_bytes: traversal.payload_bytes,
+        already_published: true,
     })
 }
 
 struct Traversal<'a> {
-    store: &'a dyn ReplicaSource, destination: Option<&'a dyn ReplicaSource>, record: &'a VirtualRootRecord,
-    max_objects: usize, budget: &'a PackReadBudget,
-    done: BTreeSet<ContentDigest>, active: BTreeSet<ContentDigest>, payload_bytes: u64,
+    store: &'a dyn ReplicaSource,
+    destination: Option<&'a dyn ReplicaSource>,
+    record: &'a VirtualRootRecord,
+    max_objects: usize,
+    budget: &'a PackReadBudget,
+    done: BTreeSet<ContentDigest>,
+    active: BTreeSet<ContentDigest>,
+    payload_bytes: u64,
 }
 
 impl Traversal<'_> {
     fn visit(
-        &mut self, digest: ContentDigest, depth: u32,
+        &mut self,
+        digest: ContentDigest,
+        depth: u32,
         check: &mut impl FnMut() -> Result<(), PackError>,
         stage: &mut impl FnMut(ContentDigest, PackLocation, &[u8]) -> Result<(), PackError>,
     ) -> Result<(), PackError> {
         if depth > MAX_RECONSTRUCT_DEPTH {
             return Err(invalid("replica manifest depth exceeds limit"));
         }
-        if self.done.contains(&digest) { return Ok(()); }
+        if self.done.contains(&digest) {
+            return Ok(());
+        }
         if self.active.contains(&digest) {
             return Err(invalid("replica contains a manifest cycle"));
         }
         if self.done.len() + self.active.len() >= self.max_objects {
-            return Err(PackError::InvalidConfig { detail: "replica closure exceeds object limit".to_owned() });
+            return Err(PackError::InvalidConfig {
+                detail: "replica closure exceeds object limit".to_owned(),
+            });
         }
         self.active.insert(digest);
         check()?;
@@ -208,7 +302,10 @@ impl Traversal<'_> {
         }
         check()?;
         stage(digest, location, &bytes)?;
-        self.payload_bytes = self.payload_bytes.checked_add(bytes.len() as u64).ok_or(PackError::ArithmeticOverflow)?;
+        self.payload_bytes = self
+            .payload_bytes
+            .checked_add(bytes.len() as u64)
+            .ok_or(PackError::ArithmeticOverflow)?;
         self.active.remove(&digest);
         self.done.insert(digest);
         Ok(())
@@ -224,7 +321,9 @@ impl Traversal<'_> {
     ) -> Result<Option<usize>, PackError> {
         if location.object_kind != PACK_KIND_MEDIA_CHUNK {
             if bytes.starts_with(&MEDIA_CHUNK_MAGIC) {
-                return Err(invalid("media chunk requires a typed record to verify logical deletions"));
+                return Err(invalid(
+                    "media chunk requires a typed record to verify logical deletions",
+                ));
             }
             return Ok(None);
         }
@@ -234,7 +333,10 @@ impl Traversal<'_> {
             let digest = chunk.frame_entry(index)?.digest;
             for owner in std::iter::once(self.store).chain(self.destination) {
                 if let Some(reason_digest) = owner.deletion(digest)? {
-                    return Err(PackError::EvidenceDeleted { digest, reason_digest });
+                    return Err(PackError::EvidenceDeleted {
+                        digest,
+                        reason_digest,
+                    });
                 }
             }
             chunk.frame_bytes_verified(index)?;
@@ -243,12 +345,17 @@ impl Traversal<'_> {
     }
 
     fn children(
-        &self, digest: ContentDigest, location: PackLocation, bytes: &[u8],
-        root: bool, frame_count: Option<usize>,
+        &self,
+        digest: ContentDigest,
+        location: PackLocation,
+        bytes: &[u8],
+        root: bool,
+        frame_count: Option<usize>,
     ) -> Result<Vec<ContentDigest>, PackError> {
         // Opaque payloads cannot grant authority to follow additional object digests.
         // A legacy ambiguous child fails closed until its physical kind is established.
-        if !root && location.object_kind != PACK_KIND_OBJECT_MANIFEST
+        if !root
+            && location.object_kind != PACK_KIND_OBJECT_MANIFEST
             && CanonicalDecoder::new(bytes).text().ok() == Some("fss.object_manifest.v1")
         {
             return Err(invalid("opaque child carries an untyped manifest"));
@@ -260,21 +367,29 @@ impl Traversal<'_> {
                 }
                 return Ok(Vec::new());
             }
-            let metadata = self.record.metadata_digest.filter(|d| *d != digest)
+            let metadata = self
+                .record
+                .metadata_digest
+                .filter(|d| *d != digest)
                 .ok_or_else(|| invalid("media root requires distinct attached metadata"))?;
             if frame_count.map(|count| count as u64) != Some(self.record.child_count) {
-                return Err(invalid("media root chunk kind or frame count disagrees with descriptor"));
+                return Err(invalid(
+                    "media root chunk kind or frame count disagrees with descriptor",
+                ));
             }
             return Ok(vec![metadata]);
         }
         if root || location.object_kind == PACK_KIND_OBJECT_MANIFEST {
             let manifest = ObjectManifest::from_canonical_bytes(bytes)
                 .map_err(|_| invalid("expected a canonical FSS object manifest"))?;
-            if root && (manifest.kind() != self.record.kind
-                || manifest.metadata_digest() != self.record.metadata_digest
-                || manifest.children().len() as u64 != self.record.child_count)
+            if root
+                && (manifest.kind() != self.record.kind
+                    || manifest.metadata_digest() != self.record.metadata_digest
+                    || manifest.children().len() as u64 != self.record.child_count)
             {
-                return Err(invalid("root manifest kind, children or metadata differ from descriptor"));
+                return Err(invalid(
+                    "root manifest kind, children or metadata differ from descriptor",
+                ));
             }
             return Ok(manifest.children().to_vec());
         }

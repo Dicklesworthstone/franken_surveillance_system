@@ -73,7 +73,7 @@ impl PackStore {
         pin: Option<ContentDigest>,
         max_objects: usize,
         max_read_bytes: u64,
-        mut check: impl FnMut() -> Result<(), PackError>,
+        mut check: impl FnMut() -> Result<()>,
     ) -> Result<PackReplicaReceipt> {
         check()?;
         validate_root_id(root_id)?;

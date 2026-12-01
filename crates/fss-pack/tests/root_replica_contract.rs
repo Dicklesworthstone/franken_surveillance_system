@@ -24,7 +24,8 @@ struct Directory(PathBuf);
 impl Directory {
     fn new() -> std::io::Result<Self> {
         let serial = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!("fss-pack-replica-{}-{serial}", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("fss-pack-replica-{}-{serial}", std::process::id()));
         fs::create_dir(&path)?;
         Ok(Self(path))
     }
@@ -58,16 +59,25 @@ fn graph(
     let nested = ObjectManifest::new("nested", [leaf], None)?;
     let nested_digest = append(source, PACK_KIND_OBJECT_MANIFEST, &nested.canonical_bytes())?;
     let manifest = ObjectManifest::new("event", [leaf, nested_digest], Some(metadata))?;
-    append(source, PACK_KIND_OBJECT_MANIFEST, &manifest.canonical_bytes())?;
+    append(
+        source,
+        PACK_KIND_OBJECT_MANIFEST,
+        &manifest.canonical_bytes(),
+    )?;
     let record = VirtualRootRecord::from_manifest(
-        &SlotName::parse("event-1")?, &manifest, 42, 1, TimestampNs(10),
+        &SlotName::parse("event-1")?,
+        &manifest,
+        42,
+        1,
+        TimestampNs(10),
     )?;
     source.publish_root(record.clone())?;
     Ok((record, leaf))
 }
 
 #[test]
-fn cold_destination_reconstructs_shared_children_after_source_loss_and_detects_corruption() -> TestResult {
+fn cold_destination_reconstructs_shared_children_after_source_loss_and_detects_corruption()
+-> TestResult {
     let a = Directory::new()?;
     let b = Directory::new()?;
     let source = a.open()?;
@@ -88,15 +98,23 @@ fn cold_destination_reconstructs_shared_children_after_source_loss_and_detects_c
     drop(a);
     drop(dest);
     let cold = b.open()?;
-    assert_eq!(cold.verify_replica_root(id, pin, 4, LIMIT, || Ok(()))?, retry);
+    assert_eq!(
+        cold.verify_replica_root(id, pin, 4, LIMIT, || Ok(()))?,
+        retry
+    );
     assert_eq!(cold.read_verified(&leaf)?, b"shared source frame");
     let location = cold.lookup(&leaf)?.ok_or("missing leaf")?;
     let path = cold.packs_dir().join(location.pack_id.file_name());
     let mut pack = OpenOptions::new().write(true).open(path)?;
-    pack.seek(SeekFrom::Start(location.offset + PACK_RECORD_HEADER_LEN as u64))?;
+    pack.seek(SeekFrom::Start(
+        location.offset + PACK_RECORD_HEADER_LEN as u64,
+    ))?;
     pack.write_all(&[0xff])?;
     pack.sync_all()?;
-    assert!(cold.verify_replica_root(id, pin, 4, LIMIT, || Ok(())).is_err());
+    assert!(
+        cold.verify_replica_root(id, pin, 4, LIMIT, || Ok(()))
+            .is_err()
+    );
     Ok(())
 }
 
@@ -120,13 +138,21 @@ fn staged_interruption_and_limits_leave_no_root_and_retry_reuses_children() -> T
     assert!(matches!(cut, Err(PackError::Cancelled)));
     assert!(dest.lookup(&metadata)?.is_some());
     assert!(dest.get_root(id)?.is_none());
-    assert!(source.replicate_root_to(&dest, id, pin, 3, LIMIT, || Ok(())).is_err());
+    assert!(
+        source
+            .replicate_root_to(&dest, id, pin, 3, LIMIT, || Ok(()))
+            .is_err()
+    );
     assert!(matches!(
         source.replicate_root_to(&dest, id, pin, 4, 1, || Ok(())),
         Err(PackError::ReadLimitExceeded { .. })
     ));
     assert!(dest.get_root(id)?.is_none());
-    assert!(!source.replicate_root_to(&dest, id, pin, 4, LIMIT, || Ok(()))?.already_published);
+    assert!(
+        !source
+            .replicate_root_to(&dest, id, pin, 4, LIMIT, || Ok(()))?
+            .already_published
+    );
     Ok(())
 }
 
@@ -151,7 +177,11 @@ fn missing_child_stale_pin_and_retired_descriptor_refuse() -> TestResult {
     append(&source, PACK_KIND_RAW_PAYLOAD, b"missing frame")?;
     source.replicate_root_to(&dest, id, pin, 4, LIMIT, || Ok(()))?;
     dest.tombstone_root(id, missing)?;
-    assert!(source.replicate_root_to(&dest, id, pin, 4, LIMIT, || Ok(())).is_err());
+    assert!(
+        source
+            .replicate_root_to(&dest, id, pin, 4, LIMIT, || Ok(()))
+            .is_err()
+    );
     assert!(matches!(
         dest.verify_replica_root(id, pin, 4, LIMIT, || Ok(())),
         Err(PackError::RootNotLive(_))
@@ -176,16 +206,32 @@ fn daemon_gop_requires_verified_frames_and_attached_metadata() -> TestResult {
     let media = append(&source, PACK_KIND_MEDIA_CHUNK, &chunk.bytes)?;
     let metadata = append(&source, PACK_KIND_METADATA, b"metadata")?;
     let record = VirtualRootRecord::new(
-        "clip", media, "media-gop-v2", 1, chunk.bytes.len() as u64 + 8, 1, TimestampNs(42), Some(metadata),
+        "clip",
+        media,
+        "media-gop-v2",
+        1,
+        chunk.bytes.len() as u64 + 8,
+        1,
+        TimestampNs(42),
+        Some(metadata),
     )?;
     source.publish_root(record.clone())?;
-    let receipt = source.replicate_root_to(&dest, "clip", record.record_digest(), 2, LIMIT, || Ok(()))?;
+    let receipt =
+        source.replicate_root_to(&dest, "clip", record.record_digest(), 2, LIMIT, || Ok(()))?;
     assert_eq!(receipt.objects_verified, 2);
     assert_eq!(receipt.payload_bytes, record.total_payload_bytes);
     assert_eq!(dest.read_verified(&media)?, chunk.bytes);
-    let bad = VirtualRootRecord { root_id: "bad".to_owned(), child_count: 2, ..record };
+    let bad = VirtualRootRecord {
+        root_id: "bad".to_owned(),
+        child_count: 2,
+        ..record
+    };
     source.publish_root(bad.clone())?;
-    assert!(source.replicate_root_to(&dest, "bad", bad.record_digest(), 2, LIMIT, || Ok(())).is_err());
+    assert!(
+        source
+            .replicate_root_to(&dest, "bad", bad.record_digest(), 2, LIMIT, || Ok(()))
+            .is_err()
+    );
     assert!(dest.get_root("bad")?.is_none());
     Ok(())
 }
@@ -198,15 +244,26 @@ fn transfer_refuses_preexisting_corrupt_destination_leaf_and_publishes_nothing()
     let dest = b.open()?;
     let (record, leaf) = graph(&source, false)?;
     append(&dest, PACK_KIND_RAW_PAYLOAD, b"shared source frame")?;
-    let location = dest.lookup(&leaf)?.ok_or("missing staged destination leaf")?;
+    let location = dest
+        .lookup(&leaf)?
+        .ok_or("missing staged destination leaf")?;
     let mut pack = OpenOptions::new()
         .write(true)
         .open(dest.packs_dir().join(location.pack_id.file_name()))?;
-    pack.seek(SeekFrom::Start(location.offset + PACK_RECORD_HEADER_LEN as u64))?;
+    pack.seek(SeekFrom::Start(
+        location.offset + PACK_RECORD_HEADER_LEN as u64,
+    ))?;
     pack.write_all(&[0xff])?;
     pack.sync_all()?;
     assert!(dest.read_verified(&leaf).is_err());
-    let result = source.replicate_root_to(&dest, &record.root_id, record.record_digest(), 4, LIMIT, || Ok(()));
+    let result = source.replicate_root_to(
+        &dest,
+        &record.root_id,
+        record.record_digest(),
+        4,
+        LIMIT,
+        || Ok(()),
+    );
     assert!(matches!(
         result,
         Err(PackError::CrcMismatch { .. } | PackError::DigestMismatch { .. })
@@ -222,17 +279,32 @@ fn opaque_child_cannot_expand_the_authorized_transfer_graph() -> TestResult {
         let b = Directory::new()?;
         let source = a.open()?;
         let dest = b.open()?;
-        let unrelated = append(&source, PACK_KIND_RAW_PAYLOAD, b"outside the requested recording")?;
+        let unrelated = append(
+            &source,
+            PACK_KIND_RAW_PAYLOAD,
+            b"outside the requested recording",
+        )?;
         let ambiguous = ObjectManifest::new("untyped-child", [unrelated], None)?;
         let child = append(&source, kind, &ambiguous.canonical_bytes())?;
         let root = ObjectManifest::new("event", [child], None)?;
         append(&source, PACK_KIND_OBJECT_MANIFEST, &root.canonical_bytes())?;
         let record = VirtualRootRecord::from_manifest(
-            &SlotName::parse("event-1")?, &root, 1, 1, TimestampNs(1),
+            &SlotName::parse("event-1")?,
+            &root,
+            1,
+            1,
+            TimestampNs(1),
         )?;
         source.publish_root(record.clone())?;
         assert!(matches!(
-            source.replicate_root_to(&dest, &record.root_id, record.record_digest(), 4, LIMIT, || Ok(())),
+            source.replicate_root_to(
+                &dest,
+                &record.root_id,
+                record.record_digest(),
+                4,
+                LIMIT,
+                || Ok(())
+            ),
             Err(PackError::InvalidRootRecord { .. })
         ));
         assert!(dest.lookup(&unrelated)?.is_none());
@@ -242,29 +314,47 @@ fn opaque_child_cannot_expand_the_authorized_transfer_graph() -> TestResult {
 }
 
 #[test]
-fn deletion_of_an_embedded_frame_blocks_cold_verification_and_transfer_before_staging() -> TestResult {
+fn deletion_of_an_embedded_frame_blocks_cold_verification_and_transfer_before_staging() -> TestResult
+{
     // Exercise the daemon root and a media chunk nested under a canonical manifest.
     for nested in [false, true] {
         for delete_at_destination in [false, true] {
             let a = Directory::new()?;
             let b = Directory::new()?;
             let source = a.open()?;
-            let mut builder = MediaChunkBuilder::new("cam", MediaCodec::H264, ClockBasis::DeviceMonotonic)?;
+            let mut builder =
+                MediaChunkBuilder::new("cam", MediaCodec::H264, ClockBasis::DeviceMonotonic)?;
             builder.push_frame(1, TimestampNs(1), 0, b"retained-first-frame")?;
-            let deleted = builder.push_frame(2, TimestampNs(2), 0, b"withdrawn-second-frame")?.digest;
+            let deleted = builder
+                .push_frame(2, TimestampNs(2), 0, b"withdrawn-second-frame")?
+                .digest;
             let chunk = builder.build()?;
             let media = append(&source, PACK_KIND_MEDIA_CHUNK, &chunk.bytes)?;
             let record = if nested {
                 let manifest = ObjectManifest::new("event", [media], None)?;
-                append(&source, PACK_KIND_OBJECT_MANIFEST, &manifest.canonical_bytes())?;
+                append(
+                    &source,
+                    PACK_KIND_OBJECT_MANIFEST,
+                    &manifest.canonical_bytes(),
+                )?;
                 VirtualRootRecord::from_manifest(
-                    &SlotName::parse("recording")?, &manifest, chunk.bytes.len() as u64, 1, TimestampNs(2),
+                    &SlotName::parse("recording")?,
+                    &manifest,
+                    chunk.bytes.len() as u64,
+                    1,
+                    TimestampNs(2),
                 )?
             } else {
                 let metadata = append(&source, PACK_KIND_METADATA, b"metadata")?;
                 VirtualRootRecord::new(
-                    "recording", media, "media-gop-v2", 2, chunk.bytes.len() as u64 + 8,
-                    1, TimestampNs(2), Some(metadata),
+                    "recording",
+                    media,
+                    "media-gop-v2",
+                    2,
+                    chunk.bytes.len() as u64 + 8,
+                    1,
+                    TimestampNs(2),
+                    Some(metadata),
                 )?
             };
             source.publish_root(record.clone())?;
@@ -273,7 +363,8 @@ fn deletion_of_an_embedded_frame_blocks_cold_verification_and_transfer_before_st
             let owner = if delete_at_destination { &b } else { &a };
             let reason = ContentDigest::sha256(b"authorized frame deletion");
             let mut log = fss_pack::ObjectTombstoneLog::open(
-                &owner.0.join("objects/roots/object-tombstones.fssr"), fss_pack::DurabilityMode::Fsync,
+                &owner.0.join("objects/roots/object-tombstones.fssr"),
+                fss_pack::DurabilityMode::Fsync,
             )?;
             log.append_batch(&[(deleted, reason)])?;
             drop(log);
@@ -301,5 +392,44 @@ fn deletion_of_an_embedded_frame_blocks_cold_verification_and_transfer_before_st
             assert!(dest.get_root("recording")?.is_none());
         }
     }
+    Ok(())
+}
+#[test]
+fn offline_budget_charges_physical_inventory_in_addition_to_the_selected_graph() -> TestResult {
+    let directory = Directory::new()?;
+    let store = directory.open()?;
+    let (record, _) = graph(&store, false)?;
+    let pin = record.record_digest();
+    let receipt = store.verify_replica_root(&record.root_id, pin, 4, LIMIT, || Ok(()))?;
+    let selected_frames = receipt.payload_bytes
+        + receipt.objects_verified as u64 * fss_pack::PACK_RECORD_OVERHEAD_LEN as u64;
+    assert_eq!(
+        store.verify_replica_root(&record.root_id, pin, 4, selected_frames, || Ok(()))?,
+        receipt,
+    );
+    store.seal_active_pack()?;
+    drop(store);
+    assert!(matches!(
+        PackStore::inspect_replica_offline(
+            &directory.0,
+            &record.root_id,
+            Some(pin),
+            4,
+            selected_frames,
+            || Ok(()),
+        ),
+        Err(PackError::ReadLimitExceeded { .. })
+    ));
+    assert_eq!(
+        PackStore::inspect_replica_offline(
+            &directory.0,
+            &record.root_id,
+            Some(pin),
+            4,
+            LIMIT,
+            || Ok(()),
+        )?,
+        receipt,
+    );
     Ok(())
 }
