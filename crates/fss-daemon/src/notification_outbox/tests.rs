@@ -16,6 +16,56 @@ use super::*;
 type Test = Result<(), Box<dyn std::error::Error>>;
 const SITE: &str = "site-notification-review";
 
+#[test]
+fn immutable_review_snapshots_share_unchanged_entries_and_keep_exact_old_revisions() -> Test {
+    let mut outbox =
+        DurableNotificationOutbox::from_store(scope(), Box::new(MemoryStore::new(16, None)), true)?;
+    outbox.observe(candidate("event:z", 1, EventState::Corroborated)?)?;
+    outbox.observe(candidate("event:a", 1, EventState::Corroborated)?)?;
+    let first = outbox.retained_snapshot()?;
+    assert_eq!(first.entries[0].latest.event_id.as_str(), "event:a");
+    assert_eq!(first.entries[1].latest.event_id.as_str(), "event:z");
+    assert_eq!(first.review_required_entries, 2);
+    assert_eq!(first.head, outbox.retained_head()?);
+    outbox.observe(candidate("event:a", 2, EventState::Rejected)?)?;
+    let latest = outbox.retained_snapshot()?;
+    assert_ne!(latest.head, first.head);
+    assert_eq!(latest.review_required_entries, 1);
+    assert_eq!(first.entries[0].latest.event_revision, 1);
+    assert_eq!(latest.entries[0].latest.event_revision, 2);
+    assert!(!Arc::ptr_eq(&first.entries[0], &latest.entries[0]));
+    assert!(Arc::ptr_eq(&first.entries[1], &latest.entries[1]));
+    assert_eq!(first.entries[0].first, latest.entries[0].first);
+    assert_eq!(outbox.inspect(2)?.entries.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn poisoned_custody_cannot_publish_an_apparently_current_review_snapshot() -> Test {
+    let mut outbox = DurableNotificationOutbox::from_store(
+        scope(),
+        Box::new(MemoryStore::new(16, Some((2, Fault::LostAcknowledgement)))),
+        true,
+    )?;
+    let healthy = outbox.retained_snapshot()?;
+    assert!(healthy.entries.is_empty());
+    assert!(
+        outbox
+            .observe(candidate("event:a", 1, EventState::Corroborated)?)
+            .is_err()
+    );
+    assert_eq!(
+        outbox.retained_head(),
+        Err(EffectPersistenceError::Poisoned)
+    );
+    assert!(matches!(
+        outbox.retained_snapshot(),
+        Err(EffectPersistenceError::Poisoned)
+    ));
+    assert!(healthy.entries.is_empty());
+    Ok(())
+}
+
 struct TempRoot(PathBuf);
 
 impl TempRoot {

@@ -11,12 +11,13 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use fss_core::json_input::{self, Value};
-use fss_core::{CanonicalEncoder, ContentDigest, OperationId, PrincipalId};
+use fss_core::{CanonicalEncoder, ContentDigest, EventId, OperationId, PrincipalId};
 use fss_ipc::{
     BoundedControlOp, CameraRetentionForecast, ControlOperationState, IpcClient, IpcClientConfig,
     IpcError, IpcRequest, IpcResponse, LiveDaemonStatus, default_run_dir, default_socket_path,
     deployment_root_digest,
 };
+use fss_runtime::effect_journal::EffectJournalPin;
 
 use crate::control::{
     CAP_OBSERVE_STATUS, DAEMON_RUNTIME_DESCRIPTOR_DOMAIN, DAEMON_RUNTIME_DESCRIPTOR_SCHEMA,
@@ -222,6 +223,106 @@ pub fn query_live_daemon_status(
     }
 }
 
+/// Reads a bounded notification review page from a running daemon without offline fallback.
+/// Continuation requires the exact retained journal head returned by the previous page.
+/// The returned references grant no current event validity, evidence access, or delivery authority.
+pub fn query_live_notification_outbox(
+    deployment_root: &Path,
+    site_id_override: Option<&str>,
+    principal: PrincipalId,
+    max_entries: u32,
+    after_event_id: Option<&EventId>,
+    expected_head: Option<EffectJournalPin>,
+) -> Result<(DaemonRuntimeDescriptor, fss_ipc::NotificationOutboxPage), DaemonError> {
+    // Reject malformed bounds and unpinned cursors before even reading the runtime descriptor.
+    fss_ipc::notification_outbox::validate_query(max_entries, after_event_id, expected_head)?;
+    let (descriptor, deployment_id, mut client) =
+        connect_local_daemon(deployment_root, site_id_override, principal)?;
+    if deployment_id != descriptor.site_id {
+        return Err(invalid_notification_reply());
+    }
+    let request_id = client.next_request_id();
+    let response = client.request(&IpcRequest::QueryNotificationOutbox {
+        request_id,
+        max_entries,
+        after_event_id: after_event_id.cloned(),
+        expected_head,
+    })?;
+    let page = validate_notification_reply(
+        response,
+        &descriptor,
+        request_id,
+        max_entries,
+        after_event_id,
+        expected_head,
+    )?;
+    Ok((descriptor, page))
+}
+
+fn validate_notification_reply(
+    response: IpcResponse,
+    descriptor: &DaemonRuntimeDescriptor,
+    request_id: u64,
+    max_entries: u32,
+    after_event_id: Option<&EventId>,
+    expected_head: Option<EffectJournalPin>,
+) -> Result<fss_ipc::NotificationOutboxPage, DaemonError> {
+    if response.request_id() != request_id {
+        return Err(invalid_notification_reply());
+    }
+    match response {
+        IpcResponse::NotificationOutbox { page, .. } => {
+            page.validate().map_err(|_| invalid_notification_reply())?;
+            let returned = page.entries.len();
+            let total = page.total_entries as usize;
+            let limit = max_entries as usize;
+            let coverage_valid = if after_event_id.is_none() {
+                returned == total.min(limit) && page.next_cursor.is_some() == (total > returned)
+            } else {
+                // At least the supplied cursor precedes this page. If another page follows,
+                // both that cursor and at least one later incident are outside this page.
+                returned < total
+                    && (page.next_cursor.is_none() || (returned == limit && returned + 1 < total))
+            };
+            if page.deployment_id != descriptor.site_id
+                || page.contract_basis_digest != descriptor.contract_basis_digest
+                || returned > limit
+                || !coverage_valid
+                || expected_head.is_some_and(|expected| expected != page.head)
+                || after_event_id.is_some_and(|after| {
+                    page.entries
+                        .iter()
+                        .any(|entry| &entry.latest.event_id <= after)
+                })
+            {
+                return Err(invalid_notification_reply());
+            }
+            Ok(page)
+        }
+        IpcResponse::Refused {
+            request_id,
+            error_id,
+            reason,
+            retryable,
+        } => Err(DaemonError::Ipc(IpcError::Refused {
+            request_id,
+            error_id,
+            reason,
+            retryable,
+        })),
+        IpcResponse::Cancelled { request_id } => {
+            Err(DaemonError::Ipc(IpcError::Cancelled { request_id }))
+        }
+        _ => Err(invalid_notification_reply()),
+    }
+}
+
+fn invalid_notification_reply() -> DaemonError {
+    DaemonError::Ipc(IpcError::InvalidFrame {
+        reason: "notification review response does not bind the request, deployment, or inventory generation".to_owned(),
+    })
+}
+
 /// Reads a configured camera's last acquisition and visual-screen assessment from the running daemon.
 pub fn query_camera_health(
     deployment_root: &Path,
@@ -337,5 +438,354 @@ pub fn request_live_daemon_stop(
                 other.request_id()
             ),
         })),
+    }
+}
+
+#[cfg(test)]
+mod notification_tests {
+    use super::{
+        DaemonRuntimeDescriptor, query_live_notification_outbox, validate_notification_reply,
+    };
+    use crate::error::DaemonError;
+    use fss_core::{ContentDigest, ErrorId, EventId, EventState, PrincipalId};
+    use fss_ipc::{
+        IpcError, IpcResponse, NotificationOutboxPage, NotificationReviewEntry,
+        NotificationReviewObservation,
+    };
+    use fss_runtime::effect_journal::EffectJournalPin;
+    use std::path::{Path, PathBuf};
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn descriptor() -> DaemonRuntimeDescriptor {
+        DaemonRuntimeDescriptor {
+            site_id: "site:review".to_owned(),
+            daemon_instance_id: "daemon:review".to_owned(),
+            pid: 1,
+            manifest_digest: ContentDigest::sha256(b"manifest"),
+            contract_basis_digest: ContentDigest::sha256(b"basis"),
+            socket_path: PathBuf::from("/unused/daemon.sock"),
+            started_at_ns: 1,
+        }
+    }
+
+    fn page(ids: &[&str]) -> Result<NotificationOutboxPage, Box<dyn std::error::Error>> {
+        let mut entries = Vec::new();
+        for &id in ids {
+            let digest = ContentDigest::sha256(id.as_bytes());
+            let first = NotificationReviewObservation {
+                event_id: EventId::parse(id)?,
+                event_revision: 1,
+                event_digest: digest,
+                decision_fingerprint: digest,
+                state: EventState::Corroborated,
+                prepare_alert: true,
+                commit_sequence: 100 + entries.len() as u64,
+                history_root: digest,
+                state_root: digest,
+            };
+            entries.push(NotificationReviewEntry {
+                candidate_id: digest,
+                first: first.clone(),
+                latest: first,
+                observed_revisions: 1,
+                recovered: true,
+            });
+        }
+        Ok(NotificationOutboxPage {
+            deployment_id: descriptor().site_id,
+            contract_basis_digest: descriptor().contract_basis_digest,
+            head: EffectJournalPin {
+                sequence: entries.len() as u64 + 1,
+                root: ContentDigest::sha256(b"head"),
+            },
+            total_entries: entries.len() as u32,
+            review_required_entries: entries.len() as u32,
+            entries,
+            next_cursor: None,
+            scanned_through_sequence: 100,
+            scan_in_progress: false,
+            refusal: None,
+        })
+    }
+
+    fn response(page: NotificationOutboxPage) -> IpcResponse {
+        IpcResponse::NotificationOutbox {
+            request_id: 17,
+            page,
+        }
+    }
+
+    fn invalid(result: Result<NotificationOutboxPage, DaemonError>) -> bool {
+        matches!(result, Err(DaemonError::Ipc(IpcError::InvalidFrame { .. })))
+    }
+
+    #[test]
+    fn malformed_notification_queries_fail_before_descriptor_io() -> TestResult {
+        let after = EventId::parse("event:a")?;
+        for (limit, after, pin) in [
+            (0, None, None),
+            (257, None, None),
+            (1, Some(&after), None),
+            (
+                1,
+                None,
+                Some(EffectJournalPin {
+                    sequence: 0,
+                    root: ContentDigest::sha256(b"head"),
+                }),
+            ),
+        ] {
+            let result = query_live_notification_outbox(
+                Path::new("/nonexistent-notification-client-contract"),
+                None,
+                PrincipalId::parse("principal:operator")?,
+                limit,
+                after,
+                pin,
+            );
+            assert!(matches!(result, Err(DaemonError::Contract(_))));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn live_page_reply_requires_exact_request_deployment_basis_and_generation() -> TestResult {
+        let descriptor = descriptor();
+        let mut page = page(&["event:a", "event:b"])?;
+        page.entries.remove(0);
+        let after = EventId::parse("event:a")?;
+        assert_eq!(
+            validate_notification_reply(
+                response(page.clone()),
+                &descriptor,
+                17,
+                1,
+                Some(&after),
+                Some(page.head),
+            )?,
+            page
+        );
+        assert!(invalid(validate_notification_reply(
+            response(page.clone()),
+            &descriptor,
+            18,
+            1,
+            Some(&after),
+            Some(page.head),
+        )));
+        let mut wrong_deployment = page.clone();
+        wrong_deployment.deployment_id = "site:another".to_owned();
+        assert!(invalid(validate_notification_reply(
+            response(wrong_deployment),
+            &descriptor,
+            17,
+            1,
+            Some(&after),
+            Some(page.head),
+        )));
+        let mut wrong_basis = page.clone();
+        wrong_basis.contract_basis_digest = ContentDigest::sha256(b"other-basis");
+        assert!(invalid(validate_notification_reply(
+            response(wrong_basis),
+            &descriptor,
+            17,
+            1,
+            Some(&after),
+            Some(page.head),
+        )));
+        for expected in [
+            EffectJournalPin {
+                sequence: page.head.sequence + 1,
+                ..page.head
+            },
+            EffectJournalPin {
+                root: ContentDigest::sha256(b"other-generation"),
+                ..page.head
+            },
+        ] {
+            assert!(invalid(validate_notification_reply(
+                response(page.clone()),
+                &descriptor,
+                17,
+                1,
+                Some(&after),
+                Some(expected),
+            )));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn live_page_reply_enforces_bounds_cursor_progress_and_wire_consistency() -> TestResult {
+        let descriptor = descriptor();
+        let mut page = page(&["event:a", "event:b", "event:c"])?;
+        page.entries.remove(0);
+        let after = EventId::parse("event:a")?;
+        let head = page.head;
+        assert!(invalid(validate_notification_reply(
+            response(page.clone()),
+            &descriptor,
+            17,
+            1,
+            Some(&after),
+            Some(head),
+        )));
+        for cursor in ["event:b", "event:z"] {
+            let cursor = EventId::parse(cursor)?;
+            assert!(invalid(validate_notification_reply(
+                response(page.clone()),
+                &descriptor,
+                17,
+                2,
+                Some(&cursor),
+                Some(head),
+            )));
+        }
+        let mut unsorted = page.clone();
+        unsorted.entries.reverse();
+        assert!(invalid(validate_notification_reply(
+            response(unsorted),
+            &descriptor,
+            17,
+            2,
+            Some(&after),
+            Some(head),
+        )));
+        let mut inaccurate_count = page;
+        inaccurate_count.review_required_entries = 0;
+        assert!(invalid(validate_notification_reply(
+            response(inaccurate_count),
+            &descriptor,
+            17,
+            2,
+            Some(&after),
+            Some(head),
+        )));
+        Ok(())
+    }
+
+    #[test]
+    fn live_page_reply_refuses_hidden_first_page_remainder_and_short_continuation() -> TestResult {
+        let descriptor = descriptor();
+        let complete = page(&["event:a", "event:b", "event:c"])?;
+        let mut truncated = complete.clone();
+        truncated.entries.truncate(1);
+        // The inert wire schema permits a terminal suffix; only the request reveals that
+        // returning it as a complete first page would silently hide the other incidents.
+        truncated.validate()?;
+        assert!(invalid(validate_notification_reply(
+            response(truncated.clone()),
+            &descriptor,
+            17,
+            1,
+            None,
+            None,
+        )));
+        truncated.next_cursor = Some(EventId::parse("event:a")?);
+        assert!(invalid(validate_notification_reply(
+            response(truncated.clone()),
+            &descriptor,
+            17,
+            2,
+            None,
+            None,
+        )));
+        assert_eq!(
+            validate_notification_reply(
+                response(truncated.clone()),
+                &descriptor,
+                17,
+                1,
+                None,
+                None,
+            )?,
+            truncated
+        );
+        let mut empty = complete.clone();
+        empty.entries.clear();
+        empty.validate()?;
+        assert!(invalid(validate_notification_reply(
+            response(empty.clone()),
+            &descriptor,
+            17,
+            1,
+            None,
+            None,
+        )));
+        let last = EventId::parse("event:c")?;
+        assert_eq!(
+            validate_notification_reply(
+                response(empty.clone()),
+                &descriptor,
+                17,
+                1,
+                Some(&last),
+                Some(empty.head),
+            )?,
+            empty
+        );
+
+        let after = EventId::parse("event:a")?;
+        let mut middle = complete;
+        middle.entries.remove(0);
+        middle.entries.truncate(1);
+        middle.next_cursor = Some(EventId::parse("event:b")?);
+        assert!(invalid(validate_notification_reply(
+            response(middle.clone()),
+            &descriptor,
+            17,
+            2,
+            Some(&after),
+            Some(middle.head),
+        )));
+        assert_eq!(
+            validate_notification_reply(
+                response(middle.clone()),
+                &descriptor,
+                17,
+                1,
+                Some(&after),
+                Some(middle.head),
+            )?,
+            middle
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn live_page_refusal_and_cancel_preserve_typed_failure_without_fallback() -> TestResult {
+        let descriptor = descriptor();
+        let refusal = IpcResponse::Refused {
+            request_id: 17,
+            error_id: ErrorId::parse("ERR-PRECONDITION-STALE-001")?,
+            reason: "inventory generation changed; request a fresh first page".to_owned(),
+            retryable: false,
+        };
+        assert!(matches!(
+            validate_notification_reply(refusal.clone(), &descriptor, 17, 1, None, None),
+            Err(DaemonError::Ipc(IpcError::Refused { request_id: 17, error_id, retryable: false, .. }))
+                if error_id.as_str() == "ERR-PRECONDITION-STALE-001"
+        ));
+        assert!(invalid(validate_notification_reply(
+            refusal,
+            &descriptor,
+            18,
+            1,
+            None,
+            None
+        )));
+        assert!(matches!(
+            validate_notification_reply(
+                IpcResponse::Cancelled { request_id: 17 },
+                &descriptor,
+                17,
+                1,
+                None,
+                None,
+            ),
+            Err(DaemonError::Ipc(IpcError::Cancelled { request_id: 17 }))
+        ));
+        Ok(())
     }
 }

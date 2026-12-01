@@ -17,11 +17,15 @@ use crate::telemetry::escape_json;
 
 mod codec;
 mod files;
+mod render;
+mod snapshot;
 
 #[cfg(test)]
 mod tests;
 
 pub use files::inspect_notification_outbox;
+pub use render::{render_notification_outbox_page_json, render_notification_outbox_page_text};
+pub(crate) use snapshot::NotificationOutboxSnapshot;
 
 /// Versioned canonical notification bookkeeping domain, separate from evidence and effects.
 pub const NOTIFICATION_OUTBOX_DOMAIN: &str = "fss.daemon.notification_outbox.v1";
@@ -204,7 +208,7 @@ struct Scope {
 pub struct DurableNotificationOutbox {
     scope: Scope,
     store: Box<dyn EffectJournalStore>,
-    entries: BTreeMap<EventId, NotificationOutboxEntry>,
+    entries: BTreeMap<EventId, Arc<NotificationOutboxEntry>>,
     // Bounded by complete history. Retaining compact commitments permits exact historical
     // retries without accepting changed bytes or regressing the latest incident state.
     revisions: BTreeMap<(EventId, u64), ContentDigest>,
@@ -343,7 +347,7 @@ impl DurableNotificationOutbox {
             review_required_entries: self.review_required_count(),
             entries: entries[omitted..]
                 .iter()
-                .map(|entry| (**entry).clone())
+                .map(|entry| entry.as_ref().clone())
                 .collect(),
         })
     }
@@ -351,7 +355,7 @@ impl DurableNotificationOutbox {
     /// Returns an inert retained entry by incident identity.
     #[must_use]
     pub fn entry_for_event(&self, event_id: &EventId) -> Option<&NotificationOutboxEntry> {
-        self.entries.get(event_id)
+        self.entries.get(event_id).map(Arc::as_ref)
     }
 
     /// Returns an inert retained entry by its deployment-scoped candidate identity.
@@ -360,6 +364,7 @@ impl DurableNotificationOutbox {
         self.entries
             .values()
             .find(|entry| &entry.candidate_id == candidate_id)
+            .map(Arc::as_ref)
     }
 
     /// Number of distinct retained incident identities, including withdrawn and terminal ones.
@@ -415,7 +420,7 @@ impl DurableNotificationOutbox {
 }
 
 fn classify(
-    entries: &BTreeMap<EventId, NotificationOutboxEntry>,
+    entries: &BTreeMap<EventId, Arc<NotificationOutboxEntry>>,
     revisions: &BTreeMap<(EventId, u64), ContentDigest>,
     candidate: &NotificationCandidate,
     commitment: ContentDigest,
@@ -452,7 +457,7 @@ fn classify(
 
 fn apply(
     candidate_id: ContentDigest,
-    entries: &mut BTreeMap<EventId, NotificationOutboxEntry>,
+    entries: &mut BTreeMap<EventId, Arc<NotificationOutboxEntry>>,
     revisions: &mut BTreeMap<(EventId, u64), ContentDigest>,
     candidate: NotificationCandidate,
     commitment: ContentDigest,
@@ -463,18 +468,19 @@ fn apply(
         commitment,
     );
     if let Some(entry) = entries.get_mut(&candidate.event_id) {
+        let entry = Arc::make_mut(entry);
         entry.latest = candidate;
         entry.observed_revisions += 1;
     } else {
         entries.insert(
             candidate.event_id.clone(),
-            NotificationOutboxEntry {
+            Arc::new(NotificationOutboxEntry {
                 candidate_id,
                 first: candidate.clone(),
                 latest: candidate,
                 observed_revisions: 1,
                 recovered,
-            },
+            }),
         );
     }
 }

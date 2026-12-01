@@ -38,6 +38,7 @@ pub use control::{
     control_op_approval_digest, daemon_stop_approval_digest, query_camera_health,
     query_camera_retention_forecast, query_live_daemon_status, request_live_daemon_stop,
 };
+pub use control_client::query_live_notification_outbox;
 pub use error::{
     DaemonError, ERR_DAEMON_CONTROL_APPROVAL_001, ERR_DAEMON_IO_001, ERR_DAEMON_IPC_001,
     ERR_DAEMON_MANIFEST_INVALID_001, ERR_DAEMON_PERCEPTION_001, ERR_DAEMON_REGION_ERROR_001,

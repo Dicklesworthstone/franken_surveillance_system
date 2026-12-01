@@ -17,14 +17,15 @@ use fss_core::{
 };
 use fss_ipc::{
     ActiveScrubStatus, BoundedControlOp, CameraLiveStatus, CameraRetentionForecast,
-    ControlOperationState, ControlOutcomeReceipt, DaemonIpcHandler, DeltaEventSummary, DeltaStreamSink,
-    ERR_IPC_SERVER_SHUTDOWN_001, ERR_IPC_WIRE_CORRUPT_001, IpcResponse, IpcServer, IpcServerConfig,
-    LiveDaemonStatus, RequestContext, RingWatermarkStatus, StreamEndReason, parse_error_id,
+    ControlOperationState, ControlOutcomeReceipt, DaemonIpcHandler, DeltaEventSummary,
+    DeltaStreamSink, ERR_IPC_SERVER_SHUTDOWN_001, ERR_IPC_WIRE_CORRUPT_001, IpcResponse, IpcServer,
+    IpcServerConfig, LiveDaemonStatus, RequestContext, RingWatermarkStatus, StreamEndReason,
+    parse_error_id,
 };
 
 pub use crate::control_client::{
-    DaemonRuntimeDescriptor, query_camera_health, query_camera_retention_forecast, query_live_daemon_status,
-    request_live_daemon_stop,
+    DaemonRuntimeDescriptor, query_camera_health, query_camera_retention_forecast,
+    query_live_daemon_status, request_live_daemon_stop,
 };
 use crate::error::{DaemonError, ERR_DAEMON_CONTROL_APPROVAL_001, ERR_DAEMON_UNKNOWN_CAMERA_001};
 
@@ -32,6 +33,7 @@ mod delta_log;
 mod forwarding;
 pub mod journal;
 mod manifest_reload;
+mod notification_view;
 
 use manifest_reload::ManifestReloadSource;
 pub use manifest_reload::{
@@ -207,11 +209,13 @@ pub struct ControlPlaneShared {
     started_at: Instant,
     deployment_id: String,
     deployment_root_digest: ContentDigest,
+    notification_root_digest: ContentDigest,
     known_cameras: Vec<String>,
     head_commit_sequence: AtomicU64,
     next_op_seq: AtomicU64,
     shutdown_requested: AtomicBool,
     status_snapshot: RwLock<PublishedStatus>,
+    notification_snapshot: RwLock<notification_view::PublishedNotificationOutbox>,
     manifest_reload_source: RwLock<Option<ManifestReloadSource>>,
     delta_log: Mutex<BufferedDeltaLog>,
     delta_notify: Condvar,
@@ -235,6 +239,7 @@ impl ControlPlaneShared {
         Self::build(
             deployment_id.into(),
             deployment_root_digest,
+            deployment_root_digest,
             known_cameras,
             initial_status,
             forward_writer,
@@ -246,6 +251,7 @@ impl ControlPlaneShared {
     pub(crate) fn new_durable(
         deployment_id: String,
         deployment_root_digest: ContentDigest,
+        notification_root_digest: ContentDigest,
         known_cameras: Vec<String>,
         initial_status: ControlStatusSnapshot,
         forward_writer: Arc<dyn ForwardBatchWriter>,
@@ -254,6 +260,7 @@ impl ControlPlaneShared {
         Self::build(
             deployment_id,
             deployment_root_digest,
+            notification_root_digest,
             known_cameras,
             initial_status,
             forward_writer,
@@ -264,6 +271,7 @@ impl ControlPlaneShared {
     fn build(
         deployment_id: String,
         deployment_root_digest: ContentDigest,
+        notification_root_digest: ContentDigest,
         known_cameras: Vec<String>,
         initial_status: ControlStatusSnapshot,
         forward_writer: Arc<dyn ForwardBatchWriter>,
@@ -274,11 +282,18 @@ impl ControlPlaneShared {
             started_at: Instant::now(),
             deployment_id,
             deployment_root_digest,
+            notification_root_digest,
             known_cameras,
             head_commit_sequence: AtomicU64::new(initial_seq),
             next_op_seq: AtomicU64::new(1),
             shutdown_requested: AtomicBool::new(false),
-            status_snapshot: RwLock::new(PublishedStatus { live: initial_status, assessments: None }),
+            status_snapshot: RwLock::new(PublishedStatus {
+                live: initial_status,
+                assessments: None,
+            }),
+            notification_snapshot: RwLock::new(
+                notification_view::PublishedNotificationOutbox::default(),
+            ),
             manifest_reload_source: RwLock::new(None),
             delta_log: Mutex::new(BufferedDeltaLog::new(initial_seq)),
             delta_notify: Condvar::new(),
@@ -449,10 +464,16 @@ impl ControlPlaneShared {
         &self,
         outcome: ControlOutcomeReceipt,
     ) -> Result<(), DaemonError> {
-        let result = self.control_journal.lock()
-            .map_err(|_| DaemonError::LockPoisoned { component: "control_journal" })
+        let result = self
+            .control_journal
+            .lock()
+            .map_err(|_| DaemonError::LockPoisoned {
+                component: "control_journal",
+            })
             .and_then(|mut guard| match guard.as_mut() {
-                Some(journal) => journal.record_outcome(outcome).map_err(DaemonError::ControlHistory),
+                Some(journal) => journal
+                    .record_outcome(outcome)
+                    .map_err(DaemonError::ControlHistory),
                 None => Ok(()),
             });
         if result.is_err() {
@@ -653,6 +674,16 @@ struct DaemonIpcHandlerAdapter {
 }
 
 impl DaemonIpcHandler for DaemonIpcHandlerAdapter {
+    fn query_notification_outbox(
+        &self,
+        ctx: &RequestContext,
+        max_entries: u32,
+        after_event_id: Option<&fss_core::EventId>,
+        expected_head: Option<fss_runtime::effect_journal::EffectJournalPin>,
+    ) -> IpcResponse {
+        self.notification_outbox_response(ctx, max_entries, after_event_id, expected_head)
+    }
+
     fn head_commit_sequence(&self) -> u64 {
         self.shared.head_commit_sequence.load(Ordering::Acquire)
     }
@@ -674,17 +705,42 @@ impl DaemonIpcHandler for DaemonIpcHandlerAdapter {
     }
 
     fn query_camera_health(&self, ctx: &RequestContext, camera_id: &str) -> IpcResponse {
-        if !ctx.granted_capabilities.iter().any(|cap| cap == CAP_OBSERVE_STATUS) {
-            return make_refused(ctx.request_id, fss_ipc::ERR_IPC_CAPABILITY_DENIED_001,
-                "camera health requires CAP-OBSERVE-STATUS-001", false);
+        if !ctx
+            .granted_capabilities
+            .iter()
+            .any(|cap| cap == CAP_OBSERVE_STATUS)
+        {
+            return make_refused(
+                ctx.request_id,
+                fss_ipc::ERR_IPC_CAPABILITY_DENIED_001,
+                "camera health requires CAP-OBSERVE-STATUS-001",
+                false,
+            );
         }
         let Ok(rows) = self.shared.status_snapshot.read() else {
-            return make_refused(ctx.request_id, ERR_IPC_WIRE_CORRUPT_001, "camera health unavailable", true);
+            return make_refused(
+                ctx.request_id,
+                ERR_IPC_WIRE_CORRUPT_001,
+                "camera health unavailable",
+                true,
+            );
         };
-        match rows.assessments.as_ref().and_then(|a| a.health.get(camera_id)) {
+        match rows
+            .assessments
+            .as_ref()
+            .and_then(|a| a.health.get(camera_id))
+        {
             Some(row) if !row.freshness.current_at(Instant::now()) => stale_camera_status(ctx),
-            Some(row) => IpcResponse::CameraHealth { request_id: ctx.request_id, snapshot: row.snapshot.clone() },
-            None => make_refused(ctx.request_id, ERR_DAEMON_UNKNOWN_CAMERA_001, "unknown camera", false),
+            Some(row) => IpcResponse::CameraHealth {
+                request_id: ctx.request_id,
+                snapshot: row.snapshot.clone(),
+            },
+            None => make_refused(
+                ctx.request_id,
+                ERR_DAEMON_UNKNOWN_CAMERA_001,
+                "unknown camera",
+                false,
+            ),
         }
     }
 
@@ -709,7 +765,11 @@ impl DaemonIpcHandler for DaemonIpcHandlerAdapter {
                 true,
             );
         };
-        match rows.assessments.as_ref().and_then(|a| a.retention.get(camera_id)) {
+        match rows
+            .assessments
+            .as_ref()
+            .and_then(|a| a.retention.get(camera_id))
+        {
             Some(row) => IpcResponse::RetentionForecast {
                 request_id: ctx.request_id,
                 forecast: row.clone(),
@@ -753,9 +813,17 @@ impl DaemonIpcHandler for DaemonIpcHandlerAdapter {
         include_cameras: bool,
         include_ring: bool,
     ) -> IpcResponse {
-        if !ctx.granted_capabilities.iter().any(|cap| cap == CAP_OBSERVE_STATUS) {
-            return make_refused(ctx.request_id, fss_ipc::ERR_IPC_CAPABILITY_DENIED_001,
-                "live status requires CAP-OBSERVE-STATUS-001", false);
+        if !ctx
+            .granted_capabilities
+            .iter()
+            .any(|cap| cap == CAP_OBSERVE_STATUS)
+        {
+            return make_refused(
+                ctx.request_id,
+                fss_ipc::ERR_IPC_CAPABILITY_DENIED_001,
+                "live status requires CAP-OBSERVE-STATUS-001",
+                false,
+            );
         }
         let Ok(published) = self.shared.status_snapshot.read() else {
             return make_refused(
@@ -791,7 +859,11 @@ impl DaemonIpcHandler for DaemonIpcHandlerAdapter {
             } else {
                 Vec::new()
             },
-            ring: if include_ring { Some(snap.ring.clone()) } else { None },
+            ring: if include_ring {
+                Some(snap.ring.clone())
+            } else {
+                None
+            },
             scrub: snap.scrub.clone(),
         })
     }

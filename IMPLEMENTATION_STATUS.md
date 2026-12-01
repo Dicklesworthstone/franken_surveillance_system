@@ -5,6 +5,37 @@
 **Current change qualification:** each dated section below states its exact verification boundary. Native passes for one component do not qualify other changes, and prior receipts do not qualify new bytes.
 **Release authority:** repository-owned local qualification (`scripts/qualify.sh`) and retained DSR receipts, not hosted CI
 
+## Live notification review reaches the complete retained backlog — 2026-11-30
+
+`fss-daemon notification-outbox --live` now queries the running daemon through its
+existing owner-authenticated, capability-scoped local IPC service. Operators can
+traverse all retained incidents in pages of 1–256 entries while recording and exclusive
+journal custody continue. Responses preserve first/latest event references, original
+commit roots, global review counts, canonical recovery progress and explicit absence
+of dispatch authority. Every continuation requires the exact prior journal head and
+event-ID cursor; changed heads require a fresh first page. Offline inspection remains
+explicitly separate, and live failures never silently reopen physical custody.
+
+The owner shares immutable bounded snapshots, reuses unchanged indices and copies
+only the requested page. Poisoned or quarantined custody replaces any healthy cached
+page with a refusal, including when a later tick step fails. Snapshot publication binds
+the actual storage root independently of an optional IPC socket root override. Strict
+wire and client validation reject inconsistent counts, scope, ordering and response IDs.
+Existing wire tags retain their bytes; unsupported handlers default to refusal.
+
+**Verification boundary:** pinned native component builds pass 13 real outbox tests,
+eight new canonical notification wire tests, seven existing wire compatibility tests,
+and two exact production page-selection tests over real disk-backed custody, including
+257-incident traversal. Seven live-view regressions, client response tests and CLI
+tests are authored. The final root-binding field and parser/renderer additions postdate
+the native runs; a host interruption removed the native tool cache before their final
+rerun. Five client, four parser and one renderer test remain unexecuted. The actual
+asynchronous socket/supervisor integration tests and
+full daemon type check remain unexecuted after the earlier unchanged Asupersync compiler
+SIGKILL. Component passes do not supply daemon or release qualification. This extends
+the FSS-085/FSS-086 review path without granting route approval or automatic delivery.
+See [durable notification review](docs/DAEMON_NOTIFICATION_OUTBOX.md).
+
 ## Notification custody failures preserve camera recording — 2026-11-30
 
 Notification-outbox open/create failures now quarantine review work while the daemon

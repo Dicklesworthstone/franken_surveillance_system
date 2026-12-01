@@ -86,13 +86,54 @@ requests one head per step to limit this work on the capture path.
 
 ## Operator inspection
 
+With the daemon running:
+
+```sh
+fss-daemon notification-outbox --live --root /path/to/deployment --max-entries 100 --json
+```
+
+The explicit `--live` mode queries the existing owner-authenticated local IPC service
+with `CAP-OBSERVE-STATUS-001`. It reads an immutable snapshot published by the owner,
+without reopening journal custody or interrupting recording. The deployment ID is
+discovered from the runtime descriptor; an optional `--site-id` must match. If
+`ipc_socket_override` is configured, pass that IPC root to the live command. The
+underlying outbox remains bound separately to the actual storage deployment root.
+
+Live JSON uses `fss.daemon_notification_outbox_page.v1`. Each page contains the exact
+journal `head_sequence` and `head_root`, all-inventory counts, bounded first/latest
+event references, recovery progress and any recovery refusal. `omitted_entries` counts
+all rows outside this page, including previously returned rows. A non-null
+`next_cursor` means more rows remain. Continue with that cursor and both parts of
+the same head pin:
+
+```sh
+fss-daemon notification-outbox --live --root /path/to/deployment --max-entries 100 --json \
+  --after-event-id "$NEXT_CURSOR" --head-sequence "$HEAD_SEQUENCE" --head-root "$HEAD_ROOT"
+```
+
+Copy those three values from the preceding response. Page sizes range from 1 to 256,
+and event IDs are ordered consistently across the complete inventory. If a new
+observation changes the journal head, continuation refuses with
+`ERR-PRECONDITION-STALE-001`; restart with a fresh first page. An absent or foreign
+cursor also refuses. This prevents mixing generations or silently losing entries
+beyond the first 256. There is no offline fallback when live discovery, custody or
+capability admission fails.
+
+The supervisor publishes after startup, ordinary recovery and failed ticks that may
+already have changed notification custody. A poisoned or quarantined owner yields a
+refusal instead of its previous cached page. Each changed journal head shares a
+bounded immutable index; each query copies at most one page and checks cancellation.
+Old readers retain their original generation while later incident revisions arrive.
+Recovery diagnostics may advance independently of the retained journal generation;
+neither the snapshot nor its counters assert fresh event validity or delivery.
+
 With the daemon stopped:
 
 ```sh
 fss-daemon notification-outbox --root /path/to/deployment --site-id site:example --json
 ```
 
-The command opens existing custody without creating a missing backlog or appending
+This default mode opens existing custody without creating a missing backlog or appending
 records. Opening acquires the existing exclusive locks and synchronizes recovered
 names. A live owner therefore prevents offline inspection. The response schema is
 `fss.daemon_notification_outbox.v1`; it reports total and omitted entries, retained
@@ -102,13 +143,26 @@ fresh policy or delivery guarantee.
 
 ## Verification boundary
 
-The follow-up startup-isolation change adds four real filesystem/synthetic-camera
-regressions for corrupted bootstrap, either missing custodian, competing ownership and
-an invalid initial path. These check continuing frame/GOP retention and the absence of
-automatic reopening; the supervisor tests remain unexecuted. The original 11 outbox
-component tests now pass on pinned nightly against the actual core, effect journal,
-spool I/O and file-custody implementations in a smaller dependency build. This is
-component validation, not daemon, live IPC or release qualification.
+Native component checks on pinned nightly use actual production core, journal,
+spool I/O, file-custody and canonical wire sources. Thirteen outbox tests, eight new
+notification wire tests, seven existing IPC wire compatibility tests, and two exact
+production page-selection tests pass. The paging tests traverse 257 real disk-backed
+incidents and check global counts, stale-head/cursor refusal and immutable snapshots.
+These smaller builds do not qualify the full daemon or asynchronous IPC service.
+The final root-binding field and parser/renderer additions postdate those runs. A
+host interruption removed the native tool cache before their final rerun; the four
+parser tests, one rendering test and five client tests remain unexecuted.
+
+Seven additional live-view tests are authored for cache reuse, wrong site/root,
+capability refusal, cancellation, poison and unavailable custody, actual local socket
+paging while the owner retains its exclusive locks, and failed-tick publication with
+an IPC root override. Client response-binding and CLI argument/rendering tests cover
+bounded requests, exact response identities and machine-readable provenance.
+
+Four filesystem/synthetic-camera startup regressions cover corrupted bootstrap,
+either missing custodian, competing ownership and an invalid initial path. They check
+continuing frame/GOP retention and the absence of automatic reopening. These supervisor
+and live socket integration tests remain unexecuted.
 
 Twenty-seven focused tests are authored across the outbox, canonical discovery reader
 and supervisor integration. They cover exact replay, immutable conflicts, withholding,
@@ -121,16 +175,16 @@ RGB model, admitted measured calibration, fusion, canonical publication, continu
 incident revisions and durable cold inspection. Its uncalibrated comparison must
 retain an empty review backlog.
 
-Changed Rust sources passed parsing and formatting checks with pinned
+The initial outbox/recovery Rust sources passed parsing and formatting checks with pinned
 nightly-2026-08-31; locked dependency fetching and source/API review also completed.
 The bounded `cargo test --locked --offline -p fss-daemon --lib notification` build
 and the lighter `cargo check --locked --offline -p fss-daemon --tests` both stopped
 when rustc was externally SIGKILLed while compiling the unchanged Asupersync 0.5.0
 dependency. Neither reached daemon source diagnostics or executed these tests.
 The kill cause was not established, and the resource watchdog did not fire. No
-further heavyweight retry was started. Existing push CI remains queued/pending.
-Native type checking, test execution and repository release qualification remain
-unverified; authored regression coverage is not a passing receipt.
+further heavyweight retry was started.
+Full daemon type checking, integration test execution and repository release
+qualification remain unverified; authored regression coverage is not a passing receipt.
 
 Automatic delivery, recipient/route admission, prepared-effect approval, provider
 reconciliation and acknowledgement are not supplied by this backlog. Existing

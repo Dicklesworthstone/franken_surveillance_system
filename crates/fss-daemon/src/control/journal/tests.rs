@@ -745,6 +745,7 @@ fn handler(journal: DurableControlJournal) -> DaemonIpcHandlerAdapter {
         shared: ControlPlaneShared::new_durable(
             SITE.to_owned(),
             ContentDigest::sha256(b"ipc root"),
+            ContentDigest::sha256(b"source root"),
             vec![CAMERA.to_owned()],
             ControlStatusSnapshot {
                 head_commit_sequence: 0,

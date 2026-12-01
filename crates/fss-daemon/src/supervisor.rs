@@ -261,6 +261,7 @@ impl DaemonSupervisor {
         let shared = ControlPlaneShared::new_durable(
             config.manifest.site_id.clone(),
             fss_ipc::deployment_root_digest(&ipc_root),
+            fss_ipc::deployment_root_digest(&root_dir),
             known_cameras,
             initial_status.clone(),
             storage.forward_writer(),
@@ -314,6 +315,7 @@ impl DaemonSupervisor {
         // Recovery is incremental and inert. A blocked review backlog is reported separately
         // from source custody; it does not authorize a send or stop camera acquisition.
         let _ = supervisor.catch_up_notification_outbox();
+        supervisor.publish_notification_outbox_view();
         Ok(supervisor)
     }
 
@@ -329,6 +331,11 @@ impl DaemonSupervisor {
             return Err(DaemonError::ShutdownRequested);
         }
         let result = self.step_tick_inner(now_ns);
+        if result.is_err() {
+            // A probe may retain an event (or poison custody) before a later tick step
+            // fails. Readers must see that state even when normal publication is skipped.
+            self.publish_notification_outbox_view();
+        }
         if result.is_err() && self.has_requested_scrub() {
             self.request_shutdown();
         }
@@ -370,6 +377,7 @@ impl DaemonSupervisor {
         // Complete at most one event-head recovery step per tick. This method retains any
         // refusal in telemetry without retracting events or changing delta-stream order.
         let _ = self.catch_up_notification_outbox();
+        self.publish_notification_outbox_view();
 
         self.start_requested_sweep()?;
         let maint = self.storage.run_maintenance_tick(

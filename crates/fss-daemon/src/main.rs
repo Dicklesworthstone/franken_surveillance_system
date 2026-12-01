@@ -3,6 +3,8 @@
 //!
 //! Semantic plane: `"authority"`.
 
+mod notification_cli;
+
 use std::env;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -37,7 +39,7 @@ fn main() -> ExitCode {
         "retention-forecast" => retention_forecast_cmd(&args[1..]),
         "stop" => stop_cmd(&args[1..]),
         "control-history" => control_history_cmd(&args[1..]),
-        "notification-outbox" => notification_outbox_cmd(&args[1..]),
+        "notification-outbox" => notification_cli::run(&args[1..]),
         "calibration-basis" => calibration_basis_cmd(&args[1..]),
         other => {
             eprintln!("ERR-DAEMON-MANIFEST-INVALID-001: unknown subcommand `{other}`");
@@ -449,58 +451,6 @@ fn control_history_cmd(args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn notification_outbox_cmd(args: &[String]) -> ExitCode {
-    let (root, site_id, json) = match parse_root_and_site(args) {
-        Ok(values) => values,
-        Err(code) => return code,
-    };
-    let Some(site_id) = site_id else {
-        return fail_json(
-            json,
-            "ERR-DAEMON-MANIFEST-INVALID-001",
-            "--site-id is required to bind notification custody to its deployment",
-        );
-    };
-    let report = match fss_daemon::notification_outbox::inspect_notification_outbox(
-        &root,
-        &site_id,
-        Arc::new(fss_object::HostSpoolIo),
-        fss_daemon::notification_outbox::MAX_NOTIFICATION_INSPECTION_ENTRIES,
-    ) {
-        Ok(report) => report,
-        Err(error) => {
-            let error = fss_daemon::DaemonError::NotificationHistory(error);
-            return fail_json(json, error.error_id(), &error.to_string());
-        }
-    };
-    if json {
-        println!("{}", report.to_json());
-    } else {
-        println!(
-            "fss-daemon notification outbox site={} head={} entries={} review_required={} omitted={}",
-            report.deployment_id,
-            report.head.sequence,
-            report.total_entries,
-            report.review_required_entries,
-            report.omitted_entries
-        );
-        for entry in &report.entries {
-            println!(
-                "candidate={} event={} revision={} review_status={} event_digest={}",
-                entry.candidate_id.to_text(),
-                entry.latest.event_id,
-                entry.latest.event_revision,
-                entry.latest.review_status(),
-                entry.latest.event_digest.to_text()
-            );
-        }
-        println!(
-            "Review references only. Revalidate the current event and explicitly approve an exact notification route before delivery."
-        );
-    }
-    ExitCode::SUCCESS
-}
-
 fn parse_root_and_site(args: &[String]) -> Result<(PathBuf, Option<String>, bool), ExitCode> {
     let mut root: Option<PathBuf> = None;
     let mut site_id: Option<String> = None;
@@ -565,5 +515,5 @@ fn fail_json(json: bool, error_id: &str, message: &str) -> ExitCode {
 }
 
 const fn help_text() -> &'static str {
-    "fss-daemon — Always-on Asupersync-owned multi-camera supervisor\n\nUSAGE:\n  fss-daemon run --manifest <site.json> [--root <deploy>] [--once-ticks <N>] [--tick-ms <N>] [--sensor-health conservative-v1] [--json]\n  fss-daemon status --root <deploy> [--site-id <id>] [--json]\n  fss-daemon camera-health <camera-id> --root <deploy> [--site-id <id>] [--json]\n  fss-daemon retention-forecast <camera-id> --root <deploy> [--site-id <id>] [--json]\n  fss-daemon stop --root <deploy> [--site-id <id>] [--json]\n  fss-daemon control-history --root <deploy> --site-id <id> [--json]  (daemon stopped)\n  fss-daemon notification-outbox --root <deploy> --site-id <id> [--json]  (daemon stopped; review only)\n  fss-daemon calibration-basis --manifest <site.json> [--json]\n  fss-daemon version\n  fss-daemon help"
+    "fss-daemon — Always-on Asupersync-owned multi-camera supervisor\n\nUSAGE:\n  fss-daemon run --manifest <site.json> [--root <deploy>] [--once-ticks <N>] [--tick-ms <N>] [--sensor-health conservative-v1] [--json]\n  fss-daemon status --root <deploy> [--site-id <id>] [--json]\n  fss-daemon camera-health <camera-id> --root <deploy> [--site-id <id>] [--json]\n  fss-daemon retention-forecast <camera-id> --root <deploy> [--site-id <id>] [--json]\n  fss-daemon stop --root <deploy> [--site-id <id>] [--json]\n  fss-daemon control-history --root <deploy> --site-id <id> [--json]  (daemon stopped)\n  fss-daemon notification-outbox --root <deploy> --site-id <id> [--max-entries <1..256>] [--json]  (daemon stopped; review only)\n  fss-daemon notification-outbox --live --root <deploy> [--site-id <id>] [--max-entries <1..256>] [--json]\n    [--after-event-id <id> --head-sequence <N> --head-root <sha256:digest>]  (same retained inventory; review only)\n  fss-daemon calibration-basis --manifest <site.json> [--json]\n  fss-daemon version\n  fss-daemon help"
 }
