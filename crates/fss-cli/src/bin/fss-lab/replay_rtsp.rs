@@ -3,7 +3,7 @@
 
 use std::fs::{self, File};
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use fss_core::region::{ContextAuthority, RootAuthoritySpec};
 use fss_core::{BudgetVector, ContentDigest, OperationId};
@@ -21,6 +21,15 @@ const MAX_RECORDS: usize = 8192;
 const SCHEMA: &str = "fss.lab.rtsp_replay.v1";
 
 pub(super) fn run(input: &Path) -> Result<String, String> {
+    read_input(input, 1, |bytes, check| replay(bytes, check))
+}
+
+// Read one owner-supplied file at a time so the largest allocation stays per connection.
+fn read_input<T>(
+    input: &Path,
+    generation: u64,
+    consume: impl FnOnce(&[u8], &dyn Fn() -> Result<(), &'static str>) -> Result<T, String>,
+) -> Result<T, String> {
     let error = |e: &dyn std::fmt::Display| e.to_string();
     let authority = ContextAuthority::new_root(RootAuthoritySpec {
         trace_id: "trace:lab:rtsp-replay".into(),
@@ -36,7 +45,7 @@ pub(super) fn run(input: &Path) -> Result<String, String> {
         privacy_scope: "privacy:local-authorized-files".into(),
         retention_scope: "retention:no-publication".into(),
         anchor_universe: ContentDigest::sha256(SCHEMA.as_bytes()),
-        generation: 1,
+        generation,
     })
     .map_err(|e| error(&e))?;
     let parent = input
@@ -69,7 +78,7 @@ pub(super) fn run(input: &Path) -> Result<String, String> {
             return Err("transcript byte limit".into());
         }
         check()?;
-        replay(&bytes, check)
+        consume(&bytes, &check)
     })();
     cx.drain_and_finalize();
     result
@@ -201,7 +210,121 @@ impl Summary {
     }
 }
 
+struct Epoch {
+    presentation: String,
+    digest: ContentDigest,
+    records: usize,
+    last_ms: u32,
+    summary: Summary,
+    acknowledged_teardown: bool,
+    ssrc: Option<u32>,
+    pending_cseq: Option<u32>,
+    remote_session_may_exist: bool,
+    partial_server_bytes: usize,
+    nal_bytes_at_local_cancel: Option<usize>,
+}
+
+impl Epoch {
+    fn fields(&self) -> String {
+        let s = &self.summary;
+        let states = s
+            .states
+            .iter()
+            .map(|state| format!("\"{state}\""))
+            .collect::<Vec<_>>()
+            .join(",");
+        format!(
+            concat!(
+                "\"source_digest\":\"{}\",\"records\":{},\"last_offset_ms\":{},",
+                "\"state_trace\":[{}],\"rtp_datagrams\":{},\"rtcp_datagrams\":{},",
+                "\"invalid_rtcp_datagrams\":{},\"observed_reorder_gaps\":{},",
+                "\"absence_certifiable\":false,\"source_retained\":false"
+            ),
+            self.digest.to_text(),
+            self.records,
+            self.last_ms,
+            states,
+            s.rtp,
+            s.rtcp,
+            s.invalid_rtcp,
+            s.gaps
+        )
+    }
+}
+
 fn replay(bytes: &[u8], check: impl Fn() -> Result<(), &'static str>) -> Result<String, String> {
+    let epoch = replay_epoch(bytes, 1, false, check)?;
+    Ok(format!("{{\"schema\":\"{SCHEMA}\",{}}}", epoch.fields()))
+}
+
+pub(super) fn run_epochs(inputs: &[PathBuf]) -> Result<String, String> {
+    if !(1..=fss_cli::lab_cmd::MAX_RTSP_EPOCHS).contains(&inputs.len()) {
+        return Err("expected one to sixteen recorded RTSP connections".into());
+    }
+    let mut epochs = Vec::with_capacity(inputs.len());
+    for (index, input) in inputs.iter().enumerate() {
+        let generation = index as u64 + 1;
+        let epoch = read_input(input, generation, |bytes, check| {
+            replay_epoch(bytes, generation, true, check)
+        })
+        .map_err(|reason| format!("replay generation {generation}: {reason}"))?;
+        epochs.push(epoch);
+    }
+    render_epochs(&epochs)
+}
+
+fn render_epochs(epochs: &[Epoch]) -> Result<String, String> {
+    let first = epochs.first().ok_or("missing recorded connection")?;
+    let mut rows = Vec::with_capacity(epochs.len());
+    for (index, epoch) in epochs.iter().enumerate() {
+        if epoch.presentation != first.presentation {
+            return Err("recorded presentations differ across replay generations".into());
+        }
+        if epochs[..index]
+            .iter()
+            .any(|prior| prior.digest == epoch.digest)
+        {
+            return Err("duplicate recorded transcript cannot identify a new connection".into());
+        }
+        let number = |n: Option<u32>| n.map_or_else(|| "null".into(), |v| v.to_string());
+        let end = if epoch.acknowledged_teardown {
+            "acknowledged_teardown"
+        } else {
+            "recording_ends_during_session"
+        };
+        rows.push(format!(
+            concat!(
+                "{{\"replay_generation\":{},\"ending\":\"{}\",\"bound_ssrc\":{},",
+                "\"pending_cseq\":{},\"remote_session_may_exist\":{},",
+                "\"partial_server_bytes\":{},\"nal_bytes_at_local_cancel\":{},{}}}"
+            ),
+            index + 1,
+            end,
+            number(epoch.ssrc),
+            number(epoch.pending_cseq),
+            epoch.remote_session_may_exist,
+            epoch.partial_server_bytes,
+            epoch
+                .nal_bytes_at_local_cancel
+                .map_or_else(|| "null".into(), |n| n.to_string()),
+            epoch.fields()
+        ));
+    }
+    Ok(format!(
+        concat!(
+            "{{\"schema\":\"fss.lab.rtsp_replay_epochs.v1\",\"ordering\":\"operator_supplied\",",
+            "\"epochs\":[{}],\"source_continuity_asserted\":false,\"camera_outage_asserted\":false}}"
+        ),
+        rows.join(",")
+    ))
+}
+
+fn replay_epoch(
+    bytes: &[u8],
+    generation: u64,
+    allow_open_prefix: bool,
+    check: impl Fn() -> Result<(), &'static str>,
+) -> Result<Epoch, String> {
     let records = parse_transcript_bounded(bytes, MAX_RECORDS).map_err(|e| e.to_string())?;
     let mut presentation = String::new();
     let mut outgoing = RtspParser::new();
@@ -255,7 +378,7 @@ fn replay(bytes: &[u8], check: impl Fn() -> Result<(), &'static str>) -> Result<
                         };
                         let key = StreamKey {
                             ingress: 1,
-                            generation: 1,
+                            generation,
                             ssrc: 0,
                         };
                         let receiver = RtspAvcClient::new_with_ssrc_policy(
@@ -283,46 +406,67 @@ fn replay(bytes: &[u8], check: impl Fn() -> Result<(), &'static str>) -> Result<
     if !outgoing.feed(&[]).map_err(|e| e.to_string())?.is_empty() {
         return Err("undrained outgoing request at end of transcript".into());
     }
-    let mut tail = teardown.ok_or("missing recorded teardown request")?;
-    if !tail.feed(&[]).map_err(|e| e.to_string())?.is_empty()
-        || tail.buffered_bytes() != 0
-        || !final_response
-    {
-        return Err("truncated or undrained teardown response".into());
+    if outgoing.buffered_bytes() != 0 {
+        return Err("truncated outgoing request at end of transcript".into());
     }
-    let closed = client.as_ref().is_some_and(|c| {
-        c.buffered_wire_bytes() == 0 && c.state() == ClientState::Closed
-    });
-    if outgoing.buffered_bytes() != 0
-        || !closed
-        || !summary.ended
-        || summary.states.last() != Some(&"closed")
-    {
-        return Err("incomplete transcript: a matching TEARDOWN response is required".into());
+    let c = client.as_mut().ok_or("missing recorded session")?;
+    let ssrc = c.bound_key().map(|key| key.ssrc);
+    let closed = c.state() == ClientState::Closed && summary.ended;
+    if let Some(tail) = &mut teardown {
+        if !tail.feed(&[]).map_err(|e| e.to_string())?.is_empty()
+            || (final_response && (tail.buffered_bytes() != 0 || !closed))
+        {
+            return Err("truncated or undrained teardown response".into());
+        }
     }
+    let acknowledged_teardown = teardown.is_some()
+        && final_response
+        && closed
+        && c.buffered_wire_bytes() == 0
+        && summary.states.last() == Some(&"closed");
+    let (pending_cseq, remote_session_may_exist, partial_server_bytes, nal_bytes_at_local_cancel) =
+        if acknowledged_teardown {
+            (None, false, 0, None)
+        } else {
+            // An input file ending is not a network EOF. Locally cancel the receiver
+            // without finishing a picture or advancing the clock to drain a reorder gap.
+            if !allow_open_prefix {
+                return Err(
+                    "incomplete transcript: a matching TEARDOWN response is required".into(),
+                );
+            }
+            if !matches!(c.state(), ClientState::Playing | ClientState::Closing)
+                || summary.rtp == 0
+                || ssrc.is_none()
+            {
+                return Err("incomplete transcript: a matching TEARDOWN response or recorded media prefix is required".into());
+            }
+            let retained = c.retained_nal_bytes();
+            let retirement = c.cancel();
+            if retirement.pending_events != 0 || retirement.pending_media_bytes != 0 {
+                return Err("undrained receiver events at end of transcript".into());
+            }
+            (
+                retirement.session.pending_cseq,
+                retirement.session.remote_session_may_exist,
+                retirement.partial_wire_bytes,
+                Some(retained),
+            )
+        };
     check()?;
-    let states = summary.states
-        .iter()
-        .map(|s| format!("\"{s}\""))
-        .collect::<Vec<_>>()
-        .join(",");
-    Ok(format!(
-        concat!(
-            "{{\"schema\":\"{}\",\"source_digest\":\"{}\",\"records\":{},",
-            "\"last_offset_ms\":{},\"state_trace\":[{}],\"rtp_datagrams\":{},",
-            "\"rtcp_datagrams\":{},\"invalid_rtcp_datagrams\":{},\"observed_reorder_gaps\":{},",
-            "\"absence_certifiable\":false,\"source_retained\":false}}"
-        ),
-        SCHEMA,
-        ContentDigest::sha256(bytes).to_text(),
-        records.len(),
-        previous,
-        states,
-        summary.rtp,
-        summary.rtcp,
-        summary.invalid_rtcp,
-        summary.gaps
-    ))
+    Ok(Epoch {
+        presentation,
+        digest: ContentDigest::sha256(bytes),
+        records: records.len(),
+        last_ms: previous,
+        summary,
+        acknowledged_teardown,
+        ssrc,
+        pending_cseq,
+        remote_session_may_exist,
+        partial_server_bytes,
+        nal_bytes_at_local_cancel,
+    })
 }
 
 #[cfg(test)]
@@ -354,6 +498,87 @@ mod tests {
             assert!(report.contains(&ContentDigest::sha256(&bytes).to_text()));
             assert!(report.contains("\"absence_certifiable\":false"));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn an_interrupted_prefix_and_a_new_sender_remain_independent() -> Result<(), Box<dyn Error>> {
+        use fss_reference::media_fixture::{
+            H264FixtureParams, RtspTranscriptParams, generate_h264_annexb,
+            generate_transcript_clean,
+        };
+
+        let mut first = parse_transcript(&fixture("clean.transcript")?)?;
+        let cut = first
+            .iter()
+            .position(|r| r.bytes.starts_with(b"TEARDOWN "))
+            .ok_or("missing TEARDOWN")?;
+        first.truncate(cut);
+        // A complete media prefix followed by a partial interleaved header. The
+        // file boundary gives no reason to turn the prefix into a native EOF.
+        first
+            .last_mut()
+            .ok_or("missing media")?
+            .bytes
+            .extend_from_slice(b"$\x00");
+        let bytes = serialize_transcript(&first);
+        assert!(replay(&bytes, || Ok(())).is_err());
+        let prefix = replay_epoch(&bytes, 1, true, || Ok(()))?;
+        assert_eq!(prefix.summary.rtp, 15);
+        assert_eq!(prefix.partial_server_bytes, 2);
+        assert!(prefix.remote_session_may_exist);
+        assert!(!prefix.acknowledged_teardown);
+        assert_eq!(prefix.pending_cseq, None);
+
+        let annexb = generate_h264_annexb(&H264FixtureParams::default())?;
+        let params = RtspTranscriptParams {
+            ssrc: 0,
+            session_id: "independent-second-session",
+            ..RtspTranscriptParams::default()
+        };
+        let second = generate_transcript_clean(&annexb, &params)?;
+        let settled = replay_epoch(&second.bytes, 2, true, || Ok(()))?;
+        assert_eq!(settled.ssrc, Some(0));
+        assert!(settled.acknowledged_teardown);
+        assert!(!settled.remote_session_may_exist);
+        let report = render_epochs(&[prefix, settled])?;
+        assert!(
+            report.contains("\"replay_generation\":1,\"ending\":\"recording_ends_during_session\"")
+        );
+        assert!(report.contains(
+            "\"replay_generation\":2,\"ending\":\"acknowledged_teardown\",\"bound_ssrc\":0"
+        ));
+        assert!(report.contains("\"source_continuity_asserted\":false"));
+        assert!(!report.contains("independent-second-session"));
+        Ok(())
+    }
+
+    #[test]
+    fn open_teardown_retains_unsettled_command_and_refuses_ambiguous_series()
+    -> Result<(), Box<dyn Error>> {
+        let bytes = fixture("clean.transcript")?;
+        let mut records = parse_transcript(&bytes)?;
+        records.pop().ok_or("missing response")?;
+        let unacknowledged = serialize_transcript(&records);
+        let epoch = replay_epoch(&unacknowledged, 1, true, || Ok(()))?;
+        assert_eq!(epoch.pending_cseq, Some(5));
+        assert!(epoch.remote_session_may_exist);
+        assert!(!epoch.acknowledged_teardown);
+        assert!(
+            render_epochs(&[epoch, replay_epoch(&unacknowledged, 2, true, || Ok(()))?]).is_err()
+        );
+
+        let mut other = replay_epoch(&bytes, 2, true, || Ok(()))?;
+        other.presentation.push_str("/different");
+        assert!(
+            render_epochs(&[replay_epoch(&unacknowledged, 1, true, || Ok(()))?, other]).is_err()
+        );
+        records.truncate(2);
+        assert!(replay_epoch(&serialize_transcript(&records), 1, true, || Ok(())).is_err());
+        for name in ["auth_required.transcript", "bad_content_length.transcript"] {
+            assert!(replay_epoch(&fixture(name)?, 1, true, || Ok(())).is_err());
+        }
+        assert!(replay_epoch(&bytes, 1, true, || Err("cancelled")).is_err());
         Ok(())
     }
 

@@ -13,12 +13,15 @@ d7a0d49a15476622d1a768df10d65215a7304171a6fda74ca1da1fc622de78a3  crates/fss-cli
 71c2eb1a55ece8d6003118973f6bd106e2862372a52b9d8792c883e027a2058b  crates/fss-cli/src/bin/fss-event/health_optical.rs
 87d3763642c2cac7f3211f3494257c6b79f445c8d2dce57d384275f952b20ef2  crates/fss-cli/src/bin/fss-file.rs
 fed5a50af4f007ae1548cad5d5a636003e12d860b701a9f9768f8bb31def76a2  crates/fss-cli/src/bin/fss-file/rtp_fragments.rs
+78d418eb67f920834eb9ab5c01fb74b53d302a72ce5b77c1c3f2c74b4432ea58  crates/fss-cli/src/bin/fss-lab/main.rs
+6364eb3a9d40ec52b0682794796a06b6abdf0d4cd892350a53c4875f930d2d1b  crates/fss-cli/src/bin/fss-lab/replay_rtsp.rs
 01cc4f926a05f89f2acd76ed24246de664e8940586815afe729125c9f53556f1  crates/fss-cli/src/bin/fss_mcp/control.rs
 64996647a8e6141832f440fd9a94c943539c2e94847327a3af4bbcec95cda24a  crates/fss-cli/src/bin/fss_mcp/ops.rs
 80def31274b4353f28afaf8381744d03d9de13011543a43c4899a6648fe19b85  crates/fss-cli/src/envelope_dispatch.rs
 49e2c56b4de838e2bd4c05cd8956e018b805673b953942fc83e517cdc5075042  crates/fss-cli/src/follow_cmd.rs
 b252e87e922bde1d4a9b2d30b2a01b782279825b6f594c37ccc0ce1fc02ea214  crates/fss-cli/src/footage_query_cmd.rs
 1772ab60c6de6eb8ac2346ef8712d7366834d3de466454527893838bdff348bc  crates/fss-cli/src/fss_cmd.rs
+9f9f615583490441bb3fe54352fe6d37505c5bdff7d122c33f72cb5c80a402e5  crates/fss-cli/src/lab_cmd.rs
 4e2c5abe970279e9271a7f2a3fc118b494a4acaa5b2c984fb6906937e191a6ba  crates/fss-cli/src/lib.rs
 81b617808eacc537b21089e390c3e8e7f98e0bacbc71fc57a0e7e6bcaba618ff  crates/fss-cli/src/pack_archive_cmd.rs
 2c380256c615eb96e841b355b5302b9963b0749e5cd6822f91989a0441cd8519  crates/fss-cli/src/pack_archive_cmd/audit.rs

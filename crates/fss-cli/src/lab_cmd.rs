@@ -23,13 +23,20 @@ pub const VALID_SCENARIOS: [&str; 7] = [
     "file-activity",
 ];
 
+/// Maximum independently supplied recorded connections per offline replay.
+pub const MAX_RTSP_EPOCHS: usize = 16;
+
 /// Typed action requested of the `fss-lab` binary.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum LabAction {
-    /// Replay a credential-free recorded RTSP session through the native AVC client.
+pub enum LabAction {    /// Replay a credential-free recorded RTSP session through the native AVC client.
     ReplayRtsp {
         /// Local transcript file.
         input: PathBuf,
+    },
+    /// Inspect an operator-ordered series of independent recorded connections.
+    ReplayRtspEpochs {
+        /// Local transcripts in operator-supplied order.
+        inputs: Vec<PathBuf>,
     },
     /// Print help text.
     Help,
@@ -119,8 +126,8 @@ impl LabInterpretation {
 #[must_use]
 pub const fn help_text() -> &'static str {
     "fss-lab — deterministic reference surveillance laboratory\n\n\
-USAGE\n  fss-lab list\n  fss-lab replay-rtsp <transcript-file>\n  fss-lab run <scenario> --root <dir>\n  fss-lab matrix --root <dir>\n  fss-lab replay <scenario> --root <dir> [--repeat N]\n  fss-lab self-test --root <dir>\n  fss-lab crash-matrix --root <dir> [--scenario intrusion] [--json]\n  fss-lab recover --root <dir> <action>... [--json]\n  fss-lab decode --input <jpeg|mjpeg> --root <dir> --interpretation gray|ycbcr [--json]\n\n\
-REPLAY-RTSP\n  Reads a local FSS v1 interleaved AVC transcript (up to 8 MiB and 8192 records).\n  Emits a JSON report of recorded RTSP transitions, RTP and RTCP datagrams and observed gaps.\n  Track 0 and RTP/RTCP channels 0/1 are required. Session-wide commands may use the exact\n  initial presentation URI or negotiated URI. Requires acknowledged teardown. No network connection, media publication or live coverage claim.\n\n\
+USAGE\n  fss-lab list\n  fss-lab replay-rtsp <transcript-file>\n  fss-lab replay-rtsp-epochs <transcript-file> [<transcript-file> ...]\n  fss-lab run <scenario> --root <dir>\n  fss-lab matrix --root <dir>\n  fss-lab replay <scenario> --root <dir> [--repeat N]\n  fss-lab self-test --root <dir>\n  fss-lab crash-matrix --root <dir> [--scenario intrusion] [--json]\n  fss-lab recover --root <dir> <action>... [--json]\n  fss-lab decode --input <jpeg|mjpeg> --root <dir> --interpretation gray|ycbcr [--json]\n\n\
+REPLAY-RTSP\n  Reads a local FSS v1 interleaved AVC transcript (up to 8 MiB and 8192 records).\n  Emits a JSON report of recorded RTSP transitions, RTP and RTCP datagrams and observed gaps.\n  Track 0 and RTP/RTCP channels 0/1 are required. Session-wide commands may use the exact\n  initial presentation URI or negotiated URI. Requires acknowledged teardown. No network connection, media publication or live coverage claim.\n  replay-rtsp-epochs inspects 1..16 distinct transcripts for the same presentation, in supplied order.\n  Each has an independent replay clock, sender binding and generation. A recorded media prefix may\n  end before acknowledged teardown. Its unresolved control and framing are reported separately.\n\n\
 SCENARIOS\n  quiet           complete coverage and a certified absence\n  raccoon         benign wildlife with no alert effect\n  intrusion       independently corroborated person and verified alert\n  sneaky          material person residual plus an observability gap\n  lost-ack        indeterminate alert dispatch resolved by reconciliation\n  corrupt-source  source corruption detected before evidence publication\n  file-activity   recorded JPEG frames scored by the real scalar executor (run/replay only)\n\n\
 DECODE\n  Imports the recorded file through the file-ingest adapter into an empty root, decodes every\n  retained capsule with the canonical JPEG decoder after verifying its custody, and prints one\n  row per capsule (decoded tensor digest, or the receipted refusal) plus every omitted span.\n  Never prints pixels. Decoded luma is derived from retained custody, not new evidence.\n\n\
 CRASH MATRIX\n  Injects one in-process fault per publish cut point, ledger cut point, journal append phase,\n  lost alert acknowledgement and cancellation stage, reopens each sub-root, and compares the\n  recovery class with the documented one. Exit 0 when the verdict is pass, 1 otherwise.\n  In-process injection is not process death or power loss.\n\n\
@@ -181,6 +188,37 @@ pub fn parse_lab_tokens(tokens: &[ArgToken]) -> Result<LabAction, CliError> {
                 });
             }
             Ok(LabAction::ReplayRtsp { input: PathBuf::from(&input.raw) })
+        }
+        "replay-rtsp-epochs" => {
+            let paths = &tokens[1..];
+            if paths.is_empty() {
+                return Err(CliError::MissingValue {
+                    option: first.raw.clone(),
+                    command: Some(first.raw.clone()),
+                    expected: "one to sixteen recorded RTSP transcript files".into(),
+                });
+            }
+            if let Some(extra) = paths.get(MAX_RTSP_EPOCHS) {
+                return Err(CliError::TrailingArgument {
+                    argument: extra.raw.clone(),
+                    index: extra.index,
+                    command: Some(first.raw.clone()),
+                });
+            }
+            let mut inputs = Vec::with_capacity(paths.len());
+            for path in paths {
+                if path.raw.is_empty() || is_option_shaped(path.as_str()) {
+                    return Err(CliError::MalformedValue {
+                        option: first.raw.clone(),
+                        value: path.raw.clone(),
+                        index: path.index,
+                        command: Some(first.raw.clone()),
+                        reason: "expected a nonempty transcript path".into(),
+                    });
+                }
+                inputs.push(PathBuf::from(&path.raw));
+            }
+            Ok(LabAction::ReplayRtspEpochs { inputs })
         }
         "matrix" => parse_matrix_command(tokens),
         "self-test" => parse_self_test_command(tokens),
@@ -1383,5 +1421,25 @@ mod tests {
                 );
             }
         }
+    }
+    #[test]
+    fn rtsp_epoch_paths_preserve_order_and_are_bounded() {
+        let args = |paths: &[&str]| {
+            parse_lab_args(
+                std::iter::once("replay-rtsp-epochs")
+                    .chain(paths.iter().copied())
+                    .map(OsString::from),
+            )
+        };
+        assert_eq!(
+            args(&["second-name", "first-name"]).ok(),
+            Some(LabAction::ReplayRtspEpochs {
+                inputs: vec![PathBuf::from("second-name"), PathBuf::from("first-name")],
+            })
+        );
+        assert!(args(&[]).is_err());
+        assert!(args(&["--input"]).is_err());
+        assert!(args(&["file"; MAX_RTSP_EPOCHS]).is_ok());
+        assert!(args(&["file"; MAX_RTSP_EPOCHS + 1]).is_err());
     }
 }

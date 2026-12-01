@@ -95,6 +95,7 @@ fn run_action(action: LabAction) -> Result<String, String> {
             crash_matrix_command(&scenario, json, &root)
         }
         LabAction::ReplayRtsp { input } => replay_rtsp::run(&input),
+        LabAction::ReplayRtspEpochs { inputs } => replay_rtsp::run_epochs(&inputs),
         LabAction::Decode {
             input,
             root,
