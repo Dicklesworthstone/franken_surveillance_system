@@ -2,6 +2,7 @@
 //! Offline, explicitly approved notification of a current native event.
 
 mod args;
+mod cancellation;
 mod context;
 mod reconciliation;
 
@@ -10,6 +11,7 @@ use std::process::ExitCode;
 
 use fss_core::{EffectState, OperationId};
 use fss_daemon::notification_delivery::{
+    NativeNotificationCancellationPlan, NativeNotificationCancellationReport,
     NativeNotificationDelivery, NativeNotificationDispatch, NativeNotificationDispatchCx,
     NativeNotificationError, NativeNotificationPlan, NativeNotificationReconcileReport,
     NativeNotificationReconciliationPlan, NativeNotificationStatus, NativeWebhookRoute,
@@ -23,6 +25,8 @@ use context::OperatorScope;
 enum Outcome {
     Preview(NativeNotificationPlan),
     Dispatch(NativeNotificationDispatch),
+    CancellationPreview(NativeNotificationCancellationPlan),
+    Cancelled(NativeNotificationCancellationReport),
     ReconciliationPreview(NativeNotificationReconciliationPlan),
     Reconciled(NativeNotificationReconcileReport),
     Refused {
@@ -42,7 +46,11 @@ enum Outcome {
 impl Outcome {
     fn command_succeeded(&self) -> bool {
         match self {
-            Self::Preview(_) | Self::ReconciliationPreview(_) | Self::Reconciled(_) => true,
+            Self::Preview(_)
+            | Self::CancellationPreview(_)
+            | Self::Cancelled(_)
+            | Self::ReconciliationPreview(_)
+            | Self::Reconciled(_) => true,
             Self::Dispatch(report) => {
                 report.transport_error.is_none()
                     && report.status.operation.state == EffectState::AdapterAccepted
@@ -60,6 +68,8 @@ impl Outcome {
         match self {
             Self::Preview(plan) => plan.to_json(),
             Self::Dispatch(report) => report.to_json(),
+            Self::CancellationPreview(plan) => plan.to_json(),
+            Self::Cancelled(report) => report.to_json(),
             Self::ReconciliationPreview(plan) => plan.to_json(),
             Self::Reconciled(report) => report.to_json(),
             Self::Refused {
@@ -135,6 +145,24 @@ impl Outcome {
                 }
                 output
             }
+            Self::CancellationPreview(plan) => format!(
+                concat!(
+                    "Native alert cancellation preview\nOperation: {}\nPrincipal: {}\n",
+                    "Evidence: {}\nCancellation proof: {}\nApproval: {}\n",
+                    "Only an unsent Prepared operation can be cancelled.\n",
+                    "Cancellation retains the request and settles its obligation without sending.\n"
+                ),
+                plan.operation_id().as_str(),
+                plan.principal_id(),
+                plan.evidence_digest().to_text(),
+                plan.proof_digest().to_text(),
+                plan.approval_digest().to_text(),
+            ),
+            Self::Cancelled(report) => format!(
+                "Native cancellation: {}\n{}",
+                report.disposition.as_str(),
+                status_text(&report.status),
+            ),
             Self::ReconciliationPreview(plan) => format!(
                 concat!(
                     "Native alert reconciliation preview\nOperation: {}\nAttestation: {}\n",
@@ -260,7 +288,15 @@ fn execute(options: &Options) -> Result<(Outcome, Option<String>), NativeNotific
         None
     };
     let started = context::now()?;
-    let scope = if let Some(request) = options.command.reconciliation() {
+    let scope = if let Some(operation) = options.command.cancellation() {
+        OperatorScope::for_cancellation(
+            manifest.digest(),
+            operation,
+            fss_ipc::deployment_root_digest(root),
+            matches!(&options.command, Command::Cancel { .. }),
+            started,
+        )?
+    } else if let Some(request) = options.command.reconciliation() {
         OperatorScope::for_reconciliation(
             manifest.digest(),
             &request.operation_id,
@@ -280,6 +316,9 @@ fn execute(options: &Options) -> Result<(Outcome, Option<String>), NativeNotific
         // This must precede every StorageEngine opener: ordinary daemon initialization may
         // create its effect journal, whereas an operator command must refuse erased custody.
         NativeNotificationDelivery::preflight(root, &scope.authority, &scope.tree)?;
+        if options.command.cancellation().is_some() {
+            return cancellation::execute(&options.command, &manifest, root, &scope);
+        }
         if matches!(
             &options.command,
             Command::Status(_) | Command::ReconcilePreview(_) | Command::Reconcile { .. }
@@ -316,11 +355,13 @@ fn execute(options: &Options) -> Result<(Outcome, Option<String>), NativeNotific
                     vault_dir,
                     passphrase_file,
                 ),
-                Command::Status(_) | Command::ReconcilePreview(_) | Command::Reconcile { .. } => {
-                    Err(NativeNotificationError::Invalid(
-                        "invalid native alert action",
-                    ))
-                }
+                Command::Status(_)
+                | Command::CancelPreview(_)
+                | Command::Cancel { .. }
+                | Command::ReconcilePreview(_)
+                | Command::Reconcile { .. } => Err(NativeNotificationError::Invalid(
+                    "invalid native alert action",
+                )),
             }
         })();
         // Keep a retained dispatch outcome visible even if closing storage later fails.
@@ -438,7 +479,7 @@ fn status_text(status: &NativeNotificationStatus) -> String {
     } else {
         "not recorded"
     };
-    format!(
+    let mut output = format!(
         concat!(
             "Operation: {}\nState: {}\nObligation: {} ({:?})\n",
             "Reconciliation required: {}\nAutomatic retry: disabled\n",
@@ -452,5 +493,23 @@ fn status_text(status: &NativeNotificationStatus) -> String {
         status.reconciliation_required,
         delivered,
         acknowledged,
-    )
+    );
+    if let Some(plan) = &status.cancellation {
+        output.push_str(&format!(
+            "Retained cancellation request: {}\nCancellation approval: {}\n",
+            plan.evidence_digest().to_text(),
+            plan.approval_digest().to_text(),
+        ));
+        if status.operation.state == EffectState::Prepared {
+            output.push_str(
+                "Cancellation is pending. Retry alert cancel with this exact approval to settle the unsent operation.\n",
+            );
+        } else if status.operation.state == EffectState::Cancelled {
+            output.push_str(&format!(
+                "Verified cancellation proof: {}\n",
+                plan.proof_digest().to_text(),
+            ));
+        }
+    }
+    output
 }

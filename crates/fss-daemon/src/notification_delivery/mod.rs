@@ -6,6 +6,7 @@
 //! journal are all required. A committed operation is never automatically sent again, including
 //! after restart or a lost acknowledgement. Relay acceptance remains an unresolved obligation.
 
+pub(crate) mod cancel;
 mod custody;
 mod location;
 mod observation;
@@ -38,6 +39,10 @@ use crate::error::DaemonError;
 use crate::storage::{NativeNotificationAuthority, StorageEngine};
 use crate::telemetry::escape_json;
 
+pub use cancel::{
+    NativeNotificationCancellationDisposition, NativeNotificationCancellationPlan,
+    NativeNotificationCancellationReport,
+};
 pub use observation::NativeNotificationObservation;
 pub use reconcile::{
     NativeNotificationAttestation, NativeNotificationReconcileDisposition,
@@ -343,13 +348,15 @@ pub struct NativeNotificationStatus {
     pub reconciliation_required: bool,
     /// Verified retained secret-free acceptance observation, if one was committed.
     pub observation: Option<NativeNotificationObservation>,
-    /// True only after complete native canonical history was checked for both statement slots.
+    /// True only after complete native canonical history was checked for both statements and cancellation.
     /// A journal-only read cannot establish that an acknowledgement does not exist.
     pub canonical_status_checked: bool,
     /// Canonical independent delivery assertion, including an interrupted journal continuation.
     pub reconciliation: Option<NativeNotificationReconciliationEvidence>,
     /// Canonical operator acknowledgement; never discharges the delivery obligation.
     pub acknowledgement: Option<NativeNotificationReconciliationEvidence>,
+    /// Canonical unsent-cancellation request, including an interrupted journal continuation.
+    pub cancellation: Option<NativeNotificationCancellationPlan>,
 }
 
 impl NativeNotificationStatus {
@@ -390,7 +397,7 @@ impl NativeNotificationStatus {
                 "\"reconciliation_required\":{},\"automatic_retry\":false,",
                 "\"canonical_status_checked\":{},\"verified_delivery\":{},",
                 "\"operator_acknowledged\":{},\"provider_delivery_verified\":false,",
-                "\"observation\":{},\"reconciliation\":{},\"acknowledgement\":{}}}"
+                "\"observation\":{},\"reconciliation\":{},\"acknowledgement\":{},\"cancellation\":{}}}"
             ),
             self.operation.to_canonical_json(),
             escape_json(self.obligation.obligation_id.as_str()),
@@ -419,6 +426,10 @@ impl NativeNotificationStatus {
             self.acknowledgement.as_ref().map_or_else(
                 || "null".to_owned(),
                 NativeNotificationReconciliationEvidence::to_json
+            ),
+            self.cancellation.as_ref().map_or_else(
+                || "null".to_owned(),
+                NativeNotificationCancellationPlan::to_json
             ),
         )
     }
@@ -560,14 +571,14 @@ impl<'a> NativeNotificationDelivery<'a> {
         if !canonical_reader
             && (matches!(
                 operation.state,
-                EffectState::Observed | EffectState::Verified
+                EffectState::Observed | EffectState::Verified | EffectState::Cancelled
             ) || operation
                 .error_code
                 .as_deref()
                 .is_some_and(|reason| reason.starts_with(reconcile::FAILED_REASON_PREFIX)))
         {
             return Err(NativeNotificationError::Custody(
-                "native terminal reconciliation requires retained owner attestation; generic proof digests are insufficient",
+                "native terminal outcome requires retained canonical evidence; generic proof digests are insufficient",
             ));
         }
         let obligation = self
@@ -609,6 +620,7 @@ impl<'a> NativeNotificationDelivery<'a> {
             canonical_status_checked: false,
             reconciliation: None,
             acknowledgement: None,
+            cancellation: None,
         }))
     }
 

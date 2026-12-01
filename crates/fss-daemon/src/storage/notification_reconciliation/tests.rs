@@ -485,7 +485,7 @@ fn delivery_outcome_is_immutable_while_acknowledgement_has_a_separate_slot() -> 
             .ok_or("separate canonical attestation missing")?;
         assert_eq!(actual.record().record_digest(), expected.record_digest());
     }
-    let (delivery, ack) = fixture.storage.read_notification_reconciliations(
+    let (delivery, ack, cancellation) = fixture.storage.read_notification_reconciliations(
         record.operation_id(),
         &reader,
         &reader_tree,
@@ -503,6 +503,7 @@ fn delivery_outcome_is_immutable_while_acknowledgement_has_a_separate_slot() -> 
             .record_digest(),
         acknowledgement.record_digest()
     );
+    assert!(cancellation.is_none());
     Ok(())
 }
 

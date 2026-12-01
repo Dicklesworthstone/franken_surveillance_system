@@ -10,6 +10,7 @@ pub(crate) mod forward_requests;
 mod gop;
 mod integrity;
 pub(crate) mod notification_authority;
+pub(crate) mod notification_cancellation;
 pub(crate) mod notification_candidates;
 pub(crate) mod notification_reconciliation;
 pub(crate) mod privacy;

@@ -5,6 +5,47 @@
 **Current change qualification:** each dated section below states its exact verification boundary. Native passes for one component do not qualify other changes, and prior receipts do not qualify new bytes.
 **Release authority:** repository-owned local qualification (`scripts/qualify.sh`) and retained DSR receipts, not hosted CI
 
+## Native unsent alerts can be cancelled with retained proof — 2026-12-01
+
+`fss-daemon alert cancel-preview|cancel` now settles an unsent `Prepared` operation
+and its pending obligation without a transport or vault grant. Approval binds the
+complete original preparation and authority, cancelling principal, deployment and
+contract identity, and both held physical storage owners. Current event eligibility
+is not reused. The bounded canonical request publishes root-last before the existing
+effect journal atomically records cancellation and the matching obligation proof.
+An interrupted request remains visibly Prepared/Pending; exact restart retries verify
+the original request and append no duplicate terminal transition. Committed or
+possibly dispatched attempts require reconciliation. Restored authority, replaced or
+relocated journal custody, conflicting requests and expired grants refuse mutation.
+
+Canonical status verifies delivery, acknowledgement and cancellation together at one
+complete retained cut. Human status exposes the retained cancellation request and
+exact retry approval. See `docs/NATIVE_ALERT_CANCELLATION.md` for the operator flow.
+
+**Verification boundary:** ten native cancellation fixture tests and three CLI
+argument/scope regressions are authored; source/API and independent lifecycle reviews
+and pinned `nightly-2026-08-31` rustfmt passed. Native test execution and the subsequent
+production-only `cargo check -p fss-daemon --lib --bins --locked --offline` both stopped
+when the host killed unchanged Asupersync compilation with SIGKILL, before new daemon
+diagnostics. The attempts were serial, with debug information and incremental builds
+disabled and `-Zthreads=1`. These new bytes are not natively typechecked, test-passed or
+release-qualified by the earlier build section below. No broad alert bead is closed.
+
+## Calibrated rejection respects effective coverage and fusion — 2026-12-01
+
+The calibrated unknown-presence policy normalizes inherited structural rejection
+after every fusion branch. Rejection requires admitted calibrated evidence, complete
+effective coverage and an explicit fusion `Reject`; otherwise the event remains
+Indeterminate with an explicit reason. Positive evidence, model receipts, likelihoods
+and the uncalibrated unit interval are preserved. Corrected decisions use immutable
+policy generation `fss.reference_calibrated_unknown_presence_policy.v2`; historical
+v1 generations remain readable. See `docs/CALIBRATED_POLICY_COVERAGE.md`.
+
+**Verification boundary:** six coverage/calibration/positive-evidence/deterministic-
+replay regressions are authored, independently source/API-reviewed and pinned-format
+checked. The native regression command stopped at the same unchanged Asupersync
+SIGKILL; no executed-test or field-detection qualification is claimed.
+
 ## Native alert production build verified on the pinned toolchain — 2026-12-01
 
 The first complete native daemon compilation exposed private reference-module imports

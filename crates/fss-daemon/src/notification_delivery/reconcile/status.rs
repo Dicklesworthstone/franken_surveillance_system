@@ -22,10 +22,10 @@ impl NativeNotificationDelivery<'_> {
         operation: &OperationId,
     ) -> Result<Option<NativeNotificationStatus>, NativeNotificationError> {
         self.require_same_storage(storage)?;
-        let (delivery, acknowledgement) =
+        let (delivery, acknowledgement, cancellation) =
             storage.read_notification_reconciliations(operation, self.authority, self.regions)?;
         let Some(mut status) = self.status_journal(operation, false, true)? else {
-            if delivery.is_some() || acknowledgement.is_some() {
+            if delivery.is_some() || acknowledgement.is_some() || cancellation.is_some() {
                 return Err(NativeNotificationError::Custody(
                     "native canonical attestation has no matching retained effect history",
                 ));
@@ -105,6 +105,27 @@ impl NativeNotificationDelivery<'_> {
                 record: record.clone(),
                 head: publication.head(),
             });
+        }
+        if let Some(request) = cancellation {
+            if request.prepared() != &prepared
+                || request.owner().deployment_id != storage.site_id()
+                || (status.operation.state == EffectState::Cancelled
+                    && self
+                        .journal
+                        .effect_journal()
+                        .cancellation_record_version(operation)
+                        != Some(fss_core::effect::EffectRecordVersion::V3))
+            {
+                return Err(NativeNotificationError::Custody(
+                    "native cancellation request differs from its immutable preparation or proof version",
+                ));
+            }
+            request.check_status(&status)?;
+            status.cancellation = Some(request);
+        } else if status.operation.state == EffectState::Cancelled {
+            return Err(NativeNotificationError::Custody(
+                "native cancelled operation requires its retained canonical owner request",
+            ));
         }
         // Both absence and presence came from one verified complete history, not a missing
         // file, an incomplete cache, or the absence of a journal terminal digest.

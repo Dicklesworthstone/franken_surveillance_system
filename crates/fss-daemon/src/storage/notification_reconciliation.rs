@@ -219,7 +219,7 @@ impl StorageEngine {
         Ok(publication)
     }
 
-    /// Reads delivery and acknowledgement at one complete canonical cut for status.
+    /// Reads delivery, acknowledgement and cancellation at one complete canonical cut for status.
     /// Separate negative reads cannot be combined into a fabricated simultaneous absence.
     pub(crate) fn read_notification_reconciliations(
         &self,
@@ -230,6 +230,7 @@ impl StorageEngine {
         (
             Option<NativeNotificationReconciliationPublication>,
             Option<NativeNotificationReconciliationPublication>,
+            Option<crate::notification_delivery::NativeNotificationCancellationPlan>,
         ),
         DaemonError,
     > {
@@ -251,9 +252,10 @@ impl StorageEngine {
             NativeNotificationReconciliationSlot::Acknowledgement,
             &history,
         )?;
+        let cancellation = self.cancellation_publication_locked(operation, &history)?;
         require(cx, tree, operation, RuntimeGrant::ObserveStatus)?;
         self.reconciliation_current_fence(&history, None)?;
-        Ok((delivery, acknowledgement))
+        Ok((delivery, acknowledgement, cancellation))
     }
 
     /// Publishes immutable evidence root-last, then permits the exact journal continuation.

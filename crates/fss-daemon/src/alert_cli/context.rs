@@ -86,6 +86,65 @@ impl OperatorScope {
         Ok(Self { authority, tree })
     }
 
+    pub(super) fn for_cancellation(
+        basis: ContentDigest,
+        operation: &OperationId,
+        root_digest: ContentDigest,
+        commit: bool,
+        now: TimestampNs,
+    ) -> Result<Self, DaemonError> {
+        let mut grants = vec![RuntimeGrant::ObserveStatus, RuntimeGrant::AgentCancel];
+        if commit {
+            grants.extend([
+                RuntimeGrant::LedgerAppend,
+                RuntimeGrant::ObjectStage,
+                RuntimeGrant::ObjectPublish,
+            ]);
+        }
+        let budget = BudgetVector::builder()
+            .bytes(512 * 1024 * 1024)
+            .storage_operations(524_288)
+            .cpu_millis(120_000)
+            .build()
+            .map_err(|_| invalid("native alert cancellation budget is invalid"))?;
+        let (mut authority, tree) = AuthorityCx::root(
+            RootAuthoritySpec {
+                trace_id: "trace:daemon:native-alert-cancel".to_owned(),
+                operation_id: OperationId::parse("op:daemon:native-alert-cancel")?,
+                principal: PRINCIPAL.to_owned(),
+                capabilities: grants
+                    .iter()
+                    .map(|grant| grant.as_str().to_owned())
+                    .collect(),
+                deadline: None,
+                priority: 1,
+                budgets: budget,
+                privacy_scope: "privacy:native-alert-cancellation".to_owned(),
+                retention_scope: "retention:preserve-source".to_owned(),
+                anchor_universe: basis,
+                generation: 1,
+            },
+            RegionId::new("region:native-alert-cancel")?,
+            RegionKind::Process,
+            budget,
+            now,
+        )?;
+        let resources = BTreeSet::from([operation.as_str().to_owned()]);
+        let mut narrowed = authority.grants().clone();
+        for grant in grants {
+            let scope = if grant == RuntimeGrant::ObserveStatus {
+                BTreeSet::from([operation.as_str().to_owned(), root_digest.to_text()])
+            } else {
+                resources.clone()
+            };
+            narrowed = narrowed.with_scope(grant, scope);
+        }
+        authority
+            .narrow_grants(narrowed)
+            .map_err(AuthorityError::Grant)?;
+        Ok(Self { authority, tree })
+    }
+
     pub(super) fn new(
         basis: ContentDigest,
         event: Option<&EventId>,
@@ -288,6 +347,76 @@ fn invalid(detail: &'static str) -> DaemonError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancellation_authority_cannot_dispatch_or_mutate_another_operation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let operation = OperationId::parse("op:native-alert:retained")?;
+        let basis = ContentDigest::sha256(b"native cancellation scope");
+        let root = ContentDigest::sha256(b"canonical deployment path");
+        for commit in [false, true] {
+            let scope =
+                OperatorScope::for_cancellation(basis, &operation, root, commit, TimestampNs(0))?;
+            for grant in [RuntimeGrant::ObserveStatus, RuntimeGrant::AgentCancel] {
+                assert!(
+                    scope
+                        .authority
+                        .require_grant_for(grant, operation.as_str())
+                        .is_ok()
+                );
+                assert!(
+                    scope
+                        .authority
+                        .require_grant_for(grant, "op:native-alert:other")
+                        .is_err()
+                );
+            }
+            assert!(
+                scope
+                    .authority
+                    .require_grant_for(RuntimeGrant::ObserveStatus, &root.to_text())
+                    .is_ok()
+            );
+            for grant in [
+                RuntimeGrant::LedgerAppend,
+                RuntimeGrant::ObjectStage,
+                RuntimeGrant::ObjectPublish,
+            ] {
+                assert_eq!(
+                    scope
+                        .authority
+                        .require_grant_for(grant, operation.as_str())
+                        .is_ok(),
+                    commit
+                );
+                assert!(
+                    scope
+                        .authority
+                        .require_grant_for(grant, "op:native-alert:other")
+                        .is_err()
+                );
+            }
+            for grant in [
+                RuntimeGrant::ObserveEvent,
+                RuntimeGrant::ReadMedia,
+                RuntimeGrant::AlertPrepare,
+                RuntimeGrant::AlertCommit,
+                RuntimeGrant::AdapterAuth,
+                RuntimeGrant::AdapterNet,
+                RuntimeGrant::AgentPlanPrepare,
+                RuntimeGrant::AgentPlanCommit,
+            ] {
+                assert!(
+                    scope
+                        .authority
+                        .require_grant_for(grant, operation.as_str())
+                        .is_err()
+                );
+            }
+            scope.finish(TimestampNs(1))?;
+        }
+        Ok(())
+    }
 
     #[test]
     fn reconciliation_authority_is_operation_scoped_and_has_no_transport_authority()

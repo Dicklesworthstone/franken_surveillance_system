@@ -47,6 +47,11 @@ pub(super) enum Command {
         passphrase_file: PathBuf,
     },
     Status(OperationId),
+    CancelPreview(OperationId),
+    Cancel {
+        operation_id: OperationId,
+        approval: ContentDigest,
+    },
     ReconcilePreview(ReconciliationOptions),
     Reconcile {
         request: ReconciliationOptions,
@@ -60,6 +65,8 @@ impl Command {
             Self::Preview(_) => "preview",
             Self::Dispatch { .. } => "dispatch",
             Self::Status(_) => "status",
+            Self::CancelPreview(_) => "cancel-preview",
+            Self::Cancel { .. } => "cancel",
             Self::ReconcilePreview(_) => "reconcile-preview",
             Self::Reconcile { .. } => "reconcile",
         }
@@ -68,7 +75,20 @@ impl Command {
     pub(super) fn route(&self) -> Option<&RouteOptions> {
         match self {
             Self::Preview(route) | Self::Dispatch { route, .. } => Some(route),
-            Self::Status(_) | Self::ReconcilePreview(_) | Self::Reconcile { .. } => None,
+            Self::Status(_)
+            | Self::CancelPreview(_)
+            | Self::Cancel { .. }
+            | Self::ReconcilePreview(_)
+            | Self::Reconcile { .. } => None,
+        }
+    }
+
+    pub(super) fn cancellation(&self) -> Option<&OperationId> {
+        match self {
+            Self::CancelPreview(operation_id) | Self::Cancel { operation_id, .. } => {
+                Some(operation_id)
+            }
+            _ => None,
         }
     }
 
@@ -93,12 +113,20 @@ impl Options {
         let action = args
             .first()
             .map(String::as_str)
-            .ok_or("alert requires preview, dispatch, status, reconcile-preview or reconcile")?;
+            .ok_or("alert requires preview, dispatch, status, cancel-preview, cancel, reconcile-preview or reconcile")?;
         if !matches!(
             action,
-            "preview" | "dispatch" | "status" | "reconcile-preview" | "reconcile"
+            "preview"
+                | "dispatch"
+                | "status"
+                | "cancel-preview"
+                | "cancel"
+                | "reconcile-preview"
+                | "reconcile"
         ) {
-            return Err("alert requires preview, dispatch, status, reconcile-preview or reconcile");
+            return Err(
+                "alert requires preview, dispatch, status, cancel-preview, cancel, reconcile-preview or reconcile",
+            );
         }
         let mut manifest = None;
         let mut root = None;
@@ -221,6 +249,36 @@ impl Options {
                 return Err("status accepts only --manifest, --root, --operation-id and --json");
             }
             Command::Status(operation_id.ok_or("status requires --operation-id")?)
+        } else if matches!(action, "cancel-preview" | "cancel") {
+            if event_id.is_some()
+                || target_id.is_some()
+                || url.is_some()
+                || secret_id.is_some()
+                || pin_spki.is_some()
+                || timeout_ms.is_some()
+                || vault_dir.is_some()
+                || passphrase_file.is_some()
+                || outcome.is_some()
+                || evidence.is_some()
+                || statement_file.is_some()
+            {
+                return Err(
+                    "cancellation accepts only --manifest, --root, --operation-id, --approve and --json",
+                );
+            }
+            let operation_id = operation_id.ok_or("cancellation requires --operation-id")?;
+            if action == "cancel-preview" {
+                if approval.is_some() {
+                    return Err("cancel-preview does not accept --approve");
+                }
+                Command::CancelPreview(operation_id)
+            } else {
+                Command::Cancel {
+                    operation_id,
+                    approval: approval
+                        .ok_or("cancel requires --approve from the exact cancellation preview")?,
+                }
+            }
         } else if matches!(action, "reconcile-preview" | "reconcile") {
             if event_id.is_some()
                 || target_id.is_some()
@@ -416,6 +474,86 @@ mod tests {
         args.extend(["--event-id".to_owned(), "event:gate".to_owned()]);
         assert!(Options::parse(&args).is_err());
         Ok(())
+    }
+
+    fn cancellation_request(action: &str) -> Vec<String> {
+        [
+            action,
+            "--manifest",
+            "site.json",
+            "--operation-id",
+            "op:native-alert:retained",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
+    }
+
+    #[test]
+    fn cancellation_requires_exact_operation_and_reviewed_approval() -> Result<(), &'static str> {
+        let preview = Options::parse(&cancellation_request("cancel-preview"))?;
+        assert!(matches!(preview.command, Command::CancelPreview(_)));
+        assert_eq!(preview.command.action(), "cancel-preview");
+        assert_eq!(
+            preview.command.cancellation().map(OperationId::as_str),
+            Some("op:native-alert:retained")
+        );
+        assert!(preview.command.route().is_none());
+        assert!(preview.command.reconciliation().is_none());
+
+        let mut commit = cancellation_request("cancel");
+        assert!(Options::parse(&commit).is_err());
+        let approval = ContentDigest::sha256(b"exact cancellation plan");
+        commit.extend(["--approve".to_owned(), approval.to_text()]);
+        match Options::parse(&commit)?.command {
+            Command::Cancel {
+                operation_id,
+                approval: actual,
+            } => {
+                assert_eq!(operation_id.as_str(), "op:native-alert:retained");
+                assert_eq!(actual, approval);
+            }
+            _ => return Err("wrong cancellation command"),
+        }
+        let mut preview = cancellation_request("cancel-preview");
+        preview.extend(["--approve".to_owned(), approval.to_text()]);
+        assert!(Options::parse(&preview).is_err());
+        for action in ["cancel-preview", "cancel"] {
+            let mut incomplete = cancellation_request(action);
+            incomplete.truncate(3);
+            assert!(Options::parse(&incomplete).is_err());
+            let mut duplicate = cancellation_request(action);
+            duplicate.extend(["--operation-id".to_owned(), "op:other".to_owned()]);
+            assert!(Options::parse(&duplicate).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn cancellation_refuses_dispatch_credentials_and_delivery_attestations() {
+        let digest = ContentDigest::sha256(b"unrelated input").to_text();
+        for action in ["cancel-preview", "cancel"] {
+            for (flag, value) in [
+                ("--event-id", "event:gate"),
+                ("--target-id", "target:relay"),
+                ("--url", "https://relay.example/fss"),
+                ("--secret-id", "secret:notifications:relay"),
+                ("--pin-spki", digest.as_str()),
+                ("--timeout-ms", "5000"),
+                ("--vault-dir", "vault"),
+                ("--passphrase-file", "secret"),
+                ("--outcome", "delivered"),
+                ("--evidence-digest", digest.as_str()),
+                ("--statement-file", "attestation"),
+            ] {
+                let mut args = cancellation_request(action);
+                if action == "cancel" {
+                    args.extend(["--approve".to_owned(), digest.clone()]);
+                }
+                args.extend([flag.to_owned(), value.to_owned()]);
+                assert!(Options::parse(&args).is_err());
+            }
+        }
     }
 
     fn reconciliation_request(action: &str, outcome: &str) -> Vec<String> {

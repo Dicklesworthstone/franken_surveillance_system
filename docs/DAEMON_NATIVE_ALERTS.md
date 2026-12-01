@@ -8,6 +8,14 @@ HMAC secret. `status` inspects the retained result; `reconcile-preview|reconcile
 records an explicitly approved operator attestation about a historical attempt.
 Only `dispatch` can send an external notification.
 
+`cancel-preview|cancel` closes an unsent `Prepared` operation and its pending
+obligation with a retained canonical cancellation request and exact approval.
+Interrupted cancellation exposes the retained request in both JSON and human
+status output so the same approval can finish the operation. A committed or
+possibly dispatched attempt requires reconciliation. See
+[Native alert cancellation](NATIVE_ALERT_CANCELLATION.md) for commands, custody
+requirements, terminal proof checks and recovery behavior.
+
 This implements the native operator delivery portion of FSS-085/FSS-086. The
 supervisor notification outbox remains a durable review queue. Queue discovery does
 not authorize this command, and there is no automatic outbox dispatch worker.
