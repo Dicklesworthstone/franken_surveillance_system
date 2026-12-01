@@ -5,6 +5,7 @@
 mod maintenance;
 mod publication;
 mod reader;
+mod replica;
 
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
@@ -32,6 +33,7 @@ use crate::retention::ObjectTombstoneLog;
 
 pub use maintenance::PreparedEviction;
 pub use reader::{PackReadBudget, PackReader};
+pub use replica::PackReplicaReceipt;
 
 /// Combined recovery summary returned by [`PackStore::recovery_report`].
 #[derive(Clone, Debug, Default, Eq, PartialEq)]

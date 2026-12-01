@@ -47,12 +47,17 @@ pub(crate) fn read_verified_location(
     let record_len = usize::try_from(record_len_u64).map_err(|_| PackError::ArithmeticOverflow)?;
     let mut buf = vec![0_u8; record_len];
     fd_pool.read_exact_at(location.pack_id, location.offset, &mut buf)?;
-    let (_header, payload) = verify_record_slice(
+    let (header, payload) = verify_record_slice(
         location.pack_id,
         location.offset,
         &buf,
         Some(expected_digest),
     )?;
+    if header.object_kind != location.object_kind || header.flags != location.flags {
+        return Err(PackError::CorruptIndex {
+            detail: "pack location kind or flags differ from the verified record".to_owned(),
+        });
+    }
     Ok(payload.to_vec())
 }
 

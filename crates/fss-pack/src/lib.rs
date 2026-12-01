@@ -121,6 +121,6 @@ pub use scrubber::{
     ScrubBudget, ScrubCursor, ScrubFailureKind, ScrubFinding, ScrubVerdict, ScrubWork,
 };
 pub use store::{
-    GraphPublishReceipt, PackReadBudget, PackReader, PackStore, PackTelemetrySnapshot,
-    PreparedEviction, StoreRecoveryReport,
+    GraphPublishReceipt, PackReadBudget, PackReader, PackReplicaReceipt, PackStore,
+    PackTelemetrySnapshot, PreparedEviction, StoreRecoveryReport,
 };
