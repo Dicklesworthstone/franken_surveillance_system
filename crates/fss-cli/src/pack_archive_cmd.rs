@@ -48,6 +48,7 @@ pub const PACK_ARCHIVE_CLI_SCHEMA: &str = "fss.pack_archive_response.v1";
 pub const PACK_ARCHIVE_CLI_APPROVAL_DOMAIN: &str = "fss.pack_archive.cli_approval.v1";
 
 mod audit;
+mod local_restore;
 mod replica;
 
 const FORBIDDEN_SECRET_FLAGS: &[&str] = &[
@@ -449,7 +450,9 @@ fn parse_archive_opts(
             ));
         }
     }
-    if verb == "restore" {
+    if verb == "restore" && opts.enc_file.is_some() {
+        local_restore::validate(tokens, &opts)?;
+    } else if verb == "restore" {
         match (
             &opts.manifest_file,
             &opts.manifest_object_key,
@@ -912,6 +915,9 @@ fn exec_restore(args: &[ArgToken], control: &crate::RequestControl<'_>) -> (Stri
         Ok(o) => o,
         Err(e) => return e,
     };
+    if opts.enc_file.is_some() {
+        return local_restore::execute(&opts, control).unwrap_or_else(|error| error);
+    }
     let packs_dir = match resolve_packs_dir(&opts) {
         Ok(d) => d,
         Err(e) => return e,

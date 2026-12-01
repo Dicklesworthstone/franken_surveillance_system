@@ -182,3 +182,45 @@ and E2E runner script `scripts/e2e/fss_atp_lifecycles.sh`. This reference contra
 in-process state transitions, refusals, crash-cut resume equivalence, path draining, and simulated
 remote-provider fault behavior; it does not claim live network transport, physical RaptorQ coding,
 or full `GATE-040` / `WP-070` closure.
+
+## 14. Offline pack replication and disaster recovery
+
+Two separately retained pins support different recovery operations.
+
+| Pin | Where to obtain it | What it binds |
+| --- | --- | --- |
+| `root_record_digest` | Run `fss archive pin-root` against the trusted source pack store. | The exact live catalog descriptor, including generation, root and attached metadata. |
+| `manifest_digest` | Retain the cold archive publication receipt independently of the mirror. | The cold manifest and its declared ciphertext, pack and key identities. |
+
+### Check a catalog root after losing the source
+
+```sh
+fss archive pin-root --root "$SOURCE_STORE" --root-id "$ROOT_ID" --json
+fss archive verify-replica --root "$REPLICA_STORE" --root-id "$ROOT_ID" \
+  --expected-record "$ROOT_RECORD_PIN" --json
+```
+
+The second command uses only the replica and the saved pin. It acquires a shared lock and checks the catalog, deletion history, pack inventory and selected bytes with read-only file handles. The reported object and payload counts cover the selected closure. A larger store may require an explicit `--max-read-bytes` allowance for the inventory. Both commands refuse a concurrent writer or incomplete history.
+
+A storage owner with authority over both locations can use `PackStore::replicate_root_to` to copy one pinned root. It stages children, re-reads the closure from the destination and publishes the descriptor last. Repeating a successful transfer verifies the existing copy. Embedded media frame deletions apply in both stores.
+
+### Recover an encrypted pack offline
+
+Start with an encrypted FSEP pack and its cold manifest. Supply an existing private mirror directory. Keep the manifest pin and recovery keys independently.
+
+```sh
+fss-archive mirror-sealed --manifest "$COLD_MANIFEST" \
+  --expected-manifest "$MANIFEST_PIN" --ciphertext "$ENCRYPTED_PACK" --to-dir "$MIRROR"
+```
+
+The report names the ciphertext and manifest files in the mirror. The mirror can be created without decryption keys. To recover the plaintext after losing the source, use those filenames, the saved pin, the matching wrapped-key catalog and the vault holding the key-encryption key.
+
+```sh
+fss archive restore --manifest-file "$MIRROR/$MANIFEST_FILE" \
+  --expected-manifest "$MANIFEST_PIN" --enc-file "$MIRROR/$CIPHERTEXT_FILE" \
+  --packs-dir "$PRIVATE_RECOVERY_DIR" --key-catalog "$KEY_CATALOG" \
+  --vault-dir "$VAULT" --passphrase-file "$PASSPHRASE_FILE" \
+  --kek-secret-id "$KEK_SECRET_ID" --site "$SITE" --kek-epoch "$KEY_EPOCH" --json
+```
+
+Use a standalone private recovery directory. Successful recovery authenticates the encrypted frames, verifies the plaintext pack and its records, and reads back the durable file. A conflicting destination file causes a refusal. The result establishes custody of this pack at the time of recovery. Failure-domain independence, provider policy and ongoing retrievability require their own observations.

@@ -1282,6 +1282,29 @@ fn fss_archive_cli_seal_verify_s3_upload_restore_and_crypto_erase_e2e() -> TestR
     let upload = parse_json(&up_out)?;
     let remote_key = json_text(&upload, "manifest_object_key")?.to_owned();
     let manifest_pin = json_text(&upload, "manifest_digest")?.to_owned();
+    // Preserve the exact encrypted upload for an independent recovery without S3.
+    let source_cipher = dir.path().join("uploaded-ciphertext.fsep");
+    let object_key = format!("/fss-cold-bucket/{}", json_text(&upload, "pack_object_key")?);
+    fs::write(
+        &source_cipher,
+        s3.objects.lock().map_err(|_| "lock poisoned")?
+            .get(&object_key).ok_or("missing ciphertext")?,
+    )?;
+    let mirror = dir.path().join("offline-mirror");
+    fss_vault::fs_guard::ensure_secure_dir(&mirror)?;
+    let mirrored = std::process::Command::new(env!("CARGO_BIN_EXE_fss-archive"))
+        .arg("mirror-sealed")
+        .arg("--manifest").arg(&manifest_file)
+        .arg("--expected-manifest").arg(&manifest_pin)
+        .arg("--ciphertext").arg(&source_cipher)
+        .arg("--to-dir").arg(&mirror)
+        .output()?;
+    assert!(mirrored.status.success(), "{}", String::from_utf8_lossy(&mirrored.stderr));
+    let mirror_receipt = parse_json(std::str::from_utf8(&mirrored.stdout)?)?;
+    let offline_manifest = mirror.join(json_text(&mirror_receipt, "manifest_file")?);
+    let offline_cipher = mirror.join(json_text(&mirror_receipt, "ciphertext_file")?);
+    fs::remove_file(source_cipher)?;
+
     fs::remove_dir_all(&manifests_dir)?;
     fs::remove_file(
         dep_root
@@ -1289,6 +1312,25 @@ fn fss_archive_cli_seal_verify_s3_upload_restore_and_crypto_erase_e2e() -> TestR
             .join(PackId::new(1, 1).file_name()),
     )?;
     fs::remove_file(&restored_pack)?;
+    let local_recovery = dir.path().join("offline-recovered");
+    fss_vault::fs_guard::ensure_secure_dir(&local_recovery)?;
+    let (code, result, err) = run_fss(&[
+        "archive", "restore",
+        "--enc-file", offline_cipher.to_str().ok_or("non-UTF8 path")?,
+        "--manifest-file", offline_manifest.to_str().ok_or("non-UTF8 path")?,
+        "--expected-manifest", &manifest_pin,
+        "--packs-dir", local_recovery.to_str().ok_or("non-UTF8 path")?,
+        "--key-catalog", &kc,
+        "--vault-dir", &vd,
+        "--passphrase-file", &pf,
+        "--site", "site:archive-e2e",
+        "--kek-secret-id", "secret:kek:site-1",
+        "--json",
+    ])?;
+    assert_eq!(code, 0, "{result} {err}");
+    assert_eq!(json_text(&parse_json(&result)?, "manifest_source")?, "local_mirror");
+    assert_eq!(fs::read(local_recovery.join(PackId::new(1, 1).file_name()))?, orig_bytes);
+    fs::remove_dir_all(local_recovery)?;
     // The cold read audit uses only S3 credentials and the independent upload pin.
     // At this point the plaintext pack, restored copy, and local manifests are all absent.
     let audit_args = [

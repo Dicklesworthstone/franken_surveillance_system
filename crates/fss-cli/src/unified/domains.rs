@@ -1490,14 +1490,26 @@ const ARCHIVE_VERBS: &[VerbSpec] = &[
     VerbSpec {
         domain: "archive",
         verb: "restore",
-        summary: "Recover a cold archive from a local or independently pinned remote manifest, then decrypt and verify its packfile",
-        usage: "fss archive restore (--manifest-file <pack.manifest.fssc> | --manifest-object-key <key> --expected-manifest <sha256>) --key-catalog <file.fskc> --peer <ip:port> --host <host> --bucket <name> --vault-dir <dir> --passphrase-file <0600-file> --kek-secret-id <id> --s3-secret-id <id> --access-key-id <id> (--packs-dir <dir> | --root <deployment-dir>) [--json] [--help]",
+        summary: "Authenticate and restore a sealed pack from an offline ciphertext mirror or an S3-compatible cold archive",
+        usage: "fss archive restore (--manifest-file <file> --enc-file <ciphertext> --expected-manifest <sha256> --packs-dir <private-recovery-dir> | (--manifest-file <file> | --manifest-object-key <key> --expected-manifest <sha256>) --peer <ip:port> --host <host> --bucket <bucket> --s3-secret-id <id> --access-key-id <id> (--packs-dir <dir> | --root <deployment-dir>)) --key-catalog <file.fskc> --vault-dir <dir> --passphrase-file <0600-file> --kek-secret-id <id> [--site <site>] [--json] [--help]",
         backend: UnifiedBackend::InProcessPackArchive,
         mutating: true,
         normalizes_preview: false,
         accepts_root: true,
         accepts_archive: false,
         flags: &[
+            flag(
+                "--enc-file",
+                Some("<file>"),
+                "Read ciphertext directly from a local mirror",
+                false,
+            ),
+            flag(
+                "--packs-dir",
+                Some("<directory>"),
+                "Destination for the verified plaintext pack",
+                false,
+            ),
             flag(
                 "--manifest-file",
                 Some("<file>"),
@@ -1513,7 +1525,7 @@ const ARCHIVE_VERBS: &[VerbSpec] = &[
             flag(
                 "--expected-manifest",
                 Some("<sha256>"),
-                "Independently retained manifest_digest for remote recovery",
+                "Independently retained manifest_digest for a local mirror or remote root",
                 false,
             ),
             F_ROOT_OPT,
