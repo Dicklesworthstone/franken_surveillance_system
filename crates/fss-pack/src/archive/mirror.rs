@@ -96,34 +96,8 @@ pub fn mirror_sealed_pack(
     check: impl Fn() -> Result<(), PackError>,
 ) -> Result<SealedMirrorReceipt, PackError> {
     check()?;
-    validate_secure_dir(destination)
-        .map_err(|_| invalid("mirror requires an existing private destination directory"))?;
-    let dir = canonical(destination)?;
-    let source_manifest = canonical(manifest_path)?;
-    let source_ciphertext = canonical(ciphertext_path)?;
-    if source_manifest == source_ciphertext
-        || source_manifest.starts_with(&dir)
-        || source_ciphertext.starts_with(&dir)
-    {
-        return Err(invalid(
-            "mirror inputs must be distinct files outside the destination",
-        ));
-    }
-    let raw_manifest = read_source(manifest_path, MAX_COLD_MANIFEST_DOWNLOAD_BYTES as u64)?;
-    let manifest = ColdPackArchiveManifest::from_canonical_bytes(&raw_manifest)?;
-    if manifest.manifest_digest != expected_manifest {
-        return Err(PackError::DigestMismatch {
-            expected: expected_manifest,
-            actual: manifest.manifest_digest,
-        });
-    }
-    if manifest.to_canonical_bytes()? != raw_manifest
-        || manifest.ciphertext_bytes > MAX_MIRROR_CIPHERTEXT_BYTES
-    {
-        return Err(invalid(
-            "noncanonical manifest or ciphertext over the mirror limit",
-        ));
-    }
+    let dir = admit_destination(manifest_path, ciphertext_path, destination)?;
+    let (raw_manifest, manifest) = read_pinned_manifest(manifest_path, expected_manifest)?;
     check()?;
     let ciphertext = read_source(ciphertext_path, manifest.ciphertext_bytes)?;
     check_ciphertext(&ciphertext, &manifest, &check)?;
@@ -159,6 +133,101 @@ pub fn mirror_sealed_pack(
         ciphertext_digest: manifest.ciphertext_sha256,
         ciphertext_bytes: manifest.ciphertext_bytes,
     })
+}
+
+fn admit_destination(
+    manifest_path: &Path,
+    ciphertext_path: &Path,
+    destination: &Path,
+) -> Result<PathBuf, PackError> {
+    validate_secure_dir(destination)
+        .map_err(|_| invalid("mirror requires an existing private destination directory"))?;
+    let dir = canonical(destination)?;
+    let source_manifest = canonical(manifest_path)?;
+    let source_ciphertext = canonical(ciphertext_path)?;
+    if source_manifest == source_ciphertext
+        || source_manifest.starts_with(&dir)
+        || source_ciphertext.starts_with(&dir)
+    {
+        return Err(invalid(
+            "mirror inputs must be distinct files outside the destination",
+        ));
+    }
+    Ok(dir)
+}
+
+fn read_pinned_manifest(
+    manifest_path: &Path,
+    expected_manifest: ContentDigest,
+) -> Result<(Vec<u8>, ColdPackArchiveManifest), PackError> {
+    let raw_manifest = read_source(manifest_path, MAX_COLD_MANIFEST_DOWNLOAD_BYTES as u64)?;
+    let manifest = ColdPackArchiveManifest::from_canonical_bytes(&raw_manifest)?;
+    if manifest.manifest_digest != expected_manifest {
+        return Err(PackError::DigestMismatch {
+            expected: expected_manifest,
+            actual: manifest.manifest_digest,
+        });
+    }
+    if manifest.to_canonical_bytes()? != raw_manifest
+        || manifest.ciphertext_bytes > MAX_MIRROR_CIPHERTEXT_BYTES
+    {
+        return Err(invalid(
+            "noncanonical manifest or ciphertext over the mirror limit",
+        ));
+    }
+    Ok((raw_manifest, manifest))
+}
+
+/// Restores one mirrored cold pack to an existing private recovery directory. Uses the
+/// separately recovered key catalog/KEK and verifies every AEAD frame and inner FSSP object
+/// before publishing the plaintext file without replacing a conflicting destination.
+#[allow(clippy::too_many_arguments)]
+pub fn restore_mirrored_pack(
+    manifest_path: &Path,
+    expected_manifest: ContentDigest,
+    ciphertext_path: &Path,
+    destination: &Path,
+    catalog: &crate::KeyEnvelopeCatalog,
+    kek: &crate::KeyEncryptionKey,
+    check: impl Fn() -> Result<(), PackError>,
+) -> Result<(ColdPackArchiveManifest, usize), PackError> {
+    check()?;
+    let dir = admit_destination(manifest_path, ciphertext_path, destination)?;
+    if dir.ends_with(Path::new("objects").join("packs")) {
+        return Err(invalid(
+            "choose a standalone recovery directory outside a managed pack store",
+        ));
+    }
+    let (_, manifest) = read_pinned_manifest(manifest_path, expected_manifest)?;
+    let ciphertext = read_source(ciphertext_path, manifest.ciphertext_bytes)?;
+    check_ciphertext(&ciphertext, &manifest, &check)?;
+    check()?;
+    let (plaintext, receipt) = crate::decrypt_and_verify_pack_bytes(
+        &ciphertext,
+        manifest.pack_id,
+        EncryptedStreamKind::SealedPackChunks,
+        SCHEMA_EPOCH_PACKFILE,
+        catalog,
+        kek,
+    )?;
+    if receipt.plaintext_sha256 != manifest.plaintext_pack_sha256
+        || plaintext.len() as u64 != manifest.plaintext_bytes
+    {
+        return Err(invalid(
+            "decrypted pack identity differs from pinned cold manifest",
+        ));
+    }
+    drop(ciphertext);
+    let footer = crate::packfile::verify_sealed_pack_bytes(manifest.pack_id, &plaintext)?;
+    check()?;
+    let path = dir.join(manifest.pack_id.file_name());
+    exists_private(&path)?;
+    let durable = DurabilityMode::FullSync;
+    publish_immutable_file(&dir, &path, &plaintext, durable)?;
+    validate_secure_file(&path)
+        .map_err(|_| invalid("recovered pack must be a private regular file"))?;
+    verify_immutable_file(&path, &plaintext, durable)?;
+    Ok((manifest, footer.entries.len()))
 }
 
 fn check_ciphertext(

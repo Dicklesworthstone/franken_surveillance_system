@@ -6,14 +6,14 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use fss_core::{ContentDigest, TimestampNs};
-use fss_pack::archive::mirror::mirror_sealed_pack;
+use fss_pack::archive::mirror::{mirror_sealed_pack, restore_mirrored_pack};
 use fss_pack::{
-    ColdPackArchiveManifest, ColdStorageTier, DataEncryptionKey, EncryptedStreamKind, KeyEpoch,
-    PACK_KIND_RAW_PAYLOAD, PackConfig, PackError, PackObjectInput, PackStore,
-    SCHEMA_EPOCH_PACKFILE, encrypt_pack_bytes,
+    ColdPackArchiveManifest, ColdStorageTier, DurabilityMode, EncryptedStreamKind,
+    KeyEncryptionKey, KeyEnvelopeCatalog, KeyEpoch, PACK_KIND_RAW_PAYLOAD, PackConfig, PackError,
+    PackObjectInput, PackStore, SCHEMA_EPOCH_PACKFILE, encrypt_pack_bytes,
 };
-use fss_vault::LabEntropy;
 use fss_vault::fs_guard::ensure_secure_dir;
+use fss_vault::{AdapterFamily, LabEntropy, SecretBytes, SecretScope};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -24,6 +24,7 @@ struct Fixture {
     cipher_file: PathBuf,
     manifest_file: PathBuf,
     manifest: ColdPackArchiveManifest,
+    kek: KeyEncryptionKey,
 }
 
 impl Fixture {
@@ -43,7 +44,20 @@ impl Fixture {
         let sealed = store.seal_active_pack()?.ok_or("pack did not seal")?;
         let bytes = fs::read(store.packs_dir().join(sealed.pack_id.file_name()))?;
         let mut entropy = LabEntropy::from_seed([73; 32]);
-        let dek = DataEncryptionKey::generate(&mut entropy)?;
+        let scope = SecretScope::new(AdapterFamily::StorageKek, "site-mirror", "archive")?;
+        let kek = KeyEncryptionKey::from_secret_bytes(
+            KeyEpoch(1),
+            scope,
+            SecretBytes::from_slice(&[83; 32])?,
+        )?;
+        let mut keys = KeyEnvelopeCatalog::open_or_create(
+            dir.join("vault-keys.fskc"),
+            KeyEpoch(1),
+            kek.scope(),
+            DurabilityMode::Fsync,
+        )?;
+        let (dek, wrapped) =
+            keys.create_and_wrap_dek(&kek, &mut entropy, &[sealed.pack_id], TimestampNs(1))?;
         let (cipher, receipt) = encrypt_pack_bytes(
             sealed.pack_id,
             EncryptedStreamKind::SealedPackChunks,
@@ -58,7 +72,7 @@ impl Fixture {
             sealed.pack_id,
             KeyEpoch(1),
             dek.dek_id(),
-            ContentDigest::sha256(b"wrap"),
+            wrapped.envelope_digest(),
             receipt.plaintext_sha256,
             receipt.plaintext_bytes,
             receipt.ciphertext_sha256,
@@ -79,6 +93,7 @@ impl Fixture {
             cipher_file,
             manifest_file,
             manifest,
+            kek,
         })
     }
 }
@@ -267,5 +282,68 @@ fn even_a_matching_file_digest_cannot_admit_an_unencrypted_blob() -> TestResult 
         .is_err()
     );
     assert_eq!(count_files(&f.destination)?, 0);
+    Ok(())
+}
+
+#[test]
+fn restore_from_mirror_after_source_loss_authenticates_and_preserves_all_pack_bytes() -> TestResult
+{
+    let f = Fixture::new()?;
+    let pin = f.manifest.manifest_digest;
+    let mirror = mirror_sealed_pack(
+        &f.manifest_file,
+        pin,
+        &f.cipher_file,
+        &f.destination,
+        || Ok(()),
+    )?;
+    let file_name = f.manifest.pack_id.file_name();
+    let original = fs::read(f.dir.join("source-store/objects/packs").join(&file_name))?;
+    fs::remove_dir_all(f.dir.join("source-store"))?;
+    fs::remove_file(&f.cipher_file)?;
+    fs::remove_file(&f.manifest_file)?;
+    let root = f.destination.join(mirror.manifest_name);
+    let cipher = f.destination.join(mirror.ciphertext_name);
+    let recovered = f.dir.join("recovered");
+    ensure_secure_dir(&recovered)?;
+    let catalog =
+        KeyEnvelopeCatalog::open_existing(f.dir.join("vault-keys.fskc"), DurabilityMode::Fsync)?;
+    let wrong = KeyEncryptionKey::from_secret_bytes(
+        KeyEpoch(1),
+        f.kek.scope().clone(),
+        SecretBytes::from_slice(&[84; 32])?,
+    )?;
+    assert!(
+        restore_mirrored_pack(&root, pin, &cipher, &recovered, &catalog, &wrong, || Ok(()))
+            .is_err()
+    );
+    assert!(
+        restore_mirrored_pack(
+            &root,
+            ContentDigest::sha256(b"stale"),
+            &cipher,
+            &recovered,
+            &catalog,
+            &f.kek,
+            || Ok(())
+        )
+        .is_err()
+    );
+    assert_eq!(count_files(&recovered)?, 0);
+    let (verified, objects) =
+        restore_mirrored_pack(&root, pin, &cipher, &recovered, &catalog, &f.kek, || Ok(()))?;
+    assert_eq!(objects, 1);
+    assert_eq!(verified.manifest_digest, pin);
+    assert_eq!(fs::read(recovered.join(&file_name))?, original);
+    restore_mirrored_pack(&root, pin, &cipher, &recovered, &catalog, &f.kek, || Ok(()))?;
+    fs::write(recovered.join(&file_name), b"keep conflicting file")?;
+    assert!(
+        restore_mirrored_pack(&root, pin, &cipher, &recovered, &catalog, &f.kek, || Ok(()))
+            .is_err()
+    );
+    assert_eq!(
+        fs::read(recovered.join(&file_name))?,
+        b"keep conflicting file"
+    );
     Ok(())
 }
