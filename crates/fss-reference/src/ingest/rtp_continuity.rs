@@ -123,9 +123,10 @@ use crate::ReplayCx;
 use crate::ingest::file_adapter::default_adapter_identity;
 use crate::ingest::rtpdump::RtpDumpKind;
 use crate::ingest::rtpdump::import::{
-    ImportEnd, RecordDisposition, RecordReport, RtpFileImportReceipt, VerifiedRtpImport,
+    ImportEnd, RecordDisposition, RecordReport, RtpFileImportReceipt, RtpImportError, RtpImportReport,
+    VerifiedRtpImport,
 };
-use crate::ingest::rtpdump::replay::RestartCause;
+use crate::ingest::rtpdump::replay::{ReplayedNal, RestartCause};
 use crate::ingest::source_coverage::{
     SourceCoverageInput, SourceCoverageRecord, build_source_coverage,
 };
@@ -225,6 +226,10 @@ pub struct RtpContinuityScope {
 /// Refusal of a continuity run. A refused run claims nothing.
 #[derive(Debug)]
 pub enum RtpContinuityError {
+    /// Cold inspection refused the source or exceeded its independent read budget.
+    Custody(RtpImportError),
+    /// Source objects exist but capsule or terminal ledger batches are missing.
+    IncompleteImport,
     /// The policy or scope is invalid.
     Policy,
     /// The verified import and its receipt do not describe the same publication.
@@ -246,6 +251,10 @@ pub enum RtpContinuityError {
 impl fmt::Display for RtpContinuityError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Custody(error) => write!(f, "recorded RTP continuity: {error}"),
+            Self::IncompleteImport => {
+                f.write_str("recorded RTP continuity: import ledger incomplete")
+            }
             Self::Policy => f.write_str("recorded RTP continuity: invalid policy or scope"),
             Self::Binding => {
                 f.write_str("recorded RTP continuity: verified import does not match its receipt")
@@ -808,12 +817,13 @@ struct PictureSource {
 /// outputs a picture. A decode error resets the decoder (no picture predicts across it).
 /// Returns the picture and whether any decode was refused before it.
 fn decode_first_picture(
-    import: &VerifiedRtpImport,
+    report: &RtpImportReport,
+    nals: &[ReplayedNal],
     generation: u64,
     policy: &RtpContinuityPolicy,
     cx: &ReplayCx,
 ) -> Result<(Option<DecodedFirst>, bool), RtpContinuityError> {
-    let records = import.report().records();
+    let records = report.records();
     let mut decoder = Decoder::new(policy.decoder).map_err(|_| RtpContinuityError::Policy)?;
     // One entry per completed picture (bounded by the import's NAL limit).
     // Output may be delayed, reordered, or suppressed by a later IDR.
@@ -821,7 +831,7 @@ fn decode_first_picture(
     let mut partial: Option<PictureSource> = None;
     let mut refused = false;
     let mut last_fed = None;
-    for (nal, replayed) in import.report().nals().iter().zip(import.nals()) {
+    for (nal, replayed) in report.nals().iter().zip(nals) {
         let (Some(first_span), Some(last_span)) = (nal.spans.first(), nal.spans.last()) else {
             return Err(RtpContinuityError::Binding);
         };
@@ -1108,12 +1118,33 @@ pub fn drive_rtp_continuity(
     cx: &ReplayCx,
 ) -> Result<RtpContinuityReport, RtpContinuityError> {
     checkpoint(cx, "rtp_continuity:start")?;
+    if import.report() != receipt.report() {
+        return Err(RtpContinuityError::Binding);
+    }
+    judge_recording(
+        import.report(),
+        import.nals(),
+        receipt.slot().as_str(),
+        scope,
+        policy,
+        cx,
+    )
+}
+
+pub(crate) fn judge_recording(
+    report: &RtpImportReport,
+    nals: &[ReplayedNal],
+    storage_handle: &str,
+    scope: &RtpContinuityScope,
+    policy: RtpContinuityPolicy,
+    cx: &ReplayCx,
+) -> Result<RtpContinuityReport, RtpContinuityError> {
+    checkpoint(cx, "rtp_continuity:start")?;
     policy.validate()?;
     if scope.failure_domain.is_empty() || scope.negative_predicate.is_empty() {
         return Err(RtpContinuityError::Policy);
     }
-    let report = import.report();
-    if report != receipt.report() || report.nals().len() != import.nals().len() {
+    if report.nals().len() != nals.len() {
         return Err(RtpContinuityError::Binding);
     }
     let facts = collect_facts(report, &policy)?;
@@ -1124,7 +1155,7 @@ pub fn drive_rtp_continuity(
     let custody = SourceCustody::Retained {
         source_digest: report.input_digest(),
         source_bytes: report.input_bytes() as u64,
-        storage_handle: receipt.slot().as_str().to_owned(),
+        storage_handle: storage_handle.to_owned(),
     };
     let records = report.records();
     let mut generations = Vec::with_capacity(facts.len());
@@ -1155,7 +1186,7 @@ pub fn drive_rtp_continuity(
         )?;
         last_at = last_at.max(interval.latest);
         let (decoded, decode_refused) =
-            decode_first_picture(import, generation.generation, &policy, cx)?;
+            decode_first_picture(report, nals, generation.generation, &policy, cx)?;
         // Faults before the first frame's sequence (or with no sequence anchor) and lost
         // positions between the baseline and the first frame keep the generation from a first
         // frame: the core admits no first frame after a degradation.

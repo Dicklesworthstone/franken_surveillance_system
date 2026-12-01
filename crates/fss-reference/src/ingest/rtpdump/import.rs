@@ -396,6 +396,10 @@ impl std::fmt::Debug for PreparedRtpImport<'_> {
     }
 }
 impl PreparedRtpImport<'_> {
+    pub(super) fn into_replay(self) -> (RtpImportReport, Vec<ReplayedNal>) {
+        (self.report, self.nals)
+    }
+
     /// Root manifest includes original custody chunks, source envelopes, NALs and capsule objects.
     pub fn manifest(&self) -> &ObjectManifest {
         &self.manifest
