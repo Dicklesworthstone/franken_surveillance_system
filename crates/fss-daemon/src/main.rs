@@ -5,6 +5,7 @@
 
 mod alert_cli;
 mod event_holds_cli;
+mod event_review_cli;
 mod notification_cli;
 
 use std::env;
@@ -26,7 +27,7 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() || matches!(args[0].as_str(), "help" | "--help" | "-h") {
-        println!("{}", help_text());
+        println!("{}\n\n{}", help_text(), event_review_cli::HELP);
         return ExitCode::SUCCESS;
     }
     if matches!(args[0].as_str(), "version" | "--version" | "-V") {
@@ -43,6 +44,7 @@ fn main() -> ExitCode {
         "control-history" => control_history_cmd(&args[1..]),
         "notification-outbox" => notification_cli::run(&args[1..]),
         "event-holds" => event_holds_cli::run(&args[1..]),
+        "event-review" => event_review_cli::run(&args[1..]),
         "alert" => alert_cli::run(&args[1..]),
         "calibration-basis" => calibration_basis_cmd(&args[1..]),
         other => {

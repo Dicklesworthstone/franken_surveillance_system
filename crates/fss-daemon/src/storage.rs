@@ -5,6 +5,7 @@
 //!
 //! Semantic plane: `"authority"`.
 
+mod event_review;
 mod events;
 pub(crate) mod forward_requests;
 mod gop;
@@ -66,6 +67,10 @@ use retention::{
 pub use crate::storage_types::{
     MaintenanceTickReport, StorageCommitReceipt, StorageHeadSnapshot, StorageShutdownSummary,
 };
+pub use event_review::{
+    NativeEventReviewError, NativeEventReviewInspection, NativeEventReviewPreview,
+    NativeEventReviewReport,
+};
 pub use notification_authority::NativeNotificationAuthority;
 pub use notification_reconciliation::NativeNotificationReconciliationBasis;
 pub use retention::{EventHoldReleaseEntry, EventHoldReleasePreview, EventHoldReleaseReport};
@@ -75,6 +80,7 @@ pub use retention::{EventHoldReleaseEntry, EventHoldReleasePreview, EventHoldRel
 pub struct StorageEngine {
     root_dir: PathBuf,
     site_id: String,
+    manifest_digest: ContentDigest,
     pack_store: Arc<PackStore>,
     projection: Arc<MvccProjectionStore>,
     combiner: Arc<CommitCombiner<LedgerPackProjectionSink>>,
@@ -107,6 +113,16 @@ pub struct StorageEngine {
 }
 
 impl StorageEngine {
+    /// Open existing native review custody without creating a missing effect journal or
+    /// resuming unrelated footage retirements. The same exclusive native storage owners as
+    /// daemon publication are required; a running daemon therefore refuses this offline tool.
+    pub fn open_for_event_review(
+        manifest: &SiteManifest,
+        root_override: Option<&Path>,
+    ) -> Result<Self, DaemonError> {
+        Self::open_for_native_notification(manifest, root_override)
+    }
+
     /// Opens or initializes v2 storage directories (`objects/`, `ledger/`, `projections/mvcc/`,
     /// and canonical v2 `LAYOUT`) under `root_override` (or `manifest.deployment_root`).
     pub fn open(
@@ -311,6 +327,7 @@ impl StorageEngine {
         let mut engine = Self {
             root_dir,
             site_id: manifest.site_id.clone(),
+            manifest_digest: manifest.digest(),
             pack_store,
             projection,
             combiner,

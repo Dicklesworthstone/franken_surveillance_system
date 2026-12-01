@@ -5,6 +5,35 @@
 **Current change qualification:** each dated section below states its exact verification boundary. Native passes for one component do not qualify other changes, and prior receipts do not qualify new bytes.
 **Release authority:** repository-owned local qualification (`scripts/qualify.sh`) and retained DSR receipts, not hosted CI
 
+## Native incidents have an explicit operator review path — 2026-12-01
+
+`fss-daemon event-review show|preview|commit` now operates on the native daemon's
+canonical event revisions. Operators can investigate, resolve or reject an incident
+with an exact approval and retained, source-labelled rationale. The predecessor's
+observations, models, probability, time, identity, lineage and tamper concerns remain
+unchanged; the new statement is `operator_asserted` and cannot become corroboration.
+The native provenance root and cognition successor publish atomically in one batch.
+Terminal reviewed incidents can subsequently use the existing separately approved
+`event-holds` release workflow. See `docs/NATIVE_EVENT_REVIEW.md` for commands.
+
+Admission verifies complete bounded native lineage and every prior review, and binds
+the approved statement to the canonical head, manifest, contract, principal, deployment
+path, physical publication/effect owners and exact effect-journal prefix. Unresolved
+effects block a new decision. Exact current retries return the original receipt without
+appending and permit unrelated later append-only activity. Prefix ancestry rejects
+same-inode journal rollback; missing/replaced custody, stale/conflicting approvals,
+expired/cancelled authority and restore-fenced mutation refuse. Reviews do not send
+alerts, change effects or release source holds. The offline CLI requires the recorder's
+existing exclusive owners and therefore runs with the daemon stopped.
+
+**Verification boundary:** six real-storage lifecycle/custody regressions, three CLI
+input/scope tests and two durable-journal prefix tests are authored. Two independent
+source audits and pinned formatting passed. The native compilation attempt and its
+single-compiler-thread retry both received SIGKILL in unchanged Asupersync before these
+sources. No new native daemon/reference typecheck or test execution is claimed, and
+FSS-087/FSS-231, hardware and multi-target qualification remain open. Previously
+retained native build receipts do not qualify this new feature.
+
 ## Recorder bursts preserve every source and retention loss — 2026-12-01
 
 The native supervisor now publishes source gaps, health transitions and retention sheds

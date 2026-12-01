@@ -667,6 +667,56 @@ impl DurableEffectJournal {
         Ok(report)
     }
 
+    /// Revalidate bounded read custody without writing or changing any effect state.
+    ///
+    /// Callers that use the absence of outstanding operations as an admission condition must
+    /// keep this exclusive handle alive and repeat this check immediately before publication.
+    /// Replaced files, same-length content swaps, growth and incomplete tails all refuse.
+    pub fn verify_read_head_bounded(&self, maximum: usize) -> Result<(), DurableEffectError> {
+        self.verify_read_prefixes_bounded(&[], maximum)?;
+        Ok(())
+    }
+
+    /// Verify exact historical committed prefixes against this handle's bounded current head.
+    ///
+    /// Later appends are allowed. A same-inode rollback or rewrite is not ancestry, even when
+    /// the replacement history is independently well formed. Prefixes bind both committed byte
+    /// length and chaining root; the empty prefix is checked against canonical journal genesis.
+    /// The complete history is read once, and at most 4096 requested prefixes are retained.
+    pub fn verify_read_prefixes_bounded(
+        &self,
+        prefixes: &[(u64, ContentDigest)],
+        maximum: usize,
+    ) -> Result<bool, DurableEffectError> {
+        if prefixes.len() > 4096 {
+            return Err(DurableEffectError::OverBudget {
+                limit: 4096,
+                actual: prefixes.len(),
+            });
+        }
+        if !self.store_pin_is_current() {
+            return Err(DurableEffectError::InvalidLayout {
+                path: self.path().to_path_buf(),
+            });
+        }
+        let report = self.verified_history_bounded(maximum)?;
+        let mut pending: std::collections::BTreeSet<_> = prefixes.iter().copied().collect();
+        pending.remove(&(0, fss_ledger::recover_bytes(&[])?.last_root()));
+        let mut length = 0_u64;
+        for record in report.records() {
+            length = length
+                .checked_add(record.framed_len())
+                .ok_or(ContractError::InvalidIdentifier)?;
+            pending.remove(&(length, record.root()));
+        }
+        if !self.store_pin_is_current() {
+            return Err(DurableEffectError::InvalidLayout {
+                path: self.path().to_path_buf(),
+            });
+        }
+        Ok(pending.is_empty())
+    }
+
     /// Roots of every committed record of this handle's verified history, in commit order: the
     /// history a sealed journal root must belong to (fss-mnlz1).
     pub(crate) fn committed_roots(&self) -> Result<Vec<ContentDigest>, DurableEffectError> {

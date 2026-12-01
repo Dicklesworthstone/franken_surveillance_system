@@ -1,0 +1,92 @@
+{
+  "format": "engineering-session-handoff",
+  "date": "2026-12-01",
+  "date_timezone": "America/New_York",
+  "mission": "Close consequential native surveillance functionality gaps from the comprehensive plan and Beads, with meaningful direct-main GitHub commits and no pull request.",
+  "basis": {
+    "plan": "COMPREHENSIVE_PLAN_FOR_FRANKEN_SURVEILLANCE_SYSTEM.md",
+    "backlog": ".beads/issues.jsonl",
+    "initial_head": "8568f8f264fadb19018352f33928c5825a5f3b98",
+    "concurrent_main_preserved_through": "0aa41b69042f2aef28c4293b70dff235cb3f15fc",
+    "requirements": ["FSS-091", "FSS-097", "NS-3", "FSS-087", "FSS-231"]
+  },
+  "delivered": [
+    {
+      "commit": "0526f777f63e3c09bb0ae15da75274095d790140",
+      "feature": "Exact measured calibration admission, inlier spatial support, v2 retained policy and audit-only historical v1 replay",
+      "publication": "GitHub connector confirmed direct main update"
+    },
+    {
+      "commit": "837ed72c50a0241ca889cfb7b8b1a1fe4dcf5e30",
+      "feature": "Ordered bounded source/health/shed publication, conservative gap capture envelopes and actual-arrival liveness",
+      "publication": "GitHub connector confirmed direct main update"
+    },
+    {
+      "commit": "this_commit",
+      "feature": "Native event-review show/preview/commit, immutable operator rationale, atomic successor/provenance publication and exact retry custody"
+    }
+  ],
+  "authority": {
+    "repository": "User explicitly authorized direct-main commits. Updates use expected parent SHA and force=false. Concurrent cancellation, calibrated-policy, codec-retention and approved outbox-delivery work is preserved.",
+    "review": "Event-scoped prepare/commit and publication grants; exact manifest universe, principal, contract, current head, physical owners and effect-journal prefix. Offline commands require the recorder's exclusive owners.",
+    "evidence": "Review adds only a non-supporting operator_asserted statement. Original observations, models, probability, timing, lineage, tamper state and source holds remain intact.",
+    "effects": "Review sends no alert, writes no effect history and releases no hold. Outstanding effects block new review. Exact retry verifies append-only journal ancestry and returns the original receipt.",
+    "external_systems": "No live camera, production archive, provider account or notification endpoint was operated."
+  },
+  "validation": {
+    "toolchain": "nightly-2026-08-31; rustc 1.100.0-nightly (908501772 2026-08-30)",
+    "passed": [
+      "14 focused calibration gate, monitor and frontier-handoff tests",
+      "Pinned rustfmt and whitespace checks for the committed Rust changes",
+      "Independent recorder and native-review source audits",
+      "Required new digest-domain and native review CLI declarations recognized"
+    ],
+    "not_established": [
+      "Daemon/reference typecheck and test execution: actual dependency builds and metadata checks, including single-compiler-thread attempts, received SIGKILL inside unchanged Asupersync before the changed sources",
+      "Full twin suite: storage was exhausted before completion",
+      "Hardware, multi-target DSR and release qualification"
+    ],
+    "pending_native_tests": {
+      "recorder_regressions": 3,
+      "review_storage_regressions": 6,
+      "review_cli_tests": 3,
+      "effect_prefix_contract_tests": 2,
+      "retained_monitor_compatibility_tests": 2
+    },
+    "baseline_registry_limits": "Full registry tests still report existing duplicate detector-calibration/native-H3 identities, an older implemented-schema count pin and unrelated existing digest-domain omissions. No checker rule or allowlist was weakened.",
+    "baseline_manifest_limits": "The full layered audit reports pre-existing stale/missing entries and digest mismatches. Changed/new files receive exact incremental entries; the base manifest is not regenerated.",
+    "hosted_checks": "Existing GitHub workflows were queued/pending after the first two direct-main updates. No hosted pass is claimed."
+  },
+  "obligations": [
+    {
+      "state": "pending",
+      "owner": "native qualification host",
+      "work": "Compile the full unmodified dependency closure and execute the focused native tests before upgrading readiness claims."
+    },
+    {
+      "state": "in_progress",
+      "owner": "native retained-source replay",
+      "work": "Connect native query hydration to verified predecessor chunks so retained AVC/HEVC continuation frames can be viewed. Keep exact source identity, deletion/privacy revalidation, bounded work and versioned receipts."
+    },
+    {
+      "state": "pending",
+      "owner": "native geometry integration",
+      "work": "Connect native retained luma and source custody to twin localization preview; existing localization commands still use file-import storage."
+    },
+    {
+      "state": "pending",
+      "owner": "native notification service",
+      "work": "Live background execution and acknowledgement-aware escalation remain beyond the approved offline outbox delivery now on main."
+    }
+  ],
+  "continuations": [
+    "cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --test recorded_twin_localization_contract retained_contract::monitor::",
+    "cargo +nightly-2026-08-31 test --locked --offline -p fss-daemon --test camera_readiness_contract --test sensor_health_contract --test daemon_supervisor_contract",
+    "cargo +nightly-2026-08-31 test --locked --offline -p fss-daemon --lib storage::event_review::tests",
+    "cargo +nightly-2026-08-31 test --locked --offline -p fss-daemon --bin fss-daemon event_review_cli",
+    "cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --test durable_effect_read_head_contract",
+    "scripts/qualify.sh"
+  ],
+  "documentation": ["docs/NATIVE_EVENT_REVIEW.md", "docs/RETAINED_CALIBRATION_MONITOR.md", "IMPLEMENTATION_STATUS.md"],
+  "claims": "Authored tests and source presence do not close the broad requirements or transfer prior qualification to these new bytes."
+}

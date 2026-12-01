@@ -63,6 +63,12 @@ operator-assertion-only:preserve-source-model-probability-kind-time-tamper:\
 no-support-no-urgent-exception-no-effects:outstanding-effects-block-new-review";
 const ABSTENTION: &str = "Operator lifecycle review; no sensor corroboration, intent classification or external effect is authorized.";
 
+/// Semantic policy identity used by both reference and native review provenance readers.
+#[must_use]
+pub fn review_policy_digest() -> ContentDigest {
+    ContentDigest::sha256(POLICY)
+}
+
 /// Restricted operator outcomes. Presence/identity and delivered-alert claims are not options.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ReviewDisposition {
@@ -150,6 +156,32 @@ pub struct ReviewRecord {
     previous_anchor: LedgerAnchor,
 }
 impl ReviewRecord {
+    /// Construct a bounded statement for a caller-verified predecessor.
+    ///
+    /// This pure constructor grants no authority and performs no storage I/O. Native and
+    /// reference publishers must independently verify the predecessor's retained publication.
+    pub fn new(
+        request: ReviewRequest,
+        principal: String,
+        site: String,
+        previous_event_root: ContentDigest,
+        previous_anchor: LedgerAnchor,
+    ) -> Result<Self, ReviewError> {
+        let record = Self {
+            request,
+            principal,
+            site,
+            previous_event_root,
+            previous_anchor,
+        };
+        Self::from_bytes(&record.to_bytes(), record.digest())
+    }
+
+    /// Immutable provenance closure, independent of the publisher's storage representation.
+    pub fn provenance_manifest(&self) -> Result<ObjectManifest, ReviewError> {
+        self.manifest()
+    }
+
     /// Exact reviewed request.
     #[must_use]
     pub fn request(&self) -> &ReviewRequest {
@@ -561,6 +593,26 @@ pub(crate) fn read_current_event_metadata(
     }
     let revisions = history(deployment, event, cx)?;
     current_revision(deployment, event, &revisions, cx)
+}
+
+/// Derive the shared assertion-only successor from a complete verified event lineage.
+///
+/// This is a pure semantic boundary, not publication or review authority. The caller must
+/// verify storage custody, capabilities and the original publishing anchor before committing.
+/// Native publishers use it to preserve exactly the same evidence and core transition rules.
+pub fn derive_review_successor(
+    record: ReviewRecord,
+    chain: &[EventHypothesis],
+) -> Result<ReviewPreview, ReviewError> {
+    let record = ReviewRecord::from_bytes(&record.to_bytes(), record.digest())?;
+    EventHypothesis::verify_chain(chain)?;
+    let prior = chain.last().ok_or(ReviewError::CustodyMismatch)?;
+    if prior.event_id != record.request.event_id
+        || prior.revision_digest() != record.request.expected_revision
+    {
+        return Err(ReviewError::StaleRevision);
+    }
+    derive(record, chain)
 }
 
 fn derive(record: ReviewRecord, chain: &[EventHypothesis]) -> Result<ReviewPreview, ReviewError> {
