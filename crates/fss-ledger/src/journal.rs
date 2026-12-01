@@ -86,6 +86,115 @@ impl Journal {
         Self::open_inner(path, tail_policy, true)
     }
 
+    /// Opens only an existing regular file, exclusively locks its physical identity, and
+    /// returns the completely verified history under a strict read bound.
+    ///
+    /// Unlike a deployment initializer this never creates missing custody, repairs a tail,
+    /// or follows an admitted symlink. The opened descriptor must match the regular file
+    /// inspected before the open and the path inspected after locking. Platforms without
+    /// physical file identity refuse this pinned operation. Reads consume at most
+    /// `maximum_bytes + 1`, including growth racing metadata; oversize history is refused.
+    /// The returned report was recovered through the same descriptor the writer retains.
+    pub fn open_existing_exclusive_bounded(
+        path: impl AsRef<Path>,
+        maximum_bytes: usize,
+    ) -> Result<(Self, RecoveryReport), JournalError> {
+        let path = path.as_ref().to_path_buf();
+        let maximum = u64::try_from(maximum_bytes).map_err(|_| JournalError::LengthOverflow)?;
+        let ceiling = maximum.checked_add(1).ok_or(JournalError::LengthOverflow)?;
+        let metadata = std::fs::symlink_metadata(&path)?;
+        if !metadata.file_type().is_file() || metadata.file_type().is_symlink() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "existing pinned journal must be a regular non-symlink file",
+            )
+            .into());
+        }
+        if metadata.len() > maximum {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "existing journal exceeds its complete-history read budget",
+            )
+            .into());
+        }
+        let expected_pin =
+            crate::store_pin::store_pin_of(crate::store_pin::STORE_ROLE_EFFECT_JOURNAL, &metadata)
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "existing pinned journal has no physical file identity",
+                    )
+                })?;
+        let mut file = OpenOptions::new().read(true).write(true).open(&path)?;
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "existing journal already has an exclusive owner",
+                )
+                .into());
+            }
+            Err(TryLockError::Error(error)) => return Err(error.into()),
+        }
+        let opened = file.metadata()?;
+        let current = std::fs::symlink_metadata(&path)?;
+        for identity in [&opened, &current] {
+            if !identity.file_type().is_file()
+                || identity.file_type().is_symlink()
+                || crate::store_pin::store_pin_of(
+                    crate::store_pin::STORE_ROLE_EFFECT_JOURNAL,
+                    identity,
+                ) != Some(expected_pin)
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "existing journal identity changed during open",
+                )
+                .into());
+            }
+            if identity.len() > maximum {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "existing journal exceeds its complete-history read budget",
+                )
+                .into());
+            }
+        }
+        let mut bytes = Vec::with_capacity(
+            usize::try_from(opened.len()).map_err(|_| JournalError::LengthOverflow)?,
+        );
+        (&mut file).take(ceiling).read_to_end(&mut bytes)?;
+        if bytes.len() > maximum_bytes {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "existing journal grew beyond its complete-history read budget",
+            )
+            .into());
+        }
+        let recovery = recover_bytes(&bytes)?;
+        if let Some(offset) = recovery.incomplete_tail {
+            return Err(JournalError::IncompleteTail { offset });
+        }
+        let next_sequence = recovery.records.last().map_or(Ok(1_u64), |record| {
+            record
+                .sequence
+                .checked_add(1)
+                .ok_or(JournalError::SequenceExhausted)
+        })?;
+        file.seek(SeekFrom::Start(recovery.committed_len))?;
+        let journal = Self {
+            path,
+            file,
+            next_sequence,
+            last_root: recovery.last_root.bytes(),
+            committed_len: recovery.committed_len,
+            pending: None,
+            fail_after: None,
+        };
+        Ok((journal, recovery))
+    }
+
     fn open_inner(
         path: impl AsRef<Path>,
         tail_policy: IncompleteTailPolicy,

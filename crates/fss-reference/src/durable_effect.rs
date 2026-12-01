@@ -401,6 +401,20 @@ impl DurableEffectJournal {
         Self::from_verified_journal(journal, report)
     }
 
+    /// Opens an existing exclusive effect owner with a strict complete-history read bound.
+    ///
+    /// This path is for dispatch and custody inspection, not deployment initialization.
+    /// It never creates a missing journal, follows an admitted symlink, repairs a tail, or
+    /// re-reads verified bytes through another descriptor. The locked regular file's physical
+    /// identity is checked before replay, including replacement racing the initial path check.
+    pub fn open_existing_exclusive_bounded(
+        path: impl AsRef<Path>,
+        maximum_bytes: usize,
+    ) -> Result<Self, DurableEffectError> {
+        let (journal, report) = Journal::open_existing_exclusive_bounded(path, maximum_bytes)?;
+        Self::from_verified_journal(journal, report)
+    }
+
     fn from_verified_journal(
         journal: Journal,
         report: RecoveryReport,

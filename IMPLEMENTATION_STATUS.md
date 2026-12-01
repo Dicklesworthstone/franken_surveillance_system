@@ -5,6 +5,25 @@
 **Current change qualification:** each dated section below states its exact verification boundary. Native passes for one component do not qualify other changes, and prior receipts do not qualify new bytes.
 **Release authority:** repository-owned local qualification (`scripts/qualify.sh`) and retained DSR receipts, not hosted CI
 
+## Existing effect custody cannot be silently initialized — 2026-12-01
+
+A new existing-only exclusive journal opener verifies and replays the exact locked
+regular file within an explicit byte ceiling. It refuses missing paths, symlinks,
+physical identity changes, incomplete tails, competing owners and oversized history.
+The returned recovery report comes from the writer's same descriptor, avoiding a
+second unbounded read or a path replacement between verification and replay.
+The durable effect layer exposes this opener for native dispatch without changing
+ordinary deployment initialization.
+
+**Verification boundary:** all three real native `existing_journal_contract` tests
+passed on the pinned toolchain with test debug information disabled. They exercise
+missing-file refusal without creation, exact size bounds, hard-link alias ownership,
+append/reopen, and symlink/incomplete-tail refusal without modifying source bytes.
+The durable effect wrapper passed source/API review; its broader dependency build
+has not completed. All 22 `exact_head_receipt_contract` tests also passed, including
+the complete canonical-history proof below. These component results do not qualify
+the native daemon alert integration or the complete release matrix.
+
 ## Native alert admission can prove complete canonical history — 2026-12-01
 
 The epoch ledger and publication combiner now expose a bounded genesis-to-current-head
@@ -21,11 +40,12 @@ Three real-ledger regressions cover 257-batch traversal, exact and exhausted bud
 reopen, a pruned prefix despite a valid checkpoint, and an indeterminate append.
 The projection publication-poison regression also covers this API.
 
-**Verification boundary:** source/API review and pinned formatting passed. Native
-execution of these new regressions is pending; the broader daemon check timed out
-in an unchanged dependency. This is the bounded evidence prerequisite for native
-FSS-085/FSS-086 dispatch, and does not itself authorize a notification or qualify
-the full alert delivery requirement.
+**Verification boundary:** all 22 real native `exact_head_receipt_contract` tests
+passed on the pinned toolchain, including the three new complete-history regressions;
+source/API review and pinned formatting also passed. The projection publication-poison
+extension remains source-reviewed without native execution. This is the bounded
+evidence prerequisite for native FSS-085/FSS-086 dispatch, and does not itself authorize
+a notification or qualify the full alert delivery requirement.
 
 ## Terminal incident footage holds have an explicit native release path — 2026-11-30
 
