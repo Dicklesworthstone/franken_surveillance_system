@@ -1,14 +1,16 @@
 #![forbid(unsafe_code)]
 //! Rebuildable media retention, durable pins, and canonical retirement before pack reclaim.
 
+mod decode_closure;
 mod event_release;
 mod recovery;
 #[cfg(test)]
 mod tests;
 
+use decode_closure::DECODE_DEPENDENCY_BLOCKER;
+pub use event_release::{EventHoldReleaseEntry, EventHoldReleasePreview, EventHoldReleaseReport};
 use recovery::{PENDING_RETIREMENT_BLOCKER, RETENTION_INTENT_PREFIX, UNPROVEN_RETIREMENT_BLOCKER};
 pub(super) use recovery::{RetentionIntent, recover_retention_intents};
-pub use event_release::{EventHoldReleaseEntry, EventHoldReleasePreview, EventHoldReleaseReport};
 
 use std::collections::BTreeSet;
 
@@ -566,6 +568,7 @@ impl StorageEngine {
             )
             .into());
         }
+        self.expand_event_decode_sources(&mut targets, &budget)?;
         Ok(targets)
     }
 
@@ -583,7 +586,11 @@ impl StorageEngine {
         let mut by_digest: BTreeMap<ContentDigest, Vec<String>> = BTreeMap::new();
         for (id, root) in &self.candidate_roots {
             if let Some(candidate) = self.candidates.get_mut(id) {
-                candidate.held_by.clear();
+                // A maintenance plan's transient codec pins remain effective through
+                // its publication fence. The next pass clears and rebuilds them.
+                candidate
+                    .held_by
+                    .retain(|pin| pin == DECODE_DEPENDENCY_BLOCKER);
                 candidate.active_event_ids.clear();
                 candidate.active_obligation_ids = repair
                     .obligations_for(&self.pack_store, [root.media_digest, root.metadata_digest])?;
@@ -725,6 +732,9 @@ impl StorageEngine {
     /// Storage open or the maintenance/forwarding gate keeps the owned writers quiescent.
     /// Bytes awaiting a later hold release remain in protected capacity accounting.
     pub(super) fn resume_pending_retention_deletions(&mut self) -> Result<(), DaemonError> {
+        if self.pending_deletions.is_empty() {
+            return Ok(());
+        }
         let repair = self.repair_protection()?;
         let snapshot = self.projection.snapshot_latest();
         let held: BTreeSet<_> = snapshot
@@ -742,8 +752,17 @@ impl StorageEngine {
             .values()
             .map(|intent| intent.source)
             .collect();
+        let decode_budget = PackReadBudget::new(MAX_EVENT_SOURCE_READ_BYTES);
+        let mut decode_scan = decode_closure::ClosureScan::new(self, &decode_budget)?;
         let mut completed = BTreeSet::new();
-        for root in &self.pending_deletions {
+        let mut pending: Vec<_> = self.pending_deletions.iter().collect();
+        pending.sort_by_key(|root| {
+            root.root_id
+                .rsplit_once(':')
+                .and_then(|(_, ordinal)| ordinal.parse::<u64>().ok())
+                .unwrap_or(0)
+        });
+        for root in pending.into_iter().rev() {
             // A source's grouped intent may be blocked by another root's metadata hold
             // or reference. Per-root legacy cleanup must not bypass that broader closure.
             if exact_sources.contains(&root.media_digest) {
@@ -759,6 +778,7 @@ impl StorageEngine {
                 let _ = self
                     .pack_store
                     .resume_root_object_deletion(&root.root_id, root.media_digest)?;
+                decode_scan.retire_roots(std::iter::once(root.root_id.as_str()));
                 completed.insert(root.root_id.clone());
                 continue;
             }
@@ -775,6 +795,10 @@ impl StorageEngine {
             {
                 continue;
             }
+            let removing = BTreeSet::from([root.root_id.clone()]);
+            if !decode_scan.eviction_blockers(self, &removing)?.is_empty() {
+                continue;
+            }
             let _ = self
                 .pack_store
                 .resume_root_object_deletion(&root.root_id, root.media_digest)?;
@@ -783,6 +807,7 @@ impl StorageEngine {
                 .object_tombstone(&root.media_digest)?
                 .is_some()
             {
+                decode_scan.retire_roots(std::iter::once(root.root_id.as_str()));
                 completed.insert(root.root_id.clone());
             }
         }

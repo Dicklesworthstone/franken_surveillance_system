@@ -32,6 +32,12 @@ pub(super) struct GopBuffer {
     payload_bytes: usize,
 }
 
+impl GopBuffer {
+    pub(super) fn first_frame(&self) -> Option<&CameraFrame> {
+        self.frames.first().map(Arc::as_ref)
+    }
+}
+
 pub(super) struct PendingGopPublication {
     root: VirtualRootRecord,
     object_id: ObjectId,
@@ -137,10 +143,18 @@ impl StorageEngine {
         }
         let frame_limit = gop_frames.clamp(1, fss_pack::MAX_MEDIA_CHUNK_FRAMES);
         // Seal the existing group before accepting a frame that would exceed either
-        // the acquisition memory budget or the pack's encoded object ceiling.
+        // the acquisition memory budget or the pack's encoded object ceiling. Start
+        // native inter-frame keyframes in a new chunk so dependency chains have regular
+        // boundaries. Retention verifies actual IDR/config syntax, not this hint.
         if let Some(buf) = self.gop_buffers.get(&sensor_id)
             && let Some(first) = buf.frames.first()
             && (buf.frames.len() >= frame_limit
+                || (frame.is_keyframe
+                    && adapter != CameraAdapterKind::Synthetic
+                    && matches!(
+                        frame.codec,
+                        fss_pack::MediaCodec::H264 | fss_pack::MediaCodec::H265
+                    ))
                 || first.stream_generation != frame.stream_generation
                 || first.stream_id != frame.stream_id
                 || first.codec != frame.codec

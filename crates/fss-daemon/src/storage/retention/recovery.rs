@@ -423,6 +423,11 @@ impl StorageEngine {
                 "retention commit outcome is indeterminate; reopen storage and replay canonical history before further retention".to_owned(),
             ).into());
         }
+        if self.retention_intents.is_empty() {
+            return Ok(());
+        }
+        let decode_budget = PackReadBudget::new(MAX_EVENT_SOURCE_READ_BYTES);
+        let mut decode_scan = super::decode_closure::ClosureScan::new(self, &decode_budget)?;
         let repair = self.repair_protection()?;
         let snapshot = self.projection.snapshot_latest();
         let held: BTreeSet<_> = snapshot
@@ -431,7 +436,17 @@ impl StorageEngine {
             .map(|hold| hold.target_digest)
             .collect();
         let mut completed = Vec::new();
-        for (digest, intent) in &self.retention_intents {
+        // Retire descendants before their decode predecessors. A shared bounded
+        // scanner removes completed roots from its index as this pass advances.
+        let mut intents: Vec<_> = self.retention_intents.iter().collect();
+        intents.sort_by_key(|(_, intent)| {
+            intent
+                .root_ids()
+                .filter_map(|id| id.rsplit_once(':')?.1.parse::<u64>().ok())
+                .max()
+                .unwrap_or(0)
+        });
+        for (digest, intent) in intents.into_iter().rev() {
             for root in &intent.roots {
                 let entry = self
                     .pack_store
@@ -455,6 +470,7 @@ impl StorageEngine {
                     self.pack_store
                         .resume_root_object_deletion(&root.record.root_id, intent.source)?;
                 }
+                decode_scan.retire_roots(intent.root_ids());
                 completed.push(*digest);
                 continue;
             }
@@ -519,7 +535,12 @@ impl StorageEngine {
             if intent.has_surviving_reference(&self.pack_store)? {
                 continue;
             }
+            let removing = intent.root_ids().map(str::to_owned).collect();
+            if !decode_scan.eviction_blockers(self, &removing)?.is_empty() {
+                continue;
+            }
             let _ = prepared.commit(None)?;
+            decode_scan.retire_roots(intent.root_ids());
             completed.push(*digest);
         }
         for digest in completed {

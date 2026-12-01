@@ -930,6 +930,7 @@ impl StorageEngine {
         self.last_scrub_status = scrub_status.clone();
 
         self.synchronize_retired_roots()?;
+        self.clear_decode_dependency_pins();
         self.refresh_retention_pins()?;
         self.resume_committed_retention_intents()?;
         self.resume_pending_retention_deletions()?;
@@ -951,6 +952,8 @@ impl StorageEngine {
                 now_ns,
             )?;
         }
+
+        outcome = self.replan_with_decode_dependencies(outcome, now_ns)?;
 
         let (mut evicted_imports, mut bytes_reclaimed, mut packs_compacted) = (0_u64, 0_u64, 0_u64);
         match outcome {
@@ -1111,6 +1114,17 @@ impl StorageEngine {
         // while publication is fenced; this path only reads the catalog.
         self.refresh_retention_pins()?;
         self.refresh_catalog_reference_pins()?;
+        let removing = batch
+            .tombstones
+            .iter()
+            .map(|tomb| tomb.import_id.clone())
+            .collect();
+        if !self.decode_eviction_blockers(&removing)?.is_empty() {
+            return Err(fss_pack::PackError::RetentionPolicyViolation {
+                detail: "eviction would remove a surviving media decode dependency".to_owned(),
+            }
+            .into());
+        }
         if batch.tombstones.iter().any(|tomb| {
             self.candidates
                 .get(&tomb.import_id)

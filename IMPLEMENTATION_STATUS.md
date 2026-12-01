@@ -5,6 +5,30 @@
 **Current change qualification:** each dated section below states its exact verification boundary. Native passes for one component do not qualify other changes, and prior receipts do not qualify new bytes.
 **Release authority:** repository-owned local qualification (`scripts/qualify.sh`) and retained DSR receipts, not hosted CI
 
+## Native event holds and retention preserve codec predecessors — 2026-12-01
+
+Event evidence holds now include verified AVC/HEVC predecessor chunks back to a
+configured IDR boundary. Retention protects the source dependencies of surviving
+chunks and buffered P/B frames, and rechecks them at the irreversible preparation
+fence and interrupted-retirement recovery. Whole expired groups remain reclaimable.
+Capacity-authorized selections can expand through an unheld dependent group; age-only
+expiry never expands into younger footage. New native keyframes start fresh chunks
+while existing frame/byte limits still apply. No retained storage format changes.
+
+Verification uses exact sensor, stream, generation, codec and adapter identity,
+metadata and source digests, sequences and bounded reset syntax. Sanitized-name
+collisions and unrelated keyframes cannot discharge a surviving source dependency.
+Missing, discontinuous, corrupt or over-budget chains refuse the affected operation.
+Lazy scanning shares cumulative 256-chunk/256-MiB bounds within each proof stage.
+See `docs/NATIVE_MEDIA_DECODE_RETENTION.md` for reclamation rules and stage limits.
+
+**Verification boundary:** ten real-codec/retention regression functions are authored,
+independently reviewed and pinned-format checked. Native execution and production
+typechecking remain blocked by the unchanged Asupersync SIGKILL described below.
+H3/query cross-chunk prediction assembly is not implemented by source preservation;
+hardware, native runtime and release qualification remain open. No broad retention
+or codec bead is closed on the basis of these unexecuted tests.
+
 ## Native unsent alerts can be cancelled with retained proof — 2026-12-01
 
 `fss-daemon alert cancel-preview|cancel` now settles an unsent `Prepared` operation
