@@ -4278,7 +4278,7 @@
     },
     {
       "authority": "exact retained event and durable session intent",
-      "compatibilityRule": "AOP-005 selector `target=evidence-hydration`. Closed H0/H1 selector: existing session, generation, event revision, full current authority/effect anchor and per-request token ceiling. H1 requires the native descriptor digest; continuation is the complete issued native cursor. Stored query/hydration grants and privacy are intersected by the sole session owner; transport fields cannot grant source-media or effect authority.",
+      "compatibilityRule": "AOP-005 selector `target=evidence-hydration`. Closed H0/H1 selector: existing session, generation, event revision, full current authority/effect anchor and per-request token ceiling. H1 requires the native descriptor digest; continuation is the complete issued native cursor. A separate explicit native_event=true H2 selector requires the exact current event revision and full anchor, forbids import/session/descriptor/continuation, and uses existing launcher H2 grants without creating session authority. Stored query/hydration grants and privacy are intersected by the sole session owner; transport fields cannot grant source-media or effect authority.",
       "file": "schemas/agent_event_hydration_query.v1.json",
       "id": "SCHEMA-AGENT-EVENT-HYDRATION-QUERY-001",
       "schema": "fss.agent_event_hydration_query.v1"
@@ -4317,6 +4317,13 @@
       "file": "schemas/agent_handoff_capsule.v1.json",
       "id": "SCHEMA-AGENT-HANDOFF-001",
       "schema": "fss.agent_handoff_capsule.v1"
+    },
+    {
+      "authority": "verified native analytic explanation, no effect authority",
+      "compatibilityRule": "Native event H2 binds the current event revision separately from its producing live decision, exact observation pair, topology/geometry, contextual estimator receipts, historical calibration count tables, replayed fusion clusters/exclusions/reasons/margins/counterfactuals and current privacy. Metadata-only source hashes do not certify current raw custody. Explicit native-event mode requires H2 launcher/operator grants and exact current event/revision/anchor, forbidding import/session/descriptor substitution; the existing session-descriptor path and legacy file v1 payload remain unchanged. A complete bounded response or explicit refusal is required.",
+      "file": "CLI output",
+      "id": "SCHEMA-AGENT-HYDRATION-H2-002",
+      "schema": "fss.agent_hydration_h2.v2"
     },
     {
       "authority": "investigation cognition",
@@ -5031,6 +5038,13 @@
       "file": "schemas/model_package_manifest.v1.json",
       "id": "SCHEMA-MODEL-PACKAGE-001",
       "schema": "fss.model_package_manifest.v1"
+    },
+    {
+      "authority": "source-bound unactivated native camera-pose preview",
+      "compatibilityRule": "Owner: fss-cli::fss-file::localize::native. Exact import and zero-based frame selection through the immutable source reader; original root/source/predictor/decode/luma/exposure/privacy identities, authority anchor, complete pinned twin/scene/atlas/descriptor and declared pinhole/raw interpretation, geometry options and owner-local handles, extraction/matching scope, candidates or stable abstention, work and final read usage, and canonical candidate receipt digest. At most 512 KiB. Current source/deletion/privacy revalidation precedes export; every requested output is preflighted as an absent distinct external destination and created privately without overwrite. Reports no deployment mutation, calibration activation or coverage certification. No mutable deployment, retained package, effect or new source authority.",
+      "file": "CLI output",
+      "id": "SCHEMA-NATIVE-TWIN-LOCALIZATION-REPORT-001",
+      "schema": "fss.native_twin_localization_report.v1"
     },
     {
       "authority": "cli report",

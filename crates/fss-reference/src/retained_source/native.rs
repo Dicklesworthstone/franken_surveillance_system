@@ -6,12 +6,14 @@
 mod authority;
 mod decode;
 mod event;
+mod h2;
 pub mod localization;
 mod prediction;
 mod privacy;
 
 pub use decode::NativeMaskedFrame;
 pub use event::{NativeEventSource, event_sources, select_event_frames};
+pub use h2::{NativeEventExplanation, NativeExplanationPrivacyBinding, event_explanation};
 pub use localization::{
     NativeLocalization, NativeLumaDecodeLimits, NativeLumaProvenance, localize_native_frame,
 };

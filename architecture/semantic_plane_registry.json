@@ -126,7 +126,11 @@
     "crates/fss-reference/src/agent_orient/types.rs",
     "crates/fss-cli/src/orient_cmd/explain_exec.rs",
     "crates/fss-daemon/src/storage/live_evidence.rs",
-    "crates/fss-reference/src/retained_source/native/privacy.rs"
+    "crates/fss-reference/src/retained_source/native/privacy.rs",
+    "crates/fss-reference/src/retained_source/native/h2.rs",
+    "crates/fss-reference/src/retained_source/native/h2/history.rs",
+    "crates/fss-reference/src/ingest/live_corroborate/proof/verify.rs",
+    "crates/fss-reference/src/retained_source/native.rs"
   ],
   "module_declarations": {
     "crates/fss-cli/src/agent_json.rs": "support",
@@ -749,6 +753,10 @@
     "crates/fss-cli/src/query_cmd/hydration/descriptor/tests.rs": "support",
     "crates/fss-cli/src/query_cmd/hydration/envelope.rs": "support",
     "crates/fss-cli/src/query_cmd/hydration/h2.rs": "cognition",
+    "crates/fss-cli/src/query_cmd/hydration/h2_native.rs": "cognition",
+    "crates/fss-cli/src/query_cmd/hydration/h2_native/evidence.rs": "cognition",
+    "crates/fss-cli/src/query_cmd/hydration/h2_native/fusion.rs": "cognition",
+    "crates/fss-cli/src/query_cmd/hydration/h2_native/render.rs": "cognition",
     "crates/fss-cli/src/query_cmd/hydration/h2_provenance.rs": "cognition",
     "crates/fss-cli/src/query_cmd/hydration/h3.rs": "cognition",
     "crates/fss-cli/src/query_cmd/hydration/h3_media.rs": "cognition",
@@ -756,6 +764,8 @@
     "crates/fss-cli/src/query_cmd/hydration/mod.rs": "cognition",
     "crates/fss-cli/src/query_cmd/hydration/native_tests.rs": "support",
     "crates/fss-cli/src/query_cmd/hydration/native_tests/event_tests.rs": "support",
+    "crates/fss-cli/src/query_cmd/hydration/native_tests/h2.rs": "support",
+    "crates/fss-cli/src/query_cmd/hydration/native_tests/h2/transport.rs": "support",
     "crates/fss-cli/src/query_cmd/hydration/native_tests/prediction.rs": "support",
     "crates/fss-cli/src/query_cmd/hydration/native_tests/prediction/cross_chunk.rs": "support",
     "crates/fss-cli/src/query_cmd/hydration/native_tests/prediction/cross_chunk/chroma.rs": "support",
@@ -2051,6 +2061,10 @@
     "crates/fss-reference/src/retained_source/native/event.rs": "authority",
     "crates/fss-reference/src/retained_source/native/event/selection.rs": "cognition",
     "crates/fss-reference/src/retained_source/native/event/selection/tests.rs": "support",
+    "crates/fss-reference/src/retained_source/native/h2.rs": "cognition",
+    "crates/fss-reference/src/retained_source/native/h2/history.rs": "cognition",
+    "crates/fss-reference/src/retained_source/native/h2/history/tests.rs": "support",
+    "crates/fss-reference/src/retained_source/native/h2/tests.rs": "support",
     "crates/fss-reference/src/retained_source/native/localization.rs": "cognition",
     "crates/fss-reference/src/retained_source/native/localization/receipt.rs": "cognition",
     "crates/fss-reference/src/retained_source/native/prediction.rs": "authority",
@@ -3463,6 +3477,21 @@
       "file": "crates/fss-reference/src/retained_source/native/privacy.rs",
       "plane": "authority",
       "description": "Exact current mask binding and original daemon model/cascade frame lineage, with all referenced deletion identities."
+    },
+    "NativeEventExplanation": {
+      "file": "crates/fss-reference/src/retained_source/native/h2.rs",
+      "plane": "cognition",
+      "description": "Current native event authority joined to the exact original live fusion proof under current privacy and deletion checks; metadata custody grants no raw source or effect authority."
+    },
+    "NativeExplanationPrivacyBinding": {
+      "file": "crates/fss-reference/src/retained_source/native/h2.rs",
+      "plane": "cognition",
+      "description": "Derived binding to current native privacy for a verified live explanation; a policy digest is not a capability or activation grant."
+    },
+    "H2NativeExplanation": {
+      "file": "crates/fss-cli/src/query_cmd/hydration/h2_native.rs",
+      "plane": "cognition",
+      "description": "Bounded complete native H2 analytic response separating the current event lifecycle from the historical producing fusion decision."
     }
   }
 }

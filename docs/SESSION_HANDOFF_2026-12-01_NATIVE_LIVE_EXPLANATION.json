@@ -1,0 +1,125 @@
+{
+  "format": "engineering-session-handoff",
+  "date": "2026-12-01",
+  "date_timezone": "America/New_York",
+  "mission": "Retain replayable native live-incident evidence and expose complete historical explanations through bounded read-only CLI/MCP H2. Publish meaningful commits directly to main through GitHub; no pull requests.",
+  "basis": {
+    "plan": "COMPREHENSIVE_PLAN_FOR_FRANKEN_SURVEILLANCE_SYSTEM.md",
+    "backlog": ".beads/issues.jsonl",
+    "upstream_preserved_through": "fe5c9a0d03a8d8876d17bc856bc62a3df4aebaf0",
+    "requirements": [
+      "FSS-097",
+      "FSS-210",
+      "INV-086",
+      "GOAL-004"
+    ],
+    "related_beads": [
+      "fss-x4a.16.9",
+      "fss-808pm",
+      "fss-x4a.30.3.28",
+      "fss-x4a.31.3.9",
+      "fss-x4a.31.4.1"
+    ]
+  },
+  "delivered": [
+    {
+      "commit": "1a8ae309ec68193793f6cb991ca984847199f1b2",
+      "feature": "Acyclic retained live-decision metadata, exact historical calibration/fusion replay and bounded daemon publication with current privacy/deletion admission.",
+      "publication": "GitHub connector confirmed direct main update."
+    },
+    {
+      "commit": "this_commit",
+      "feature": "Exact native event/producer/history/current-privacy admission, complete native H2 projection, explicit exact-anchor CLI/MCP mode, fault regressions and operator guide."
+    }
+  ],
+  "authority": {
+    "repository": "Explicit user authorization for direct main commits; expected parent SHA and force=false preserve concurrent history.",
+    "publication": "Prepared proof owner binds exact events and current privacy before root-last event publication. Generic event publication refuses the live explanation marker.",
+    "read": "H2 capability admission precedes storage reads; one immutable owner covers exact current native authority, producer history, proof closure, privacy/deletion and final revalidation.",
+    "effects": "Derived metadata only: no event mutation, alert, source hold, unmasked media or calibration activation.",
+    "external_systems": "No live camera, archive endpoint, provider account or notification recipient was operated."
+  },
+  "design_decisions": [
+    "Retain actual prior-window matched observations and historical count tables; digest labels alone cannot replay evidence.",
+    "Bind event ID/numeric revision/predecessor in an acyclic proof, then bind that proof in a non-supporting derived event edge.",
+    "Verify the exact producing revision while preserving current operator lifecycle state separately.",
+    "Use explicit native-event H2 with exact anchor/revision and launcher grants; never fabricate legacy H0 sessions or descriptors.",
+    "Refuse missing, corrupt, deleted or privacy-invalid declared native proof; do not fall back to an empty legacy answer."
+  ],
+  "validation": {
+    "toolchain": "nightly-2026-08-31; Rust 2024",
+    "passed": [
+      "47 fss-fusion library tests on the unchanged locked dependency graph.",
+      "24 native/legacy JSON Schema admission cases and seven existing schema keyword tests.",
+      "Actual robot-document generation and freshness check in the restored integration checkout.",
+      "Pinned rustfmt parsing of the source in the integration checkout; not a final committed-tree formatting claim.",
+      "Independent producer, daemon, native-reader, fixture-API, transport and cancellation source reviews."
+    ],
+    "native_build": {
+      "command": "cargo +nightly-2026-08-31 check --locked --offline -p fss-cli --lib -j1",
+      "flags": "RUSTFLAGS=-Zthreads=1; debug=0; incremental=0; private Cargo cache; unchanged Cargo.lock",
+      "dependency_integrity": "All 177 locked registry archives and corresponding index checksums verified; no source replacement or modified dependency used.",
+      "result": "Execution host disconnected during dependency compilation; no exit status or diagnostics from the changed native crates were returned."
+    },
+    "new_focused_rust_regressions": {
+      "producer": 11,
+      "shared_privacy": 6,
+      "daemon_storage": 7,
+      "supervisor": 2,
+      "native_reader_and_history": 11,
+      "cli_mcp_integration": 12
+    },
+    "not_established": [
+      "Execution of the 49 new Rust regressions",
+      "Completed native typechecking",
+      "Final-tree formatting pass (formatting-only host changes were lost)",
+      "Native hardware, cross-target DSR and full release qualification"
+    ],
+    "registry_baseline": "Four pre-existing duplicate digest names and unrelated module/plane findings remain. The reviewed proof verifier and native facade are explicit boundaries; no type was relabeled and no audit gate was weakened."
+  },
+  "obligations": [
+    {
+      "state": "pending",
+      "owner": "native evidence authority integration",
+      "work": "Integrate the reference deletion-plan owner before permitting live-proof publication in deployments with historical reference deletion authority; retain the explicit conservative barrier meanwhile."
+    },
+    {
+      "state": "pending qualification",
+      "owner": "native qualification host",
+      "work": "Compile the unchanged complete dependency closure and execute all 49 new regressions against the committed bytes before upgrading readiness claims."
+    },
+    {
+      "state": "open broader scope",
+      "owner": "calibrated fusion",
+      "work": "Continue empirical calibration, optional-stopping, adaptive-shadow and field-quality acceptance in fss-x4a.16.9 and fss-808pm. Historical count-table replay does not close them."
+    }
+  ],
+  "unknowns": [
+    "No claim of present raw-GOP custody; existing source-retention/H3 admission owns that check.",
+    "No global physical identity, empirical calibration quality, current calibration activation or original individual clock-sample replay is certified.",
+    "A current privacy policy or deletion can legitimately make a historical analytic explanation unavailable."
+  ],
+  "bounds": {
+    "proof_objects": 8,
+    "proof_bytes": 524288,
+    "epoch_proof_bytes": 16777216,
+    "producer_revisions": 64,
+    "h2_payload_bytes": 262144,
+    "h2_envelope_bytes": 262144,
+    "native_requested_tokens_max": 1000000
+  },
+  "continuations": [
+    "cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --lib ingest::live_corroborate::proof",
+    "cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --lib retained_source::native::",
+    "cargo +nightly-2026-08-31 test --locked --offline -p fss-daemon --lib storage::live_evidence::tests",
+    "cargo +nightly-2026-08-31 test --locked --offline -p fss-daemon --lib supervisor_live_evidence_tests",
+    "cargo +nightly-2026-08-31 test --locked --offline -p fss-cli --lib query_cmd::hydration::native_tests::h2",
+    "cargo +nightly-2026-08-31 check --locked --offline -p fss-cli --bin fss-mcp",
+    "scripts/qualify.sh"
+  ],
+  "documentation": [
+    "docs/NATIVE_LIVE_EXPLANATION.md",
+    "IMPLEMENTATION_STATUS.md"
+  ],
+  "claims": "Source presence, authored tests and schema checks do not close broad requirements or transfer prior qualification to new bytes."
+}

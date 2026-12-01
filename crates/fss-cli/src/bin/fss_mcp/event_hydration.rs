@@ -138,6 +138,7 @@ pub(super) fn arguments(
         "crop_box",
         "max_h3_frames",
         "max_h3_bytes",
+        "native_event",
     ];
     if fields
         .keys()
@@ -158,6 +159,24 @@ pub(super) fn arguments(
         .filter(|value| matches!(*value, "H0" | "H1" | "H2" | "H3"))
         .ok_or((-32602, "Evidence hydration admits only H0, H1, H2, or H3"))?;
     argv.push(format!("--level={level}").into());
+    let native_event = match fields.get("native_event") {
+        None => false,
+        Some(Value::Boolean(true)) if level == "H2" => true,
+        Some(_) => {
+            return Err((-32602, "native_event must be true and is admitted only for H2"));
+        }
+    };
+    if native_event {
+        for forbidden in ["session", "generation", "descriptor_digest", "import_id"] {
+            if fields.contains_key(forbidden) {
+                return Err((-32602, "Native-event H2 admits no session, descriptor or import"));
+            }
+        }
+        if fields.get("anchor").and_then(|value| bounded_clean_text(value, 256)).is_none() {
+            return Err((-32602, "Native-event H2 requires its exact current anchor"));
+        }
+        argv.push("--native-event=yes".into());
+    }
 
     if matches!(level, "H0" | "H1") {
         for extended_only in [
@@ -286,17 +305,19 @@ pub(super) fn arguments(
             .and_then(Value::text)
             .filter(|v| is_sha256_nonzero(v))
             .ok_or((-32602, "H2/H3 event hydration requires revision_digest"))?;
-        let desc = fields
-            .get("descriptor_digest")
-            .and_then(Value::text)
-            .filter(|v| is_sha256_nonzero(v))
-            .ok_or((
-                -32602,
-                "H2/H3 event hydration requires exact H0 descriptor_digest pin",
-            ))?;
         argv.push(format!("--event-id={event_id}").into());
         argv.push(format!("--revision-digest={rev}").into());
-        argv.push(format!("--descriptor-digest={desc}").into());
+        if !native_event {
+            let desc = fields
+                .get("descriptor_digest")
+                .and_then(Value::text)
+                .filter(|v| is_sha256_nonzero(v))
+                .ok_or((
+                    -32602,
+                    "H2/H3 event hydration requires exact H0 descriptor_digest pin",
+                ))?;
+            argv.push(format!("--descriptor-digest={desc}").into());
+        }
     }
     if let Some(session) = fields.get("session") {
         let s = bounded_clean_text(session, 128)

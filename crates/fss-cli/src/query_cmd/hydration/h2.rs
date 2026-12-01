@@ -28,6 +28,8 @@ use super::h2_provenance::{
     build_failure_domains, build_import_h2, extract_event_provenance, seal_h2_receipt,
 };
 use super::render_json::render_h2_answer_json;
+
+pub use super::h2_native::H2NativeExplanation;
 use super::{
     CAP_AGENT_HYDRATE_H2, CapabilityGrantContext, HydrationError, HydrationTarget,
     build_readonly_cx, is_valid_sha256, open_readonly_source,
@@ -154,11 +156,13 @@ pub struct H2HydrationReceipt {
     pub receipt_digest: ContentDigest,
     /// Digest of the canonical H2 projection summary.
     pub projection_digest: ContentDigest,
+    /// Complete native proof/current-privacy projection, absent for legacy file H2.
+    pub native_projection_digest: Option<ContentDigest>,
     /// Optional certified subgraph digest.
     pub subgraph_digest: Option<ContentDigest>,
-    /// Number of decoded track trajectories.
+    /// Number of file trajectories or distinct native camera/stream-local tracks.
     pub track_count: usize,
-    /// Total observation boxes across tracks.
+    /// Total file observation boxes or verified native observations.
     pub observation_count: usize,
     /// Number of model/detector receipts projected.
     pub model_receipt_count: usize,
@@ -193,10 +197,12 @@ pub struct H2HydrationAnswer {
     pub failure_domains: Vec<H2FailureDomainCluster>,
     /// Count of independent supporting failure-domain clusters.
     pub independent_supporting_clusters: usize,
-    /// Whether independent corroboration (`>= 2` domains) is satisfied.
+    /// Whether the producing decision satisfied its corroboration policy (legacy: >=2 domains).
     pub corroboration_satisfied: bool,
     /// Certified graph neighborhood when hydrating an event revision.
     pub graph_neighborhood: Option<H2GraphNeighborhoodSummary>,
+    /// Verified native live inputs, fusion decision and current privacy; never a file import.
+    pub native_explanation: Option<H2NativeExplanation>,
     /// Active privacy-mask status when hydrating a retained import.
     pub import_privacy_binding: Option<String>,
     /// Canonical H2 receipt (`fss.hydration.h2_receipt.v1`).
@@ -209,7 +215,29 @@ pub struct H2HydrationAnswer {
     pub warnings: Vec<String>,
 }
 
+impl H2HydrationReceipt {
+    /// Registered digest domain, preserving legacy file receipt bytes.
+    #[must_use]
+    pub const fn domain(&self) -> &'static str {
+        if self.native_projection_digest.is_some() {
+            super::NATIVE_H2_RECEIPT_DOMAIN
+        } else {
+            super::H2_RECEIPT_DOMAIN
+        }
+    }
+}
+
 impl H2HydrationAnswer {
+    /// Registered payload schema for this source family.
+    #[must_use]
+    pub const fn payload_schema(&self) -> &'static str {
+        if self.native_explanation.is_some() {
+            super::NATIVE_H2_PAYLOAD_SCHEMA
+        } else {
+            super::H2_PAYLOAD_SCHEMA
+        }
+    }
+
     /// Renders the complete H2 structured projection payload as deterministic JSON.
     #[must_use]
     pub fn to_json(&self) -> String {
@@ -221,6 +249,36 @@ impl H2HydrationAnswer {
 pub fn hydrate_h2(
     request: &H2HydrationRequest,
     cancelled: &(dyn Fn() -> bool + Sync),
+) -> Result<H2HydrationAnswer, HydrationError> {
+    hydrate_h2_mode(request, cancelled, false)
+}
+
+/// Explicit read-only native event mode for operator/launcher H2 grants.
+///
+/// Native roots do not mint a legacy H0 session descriptor. This distinct source selector
+/// instead requires an exact current anchor and event revision, refuses session/descriptor
+/// substitutions, and only releases a verified native live explanation.
+pub fn hydrate_native_h2(
+    request: &H2HydrationRequest,
+    cancelled: &(dyn Fn() -> bool + Sync),
+) -> Result<H2HydrationAnswer, HydrationError> {
+    if !matches!(&request.target, HydrationTarget::Event { .. })
+        || request.expected_anchor.is_none()
+        || request.expected_descriptor.is_some()
+        || request.session_id.is_some()
+        || request.session_generation.is_some()
+    {
+        return Err(HydrationError::InvalidRequest(
+            "native H2 requires exact event/revision/anchor and explicit operator grants; session, descriptor and import scopes are not admitted".into(),
+        ));
+    }
+    hydrate_h2_mode(request, cancelled, true)
+}
+
+fn hydrate_h2_mode(
+    request: &H2HydrationRequest,
+    cancelled: &(dyn Fn() -> bool + Sync),
+    native_only: bool,
 ) -> Result<H2HydrationAnswer, HydrationError> {
     if cancelled() {
         return Err(HydrationError::Cancelled);
@@ -288,7 +346,7 @@ pub fn hydrate_h2(
                     "event revision metadata is covered by a committed deletion".into(),
                 ));
             }
-            build_event_h2(&owner, request, retained, &anchor_token)?
+            build_event_h2(&owner, request, retained, &anchor_token, native_only)?
         }
         HydrationTarget::Import { import_id } => {
             if !is_valid_sha256(*import_id) {
@@ -301,7 +359,14 @@ pub fn hydrate_h2(
     };
 
     owner.revalidate().map_err(|error| {
-        HydrationError::CustodyFailure(format!("final H2 custody revalidation failed: {error}"))
+        if matches!(
+            error,
+            fss_reference::ingest::FileIngestError::CancellationRequested { .. }
+        ) {
+            HydrationError::Cancelled
+        } else {
+            HydrationError::CustodyFailure(format!("final H2 custody revalidation failed: {error}"))
+        }
     })?;
     descriptor.revalidate(&owner)?;
     let usage = owner.usage();
@@ -335,6 +400,7 @@ fn build_event_h2(
     request: &H2HydrationRequest,
     retained: &RetainedEvent,
     anchor_token: &str,
+    native_only: bool,
 ) -> Result<H2HydrationAnswer, HydrationError> {
     let snapshot = owner.snapshot();
     let orientation = orient_deployment(
@@ -378,6 +444,29 @@ fn build_event_h2(
         artifact_digest: h2_artifact.artifact_digest(),
         masked_attributes: neighborhood.masked_attributes().iter().cloned().collect(),
     };
+
+    if let Some(native) = fss_reference::retained_source::native::event_explanation(
+        owner,
+        &retained.event.event_id,
+        retained.revision_digest,
+    )
+    .map_err(super::h2_native::map_native_error)?
+    {
+        return super::h2_native::build_native_h2(
+            owner,
+            retained,
+            anchor_token,
+            graph_summary,
+            h2_artifact.proof_roots().iter().copied(),
+            native,
+        );
+    }
+
+    if native_only {
+        return Err(HydrationError::CustodyFailure(
+            "native H2 target has no current native live-explanation declaration".into(),
+        ));
+    }
 
     let (trajectories, mut model_receipts) = extract_event_provenance(owner, retained);
     for receipt_digest in &retained.event.model_receipts {
@@ -444,6 +533,7 @@ fn build_event_h2(
         independent_supporting_clusters,
         corroboration_satisfied,
         graph_neighborhood: Some(graph_summary),
+        native_explanation: None,
         import_privacy_binding: None,
         receipt,
         budget: placeholder_budget,

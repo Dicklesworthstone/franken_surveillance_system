@@ -1,0 +1,222 @@
+#![forbid(unsafe_code)]
+//! Actual MCP translation and CLI parsing reach the same explicit native H2 owner.
+
+#[path = "../../../../bin/fss_mcp/json.rs"]
+mod json;
+#[path = "../../../../bin/fss_mcp/event_hydration.rs"]
+mod mcp_hydration;
+
+use std::ffi::OsString;
+
+use fss_core::AgentView;
+use fss_reference::agent_follow::{AnchorToken, snapshot_anchor_token};
+use fss_reference::deployment_session::{OpenSessionRequest, open_session};
+
+use crate::error::ExitIdentity;
+use crate::event_hydration_query_cmd::{
+    execute_event_hydration_query, parse_event_hydration_query_args,
+};
+use crate::query_cmd::hydration::{
+    ERR_CAPABILITY_DENIED, ERR_HYDRATION_BOUNDS, execute_native_h2,
+};
+use crate::query_cmd::hydration::h2::hydrate_native_h2;
+use crate::token::tokenize_os_args;
+
+use super::*;
+
+fn exact_request(fixture: &H2Fixture) -> Test<H2HydrationRequest> {
+    let mut request = fixture.request()?;
+    let cx = build_readonly_cx(
+        &request.root, &request.principal, &request.capabilities.granted_capabilities,
+    )?;
+    let owner = open_readonly_source(&request.root, &cx, &|| false)?;
+    request.expected_anchor = Some(
+        AnchorToken::parse(&snapshot_anchor_token(owner.snapshot())).ok_or("bad native anchor")?,
+    );
+    owner.revalidate()?;
+    Ok(request)
+}
+
+fn fields(fixture: &H2Fixture, request: &H2HydrationRequest) -> Test<BTreeMap<String, json::Value>> {
+    let value = json::parse(&format!(
+        r#"{{"target":"evidence-hydration","level":"H2","native_event":true,"event_id":"{}","revision_digest":"{}","anchor":"{}"}}"#,
+        fixture.event.event_id.as_str(),
+        fixture.event.revision_digest().to_text(),
+        request.expected_anchor.as_ref().ok_or("anchor missing")?.as_str(),
+    )).map_err(|()| "invalid fixture MCP fields")?;
+    let json::Value::Object(fields) = value else { return Err("wrong MCP shape".into()); };
+    Ok(fields)
+}
+
+fn base(root: &Path) -> Vec<OsString> {
+    vec![format!("--root={}", root.display()).into(), "--principal=principal:native-h3".into()]
+}
+
+fn arguments(fixture: &H2Fixture, fields: &BTreeMap<String, json::Value>) -> Test<Vec<OsString>> {
+    Ok(mcp_hydration::arguments(
+        fields, false, &[CAP_AGENT_HYDRATE_H2.to_owned()], base(&fixture.source.root),
+    ).map_err(|(_, message)| message)?)
+}
+
+#[test]
+fn native_h2_mcp_cli_and_library_return_identical_complete_envelopes() -> Test {
+    let fixture = H2Fixture::new(false, true)?;
+    let request = exact_request(&fixture)?;
+    let argv = arguments(&fixture, &fields(&fixture, &request)?)?;
+    let args = parse_event_hydration_query_args(&tokenize_os_args(argv)?)?;
+    assert!(args.native_event_h2);
+    assert_eq!(args.extended, Some(ExtendedHydrationRequest::H2(request.clone())));
+    let before = files(&fixture.source.root)?;
+    let library = hydrate_native_h2(&request, &|| false)?;
+    let translated = execute_event_hydration_query(&args);
+    let direct = execute_native_h2(&request, &crate::RequestControl::uncancelled());
+    assert_eq!(translated.1, ExitIdentity::SUCCESS);
+    assert_eq!(translated, direct);
+    assert_eq!(translated, execute_event_hydration_query(&args));
+    assert!(translated.0.contains(NATIVE_H2_PAYLOAD_SCHEMA));
+    assert!(translated.0.contains(&library.receipt.receipt_digest.to_text()));
+    assert!(translated.0.contains(&fixture.artifacts.explanation_digest().to_text()));
+    assert!(translated.0.contains("\"counterfactuals\":["));
+    assert!(!translated.0.contains("\"jpegBase64\":"));
+    assert_eq!(files(&fixture.source.root)?, before);
+    Ok(())
+}
+
+#[test]
+fn native_h2_transport_preserves_budget_and_launcher_grant_boundaries() -> Test {
+    let fixture = H2Fixture::new(false, true)?;
+    let request = exact_request(&fixture)?;
+    let before = files(&fixture.source.root)?;
+    let mut bounded = fields(&fixture, &request)?;
+    bounded.insert("budget_tokens".to_owned(), json::Value::Number("1".to_owned()));
+    let args = parse_event_hydration_query_args(&tokenize_os_args(arguments(&fixture, &bounded)?)?)?;
+    let (response, exit) = execute_event_hydration_query(&args);
+    assert_eq!(exit, ExitIdentity::AGENT_REFUSED);
+    assert!(response.contains(ERR_HYDRATION_BOUNDS));
+    assert!(response.contains("\"payload\":null"));
+    assert!(!response.contains("\"nativeExplanation\":"));
+
+    let argv = mcp_hydration::arguments(
+        &fields(&fixture, &request)?, false, &[], base(&fixture.source.root.join("must-not-open")),
+    ).map_err(|(_, message)| message)?;
+    let args = parse_event_hydration_query_args(&tokenize_os_args(argv)?)?;
+    let (response, exit) = execute_event_hydration_query(&args);
+    assert_eq!(exit, ExitIdentity::AGENT_REFUSED);
+    assert!(response.contains(ERR_CAPABILITY_DENIED));
+    assert!(response.contains("\"payload\":null"));
+
+    for unauthorized in ["capabilities", "principal", "root", "allow_visual_hydration"] {
+        let mut malicious = fields(&fixture, &request)?;
+        malicious.insert(unauthorized.to_owned(), json::Value::Boolean(true));
+        assert!(mcp_hydration::arguments(&malicious, false, &[], base(&fixture.source.root)).is_err());
+    }
+    assert_eq!(files(&fixture.source.root)?, before);
+    Ok(())
+}
+
+#[test]
+fn native_h2_transport_has_a_closed_scope_and_does_not_relax_descriptor_modes() -> Test {
+    let fixture = H2Fixture::new(false, true)?;
+    let request = exact_request(&fixture)?;
+    let exact = fields(&fixture, &request)?;
+    let argv = arguments(&fixture, &exact)?;
+    for (wire, cli, value) in [
+        ("session", "--session", "session:foreign".to_owned()),
+        ("generation", "--generation", "0".to_owned()),
+        ("descriptor_digest", "--descriptor-digest", fixture.event.revision_digest().to_text()),
+        ("import_id", "--import-id", fixture.source.import.import_id.to_text()),
+        ("continuation", "--continuation", "foreign-h1-cursor".to_owned()),
+    ] {
+        let mut invalid = fields(&fixture, &request)?;
+        invalid.insert(wire.to_owned(), json::Value::Text(value.clone()));
+        assert!(arguments(&fixture, &invalid).is_err(), "{wire}");
+        let mut invalid = argv.clone();
+        invalid.push(format!("{cli}={value}").into());
+        assert!(parse_event_hydration_query_args(&tokenize_os_args(invalid)?).is_err(), "{cli}");
+    }
+    for level in ["H0", "H1", "H3"] {
+        let mut invalid = fields(&fixture, &request)?;
+        invalid.insert("level".to_owned(), json::Value::Text(level.to_owned()));
+        assert!(arguments(&fixture, &invalid).is_err(), "{level}");
+        let invalid = argv.iter().map(|value| {
+            if value.to_str() == Some("--level=H2") { OsString::from(format!("--level={level}")) } else { value.clone() }
+        }).collect::<Vec<_>>();
+        assert!(parse_event_hydration_query_args(&tokenize_os_args(invalid)?).is_err(), "{level}");
+    }
+    for value in [json::Value::Boolean(false), json::Value::Text("true".to_owned()), json::Value::Number("1".to_owned())] {
+        let mut invalid = fields(&fixture, &request)?;
+        invalid.insert("native_event".to_owned(), value);
+        assert!(arguments(&fixture, &invalid).is_err());
+    }
+    let mut no_anchor = fields(&fixture, &request)?;
+    no_anchor.remove("anchor");
+    assert!(arguments(&fixture, &no_anchor).is_err());
+    let no_anchor = argv.iter().filter(|value| !value.to_string_lossy().starts_with("--anchor=")).cloned().collect::<Vec<_>>();
+    assert!(parse_event_hydration_query_args(&tokenize_os_args(no_anchor)?).is_err());
+
+    // Removing the explicit mode restores the unchanged exact H0-descriptor requirement.
+    let mut ordinary = exact;
+    ordinary.remove("native_event");
+    assert!(arguments(&fixture, &ordinary).is_err());
+    let ordinary = argv.iter().filter(|value| value.to_str() != Some("--native-event=yes")).cloned().collect::<Vec<_>>();
+    assert!(parse_event_hydration_query_args(&tokenize_os_args(ordinary)?).is_err());
+    Ok(())
+}
+
+#[test]
+fn native_h2_exact_anchor_and_native_only_preconditions_cannot_be_omitted() -> Test {
+    let fixture = H2Fixture::new(false, true)?;
+    let request = exact_request(&fixture)?;
+    let mut invalid = request.clone();
+    invalid.expected_anchor = None;
+    assert!(hydrate_native_h2(&invalid, &|| false).is_err());
+    invalid = request.clone();
+    invalid.expected_descriptor = Some(fixture.event.revision_digest());
+    assert!(hydrate_native_h2(&invalid, &|| false).is_err());
+    invalid = request.clone();
+    invalid.session_id = Some(fss_core::SessionId::parse("session:foreign")?);
+    assert!(hydrate_native_h2(&invalid, &|| false).is_err());
+    invalid = request.clone();
+    invalid.target = HydrationTarget::Import { import_id: fixture.source.import.import_id };
+    assert!(hydrate_native_h2(&invalid, &|| false).is_err());
+
+    let _successor = fixture.successor()?;
+    let before = files(&fixture.source.root)?;
+    let args = parse_event_hydration_query_args(&tokenize_os_args(arguments(
+        &fixture, &fields(&fixture, &request)?,
+    )?)?)?;
+    let (response, exit) = execute_event_hydration_query(&args);
+    assert_eq!(exit, ExitIdentity::AGENT_REFUSED);
+    assert!(response.contains("ERR-AGENT-RESNAPSHOT-001"));
+    assert!(response.contains("\"payload\":null"));
+    assert!(!response.contains("\"nativeExplanation\":"));
+    assert_eq!(files(&fixture.source.root)?, before);
+    Ok(())
+}
+
+#[test]
+fn legacy_session_and_descriptor_path_never_fabricates_native_session_authority() -> Test {
+    let fixture = H2Fixture::new(false, true)?;
+    let request = exact_request(&fixture)?;
+    hydrate_native_h2(&request, &|| false)?;
+    let before = files(&fixture.source.root)?;
+    // The legacy session writer does not own epoch-ledger v2 layouts. The explicit
+    // operator mode above reads them without creating or substituting a session.
+    assert!(open_session(&fixture.source.root, &OpenSessionRequest {
+        mission: "Explain an exact native incident".to_owned(),
+        objective: "Require the real session owner".to_owned(),
+        principal: request.principal.clone(), view: AgentView::Brief, token_budget: 100_000,
+    }).is_err());
+    let mut ordinary = fields(&fixture, &request)?;
+    ordinary.remove("native_event");
+    // A syntactically valid hash is deliberately not an H0 session descriptor.
+    ordinary.insert("descriptor_digest".to_owned(), json::Value::Text(fixture.event.revision_digest().to_text()));
+    let args = parse_event_hydration_query_args(&tokenize_os_args(arguments(&fixture, &ordinary)?)?)?;
+    assert!(!args.native_event_h2);
+    let (response, exit) = execute_event_hydration_query(&args);
+    assert_eq!(exit, ExitIdentity::AGENT_REFUSED);
+    assert!(response.contains("\"payload\":null"));
+    assert!(!response.contains("\"nativeExplanation\":"));
+    assert_eq!(files(&fixture.source.root)?, before);
+    Ok(())
+}

@@ -39,6 +39,9 @@ pub struct EventHydrationQueryArgs {
     pub request: EvidenceHydrationRequest,
     /// Extended capability-gated H2 or H3 hydration request when `--level H2|H3` is selected.
     pub extended: Option<ExtendedHydrationRequest>,
+    /// Explicit operator-granted H2 over one exact native event and current anchor.
+    /// This mode admits no session, H0 descriptor, import or legacy source fallback.
+    pub native_event_h2: bool,
 }
 
 fn malformed(option: &str, reason: &str, index: usize) -> CliError {
@@ -159,7 +162,8 @@ fn normalize_visual_flag(tokens: &[ArgToken]) -> Result<(Vec<ArgToken>, bool), C
     Ok((normalized, allow_visual))
 }
 
-/// Closed H0/H1/H2/H3 grammar: H0 discovers the descriptor, H1/H2/H3 pin it (or H2/H3 pin import_id).
+/// Closed H0/H1/H2/H3 grammar. Existing event modes pin their H0 descriptor;
+/// explicit native-event H2 instead pins the exact event revision and current anchor.
 pub fn parse_event_hydration_query_args(
     tokens: &[ArgToken],
 ) -> Result<EventHydrationQueryArgs, CliError> {
@@ -187,6 +191,7 @@ pub fn parse_event_hydration_query_args(
             "--max-h3-frames",
             "--max-h3-bytes",
             "--capability",
+            "--native-event",
         ],
         &[("--capability", 8)],
     )?;
@@ -221,6 +226,7 @@ pub fn parse_event_hydration_query_args(
         "--max-h3-frames",
         "--max-h3-bytes",
         "--capability",
+        "--native-event",
     ] {
         if let Some((_, _, idx)) = take(&values, extended_only) {
             return Err(malformed(
@@ -321,6 +327,7 @@ pub fn parse_event_hydration_query_args(
         root,
         request,
         extended: None,
+        native_event_h2: false,
     })
 }
 
@@ -336,6 +343,29 @@ fn parse_extended_args(
             "H2/H3 hydration does not accept progressive H1 continuations",
             *idx,
         ));
+    }
+    let native_event_h2 = match take(values, "--native-event") {
+        None => false,
+        Some((_, value, _)) if value == "yes" && level_str == "H2" => true,
+        Some((_, _, index)) => {
+            return Err(malformed(
+                "--native-event",
+                "only --native-event=yes with --level H2 is admitted",
+                *index,
+            ));
+        }
+    };
+    if native_event_h2 {
+        for forbidden in ["--session", "--generation", "--descriptor-digest", "--import-id"] {
+            if let Some((_, _, index)) = take(values, forbidden) {
+                return Err(malformed(
+                    forbidden,
+                    "native-event H2 admits no session, descriptor or import",
+                    *index,
+                ));
+            }
+        }
+        let _ = required(values, "--anchor")?;
     }
     let principal_id = principal("query", values)?;
     let session_id = take(values, "--session")
@@ -388,6 +418,9 @@ fn parse_extended_args(
         .transpose()?;
 
     let (target, expected_descriptor) = match (import_opt, event_opt, rev_opt, desc_opt) {
+        (None, Some(event_id), Some(revision_digest), None) if native_event_h2 => (
+            HydrationTarget::Event { event_id, revision_digest }, None,
+        ),
         (Some(import_id), None, None, None) => (HydrationTarget::Import { import_id }, None),
         (None, Some(event_id), Some(revision_digest), Some(descriptor_digest)) => (
             HydrationTarget::Event {
@@ -399,7 +432,7 @@ fn parse_extended_args(
         _ => {
             return Err(malformed(
                 "--level",
-                "H2/H3 requires either --import-id OR (--event-id, --revision-digest, --descriptor-digest)",
+                "H2/H3 requires --import-id or an exact descriptor-bound event; native-event H2 requires event-id, revision-digest and anchor",
                 0,
             ));
         }
@@ -527,6 +560,7 @@ fn parse_extended_args(
         root,
         request,
         extended: Some(extended),
+        native_event_h2,
     })
 }
 
@@ -577,6 +611,20 @@ pub(crate) fn execute_event_hydration_query_with_control(
     clock: crate::session_time::Clock<'_>,
     control: &crate::RequestControl<'_>,
 ) -> (String, ExitIdentity) {
+    if args.native_event_h2 {
+        return match &args.extended {
+            Some(ExtendedHydrationRequest::H2(request)) => {
+                crate::query_cmd::hydration::execute_native_h2(request, control)
+            }
+            _ => (
+                crate::orient_cmd::execution_diagnostic(
+                    "query", &args.root, crate::error::ERR_CLI_MALFORMED_VALUE,
+                    ExitIdentity::AGENT_REFUSED,
+                ),
+                ExitIdentity::AGENT_REFUSED,
+            ),
+        };
+    }
     if let Some(extended) = &args.extended {
         return crate::query_cmd::hydration::execute_extended(extended, control);
     }

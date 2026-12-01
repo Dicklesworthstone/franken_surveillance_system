@@ -7,7 +7,8 @@ mod selection;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
-use fss_core::{ContentDigest, DigestAlgorithm, EventHypothesis, EventId, ObjectRevision, Plane};
+use fss_core::{ContentDigest, DigestAlgorithm, EventHypothesis, EventId, EvidenceDelta, ObjectRevision, Plane};
+use crate::agent_orient::RetainedEvent;
 use fss_pack::{MediaChunkView, PACK_KIND_METADATA};
 use fss_projection_store::{
     FAMILY_EVENT_REVISION, FAMILY_EVIDENCE_HOLD, PayloadResolver, ProjectionRecordPayload,
@@ -27,7 +28,7 @@ const MAX_EVENT_PIN_ROOTS: usize = 256;
 const EVENT_HOLD_SCOPE: &str = "daemon:event:";
 // Full event revisions may exceed the FSPP summary limit. The owner's aggregate byte
 // allowance still bounds this read and its final revalidation.
-const MAX_NATIVE_EVENT_BYTES: usize = 16 * 1024 * 1024;
+pub(super) const MAX_NATIVE_EVENT_BYTES: usize = 16 * 1024 * 1024;
 
 /// One verified current native import and a bounded selection of its cited frames.
 ///
@@ -43,22 +44,19 @@ pub struct NativeEventSource<'owner, 'authority> {
     pub proof_pointers: Vec<ContentDigest>,
 }
 
-/// Resolves the exact current event revision through active canonical daemon source pins.
-///
-/// An empty result means this revision has no native daemon event declaration, so an
-/// existing file-import provenance path may be considered. Once declared native, missing,
-/// released, deleted, corrupt, ambiguous or over-budget source custody is a refusal.
-/// Explicit frame indices require exactly one matching import and may select only cited
-/// frames inside the current event interval. Default selection gives each matching import
-/// one frame before taking another, with a hard maximum of four output frames.
-pub fn event_sources<'owner, 'authority>(
-    owner: &'owner ImmutableRetainedSource<'authority>,
+/// One complete native event value and exact declaration at the pinned current cut.
+pub(super) struct NativeEventAdmission<'owner> {
+    pub(super) retained: &'owner RetainedEvent,
+    pub(super) authority: Rc<authority::CurrentProjection>,
+    pub(super) declaration: EvidenceDelta,
+}
+
+/// Share native event custody between metadata explanation and source-frame hydration.
+pub(super) fn admit_native_event<'owner>(
+    owner: &'owner ImmutableRetainedSource<'_>,
     event_id: &EventId,
     revision: ContentDigest,
-    maximum_frames: usize,
-    indices: &[usize],
-) -> Result<Vec<NativeEventSource<'owner, 'authority>>, RecordedDecodeError> {
-    validate_selection(maximum_frames, indices)?;
+) -> Result<Option<NativeEventAdmission<'owner>>, RecordedDecodeError> {
     if revision.algorithm() != DigestAlgorithm::Sha256
         || revision.bytes() == [0; 32]
         || revision.is_laboratory()
@@ -84,7 +82,7 @@ pub fn event_sources<'owner, 'authority>(
             })
     });
     if !declared_native {
-        return Ok(Vec::new());
+        return Ok(None);
     }
     if !owner.history.has_native_packs() {
         return Err(corrupt("native event declaration has no native pack custody").into());
@@ -128,26 +126,48 @@ pub fn event_sources<'owner, 'authority>(
     }
     // The projection's revision_digest is the FSPP payload identity. The request names
     // the canonical EventHypothesis witness; those two identities must not be conflated.
-    let event_delta = owner
-        .ledger()
-        .batches()
-        .iter()
-        .filter(|batch| batch.new_anchor.commit_sequence == summary.committed_sequence)
-        .flat_map(|batch| &batch.deltas)
-        .find(|delta| {
-            delta.family == FAMILY_EVENT_REVISION
-                && delta.object_id.as_str().starts_with("obj:event:")
-                && delta.payload_digest == summary.revision_digest
-        })
-        .ok_or_else(|| corrupt("native event has no exact canonical summary declaration"))?;
-    if event_delta.plane != Plane::Cognition
+    let event_delta = authority.event_declaration(
+        summary.committed_sequence, summary.revision_digest,
+    ).ok_or_else(|| corrupt("native event has no exact canonical summary declaration"))?;
+    if !event_delta.object_id.as_str().starts_with("obj:event:")
+        || event_delta.plane != Plane::Cognition
         || event_delta.witness_digest != Some(revision)
         || event_delta.validity != event.interval
         || event_delta.new_generation != event.revision
+        || event_delta.prior_generation != event.revision.checked_sub(1).filter(|prior| *prior > 0)
+        || event_delta.operation_id.is_some()
         || authority.latest.get(&event_delta.object_id) != Some(&ObjectRevision::from(event_delta))
     {
         return Err(corrupt("native event is not its current witnessed object revision").into());
     }
+    let declaration = event_delta.clone();
+    Ok(Some(NativeEventAdmission { retained, authority, declaration }))
+}
+
+/// Resolves the exact current event revision through active canonical daemon source pins.
+///
+/// An empty result means this revision has no native daemon event declaration, so an
+/// existing file-import provenance path may be considered. Once declared native, missing,
+/// released, deleted, corrupt, ambiguous or over-budget source custody is a refusal.
+/// Explicit frame indices require exactly one matching import and may select only cited
+/// frames inside the current event interval. Default selection gives each matching import
+/// one frame before taking another, with a hard maximum of four output frames.
+pub fn event_sources<'owner, 'authority>(
+    owner: &'owner ImmutableRetainedSource<'authority>,
+    event_id: &EventId,
+    revision: ContentDigest,
+    maximum_frames: usize,
+    indices: &[usize],
+) -> Result<Vec<NativeEventSource<'owner, 'authority>>, RecordedDecodeError> {
+    validate_selection(maximum_frames, indices)?;
+    let Some(admitted) = admit_native_event(owner, event_id, revision)? else {
+        return Ok(Vec::new());
+    };
+    let retained = admitted.retained;
+    let authority = admitted.authority;
+    let summary = authority.snapshot.get_event(event_id)
+        .ok_or_else(|| corrupt("native event is absent from the current projection"))?;
+    let event = &retained.event;
     let scope = format!("{EVENT_HOLD_SCOPE}{}", event_id.as_str());
     let holds: BTreeMap<_, _> = authority
         .snapshot

@@ -9,6 +9,9 @@ use super::{CropBox, H2_PAYLOAD_SCHEMA, H2_RECEIPT_DOMAIN, H3_PAYLOAD_SCHEMA};
 use crate::json_output::{array, object, string, strings};
 
 pub(super) fn render_h2_answer_json(answer: &H2HydrationAnswer) -> String {
+    if let Some(native) = &answer.native_explanation {
+        return super::h2_native::render_answer(answer, native);
+    }
     let trajectories_json: Vec<String> = answer
         .trajectories
         .iter()

@@ -12,8 +12,7 @@ use fss_core::{
 use super::h2::{H2HydrationAnswer, H2HydrationRequest};
 use super::h3::{H3HydrationAnswer, H3HydrationRequest};
 use super::{
-    CAP_AGENT_HYDRATE_H2, CAP_AGENT_HYDRATE_H3, H2_PAYLOAD_SCHEMA, H2_RECEIPT_DOMAIN,
-    H3_PAYLOAD_SCHEMA, H3_RECEIPT_DOMAIN, HydrationError, MAX_H2_OUTPUT_BYTES, MAX_H3_OUTPUT_BYTES,
+    CAP_AGENT_HYDRATE_H2, CAP_AGENT_HYDRATE_H3, H3_PAYLOAD_SCHEMA, H3_RECEIPT_DOMAIN, HydrationError, MAX_H2_OUTPUT_BYTES, MAX_H3_OUTPUT_BYTES,
     MAX_HYDRATION_READ_BYTES, MAX_HYDRATION_READ_OBJECTS,
 };
 use crate::agent_json;
@@ -33,19 +32,29 @@ pub(super) fn render_h2_envelope(
             &req.root,
             &req.principal,
             req.session_id.as_ref(),
-            H2_PAYLOAD_SCHEMA,
-            H2_RECEIPT_DOMAIN,
+            answer.payload_schema(),
+            answer.receipt.domain(),
             &error,
         );
     }
     let privacy = privacy_projection_json(
         &answer.anchor,
         "capability-gated H2 structured analytic hydration",
-        &[
-            "retained-track-trajectories-and-boxes",
-            "retained-model-receipt-metadata",
-            "failure-domain-support-and-graph-neighborhood",
-        ],
+        if answer.native_explanation.is_some() {
+            &[
+                "privacy-verified-native-observations",
+                "replayed-live-fusion-and-counterfactuals",
+                "current-event-and-producing-revision",
+                "historical-score-calibration-inputs",
+                "certified-graph-neighborhood",
+            ]
+        } else {
+            &[
+                "retained-track-trajectories-and-boxes",
+                "retained-model-receipt-metadata",
+                "failure-domain-support-and-graph-neighborhood",
+            ]
+        },
         &[
             "raw-media-bytes",
             "unredacted-frame-pixels",
@@ -67,7 +76,7 @@ pub(super) fn render_h2_envelope(
         privacy_json: privacy,
         outcome: ResponseOutcome::Ok,
         error_id: None,
-        payload_schema: H2_PAYLOAD_SCHEMA,
+        payload_schema: answer.payload_schema(),
         payload_json,
         completeness: Completeness::Bounded,
         warnings: answer.warnings.clone(),
@@ -98,16 +107,16 @@ pub(super) fn render_h2_envelope(
             &req.root,
             &req.principal,
             req.session_id.as_ref(),
-            H2_PAYLOAD_SCHEMA,
-            H2_RECEIPT_DOMAIN,
+            answer.payload_schema(),
+            answer.receipt.domain(),
             &HydrationError::BoundsExceeded("H2 envelope exceeds 256 KiB ceiling".into()),
         ),
         Err(err) => render_refusal_envelope(
             &req.root,
             &req.principal,
             req.session_id.as_ref(),
-            H2_PAYLOAD_SCHEMA,
-            H2_RECEIPT_DOMAIN,
+            answer.payload_schema(),
+            answer.receipt.domain(),
             &err,
         ),
     }

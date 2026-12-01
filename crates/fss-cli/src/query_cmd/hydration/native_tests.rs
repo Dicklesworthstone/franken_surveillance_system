@@ -44,6 +44,7 @@ const SITE: &str = "site-native-h3";
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
 mod event_tests;
+mod h2;
 mod prediction;
 
 struct Fixture {

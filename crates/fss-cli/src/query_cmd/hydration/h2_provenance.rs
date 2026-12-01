@@ -102,6 +102,7 @@ pub(super) fn build_import_h2(
         independent_supporting_clusters: 0,
         corroboration_satisfied: false,
         graph_neighborhood: None,
+        native_explanation: None,
         import_privacy_binding: privacy_binding,
         receipt,
         budget: placeholder_budget,
@@ -341,6 +342,7 @@ pub(super) fn seal_h2_receipt(
     H2HydrationReceipt {
         receipt_digest,
         projection_digest,
+        native_projection_digest: None,
         subgraph_digest,
         track_count,
         observation_count,

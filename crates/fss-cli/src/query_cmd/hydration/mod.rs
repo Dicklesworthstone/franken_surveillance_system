@@ -29,6 +29,7 @@ mod descriptor;
 mod envelope;
 /// H2 structured analytic hydration (tracks, model receipts, failure-domain clusters, graph).
 pub mod h2;
+mod h2_native;
 mod h2_provenance;
 /// H3 privacy-masked visual keyframe and crop hydration with mandatory pre-encode redaction.
 pub mod h3;
@@ -54,6 +55,8 @@ pub const ERR_CAPABILITY_DENIED: &str = "ERR-CAPABILITY-DENIED-001";
 pub const ERR_HYDRATION_BOUNDS: &str = "ERR-HYDRATION-BOUNDS-001";
 /// Canonical digest domain for `H2HydrationReceipt`.
 pub const H2_RECEIPT_DOMAIN: &str = "fss.hydration.h2_receipt.v1";
+/// Native H2 receipt binding verified live fusion inputs, current privacy and event history.
+pub const NATIVE_H2_RECEIPT_DOMAIN: &str = "fss.hydration.native_h2_receipt.v1";
 /// Canonical digest domain for `H3FrameReceipt` and aggregate H3 visual receipts.
 pub const H3_RECEIPT_DOMAIN: &str = "fss.hydration.h3_receipt.v1";
 /// Native daemon FSMC source and privacy-screened decode receipt, without a SensorCapsule.
@@ -76,6 +79,8 @@ fn frame_receipt_domain(
 
 /// Registered response payload schema for H2 analytic hydration projections.
 pub const H2_PAYLOAD_SCHEMA: &str = "fss.agent_hydration_h2.v1";
+/// Native H2 projection with replayed live decision proof and current event disposition.
+pub const NATIVE_H2_PAYLOAD_SCHEMA: &str = "fss.agent_hydration_h2.v2";
 /// Registered response payload schema for H3 visual keyframe/crop hydration projections.
 pub const H3_PAYLOAD_SCHEMA: &str = "fss.agent_hydration_h3.v1";
 
@@ -451,5 +456,28 @@ pub fn execute_extended(
                 &error,
             ),
         },
+    }
+}
+
+/// Executes the exact-anchor native H2 operator source mode through the shared owner.
+///
+/// Explicit launcher capability admission precedes storage access. Session-owned legacy
+/// event hydration remains a separate closed request contract.
+#[must_use]
+pub fn execute_native_h2(
+    request: &h2::H2HydrationRequest,
+    control: &crate::RequestControl<'_>,
+) -> (String, ExitIdentity) {
+    let cancelled = || control.is_cancelled();
+    match h2::hydrate_native_h2(request, &cancelled) {
+        Ok(answer) => envelope::render_h2_envelope(request, &answer),
+        Err(error) => envelope::render_refusal_envelope(
+            &request.root,
+            &request.principal,
+            None,
+            NATIVE_H2_PAYLOAD_SCHEMA,
+            NATIVE_H2_RECEIPT_DOMAIN,
+            &error,
+        ),
     }
 }

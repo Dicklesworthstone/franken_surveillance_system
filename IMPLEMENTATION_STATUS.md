@@ -5,6 +5,55 @@
 **Current change qualification:** each dated section below states its exact verification boundary. Native passes for one component do not qualify other changes, and prior receipts do not qualify new bytes.
 **Release authority:** repository-owned local qualification (`scripts/qualify.sh`) and retained DSR receipts, not hosted CI
 
+## Native H2 now explains retained live incidents through CLI and MCP — 2026-12-01
+
+The native reader reconstructs the exact event-named live decision after restart:
+original observations and match order, topology and matching mechanism, available
+clock receipts, actual historical calibration count tables, the complete fusion
+query, and replayed fusion clusters, reasons, margins and counterfactual decisions.
+It verifies the full native event and FSPP declaration, then follows at most 64 exact
+supersedes revisions to the producing event. Current operator disposition remains
+separate from that original decision. Missing declared native proof refuses instead
+of returning an empty legacy explanation.
+
+Current native privacy, masked model/cascade lineage, logical/permanent deletion
+and final immutable-owner custody checks cover the complete projection. A historical
+policy declaration cannot be erased into a permissive no-policy reading. Source hashes
+are identified as native frame references; the result creates no SensorCapsule,
+global identity, raw-source custody, clock-sample replay, current calibration-activation
+or effect claim.
+
+The explicit `--native-event=yes` / MCP `native_event: true` H2 mode requires the
+exact current event revision and complete authority/effect anchor, plus existing
+operator/launcher H2 grants. This gives native roots a usable analytic path without
+inventing a legacy session or H0 descriptor. Imports, sessions, descriptors and
+continuations are refused in that mode; existing descriptor-bound routes remain.
+The v2 payload and separate native receipt bind the full admitted proof, current
+privacy/state, certified graph neighborhood and actual usage. Shared read limits,
+the 256 KiB payload/envelope ceilings and complete-or-refuse behavior remain in force.
+See `docs/NATIVE_LIVE_EXPLANATION.md` for commands and operational limits.
+
+**Verification boundary:** 49 focused Rust regressions are authored across the two
+live-explanation checkpoints: producer replay (11), shared privacy (6), daemon
+storage (7), supervisor (2), native reader/history (11) and CLI/MCP integration (12).
+They remain unexecuted. All 47 existing `fss-fusion` library tests passed on the pinned
+toolchain, as did 24 native/legacy schema admission cases and seven schema keyword
+tests. The restored host parsed the changed modules with the pinned formatter, and
+the actual robot-document generator and freshness check passed in the integration
+checkout. Independent producer, publication, custody, fixture and transport reviews
+were completed; wrapped/final-read cancellation now preserves cancellation identity.
+
+The full locked offline CLI check was retried after recovering all 177 exact registry
+archives and checking their Cargo.lock hashes. The execution host then disconnected
+during dependency compilation, before diagnostics from the changed native crates.
+No completed native typecheck, new Rust regression pass, final-tree formatting pass,
+hardware or release qualification is claimed. The checkpoint preserves backed-up
+source blobs; ephemeral formatting-only changes were not retained. Four pre-existing
+duplicate registry domain names and unrelated semantic-plane findings remain;
+new domains/modules/boundaries are registered without weakening a gate. The mixed
+reference-deletion-history publication barrier and broader fusion/field qualification
+obligations remain explicit in the typed handoff.
+
 ## Live event publication now retains replayable decision inputs — 2026-12-01
 
 New native live incidents carry an acyclic explanation reference before their event

@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use fss_core::{ContentDigest, EvidenceDelta, ObjectId, ObjectRevision, Plane, SensorId, StreamId};
 use fss_pack::VirtualRootRecord;
 use fss_projection_store::{
-    FAMILY_FOOTAGE_IMPORT, FootageAdapterKind, FootageImportPayload, HistoryChainMode,
+    FAMILY_EVENT_REVISION, FAMILY_FOOTAGE_IMPORT, FAMILY_PRIVACY_MASK_POLICY, FootageAdapterKind, FootageImportPayload, HistoryChainMode,
     InMemoryPayloadResolver, ProjectedFootageImport, ProjectionRecordPayload, ProjectionSnapshot,
     is_projected_family, replay_from_batches,
 };
@@ -35,6 +35,8 @@ pub(super) struct CurrentProjection {
     pub(super) snapshot: ProjectionSnapshot,
     pub(super) resolver: InMemoryPayloadResolver,
     pub(super) latest: BTreeMap<ObjectId, ObjectRevision>,
+    event_declarations: BTreeMap<(u64, ContentDigest), EvidenceDelta>,
+    first_privacy_declarations: BTreeMap<SensorId, u64>,
     imports: BTreeMap<ContentDigest, ImportDeclaration>,
     native_order: BTreeMap<NativeSourceIdentity, NativeSourceOrder>,
 }
@@ -74,11 +76,20 @@ pub(super) fn current_projection(
         .basis_anchor;
     let resolver = InMemoryPayloadResolver::new();
     let mut latest = BTreeMap::new();
+    let mut event_declarations = BTreeMap::new();
+    let mut first_privacy_declarations = BTreeMap::new();
     let mut declarations: BTreeMap<ContentDigest, Vec<ImportDeclaration>> = BTreeMap::new();
     for batch in batches {
         for delta in &batch.deltas {
             owner.admit()?;
             latest.insert(delta.object_id.clone(), ObjectRevision::from(delta));
+            if delta.family == FAMILY_EVENT_REVISION {
+                // Include every namespace and plane. A later invalid alias cannot inherit
+                // an earlier native declaration with the same immutable payload.
+                event_declarations.insert(
+                    (batch.new_anchor.commit_sequence, delta.payload_digest), delta.clone(),
+                );
+            }
             if !is_projected_family(&delta.family) {
                 continue;
             }
@@ -89,6 +100,15 @@ pub(super) fn current_projection(
                 PACK_KIND_METADATA,
                 MAX_NATIVE_METADATA_BYTES,
             )?;
+            if delta.family == FAMILY_PRIVACY_MASK_POLICY
+                && let Ok(ProjectionRecordPayload::PrivacyMask(policy)) =
+                    ProjectionRecordPayload::decode_bytes(&bytes)
+            {
+                // No normal removal operation grants an unmask. Keep the first policy
+                // declaration even if a later deletion retracts the current projection.
+                first_privacy_declarations.entry(policy.sensor_id)
+                    .or_insert(batch.new_anchor.commit_sequence);
+            }
             // Index all FSPP footage declarations, including other object namespaces and
             // planes. They can replace or retract a native import in the ordinary reducer.
             if let Ok(ProjectionRecordPayload::FootageImport(import)) =
@@ -150,6 +170,8 @@ pub(super) fn current_projection(
         snapshot: projection,
         resolver,
         latest,
+        event_declarations,
+        first_privacy_declarations,
         imports,
         native_order,
     })
@@ -172,25 +194,7 @@ pub(super) fn current_import_from_projection(
     let expected = current.import.clone();
     let delta = current.delta.clone();
     let metadata_bytes = current.metadata_bytes;
-    let mask = match authority.snapshot.get_privacy_mask(&expected.sensor_id) {
-        None => MaskBinding::NoPolicy,
-        Some(current) => {
-            let bytes = owner.read_native_object(
-                current.policy_digest,
-                PACK_KIND_METADATA,
-                MAX_NATIVE_METADATA_BYTES,
-            )?;
-            let policy = PrivacyMaskPolicy::from_bytes(&bytes, current.policy_digest)?;
-            if policy.sensor_id() != &expected.sensor_id || current.generation == 0 {
-                return Err(PrivacyMaskError::InvalidRecord.into());
-            }
-            MaskBinding::Policy(Box::new(RetainedMaskPolicy {
-                policy,
-                digest: current.policy_digest,
-                generation: current.generation,
-            }))
-        }
-    };
+    let mask = current_mask_from_projection(owner, &expected.sensor_id, authority)?;
     Ok(CurrentImport {
         delta,
         import: expected,
@@ -198,6 +202,30 @@ pub(super) fn current_import_from_projection(
         commit_sequence: projected.committed_sequence,
         mask,
     })
+}
+
+/// Native FSPP privacy authority; this does not use the legacy file mask namespace.
+pub(super) fn current_mask_from_projection(
+    owner: &ImmutableRetainedSource<'_>,
+    sensor: &SensorId,
+    authority: &CurrentProjection,
+) -> Result<MaskBinding, RecordedDecodeError> {
+    owner.admit()?;
+    match authority.snapshot.get_privacy_mask(sensor) {
+        None => Ok(MaskBinding::NoPolicy),
+        Some(current) => {
+            let bytes = owner.read_native_object(
+                current.policy_digest, PACK_KIND_METADATA, MAX_NATIVE_METADATA_BYTES,
+            )?;
+            let policy = PrivacyMaskPolicy::from_bytes(&bytes, current.policy_digest)?;
+            if &current.sensor_id != sensor || policy.sensor_id() != sensor || current.generation == 0 {
+                return Err(PrivacyMaskError::InvalidRecord.into());
+            }
+            Ok(MaskBinding::Policy(Box::new(RetainedMaskPolicy {
+                policy, digest: current.policy_digest, generation: current.generation,
+            })))
+        }
+    }
 }
 
 fn payload_for(projected: &ProjectedFootageImport) -> FootageImportPayload {
@@ -331,7 +359,27 @@ impl NativeSourceOrder {
     }
 }
 
+fn privacy_was_declared(
+    declarations: &BTreeMap<SensorId, u64>, sensor: &SensorId, at_or_before: u64,
+) -> bool {
+    declarations.get(sensor).is_some_and(|first| *first <= at_or_before)
+}
+
 impl CurrentProjection {
+    /// A removed/deleted policy cannot silently turn a formerly masked producer into
+    /// NoPolicy. This history index is metadata-only and is built during the existing pass.
+    pub(super) fn privacy_declared_at_or_before(
+        &self, sensor: &SensorId, at_or_before: u64,
+    ) -> bool {
+        privacy_was_declared(&self.first_privacy_declarations, sensor, at_or_before)
+    }
+
+    pub(super) fn event_declaration(
+        &self, commit_sequence: u64, payload: ContentDigest,
+    ) -> Option<&EvidenceDelta> {
+        self.event_declarations.get(&(commit_sequence, payload))
+    }
+
     /// Finds the immediately preceding canonical publication for this exact source.
     /// Discovery is metadata-only and shares the complete pinned projection. The caller
     /// must still admit its catalog/source closure, event hold, codec and frame continuity.
@@ -582,4 +630,21 @@ mod tests {
         assert!(order.predecessor(11, target.import.import_id).is_err());
         Ok(())
     }
+    #[test]
+    fn native_no_policy_cannot_hide_a_producer_time_mask_declaration() -> Test {
+        let sensor = SensorId::parse("sensor:masked")?;
+        let unrelated = SensorId::parse("sensor:other")?;
+        let declarations = BTreeMap::from([(sensor.clone(), 7_u64)]);
+        assert!(!privacy_was_declared(&declarations, &sensor, 6));
+        assert!(privacy_was_declared(&declarations, &sensor, 7));
+        assert!(privacy_was_declared(&declarations, &sensor, 99));
+        assert!(!privacy_was_declared(&declarations, &unrelated, 99));
+        // The index survives current projection removal: deletion does not grant
+        // permission to reinterpret original privacy wrappers as bare model hashes.
+        let current_binding = MaskBinding::NoPolicy;
+        assert!(matches!(current_binding, MaskBinding::NoPolicy)
+            && privacy_was_declared(&declarations, &sensor, 99));
+        Ok(())
+    }
+
 }
