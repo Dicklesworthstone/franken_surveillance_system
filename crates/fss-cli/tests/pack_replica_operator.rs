@@ -1,0 +1,80 @@
+#![forbid(unsafe_code)]
+//! Exercise the offline source pin and destination verification through the installed CLI grammar.
+
+use std::error::Error;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use fss_core::json_input::{Value, parse};
+use fss_core::{CanonicalEncode, ContentDigest, TimestampNs};
+use fss_object::ObjectManifest;
+use fss_pack::{PACK_KIND_OBJECT_MANIFEST, PACK_KIND_RAW_PAYLOAD, PackConfig, PackObjectInput, PackStore, VirtualRootRecord};
+use fss_publication::SlotName;
+
+struct Fixture(PathBuf);
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn run(verb: &str, store: &Path, extra: &[&str]) -> std::io::Result<Output> {
+    Command::new(env!("CARGO_BIN_EXE_fss"))
+        .args(["archive", verb, "--root"])
+        .arg(store)
+        .args(["--root-id", "test-root", "--json"])
+        .args(extra)
+        .output()
+}
+
+#[test]
+fn independently_saved_pin_still_verifies_after_source_is_removed() -> Result<(), Box<dyn Error>> {
+    let path = std::env::temp_dir().join(format!("fss-replica-operator-{}", std::process::id()));
+    fs::create_dir(&path)?;
+    let tmp = Fixture(path);
+    let original = tmp.0.join("original");
+    let destination = tmp.0.join("mirror");
+    let data = b"private payload never included in operator receipts";
+    let store = PackStore::open(&original, PackConfig::default())?;
+    let leaf = ContentDigest::sha256(data);
+    let manifest = ObjectManifest::new("operator-fixture", [leaf], None)?;
+    let body = manifest.canonical_bytes();
+    let root = VirtualRootRecord::from_manifest(
+        &SlotName::parse("test-root")?, &manifest, (data.len() + body.len()) as u64, 1, TimestampNs(0),
+    )?;
+    store.publish_graph(&[
+        PackObjectInput::new(PACK_KIND_RAW_PAYLOAD, 0, data),
+        PackObjectInput::new(PACK_KIND_OBJECT_MANIFEST, 0, &body),
+    ], root.clone())?;
+    drop(store);
+
+    let pin_result = run("pin-root", &original, &[])?;
+    assert!(pin_result.status.success(), "{}", String::from_utf8_lossy(&pin_result.stdout));
+    let pin_text = std::str::from_utf8(&pin_result.stdout)?;
+    assert!(!pin_text.contains("private payload"));
+    let Value::Object(fields) = parse(pin_text)? else { return Err("pin report was not an object".into()) };
+    let pin = fields.get("root_record_digest").and_then(Value::text).ok_or("missing pin")?;
+    assert_eq!(pin, root.record_digest().to_text());
+
+    let store = PackStore::open(&original, PackConfig::default())?;
+    let mirror = PackStore::open(&destination, PackConfig::default())?;
+    store.replicate_root_to(&mirror, "test-root", root.record_digest(), 2, 65536, || Ok(()))?;
+    drop(mirror);
+    drop(store);
+    fs::remove_dir_all(&original)?;
+    let args = ["--expected-record", pin];
+    let verified = run("verify-replica", &destination, &args)?;
+    assert!(verified.status.success());
+    let Value::Object(report) = parse(std::str::from_utf8(&verified.stdout)?)? else {
+        return Err("verification report was not an object".into());
+    };
+    assert_eq!(report.get("root_record_digest").and_then(Value::text), Some(pin));
+    assert!(!run("verify-replica", &destination, &[])?.status.success());
+    assert!(!run("verify-replica", &destination, &["--expected-record", &leaf.to_text()])?.status.success());
+    assert!(!run("verify-replica", &destination, &["--expected-record", pin, "--max-objects", "1"])?.status.success());
+    assert!(!run("verify-replica", &original, &args)?.status.success());
+    assert!(!original.exists());
+    Ok(())
+}
