@@ -7,6 +7,8 @@ use std::sync::Mutex;
 use fss_core::{CanonicalEncoder, ContentDigest, ERR_OP_RECONCILIATION_REQUIRED_001};
 use fss_ipc::{ERR_IPC_FRAME_TOO_LARGE_001, MAX_REQUEST_PAYLOAD_BYTES};
 
+use crate::error::DaemonError;
+
 use super::{
     ControlPlaneShared, DeltaPriority, ERR_IPC_SERVER_SHUTDOWN_001, ERR_IPC_WIRE_CORRUPT_001,
     ForwardBatchReceipt, IpcResponse, MeaningfulDeltaClass, RequestContext, make_refused,
@@ -170,6 +172,29 @@ impl ForwardedBatches {
                 // A verified committed write remains committed even if cancellation
                 // arrives during storage I/O or before the response reaches the client.
                 committed(ctx.request_id, receipt)
+            }
+            Err(DaemonError::ForwardBatchNotAppended { source }) if durable => {
+                // Only the durable owner can settle the reserved attempt as not appended.
+                // Removing this matching volatile slot lets the next exact request reach
+                // that owner's retained retry policy; no raw sink error grants this path.
+                if !reservation.finish(None) {
+                    return unavailable(
+                        ctx.request_id,
+                        "forwarded refusal was retained but its replay state is unavailable",
+                    );
+                }
+                if source.error_id() == ERR_IDEMPOTENCY_CONFLICT {
+                    return conflict(ctx.request_id);
+                }
+                make_refused(
+                    ctx.request_id,
+                    source.error_id(),
+                    &format!(
+                        "this forwarded attempt was durably recorded as not appended (cause {}); retry only the same key and exact request",
+                        source.error_id(),
+                    ),
+                    true,
+                )
             }
             Err(err) => {
                 // Durable writers own both reservations and terminal outcomes. Removing

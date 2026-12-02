@@ -34,6 +34,7 @@ type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 mod full_reference;
 mod forward_reference;
+mod forward_retry;
 
 struct Directory(PathBuf);
 

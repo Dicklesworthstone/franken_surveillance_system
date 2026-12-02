@@ -5,6 +5,61 @@
 **Current change qualification:** each dated section below states its exact verification boundary. Native passes for one component do not qualify other changes, and prior receipts do not qualify new bytes.
 **Release authority:** repository-owned local qualification (`scripts/qualify.sh`) and retained DSR receipts, not hosted CI
 
+## Forwarded requests recover from proven refusals without duplicate commits — 2026-12-01
+
+The daemon now preserves live publication after an exact request is refused before
+canonical append. Exact combiner admission, terminal queue refusal and sink preflight
+retain a typed phase result; ambiguous ledger append, projection publication and
+result-wait failures remain conservative. A refused prospective deletion no longer
+invalidates the committed deletion owner or blocks unrelated live events.
+
+Durable forwarding now records bounded immutable attempts. A unique, store-borrowing
+claim can close its attempt only after a sealed no-append outcome. The rejection must
+be written and synced before IPC advertises retryability. Missing original custody or
+pinned quota can therefore be corrected and the identical key, request and batch bytes
+retried, including after restart. An abandoned or uncertain attempt stays pending.
+
+Every fresh attempt first checks canonical history for the exact original batch. A
+batch already committed through another key returns its existing receipt without
+another append. Completed retries retain exact history verification and monotonic
+generation-cache recovery. Repeated attempts never rebase the original batch.
+
+Original v1 reservation/completion bytes remain compatible. Attempts are bounded to
+32 total, with strict identity, ordinal, lifecycle, checksum, permission and contiguous
+prefix checks. Partial or corrupt records are preserved and block dispatch; exclusive
+creation and both durability barriers are required for ownership. At exhaustion,
+receipt observation remains possible without a 33rd attempt. See
+[forwarded request recovery](docs/forwarded_request_recovery.md).
+
+**Verification boundary:** seven phase-refusal regressions accompany
+`3d63978a5fa7cef0f5b47adda4ea08b8fb631e99`; this change adds fourteen attempt-store,
+five IPC and four real-storage retry regressions. They include missing-child repair
+after graceful reopen, quota recovery, exact receipt reuse under another key, uncertain
+pending outcomes, concurrent ownership, torn records and bounded exhaustion.
+Independent source/API review, pinned Rust formatting/parsing and whitespace checks
+completed. These Rust tests have not executed. A genuine native test build was killed
+during `fss-core` dependency compilation; a later metadata-only check stopped at its
+shared-memory floor during dependency checking. No completed typecheck or runtime
+qualification is claimed. The typed handoff is
+`docs/SESSION_HANDOFF_2026-12-01_DURABLE_FORWARDING_RETRY.json`.
+
+## Migrated ordinary queries retain native deletion compatibility — 2026-12-01
+
+Pack-backed ordinary query reconstruction now composes receipt-verified migrated v1
+deletion bases with the canonical native FSPP tombstone classifier. A later native
+tombstone no longer makes an otherwise valid migrated deletion transcript unreadable.
+The bridge preserves exact migration-prefix commitments, deletion denial, unrelated
+events and current hold/privacy decisions; malformed or unknown deletion records still
+refuse authority.
+
+The implementation and three real-migration regressions are committed in
+`1b1e4854a632ba1029939f4d3e118fdec9048a94`. Source review and pinned formatting checks
+completed; runtime execution remains pending. This closes ordinary-query compatibility.
+Full migrated native H2/H3 and daemon startup still require a verified legacy basis
+witness, legacy pack-custody translation and original manifest projection adaptation
+together; no broader compatibility claim is made.
+
+
 ## Running daemon forwards complete reference deletion transactions — 2026-12-01
 
 The live exact-batch writer now admits a complete reference deletion header,

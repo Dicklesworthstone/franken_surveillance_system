@@ -1,0 +1,144 @@
+{
+  "format": "engineering-session-handoff",
+  "date": "2026-12-01",
+  "date_timezone": "America/New_York",
+  "mission": "Implement critical incomplete system behavior from the comprehensive plan and beads, publishing meaningful commits directly to main through the GitHub connector without pull requests.",
+  "basis": {
+    "repository": "Dicklesworthstone/franken_surveillance_system",
+    "plan": "COMPREHENSIVE_PLAN_FOR_FRANKEN_SURVEILLANCE_SYSTEM.md",
+    "backlog": ".beads/issues.jsonl",
+    "previous_handoff": "docs/SESSION_HANDOFF_2026-12-01_LIVE_DELETION_FORWARDING.json",
+    "start_commit": "8230c921bc192bb754125a12aaee5d210d332eb2",
+    "concurrent_main_preserved": "4a1735674159e70db45911eb9d6afe27d9fdd317",
+    "requirements": [
+      "FSS-037",
+      "FSS-210",
+      "GOAL-007",
+      "GOAL-008"
+    ],
+    "related_beads": [
+      "fss-x4a.9.7",
+      "fss-x4a.16.9",
+      "fss-808pm",
+      "fss-x4a.30.3.28"
+    ],
+    "selection": "Close three consequential gaps after the live deletion integration: ordinary queries on mixed migrated/native deletion history; unrelated live publication incorrectly disabled by a pre-append refusal; and durable keys permanently stranded after a proven no-append attempt."
+  },
+  "delivered": [
+    {
+      "commit": "1b1e4854a632ba1029939f4d3e118fdec9048a94",
+      "feature": "Ordinary query reconstruction combines receipt-verified migrated v1 deletion bases and strict native FSPP tombstone classification.",
+      "new_regressions": 3
+    },
+    {
+      "commit": "3d63978a5fa7cef0f5b47adda4ea08b8fb631e99",
+      "feature": "Typed terminal pre-append evidence through exact admission/queue/sink boundaries; committed deletion authority survives proven refusal.",
+      "new_regressions": 7
+    },
+    {
+      "commit": "this_commit",
+      "feature": "Immutable durable forwarding attempts, exact-history reconciliation before every fresh dispatch, restart-safe same-request retry, and durable-only IPC retry indication.",
+      "new_regressions": 23
+    }
+  ],
+  "authority": {
+    "repository": "User explicitly authorizes direct main commits. Each publication uses the current parent, expected_sha, and force=false; no PR is created.",
+    "canonical_history": "The evidence ledger remains the sole canonical world history. Retry records are operation bookkeeping and cannot supply a missing canonical receipt.",
+    "no_append": "Certifies only this invocation is terminal without having invoked canonical append or leaving queued work that could append. It does not assert the same batch was never committed elsewhere.",
+    "retry": "A private-field phase outcome plus the unique non-cloneable store-borrowing attempt claim are required. The rejection must pass exclusive immutable storage and file/directory durability barriers before IPC can return retryable=true.",
+    "uncertainty": "Append/publication/result-wait failures without the explicit phase marker stay pending. Abandoned claims never redispatch. A previously latched deletion-owner refusal is not cleared by receipt observation.",
+    "identity": "Original request binding, batch bytes, batch ID, full basis/successor and canonical receipt identity are unchanged. Every fresh attempt first reconciles the exact original batch."
+  },
+  "design_decisions": [
+    "Preserve original v1 reservation/completion file names and encodings; original reservation is attempt zero.",
+    "Use at most 32 attempts, ordinals 0 through 31, with bounded contiguous-prefix and orphan-suffix checks.",
+    "Mint Fresh ownership only after this invocation's successful create_new plus file and parent sync. Never recover Fresh by rereading an existing reservation.",
+    "Settle an identical complete rejection after a lost acknowledgement; preserve corrupt, partial, mismatched and unsupported records.",
+    "Bind rejection records to exact key, payload-bound request, ordinal and lifecycle under a versioned SHA-256 checksum.",
+    "Prefer a verified global completion; a partial/corrupt completion prevents rejection publication.",
+    "Return Pending after attempt exhaustion, preserving canonical receipt observation without allowing a 33rd dispatch.",
+    "Classify quota, retained-proof preparation and other known pre-submit failures at their actual phase, never by broad error-type inference.",
+    "Expose durable retry permission through DaemonError::ForwardBatchNotAppended only after persistence; raw combiner markers do not grant IPC retryability.",
+    "Preserve the original stable error ID and use sanitized IPC reasons; nondurable writers and uncertain errors remain reconciliation-only."
+  ],
+  "validation": {
+    "completed": [
+      "Full comprehensive plan and relevant beads/current handoffs inspected before selecting the feature gaps.",
+      "Independent production and regression reviews across migration bridge, combiner phase boundary, daemon deletion owner, immutable attempt store, writer reconciliation and IPC.",
+      "Pinned nightly-2026-08-31 rustfmt parsing/formatting for touched modules and git diff --check.",
+      "All source changes retained in GitHub tree checkpoints before publication; concurrent JPEG capture/replay work preserved."
+    ],
+    "new_focused_rust_regressions": {
+      "migration_queries": 3,
+      "exact_combiner_phase_refusal": 4,
+      "daemon_authority_preservation": 3,
+      "attempt_store": 14,
+      "ipc_retry_semantics": 5,
+      "real_storage_retry_and_restart": 4,
+      "total": 33
+    },
+    "native_test_attempt": {
+      "command": "cargo +nightly-2026-08-31 test --locked --offline -p fss-projection-store --test exact_batch_combiner_contract -j1",
+      "elapsed_seconds": 96.28,
+      "result": "exit 101; fss-core dependency codegen killed by SIGKILL before changed-code tests; zero tests executed"
+    },
+    "metadata_check_attempt": {
+      "command": "cargo +nightly-2026-08-31 check --locked --offline -p fss-projection-store --test exact_batch_combiner_contract -j1",
+      "elapsed_seconds": 78.15,
+      "result": "Stopped by guard as shared available RAM fell below 1.5 GiB during dependency checking; no completed changed-source typecheck"
+    },
+    "resource_configuration": "Real pinned toolchain and locked offline dependencies; serial compiler frontend/backend/linker, debug info disabled, incremental disabled. No source replacement, dependency stub, manifest/lockfile or qualification-gate modification.",
+    "semantic_checker": {
+      "result": "Repository-wide audit remains red with 152 errors.",
+      "comparison": "Against the pre-change registry on the same current source tree: 161 errors before, 152 after, no new errors and 9 resolved declarations.",
+      "scope": "Existing undeclared daemon modules and an existing agent_footage cross-plane import remain. No complete semantic audit pass claimed."
+    },
+    "architecture_registry_checker": {
+      "result": "Repository-wide audit remains red with four pre-existing duplicate domain names.",
+      "domains": [
+        "fss.daemon.detector_calibration.v1",
+        "fss.hydration.native_h3_receipt.v1",
+        "fss.hydration.native_h3_receipt.v2",
+        "fss.hydration.native_h3_receipt.v3"
+      ]
+    },
+    "runtime_execution": "None of these 33 new Rust regressions has executed. No completed native typecheck, runtime, hardware, DSR or release qualification is claimed."
+  },
+  "bounds": {
+    "maximum_total_attempts": 32,
+    "maximum_attempt_ordinal": 31,
+    "maximum_record_bytes": 512,
+    "maximum_files_per_key": 65,
+    "digest_shards": 256,
+    "canonical_receipt_proof": "Existing default ReceiptProofBudget remains unchanged; budget exhaustion never falls through to append."
+  },
+  "obligations": [
+    {
+      "state": "pending validation",
+      "owner": "native qualification host",
+      "work": "Compile the final native tree and run exact_batch_combiner_contract, daemon storage::forward_requests, control::forwarding, storage::live_evidence and reference migration_v1_to_v2_contract suites. Then run required repository qualification without weakening gates."
+    },
+    {
+      "state": "remaining compatibility",
+      "owner": "migrated native deployment path",
+      "work": "Join verified migration-prefix basis witnesses, legacy pack custody kind handling and legacy ObjectManifest projection adaptation for native H2/H3 and daemon startup. Ordinary-query compatibility does not qualify these paths."
+    },
+    {
+      "state": "remaining feature",
+      "owner": "live native alert delivery",
+      "work": "Enable explicitly approved native alert delivery through the running daemon's actual publication/effect owners; the current separate writable CLI requires stopping the recorder."
+    },
+    {
+      "state": "remaining feature",
+      "owner": "native calibration adoption",
+      "work": "Connect read-only native camera localization to exact owner-approved retained results and current calibration generations; preview output alone grants no activation."
+    },
+    {
+      "state": "pre-existing qualification debt",
+      "owner": "repository qualification",
+      "work": "Resolve the existing semantic module census/cross-plane and duplicate digest-domain findings separately from the implemented forwarding behavior."
+    }
+  ],
+  "bead_updates": "No broad implementation or qualification bead was closed; retained validation and compatibility obligations remain open.",
+  "operator_docs": "docs/forwarded_request_recovery.md"
+}

@@ -92,6 +92,13 @@ pub enum DaemonError {
     Projection(ProjectionError),
     /// Underlying `fss-projection-store` commit coalescer error.
     Combiner(CombinerError),
+    /// The durable forwarding owner saved a terminal rejection for this exact attempt.
+    /// Only that owner may emit this outcome, after persisting phase-proven no-append
+    /// evidence. Raw pre-append errors alone cannot authorize a reserved request retry.
+    ForwardBatchNotAppended {
+        /// Original refusal, retaining its stable identity and diagnostic cause.
+        source: Box<DaemonError>,
+    },
     /// Underlying `fss-ipc` UDS transport or handshake error.
     Ipc(IpcError),
     /// Underlying `C5` resident model pool / two-stage cascade error.
@@ -184,6 +191,7 @@ impl DaemonError {
             Self::Pack(_) | Self::Ledger(_) | Self::Projection(_) | Self::Combiner(_) => {
                 ERR_DAEMON_STORAGE_001
             }
+            Self::ForwardBatchNotAppended { source } => source.error_id(),
             Self::Ipc(err) => err.error_id(),
             Self::ModelPool(err) => err.stable_id(),
             Self::PrivacyMask(err) => err.stable_id(),
@@ -247,6 +255,7 @@ impl fmt::Display for DaemonError {
             Self::Ledger(err) => write!(f, "epoch ledger error: {err}"),
             Self::Projection(err) => write!(f, "projection store error: {err}"),
             Self::Combiner(err) => write!(f, "commit combiner error: {err}"),
+            Self::ForwardBatchNotAppended { source } => fmt::Display::fmt(source.as_ref(), f),
             Self::Ipc(err) => write!(f, "local IPC error: {err}"),
             Self::ModelPool(err) => write!(f, "model pool error: {err}"),
             Self::OsdMask(err) => write!(f, "OSD ignore-region error: {err}"),
@@ -312,6 +321,7 @@ impl fmt::Display for DaemonError {
 impl std::error::Error for DaemonError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
+            Self::ForwardBatchNotAppended { source } => Some(source.as_ref()),
             Self::ControlHistory(error) | Self::NotificationHistory(error) => Some(error),
             Self::RunWithControlDisposition { run, .. } | Self::RunAndShutdown { run, .. } => {
                 Some(run.as_ref())

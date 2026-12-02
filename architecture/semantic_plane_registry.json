@@ -2435,7 +2435,15 @@
     "crates/fss-projection-store/src/store/receipt_publication_tests.rs": "support",
     "crates/fss-reference/tests/migration_v1_to_v2_contract/mixed_native_deletion.rs": "support",
     "crates/fss-projection-store/tests/exact_batch_combiner_contract/preappend_refusal.rs": "support",
-    "crates/fss-daemon/src/storage/live_evidence/tests/forward_reference/refusal.rs": "support"
+    "crates/fss-daemon/src/storage/live_evidence/tests/forward_reference/refusal.rs": "support",
+    "crates/fss-daemon/src/storage/live_evidence/tests/forward_retry.rs": "support",
+    "crates/fss-daemon/src/storage/forward_requests.rs": "authority",
+    "crates/fss-daemon/src/storage/forward_requests/attempts.rs": "authority",
+    "crates/fss-daemon/src/storage/forward_requests/tests.rs": "support",
+    "crates/fss-daemon/src/storage/forward_requests/attempts/tests.rs": "support",
+    "crates/fss-daemon/src/control/forwarding.rs": "authority",
+    "crates/fss-daemon/src/control/forwarding/tests.rs": "support",
+    "crates/fss-daemon/src/control/forwarding/tests/durable_retry.rs": "support"
   },
   "types": {
     "SignalKind": {
@@ -3580,6 +3588,16 @@
       "file": "crates/fss-daemon/src/storage/reference_deletions.rs",
       "plane": "authority",
       "description": "Call-owned bounded verified native metadata reader for one prepared reference-deletion submission; shares a non-refillable byte allowance and never substitutes missing or physically deleted source bytes."
+    },
+    "ForwardBatchFailure": {
+      "file": "crates/fss-daemon/src/storage_types.rs",
+      "plane": "authority",
+      "description": "Private phase-sealed outcome of one forwarding invocation; only known pre-dispatch sites or the exact combiner terminal marker establish no append. Durable retry permission additionally requires an immutable request-attempt rejection."
+    },
+    "ForwardRequestClaim": {
+      "file": "crates/fss-daemon/src/storage/forward_requests.rs",
+      "plane": "authority",
+      "description": "Non-cloneable unique claim borrowing its originating store and binding the exact request key, payload identity and bounded attempt ordinal; minted only by exclusive durable reservation, and consumed to publish a phase-proven terminal rejection."
     }
   }
 }

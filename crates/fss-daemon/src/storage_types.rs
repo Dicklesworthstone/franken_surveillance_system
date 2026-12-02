@@ -7,13 +7,13 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use fss_core::{BatchId, CanonicalEncoder, ContentDigest, ErrorId, ObjectId};
+use fss_core::{BatchId, CanonicalEncoder, ContentDigest, ErrorId, EvidenceDeltaBatch, ObjectId};
 use fss_ipc::ActiveScrubStatus;
 use fss_ledger::{ReceiptProofBudget, decode_batch};
 use fss_pack::{CapacityPressure, PackScrubReport, PackStore, ScrubVerdict as PackScrubVerdict};
 use fss_projection_store::{
-    CombinerError, CommitCombiner, FootageAdapterKind, LedgerPackProjectionSink, MvccProjectionStore,
-    ProjectionStore, ScrubVerdict as ProjectionScrubVerdict,
+    CombinerError, CommitCombiner, FootageAdapterKind, LedgerPackProjectionSink,
+    MvccProjectionStore, ProjectionStore, ScrubVerdict as ProjectionScrubVerdict,
 };
 
 use crate::control::{ForwardBatchReceipt, ForwardBatchWriter};
@@ -125,6 +125,46 @@ pub(crate) struct CombinerForwardWriter {
     pub(crate) cap_bytes: u64,
 }
 
+/// Sealed result of one forwarding attempt, before durable retry permission is saved.
+/// A pre-submit refusal proves only that this invocation cannot append later; the
+/// same exact batch may already exist in history and must still be reconciled.
+pub(crate) struct ForwardBatchFailure {
+    error: DaemonError,
+    definitely_not_appended: bool,
+}
+
+impl ForwardBatchFailure {
+    fn before_submission(error: DaemonError) -> Self {
+        Self {
+            error,
+            definitely_not_appended: true,
+        }
+    }
+
+    fn uncertain(error: DaemonError) -> Self {
+        Self {
+            error,
+            definitely_not_appended: false,
+        }
+    }
+
+    pub(crate) fn from_combiner(error: CombinerError) -> Self {
+        let definitely_not_appended = error.is_definitely_not_appended();
+        Self {
+            error: DaemonError::Combiner(error),
+            definitely_not_appended,
+        }
+    }
+
+    pub(crate) const fn is_definitely_not_appended(&self) -> bool {
+        self.definitely_not_appended
+    }
+
+    fn into_error(self) -> DaemonError {
+        self.error
+    }
+}
+
 impl ForwardBatchWriter for CombinerForwardWriter {
     fn supports_durable_idempotency(&self) -> bool {
         true
@@ -143,7 +183,7 @@ impl ForwardBatchWriter for CombinerForwardWriter {
         // Enforce the payload binding here as well as in the IPC handler: direct
         // trait callers cannot pair an old caller digest with different batch bytes.
         let request_digest = forward_payload_binding(request_digest, batch_bytes)?;
-        match self
+        let claim = match self
             .forward_requests
             .reserve(idempotency_key, request_digest)?
         {
@@ -188,9 +228,8 @@ impl ForwardBatchWriter for CombinerForwardWriter {
                 // Observe only: an existing claim never permits another append. Prove
                 // the exact original batch in retained history through the current head,
                 // with bounded work and a matching fully published projection.
-                let Some(proof) = self
-                    .combiner
-                    .receipt_for_exact_batch(&batch, ReceiptProofBudget::default())?
+                let Some(receipt) =
+                    self.reconcile_forwarded_receipt(idempotency_key, request_digest, &batch)?
                 else {
                     return Err(DaemonError::Ipc(fss_ipc::IpcError::Refused {
                         request_id: 0,
@@ -200,40 +239,37 @@ impl ForwardBatchWriter for CombinerForwardWriter {
                         retryable: false,
                     }));
                 };
-                let receipt = ForwardBatchReceipt {
-                    commit_sequence: proof.receipt.sequence,
-                    history_root: proof.receipt.history_root,
-                    state_root: proof.receipt.anchor.state_root,
-                    replayed: false,
-                };
-                {
-                    let mut generations =
-                        self.object_generations
-                            .lock()
-                            .map_err(|_| DaemonError::LockPoisoned {
-                                component: "object_generations",
-                            })?;
-                    // A newer commit may follow the immutable receipt proof. Catch up the
-                    // local generation cache without ever lowering a newer generation.
-                    for delta in &batch.deltas {
-                        generations
-                            .entry(delta.object_id.clone())
-                            .and_modify(|generation| {
-                                *generation = (*generation).max(delta.new_generation);
-                            })
-                            .or_insert(delta.new_generation);
-                    }
-                }
-                self.forward_requests
-                    .complete(idempotency_key, request_digest, receipt)?;
-                return Ok(ForwardBatchReceipt {
-                    replayed: true,
-                    ..receipt
-                });
+                return Ok(receipt);
             }
-            ForwardRequestReservation::Fresh => {}
-        }
-        let (commit_sequence, history_root, state_root) = self.forward_delta_batch(batch_bytes)?;
+            ForwardRequestReservation::Fresh(claim) => claim,
+        };
+        // A previous invocation (or a different request key) may already have committed
+        // these exact bytes. Reconcile before every fresh attempt, including one enabled
+        // by a durable rejection, rather than repeatedly refusing its now-stale basis.
+        let attempt =
+            match self.reconcile_forwarded_receipt(idempotency_key, request_digest, &batch) {
+                Ok(Some(receipt)) => return Ok(receipt),
+                Ok(None) => self.submit_forwarded_batch(&batch),
+                // Reconciliation never enqueues or appends. A later retry must repeat its
+                // exact proof before dispatch; neither a read failure nor this marker can
+                // bypass missing history, a publication gap or a partial completion record.
+                Err(error) => Err(ForwardBatchFailure::before_submission(error)),
+            };
+        let (commit_sequence, history_root, state_root) = match attempt {
+            Ok(receipt) => receipt,
+            Err(failure) => {
+                if failure.is_definitely_not_appended() {
+                    // Only the unique owner of this immutable reservation can publish
+                    // its terminal rejection. A write/sync failure leaves Pending and
+                    // must never be advertised to IPC clients as permission to retry.
+                    claim.reject_before_append(&failure)?;
+                    return Err(DaemonError::ForwardBatchNotAppended {
+                        source: Box::new(failure.into_error()),
+                    });
+                }
+                return Err(failure.into_error());
+            }
+        };
         let receipt = ForwardBatchReceipt {
             commit_sequence,
             history_root,
@@ -252,12 +288,63 @@ impl ForwardBatchWriter for CombinerForwardWriter {
         let batch = decode_batch(batch_bytes).map_err(|err| DaemonError::InvalidConfig {
             detail: format!("forwarded batch decode failed: {err}"),
         })?;
-        let mut deletions = self
-            .retention_gate
-            .lock()
-            .map_err(|_| DaemonError::LockPoisoned {
+        self.submit_forwarded_batch(&batch)
+            .map_err(ForwardBatchFailure::into_error)
+    }
+}
+
+impl CombinerForwardWriter {
+    fn reconcile_forwarded_receipt(
+        &self,
+        idempotency_key: ContentDigest,
+        request_digest: ContentDigest,
+        batch: &EvidenceDeltaBatch,
+    ) -> Result<Option<ForwardBatchReceipt>, DaemonError> {
+        let Some(proof) = self
+            .combiner
+            .receipt_for_exact_batch(batch, ReceiptProofBudget::default())?
+        else {
+            return Ok(None);
+        };
+        let receipt = ForwardBatchReceipt {
+            commit_sequence: proof.receipt.sequence,
+            history_root: proof.receipt.history_root,
+            state_root: proof.receipt.anchor.state_root,
+            replayed: false,
+        };
+        {
+            let mut generations =
+                self.object_generations
+                    .lock()
+                    .map_err(|_| DaemonError::LockPoisoned {
+                        component: "object_generations",
+                    })?;
+            // A newer commit may follow the immutable receipt proof. Catch up the
+            // local generation cache without ever lowering a newer generation.
+            for delta in &batch.deltas {
+                generations
+                    .entry(delta.object_id.clone())
+                    .and_modify(|generation| *generation = (*generation).max(delta.new_generation))
+                    .or_insert(delta.new_generation);
+            }
+        }
+        self.forward_requests
+            .complete(idempotency_key, request_digest, receipt)?;
+        Ok(Some(ForwardBatchReceipt {
+            replayed: true,
+            ..receipt
+        }))
+    }
+
+    fn submit_forwarded_batch(
+        &self,
+        batch: &EvidenceDeltaBatch,
+    ) -> Result<(u64, ContentDigest, ContentDigest), ForwardBatchFailure> {
+        let mut deletions = self.retention_gate.lock().map_err(|_| {
+            ForwardBatchFailure::before_submission(DaemonError::LockPoisoned {
                 component: "retention_gate",
-            })?;
+            })
+        })?;
         // Keep native hold/tombstone admission. Reference headers, parts and completion
         // earn the same quota exception only after their complete canonical proof succeeds.
         let native_retention_control = batch.deltas.iter().all(|delta| {
@@ -271,28 +358,32 @@ impl ForwardBatchWriter for CombinerForwardWriter {
             pinned_bytes: self.pinned_bytes.load(Ordering::Acquire),
             cap_bytes: self.cap_bytes,
         };
-        let receipt = if ReferenceDeletionAuthority::is_candidate(&batch) {
+        let receipt = if ReferenceDeletionAuthority::is_candidate(batch) {
             let prepared = crate::storage::reference_deletions::prepare(
                 &mut deletions,
-                &batch,
+                batch,
                 &self.pack_store,
             )
             .map_err(|_| {
-                DaemonError::Combiner(CombinerError::InvalidProposal(
-                    "reference deletion proposal did not pass canonical proof",
+                ForwardBatchFailure::before_submission(DaemonError::Combiner(
+                    CombinerError::InvalidProposal(
+                        "reference deletion proposal did not pass canonical proof",
+                    ),
                 ))
             })?;
-            if !prepared.matches_batch(&batch) {
-                return Err(CombinerError::InvalidProposal(
-                    "reference deletion proof differs from the forwarded batch",
-                )
-                .into());
+            if !prepared.matches_batch(batch) {
+                return Err(ForwardBatchFailure::before_submission(
+                    CombinerError::InvalidProposal(
+                        "reference deletion proof differs from the forwarded batch",
+                    )
+                    .into(),
+                ));
             }
             if self.quota_pinned.load(Ordering::Acquire)
                 && !native_retention_control
                 && !prepared.is_reference_control()
             {
-                return Err(quota_refusal());
+                return Err(ForwardBatchFailure::before_submission(quota_refusal()));
             }
             let submission = if prepared.is_reference_control() {
                 let native = crate::storage::reference_deletions::ForwardDeletionPayloads::new(
@@ -310,10 +401,10 @@ impl ForwardBatchWriter for CombinerForwardWriter {
             match submission {
                 Ok(receipt) => {
                     prepared.commit_after_success(&receipt).map_err(|_| {
-                        DaemonError::Combiner(CombinerError::SinkFailure(
+                        ForwardBatchFailure::uncertain(DaemonError::Combiner(CombinerError::SinkFailure(
                             "reference deletion receipt mismatch; reconcile canonical history before publication"
                                 .to_owned(),
-                        ))
+                        )))
                     })?;
                     receipt
                 }
@@ -327,14 +418,16 @@ impl ForwardBatchWriter for CombinerForwardWriter {
                         // held while latching refusal, so publication cannot miss denial.
                         prepared.invalidate_after_uncertain_append();
                     }
-                    return Err(error.into());
+                    return Err(ForwardBatchFailure::from_combiner(error));
                 }
             }
         } else {
             if self.quota_pinned.load(Ordering::Acquire) && !native_retention_control {
-                return Err(quota_refusal());
+                return Err(ForwardBatchFailure::before_submission(quota_refusal()));
             }
-            self.combiner.submit_exact_batch(batch.clone())?
+            self.combiner
+                .submit_exact_batch(batch.clone())
+                .map_err(ForwardBatchFailure::from_combiner)?
         };
         // The gate covers preparation, append, projection and installation of deletion
         // authority. Ordinary epochs allocate no prospective deletion history.

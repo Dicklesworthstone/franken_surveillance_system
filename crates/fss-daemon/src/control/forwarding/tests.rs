@@ -20,6 +20,8 @@ use crate::error::DaemonError;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
+mod durable_retry;
+
 fn handler(writer: Arc<dyn ForwardBatchWriter>) -> DaemonIpcHandlerAdapter {
     DaemonIpcHandlerAdapter {
         shared: ControlPlaneShared::new(

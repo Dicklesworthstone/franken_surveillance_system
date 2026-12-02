@@ -2,8 +2,9 @@
 //! Durable retry identity for forwarded batches. These records bind requests to verified
 //! receipts; canonical world history remains exclusively in the evidence ledger.
 //!
-//! A reservation without a completion is never permission to dispatch again. The owner may
-//! reconcile only a proven exact canonical commit; otherwise the request remains pending.
+//! A reservation without a completion or a durable, phase-proven rejection is never
+//! permission to dispatch again. Rejected attempts form a bounded immutable chain; uncertain
+//! outcomes remain pending until the owner proves an exact canonical commit.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
@@ -15,6 +16,8 @@ use fss_ipc::IpcError;
 use crate::control::ForwardBatchReceipt;
 use crate::error::DaemonError;
 
+mod attempts;
+
 const DOMAIN: &str = "fss.daemon.forward_request_record.v1";
 const MAGIC: &[u8; 8] = b"FSSFWD01";
 const MAX_RECORD_BYTES: u64 = 512;
@@ -22,17 +25,45 @@ const CONFLICT: &str = "ERR-IDEMPOTENCY-CONFLICT-001";
 const RECONCILE: &str = "ERR-OP-RECONCILIATION-REQUIRED-001";
 
 /// Opened only after the owning storage engine acquired its exclusive writer locks.
-/// No history-sized in-memory index is needed: each key addresses two bounded records.
+/// No history-sized in-memory index is needed: each key addresses a bounded immutable chain.
+#[derive(Debug)]
 pub(crate) struct ForwardRequestStore {
     dir: PathBuf,
 }
 
 /// A durable claim distinguishes a fresh dispatch from a retry that needs outcome proof.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ForwardRequestReservation {
-    Fresh,
+#[derive(Debug)]
+pub(crate) enum ForwardRequestReservation<'a> {
+    Fresh(ForwardRequestClaim<'a>),
     Pending,
     Completed(ForwardBatchReceipt),
+}
+
+/// Unique ownership of one durably reserved attempt. Dropping a claim preserves `Pending`.
+/// The store borrow prevents a claim from being released through a different store owner.
+#[derive(Debug)]
+pub(crate) struct ForwardRequestClaim<'a> {
+    store: &'a ForwardRequestStore,
+    key: ContentDigest,
+    request: ContentDigest,
+    ordinal: u8,
+}
+
+impl ForwardRequestClaim<'_> {
+    /// Close this invocation only after its owner proves no append began and no queued work
+    /// can later append for it. A successful durable marker permits a new bounded attempt.
+    pub(crate) fn reject_before_append(
+        self,
+        failure: &crate::storage_types::ForwardBatchFailure,
+    ) -> Result<(), DaemonError> {
+        if !failure.is_definitely_not_appended() {
+            return Err(refused(
+                RECONCILE,
+                "forwarded attempt has no proof that canonical append did not begin",
+            ));
+        }
+        attempts::reject(self)
+    }
 }
 
 impl ForwardRequestStore {
@@ -58,7 +89,7 @@ impl ForwardRequestStore {
         &self,
         key: ContentDigest,
         request: ContentDigest,
-    ) -> Result<ForwardRequestReservation, DaemonError> {
+    ) -> Result<ForwardRequestReservation<'_>, DaemonError> {
         let (pending_path, completed_path) = self.paths(key)?;
         if let Some(pending) = read_record(&pending_path)? {
             pending.check_identity(key, request)?;
@@ -66,7 +97,7 @@ impl ForwardRequestStore {
                 return Err(refused(RECONCILE, "reservation has a completion lifecycle"));
             }
             let Some(completed) = read_record(&completed_path)? else {
-                return Ok(ForwardRequestReservation::Pending);
+                return attempts::reserve(self, key, request, &pending_path);
             };
             completed.check_identity(key, request)?;
             let mut receipt = completed.receipt.ok_or_else(|| {
@@ -81,6 +112,8 @@ impl ForwardRequestStore {
                 "completion exists without its reservation",
             ));
         }
+        // A missing original reservation never licenses skipping an orphaned retry record.
+        attempts::ensure_absent_suffix(&pending_path, 0)?;
         write_new_record(
             &pending_path,
             &Record {
@@ -89,7 +122,12 @@ impl ForwardRequestStore {
                 receipt: None,
             },
         )?;
-        Ok(ForwardRequestReservation::Fresh)
+        Ok(ForwardRequestReservation::Fresh(ForwardRequestClaim {
+            store: self,
+            key,
+            request,
+            ordinal: 0,
+        }))
     }
 
     pub(crate) fn complete(
@@ -255,6 +293,13 @@ fn ensure_private_dir(path: &Path) -> Result<(), DaemonError> {
 }
 
 fn read_record(path: &Path) -> Result<Option<Record>, DaemonError> {
+    read_checked_record(path, Record::decode)
+}
+
+fn read_checked_record<T>(
+    path: &Path,
+    decode: impl FnOnce(&[u8]) -> Result<T, DaemonError>,
+) -> Result<Option<T>, DaemonError> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -283,7 +328,7 @@ fn read_record(path: &Path) -> Result<Option<Record>, DaemonError> {
         .take(MAX_RECORD_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|err| DaemonError::io("read_forward_request", err))?;
-    let record = Record::decode(&bytes)?;
+    let record = decode(&bytes)?;
     // A prior caller might have lost an fsync result after writing complete bytes. Verify
     // and settle both barriers before exposing a cold receipt as a durable success.
     file.sync_all()
@@ -296,6 +341,16 @@ fn read_record(path: &Path) -> Result<Option<Record>, DaemonError> {
 
 fn write_new_record(path: &Path, record: &Record) -> Result<(), DaemonError> {
     let bytes = record.encode()?;
+    write_new_bytes(path, &bytes)
+}
+
+fn write_new_bytes(path: &Path, bytes: &[u8]) -> Result<(), DaemonError> {
+    if bytes.len() as u64 > MAX_RECORD_BYTES {
+        return Err(refused(
+            RECONCILE,
+            "forwarded request record exceeds its bound",
+        ));
+    }
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -315,7 +370,7 @@ fn write_new_record(path: &Path, record: &Record) -> Result<(), DaemonError> {
     };
     // Never unlink a partial record on error: losing ambiguous intent could redispatch
     // an effect after a crash. Recovery remains fail-closed until its outcome is reconciled.
-    file.write_all(&bytes)
+    file.write_all(bytes)
         .map_err(|err| DaemonError::io("write_forward_request", err))?;
     file.sync_all()
         .map_err(|err| DaemonError::io("sync_forward_request", err))?;

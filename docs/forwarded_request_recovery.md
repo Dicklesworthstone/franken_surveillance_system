@@ -11,8 +11,11 @@ bytes so direct callers cannot substitute a different batch under an old request
 
 ## Publication and retry behavior
 
-A fresh request first creates and syncs an immutable reservation. Only then may it enter
-the existing pack/ledger/projection commit path. A successful commit publishes a second
+A fresh request first creates and syncs an immutable reservation. Before dispatch, it
+checks for the exact original batch in canonical history, including a batch already
+committed under a different request key. An existing exact receipt completes the request
+without another append. Only a verified absent receipt permits entry into the existing
+pack/ledger/projection commit path. A successful commit publishes a second
 immutable record containing the verified sequence, history root, and state root. The
 daemon syncs the record and its parent directory before returning success.
 
@@ -28,8 +31,42 @@ proven sequence, history root, and state root. Matching batch bytes and state al
 insufficient: different histories can apply the same batch and reach the same state.
 A copied receipt from another history is refused without changing its custody records.
 
-A valid reservation without a completion is a pending outcome, never permission to
-dispatch again. An identical retry can reconstruct its missing completion even after
+### Proven pre-append refusals
+
+An invocation rejected before submission, or with the exact combiner's terminal
+`RejectedBeforeAppend` outcome, can close its reservation as not appended. The marker
+means this invocation did not enter canonical append and has no queued task that can
+append later. It does not assert that the same batch never committed elsewhere.
+Storage quota refusal, missing original custody, queue refusal, and stale admission can
+use this path only when their actual phase proves that boundary. A generic storage,
+projection, append, or result-wait error cannot establish it.
+
+The unique reservation owner must save and sync an immutable rejection before IPC
+returns `retryable: true`. The response preserves the underlying stable error ID and
+permits only the identical key and exact request. For example, retain a missing original
+child or resolve pinned capacity, then retry the unchanged batch. The daemon never
+rewrites its basis or successor. A rejection write or sync failure stays conservative;
+no client retry permission is inferred from the original error alone.
+
+The original `.reserved` file is attempt zero. Terminal records use
+`.attempt-00.rejected`, and later attempts use `.attempt-01.reserved`,
+`.attempt-01.rejected`, and so on. A successor requires the complete contiguous rejected
+prefix and exclusive creation of its own reservation. There are at most 32 total
+attempts, numbered 0 through 31. Exhaustion permits receipt observation only, never
+another dispatch. An existing reservation cannot regain ownership by rereading matching
+bytes. Records are never overwritten or removed to reopen a request.
+
+Every fresh attempt repeats canonical receipt reconciliation before dispatch. An exact
+commit that happened through another key is returned with `replayed: true`; it cannot
+consume repeated stale-basis retries or produce another canonical append. Read/proof
+failure never falls through to submission. A saved completion takes precedence, and a
+partial or corrupt completion blocks rejection publication.
+
+### Unknown outcomes and receipt recovery
+
+A valid reservation without a completion or a durable terminal rejection is a pending
+outcome, never permission to dispatch again. Dropping a claim or losing a response does
+not reopen it. An identical retry can reconstruct its missing completion even after
 startup coverage or ordinary ingest advances the canonical head. The writer checks:
 
 - The stored reservation binds the same key, normalized request, and exact batch bytes.
@@ -84,10 +121,17 @@ still unknown.
 
 ## Storage scope
 
-Each key has at most two bounded records (512 bytes each), distributed across 256 digest
-shards. Directories are owner-only and records use owner-only creation modes on Unix.
+Each key has at most 65 bounded records (512 bytes each): the original reservation,
+up to 31 successor reservations, up to 32 terminal rejections, and one completion.
+Keys are distributed across 256 digest shards. Directories are owner-only and records
+use owner-only creation modes on Unix.
 Symlinks and broader permissions are refused. The bounded in-memory cache is only an
 optimization; production eviction does not discard durable retry identity.
+
+Original v1 reservation and completion encodings are unchanged. A legacy reservation
+with no terminal marker remains pending. Older binaries conservatively observe a
+retried request as pending until its original-format completion exists; they cannot
+interpret the new rejection records as permission to dispatch.
 
 Records are retained without automatic garbage collection. Capacity planning must include
 filesystem allocation overhead as well as record bytes. This path serves forwarded
