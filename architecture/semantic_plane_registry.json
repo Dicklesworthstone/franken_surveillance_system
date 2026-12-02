@@ -134,7 +134,10 @@
     "crates/fss-reference/src/deletion/index/publication.rs",
     "crates/fss-reference/src/deletion/index/native.rs",
     "crates/fss-reference/src/deletion/index/projection.rs",
-    "crates/fss-daemon/src/storage/reference_deletions.rs"
+    "crates/fss-daemon/src/storage/reference_deletions.rs",
+    "crates/fss-reference/src/deletion/index/publication/preparation.rs",
+    "crates/fss-projection-store/src/combiner.rs",
+    "crates/fss-projection-store/src/combiner/types.rs"
   ],
   "module_declarations": {
     "crates/fss-cli/src/agent_json.rs": "support",
@@ -2385,7 +2388,13 @@
     "crates/fss-reference/tests/qsr_observations_existing_contract.rs": "support",
     "crates/fss-reference/tests/qsr_observations_immutable_contract.rs": "support",
     "crates/fss-reference/tests/qsr_observations_support/mod.rs": "support",
-    "crates/fss-reference/tests/twin_localization_query_support/mod.rs": "support"
+    "crates/fss-reference/tests/twin_localization_query_support/mod.rs": "support",
+    "crates/fss-reference/src/deletion/index/publication/preparation.rs": "authority",
+    "crates/fss-reference/src/deletion/index/publication/tests/preparation.rs": "support",
+    "crates/fss-projection-store/src/combiner.rs": "authority",
+    "crates/fss-projection-store/src/combiner/types.rs": "authority",
+    "crates/fss-projection-store/tests/exact_batch_combiner_contract.rs": "support",
+    "crates/fss-projection-store/tests/exact_batch_combiner_contract/projection_resolver.rs": "support"
   },
   "types": {
     "SignalKind": {
@@ -3514,7 +3523,17 @@
     "ReferenceDeletionPayloadResolver": {
       "file": "crates/fss-reference/src/deletion/index/projection.rs",
       "plane": "authority",
-      "description": "Borrowed projection adapter for exact verified reference tombstone transitions and rehashed original plan bytes; delegates native payloads and grants no append or deletion authority."
+      "description": "Borrowed projection adapter for verified committed reference transitions or one exact prepared deletion candidate; requires rehashed original plan metadata and grants no append or deletion authority."
+    },
+    "PreparedReferenceDeletion": {
+      "file": "crates/fss-reference/src/deletion/index/publication/preparation.rs",
+      "plane": "authority",
+      "description": "Opaque exclusive prospective deletion proof for one exact canonical batch; leaves committed authority unchanged until a matching receipt, and latches refusal after uncertain append."
+    },
+    "ResolvedExactProjection": {
+      "file": "crates/fss-projection-store/src/combiner/types.rs",
+      "plane": "authority",
+      "description": "Private bounded per-submission interpretation cache bound to original exact deltas and batch digest; never replaces retained bytes, canonical identity, closure verification or append authority."
     }
   }
 }

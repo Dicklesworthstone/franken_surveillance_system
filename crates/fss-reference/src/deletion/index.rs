@@ -16,7 +16,7 @@ pub use projection::ReferenceDeletionPayloadResolver;
 
 pub use publication::{
     DeletionPublicationFailure, DeletionPublicationLimits, DeletionPublicationUsage,
-    ReferenceDeletionAuthority,
+    PreparedReferenceDeletion, ReferenceDeletionAuthority,
 };
 
 use std::collections::{BTreeMap, BTreeSet};

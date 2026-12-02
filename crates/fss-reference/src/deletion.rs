@@ -68,7 +68,8 @@ use fss_publication::LocalPublicationError;
 pub use commit::{CommitOutcome, CommitReceipt};
 pub use index::{
     DeletionEntry, DeletionIndex, DeletionPublicationFailure, DeletionPublicationLimits,
-    DeletionPublicationUsage, ReferenceDeletionAuthority, ReferenceDeletionPayloadResolver, has_records,
+    DeletionPublicationUsage, PreparedReferenceDeletion, ReferenceDeletionAuthority,
+    ReferenceDeletionPayloadResolver, has_records,
 };
 pub use plan::{
     ClosureUnit, DELETION_APPROVAL_DOMAIN, DELETION_COMPLETION_DOMAIN, DELETION_MECHANISM,

@@ -219,6 +219,14 @@ impl CommitSink for GatedSink {
         self.inner.commit_exact_batch(batch)
     }
 
+    fn commit_exact_batch_with_resolver(
+        &mut self,
+        batch: EvidenceDeltaBatch,
+        resolver: &dyn fss_projection_store::PayloadResolver,
+    ) -> Result<SinkCommitOutcome, CombinerError> {
+        self.inner.commit_exact_batch_with_resolver(batch, resolver)
+    }
+
     fn commit_coalesced_wave(
         &mut self,
         batch_id: BatchId,
@@ -367,3 +375,6 @@ mod sequence_lookup;
 
 #[path = "exact_batch_combiner_contract/privacy_authority.rs"]
 mod privacy_authority;
+
+#[path = "exact_batch_combiner_contract/projection_resolver.rs"]
+mod projection_resolver;

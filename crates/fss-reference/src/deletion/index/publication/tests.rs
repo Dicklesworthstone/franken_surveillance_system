@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 //! Pure committed-transcript tests. The existing canonical deletion verifier is the oracle.
 
+mod preparation;
+
 use std::collections::BTreeMap;
 
 use fss_core::{BatchId, CaptureInterval, LedgerAnchor, ObjectId, Plane, TimestampNs};

@@ -22,7 +22,9 @@ use fss_ledger::{
 use fss_runtime::authority::AuthorityCx;
 
 use crate::error::CombinerError;
+use crate::payloads::PayloadResolver;
 use crate::schema::PROJECTION_COALESCED_BATCH_DOMAIN;
+use types::ResolvedExactProjection;
 
 pub use types::{
     CoalescedCommitReceipt, CommitCombinerConfig, CommitCombinerStats, CommitProposal, CommitSink,
@@ -34,6 +36,7 @@ pub use types::{
 struct PendingSubmission {
     proposal: Mutex<Option<CommitProposal>>,
     exact_batch: Option<EvidenceDeltaBatch>,
+    exact_projection: Option<ResolvedExactProjection>,
     cancelled: Option<Arc<AtomicBool>>,
     outcome: Mutex<Option<Result<CoalescedCommitReceipt, CombinerError>>>,
     ready: Condvar,
@@ -43,11 +46,13 @@ impl PendingSubmission {
     fn new(
         proposal: CommitProposal,
         exact_batch: Option<EvidenceDeltaBatch>,
+        exact_projection: Option<ResolvedExactProjection>,
         cancelled: Option<Arc<AtomicBool>>,
     ) -> Self {
         Self {
             proposal: Mutex::new(Some(proposal)),
             exact_batch,
+            exact_projection,
             cancelled,
             outcome: Mutex::new(None),
             ready: Condvar::new(),
@@ -124,7 +129,7 @@ impl<S: CommitSink> CommitCombiner<S> {
         &self,
         proposal: CommitProposal,
     ) -> Result<CoalescedCommitReceipt, CombinerError> {
-        self.submit_internal(proposal, None, None)
+        self.submit_internal(proposal, None, None, None)
     }
 
     /// Commits an already prepared canonical batch without rebasing, renaming, or coalescing it.
@@ -136,6 +141,29 @@ impl<S: CommitSink> CommitCombiner<S> {
         &self,
         batch: EvidenceDeltaBatch,
     ) -> Result<CoalescedCommitReceipt, CombinerError> {
+        let proposal = self.exact_proposal(&batch)?;
+        self.submit_internal(proposal, None, Some(batch), None)
+    }
+
+    /// Commits an unchanged exact batch using its owner's verified metadata interpretation.
+    ///
+    /// The borrowed resolver must authenticate the original payloads and any semantic bridge.
+    /// Only this bounded batch's projected rows are captured; the resolver itself never enters
+    /// the queue. Exact delta identity, source-byte totals and canonical encoding totals are
+    /// checked before admission. Under the commit mutex, the sink still verifies every original
+    /// payload, witness and child and validates the projected successor before appending.
+    pub fn submit_exact_batch_with_resolver(
+        &self,
+        batch: EvidenceDeltaBatch,
+        resolver: &dyn PayloadResolver,
+    ) -> Result<CoalescedCommitReceipt, CombinerError> {
+        let proposal = self.exact_proposal(&batch)?;
+        let projection =
+            ResolvedExactProjection::capture(&batch, resolver, self.config.max_deltas_per_batch)?;
+        self.submit_internal(proposal, None, Some(batch), Some(projection))
+    }
+
+    fn exact_proposal(&self, batch: &EvidenceDeltaBatch) -> Result<CommitProposal, CombinerError> {
         if batch.deltas.len() > self.config.max_deltas_per_batch {
             return Err(CombinerError::InvalidProposal(
                 "exact batch deltas exceed max_deltas_per_batch",
@@ -158,7 +186,8 @@ impl<S: CommitSink> CommitCombiner<S> {
             deltas: batch.deltas.clone(),
             batch_id_prefix: "exact".to_owned(),
         };
-        self.submit_internal(proposal, None, Some(batch))
+        proposal.validate()?;
+        Ok(proposal)
     }
 
     /// Submits `proposal` with an explicit cooperative cancellation flag checked before queueing
@@ -171,7 +200,7 @@ impl<S: CommitSink> CommitCombiner<S> {
         if cancel_flag.load(Ordering::Acquire) {
             return Err(CombinerError::Cancelled);
         }
-        self.submit_internal(proposal, Some(cancel_flag), None)
+        self.submit_internal(proposal, Some(cancel_flag), None, None)
     }
 
     /// Submits `proposal` after explicitly verifying that the caller's [`AuthorityCx`] is not
@@ -188,7 +217,7 @@ impl<S: CommitSink> CommitCombiner<S> {
         if cancelled {
             return Err(CombinerError::Cancelled);
         }
-        self.submit_internal(proposal, None, None)
+        self.submit_internal(proposal, None, None, None)
     }
 
     /// Observes an exact fully published head receipt under the same lock as commit admission.
@@ -327,6 +356,7 @@ impl<S: CommitSink> CommitCombiner<S> {
         proposal: CommitProposal,
         cancel_flag: Option<Arc<AtomicBool>>,
         exact_batch: Option<EvidenceDeltaBatch>,
+        exact_projection: Option<ResolvedExactProjection>,
     ) -> Result<CoalescedCommitReceipt, CombinerError> {
         proposal.validate()?;
         if proposal.deltas.len() > self.config.max_deltas_per_batch {
@@ -340,7 +370,12 @@ impl<S: CommitSink> CommitCombiner<S> {
             ));
         }
 
-        let submission = Arc::new(PendingSubmission::new(proposal, exact_batch, cancel_flag));
+        let submission = Arc::new(PendingSubmission::new(
+            proposal,
+            exact_batch,
+            exact_projection,
+            cancel_flag,
+        ));
         let became_combiner = {
             let mut state = self.queue.lock().map_err(|_| CombinerError::LockPoisoned)?;
             if state.shutting_down {
@@ -452,7 +487,15 @@ impl<S: CommitSink> CommitCombiner<S> {
                 if wave.is_empty() {
                     None
                 } else if let Some(batch) = wave[0].0.exact_batch.as_ref() {
-                    Some(sink.commit_exact_batch(batch.clone()))
+                    Some(match wave[0].0.exact_projection.as_ref() {
+                        Some(resolver) if resolver.matches_batch(batch) => {
+                            sink.commit_exact_batch_with_resolver(batch.clone(), resolver)
+                        }
+                        Some(_) => Err(CombinerError::InvalidProposal(
+                            "exact batch differs from its prepared projection",
+                        )),
+                        None => sink.commit_exact_batch(batch.clone()),
+                    })
                 } else {
                     match derive_coalesced_batch_id(&wave) {
                         Ok(batch_id) => {

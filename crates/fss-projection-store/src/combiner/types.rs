@@ -14,7 +14,9 @@ use fss_ledger::{
 use fss_pack::{DEFAULT_MAX_READ_BYTES, PackObjectInput, PackReadBudget, PackStore};
 
 use crate::error::{CombinerError, ProjectionError};
-use crate::payloads::PackStorePayloadResolver;
+use crate::payloads::{
+    PackStorePayloadResolver, PayloadResolver, ProjectionRecordPayload, is_projected_family,
+};
 use crate::schema::{HistoryChainMode, ProjectionAnchor};
 use crate::store::{MvccProjectionStore, ProjectionStore};
 
@@ -239,6 +241,100 @@ pub struct PublishedCanonicalBatchSet {
     pub current_revisions: BTreeMap<ObjectId, ObjectRevision>,
 }
 
+/// A call-owned interpretation of only one exact batch. The original resolver is borrowed
+/// during capture and never retained by the queue or exposed to another elected caller.
+pub(super) struct ResolvedExactProjection {
+    batch_digest: ContentDigest,
+    records: BTreeMap<ObjectId, (EvidenceDelta, ProjectionRecordPayload, u64)>,
+}
+
+impl ResolvedExactProjection {
+    pub(super) fn capture(
+        batch: &EvidenceDeltaBatch,
+        resolver: &dyn PayloadResolver,
+        maximum_entries: usize,
+    ) -> Result<Self, CombinerError> {
+        let mut records = BTreeMap::new();
+        let mut source_bytes = 0_u64;
+        let mut encoded_bytes = 0_u64;
+        for delta in &batch.deltas {
+            if !is_projected_family(&delta.family) {
+                continue;
+            }
+            if records.len() >= maximum_entries {
+                return Err(CombinerError::InvalidProposal(
+                    "exact projection entries exceed max_deltas_per_batch",
+                ));
+            }
+            let (payload, payload_bytes) =
+                resolver.resolve_record_for_delta(delta)?.ok_or_else(|| {
+                    ProjectionError::MissingPayload {
+                        digest: delta.payload_digest,
+                        family: delta.family.clone(),
+                    }
+                })?;
+            source_bytes = source_bytes
+                .checked_add(payload_bytes)
+                .filter(|total| *total <= DEFAULT_MAX_READ_BYTES)
+                .ok_or(CombinerError::InvalidProposal(
+                    "exact projection payload bytes exceed DEFAULT_MAX_READ_BYTES",
+                ))?;
+            encoded_bytes = encoded_bytes
+                .checked_add(payload.encode_bytes()?.len() as u64)
+                .filter(|total| *total <= DEFAULT_MAX_READ_BYTES)
+                .ok_or(CombinerError::InvalidProposal(
+                    "exact projection encoded bytes exceed DEFAULT_MAX_READ_BYTES",
+                ))?;
+            if records
+                .insert(
+                    delta.object_id.clone(),
+                    (delta.clone(), payload, payload_bytes),
+                )
+                .is_some()
+            {
+                return Err(CombinerError::DuplicateObjectInProposal {
+                    object_id: delta.object_id.clone(),
+                });
+            }
+        }
+        Ok(Self {
+            batch_digest: batch.batch_digest,
+            records,
+        })
+    }
+
+    pub(super) fn matches_batch(&self, batch: &EvidenceDeltaBatch) -> bool {
+        self.batch_digest == batch.batch_digest && batch.computed_digest() == self.batch_digest
+    }
+}
+
+impl PayloadResolver for ResolvedExactProjection {
+    fn resolve(&self, _digest: &ContentDigest) -> Result<Option<Vec<u8>>, ProjectionError> {
+        Err(ProjectionError::InvalidPayload {
+            family: "exact_projection".to_owned(),
+            detail: "a prepared exact projection exposes no replacement source bytes".to_owned(),
+        })
+    }
+
+    fn resolve_record_for_delta(
+        &self,
+        delta: &EvidenceDelta,
+    ) -> Result<Option<(ProjectionRecordPayload, u64)>, ProjectionError> {
+        let Some((original, payload, bytes)) = self
+            .records
+            .get(&delta.object_id)
+            .filter(|(original, _, _)| original == delta)
+        else {
+            return Err(ProjectionError::InvalidPayload {
+                family: delta.family.clone(),
+                detail: "delta differs from its prepared exact projection".to_owned(),
+            });
+        };
+        debug_assert_eq!(original, delta);
+        Ok(Some((payload.clone(), *bytes)))
+    }
+}
+
 /// Abstract durable commit target invoked exclusively by the elected combiner thread.
 pub trait CommitSink: Send {
     /// Returns the currently committed generation of `object_id` (`None` if not yet created).
@@ -319,6 +415,19 @@ pub trait CommitSink: Send {
         ))
     }
 
+    /// Commits an unchanged exact batch with a call-scoped verified metadata interpretation.
+    /// The sink must retain its ordinary canonical admission, physical closure verification,
+    /// and pre-append projection validation. Unsupported sinks refuse without falling back.
+    fn commit_exact_batch_with_resolver(
+        &mut self,
+        _batch: EvidenceDeltaBatch,
+        _resolver: &dyn PayloadResolver,
+    ) -> Result<SinkCommitOutcome, CombinerError> {
+        Err(CombinerError::InvalidProposal(
+            "this commit sink does not support exact projection resolvers",
+        ))
+    }
+
     /// Atomically executes one coalesced commit wave: pack append -> ledger append -> projection apply.
     fn commit_coalesced_wave(
         &mut self,
@@ -375,9 +484,12 @@ impl LedgerPackProjectionSink {
         &mut self,
         batch: EvidenceDeltaBatch,
         pack_fsyncs: u64,
+        resolver: Option<&dyn PayloadResolver>,
     ) -> Result<SinkCommitOutcome, CombinerError> {
-        let resolver = PackStorePayloadResolver::new(&self.pack_store);
-        let prepared_projection = self.projection.prepare_delta_batch(&batch, &resolver)?;
+        let native = PackStorePayloadResolver::new(&self.pack_store);
+        let prepared_projection = self
+            .projection
+            .prepare_delta_batch(&batch, resolver.unwrap_or(&native))?;
         let (ledger_receipt, checkpoint_failure) = match self.ledger.append_batch(batch) {
             Ok(receipt) => (receipt, None),
             Err(EpochLedgerError::CommittedCheckpointFailed { receipt, source }) => {
@@ -408,6 +520,53 @@ impl LedgerPackProjectionSink {
             checkpoint_failure,
             projection_snapshot_failure,
         })
+    }
+
+    fn commit_exact_with_projection(
+        &mut self,
+        batch: EvidenceDeltaBatch,
+        resolver: Option<&dyn PayloadResolver>,
+    ) -> Result<SinkCommitOutcome, CombinerError> {
+        // A prior durable append may still await projection replay. Exact forwarding
+        // must honor the same publication fence as ordinary coalesced proposals.
+        let projected = self.projection.head_anchor();
+        let canonical = self.ledger.head_anchor();
+        if projected.commit_sequence != canonical.commit_sequence
+            || projected.authority_root != canonical.state_root
+            || projected.history_root != self.ledger.history_root()
+        {
+            return Err(ProjectionError::AnchorMismatch {
+                expected_sequence: canonical.commit_sequence,
+                actual_sequence: projected.commit_sequence,
+                detail: "replay the projection to the canonical head before forwarding another batch",
+            }
+            .into());
+        }
+        if batch.children.len() > MAX_ORACLE_CHILDREN_PER_BATCH
+            || batch.deltas.len() > MAX_ORACLE_DELTAS_PER_BATCH
+        {
+            return Err(CombinerError::InvalidProposal(
+                "exact batch exceeds canonical closure bounds",
+            ));
+        }
+        // Forwarding carries no object bytes. Verify the declared closure and implicit
+        // payload/witness references before publishing authority, including unknown families.
+        // A cumulative budget prevents many small references from causing unbounded reads.
+        let mut children: BTreeSet<_> = batch.children.iter().copied().collect();
+        for delta in &batch.deltas {
+            children.insert(delta.payload_digest);
+            if let Some(witness) = delta.witness_digest {
+                children.insert(witness);
+            }
+        }
+        let budget = PackReadBudget::new(DEFAULT_MAX_READ_BYTES);
+        for child in children {
+            let _ = self.pack_store.read_verified_with_budget(&child, &budget)?;
+        }
+
+        // Native admission checks the exact live basis, successor, generations, state root,
+        // identity, and digest. Never reconstruct this batch against a different head.
+        self.commit_and_publish_batch(batch, 0, resolver)
     }
 
     /// Consumes the sink and returns its component stores.
@@ -602,46 +761,15 @@ impl CommitSink for LedgerPackProjectionSink {
         &mut self,
         batch: EvidenceDeltaBatch,
     ) -> Result<SinkCommitOutcome, CombinerError> {
-        // A prior durable append may still await projection replay. Exact forwarding
-        // must honor the same publication fence as ordinary coalesced proposals.
-        let projected = self.projection.head_anchor();
-        let canonical = self.ledger.head_anchor();
-        if projected.commit_sequence != canonical.commit_sequence
-            || projected.authority_root != canonical.state_root
-            || projected.history_root != self.ledger.history_root()
-        {
-            return Err(ProjectionError::AnchorMismatch {
-                expected_sequence: canonical.commit_sequence,
-                actual_sequence: projected.commit_sequence,
-                detail: "replay the projection to the canonical head before forwarding another batch",
-            }
-            .into());
-        }
-        if batch.children.len() > MAX_ORACLE_CHILDREN_PER_BATCH
-            || batch.deltas.len() > MAX_ORACLE_DELTAS_PER_BATCH
-        {
-            return Err(CombinerError::InvalidProposal(
-                "exact batch exceeds canonical closure bounds",
-            ));
-        }
-        // Forwarding carries no object bytes. Verify the declared closure and implicit
-        // payload/witness references before publishing authority, including unknown families.
-        // A cumulative budget prevents many small references from causing unbounded reads.
-        let mut children: BTreeSet<_> = batch.children.iter().copied().collect();
-        for delta in &batch.deltas {
-            children.insert(delta.payload_digest);
-            if let Some(witness) = delta.witness_digest {
-                children.insert(witness);
-            }
-        }
-        let budget = PackReadBudget::new(DEFAULT_MAX_READ_BYTES);
-        for child in children {
-            let _ = self.pack_store.read_verified_with_budget(&child, &budget)?;
-        }
+        self.commit_exact_with_projection(batch, None)
+    }
 
-        // Native admission checks the exact live basis, successor, generations, state root,
-        // identity, and digest. Never reconstruct this batch against a different head.
-        self.commit_and_publish_batch(batch, 0)
+    fn commit_exact_batch_with_resolver(
+        &mut self,
+        batch: EvidenceDeltaBatch,
+        resolver: &dyn PayloadResolver,
+    ) -> Result<SinkCommitOutcome, CombinerError> {
+        self.commit_exact_with_projection(batch, Some(resolver))
     }
 
     fn commit_coalesced_wave(
@@ -678,7 +806,7 @@ impl CommitSink for LedgerPackProjectionSink {
         let pack_fsyncs = pack_fsyncs_after.saturating_sub(pack_fsyncs_before);
 
         let batch = self.ledger.prepare_batch(batch_id, deltas, child_roots)?;
-        self.commit_and_publish_batch(batch, pack_fsyncs)
+        self.commit_and_publish_batch(batch, pack_fsyncs, None)
     }
 }
 

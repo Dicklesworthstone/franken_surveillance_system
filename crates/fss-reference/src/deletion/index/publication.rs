@@ -5,6 +5,10 @@
 //! This owner keeps historical deletion batches, not the latest aliases of their objects. Its
 //! only semantic proof is the ordinary deletion index verifier. No source bytes are requested.
 
+mod preparation;
+
+pub use preparation::PreparedReferenceDeletion;
+
 use std::cell::Cell;
 use std::collections::BTreeSet;
 
