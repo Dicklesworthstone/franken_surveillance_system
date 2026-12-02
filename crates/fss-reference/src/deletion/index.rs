@@ -8,6 +8,12 @@
 //! unlinked its bytes: content is never served after the tombstone.
 
 pub(super) mod proof;
+mod publication;
+
+pub use publication::{
+    DeletionPublicationFailure, DeletionPublicationLimits, DeletionPublicationUsage,
+    ReferenceDeletionAuthority,
+};
 
 use std::collections::{BTreeMap, BTreeSet};
 

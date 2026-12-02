@@ -66,7 +66,10 @@ use fss_object::SpoolError;
 use fss_publication::LocalPublicationError;
 
 pub use commit::{CommitOutcome, CommitReceipt};
-pub use index::{DeletionEntry, DeletionIndex, has_records};
+pub use index::{
+    DeletionEntry, DeletionIndex, DeletionPublicationFailure, DeletionPublicationLimits,
+    DeletionPublicationUsage, ReferenceDeletionAuthority, has_records,
+};
 pub use plan::{
     ClosureUnit, DELETION_APPROVAL_DOMAIN, DELETION_COMPLETION_DOMAIN, DELETION_MECHANISM,
     DELETION_OUT_OF_SCOPE, DELETION_PLAN_DOMAIN, DELETION_RETENTION_COMPLETION_DOMAIN,

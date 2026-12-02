@@ -130,7 +130,8 @@
     "crates/fss-reference/src/retained_source/native/h2.rs",
     "crates/fss-reference/src/retained_source/native/h2/history.rs",
     "crates/fss-reference/src/ingest/live_corroborate/proof/verify.rs",
-    "crates/fss-reference/src/retained_source/native.rs"
+    "crates/fss-reference/src/retained_source/native.rs",
+    "crates/fss-reference/src/deletion/index/publication.rs"
   ],
   "module_declarations": {
     "crates/fss-cli/src/agent_json.rs": "support",
@@ -1470,6 +1471,8 @@
     "crates/fss-reference/src/deletion/holds/state.rs": "effect",
     "crates/fss-reference/src/deletion/index.rs": "effect",
     "crates/fss-reference/src/deletion/index/proof.rs": "effect",
+    "crates/fss-reference/src/deletion/index/publication.rs": "authority",
+    "crates/fss-reference/src/deletion/index/publication/tests.rs": "support",
     "crates/fss-reference/src/deletion/inspection.rs": "effect",
     "crates/fss-reference/src/deletion/inspection/tests.rs": "support",
     "crates/fss-reference/src/deletion/onvif.rs": "effect",
@@ -3492,6 +3495,11 @@
       "file": "crates/fss-cli/src/query_cmd/hydration/h2_native.rs",
       "plane": "cognition",
       "description": "Bounded complete native H2 analytic response separating the current event lifecycle from the historical producing fusion decision."
+    },
+    "ReferenceDeletionAuthority": {
+      "file": "crates/fss-reference/src/deletion/index/publication.rs",
+      "plane": "authority",
+      "description": "Bounded process-local read authority rebuilt from verified historical deletion transitions and exact metadata; denies each committed closure immediately and latches any unverifiable history, without deleting content or granting effect authority."
     }
   }
 }
