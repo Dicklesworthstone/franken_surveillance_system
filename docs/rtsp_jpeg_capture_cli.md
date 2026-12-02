@@ -14,8 +14,9 @@ datagram storage format; it does not introduce another archive history.
 
 Choose a **new** absolute source-directory path whose parent already exists,
 the actual camera's literal IP/port and RTSP subtree, an exact selected JPEG
-payload, and the source's ingress, generation and SSRC. The native owner does
-not resolve DNS or discover an unknown SSRC. Supply nonzero SHA-256 identities
+payload, and the source's ingress and generation. Pin the exact numeric SSRC or
+select `--ssrc auto` for a camera that chooses its sender per session. The native
+owner does not resolve DNS. Supply nonzero SHA-256 identities
 for owner authority, the receive clock and original RTP/RTCP retention approval.
 
 ```sh
@@ -39,6 +40,30 @@ bound, authentication option and replay selection does. Dynamic JPEG payloads
 96–127 require the selected SDP offer to match `JPEG/90000`; static payload 26
 may omit `rtpmap`. `--media-index` selects a media section explicitly.
 
+### Cameras that choose their sender per session
+
+Replace `--ssrc 7` with `--ssrc auto` before reviewing the capture plan. Automatic
+selection has a distinct approval and leaves the planned SSRC and source scope
+unresolved. The native session binds once to SETUP's advertised SSRC, or to the
+first structurally valid RTP packet on the selected channel with the selected
+JPEG payload. RTCP cannot choose the sender. A later sender change stops this
+connection; it does not authorize a retry or relabel original packets. Numeric
+zero is a valid exact pin and can also be an observed automatic selection.
+
+The socket keeps its approved peer, authority and generation while the source
+archive uses a separate immutable binding with the observed sender. If selected
+RTCP arrives before the sender is known, capture retains the original frames
+within the existing packet-count, queue-byte and source-archive ceilings. Once
+the sender is bound, it publishes this prelude in its original order and with
+its original receive times before advancing JPEG media. An unbound ending or an
+exhausted prelude bound reports the unretained originals and leaves the source
+pin unresolved. No archive is created under a placeholder sender.
+
+For cold replay, use the observed numeric SSRC reported by capture, including
+zero when applicable. Replay requires that exact identity and rejects `auto`.
+
+### Source custody and completion
+
 On Unix the new source directory is private, mode 0700. The command refuses an
 existing capture destination and never resumes a failed connection implicitly.
 Source data is unencrypted. Capture and replay both authorize the existing
@@ -47,8 +72,9 @@ effects. Those recovery effects do not authorize deleting source observations.
 Native blocking filesystem/connect calls are bounded by their existing owners
 and checked at their boundaries; this is not a hard realtime preemption claim.
 
-Each complete selected interleaved datagram is published through the actual
-root-last store before another media poll. Probation packets, duplicates and
+After sender selection, each complete selected interleaved datagram is published
+through the actual root-last store before another media poll. The retained
+prebinding prefix is published first. Probation packets, duplicates and
 malformed RTCP remain original observations. A complete refused RTP frame is
 retained when the current storage authority still admits that operation.
 RTSP control/authentication messages, opaque TCP chunks and unprocessed wire
@@ -72,11 +98,12 @@ rows independently from the source directory. The key observations are:
 | --- | --- |
 | `started` | The exact approved plan, including all effective ceilings |
 | `configuration_accepted` | Hash of the actual accepted DESCRIBE response, selected payload and reduced-RTCP mode; original control bytes are not stored |
+| `source_bound` | The selected sender and resolved source scope; automatic capture reports this only after native sender selection |
 | `source_published` | Durable original prefix pin, payload digest/length, channel and original receive timestamp |
 | `rtp_admitted` / `rtcp_validated` | Independent native transport interpretation of that original |
 | `picture_validated` | Complete encoded/luma/decoder digests, dimensions, RTP sequence interval and decoder counts |
 | `reconstruction_refused` / `decode_refused` | An explicit refusal, without partial pixels or a fabricated complete frame |
-| `operation_finished` | Final result, latest durable pin, any uncertain candidate, remaining-source accounting and actual runtime closure |
+| `operation_finished` | Final result, source binding, latest durable pin, any uncertain candidate, remaining-source accounting and actual runtime closure |
 
 A prefix pin has `scope`, `head`, `datagrams` and `payload_bytes`; all four matter.
 If publication becomes uncertain, the last confirmed prefix and exact candidate
@@ -84,6 +111,14 @@ remain distinct. Never substitute a candidate for a durable receipt. An output
 failure can leave committed source in the archive even if its newest receipt
 could not be delivered. Preserve the directory and previously delivered rows;
 the command does not delete data or retry an uncertain publication.
+
+The terminal `source_binding` includes `selection`, `state`, `ingress`,
+`generation`, `ssrc` and `scope`. In automatic mode, an attempt ending before
+selection reports `unknown_until_session_observation`, null sender/scope and no
+source-prefix pin. `unacknowledged_datagrams` and
+`unacknowledged_datagram_bytes` account for complete original datagrams lacking a
+durable acknowledgement, including a retained prelude that never acquired a
+sender. Any uncertain publication candidate remains separately reported.
 
 Capture's image row provides a prefix commitment and native reconstruction
 interval, but its `source_provenance` is null. Cold replay supplies the stronger
@@ -101,7 +136,9 @@ the capture archive offline.
 ## Reopen the exact source with no network or credentials
 
 Use the same source scope, payload, limits and independently saved configuration
-evidence. Select an exact saved prefix; later archive growth is verified separately
+evidence. After automatic capture, replace `--ssrc auto` with
+`source_binding.ssrc` from its `source_bound` or terminal row. Select an exact saved
+prefix; later archive growth is verified separately
 and cannot silently extend the selected input. Remove capture's
 `--stop-after-pictures` and authentication options, and add:
 

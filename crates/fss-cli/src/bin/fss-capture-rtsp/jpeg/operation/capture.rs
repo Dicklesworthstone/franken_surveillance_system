@@ -1,11 +1,11 @@
 #![forbid(unsafe_code)]
-//! One literal native connection; publish each actual datagram before the next protocol poll.
+//! One literal native connection; resolve its sender once and publish original datagrams
+//! before media progress. A bounded prebinding RTCP prefix keeps its original order/time.
 
 use super::*;
 use crate::authentication::{CredentialLease, Entropy, SecretError};
 use fss_reference::rtsp::RtspEvent;
 use fss_reference::rtsp::client::{ClientCommand, ClientProgress, ClientState};
-use fss_reference::rtsp::datagram_archive::DatagramArchive;
 use fss_reference::rtsp::jpeg_client::{JpegClientPoll, JpegClientRetirement};
 use fss_reference::rtsp::live_jpeg::{
     LiveJpegConnection, LiveJpegError, LiveJpegFailure, LiveJpegRetirement, LiveJpegStep,
@@ -61,6 +61,7 @@ impl TcpAuthority for Authority<'_> {
 }
 
 fn protocol_retired(report: &mut Report, retirement: &JpegClientRetirement) {
+    report.bound_source = report.bound_source.or(retirement.source_key);
     report.remote_session_may_exist |= retirement.session.remote_session_may_exist;
     report.unretained_wire_bytes += retirement.wire.len() as u64;
     report.unretained_wire_bytes += retirement
@@ -139,9 +140,7 @@ pub(super) fn run(
     decode: &mut DecodeBudget<'_>,
 ) -> Result<(), &'static str> {
     let mut publisher = storage::open(options, owner)?;
-    let mut archive =
-        DatagramArchive::new(options.scope.clone(), options.archive).map_err(|_| STORAGE)?;
-    report.pin = Some(archive.pin());
+    let mut archive = storage::SourceArchive::new(options, report)?;
     let secret_check = || {
         owner
             .checkpoint(Effect::Secret)
@@ -172,6 +171,8 @@ pub(super) fn run(
     }
     .map_err(|_| "ERR-CAPTURE-RTSP-CONNECT-001")?;
     let result = (|| {
+        archive.bind(connection.bound_key(), options, report)?;
+        report.emit_binding(owner, out)?;
         request(
             &mut connection,
             Some(ClientCommand::Describe),
@@ -242,13 +243,17 @@ pub(super) fn run(
                                     report,
                                 )?;
                             }
-                            ClientProgress::Accepted(ClientState::Ready) => request(
-                                &mut connection,
-                                Some(ClientCommand::Play),
-                                &authority,
-                                &mut entropy,
-                                report,
-                            )?,
+                            ClientProgress::Accepted(ClientState::Ready) => {
+                                archive.bind(connection.bound_key(), options, report)?;
+                                report.emit_binding(owner, out)?;
+                                request(
+                                    &mut connection,
+                                    Some(ClientCommand::Play),
+                                    &authority,
+                                    &mut entropy,
+                                    report,
+                                )?;
+                            }
                             _ => {}
                         },
                         JpegClientPoll::Rtp {
@@ -256,36 +261,45 @@ pub(super) fn run(
                             admission,
                             retirement,
                         } => {
-                            storage::retain(
-                                &source,
-                                &mut archive,
-                                &mut publisher,
-                                owner,
-                                work,
-                                report,
-                                out,
-                            )?;
+                            let stopped = retirement.is_some();
+                            if let Some(retirement) = retirement {
+                                protocol_retired(report, &retirement);
+                            }
+                            let key = connection.bound_key().or(report.bound_source);
+                            let pin = archive
+                                .retain(
+                                    source,
+                                    key,
+                                    options,
+                                    &mut publisher,
+                                    owner,
+                                    work,
+                                    report,
+                                    out,
+                                )?
+                                .ok_or(STATE)?;
                             report.emit(
                                 owner,
                                 out,
                                 "rtp_admitted",
                                 object(&[
-                                    ("ordinal", archive.pin().datagrams.to_string()),
+                                    ("ordinal", pin.datagrams.to_string()),
                                     (
                                         "disposition",
                                         string(&format!("{:?}", admission.transport.disposition)),
                                     ),
                                 ]),
                             )?;
-                            if let Some(retirement) = retirement {
-                                protocol_retired(report, &retirement);
+                            if stopped {
                                 return Err(SOURCE);
                             }
                         }
                         JpegClientPoll::Rtcp { source, validation } => {
-                            storage::retain(
-                                &source,
-                                &mut archive,
+                            let key = connection.bound_key().or(report.bound_source);
+                            let pin = archive.retain(
+                                source,
+                                key,
+                                options,
                                 &mut publisher,
                                 owner,
                                 work,
@@ -298,12 +312,22 @@ pub(super) fn run(
                                 out,
                                 "rtcp_validated",
                                 object(&[
-                                    ("ordinal", archive.pin().datagrams.to_string()),
+                                    (
+                                        "ordinal",
+                                        pin.map_or_else(
+                                            || "null".into(),
+                                            |pin| pin.datagrams.to_string(),
+                                        ),
+                                    ),
+                                    ("source_published", pin.is_some().to_string()),
                                     ("valid", validation.is_ok().to_string()),
                                 ]),
                             )?;
                         }
                         JpegClientPoll::Jpeg(event) => {
+                            if !archive.media_ready() {
+                                return Err(STATE);
+                            }
                             media(event, None, options, owner, out, report, decode)?
                         }
                         JpegClientPoll::AuthenticationRequired { .. } => {
@@ -322,18 +346,23 @@ pub(super) fn run(
                             retirement, source, ..
                         } => {
                             protocol_retired(report, &retirement);
-                            if let Some(source) = source
-                                && matches!(source.event(),RtspEvent::Interleaved {channel,..} if *channel == options.scope.channels.0 || *channel == options.scope.channels.1)
-                            {
-                                storage::retain(
-                                    &source,
-                                    &mut archive,
-                                    &mut publisher,
-                                    owner,
-                                    work,
-                                    report,
-                                    out,
-                                )?;
+                            if let Some(source) = source {
+                                if matches!(source.event(),RtspEvent::Interleaved {channel,..} if *channel == options.scope.channels.0 || *channel == options.scope.channels.1)
+                                {
+                                    let key = connection.bound_key().or(report.bound_source);
+                                    archive.retain(
+                                        source,
+                                        key,
+                                        options,
+                                        &mut publisher,
+                                        owner,
+                                        work,
+                                        report,
+                                        out,
+                                    )?;
+                                } else if matches!(source.event(), RtspEvent::Interleaved { .. }) {
+                                    storage::unacknowledged(report, &source);
+                                }
                             }
                             return Err(SOURCE);
                         }
@@ -345,6 +374,9 @@ pub(super) fn run(
                                 protocol_retired(report, &retirement);
                             }
                             if let Some(event) = final_media {
+                                if !archive.media_ready() {
+                                    return Err(STATE);
+                                }
                                 media(event, None, options, owner, out, report, decode)?;
                             }
                             return if report.pictures >= options.frames {
@@ -364,5 +396,6 @@ pub(super) fn run(
     if let Some(retirement) = connection.cancel() {
         connection_retired(report, &retirement);
     }
+    archive.retire(report);
     result
 }
