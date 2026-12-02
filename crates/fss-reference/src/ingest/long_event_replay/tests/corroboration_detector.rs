@@ -8,6 +8,7 @@ use crate::ScalarExecCx;
 use crate::ingest::detector_cascade::CascadeConfig;
 use crate::ingest::long_watch::LongWatchDetector;
 use crate::ingest::package_detect::PackageDetectLimits;
+use crate::ingest::recorded_watch::WatchLimits;
 use crate::ingest::rgb_package::RgbDetectorPackage;
 use fss_core::{CanonicalDecoder, CanonicalEncoder};
 
@@ -94,13 +95,22 @@ fn trained_with_limits(
 #[test]
 fn model_free_corroboration_retains_pre_extension_canonical_identities() -> Test {
     // Captured from main 7e64ff7 with the pinned native compiler before the detector refactor.
+    // The recipe hashes decoder budgets, so preserve that capture's JPEG allowance when
+    // production defaults change instead of changing the historical inputs or golden digests.
+    let limits = LongDwellLimits {
+        decode: WatchLimits {
+            jpeg_work_units: 100_000_000,
+            ..WatchLimits::default()
+        },
+        ..LongDwellLimits::default()
+    };
     let mut f = Fixture::new("legacy-identity")?;
     let plan = input(&mut f)?;
     let report = LongCorroborationReport::analyze(
         &f.deployment,
         &plan,
         CorroborationOptions::default(),
-        &LongDwellLimits::default(),
+        &limits,
         &CorroborationDependencies::default(),
         &f.cx,
     )?;

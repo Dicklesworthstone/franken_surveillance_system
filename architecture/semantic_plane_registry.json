@@ -131,7 +131,10 @@
     "crates/fss-reference/src/retained_source/native/h2/history.rs",
     "crates/fss-reference/src/ingest/live_corroborate/proof/verify.rs",
     "crates/fss-reference/src/retained_source/native.rs",
-    "crates/fss-reference/src/deletion/index/publication.rs"
+    "crates/fss-reference/src/deletion/index/publication.rs",
+    "crates/fss-reference/src/deletion/index/native.rs",
+    "crates/fss-reference/src/deletion/index/projection.rs",
+    "crates/fss-daemon/src/storage/reference_deletions.rs"
   ],
   "module_declarations": {
     "crates/fss-cli/src/agent_json.rs": "support",
@@ -766,6 +769,7 @@
     "crates/fss-cli/src/query_cmd/hydration/native_tests.rs": "support",
     "crates/fss-cli/src/query_cmd/hydration/native_tests/event_tests.rs": "support",
     "crates/fss-cli/src/query_cmd/hydration/native_tests/h2.rs": "support",
+    "crates/fss-cli/src/query_cmd/hydration/native_tests/h2/deletions.rs": "support",
     "crates/fss-cli/src/query_cmd/hydration/native_tests/h2/transport.rs": "support",
     "crates/fss-cli/src/query_cmd/hydration/native_tests/prediction.rs": "support",
     "crates/fss-cli/src/query_cmd/hydration/native_tests/prediction/cross_chunk.rs": "support",
@@ -1051,6 +1055,8 @@
     "crates/fss-daemon/src/perception/evidence.rs": "cognition",
     "crates/fss-daemon/src/storage/live_evidence.rs": "authority",
     "crates/fss-daemon/src/storage/live_evidence/tests.rs": "support",
+    "crates/fss-daemon/src/storage/live_evidence/tests/full_reference.rs": "support",
+    "crates/fss-daemon/src/storage/reference_deletions.rs": "authority",
     "crates/fss-daemon/src/supervisor_live_evidence_tests.rs": "support",
     "crates/fss-fusion/src/ablation.rs": "cognition",
     "crates/fss-fusion/src/calibration.rs": "cognition",
@@ -1470,7 +1476,10 @@
     "crates/fss-reference/src/deletion/holds.rs": "effect",
     "crates/fss-reference/src/deletion/holds/state.rs": "effect",
     "crates/fss-reference/src/deletion/index.rs": "effect",
+    "crates/fss-reference/src/deletion/index/native.rs": "authority",
+    "crates/fss-reference/src/deletion/index/native/tests.rs": "support",
     "crates/fss-reference/src/deletion/index/proof.rs": "effect",
+    "crates/fss-reference/src/deletion/index/projection.rs": "authority",
     "crates/fss-reference/src/deletion/index/publication.rs": "authority",
     "crates/fss-reference/src/deletion/index/publication/tests.rs": "support",
     "crates/fss-reference/src/deletion/inspection.rs": "effect",
@@ -3501,6 +3510,11 @@
       "file": "crates/fss-reference/src/deletion/index/publication.rs",
       "plane": "authority",
       "description": "Bounded process-local read authority rebuilt from verified historical deletion transitions and exact metadata; denies each committed closure immediately and latches any unverifiable history, without deleting content or granting effect authority."
+    },
+    "ReferenceDeletionPayloadResolver": {
+      "file": "crates/fss-reference/src/deletion/index/projection.rs",
+      "plane": "authority",
+      "description": "Borrowed projection adapter for exact verified reference tombstone transitions and rehashed original plan bytes; delegates native payloads and grants no append or deletion authority."
     }
   }
 }

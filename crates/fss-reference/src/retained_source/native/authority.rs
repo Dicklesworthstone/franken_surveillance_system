@@ -79,6 +79,18 @@ pub(super) fn current_projection(
     let mut event_declarations = BTreeMap::new();
     let mut first_privacy_declarations = BTreeMap::new();
     let mut declarations: BTreeMap<ContentDigest, Vec<ImportDeclaration>> = BTreeMap::new();
+    // The snapshot has already verified the complete reference-deletion transcript. Enroll
+    // its exact metadata in native final revalidation too, including header-only denials
+    // whose plans do not yet appear as projected tombstone transitions.
+    for entry in owner.snapshot().deletions.entries() {
+        for digest in std::iter::once(entry.plan_digest).chain(entry.completion_digest) {
+            owner.read_native_object(
+                digest,
+                PACK_KIND_METADATA,
+                owner.limits.snapshot.max_object_bytes.min(crate::deletion::MAX_DELETION_RECORD_BYTES),
+            )?;
+        }
+    }
     for batch in batches {
         for delta in &batch.deltas {
             owner.admit()?;
@@ -95,10 +107,16 @@ pub(super) fn current_projection(
             }
             // Canonical FSPP metadata is permanent replay input even after source retention
             // expires. No source chunks are scanned to reconstruct projection visibility.
+            let reference_tombstone = owner.snapshot().deletions.native_projection_tombstone(delta).is_some();
+            let maximum = if reference_tombstone {
+                owner.limits.snapshot.max_object_bytes.min(crate::deletion::MAX_DELETION_RECORD_BYTES)
+            } else {
+                MAX_NATIVE_METADATA_BYTES
+            };
             let bytes = owner.read_native_object(
                 delta.payload_digest,
                 PACK_KIND_METADATA,
-                MAX_NATIVE_METADATA_BYTES,
+                maximum,
             )?;
             if delta.family == FAMILY_PRIVACY_MASK_POLICY
                 && let Ok(ProjectionRecordPayload::PrivacyMask(policy)) =
@@ -130,8 +148,11 @@ pub(super) fn current_projection(
         }
     }
     owner.admit()?;
+    let deletion_bridge = crate::deletion::ReferenceDeletionPayloadResolver::from_index(
+        &resolver, &owner.snapshot().deletions,
+    );
     let projection =
-        replay_from_batches(genesis, HistoryChainMode::V2MerkleEpoch, batches, &resolver)
+        replay_from_batches(genesis, HistoryChainMode::V2MerkleEpoch, batches, &deletion_bridge)
             .map_err(|_| corrupt("native canonical projection replay refused"))?;
     owner.admit()?;
     if projection.anchor.commit_sequence != owner.current_anchor().commit_sequence

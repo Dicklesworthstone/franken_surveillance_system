@@ -202,9 +202,12 @@ impl DeploymentHistory {
         // Deletion records are read from the whole committed history: bytes a later deletion
         // removed are `deleted` at every position, never read back as corrupt or missing.
         let deletions = if crate::deletion::has_records(&self.batches) {
-            crate::deletion::DeletionIndex::from_batches(&self.batches, |digest| {
-                reader.read_object(objects, digest, limits.max_object_bytes)
-            })?
+            let read = |digest| reader.read_object(objects, digest, limits.max_object_bytes);
+            if self.pack_catalog.is_some() {
+                crate::deletion::DeletionIndex::from_native_batches(&self.batches, read)?
+            } else {
+                crate::deletion::DeletionIndex::from_batches(&self.batches, read)?
+            }
         } else {
             crate::deletion::DeletionIndex::default()
         };

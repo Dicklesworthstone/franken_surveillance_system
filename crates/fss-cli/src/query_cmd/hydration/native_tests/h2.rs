@@ -20,6 +20,7 @@ use crate::query_cmd::hydration::{
 use super::*;
 
 mod transport;
+mod deletions;
 
 struct H2Fixture {
     source: Fixture,

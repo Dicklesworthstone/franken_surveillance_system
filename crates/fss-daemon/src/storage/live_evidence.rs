@@ -11,6 +11,7 @@ use fss_pack::{
     PackStore,
 };
 use fss_projection_store::CombinerError;
+use fss_reference::deletion::ReferenceDeletionAuthority;
 use fss_reference::ingest::privacy_mask::{MaskBinding, PrivacyMaskError};
 use fss_reference::retained_source::native::verify_observation_privacy;
 use fss_runtime::authority::AuthorityCx;
@@ -62,7 +63,7 @@ impl StorageEngine {
                 component: "retention_gate",
             })?;
             checkpoint(cx, tree)?;
-            self.require_native_explanation_deletion_authority()?;
+            self.require_native_explanation_deletion_authority(&_guard)?;
             self.require_current_privacy_bindings(bindings)?;
             for observation in prepared.observations() {
                 let sensor = SensorId::parse(&observation.sensor_id)?;
@@ -72,7 +73,7 @@ impl StorageEngine {
             }
             for digest in prepared.references() {
                 checkpoint(cx, tree)?;
-                self.require_live_evidence_available(*digest)?;
+                self.require_live_evidence_available(*digest, &_guard)?;
             }
             for (digest, bytes) in prepared.objects() {
                 checkpoint(cx, tree)?;
@@ -120,6 +121,7 @@ impl StorageEngine {
         retained: &RetainedPerceptionEvidence,
         events: &[(&EventHypothesis, Vec<SensorId>)],
         bindings: &BTreeMap<SensorId, MaskBinding>,
+        deletions: &ReferenceDeletionAuthority,
         cx: &AuthorityCx,
         tree: &RegionTree,
     ) -> Result<(), DaemonError> {
@@ -134,12 +136,12 @@ impl StorageEngine {
         }
         retained.prepared.require_events(events)?;
         if retained.prepared.has_events() {
-            self.require_native_explanation_deletion_authority()?;
+            self.require_native_explanation_deletion_authority(deletions)?;
         }
         self.require_current_privacy_bindings(bindings)?;
         for digest in retained.prepared.references() {
             checkpoint(cx, tree)?;
-            self.require_live_evidence_available(*digest)?;
+            self.require_live_evidence_available(*digest, deletions)?;
         }
 
         // Rehash every complete immutable object once. The bounded cache also prevents
@@ -151,6 +153,7 @@ impl StorageEngine {
                 *digest,
                 expected.len(),
                 &retained.budget,
+                deletions,
                 cx,
                 tree,
             )?;
@@ -167,7 +170,7 @@ impl StorageEngine {
             let privacy = verify_observation_privacy(observation, binding, |digest, maximum| {
                 let result = (|| {
                     checkpoint(cx, tree)?;
-                    self.require_live_evidence_available(digest)?;
+                    self.require_live_evidence_available(digest, deletions)?;
                     if let Some(bytes) = verified.get(&digest) {
                         if bytes.len() > maximum {
                             return Err(invalid("live privacy preimage exceeds its declared bound"));
@@ -178,6 +181,7 @@ impl StorageEngine {
                         digest,
                         maximum,
                         &retained.budget,
+                        deletions,
                         cx,
                         tree,
                     )?;
@@ -198,7 +202,7 @@ impl StorageEngine {
             let privacy = privacy?;
             for digest in privacy.referenced_digests {
                 checkpoint(cx, tree)?;
-                self.require_live_evidence_available(digest)?;
+                self.require_live_evidence_available(digest, deletions)?;
             }
         }
         checkpoint(cx, tree)?;
@@ -206,8 +210,11 @@ impl StorageEngine {
         Ok(())
     }
 
-    fn require_native_explanation_deletion_authority(&self) -> Result<(), DaemonError> {
-        if self.unverified_reference_deletions.load(Ordering::Acquire) {
+    fn require_native_explanation_deletion_authority(
+        &self,
+        deletions: &ReferenceDeletionAuthority,
+    ) -> Result<(), DaemonError> {
+        if !deletions.is_verified() {
             return Err(invalid(
                 "unverified reference deletion history prevents native live explanation publication",
             ));
@@ -215,7 +222,15 @@ impl StorageEngine {
         Ok(())
     }
 
-    fn require_live_evidence_available(&self, digest: ContentDigest) -> Result<(), DaemonError> {
+    fn require_live_evidence_available(
+        &self,
+        digest: ContentDigest,
+        deletions: &ReferenceDeletionAuthority,
+    ) -> Result<(), DaemonError> {
+        self.require_native_explanation_deletion_authority(deletions)?;
+        if !deletions.is_available(digest) {
+            return Err(invalid("live explanation cites committed reference deletion authority"));
+        }
         if self.pack_store.object_tombstone(&digest)?.is_some() {
             return Err(invalid("live explanation cites permanently deleted evidence"));
         }
@@ -227,11 +242,12 @@ impl StorageEngine {
         digest: ContentDigest,
         maximum: usize,
         budget: &PackReadBudget,
+        deletions: &ReferenceDeletionAuthority,
         cx: &AuthorityCx,
         tree: &RegionTree,
     ) -> Result<Vec<u8>, DaemonError> {
         checkpoint(cx, tree)?;
-        self.require_live_evidence_available(digest)?;
+        self.require_live_evidence_available(digest, deletions)?;
         let location = self.pack_store.lookup(&digest)?
             .ok_or_else(|| invalid("live explanation immutable preimage is unavailable"))?;
         if location.object_kind != PACK_KIND_METADATA || location.len > maximum as u64 {

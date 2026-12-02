@@ -7,10 +7,10 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use fss_core::{BatchId, CanonicalEncoder, ContentDigest, ErrorId, EvidenceDeltaBatch, ObjectId};
+use fss_core::{BatchId, CanonicalEncoder, ContentDigest, ErrorId, ObjectId};
 use fss_ipc::ActiveScrubStatus;
 use fss_ledger::{ReceiptProofBudget, decode_batch};
-use fss_pack::{CapacityPressure, PackScrubReport, ScrubVerdict as PackScrubVerdict};
+use fss_pack::{CapacityPressure, PackScrubReport, PackStore, ScrubVerdict as PackScrubVerdict};
 use fss_projection_store::{
     CommitCombiner, FootageAdapterKind, LedgerPackProjectionSink, MvccProjectionStore,
     ProjectionStore, ScrubVerdict as ProjectionScrubVerdict,
@@ -20,6 +20,7 @@ use crate::control::{ForwardBatchReceipt, ForwardBatchWriter};
 use crate::error::DaemonError;
 use crate::manifest::CameraAdapterKind;
 use crate::storage::forward_requests::{ForwardRequestReservation, ForwardRequestStore};
+use fss_reference::deletion::ReferenceDeletionAuthority;
 
 #[cfg(test)]
 mod scrub_tests;
@@ -117,8 +118,8 @@ pub(crate) struct CombinerForwardWriter {
     pub(crate) forward_requests: Arc<ForwardRequestStore>,
     pub(crate) projection: Arc<MvccProjectionStore>,
     pub(crate) object_generations: Arc<Mutex<BTreeMap<ObjectId, u64>>>,
-    pub(crate) retention_gate: Arc<Mutex<()>>,
-    pub(crate) unverified_reference_deletions: Arc<AtomicBool>,
+    pub(crate) retention_gate: Arc<Mutex<ReferenceDeletionAuthority>>,
+    pub(crate) pack_store: Arc<PackStore>,
     pub(crate) quota_pinned: Arc<AtomicBool>,
     pub(crate) pinned_bytes: Arc<AtomicU64>,
     pub(crate) cap_bytes: u64,
@@ -251,7 +252,7 @@ impl ForwardBatchWriter for CombinerForwardWriter {
         let batch = decode_batch(batch_bytes).map_err(|err| DaemonError::InvalidConfig {
             detail: format!("forwarded batch decode failed: {err}"),
         })?;
-        let _guard = self
+        let mut deletions = self
             .retention_gate
             .lock()
             .map_err(|_| DaemonError::LockPoisoned {
@@ -271,15 +272,23 @@ impl ForwardBatchWriter for CombinerForwardWriter {
                 cap_bytes: self.cap_bytes,
             });
         }
-        // Set before the append under the same gate as live event publication. A failed
-        // append may leave a conservative local refusal until restart; it must never
-        // expose a gap between committed logical denial and physical pack tombstones.
-        if has_reference_deletion_authority(&batch) {
-            self.unverified_reference_deletions.store(true, Ordering::Release);
-        }
         // The supplied batch is an exact canonical successor, not a rebasing intent.
         // Its basis and full closure are validated under the combiner's commit mutex.
-        let receipt = self.combiner.submit_exact_batch(batch.clone())?;
+        let receipt = match self.combiner.submit_exact_batch(batch.clone()) {
+            Ok(receipt) => receipt,
+            Err(error) => {
+                // An append failure can follow a durable ledger write. Keep live evidence
+                // blocked until startup reconstructs the exact committed authority.
+                if ReferenceDeletionAuthority::is_candidate(&batch) {
+                    deletions.invalidate();
+                }
+                return Err(error.into());
+            }
+        };
+        // The gate stays held from append through semantic replay: publication can never
+        // observe a committed deletion without its denial closure. A malformed committed
+        // proof latches refusal, while this exact successful commit keeps its true receipt.
+        crate::storage::reference_deletions::observe(&mut deletions, &batch, &self.pack_store);
         if let Ok(mut gens) = self.object_generations.lock() {
             for delta in &batch.deltas {
                 gens.entry(delta.object_id.clone())
@@ -293,19 +302,6 @@ impl ForwardBatchWriter for CombinerForwardWriter {
             receipt.authority_root,
         ))
     }
-}
-
-/// Reference deletion plans deny their entire closure before physical reclamation.
-/// Native live explanations currently cannot verify this separate plan owner, so any
-/// such history establishes a conservative barrier; ordinary FSPP retention does not.
-pub(crate) fn has_reference_deletion_authority(batch: &EvidenceDeltaBatch) -> bool {
-    batch.batch_id.as_str().starts_with("batch:deletion:")
-        || batch.deltas.iter().any(|delta| {
-            matches!(delta.family.as_str(),
-                fss_reference::reference_deployment::FAMILY_DELETION_RECORD
-                    | fss_reference::reference_deployment::FAMILY_DELETION_COMPLETION
-            )
-        })
 }
 
 pub(crate) fn forward_payload_binding(

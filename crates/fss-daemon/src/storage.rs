@@ -16,6 +16,7 @@ pub(crate) mod notification_cancellation;
 pub(crate) mod notification_candidates;
 pub(crate) mod notification_reconciliation;
 pub(crate) mod privacy;
+pub(crate) mod reference_deletions;
 mod retention;
 mod snapshot;
 
@@ -45,6 +46,9 @@ use fss_projection_store::{
     SensorLivenessStatus,
 };
 use fss_reference::agent_orient::projection_bridge::PROJECTION_SUBDIR;
+use fss_reference::deletion::{
+    DeletionPublicationLimits, ReferenceDeletionAuthority, ReferenceDeletionPayloadResolver,
+};
 use fss_reference::migration::DeploymentLayoutV2;
 use fss_reference::reference_deployment::{
     DEPLOYMENT_LAYOUT_FILENAME, DeploymentLayout, DeploymentLimits,
@@ -56,7 +60,7 @@ use crate::error::DaemonError;
 use crate::manifest::{CameraAdapterKind, SiteManifest};
 use crate::sensor::CameraFrame;
 use crate::storage_types::{
-    CombinerForwardWriter, has_reference_deletion_authority, map_scrub_verdict, sanitize_object_part, scrub_report_to_ipc_status,
+    CombinerForwardWriter, map_scrub_verdict, sanitize_object_part, scrub_report_to_ipc_status,
 };
 use forward_requests::ForwardRequestStore;
 use gop::{GopBuffer, PendingGopPublication, recover_unpublished_gops};
@@ -88,9 +92,9 @@ pub struct StorageEngine {
     combiner: Arc<CommitCombiner<LedgerPackProjectionSink>>,
     forward_requests: Arc<ForwardRequestStore>,
     object_generations: Arc<Mutex<BTreeMap<ObjectId, u64>>>,
-    retention_gate: Arc<Mutex<()>>,
-    // Native pack tombstones do not replace the separate reference deletion-plan authority.
-    unverified_reference_deletions: Arc<AtomicBool>,
+    // The existing publication gate also owns the verified reference deletion closure.
+    // Native pack tombstones remain an independent, mandatory denial authority.
+    retention_gate: Arc<Mutex<ReferenceDeletionAuthority>>,
     quota_pinned: Arc<AtomicBool>,
     pinned_bytes: Arc<AtomicU64>,
     sensor_pinned_bytes: BTreeMap<String, u64>,
@@ -264,18 +268,23 @@ impl StorageEngine {
             IncompleteTailPolicy::Reject,
         )?;
         let canonical_objects = ledger.snapshot_objects();
-        // A later alias can replace a deletion object's current family without revoking
-        // permanent denial. Inspect the verified history once at startup, streaming one
-        // batch at a time; ordinary perception never scans the archive for this barrier.
-        let mut unverified_reference_deletions = false;
+        // Replay the exact deletion owner over verified historical batches. Current object
+        // aliases cannot erase denial. Only deletion metadata is hydrated; source bytes
+        // intentionally removed by a plan are neither required nor resurrected.
+        let mut reference_deletions =
+            ReferenceDeletionAuthority::new(DeletionPublicationLimits::default());
         if ledger.head_anchor().commit_sequence > 0 {
             ledger.visit_batches_range(1, ledger.head_anchor().commit_sequence, &mut |batch| {
-                unverified_reference_deletions |= has_reference_deletion_authority(batch);
+                reference_deletions::observe(&mut reference_deletions, batch, &pack_store);
                 Ok(())
             })?;
         }
 
-        let resolver = PackStorePayloadResolver::new(&pack_store);
+        let native_resolver = PackStorePayloadResolver::new(&pack_store);
+        let resolver = ReferenceDeletionPayloadResolver::from_authority(
+            &native_resolver,
+            &reference_deletions,
+        );
         let projection = Arc::new(MvccProjectionStore::open_or_rebuild(
             root_dir.join(PROJECTION_SUBDIR),
             &ledger,
@@ -347,8 +356,7 @@ impl StorageEngine {
             combiner,
             forward_requests,
             object_generations: Arc::new(Mutex::new(initial_gens)),
-            retention_gate: Arc::new(Mutex::new(())),
-            unverified_reference_deletions: Arc::new(AtomicBool::new(unverified_reference_deletions)),
+            retention_gate: Arc::new(Mutex::new(reference_deletions)),
             quota_pinned: Arc::new(AtomicBool::new(false)),
             pinned_bytes: Arc::new(AtomicU64::new(0)),
             sensor_pinned_bytes: BTreeMap::new(),
@@ -397,7 +405,7 @@ impl StorageEngine {
             projection: Arc::clone(&self.projection),
             object_generations: Arc::clone(&self.object_generations),
             retention_gate: Arc::clone(&self.retention_gate),
-            unverified_reference_deletions: Arc::clone(&self.unverified_reference_deletions),
+            pack_store: Arc::clone(&self.pack_store),
             quota_pinned: Arc::clone(&self.quota_pinned),
             pinned_bytes: Arc::clone(&self.pinned_bytes),
             cap_bytes: self.retention_config.max_total_deployment_bytes,
@@ -819,7 +827,7 @@ impl StorageEngine {
             component: "retention_gate",
         })?;
         self.require_current_privacy_bindings(bindings)?;
-        self.require_current_live_evidence(evidence, events, bindings, cx, tree)?;
+        self.require_current_live_evidence(evidence, events, bindings, &_guard, cx, tree)?;
         events
             .iter()
             .map(|(event, sensors)| {

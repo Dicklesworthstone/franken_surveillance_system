@@ -208,6 +208,56 @@ fn every_valid_prefix_denies_exactly_the_existing_index_closure() -> TestResult 
 }
 
 #[test]
+fn projection_bridge_requires_exact_committed_transition_and_retained_plan_bytes() -> TestResult {
+    use crate::deletion::ReferenceDeletionPayloadResolver;
+    use fss_projection_store::{InMemoryPayloadResolver, NoopPayloadResolver, PayloadResolver};
+
+    let fixture = fixture()?;
+    let transition = fixture.batches[1]
+        .deltas
+        .iter()
+        .find(|delta| delta.family == FAMILY_DELETION_TOMBSTONE)
+        .ok_or("missing tombstone transition")?;
+    let native = InMemoryPayloadResolver::new();
+    native.insert(fixture.read(transition.payload_digest, MAX_DELETION_RECORD_BYTES)?)?;
+    let mut owner = ReferenceDeletionAuthority::default();
+    fixture.observe(&mut owner, &fixture.batches[0])?;
+    // A sealed plan can deny its closure before it authorizes projected successor rows.
+    assert!(
+        ReferenceDeletionPayloadResolver::from_authority(&native, &owner)
+            .resolve_record_for_delta(transition)
+            .is_err()
+    );
+    fixture.observe(&mut owner, &fixture.batches[1])?;
+    let bridge = ReferenceDeletionPayloadResolver::from_authority(&native, &owner);
+    let (payload, bytes) = bridge
+        .resolve_record_for_delta(transition)?
+        .ok_or("missing projected tombstone")?;
+    assert_eq!(
+        payload,
+        ProjectionRecordPayload::DeletionTombstone(DeletionTombstonePayload {
+            target: DeletionTarget::Object(transition.object_id.clone()),
+        })
+    );
+    assert!(bytes > 0);
+    let mut altered = transition.clone();
+    altered.new_generation += 1;
+    assert!(bridge.resolve_record_for_delta(&altered).is_err());
+    assert!(
+        ReferenceDeletionPayloadResolver::from_authority(&NoopPayloadResolver, &owner)
+            .resolve_record_for_delta(transition)
+            .is_err()
+    );
+    owner.invalidate();
+    assert!(
+        ReferenceDeletionPayloadResolver::from_authority(&native, &owner)
+            .resolve_record_for_delta(transition)
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
 fn completed_deletion_cannot_be_erased_by_replacing_its_current_alias() -> TestResult {
     let fixture = fixture()?;
     let mut owner = ReferenceDeletionAuthority::default();

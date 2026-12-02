@@ -5,6 +5,42 @@
 **Current change qualification:** each dated section below states its exact verification boundary. Native passes for one component do not qualify other changes, and prior receipts do not qualify new bytes.
 **Release authority:** repository-owned local qualification (`scripts/qualify.sh`) and retained DSR receipts, not hosted CI
 
+## Live explanations admit precise mixed deletion history — 2026-12-01
+
+Verified reference deletion headers now deny their exact object closure at live-proof
+staging and again under the event publication gate. Unrelated explanations remain
+available before deletion completion and after restart. Historical aliases cannot
+clear denial; malformed metadata, exhausted bounds and ambiguous append outcomes
+retain a conservative refusal. The owner reuses the canonical deletion verifier,
+retains only bounded candidate history, and never reads deleted source bytes.
+
+Native FSPP tombstones and reference plan transitions now have an explicit mixed
+history reader. It verifies exact payload identities and preserves native event/import
+retractions. A shared projection adapter translates only verified reference transitions
+with present, rehashed plan metadata. The native H2/H3 reader and daemon startup use
+that adapter, so completed historical reference deletions can coexist with unrelated
+live explanations. This replaces the blanket publication barrier described in the
+older sections below; it does not enable full reference-plan mutations through the
+running daemon's exact-batch writer. Migrated v1 basis compatibility remains open.
+
+Two existing native incident-review compiler errors were also repaired from actual
+hosted diagnostics: the review slot parser now receives a borrowed string, and the
+error identity preserves the storage error's receiver-bound lifetime. The historical
+corroboration identity test now pins its original JPEG work budget, preserving all
+five golden identities and current production defaults.
+
+**Verification boundary:** new reference-owner, mixed-index, daemon publication/restart
+and native H2/H3 regressions are authored and independently reviewed. Pinned-nightly
+formatting/syntax checks passed for selected new reference and CLI modules. The real locked
+CLI check reached registry dependencies and `fss-core`, then was interrupted with exit
+130 before Asupersync when available memory fell below the known compilation
+requirement. Two earlier attempts were killed during dependency compilation, and the
+host disconnected repeatedly. No completed native typecheck, new Rust test pass,
+hardware or release qualification is claimed. Hosted results from older commits are
+diagnostic evidence, not validation of these changed bytes. The exact next commands
+and remaining authority limits are recorded in
+`docs/SESSION_HANDOFF_2026-12-01_DELETION_ADMISSION.json`.
+
 ## Native H2 now explains retained live incidents through CLI and MCP — 2026-12-01
 
 The native reader reconstructs the exact event-named live decision after restart:

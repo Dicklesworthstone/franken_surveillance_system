@@ -7,8 +7,12 @@
 //! `deleted` from the moment the record is durable, even while an interrupted commit has not yet
 //! unlinked its bytes: content is never served after the tombstone.
 
+mod native;
+mod projection;
 pub(super) mod proof;
 mod publication;
+
+pub use projection::ReferenceDeletionPayloadResolver;
 
 pub use publication::{
     DeletionPublicationFailure, DeletionPublicationLimits, DeletionPublicationUsage,
@@ -17,7 +21,7 @@ pub use publication::{
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use fss_core::{ContentDigest, EvidenceDeltaBatch, LedgerAnchor};
+use fss_core::{ContentDigest, EvidenceDelta, EvidenceDeltaBatch, LedgerAnchor};
 
 use super::DeletionError;
 use super::plan::{DeletionPlan, MAX_DELETION_RECORD_BYTES};
@@ -62,8 +66,24 @@ impl DeletionIndex {
         batches: &[EvidenceDeltaBatch],
         read: impl FnMut(ContentDigest) -> Result<Vec<u8>, E>,
     ) -> Result<Self, E> {
+        Ok(Self::from_entries(proof::read(batches, read)?))
+    }
+
+    /// Reconstructs reference deletion authority alongside verified native FSPP tombstones.
+    /// Native projection deletions are excluded only after exact payload verification; reserved
+    /// reference identities, malformed payloads, and incomplete reference transitions still
+    /// pass through the ordinary strict proof. The native projection remains responsible for
+    /// applying its own tombstones to current event/import visibility.
+    pub fn from_native_batches<E: From<DeletionError>>(
+        batches: &[EvidenceDeltaBatch],
+        read: impl FnMut(ContentDigest) -> Result<Vec<u8>, E>,
+    ) -> Result<Self, E> {
+        Ok(Self::from_entries(proof::read_native(batches, read)?))
+    }
+
+    fn from_entries(entries: Vec<DeletionEntry>) -> Self {
         let mut index = Self::default();
-        for entry in proof::read(batches, read)? {
+        for entry in entries {
             let position = index.entries.len();
             for import in &entry.plan.imports {
                 index.imports.insert(*import, position);
@@ -78,7 +98,36 @@ impl DeletionIndex {
             }
             index.entries.push(entry);
         }
-        Ok(index)
+        index
+    }
+
+    /// Exact reference-plan tombstones use the plan bytes, not an FSPP payload. This bridge
+    /// is usable only after complete committed proof reconstruction and never infers deletion
+    /// from a family name, missing payload, or merely mentioned plan object.
+    pub(crate) fn native_projection_tombstone(
+        &self,
+        delta: &EvidenceDelta,
+    ) -> Option<fss_projection_store::DeletionTarget> {
+        if delta.family != crate::reference_deployment::FAMILY_DELETION_TOMBSTONE
+            || delta.witness_digest.is_some()
+            || delta.operation_id.is_some()
+            || delta.delta_id != format!("delta:deletion-tombstone:{}", delta.object_id)
+        {
+            return None;
+        }
+        let entry = self.plan(delta.payload_digest)?;
+        entry
+            .plan
+            .tombstones
+            .iter()
+            .any(|tombstone| {
+                tombstone.object_id == delta.object_id.as_str()
+                    && delta.prior_generation == Some(tombstone.prior_generation)
+                    && tombstone.prior_generation.checked_add(1) == Some(delta.new_generation)
+                    && tombstone.validity == delta.validity
+                    && tombstone.plane == delta.plane
+            })
+            .then(|| fss_projection_store::DeletionTarget::Object(delta.object_id.clone()))
     }
 
     /// Verifies migrated v1 deletion records against independently reconstructed v1 bases.

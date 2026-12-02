@@ -16,7 +16,9 @@ use fss_pack::{
     MediaCodec, PACK_KIND_RAW_PAYLOAD, PACK_RECORD_HEADER_LEN, RetentionCandidate,
     RetentionPlanOutcome, RetentionRingConfig, plan_retention,
 };
-use fss_projection_store::ProjectionStore;
+use fss_projection_store::{
+    DeletionTarget, DeletionTombstonePayload, ProjectionRecordPayload, ProjectionStore,
+};
 use fss_reference::ingest::live_corroborate::verify_live_explanation;
 use fss_reference::ingest::model_pool::FramePixelInput;
 use fss_reference::ingest::privacy_mask::PrivacyMaskPolicy;
@@ -29,6 +31,8 @@ use crate::{
 use crate::sensor::SyntheticDetectionHint;
 
 type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+mod full_reference;
 
 struct Directory(PathBuf);
 
@@ -202,6 +206,67 @@ fn erase_digest(storage: &StorageEngine, digest: ContentDigest) -> Test {
     let proof = storage.pack_store.commit_eviction_tombstones(&batch, None)?;
     assert!(proof.covers_digest(&digest));
     Ok(())
+}
+
+fn deletion_authority_verified(storage: &StorageEngine) -> Test<bool> {
+    Ok(storage.retention_gate.lock().map_err(|_| "retention gate poisoned")?.is_verified())
+}
+
+/// Publish the real reference deletion header over native pack/ledger custody. Source
+/// bytes deliberately survive: logical denial begins before physical reclamation.
+fn append_reference_deletion(
+    fixture: &Fixture,
+    oracle: &mut MerkleEpochLedger,
+    deleted: ContentDigest,
+) -> Test<fss_reference::deletion::DeletionPlan> {
+    use fss_reference::deletion::{DeletableObject, DeletionPlan, DeletionScope, Unattributed};
+    let import = ContentDigest::sha256(b"reference-deletion-import");
+    let plan = DeletionPlan {
+        site_lineage: fixture.manifest.site_id.clone(),
+        scope: DeletionScope::Import(import),
+        imports: vec![import],
+        basis_anchor: oracle.head_anchor().clone(),
+        effect_journal_root: ContentDigest::sha256(b"empty-effects"),
+        validity: CaptureInterval::point(TimestampNs(1)),
+        scanned_objects: 1,
+        scanned_bytes: 1,
+        units: Vec::new(),
+        deletable: vec![DeletableObject { digest: deleted, bytes: 1 }],
+        retained: Vec::new(),
+        tombstones: Vec::new(),
+        retractions: Vec::new(),
+        events: Vec::new(),
+        blockers: Vec::new(),
+        unknown_copies: Vec::new(),
+        unattributed: Unattributed::default(),
+    };
+    let bytes = plan.canonical_bytes()?;
+    let digest = plan.digest()?;
+    fixture.storage.pack_store.append_batch(&[
+        PackObjectInput::with_digest(PACK_KIND_METADATA, 0, &bytes, digest),
+    ])?;
+    let batch = oracle.prepare_batch(
+        BatchId::parse(DeletionPlan::record_batch_id(digest))?,
+        vec![EvidenceDelta {
+            delta_id: format!("delta:deletion:{}", digest.to_text()),
+            family: fss_reference::reference_deployment::FAMILY_DELETION_RECORD.to_owned(),
+            object_id: ObjectId::parse(plan.record_object_id_of(digest))?,
+            prior_generation: None,
+            new_generation: 1,
+            validity: plan.validity,
+            plane: Plane::Authority,
+            payload_digest: digest,
+            witness_digest: None,
+            operation_id: None,
+        }],
+        [digest],
+    )?;
+    fixture.storage.forward_writer().forward_delta_batch(&encode_batch(&batch)?)?;
+    oracle.append_batch(batch)?;
+    assert!(deletion_authority_verified(&fixture.storage)?);
+    assert!(!fixture.storage.retention_gate.lock()
+        .map_err(|_| "retention gate poisoned")?.is_available(deleted));
+    Ok(plan)
 }
 
 #[test]
@@ -447,7 +512,7 @@ fn forwarded_reference_deletion_barrier_survives_alias_reopen_without_blocking_p
         let sensors = retained.event_sensors(&event)?;
         assert_eq!(sensors, vec![SensorId::parse("sensor:a")?, SensorId::parse("sensor:b")?]);
         let root = fixture.outcome.decisions[0].retained_proof().ok_or("proof")?.explanation_digest();
-        assert!(!fixture.storage.unverified_reference_deletions.load(Ordering::Acquire));
+        assert!(deletion_authority_verified(&fixture.storage)?);
 
         // This is a valid canonical envelope carrying unverified reference-deletion
         // metadata. The native publisher must refuse before interpreting it as absence.
@@ -482,7 +547,7 @@ fn forwarded_reference_deletion_barrier_survives_alias_reopen_without_blocking_p
         let writer = fixture.storage.forward_writer();
         writer.forward_delta_batch(&encode_batch(&first)?)?;
         oracle.append_batch(first)?;
-        assert!(fixture.storage.unverified_reference_deletions.load(Ordering::Acquire));
+        assert!(!deletion_authority_verified(&fixture.storage)?);
         assert!(fixture.storage.pack_store.object_tombstone(&root)?.is_none());
         let head = fixture.storage.projection().head_anchor();
         let error = fixture.storage.commit_event_hypotheses_with_privacy(
@@ -521,7 +586,7 @@ fn forwarded_reference_deletion_barrier_survives_alias_reopen_without_blocking_p
         let Fixture { storage, manifest, regions, bindings, outcome, directory } = fixture;
         storage.shutdown_and_flush()?;
         let reopened = StorageEngine::open(&manifest, Some(&directory.0))?;
-        assert!(reopened.unverified_reference_deletions.load(Ordering::Acquire),
+        assert!(!deletion_authority_verified(&reopened)?,
             "later object aliases must not hide permanent historical denial on reopen");
         assert!(reopened.projection().snapshot_latest().get_event(&plain.event_id).is_some());
         let error = reopened.retain_perception_evidence(
@@ -533,5 +598,160 @@ fn forwarded_reference_deletion_barrier_survives_alias_reopen_without_blocking_p
         ))));
         reopened.shutdown_and_flush()?;
     }
+    Ok(())
+}
+
+#[test]
+fn unrelated_reference_deletion_allows_live_publication_before_completion_and_after_reopen() -> Test {
+    let mut fixture = Fixture::new("unrelated-reference")?;
+    let preparation = Directory::new("unrelated-reference-ledger")?;
+    let mut oracle = MerkleEpochLedger::open(
+        preparation.0.join("ledger"), &fixture.manifest.site_id,
+        EpochLedgerConfig::default(), IncompleteTailPolicy::Reject,
+    )?;
+    // Native retention uses the same family name as reference plan transitions. Its
+    // canonical FSPP payload must stay with the native owner, including after restart.
+    let native_bytes = ProjectionRecordPayload::DeletionTombstone(DeletionTombstonePayload {
+        target: DeletionTarget::FootageImport(ContentDigest::sha256(b"unrelated native import")),
+    }).encode_bytes()?;
+    let native_digest = ContentDigest::sha256(&native_bytes);
+    fixture.storage.pack_store.append_batch(&[
+        PackObjectInput::with_digest(PACK_KIND_METADATA, 0, &native_bytes, native_digest),
+    ])?;
+    let native = oracle.prepare_batch(
+        BatchId::parse("batch:fixture:native-retention")?,
+        vec![EvidenceDelta {
+            delta_id: "delta:fixture:native-retention".to_owned(),
+            family: "deletion_tombstone".to_owned(),
+            object_id: ObjectId::parse("obj:fixture:native-retention")?,
+            prior_generation: None,
+            new_generation: 1,
+            validity: CaptureInterval::point(TimestampNs(1)),
+            plane: Plane::Authority,
+            payload_digest: native_digest,
+            witness_digest: None,
+            operation_id: None,
+        }],
+        [native_digest],
+    )?;
+    fixture.storage.forward_writer().forward_delta_batch(&encode_batch(&native)?)?;
+    oracle.append_batch(native)?;
+    assert!(deletion_authority_verified(&fixture.storage)?);
+    let deleted = ContentDigest::sha256(b"unrelated source already logically deleted");
+    append_reference_deletion(&fixture, &mut oracle, deleted)?;
+    assert!(fixture.storage.pack_store.object_tombstone(&deleted)?.is_none());
+    let retained = fixture.stage()?;
+    let rows = events(&fixture.outcome)?;
+    let receipt = fixture.storage.commit_event_hypotheses_with_privacy(
+        &rows, &fixture.bindings, &retained,
+        fixture.regions.storage_ledger_cx(), fixture.regions.region_tree(),
+    )?;
+    assert_eq!(receipt.len(), 1);
+    drop(retained);
+    let Fixture { storage, manifest, regions, bindings, outcome, directory } = fixture;
+    storage.shutdown_and_flush()?;
+    let reopened = StorageEngine::open(&manifest, Some(&directory.0))?;
+    assert!(deletion_authority_verified(&reopened)?);
+    assert!(!reopened.retention_gate.lock()
+        .map_err(|_| "retention gate poisoned")?.is_available(deleted));
+    reopened.retain_perception_evidence(
+        outcome.prepare_retained_evidence(&|| Ok(()))?, &bindings,
+        regions.storage_pack_cx(), regions.region_tree(),
+    )?;
+    reopened.shutdown_and_flush()?;
+    Ok(())
+}
+
+#[test]
+fn reference_deletion_denies_each_live_dependency_between_staging_and_publication() -> Test {
+    for target in ["proof", "observation", "source", "model", "cascade"] {
+        let mut fixture = Fixture::new(&format!("reference-{target}"))?;
+        let retained = fixture.stage()?;
+        let observation = retained.prepared.observations().first().ok_or("observation")?;
+        let digest = match target {
+            "proof" => fixture.outcome.decisions[0].retained_proof()
+                .ok_or("proof")?.explanation_digest(),
+            "observation" => observation.observation_digest(),
+            "source" => observation.source_capsule_digest,
+            "model" => observation.model_receipt_digest,
+            _ => observation.cascade_receipt_digest,
+        };
+        let preparation = Directory::new("reference-race-ledger")?;
+        let mut oracle = MerkleEpochLedger::open(
+            preparation.0.join("ledger"), &fixture.manifest.site_id,
+            EpochLedgerConfig::default(), IncompleteTailPolicy::Reject,
+        )?;
+        append_reference_deletion(&fixture, &mut oracle, digest)?;
+        assert!(fixture.storage.pack_store.object_tombstone(&digest)?.is_none());
+        let head = fixture.storage.projection().head_anchor();
+        let rows = events(&fixture.outcome)?;
+        assert!(matches!(fixture.storage.commit_event_hypotheses_with_privacy(
+            &rows, &fixture.bindings, &retained,
+            fixture.regions.storage_ledger_cx(), fixture.regions.region_tree(),
+        ), Err(DaemonError::Combiner(CombinerError::InvalidProposal(
+            "live explanation cites committed reference deletion authority"
+        )))), "{target}");
+        assert_eq!(fixture.storage.projection().head_anchor(), head);
+        assert!(fixture.stage().is_err(), "{target} must also fail at initial admission");
+    }
+    Ok(())
+}
+
+#[test]
+fn completed_reference_deletion_remains_precise_after_a_later_object_alias() -> Test {
+    use fss_reference::deletion::{DeletionCompletion, DeletionPlan};
+    let mut fixture = Fixture::new("completed-reference")?;
+    let preparation = Directory::new("completed-reference-ledger")?;
+    let mut oracle = MerkleEpochLedger::open(
+        preparation.0.join("ledger"), &fixture.manifest.site_id,
+        EpochLedgerConfig::default(), IncompleteTailPolicy::Reject,
+    )?;
+    let deleted = ContentDigest::sha256(b"completed unrelated source deletion");
+    let plan = append_reference_deletion(&fixture, &mut oracle, deleted)?;
+    let plan_digest = plan.digest()?;
+    let completion = DeletionCompletion::of(&plan)?;
+    let bytes = completion.canonical_bytes()?;
+    let digest = ContentDigest::sha256(&bytes);
+    fixture.storage.pack_store.append_batch(&[
+        PackObjectInput::with_digest(PACK_KIND_METADATA, 0, &bytes, digest),
+    ])?;
+    let mut delta = EvidenceDelta {
+        delta_id: format!("delta:deletion-complete:{}", plan_digest.to_text()),
+        family: fss_reference::reference_deployment::FAMILY_DELETION_COMPLETION.to_owned(),
+        object_id: ObjectId::parse(plan.record_object_id_of(plan_digest))?,
+        prior_generation: Some(1), new_generation: 2,
+        validity: plan.validity, plane: Plane::Authority,
+        payload_digest: digest, witness_digest: Some(plan_digest), operation_id: None,
+    };
+    let batch = oracle.prepare_batch(
+        BatchId::parse(DeletionPlan::completion_batch_id(plan_digest))?,
+        vec![delta.clone()], [plan_digest, digest],
+    )?;
+    fixture.storage.forward_writer().forward_delta_batch(&encode_batch(&batch)?)?;
+    oracle.append_batch(batch)?;
+    delta.delta_id = "delta:reference-completion-alias".to_owned();
+    delta.family = "fixture_ordinary_metadata".to_owned();
+    delta.prior_generation = Some(2);
+    delta.new_generation = 3;
+    let alias = oracle.prepare_batch(
+        BatchId::parse("batch:reference-completion-alias")?, vec![delta], [digest],
+    )?;
+    fixture.storage.forward_writer().forward_delta_batch(&encode_batch(&alias)?)?;
+    assert!(deletion_authority_verified(&fixture.storage)?);
+    let Fixture { storage, manifest, regions, bindings, outcome, directory } = fixture;
+    storage.shutdown_and_flush()?;
+    let mut reopened = StorageEngine::open(&manifest, Some(&directory.0))?;
+    assert!(deletion_authority_verified(&reopened)?);
+    assert!(!reopened.retention_gate.lock()
+        .map_err(|_| "retention gate poisoned")?.is_available(deleted));
+    let retained = reopened.retain_perception_evidence(
+        outcome.prepare_retained_evidence(&|| Ok(()))?, &bindings,
+        regions.storage_pack_cx(), regions.region_tree(),
+    )?;
+    reopened.commit_event_hypotheses_with_privacy(
+        &events(&outcome)?, &bindings, &retained,
+        regions.storage_ledger_cx(), regions.region_tree(),
+    )?;
+    reopened.shutdown_and_flush()?;
     Ok(())
 }

@@ -958,10 +958,18 @@ impl ProjectionBridge {
                     fss_publication::read_verified(&objects_dir, digest, limit)
                         .map_err(DeletionError::from)
                 };
-                match DeletionIndex::from_batches::<DeletionError>(
-                    &deletion_batches,
-                    &read_deletion_obj,
-                ) {
+                let deletion_index = if reader.is_some() {
+                    DeletionIndex::from_native_batches::<DeletionError>(
+                        &deletion_batches,
+                        &read_deletion_obj,
+                    )
+                } else {
+                    DeletionIndex::from_batches::<DeletionError>(
+                        &deletion_batches,
+                        &read_deletion_obj,
+                    )
+                };
+                match deletion_index {
                     Ok(deletion) => {
                         deleted_digests = deletion.deleted_objects();
                     }

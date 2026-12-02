@@ -1,0 +1,136 @@
+{
+  "format": "engineering-session-handoff",
+  "date": "2026-12-01",
+  "date_timezone": "America/New_York",
+  "mission": "Prioritize critical remaining live incident functionality from the comprehensive plan and beads; commit meaningful changes directly to main with the GitHub connector and no pull requests.",
+  "basis": {
+    "plan": "COMPREHENSIVE_PLAN_FOR_FRANKEN_SURVEILLANCE_SYSTEM.md",
+    "backlog": ".beads/issues.jsonl",
+    "upstream_preserved_through": "6a175d971e77739a7235e9c5eb265ac5281f0757",
+    "requirements": [
+      "FSS-037",
+      "FSS-210",
+      "GOAL-007",
+      "GOAL-008"
+    ],
+    "related_beads": [
+      "fss-x4a.9.7",
+      "fss-x4a.16.9",
+      "fss-808pm",
+      "fss-x4a.30.3.28",
+      "fss-x4a.31.3.9",
+      "fss-x4a.31.4.1"
+    ],
+    "selection": "The prior handoff explicitly left a blanket live-publication barrier after reference deletion history. Review also found native tombstones broke reference-index reconstruction and raw reference plan transitions broke native projection replay.",
+    "concurrent_main_preserved_through": "26f1b36bcdb174805074e36ffdac26b4843207c7",
+    "concurrent_commits_preserved": [
+      "6485d93a695f5b35d252a3e8ecb9228ef486154a",
+      "26f1b36bcdb174805074e36ffdac26b4843207c7"
+    ]
+  },
+  "delivered": [
+    {
+      "commit": "a925690db761b51f063599ce88cfabe1493b280e",
+      "feature": "Repair both existing native incident-review compiler blockers found in genuine hosted diagnostics: SlotName parser borrow and receiver-bound error identity lifetime."
+    },
+    {
+      "commit": "243da6cbc3515ae41e6cd722517ec23312a2d906",
+      "feature": "Bounded reference deletion-publication authority using the existing canonical proof, with eight initial fault regressions."
+    },
+    {
+      "commit": "this_commit",
+      "feature": "Precise daemon staging/publication admission; mixed native/reference H2/H3, ordinary event-query and startup projection recovery; final deletion metadata revalidation; additional fault regressions; historical corroboration fixture input pin."
+    }
+  ],
+  "authority": {
+    "repository": "User explicitly authorized direct main commits. All updates use expected parent SHA and force=false.",
+    "publication": "The existing retention/publication mutex owns deletion state from canonical append through semantic observation and from proof admission through event publication. Ambiguous candidate append failures latch refusal.",
+    "read": "Native FSPP exclusion requires exact canonical payload and SHA. Reference projection translation requires verified transitions and present, rehashed original plan metadata. Current privacy and native physical tombstones remain independent checks.",
+    "scope": "Metadata-only admission and read compatibility. No live devices, remote archives or notification recipients were operated. No new raw-source holds, calibration activation or effect capabilities."
+  },
+  "design_decisions": [
+    "Use the ordinary deletion proof for header/part/completion semantics; do not create a second deletion interpretation.",
+    "Deny every digest in plan.deletable immediately on a valid header, including logical source identities before physical reclamation.",
+    "Retain historical candidate batches so later aliases cannot erase denial; ordinary camera epochs do not consume retained history limits.",
+    "Use the already existing publication mutex rather than a new global lock or process singleton.",
+    "Distinguish native FSPP tombstones from reference plan transitions by canonical payload, not by their shared family name alone.",
+    "Preserve all five historical corroboration golden identities by pinning the historical test JPEG work budget; keep current production defaults."
+  ],
+  "validation": {
+    "toolchain": "nightly-2026-08-31; rustc 1.100.0-nightly (908501772 2026-08-30); Rust 2024",
+    "completed": [
+      "Comprehensive plan, beads and current handoff reviewed before implementation.",
+      "Independent source review of deletion/publication/custody boundaries.",
+      "Pinned-nightly rustfmt syntax parsing of changed/new Rust modules; new reference, daemon adapter/full-restart fixture and CLI deletion test modules formatted. This is not native typechecking or a whole-tree formatting claim.",
+      "Final integration git diff --check passed, and registry/handoff JSON parsed with new deletion module declarations resolved.",
+      "Exact locked Linux registry dependencies fetched without manifest, lockfile, dependency-source or gate changes.",
+      "GitHub confirmed the first two main ref updates; final integration publication is this commit."
+    ],
+    "native_build_attempts": [
+      {
+        "result": "exit 101; SIGKILL in unchanged Asupersync during CLI check",
+        "affected_crates_checked": false
+      },
+      {
+        "result": "exit 101; SIGKILL in syn during serial-profile retry",
+        "affected_crates_checked": false
+      },
+      {
+        "result": "exit 130; interrupted before Asupersync after available RAM fell below 2 GiB; registry dependencies and fss-core checked",
+        "affected_crates_checked": false
+      }
+    ],
+    "environment": "Repeated execution-host disconnects and shared memory/disk exhaustion prevented a completed native build. Only task-created failed-build artifacts and the redundant installer were removed to preserve source; compiler/cache/logs were retained when available.",
+    "diagnostic_source": "https://github.com/Dicklesworthstone/franken_surveillance_system/actions/runs/46746017929/job/142995851778",
+    "diagnostic_source_boundary": "Older fe5c9a0d source supplied real compiler errors and the historical fixture failure. Its passing tests do not qualify the changed code.",
+    "runtime_execution": "New Rust regressions remain unexecuted. No completed native typecheck, final-tree formatting, hardware, DSR or release qualification is claimed.",
+    "new_focused_rust_regressions": {
+      "reference_publication": 9,
+      "reference_mixed_index": 2,
+      "daemon_new_tests": 4,
+      "cli_mixed_history": 4
+    }
+  },
+  "bounds": {
+    "retained_candidate_batches": 4096,
+    "retained_delta_and_child_entries": 131072,
+    "retained_history_reservation_bytes": 33554432,
+    "maximum_metadata_record_bytes": 33554432,
+    "metadata_read_attempts_per_update": 8192,
+    "metadata_bytes_per_update": 67108864,
+    "plan_entries_per_update": 131072,
+    "denied_digests": 65536
+  },
+  "obligations": [
+    {
+      "state": "pending validation",
+      "owner": "native qualification host",
+      "work": "Compile the final exact tree and execute the reference owner/index, daemon publication/restart, native H2/H3 and existing live-evidence suites. Verify all five unchanged historical golden identities."
+    },
+    {
+      "state": "remaining functionality",
+      "owner": "native/reference mutation integration",
+      "work": "Adapt the running daemon's exact-batch projection writer to fully verified reference plan transitions before enabling complete reference deletion mutations through that route. Historical completed-plan restart/read compatibility is implemented separately."
+    },
+    {
+      "state": "remaining compatibility",
+      "owner": "migrated deletion authority",
+      "work": "Support independently reconstructed v1 basis anchors for native migrated histories. Exact v2-basis verification continues to refuse mismatches."
+    },
+    {
+      "state": "broader open scope",
+      "owner": "calibrated fusion and field qualification",
+      "work": "Empirical calibration, optional-stopping acceptance, adaptive-shadow work, cross-target DSR and physical hardware qualification remain open. No broad bead was closed by this session."
+    }
+  ],
+  "continuations": [
+    "cargo +nightly-2026-08-31 check --locked --offline -p fss-cli --lib -j1",
+    "cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --lib deletion::index::",
+    "cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --lib model_free_corroboration_retains_pre_extension_canonical_identities",
+    "cargo +nightly-2026-08-31 test --locked --offline -p fss-daemon --lib storage::live_evidence::tests",
+    "cargo +nightly-2026-08-31 test --locked --offline -p fss-daemon --lib supervisor_live_evidence_tests",
+    "cargo +nightly-2026-08-31 test --locked --offline -p fss-cli --lib query_cmd::hydration::native_tests::h2",
+    "scripts/qualify.sh"
+  ],
+  "claims": "Source review and authored tests are implementation evidence, not a native runtime or release pass."
+}

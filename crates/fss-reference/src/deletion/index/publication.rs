@@ -154,6 +154,17 @@ impl ReferenceDeletionAuthority {
         self.is_verified() && !self.denied.contains(&digest)
     }
 
+    /// Match only transitions in the admitted committed transcript. A plan's uncommitted
+    /// expected successors do not authorize the projection bridge.
+    pub(crate) fn native_projection_tombstone(&self, delta: &EvidenceDelta) -> bool {
+        self.is_verified()
+            && delta.family == FAMILY_DELETION_TOMBSTONE
+            && self
+                .history
+                .iter()
+                .any(|batch| batch.deltas.contains(delta))
+    }
+
     /// First refusal, retained for the lifetime of this owner.
     #[must_use]
     pub const fn failure(&self) -> Option<DeletionPublicationFailure> {
