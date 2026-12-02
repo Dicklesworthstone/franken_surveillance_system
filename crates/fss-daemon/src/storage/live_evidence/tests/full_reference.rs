@@ -24,8 +24,8 @@ fn restart_after_full_reference_deletion_replays_projection_and_publishes_unrela
     storage.shutdown_and_flush()?;
     let deleted = ContentDigest::sha256(b"already removed unrelated reference source");
     {
-        // Existing offline deletion authority is imported while the daemon is closed. This
-        // test does not claim that the live forwarding sink can publish new plan transitions.
+        // Existing offline deletion authority is imported while the daemon is closed.
+        // Live forwarding is independently exercised in the forward_reference module.
         let packs = PackStore::open(&directory.0, fss_pack::PackConfig::default())?;
         let mut ledger = MerkleEpochLedger::open(
             directory.0.join("ledger"),
@@ -184,5 +184,111 @@ fn restart_after_full_reference_deletion_replays_projection_and_publishes_unrela
     );
     drop(retained);
     reopened.shutdown_and_flush()?;
+    Ok(())
+}
+
+#[test]
+fn historical_malformed_reference_deletion_survives_alias_replay_and_allows_plain_events() -> Test {
+    for family in [FAMILY_DELETION_RECORD, FAMILY_DELETION_COMPLETION] {
+        let Fixture {
+            storage,
+            manifest,
+            regions,
+            bindings,
+            outcome,
+            directory,
+        } = Fixture::new("historical-malformed-reference")?;
+        storage.shutdown_and_flush()?;
+        {
+            // Old canonical history can contain an unverifiable reference record. New
+            // forwarding rejects it before append, but recovery must still preserve denial.
+            let packs = PackStore::open(&directory.0, fss_pack::PackConfig::default())?;
+            let mut ledger = MerkleEpochLedger::open(
+                directory.0.join("ledger"),
+                &manifest.site_id,
+                EpochLedgerConfig::default(),
+                IncompleteTailPolicy::Reject,
+            )?;
+            let bytes = b"unverified historical reference deletion metadata";
+            let digest = ContentDigest::sha256(bytes);
+            packs.append_batch(&[PackObjectInput::new(PACK_KIND_METADATA, 0, bytes)])?;
+            let marker = EvidenceDelta {
+                delta_id: format!("delta:historical-malformed:{family}"),
+                family: family.to_owned(),
+                object_id: ObjectId::parse("obj:fixture:historical-deletion-marker")?,
+                prior_generation: None,
+                new_generation: 1,
+                validity: CaptureInterval::point(TimestampNs(1)),
+                plane: Plane::Authority,
+                payload_digest: digest,
+                witness_digest: None,
+                operation_id: None,
+            };
+            let first = ledger.prepare_batch(
+                BatchId::parse(format!("batch:historical-malformed:{family}"))?,
+                vec![marker.clone()],
+                [digest],
+            )?;
+            ledger.append_batch(first)?;
+            let mut alias = marker;
+            alias.delta_id = "delta:historical-reference-alias".to_owned();
+            alias.family = "fixture_ordinary_metadata".to_owned();
+            alias.prior_generation = Some(1);
+            alias.new_generation = 2;
+            let next = ledger.prepare_batch(
+                BatchId::parse("batch:historical-reference-alias")?,
+                vec![alias],
+                [digest],
+            )?;
+            ledger.append_batch(next)?;
+        }
+        let mut reopened = StorageEngine::open(&manifest, Some(&directory.0))?;
+        assert!(
+            !deletion_authority_verified(&reopened)?,
+            "a later alias must not erase malformed historical deletion authority"
+        );
+        let before = reopened.projection().head_anchor();
+        let error = reopened
+            .retain_perception_evidence(
+                outcome.prepare_retained_evidence(&|| Ok(()))?,
+                &bindings,
+                regions.storage_pack_cx(),
+                regions.region_tree(),
+            )
+            .err()
+            .ok_or("historical malformed deletion allowed native proof staging")?;
+        assert!(matches!(
+            error,
+            DaemonError::Combiner(CombinerError::InvalidProposal(
+                "unverified reference deletion history prevents native live explanation publication"
+            ))
+        ));
+        assert_eq!(reopened.projection().head_anchor(), before);
+
+        let mut plain = outcome.decisions[0]
+            .outcome
+            .event()
+            .ok_or("event")?
+            .clone();
+        plain
+            .evidence
+            .retain(|edge| edge.failure_domain != "live-corroborate:explanation");
+        plain.validate()?;
+        reopened.commit_event_hypothesis(
+            &plain,
+            vec![SensorId::parse("sensor:a")?, SensorId::parse("sensor:b")?],
+            regions.storage_ledger_cx(),
+            regions.region_tree(),
+        )?;
+        assert!(
+            reopened
+                .projection()
+                .snapshot_latest()
+                .get_event(&plain.event_id)
+                .is_some()
+        );
+        assert!(!deletion_authority_verified(&reopened)?);
+        reopened.shutdown_and_flush()?;
+    }
     Ok(())
 }

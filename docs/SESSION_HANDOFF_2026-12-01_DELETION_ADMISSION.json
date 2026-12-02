@@ -108,9 +108,9 @@
       "work": "Compile the final exact tree and execute the reference owner/index, daemon publication/restart, native H2/H3 and existing live-evidence suites. Verify all five unchanged historical golden identities."
     },
     {
-      "state": "remaining functionality",
+      "state": "implementation advanced; validation pending",
       "owner": "native/reference mutation integration",
-      "work": "Adapt the running daemon's exact-batch projection writer to fully verified reference plan transitions before enabling complete reference deletion mutations through that route. Historical completed-plan restart/read compatibility is implemented separately."
+      "work": "The running daemon exact-batch integration is implemented by the continuation recorded in docs/SESSION_HANDOFF_2026-12-01_LIVE_DELETION_FORWARDING.json. Native execution and qualification remain pending; this original handoff's completed-history-only boundary describes its own earlier commit."
     },
     {
       "state": "remaining compatibility",

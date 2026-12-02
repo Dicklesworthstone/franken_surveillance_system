@@ -137,7 +137,10 @@
     "crates/fss-daemon/src/storage/reference_deletions.rs",
     "crates/fss-reference/src/deletion/index/publication/preparation.rs",
     "crates/fss-projection-store/src/combiner.rs",
-    "crates/fss-projection-store/src/combiner/types.rs"
+    "crates/fss-projection-store/src/combiner/types.rs",
+    "crates/fss-daemon/src/storage_types.rs",
+    "crates/fss-projection-store/src/payloads.rs",
+    "crates/fss-projection-store/src/agent_index/learning_store.rs"
   ],
   "module_declarations": {
     "crates/fss-cli/src/agent_json.rs": "support",
@@ -2395,7 +2398,39 @@
     "crates/fss-projection-store/src/combiner.rs": "authority",
     "crates/fss-projection-store/src/combiner/types.rs": "authority",
     "crates/fss-projection-store/tests/exact_batch_combiner_contract.rs": "support",
-    "crates/fss-projection-store/tests/exact_batch_combiner_contract/projection_resolver.rs": "support"
+    "crates/fss-projection-store/tests/exact_batch_combiner_contract/projection_resolver.rs": "support",
+    "crates/fss-daemon/src/storage/live_evidence/tests/forward_reference.rs": "support",
+    "crates/fss-daemon/src/storage_types.rs": "authority",
+    "crates/fss-projection-store/src/agent_index/epoch_checkpoint.rs": "authority",
+    "crates/fss-projection-store/src/agent_index/epoch_journal.rs": "authority",
+    "crates/fss-projection-store/src/agent_index/learning_store.rs": "authority",
+    "crates/fss-projection-store/src/agent_index/sessions.rs": "authority",
+    "crates/fss-projection-store/src/history.rs": "authority",
+    "crates/fss-projection-store/src/payloads/resolver.rs": "authority",
+    "crates/fss-projection-store/src/schema.rs": "authority",
+    "crates/fss-projection-store/src/store.rs": "authority",
+    "crates/fss-projection-store/src/store/prepared.rs": "authority",
+    "crates/fss-projection-store/src/store/recovery.rs": "authority",
+    "crates/fss-projection-store/src/wal.rs": "authority",
+    "crates/fss-projection-store/src/agent_index/effects.rs": "effect",
+    "crates/fss-projection-store/src/agent_index/learning.rs": "ambiguous",
+    "crates/fss-projection-store/src/agent_index/mod.rs": "ambiguous",
+    "crates/fss-projection-store/src/payloads.rs": "ambiguous",
+    "crates/fss-projection-store/src/schema/query.rs": "ambiguous",
+    "crates/fss-projection-store/src/schema/records.rs": "ambiguous",
+    "crates/fss-projection-store/src/snapshot.rs": "ambiguous",
+    "crates/fss-projection-store/src/tables.rs": "ambiguous",
+    "crates/fss-projection-store/src/tables/apply.rs": "ambiguous",
+    "crates/fss-projection-store/src/tables/indexes.rs": "ambiguous",
+    "crates/fss-projection-store/src/agent_index/epoch_codec.rs": "support",
+    "crates/fss-projection-store/src/agent_index/sessions_codec.rs": "support",
+    "crates/fss-projection-store/src/error.rs": "support",
+    "crates/fss-projection-store/src/lib.rs": "support",
+    "crates/fss-projection-store/src/payloads/codec.rs": "support",
+    "crates/fss-projection-store/src/schema_codec.rs": "support",
+    "crates/fss-projection-store/src/snapshot/codec.rs": "support",
+    "crates/fss-projection-store/src/snapshot/recent_footage_tests.rs": "support",
+    "crates/fss-projection-store/src/store/receipt_publication_tests.rs": "support"
   },
   "types": {
     "SignalKind": {
@@ -3535,6 +3570,11 @@
       "file": "crates/fss-projection-store/src/combiner/types.rs",
       "plane": "authority",
       "description": "Private bounded per-submission interpretation cache bound to original exact deltas and batch digest; never replaces retained bytes, canonical identity, closure verification or append authority."
+    },
+    "ForwardDeletionPayloads": {
+      "file": "crates/fss-daemon/src/storage/reference_deletions.rs",
+      "plane": "authority",
+      "description": "Call-owned bounded verified native metadata reader for one prepared reference-deletion submission; shares a non-refillable byte allowance and never substitutes missing or physically deleted source bytes."
     }
   }
 }

@@ -5,6 +5,42 @@
 **Current change qualification:** each dated section below states its exact verification boundary. Native passes for one component do not qualify other changes, and prior receipts do not qualify new bytes.
 **Release authority:** repository-owned local qualification (`scripts/qualify.sh`) and retained DSR receipts, not hosted CI
 
+## Running daemon forwards complete reference deletion transactions — 2026-12-01
+
+The live exact-batch writer now admits a complete reference deletion header,
+canonical transition parts and completion through the existing combiner. A private
+prospective owner uses the same bounded deletion verifier before submission. Its
+projection adapter maps only transitions actually present in that exact candidate,
+while original plan metadata, payloads, witnesses, children and canonical batch
+identity remain verified. The queue retains a bounded immutable interpretation for
+that submission; it does not retain a borrowed resolver or grant one to later writes.
+
+The existing publication gate covers preparation, canonical append, projection and
+installation of the new deletion owner. Only an exact successful receipt installs
+prospective state; an uncertain append latches refusal pending reconciliation.
+Malformed proposed deletion metadata is rejected before append without poisoning
+committed authority or blocking unrelated live events. Historical malformed
+deletions still survive aliases and startup as conservative denial.
+
+Verified reference deletion control now remains admissible when storage quota is
+pinned, including headers and completion. The exception requires canonical proof;
+adding an unrelated write cannot inherit it. Native FSPP candidates retain their
+ordinary exact submission semantics. A committed header immediately denies its
+logical closure, so evidence staged before deletion cannot publish afterward.
+
+**Verification boundary:** ten new reference-preparation and real-store combiner
+regressions are committed in `362ae41634f0b4dd3ba97e5ffd7016b796f2e067`.
+Daemon regressions cover live forwarding, quota admission, staged-evidence races,
+malformed proposal refusal, historical recovery and exact resumption after a graceful
+restart between transition parts. These Rust tests remain
+unexecuted. Pinned formatting and whitespace review completed for the foundation
+before the workspace became unavailable; integration source and API reviews are
+recorded in `docs/SESSION_HANDOFF_2026-12-01_LIVE_DELETION_FORWARDING.json`.
+No completed native typecheck, runtime or release qualification is claimed.
+This work enables canonical mutation forwarding; it does not attest filesystem
+erasure, remote-copy removal or hardware behavior. Migrated v1 basis compatibility
+and broader fusion/field qualification remain open.
+
 ## Live explanations admit precise mixed deletion history — 2026-12-01
 
 Verified reference deletion headers now deny their exact object closure at live-proof
@@ -20,8 +56,8 @@ retractions. A shared projection adapter translates only verified reference tran
 with present, rehashed plan metadata. The native H2/H3 reader and daemon startup use
 that adapter, so completed historical reference deletions can coexist with unrelated
 live explanations. This replaces the blanket publication barrier described in the
-older sections below; it does not enable full reference-plan mutations through the
-running daemon's exact-batch writer. Migrated v1 basis compatibility remains open.
+older sections below. Complete live forwarding is implemented by the newer section
+above. Migrated v1 basis compatibility remains open.
 
 Two existing native incident-review compiler errors were also repaired from actual
 hosted diagnostics: the review slot parser now receives a borrowed string, and the

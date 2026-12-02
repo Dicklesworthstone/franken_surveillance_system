@@ -12,7 +12,7 @@ use fss_ipc::ActiveScrubStatus;
 use fss_ledger::{ReceiptProofBudget, decode_batch};
 use fss_pack::{CapacityPressure, PackScrubReport, PackStore, ScrubVerdict as PackScrubVerdict};
 use fss_projection_store::{
-    CommitCombiner, FootageAdapterKind, LedgerPackProjectionSink, MvccProjectionStore,
+    CombinerError, CommitCombiner, FootageAdapterKind, LedgerPackProjectionSink, MvccProjectionStore,
     ProjectionStore, ScrubVerdict as ProjectionScrubVerdict,
 };
 
@@ -20,7 +20,7 @@ use crate::control::{ForwardBatchReceipt, ForwardBatchWriter};
 use crate::error::DaemonError;
 use crate::manifest::CameraAdapterKind;
 use crate::storage::forward_requests::{ForwardRequestReservation, ForwardRequestStore};
-use fss_reference::deletion::ReferenceDeletionAuthority;
+use fss_reference::deletion::{ReferenceDeletionAuthority, ReferenceDeletionPayloadResolver};
 
 #[cfg(test)]
 mod scrub_tests;
@@ -258,37 +258,80 @@ impl ForwardBatchWriter for CombinerForwardWriter {
             .map_err(|_| DaemonError::LockPoisoned {
                 component: "retention_gate",
             })?;
-        // Hold releases and deletion authority must remain available to clear pinned pressure.
-        let retention_control = batch.deltas.iter().all(|delta| {
+        // Keep native hold/tombstone admission. Reference headers, parts and completion
+        // earn the same quota exception only after their complete canonical proof succeeds.
+        let native_retention_control = batch.deltas.iter().all(|delta| {
             matches!(
                 delta.family.as_str(),
                 fss_projection_store::FAMILY_EVIDENCE_HOLD
                     | fss_projection_store::FAMILY_DELETION_TOMBSTONE
             )
         });
-        if self.quota_pinned.load(Ordering::Acquire) && !retention_control {
-            return Err(DaemonError::StorageQuotaPinned {
-                pinned_bytes: self.pinned_bytes.load(Ordering::Acquire),
-                cap_bytes: self.cap_bytes,
-            });
-        }
-        // The supplied batch is an exact canonical successor, not a rebasing intent.
-        // Its basis and full closure are validated under the combiner's commit mutex.
-        let receipt = match self.combiner.submit_exact_batch(batch.clone()) {
-            Ok(receipt) => receipt,
-            Err(error) => {
-                // An append failure can follow a durable ledger write. Keep live evidence
-                // blocked until startup reconstructs the exact committed authority.
-                if ReferenceDeletionAuthority::is_candidate(&batch) {
-                    deletions.invalidate();
-                }
-                return Err(error.into());
-            }
+        let quota_refusal = || DaemonError::StorageQuotaPinned {
+            pinned_bytes: self.pinned_bytes.load(Ordering::Acquire),
+            cap_bytes: self.cap_bytes,
         };
-        // The gate stays held from append through semantic replay: publication can never
-        // observe a committed deletion without its denial closure. A malformed committed
-        // proof latches refusal, while this exact successful commit keeps its true receipt.
-        crate::storage::reference_deletions::observe(&mut deletions, &batch, &self.pack_store);
+        let receipt = if ReferenceDeletionAuthority::is_candidate(&batch) {
+            let prepared = crate::storage::reference_deletions::prepare(
+                &mut deletions,
+                &batch,
+                &self.pack_store,
+            )
+            .map_err(|_| {
+                DaemonError::Combiner(CombinerError::InvalidProposal(
+                    "reference deletion proposal did not pass canonical proof",
+                ))
+            })?;
+            if !prepared.matches_batch(&batch) {
+                return Err(CombinerError::InvalidProposal(
+                    "reference deletion proof differs from the forwarded batch",
+                )
+                .into());
+            }
+            if self.quota_pinned.load(Ordering::Acquire)
+                && !native_retention_control
+                && !prepared.is_reference_control()
+            {
+                return Err(quota_refusal());
+            }
+            let submission = if prepared.is_reference_control() {
+                let native = crate::storage::reference_deletions::ForwardDeletionPayloads::new(
+                    &self.pack_store,
+                );
+                let resolver = ReferenceDeletionPayloadResolver::from_prepared(&native, &prepared);
+                // The queue owns only this exact batch's bounded projected rows. The sink
+                // still checks its original physical closure, basis and complete successor.
+                self.combiner
+                    .submit_exact_batch_with_resolver(batch.clone(), &resolver)
+            } else {
+                // Native-only FSPP candidates keep their ordinary payload and read semantics.
+                self.combiner.submit_exact_batch(batch.clone())
+            };
+            match submission {
+                Ok(receipt) => {
+                    prepared.commit_after_success(&receipt).map_err(|_| {
+                        DaemonError::Combiner(CombinerError::SinkFailure(
+                            "reference deletion receipt mismatch; reconcile canonical history before publication"
+                                .to_owned(),
+                        ))
+                    })?;
+                    receipt
+                }
+                Err(error) => {
+                    // Sink failure can follow durable append. Keep the gate held while
+                    // latching refusal, so live publication cannot race missing denial.
+                    prepared.invalidate_after_uncertain_append();
+                    return Err(error.into());
+                }
+            }
+        } else {
+            if self.quota_pinned.load(Ordering::Acquire) && !native_retention_control {
+                return Err(quota_refusal());
+            }
+            self.combiner.submit_exact_batch(batch.clone())?
+        };
+        // The gate covers preparation, append, projection and installation of deletion
+        // authority. Ordinary epochs allocate no prospective deletion history.
         if let Ok(mut gens) = self.object_generations.lock() {
             for delta in &batch.deltas {
                 gens.entry(delta.object_id.clone())

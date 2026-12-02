@@ -33,6 +33,7 @@ use crate::sensor::SyntheticDetectionHint;
 type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 mod full_reference;
+mod forward_reference;
 
 struct Directory(PathBuf);
 
@@ -501,101 +502,94 @@ fn quota_and_complete_epoch_admission_refuse_before_new_proof_writes() -> Test {
 }
 
 #[test]
-fn forwarded_reference_deletion_barrier_survives_alias_reopen_without_blocking_plain_events() -> Test {
+fn malformed_forwarded_reference_deletion_preserves_live_authority_and_publication() -> Test {
     for family in [
         fss_reference::reference_deployment::FAMILY_DELETION_RECORD,
         fss_reference::reference_deployment::FAMILY_DELETION_COMPLETION,
     ] {
         let mut fixture = Fixture::new(family)?;
         let retained = fixture.stage()?;
-        let event = fixture.outcome.decisions[0].outcome.event().ok_or("event")?.clone();
+        let event = fixture.outcome.decisions[0]
+            .outcome
+            .event()
+            .ok_or("event")?
+            .clone();
         let sensors = retained.event_sensors(&event)?;
-        assert_eq!(sensors, vec![SensorId::parse("sensor:a")?, SensorId::parse("sensor:b")?]);
-        let root = fixture.outcome.decisions[0].retained_proof().ok_or("proof")?.explanation_digest();
         assert!(deletion_authority_verified(&fixture.storage)?);
-
-        // This is a valid canonical envelope carrying unverified reference-deletion
-        // metadata. The native publisher must refuse before interpreting it as absence.
-        let bytes = b"reference deletion authority requires its own checked plan owner";
+        let bytes = b"an unverified proposed deletion is never committed authority";
         let digest = ContentDigest::sha256(bytes);
-        fixture.storage.pack_store.append_batch(&[
-            PackObjectInput::new(PACK_KIND_METADATA, 0, bytes),
-        ])?;
-        let preparation = Directory::new("deletion-preparation")?;
-        let mut oracle = MerkleEpochLedger::open(
-            preparation.0.join("ledger"), &fixture.manifest.site_id,
-            EpochLedgerConfig::default(), IncompleteTailPolicy::Reject,
+        fixture
+            .storage
+            .pack_store
+            .append_batch(&[PackObjectInput::new(PACK_KIND_METADATA, 0, bytes)])?;
+        let preparation = Directory::new("malformed-deletion-preparation")?;
+        let oracle = MerkleEpochLedger::open(
+            preparation.0.join("ledger"),
+            &fixture.manifest.site_id,
+            EpochLedgerConfig::default(),
+            IncompleteTailPolicy::Reject,
         )?;
-        let marker = EvidenceDelta {
-            delta_id: format!("delta:unverified-reference:{family}"),
-            family: family.to_owned(),
-            // Use an ordinary object name: startup must inspect historical families,
-            // not infer permanent denial from a reserved identifier or the latest alias.
-            object_id: ObjectId::parse("obj:fixture:reference-deletion-marker")?,
-            prior_generation: None,
-            new_generation: 1,
-            validity: CaptureInterval::point(TimestampNs(1)),
-            plane: Plane::Authority,
-            payload_digest: digest,
-            witness_digest: None,
-            operation_id: None,
-        };
-        let first = oracle.prepare_batch(
-            BatchId::parse(format!("batch:fixture:reference:{family}"))?,
-            vec![marker.clone()], [digest],
+        let batch = oracle.prepare_batch(
+            BatchId::parse(format!("batch:fixture:malformed-reference:{family}"))?,
+            vec![EvidenceDelta {
+                delta_id: format!("delta:malformed-reference:{family}"),
+                family: family.to_owned(),
+                object_id: ObjectId::parse("obj:fixture:reference-deletion-marker")?,
+                prior_generation: None,
+                new_generation: 1,
+                validity: CaptureInterval::point(TimestampNs(1)),
+                plane: Plane::Authority,
+                payload_digest: digest,
+                witness_digest: None,
+                operation_id: None,
+            }],
+            [digest],
         )?;
-        let writer = fixture.storage.forward_writer();
-        writer.forward_delta_batch(&encode_batch(&first)?)?;
-        oracle.append_batch(first)?;
-        assert!(!deletion_authority_verified(&fixture.storage)?);
-        assert!(fixture.storage.pack_store.object_tombstone(&root)?.is_none());
-        let head = fixture.storage.projection().head_anchor();
-        let error = fixture.storage.commit_event_hypotheses_with_privacy(
-            &[(&event, sensors.clone())], &fixture.bindings, &retained,
-            fixture.regions.storage_ledger_cx(), fixture.regions.region_tree(),
-        ).err().ok_or("unverified deletion history allowed explanation publication")?;
-        assert!(matches!(error, DaemonError::Combiner(CombinerError::InvalidProposal(
-            "unverified reference deletion history prevents native live explanation publication"
-        ))));
+        let before = fixture.storage.projection().head_anchor();
+        let error = fixture
+            .storage
+            .forward_writer()
+            .forward_delta_batch(&encode_batch(&batch)?)
+            .err()
+            .ok_or("malformed reference deletion was forwarded")?;
+        assert!(matches!(
+            error,
+            DaemonError::Combiner(CombinerError::InvalidProposal(
+                "reference deletion proposal did not pass canonical proof"
+            ))
+        ));
+        assert_eq!(fixture.storage.projection().head_anchor(), before);
+        assert!(deletion_authority_verified(&fixture.storage)?);
         assert_eq!(retained.budget.used_bytes(), 0);
-        assert_eq!(fixture.storage.projection().head_anchor(), head);
-        assert!(fixture.stage().is_err(), "the staging fence must honor the same barrier");
+        assert!(fixture.stage().is_ok());
 
-        let mut alias = marker;
-        alias.delta_id = "delta:fixture:reference-deletion-alias".to_owned();
-        alias.family = "fixture_ordinary_metadata".to_owned();
-        alias.prior_generation = Some(1);
-        alias.new_generation = 2;
-        let next = oracle.prepare_batch(
-            BatchId::parse("batch:fixture:reference-deletion-alias")?,
-            vec![alias], [digest],
+        // Preflight refusal neither consumes a canonical generation nor poisons existing
+        // live evidence. The real event may still publish and survive exact startup replay.
+        let receipts = fixture.storage.commit_event_hypotheses_with_privacy(
+            &[(&event, sensors)],
+            &fixture.bindings,
+            &retained,
+            fixture.regions.storage_ledger_cx(),
+            fixture.regions.region_tree(),
         )?;
-        writer.forward_delta_batch(&encode_batch(&next)?)?;
-        drop(writer);
-        drop(oracle);
-
-        // The conservative guard owns native live explanations, not capture or generic
-        // event storage. A legacy event without the native marker remains publishable.
-        let mut plain = event.clone();
-        plain.evidence.retain(|edge| edge.failure_domain != "live-corroborate:explanation");
-        plain.validate()?;
-        fixture.storage.commit_event_hypothesis(
-            &plain, sensors, fixture.regions.storage_ledger_cx(), fixture.regions.region_tree(),
-        )?;
+        assert_eq!(receipts.len(), 1);
         drop(retained);
-        let Fixture { storage, manifest, regions, bindings, outcome, directory } = fixture;
+        let Fixture {
+            storage,
+            manifest,
+            directory,
+            ..
+        } = fixture;
         storage.shutdown_and_flush()?;
         let reopened = StorageEngine::open(&manifest, Some(&directory.0))?;
-        assert!(!deletion_authority_verified(&reopened)?,
-            "later object aliases must not hide permanent historical denial on reopen");
-        assert!(reopened.projection().snapshot_latest().get_event(&plain.event_id).is_some());
-        let error = reopened.retain_perception_evidence(
-            outcome.prepare_retained_evidence(&|| Ok(()))?, &bindings,
-            regions.storage_pack_cx(), regions.region_tree(),
-        ).err().ok_or("startup lost reference deletion authority")?;
-        assert!(matches!(error, DaemonError::Combiner(CombinerError::InvalidProposal(
-            "unverified reference deletion history prevents native live explanation publication"
-        ))));
+        assert!(deletion_authority_verified(&reopened)?);
+        assert!(
+            reopened
+                .projection()
+                .snapshot_latest()
+                .get_event(&event.event_id)
+                .is_some()
+        );
         reopened.shutdown_and_flush()?;
     }
     Ok(())
