@@ -1,6 +1,9 @@
 #![forbid(unsafe_code)]
 //! Real bounded loopback acquisition; no camera, external service or detached task.
 
+#[path = "ssrc.rs"]
+mod sender_selection;
+
 use std::cell::Cell;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};

@@ -13,7 +13,7 @@ pub enum SsrcPolicy {
     LearnOnce,
 }
 
-/// Private, allocation-free state shared by the AVC and HEVC protocol owners.
+/// Private, allocation-free state shared by the AVC, HEVC and JPEG protocol owners.
 /// No public API can reset or replace a sender in a running connection.
 #[derive(Clone, Debug)]
 pub(in crate::rtsp) struct SenderBinding {
