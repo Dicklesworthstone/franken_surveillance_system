@@ -633,8 +633,17 @@ impl RtspMetadataClient {
                     } else {
                         RtcpMode::Compound
                     };
-                    let validation = RtcpCompound::parse(span, self.reorder_limits.packet, mode)
-                        .map(|compound| compound.packet_count());
+                    let parsed = RtcpCompound::parse(span, self.reorder_limits.packet, mode);
+                    if parsed
+                        .as_ref()
+                        .is_ok_and(|compound| compound.has_goodbye_for(self.key.ssrc))
+                    {
+                        return self.fault(
+                            MetadataClientError::Session(ClientError::SourceEnded),
+                            Some(held.frame),
+                        );
+                    }
+                    let validation = parsed.map(|compound| compound.packet_count());
                     return MetadataClientPoll::Rtcp {
                         source: held.frame,
                         validation,

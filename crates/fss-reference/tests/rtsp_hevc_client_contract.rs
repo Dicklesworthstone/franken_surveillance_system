@@ -1233,3 +1233,77 @@ fn tcp_chunk_partitions_preserve_reconstructed_nals_and_original_frame_order() -
     }
     Ok(())
 }
+
+fn source_goodbye(ssrc: u32) -> Vec<u8> {
+    let mut packet = vec![
+        0x80, 201, 0, 1, 0, 0, 0, 7, 0x81, 202, 0, 2, 0, 0, 0, 7, 1, 1, b'x', 0, 0x81, 203, 0, 1,
+    ];
+    packet.extend_from_slice(&ssrc.to_be_bytes());
+    packet
+}
+
+#[test]
+fn source_bye_retires_pending_media_queued_rtp_and_exact_wire_once() -> TestResult {
+    let mut client = primed(ReorderLimits::default(), H265Limits::default())?;
+    feed(&mut client, &packet(4, false, &[0x62, 1, 0x93, 1]), 20)?;
+    feed(&mut client, &packet(6, true, &[0x62, 1, 0x53, 3]), 21)?;
+    client.request(C::KeepAlive, 22)?;
+    let bye = interleaved(1, &source_goodbye(KEY.ssrc));
+    let after = packet(5, true, &[0x62, 1, 0x53, 3]);
+    client.ingest(&[bye.as_slice(), after.as_slice()].concat(), 23)?;
+    let (reason, retired, source) = fault(drain(&mut client, 23)?)?;
+    assert_eq!(reason, E::Session(ClientError::SourceEnded));
+    assert_eq!(source.ok_or("missing exact BYE source")?.expose_wire(), bye);
+    assert_eq!(retired.wire.expose(), after);
+    assert!(retired.session.remote_session_may_exist);
+    assert_eq!(retired.session.pending_cseq, Some(4));
+    let media = retired.video.ok_or("missing receiver retirement")?;
+    assert_eq!(media.queue.packets, 1);
+    assert_eq!(
+        media
+            .fragment
+            .ok_or("missing partial media retirement")?
+            .reason,
+        H265Error::Cancelled
+    );
+    assert_eq!(client.state(), ClientState::Closed);
+    assert_eq!(client.queued_rtp_bytes(), 0);
+    assert_eq!(client.buffered_wire_bytes(), 0);
+    assert_eq!(client.next_wake_ns(), None);
+    assert!(client.ingest(&after, 24).is_err());
+    assert!(matches!(
+        client.poll(24)?,
+        P::Ended {
+            media: None,
+            retirement: None
+        }
+    ));
+    Ok(())
+}
+
+#[test]
+fn unmatched_and_invalid_compound_bye_leave_selected_source_playing() -> TestResult {
+    let mut client = playing(ReorderLimits::default(), H265Limits::default(), false)?;
+    for (now, packet, valid) in [
+        (6, source_goodbye(KEY.ssrc + 1), true),
+        (
+            7,
+            [source_goodbye(KEY.ssrc), vec![0x80, 200, 0, 0]].concat(),
+            false,
+        ),
+    ] {
+        let wire = interleaved(1, &packet);
+        let output = feed(&mut client, &wire, now)?;
+        assert!(output.iter().any(|event| matches!(event,
+            P::Rtcp { source, validation } if source.expose_wire() == wire && validation.is_ok() == valid
+        )));
+        assert!(
+            output
+                .iter()
+                .all(|event| !matches!(event, P::Fault { .. } | P::Ended { .. }))
+        );
+        assert_eq!(client.state(), ClientState::Playing);
+    }
+    prime(&mut client)?;
+    Ok(())
+}

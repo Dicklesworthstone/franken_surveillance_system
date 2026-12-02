@@ -47,8 +47,8 @@ mod timing;
 
 pub use error::{PacketError, PacketLimits};
 pub use rtcp::{
-    NtpTimestamp, ReceptionReport, ReportBlocks, RtcpCompound, RtcpMode, RtcpPacket, RtcpPackets,
-    SenderReport,
+    GoodbyeSources, NtpTimestamp, ReceptionReport, ReportBlocks, RtcpCompound, RtcpMode,
+    RtcpPacket, RtcpPackets, SenderReport,
 };
 pub use rtp::{HeaderExtension, RtpPacket};
 

@@ -360,3 +360,64 @@ fn remote_session_expiry_still_wins_when_partial_source_has_a_later_deadline() -
     assert!(f.driver.cancel().is_none());
     Ok(())
 }
+
+#[test]
+fn source_goodbye_closes_actual_socket_and_retains_original_under_short_reads() -> Test {
+    for chunk in [1, 7, 4096] {
+        let mut f = Fixture::playing(chunk, 60)?;
+        let packet = [
+            0x80, 201, 0, 1, 0, 0, 0, 7, 0x81, 202, 0, 2, 0, 0, 0, 7, 1, 1, b'x', 0, 0x81, 203, 0,
+            1, 0, 0, 0, 7,
+        ];
+        let mut wire = vec![b'$', 1, 0, packet.len() as u8];
+        wire.extend_from_slice(&packet);
+        f.peer.write_all(&wire)?;
+        let mut ended = false;
+        for _ in 0..LOOP_BOUND {
+            match f.poll(true, false, 6)? {
+                AutomaticAvcStep::Live(LiveAvcStep::Wire(chunk)) => {
+                    f.originals.extend_from_slice(chunk.expose());
+                }
+                AutomaticAvcStep::Live(LiveAvcStep::Pending(_)) => std::thread::yield_now(),
+                AutomaticAvcStep::Live(LiveAvcStep::Protocol {
+                    event:
+                        DigestAvcPoll::Client {
+                            event,
+                            wire_retirement,
+                        },
+                    transport,
+                }) => match *event {
+                    AvcClientPoll::Fault {
+                        reason,
+                        retirement,
+                        source,
+                    } => {
+                        assert_eq!(reason, AvcClientError::Session(ClientError::SourceEnded));
+                        let source = source.ok_or("BYE source was lost")?;
+                        assert_eq!(source.channel(), 1);
+                        assert_eq!(source.payload(), packet);
+                        assert_eq!(source.received_ns(), 6);
+                        assert!(retirement.session.remote_session_may_exist);
+                        assert!(wire_retirement.is_some());
+                        assert!(transport.is_some());
+                        ended = true;
+                        break;
+                    }
+                    AvcClientPoll::Pending { .. } => {}
+                    _ => return Err("BYE emitted a nonterminal media/control event".into()),
+                },
+                _ => return Err("BYE failed to reach the socket owner".into()),
+            }
+        }
+        assert!(
+            ended,
+            "source BYE did not terminate in the fixture step bound"
+        );
+        assert_eq!(f.originals, wire);
+        assert!(f.driver.cancel().is_none());
+        assert_eq!(f.driver.next_wake_ns(), None);
+        let mut after_close = [0];
+        assert_eq!(f.peer.read(&mut after_close)?, 0);
+    }
+    Ok(())
+}

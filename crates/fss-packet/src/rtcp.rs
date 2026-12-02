@@ -137,6 +137,16 @@ impl<'a> RtcpCompound<'a> {
         self.packet_count
     }
 
+    /// Whether a validated BYE names this exact synchronization or contributing source.
+    ///
+    /// The entire compound has already passed validation. A malformed later packet therefore
+    /// cannot let an earlier BYE retire a live source. This is a sender assertion, not proof of
+    /// RTSP TEARDOWN or authorization to adopt a different source.
+    pub fn has_goodbye_for(self, ssrc: u32) -> bool {
+        self.packets()
+            .any(|packet| packet.goodbye_sources().any(|source| source == ssrc))
+    }
+
     /// Iterate without allocation or exposing an unvalidated suffix.
     pub fn packets(self) -> RtcpPackets<'a> {
         RtcpPackets {
@@ -251,6 +261,36 @@ impl<'a> RtcpPacket<'a> {
         }
     }
 
+    /// Iterate the exact SSRC/CSRC list of a validated RFC 3550 BYE packet.
+    /// Other packet types and a valid zero-source BYE yield an empty iterator.
+    pub fn goodbye_sources(self) -> GoodbyeSources<'a> {
+        let count = if self.packet_type() == 203 {
+            usize::from(self.count())
+        } else {
+            0
+        };
+        GoodbyeSources {
+            sources: self.bytes[4..4 + count * 4].as_chunks::<4>().0,
+        }
+    }
+
+    /// Optional untrusted BYE reason bytes, excluding both alignment and RTCP padding.
+    ///
+    /// No reason is fabricated when the field is absent. An explicitly present empty reason
+    /// is `Some(&[])`. Callers must not treat this text as instructions or include it in
+    /// unrestricted diagnostics; the complete original packet remains the custody object.
+    pub fn goodbye_reason(self) -> Option<&'a [u8]> {
+        if self.packet_type() != 203 {
+            return None;
+        }
+        let offset = 4 + usize::from(self.count()) * 4;
+        if offset == self.content_end {
+            return None;
+        }
+        let length = usize::from(self.bytes[offset]);
+        Some(&self.bytes[offset + 1..offset + 1 + length])
+    }
+
     /// Preserve profile-specific report extensions without misreading them as blocks.
     pub fn report_extension(self) -> Option<&'a [u8]> {
         let start = match self.packet_type() {
@@ -309,6 +349,30 @@ impl Iterator for ReportBlocks<'_> {
 
 impl ExactSizeIterator for ReportBlocks<'_> {}
 impl std::iter::FusedIterator for ReportBlocks<'_> {}
+
+/// Allocation-free iterator over a fully validated BYE source list (at most 31 entries).
+#[derive(Clone)]
+pub struct GoodbyeSources<'a> {
+    sources: &'a [[u8; 4]],
+}
+
+impl Iterator for GoodbyeSources<'_> {
+    type Item = u32;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let (source, rest) = self.sources.split_first()?;
+        self.sources = rest;
+        Some(u32::from_be_bytes(*source))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let remaining = self.sources.len();
+        (remaining, Some(remaining))
+    }
+}
+
+impl ExactSizeIterator for GoodbyeSources<'_> {}
+impl std::iter::FusedIterator for GoodbyeSources<'_> {}
 
 /// Exact RTCP report block size in bytes.
 const REPORT_BLOCK_BYTES: usize = 24;

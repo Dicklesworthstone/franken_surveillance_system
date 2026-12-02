@@ -168,6 +168,10 @@ pub enum ClientError {
     ReplayRejected(ReplayRejection),
     /// A frame arrived outside Playing or on an unnegotiated channel.
     MediaNotAdmitted,
+    /// A completely validated RTCP BYE named the exact bound media source.
+    /// The current epoch is retired with its pending-source receipts; this is neither a
+    /// verified RTSP TEARDOWN nor a complete-frame, continuity or capture-time claim.
+    SourceEnded,
 }
 impl fmt::Display for ClientError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

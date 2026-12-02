@@ -334,3 +334,100 @@ fn numeric_zero_remains_an_exact_pin_and_auto_setup_cannot_override_it() -> Resu
     }
     Ok(())
 }
+
+fn source_goodbye(ssrc: u32) -> Vec<u8> {
+    let mut packet = vec![
+        0x80, 201, 0, 1, 0, 0, 0, 7, 0x81, 202, 0, 2, 0, 0, 0, 7, 1, 1, b'x', 0, 0x81, 203, 0, 1,
+    ];
+    packet.extend_from_slice(&ssrc.to_be_bytes());
+    packet
+}
+
+#[test]
+fn goodbye_cannot_bind_an_unselected_sender_or_change_a_new_generation() -> Result {
+    for codec in [Codec::Avc, Codec::Hevc] {
+        let mut client = playing(codec, KEY, SsrcPolicy::LearnOnce, None)?;
+        let events = client.feed(&interleaved(1, &source_goodbye(KEY.ssrc)), 6)?;
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Observation::Refused))
+        );
+        assert_eq!(client.key(), None);
+        assert_eq!(client.state(), ClientState::Playing);
+
+        let selected = 0x1234_5678;
+        client.feed(&interleaved(0, &codec.packet(selected, 1)), 7)?;
+        client.feed(&interleaved(0, &codec.packet(selected, 2)), 8)?;
+        assert_eq!(
+            client.key(),
+            Some(StreamKey {
+                ssrc: selected,
+                ..KEY
+            })
+        );
+        let foreign = client.feed(&interleaved(1, &source_goodbye(KEY.ssrc)), 9)?;
+        assert!(
+            !foreign
+                .iter()
+                .any(|event| matches!(event, Observation::Refused))
+        );
+        assert_eq!(client.state(), ClientState::Playing);
+        let terminal = client.feed(&interleaved(1, &source_goodbye(selected)), 10)?;
+        assert!(
+            terminal
+                .iter()
+                .any(|event| matches!(event, Observation::Refused))
+        );
+        assert_eq!(client.state(), ClientState::Closed);
+
+        let next_key = StreamKey {
+            generation: KEY.generation + 1,
+            ..KEY
+        };
+        let mut next = playing(codec, next_key, SsrcPolicy::LearnOnce, None)?;
+        next.feed(&interleaved(1, &source_goodbye(selected)), 6)?;
+        assert_eq!(next.key(), None);
+        assert_eq!(next.state(), ClientState::Playing);
+        next.feed(&interleaved(0, &codec.packet(0, 1)), 7)?;
+        assert_eq!(
+            next.key(),
+            Some(StreamKey {
+                ssrc: 0,
+                ..next_key
+            })
+        );
+        let terminal = next.feed(&interleaved(1, &source_goodbye(0)), 8)?;
+        assert!(
+            terminal
+                .iter()
+                .any(|event| matches!(event, Observation::Refused))
+        );
+        assert_eq!(next.state(), ClientState::Closed);
+    }
+    Ok(())
+}
+
+#[test]
+fn setup_bound_auto_source_can_end_before_first_rtp_including_ssrc_zero() -> Result {
+    for codec in [Codec::Avc, Codec::Hevc] {
+        for selected in [0, 91] {
+            let mut client = playing(codec, KEY, SsrcPolicy::LearnOnce, Some(selected))?;
+            assert_eq!(
+                client.key(),
+                Some(StreamKey {
+                    ssrc: selected,
+                    ..KEY
+                })
+            );
+            let terminal = client.feed(&interleaved(1, &source_goodbye(selected)), 6)?;
+            assert!(
+                terminal
+                    .iter()
+                    .any(|event| matches!(event, Observation::Refused))
+            );
+            assert_eq!(client.state(), ClientState::Closed);
+        }
+    }
+    Ok(())
+}

@@ -333,7 +333,9 @@ impl RtspAvcClient {
         if self.events.len() != 0 || self.retry.is_some() || self.buffered_wire_bytes() != 0 {
             return Err(AvcClientError::Backpressure);
         }
-        let cseq = self.session.observe_udp_setup_refusal(request, sent_ns, response, now_ns)
+        let cseq = self
+            .session
+            .observe_udp_setup_refusal(request, sent_ns, response, now_ns)
             .map_err(AvcClientError::Session)?;
         self.last_ns = now_ns;
         Ok(cseq)
@@ -645,8 +647,18 @@ impl RtspAvcClient {
             } else {
                 RtcpMode::Compound
             };
-            let validation = RtcpCompound::parse(&source.payload, self.limits.reorder.packet, mode)
-                .map(|c| c.packet_count());
+            let parsed = RtcpCompound::parse(&source.payload, self.limits.reorder.packet, mode);
+            if parsed.as_ref().is_ok_and(|compound| {
+                self.sender
+                    .key()
+                    .is_some_and(|key| compound.has_goodbye_for(key.ssrc))
+            }) {
+                return self.fault(
+                    AvcClientError::Session(ClientError::SourceEnded),
+                    Some(source),
+                );
+            }
+            let validation = parsed.map(|compound| compound.packet_count());
             return AvcClientPoll::Rtcp { source, validation };
         }
         if self.inband_sync.is_some() {
