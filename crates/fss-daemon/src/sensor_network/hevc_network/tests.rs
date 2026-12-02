@@ -23,6 +23,7 @@ type Test = Result<(), Box<dyn Error>>;
 enum Fixture {
     Complete,
     Goodbye,
+    PendingPictureGoodbye,
     ForeignGoodbye,
     Digest,
     WrongRealm,
@@ -169,11 +170,43 @@ fn serve(listener: TcpListener, fixture: Fixture) -> Result<(), String> {
             };
         }
     }
-    if matches!(fixture, Fixture::Goodbye | Fixture::ForeignGoodbye) {
-        let source = if matches!(fixture, Fixture::Goodbye) {
-            7_u32
+    if matches!(
+        fixture,
+        Fixture::Goodbye | Fixture::PendingPictureGoodbye | Fixture::ForeignGoodbye
+    ) {
+        if matches!(fixture, Fixture::PendingPictureGoodbye) {
+            let units = units(source).map_err(|error| error.to_string())?;
+            let first = units.first().ok_or("missing first HEVC picture")?;
+            let mut saw_vcl = false;
+            let mut sequence = 0_u16;
+            for nal in &first.nals {
+                let kind = (nal[0] >> 1) & 63;
+                if matches!(kind, 35..=37) {
+                    continue;
+                }
+                saw_vcl |= kind < 32;
+                sequence += 1;
+                let mut packet = vec![0x80, 96];
+                packet.extend_from_slice(&sequence.to_be_bytes());
+                packet.extend_from_slice(&90_000_u32.to_be_bytes());
+                packet.extend_from_slice(&7_u32.to_be_bytes());
+                packet.extend_from_slice(nal);
+                stream
+                    .write_all(&[b'$', 0])
+                    .and_then(|()| stream.write_all(&(packet.len() as u16).to_be_bytes()))
+                    .and_then(|()| stream.write_all(&packet))
+                    .map_err(|error| error.to_string())?;
+            }
+            if !saw_vcl {
+                return Err("missing pending HEVC VCL".into());
+            }
+            // No next picture, AUD, EOS or EOB authorizes transferring this group.
+            // BYE must retire it without manufacturing an EOF-flushed frame.
+        }
+        let source = if matches!(fixture, Fixture::ForeignGoodbye) {
+            8_u32
         } else {
-            8
+            7
         };
         let mut compound = vec![
             0x80, 201, 0, 1, 0, 0, 0, 7, 0x81, 202, 0, 2, 0, 0, 0, 7, 1, 1, b'x', 0, 0x81, 203, 0,
@@ -184,7 +217,7 @@ fn serve(listener: TcpListener, fixture: Fixture) -> Result<(), String> {
         wire.extend_from_slice(&(compound.len() as u16).to_be_bytes());
         wire.extend(compound);
         stream.write_all(&wire).map_err(|error| error.to_string())?;
-        if matches!(fixture, Fixture::Goodbye) {
+        if !matches!(fixture, Fixture::ForeignGoodbye) {
             // The source-ending receipt must close this still-open transport.
             let mut byte = [0];
             return match stream.read(&mut byte) {
@@ -326,12 +359,14 @@ impl Drop for TempDir {
 
 #[test]
 fn hevc_bye_disconnects_only_the_bound_source_before_socket_eof() -> Test {
-    let (_, frames, reason) = capture(Fixture::Goodbye, 1)?;
-    assert_eq!(reason, SensorDisconnectReason::SourceEnded);
-    assert!(
-        frames.is_empty(),
-        "BYE cannot publish a final source picture"
-    );
+    for fixture in [Fixture::Goodbye, Fixture::PendingPictureGoodbye] {
+        let (_, frames, reason) = capture(fixture, 1)?;
+        assert_eq!(reason, SensorDisconnectReason::SourceEnded);
+        assert!(
+            frames.is_empty(),
+            "BYE cannot publish a final source picture"
+        );
+    }
     let (_, frames, reason) = capture(Fixture::ForeignGoodbye, 1)?;
     assert_eq!(reason, SensorDisconnectReason::NetworkDrop);
     assert!(frames.is_empty());
