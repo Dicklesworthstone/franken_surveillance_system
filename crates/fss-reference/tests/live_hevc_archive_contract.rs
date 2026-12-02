@@ -3,6 +3,8 @@
 //! Synthetic media and an injected owner clock; no wall-clock deadline races or camera claims.
 
 mod hevc_recording_support;
+#[path = "live_hevc_archive_contract/lookahead.rs"]
+mod lookahead;
 
 use std::cell::Cell;
 use std::io::{Read, Write};
@@ -411,15 +413,24 @@ impl<'a> Fixture<'a> {
             let Step::Recording(step) = self.poll(ready())? else {
                 return Err("control response became archive work".into());
             };
-            let found = match step.as_ref() {
+            let source = match step.as_ref() {
                 RecordingStep::Capture {
                     event,
                     connection: None,
-                } => matches!(event.as_ref(),
-                    HevcCapturePoll::Receiver(source) if matches!(source.as_ref(), Event::Client { event, work: None }
-                        if matches!(event.as_ref(), HevcClientPoll::Control { progress: ClientProgress::Accepted(s), .. } if *s == expected))),
-                _ => false,
+                } => match event.as_ref() {
+                    HevcCapturePoll::Receiver(source) => Some(source.as_ref()),
+                    _ => None,
+                },
+                // In-band selection keeps control in its original network event
+                // until verified RTP parameter sets can install the collector.
+                RecordingStep::Network(LiveHevcStep::Protocol {
+                    event,
+                    transport: None,
+                }) => Some(event),
+                _ => None,
             };
+            let found = matches!(source, Some(Event::Client { event, work: None })
+                if matches!(event.as_ref(), HevcClientPoll::Control { progress: ClientProgress::Accepted(s), .. } if *s == expected));
             self.originals.push(*step);
             if found {
                 return Ok(());

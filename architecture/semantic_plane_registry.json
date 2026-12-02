@@ -2152,6 +2152,7 @@
     "crates/fss-reference/src/rtsp/hevc_client/pictures.rs": "support",
     "crates/fss-reference/src/rtsp/hevc_recording_capture.rs": "support",
     "crates/fss-reference/src/rtsp/hevc_recording_collector.rs": "support",
+    "crates/fss-reference/src/rtsp/hevc_recording_collector/witness_tests.rs": "support",
     "crates/fss-reference/src/rtsp/jpeg_client.rs": "authority",
     "crates/fss-reference/src/rtsp/jpeg_client/pictures.rs": "authority",
     "crates/fss-reference/src/rtsp/live_archive.rs": "support",

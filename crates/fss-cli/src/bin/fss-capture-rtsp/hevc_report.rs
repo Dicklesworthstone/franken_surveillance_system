@@ -148,6 +148,9 @@ impl Statistics {
         if let Some(event) = &retired.event {
             self.hevc_held_event(event);
         }
+        if let Some(event) = &retired.picture_event {
+            self.hevc_held_event(event);
+        }
     }
     pub(super) fn hevc_recording_retirement(&mut self, retired: &SelectedHevcRecordingRetirement) {
         if let Some(connection) = &retired.connection {

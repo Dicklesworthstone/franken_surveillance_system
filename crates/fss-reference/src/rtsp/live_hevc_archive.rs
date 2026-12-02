@@ -34,7 +34,8 @@ use super::hevc_recording_capture::live::{
     AutomaticHevcRecordingStep, Control, LiveHevcRecordingConfig, control,
 };
 use super::hevc_recording_capture::{
-    CaptureError, HevcCapturePoll, HevcCaptureRetirement, HevcRecordingCapture, TimedHevcCapture,
+    CaptureError, HevcCapturePoll, HevcCaptureRetirement, HevcPictureTimingRequest,
+    HevcRecordingCapture, TimedHevcCapture,
 };
 use super::hevc_recording_collector::{HevcCollectionSeal, HevcRecordingCollector};
 use super::live_archive::LiveArchiveCompletion;
@@ -255,6 +256,7 @@ pub struct JournaledLiveHevcArchive<'a, 'p> {
     next: Option<Control>,
     keepalive: ClientCommand,
     replay: Option<ReplayWindow>,
+    timing_lookahead_enabled: bool,
     allow_inband_parameter_sets: bool,
     inband_limits: InbandSyncLimits,
     inband_sync: Option<H265InbandSync>,
@@ -367,6 +369,7 @@ impl<'a, 'p> JournaledLiveHevcArchive<'a, 'p> {
             next: Some(Control::Request(ClientCommand::Describe)),
             keepalive: ClientCommand::KeepAlive,
             replay: None,
+            timing_lookahead_enabled: false,
             allow_inband_parameter_sets: false,
             inband_limits: InbandSyncLimits::default(),
             inband_sync: None,
@@ -435,6 +438,35 @@ impl<'a, 'p> JournaledLiveHevcArchive<'a, 'p> {
     /// Locally selected protocol interval; no remote acceptance or UTC frame claim.
     pub fn replay_window(&self) -> Option<ReplayWindow> {
         self.replay
+    }
+
+    /// Require one verified successor picture before requesting explicit timing.
+    /// Select before the first RTSP request; the choice also applies to collectors
+    /// installed later from SDP or a verified in-band parameter prefix. The caller
+    /// separately owns its no-reorder assertion and bounded RTP-delta policy.
+    pub fn enable_timing_lookahead(&mut self) -> Result<(), CaptureError> {
+        if self.finished
+            || self.completion.is_some()
+            || self.network_ended
+            || self.capture.is_some()
+            || self.inband_sync.is_some()
+            || self.state() != ClientState::Idle
+            || !matches!(self.next, Some(Control::Request(ClientCommand::Describe)))
+            || !self.totals().is_some_and(|totals| {
+                totals.read_calls == 0 && totals.write_calls == 0 && totals.sent_bytes == 0
+            })
+        {
+            return Err(CaptureError::Backpressure);
+        }
+        self.timing_lookahead_enabled = true;
+        Ok(())
+    }
+
+    /// Complete successor retained with the current timing request, never an EOF tail.
+    pub fn timing_lookahead(&self) -> Option<HevcPictureTimingRequest> {
+        self.capture
+            .as_ref()
+            .and_then(HevcRecordingCapture::timing_lookahead)
     }
 
     /// Opt in before DESCRIBE to acquire HEVC VPS/SPS/PPS in-band from RTP when SDP omits
@@ -1213,7 +1245,10 @@ impl<'a, 'p> JournaledLiveHevcArchive<'a, 'p> {
             } else {
                 collector
             };
-            self.capture = Some(HevcRecordingCapture::new(collector));
+            self.capture = Some(HevcRecordingCapture::with_selected_timing(
+                collector,
+                self.timing_lookahead_enabled,
+            ));
             return Ok(());
         }
         if media.vps().len() != 1 || media.sps().len() != 1 || media.pps().len() != 1 {
@@ -1260,7 +1295,10 @@ impl<'a, 'p> JournaledLiveHevcArchive<'a, 'p> {
         } else {
             collector
         };
-        self.capture = Some(HevcRecordingCapture::new(collector));
+        self.capture = Some(HevcRecordingCapture::with_selected_timing(
+            collector,
+            self.timing_lookahead_enabled,
+        ));
         Ok(())
     }
     fn install_inband_capture(
@@ -1317,7 +1355,10 @@ impl<'a, 'p> JournaledLiveHevcArchive<'a, 'p> {
                 )
                 .map_err(|e| LiveHevcArchiveError::Capture(CaptureError::Collection(e)))?;
         }
-        self.capture = Some(HevcRecordingCapture::new(collector));
+        self.capture = Some(HevcRecordingCapture::with_selected_timing(
+            collector,
+            self.timing_lookahead_enabled,
+        ));
         Ok(())
     }
     fn network_failure(&mut self, failure: LiveHevcFailure) -> LiveHevcArchiveFailure {

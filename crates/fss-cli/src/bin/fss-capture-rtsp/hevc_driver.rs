@@ -203,9 +203,17 @@ fn drive<W: Write>(
         owner,
     };
     let unsigned = DigestCredentials::new("unused", "").map_err(|_| Failure::Configuration)?;
-    let mut timing =
-        FixedTiming::with_reorder(options.frame_duration, options.max_reorder_pictures)
+    let mut timing = CaptureTiming::new(
+        options.frame_duration,
+        options.max_reorder_pictures,
+        options.source_duration_limit,
+    )
+    .map_err(|_| Failure::Timing)?;
+    if options.source_duration_limit.is_some() {
+        capture
+            .enable_timing_lookahead()
             .map_err(|_| Failure::Timing)?;
+    }
     let mut ready = false;
     let mut sealing = false;
     let mut sealed = false;
@@ -498,8 +506,9 @@ fn drive<W: Write>(
                             if sealing || draining {
                                 return Err(Failure::State);
                             }
-                            let selected =
-                                timing.observe_hevc(request).map_err(|_| Failure::Timing)?;
+                            let selected = timing
+                                .observe_hevc(request, capture.timing_lookahead())
+                                .map_err(|_| Failure::Timing)?;
                             let TimedHevcCapture { admission, event } = capture
                                 .supply_timing(selected, owner.now()?, owner, owner)
                                 .map_err(|error| failure(error, stats))?;

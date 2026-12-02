@@ -41,7 +41,7 @@ use fss_runtime::execution::TaskCx;
 
 use super::authentication::{CredentialLease, Entropy, MAX_CREDENTIAL_BYTES, SecretError};
 use super::plan::Options;
-use super::timing::{CaptureTiming, FixedTiming};
+use super::timing::CaptureTiming;
 
 #[path = "attempt.rs"]
 mod attempt;

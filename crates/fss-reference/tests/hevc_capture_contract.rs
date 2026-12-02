@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 //! Supplied TCP -> real RTSP/HEVC -> collection -> existing durable readback contracts.
 mod hevc_recording_support;
+#[path = "hevc_capture_contract/lookahead.rs"]
+mod lookahead;
 use fss_packet::hevc::HevcAssemblyLimits;
 use fss_packet::{H265Limits, ReorderLimits, StreamKey};
 use fss_reference::rtsp::authentication::{DigestCredentials, DigestPolicy};
@@ -159,16 +161,29 @@ struct Harness {
     capture: HevcRecordingCapture,
     output: Vec<P>,
     timed: Vec<TimedHevcCapture>,
+    supplied_timings: Vec<fss_reference::rtsp::recording::hevc::HevcRecordingTiming>,
 }
 impl Harness {
     fn new(digest: bool, limits: CollectorLimits) -> Result<Self, Error> {
+        Self::with_lookahead(digest, limits, false)
+    }
+    fn with_lookahead(
+        digest: bool,
+        limits: CollectorLimits,
+        lookahead: bool,
+    ) -> Result<Self, Error> {
         let collector =
             HevcRecordingCollector::new(scope()?, KEY, PT, configuration()?, 90_000, limits)?;
+        let mut capture = HevcRecordingCapture::new(collector);
+        if lookahead {
+            capture.enable_timing_lookahead()?;
+        }
         let mut h = Self {
             client: client(digest)?,
-            capture: HevcRecordingCapture::new(collector),
+            capture,
             output: Vec::new(),
             timed: Vec::new(),
+            supplied_timings: Vec::new(),
         };
         h.feed(
             &framed(0, &packet(0, 0, false, &nals()?[0]).bytes),
@@ -198,9 +213,27 @@ impl Harness {
     fn drain(&mut self, now: u64, automatic_timing: bool) -> Result<bool, Error> {
         for _ in 0..1000 {
             let output = self.capture.poll(now)?;
-            if matches!(&output, P::TimingRequired(_)) && automatic_timing {
-                let t = timings(self.timed.len() + 1)[self.timed.len()];
+            if let P::TimingRequired(current) = &output
+                && automatic_timing
+            {
+                let t = if let Some(next) = self.capture.timing_lookahead() {
+                    assert_eq!(current.key, next.key);
+                    let duration = next.rtp_timestamp.wrapping_sub(current.rtp_timestamp);
+                    assert!((1..=90_000).contains(&duration));
+                    fss_reference::rtsp::recording::hevc::HevcRecordingTiming {
+                        decode_time: self
+                            .supplied_timings
+                            .iter()
+                            .map(|t| u64::from(t.duration))
+                            .sum(),
+                        duration,
+                        composition_offset: 0,
+                    }
+                } else {
+                    timings(self.timed.len() + 1)[self.timed.len()]
+                };
                 self.timed.push(self.capture.supply_timing(t, now)?);
+                self.supplied_timings.push(t);
                 continue;
             }
             let idle = matches!(&output, P::Pending { .. });

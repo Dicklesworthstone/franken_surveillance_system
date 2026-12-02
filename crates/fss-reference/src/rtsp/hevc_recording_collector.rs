@@ -127,11 +127,13 @@ pub struct HevcCollectionRetirement {
 
 /// One active window and at most one prepared output, with no I/O or hidden worker.
 ///
-/// Supply ordered Source events before their pictures, and complete each picture
-/// admission before polling further upstream. A next packet-aligned IDR seals the
-/// prior window through its actual closing-witness packet. Adjacent roots can
-/// share whole source packets; they never share media samples. Cuts that would
-/// split a packet's media, or whose witness packet closes both pictures, defer.
+/// Supply ordered Source events before their pictures. Direct picture admission
+/// precedes further upstream polling; the native capture bridge freezes the
+/// boundary cursor when bounded timing lookahead delays admission. A next
+/// packet-aligned IDR seals the prior window through its actual closing-witness
+/// packet. Adjacent roots can share whole source packets; they never share media
+/// samples. Cuts that split a packet's media, or whose witness packet closes both
+/// pictures, defer.
 /// No RTP marker or EOF creates a boundary. All sealed output is replay-verified.
 pub struct HevcRecordingCollector {
     scope: RecordingScope,
@@ -168,6 +170,10 @@ impl std::fmt::Debug for HevcRecordingCollector {
     }
 }
 impl HevcRecordingCollector {
+    /// No accepted source, picture, prepared output or historical source identity exists.
+    pub(crate) fn is_pristine(&self) -> bool {
+        self.check_initial_sender(self.key).is_ok()
+    }
     /// Constructor-only provisional state; no source has entered this collector.
     pub(super) fn defer_initial_sender(mut self) -> Result<Self> {
         self.check_initial_sender(self.key)?;
@@ -344,6 +350,37 @@ impl HevcRecordingCollector {
         timing: HevcRecordingTiming,
         now: u64,
     ) -> Result<HevcCollectionAdmission> {
+        self.push_picture_at(picture, timing, None, now)
+    }
+
+    /// Freeze the last retained source cursor when a complete picture is observed.
+    /// Later timing lookahead must not extend that picture's replay boundary.
+    pub(crate) fn picture_witness_sequence(&self) -> Result<u64> {
+        self.sources
+            .last()
+            .map(|source| source.sequence)
+            .ok_or(E::MissingSource)
+    }
+
+    /// Admit a held picture using its original source boundary, after later packets
+    /// may have entered collection. Whole-packet replay remains the final verifier.
+    pub(crate) fn push_picture_with_witness(
+        &mut self,
+        picture: &HevcPictureGroup,
+        timing: HevcRecordingTiming,
+        witness_sequence: u64,
+        now: u64,
+    ) -> Result<HevcCollectionAdmission> {
+        self.push_picture_at(picture, timing, Some(witness_sequence), now)
+    }
+
+    fn push_picture_at(
+        &mut self,
+        picture: &HevcPictureGroup,
+        timing: HevcRecordingTiming,
+        witness_sequence: Option<u64>,
+        now: u64,
+    ) -> Result<HevcCollectionAdmission> {
         self.check_admission(now)?;
         let end = timing
             .decode_time
@@ -358,7 +395,7 @@ impl HevcRecordingCollector {
         {
             return Err(E::Timeline);
         }
-        let receipt = self.describe(picture, timing)?;
+        let receipt = self.describe(picture, timing, witness_sequence)?;
         let starts_packet = self.starts_packet(picture)?;
         let waiting = self.pictures.is_empty() && (!receipt.idr || !starts_packet);
         let cut = !waiting
@@ -529,6 +566,7 @@ impl HevcRecordingCollector {
         &self,
         p: &HevcPictureGroup,
         timing: HevcRecordingTiming,
+        witness_sequence: Option<u64>,
     ) -> Result<HevcCollectedPicture> {
         if !self.sender_bound || p.key() != self.key {
             return Err(E::StreamMismatch);
@@ -600,6 +638,19 @@ impl HevcRecordingCollector {
             }
         }
         let content = fingerprint(p.nals().iter().map(|n| (n.bytes(), n.sources())))?;
+        let last = last.ok_or(E::MissingSource)?;
+        let witness_sequence = match witness_sequence {
+            Some(sequence) => {
+                self.sources
+                    .binary_search_by_key(&sequence, |source| source.sequence)
+                    .map_err(|_| E::MissingSource)?;
+                if sequence < last.0 {
+                    return Err(E::SourceOrder);
+                }
+                sequence
+            }
+            None => self.picture_witness_sequence()?,
+        };
         Ok(HevcCollectedPicture {
             timing,
             rtp_timestamp: p.timestamp(),
@@ -610,8 +661,8 @@ impl HevcRecordingCollector {
             source_spans: p.source_span_count(),
             content,
             first: first.ok_or(E::MissingSource)?,
-            last: last.ok_or(E::MissingSource)?,
-            witness_sequence: self.sources.last().ok_or(E::MissingSource)?.sequence,
+            last,
+            witness_sequence,
         })
     }
     fn starts_packet(&self, p: &HevcPictureGroup) -> Result<bool> {
@@ -695,6 +746,9 @@ impl HevcRecordingCollector {
         Ok(plan)
     }
 }
+
+#[cfg(test)]
+mod witness_tests;
 
 fn fingerprint<'a>(
     nals: impl Iterator<Item = (&'a [u8], &'a [H265SourceSpan])>,

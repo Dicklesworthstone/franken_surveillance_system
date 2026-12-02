@@ -2,11 +2,13 @@
 //! Public HEVC supervision over real bounded loopback I/O and retained source fixtures.
 //! These tests do not contact cameras, infer capture time, or grant effect authority.
 
+#[path = "supervised_hevc_recording_contract/goodbye.rs"]
+mod goodbye;
 mod hevc_recording_support;
 #[path = "supervised_hevc_recording_contract/keepalive.rs"]
 mod keepalive;
-#[path = "supervised_hevc_recording_contract/goodbye.rs"]
-mod goodbye;
+#[path = "supervised_hevc_recording_contract/lookahead.rs"]
+mod lookahead;
 
 use std::cell::Cell;
 use std::io::{ErrorKind, Read, Write};
@@ -222,6 +224,14 @@ impl Fixture {
         budget_attempts: u32,
         keepalive: ClientCommand,
     ) -> Test<Self> {
+        Self::new_with_capture_policy(chunk, budget_attempts, keepalive, false)
+    }
+    fn new_with_capture_policy(
+        chunk: usize,
+        budget_attempts: u32,
+        keepalive: ClientCommand,
+        lookahead: bool,
+    ) -> Test<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         listener.set_nonblocking(true)?;
         let (live, recording, authority) = configs(listener.local_addr()?, chunk, 1)?;
@@ -230,6 +240,9 @@ impl Fixture {
         let mut driver =
             SupervisedHevcRecording::new_with_budget(live.binding.clone(), policy(), budget, 0)?;
         driver.select_keepalive(keepalive)?;
+        if lookahead {
+            driver.enable_timing_lookahead()?;
+        }
         let attempt = driver.connect(live, recording, 0, &authority)?;
         assert_eq!(attempt.ordinal, 1);
         let (peer, _) = listener.accept()?;
@@ -1405,7 +1418,10 @@ fn changed_sdp_payload_after_reconnect_preserves_originals_and_never_retries() -
                 else {
                     return Err("changed payload was not a capture invalidation".into());
                 };
-                assert!(network.is_some(), "capture stopped before network retirement");
+                assert!(
+                    network.is_some(),
+                    "capture stopped before network retirement"
+                );
                 stopped = Some(retained);
                 break;
             }
@@ -1434,7 +1450,10 @@ fn changed_sdp_payload_after_reconnect_preserves_originals_and_never_retries() -
     assert_eq!(&f.raw[before..], original);
     assert_eq!(network.totals.sent_bytes, sent);
     assert!(!network.totals.peer_eof);
-    assert!(network.request.is_none(), "rejected SDP queued a SETUP request");
+    assert!(
+        network.request.is_none(),
+        "rejected SDP queued a SETUP request"
+    );
     assert_eq!(
         f.driver.status(),
         ReconnectStatus::Stopped(ReconnectStop::PermanentFailure)

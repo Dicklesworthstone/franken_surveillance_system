@@ -248,45 +248,44 @@ pub(super) fn observe_hevc<W: Write>(
         LiveHevcArchiveStep::Stopped { trigger, .. } => trigger.as_ref(),
         _ => return Ok(()),
     };
-    let event = match recording {
-        AutomaticHevcRecordingStep::Network(LiveHevcStep::Protocol { event, .. }) => event,
+    let events: [Option<&HevcPictureClientPoll>; 2] = match recording {
+        AutomaticHevcRecordingStep::Network(LiveHevcStep::Protocol { event, .. }) => {
+            [Some(event), None]
+        }
         AutomaticHevcRecordingStep::Capture { event, .. } => match event.as_ref() {
-            HevcCapturePoll::Receiver(event) => event.as_ref(),
+            HevcCapturePoll::Receiver(event) => [Some(event.as_ref()), None],
             HevcCapturePoll::Stopped { retained, .. }
             | HevcCapturePoll::Ended {
                 retained: Some(retained),
-            } => {
-                let Some(event) = retained.event.as_deref() else {
-                    return Ok(());
-                };
-                event
-            }
+            } => [retained.picture_event.as_deref(), retained.event.as_deref()],
             _ => return Ok(()),
         },
         _ => return Ok(()),
     };
-    let client = match event {
-        HevcPictureClientPoll::Client { event, .. } => event.as_ref(),
-        HevcPictureClientPoll::Fault { source, .. } => source.as_ref(),
-        HevcPictureClientPoll::Ended {
-            client: Some(client),
-            ..
-        } => client.as_ref(),
-        _ => return Ok(()),
-    };
-    let frame = match client {
-        HevcClientPoll::Rtp { source, .. }
-        | HevcClientPoll::Rtcp { source, .. }
-        | HevcClientPoll::Fault {
-            source: Some(source),
-            ..
-        } => source,
-        _ => return Ok(()),
-    };
-    // A protocol failure can own a control response too. It must NEVER enter
-    // media custody, even if its body starts with '$' or resembles an RTP packet.
-    if matches!(frame.event(), RtspEvent::Interleaved { .. }) {
-        custody.record(Input::Hevc(frame), owner, stats, log)?;
+    for event in events.into_iter().flatten() {
+        let client = match event {
+            HevcPictureClientPoll::Client { event, .. } => event.as_ref(),
+            HevcPictureClientPoll::Fault { source, .. } => source.as_ref(),
+            HevcPictureClientPoll::Ended {
+                client: Some(client),
+                ..
+            } => client.as_ref(),
+            _ => continue,
+        };
+        let frame = match client {
+            HevcClientPoll::Rtp { source, .. }
+            | HevcClientPoll::Rtcp { source, .. }
+            | HevcClientPoll::Fault {
+                source: Some(source),
+                ..
+            } => source,
+            _ => continue,
+        };
+        // A protocol failure can own a control response too. It must NEVER enter
+        // media custody, even if its body starts with '$' or resembles an RTP packet.
+        if matches!(frame.event(), RtspEvent::Interleaved { .. }) {
+            custody.record(Input::Hevc(frame), owner, stats, log)?;
+        }
     }
     Ok(())
 }

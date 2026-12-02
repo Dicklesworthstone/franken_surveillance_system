@@ -112,7 +112,7 @@ Replay has no live fallback, reconnect, retain-source, sentinel or onboarding-wr
 \n\
 The operator supplies a fixed 90000 Hz cadence (for example 3600 ticks for 25 pictures/s)\n\
 and evidence identifying that timing policy. Default mode requires monotonic RTP cadence.\n\
-For AVC, --source-duration-max-ticks N --source-no-reorder yes selects bounded source\n\
+For AVC or HEVC, --source-duration-max-ticks N --source-no-reorder yes selects bounded source\n\
 lookahead timing. The operator asserts decode order equals presentation order. Durations\n\
 come from consecutive completed source pictures, not a wall clock or completeness proof.\n\
 The required --frame-duration-ticks remains a declared nominal value in approval; it does\n\
@@ -602,10 +602,8 @@ impl Options {
             (Some(limit), Some(&"yes")) => {
                 let limit = u32::try_from(unsigned(limit)?)
                     .map_err(|_| "source duration limit exceeds 32 bits")?;
-                if is_hevc || max_reorder_pictures != 0 || !(1..=90_000).contains(&limit) {
-                    return Err(
-                        "source lookahead requires AVC, no reorder, and a 1..=90000 tick limit",
-                    );
+                if max_reorder_pictures != 0 || !(1..=90_000).contains(&limit) {
+                    return Err("source lookahead requires no reorder and a 1..=90000 tick limit");
                 }
                 Some(limit)
             }

@@ -1,9 +1,10 @@
 #![forbid(unsafe_code)]
 //! Explicit operator-declared media cadence for the bounded RTSP capture command.
 //!
-//! The caller must bind the 90 kHz time scale, positive frame duration, and timing
-//! evidence into its recording plan. RTP timestamps only check that declaration;
-//! they never establish a wall clock, capture interval, or decoder reorder model.
+//! The caller binds the 90 kHz time scale and timing evidence into its recording plan.
+//! Fixed cadence is the default; source lookahead additionally requires an explicit
+//! no-reorder declaration and two complete source pictures. Neither mode establishes
+//! a wall clock, capture interval, or decoder reorder model from RTP timestamps.
 
 use fss_packet::{StreamKey, cadence::ReorderedRtpClock};
 use fss_reference::rtsp::hevc_recording_capture::HevcPictureTimingRequest;
@@ -57,20 +58,34 @@ impl VariableTiming {
         current: PictureTimingRequest,
         next: PictureTimingRequest,
     ) -> Result<RecordingTiming, &'static str> {
-        if current.key.ingress == 0 || current.key.generation == 0 || current.key != next.key {
+        self.observe_sources(
+            current.key,
+            current.rtp_timestamp,
+            next.key,
+            next.rtp_timestamp,
+        )
+    }
+
+    fn observe_sources(
+        &mut self,
+        current_key: StreamKey,
+        current_timestamp: u32,
+        next_key: StreamKey,
+        next_timestamp: u32,
+    ) -> Result<RecordingTiming, &'static str> {
+        if current_key.ingress == 0 || current_key.generation == 0 || current_key != next_key {
             return Err("source stream changed");
         }
         let decode_time = match self.next {
             Some(previous)
-                if previous.key == current.key
-                    && previous.rtp_timestamp == current.rtp_timestamp =>
+                if previous.key == current_key && previous.rtp_timestamp == current_timestamp =>
             {
                 previous.next_decode_time
             }
             Some(_) => return Err("lookahead witness changed"),
             None => 0,
         };
-        let duration = next.rtp_timestamp.wrapping_sub(current.rtp_timestamp);
+        let duration = next_timestamp.wrapping_sub(current_timestamp);
         if duration == 0 || duration > self.max_step {
             return Err(
                 "source timestamps are duplicate, reordered, or exceed the admitted duration",
@@ -80,8 +95,8 @@ impl VariableTiming {
             .checked_add(u64::from(duration))
             .ok_or("relative source timeline exceeded its bound")?;
         self.next = Some(PreviousPicture {
-            key: current.key,
-            rtp_timestamp: next.rtp_timestamp,
+            key: current_key,
+            rtp_timestamp: next_timestamp,
             next_decode_time,
         });
         Ok(RecordingTiming {
@@ -92,7 +107,7 @@ impl VariableTiming {
     }
 }
 
-/// The approved AVC timing strategy for a single capture.
+/// The approved AVC or HEVC timing strategy for a single capture.
 pub(super) enum CaptureTiming {
     Fixed(FixedTiming),
     Source(VariableTiming),
@@ -127,6 +142,30 @@ impl CaptureTiming {
                 current,
                 next.ok_or("missing complete-picture timing witness")?,
             ),
+        }
+    }
+
+    pub(super) fn observe_hevc(
+        &mut self,
+        current: HevcPictureTimingRequest,
+        next: Option<HevcPictureTimingRequest>,
+    ) -> Result<HevcRecordingTiming, &'static str> {
+        match self {
+            Self::Fixed(timing) => timing.observe_hevc(current),
+            Self::Source(timing) => {
+                let next = next.ok_or("missing complete-picture timing witness")?;
+                let selected = timing.observe_sources(
+                    current.key,
+                    current.rtp_timestamp,
+                    next.key,
+                    next.rtp_timestamp,
+                )?;
+                Ok(HevcRecordingTiming {
+                    decode_time: selected.decode_time,
+                    duration: selected.duration,
+                    composition_offset: selected.composition_offset,
+                })
+            }
         }
     }
 }
@@ -270,6 +309,93 @@ mod tests {
             boundary: AvcBoundary::RtpMarker,
             bytes: 1,
         }
+    }
+
+    fn hevc_picture(rtp_timestamp: u32) -> HevcPictureTimingRequest {
+        HevcPictureTimingRequest {
+            key: picture(rtp_timestamp).key,
+            rtp_timestamp,
+            idr: true,
+            boundary: fss_packet::hevc::HevcBoundary::NextFirstSlice,
+            bytes: 1,
+        }
+    }
+
+    #[test]
+    fn hevc_source_timing_matches_avc_through_variable_intervals_and_wrap()
+    -> Result<(), &'static str> {
+        let mut avc = CaptureTiming::new(DURATION, 0, Some(6_000))?;
+        let mut hevc = CaptureTiming::new(DURATION, 0, Some(6_000))?;
+        let timestamps = [u32::MAX - 1_000, 1_969, 5_029, 10_029];
+        let mut decode_time = 0;
+        for pair in timestamps.windows(2) {
+            let a = avc.observe(picture(pair[0]), Some(picture(pair[1])))?;
+            let h = hevc.observe_hevc(hevc_picture(pair[0]), Some(hevc_picture(pair[1])))?;
+            assert_eq!(h.decode_time, decode_time);
+            assert_eq!(h.decode_time, a.decode_time);
+            assert_eq!(h.duration, a.duration);
+            assert_eq!(h.composition_offset, 0);
+            decode_time += u64::from(a.duration);
+        }
+        assert_eq!(decode_time, 11_030);
+        assert!(hevc.observe_hevc(hevc_picture(10_029), None).is_err());
+        // Completion leaves the unmeasured tail with the capture owner; it cannot time it.
+        hevc.finish()?;
+        Ok(())
+    }
+
+    #[test]
+    fn hevc_source_timing_refuses_missing_changed_or_invalid_witness_without_advancing()
+    -> Result<(), &'static str> {
+        let mut timing = CaptureTiming::new(DURATION, 0, Some(4_000))?;
+        assert!(timing.observe_hevc(hevc_picture(100_000), None).is_err());
+        assert_eq!(
+            timing
+                .observe_hevc(hevc_picture(100_000), Some(hevc_picture(102_970)))?
+                .decode_time,
+            0
+        );
+        for (current, next) in [
+            (102_971, 106_031),
+            (102_970, 102_970),
+            (102_970, 102_969),
+            (102_970, 106_971),
+        ] {
+            assert!(
+                timing
+                    .observe_hevc(hevc_picture(current), Some(hevc_picture(next)))
+                    .is_err()
+            );
+        }
+        for key in [
+            StreamKey {
+                ingress: 2,
+                ..hevc_picture(0).key
+            },
+            StreamKey {
+                generation: 2,
+                ..hevc_picture(0).key
+            },
+            StreamKey {
+                ssrc: 43,
+                ..hevc_picture(0).key
+            },
+        ] {
+            let next = HevcPictureTimingRequest {
+                key,
+                ..hevc_picture(106_030)
+            };
+            assert!(
+                timing
+                    .observe_hevc(hevc_picture(102_970), Some(next))
+                    .is_err()
+            );
+        }
+        let admitted = timing.observe_hevc(hevc_picture(102_970), Some(hevc_picture(106_030)))?;
+        assert_eq!(admitted.decode_time, 2_970);
+        assert_eq!(admitted.duration, 3_060);
+        assert!(CaptureTiming::new(DURATION, 1, Some(4_000)).is_err());
+        Ok(())
     }
 
     #[test]

@@ -22,14 +22,16 @@ use super::{
 };
 use crate::rtsp::authentication::{DigestCredentials, DigestPolicy};
 use crate::rtsp::client::{ClientCommand, ClientConfig, ClientError, ClientState};
-use crate::rtsp::hevc_client::{HevcClientError, HevcClientPoll};
 use crate::rtsp::hevc_client::pictures::{HevcPictureClientPoll, HevcPictureWorkReason};
+use crate::rtsp::hevc_client::{HevcClientError, HevcClientPoll};
 use crate::rtsp::hevc_recording_capture::live::{
     AutomaticHevcRecordingStep, AutomaticLiveHevcRecording, LiveHevcRecordingConfig,
     LiveHevcRecordingConnectFailure, LiveHevcRecordingError, LiveHevcRecordingFailure,
     LiveHevcRecordingRetirement,
 };
-use crate::rtsp::hevc_recording_capture::{HevcCapturePoll, TimedHevcCapture};
+use crate::rtsp::hevc_recording_capture::{
+    HevcCapturePoll, HevcPictureTimingRequest, TimedHevcCapture,
+};
 use crate::rtsp::hevc_recording_collector::{HevcCollectionSeal, HevcRecordingCollector};
 use crate::rtsp::live_hevc::{LiveHevcConfig, LiveHevcError, SocketReadiness};
 use crate::rtsp::recording::RecordingScope;
@@ -238,6 +240,7 @@ pub struct SupervisedHevcRecording {
     schedule: Schedule,
     profile: Option<Profile>,
     keepalive: ClientCommand,
+    timing_lookahead_enabled: bool,
     active: Option<AutomaticLiveHevcRecording>,
     end: SourceEnd,
     tickets: TimingTickets,
@@ -247,6 +250,7 @@ impl fmt::Debug for SupervisedHevcRecording {
         f.debug_struct("SupervisedHevcRecording")
             .field("status", &self.schedule.status)
             .field("keepalive", &self.keepalive)
+            .field("timing_lookahead_enabled", &self.timing_lookahead_enabled)
             .field("resources", &self.schedule.resources.state())
             .field("end", &self.end)
             .finish_non_exhaustive()
@@ -264,6 +268,7 @@ impl SupervisedHevcRecording {
             schedule: Schedule::new(binding, policy, now)?,
             profile: None,
             keepalive: ClientCommand::KeepAlive,
+            timing_lookahead_enabled: false,
             active: None,
             end: SourceEnd::default(),
             tickets: TimingTickets::default(),
@@ -302,6 +307,26 @@ impl SupervisedHevcRecording {
     /// Owner-selected liveness command, fixed across every admitted generation.
     pub fn keepalive_command(&self) -> ClientCommand {
         self.keepalive
+    }
+
+    /// Require a verified successor before timing each picture in every generation.
+    /// Select before the first admitted attempt; backoff cannot change the policy.
+    /// The owner still supplies its no-reorder declaration and bounded source timing.
+    pub fn enable_timing_lookahead(&mut self) -> Result<(), ReconnectRefusal> {
+        if self.schedule.attempts != 0
+            || !matches!(self.schedule.status, ReconnectStatus::Waiting { .. })
+        {
+            return Err(ReconnectRefusal::Scope);
+        }
+        self.timing_lookahead_enabled = true;
+        Ok(())
+    }
+
+    /// Current generation's verified successor, never a previous generation or EOF tail.
+    pub fn timing_lookahead(&self) -> Option<HevcPictureTimingRequest> {
+        self.active
+            .as_ref()
+            .and_then(AutomaticLiveHevcRecording::timing_lookahead)
     }
 
     /// Scheduling only; Active/Playing are not frame, coverage or custody receipts.
@@ -413,7 +438,19 @@ impl SupervisedHevcRecording {
             now,
             authority,
         ) {
-            Ok(recording) => {
+            Ok(mut recording) => {
+                if self.timing_lookahead_enabled
+                    && let Err(reason) = recording.enable_timing_lookahead()
+                {
+                    self.schedule.ended(false);
+                    return Err(SupervisedHevcRecordingFailure {
+                        key: attempt.key,
+                        reason: SupervisedHevcRecordingError::Recording(
+                            LiveHevcRecordingError::Capture(reason),
+                        ),
+                        retirement: recording.cancel().map(Box::new),
+                    });
+                }
                 self.active = Some(recording);
                 self.end = SourceEnd::default();
                 Ok(attempt)
@@ -478,7 +515,11 @@ impl SupervisedHevcRecording {
                         self.schedule.ended(true);
                     }
                 }
-                HevcCapturePoll::Stopped { reason, error, retained } => {
+                HevcCapturePoll::Stopped {
+                    reason,
+                    error,
+                    retained,
+                } => {
                     self.tickets.clear();
                     self.active = None;
                     // A BYE invalidates unfinished capture; it must not seal a false EOF.
@@ -707,9 +748,9 @@ fn retryable(reason: &LiveHevcRecordingError) -> bool {
 
 fn source_goodbye(event: &HevcPictureClientPoll) -> bool {
     matches!(event, HevcPictureClientPoll::Client { event, .. }
-        if matches!(event.as_ref(), HevcClientPoll::Fault {
-            reason: HevcClientError::Session(ClientError::SourceEnded), ..
-        }))
+    if matches!(event.as_ref(), HevcClientPoll::Fault {
+        reason: HevcClientError::Session(ClientError::SourceEnded), ..
+    }))
 }
 
 #[cfg(test)]
