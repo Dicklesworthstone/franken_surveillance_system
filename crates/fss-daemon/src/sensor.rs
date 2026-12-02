@@ -93,6 +93,8 @@ impl RingMetered for CameraFrame {
 pub enum SensorDisconnectReason {
     /// Underlying TCP/UDP/P2P transport dropped or peer refused connection.
     NetworkDrop,
+    /// Validated RTCP BYE named the bound source; no complete-frame or TEARDOWN claim.
+    SourceEnded,
     /// Camera authentication failed (vault secret rejected or expired).
     AuthFailure,
     /// Device firmware or codec parameter generation changed mid-stream.
@@ -111,6 +113,7 @@ impl SensorDisconnectReason {
     pub fn as_str(&self) -> &str {
         match self {
             Self::NetworkDrop => "network_drop",
+            Self::SourceEnded => "source_ended",
             Self::AuthFailure => "auth_failure",
             Self::FirmwareChanged => "firmware_changed",
             Self::StalledPackets => "stalled_packets",

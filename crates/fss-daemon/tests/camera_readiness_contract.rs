@@ -66,6 +66,7 @@ enum FrameMutation {
 enum Input {
     Frame(FrameMutation),
     Disconnect,
+    SourceEnded,
 }
 
 impl Input {
@@ -113,6 +114,10 @@ impl SensorDriver for ReadinessDriver {
             Some(Input::Disconnect) => {
                 self.inner.disconnect();
                 SensorDriverEvent::Disconnected(SensorDisconnectReason::NetworkDrop)
+            }
+            Some(Input::SourceEnded) => {
+                self.inner.disconnect();
+                SensorDriverEvent::Disconnected(SensorDisconnectReason::SourceEnded)
             }
             Some(Input::Frame(mutation)) => {
                 self.control
@@ -500,6 +505,15 @@ fn accepted_idle_session_is_not_covered_and_first_frame_watchdog_still_runs() ->
 
 #[test]
 fn readiness_requires_two_retained_samples_and_reconnect_proves_it_again() -> TestResult {
+    assert_reconnect_readiness(Input::Disconnect)
+}
+
+#[test]
+fn source_end_reconnect_requires_two_fresh_frames_and_preserves_the_coverage_gap() -> TestResult {
+    assert_reconnect_readiness(Input::SourceEnded)
+}
+
+fn assert_reconnect_readiness(disconnect: Input) -> TestResult {
     let mut fixture = Fixture::new(64)?;
     fixture.queue([Input::frame()])?;
     let first = fixture.supervisor.step_tick(START_NS + 100_000_000)?;
@@ -519,8 +533,11 @@ fn readiness_requires_two_retained_samples_and_reconnect_proves_it_again() -> Te
         CaptureInterval::point(TimestampNs(second_at))
     );
 
-    fixture.queue([Input::Disconnect])?;
-    fixture.supervisor.step_tick(START_NS + 300_000_000)?;
+    fixture.queue([disconnect])?;
+    let ended = fixture.supervisor.step_tick(START_NS + 300_000_000)?;
+    assert_eq!(ended.coverage_gaps_emitted, 1);
+    assert_eq!(fixture.view()?.state, SensorState::GapBackoff);
+    assert_eq!(fixture.view()?.active_sessions, 0);
     assert_eq!(fixture.coverage()?.status, CoverageStatus::NotObservable);
 
     let reconnect = fixture.supervisor.step_tick(START_NS + 1_000_000_000)?;

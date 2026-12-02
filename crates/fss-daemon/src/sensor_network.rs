@@ -25,9 +25,9 @@ use fss_packet::avc::AvcReceiveLimits;
 use fss_reference::ingest::model_pool::FramePixelInput;
 use fss_reference::ingest::recorded_decode::video_rgb::i420_to_rgb;
 use fss_reference::rtsp::authentication::{DigestCredentials, DigestPolicy};
-use fss_reference::rtsp::avc_client::AvcClientPoll;
 use fss_reference::rtsp::avc_client::authenticated::DigestAvcPoll;
-use fss_reference::rtsp::client::ClientConfig;
+use fss_reference::rtsp::avc_client::{AvcClientError, AvcClientPoll};
+use fss_reference::rtsp::client::{ClientConfig, ClientError};
 use fss_reference::rtsp::live_avc::automatic::{AutomaticAvcConnection, AutomaticAvcStep};
 use fss_reference::rtsp::live_avc::{LiveAvcConfig, LiveAvcError, LiveAvcStep, SocketReadiness};
 use fss_reference::rtsp::tcp::{
@@ -402,9 +402,12 @@ impl NetworkAdapterDriver {
                                         Ok(true)
                                     }
                                 }
-                                AvcClientPoll::Fault { .. } => {
-                                    Err(SensorDisconnectReason::NetworkDrop)
-                                }
+                                AvcClientPoll::Fault { reason, .. } => Err(match reason {
+                                    AvcClientError::Session(ClientError::SourceEnded) => {
+                                        SensorDisconnectReason::SourceEnded
+                                    }
+                                    _ => SensorDisconnectReason::NetworkDrop,
+                                }),
                                 _ => Ok(false),
                             },
                         };

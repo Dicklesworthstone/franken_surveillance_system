@@ -9,7 +9,7 @@ use std::fmt;
 use super::{
     Profile, ReconnectAttempt, ReconnectBudget, ReconnectBudgetState, ReconnectPolicy,
     ReconnectRefusal, ReconnectStatus, ReconnectStop, ReservationLedger, Schedule, retryable,
-    terminal_retryable,
+    terminal_retryable, terminal_source_ended,
 };
 use crate::rtsp::authentication::DigestCredentials;
 use crate::rtsp::client::ClientCommand;
@@ -308,7 +308,15 @@ impl SupervisedAvcRecording {
             };
             if let Some(retry) = terminal {
                 self.active = None;
-                self.schedule.ended(retry);
+                if matches!(step, LiveRecordingStep::Stopped { trigger, .. }
+                    if matches!(trigger.as_ref(), LiveAvcStep::Protocol {
+                        event, transport: Some(_),
+                    } if terminal_source_ended(event)))
+                {
+                    self.schedule.stop(ReconnectStop::SourceEnded);
+                } else {
+                    self.schedule.ended(retry);
+                }
             }
         }
         Ok(SupervisedRecordingStep::Recording { key, output })
@@ -370,7 +378,9 @@ impl SupervisedAvcRecording {
     /// unsealed and untimed work exactly once; never send a teardown or publish.
     /// The complete admitted resource maxima remain reserved after cancellation.
     pub fn cancel(&mut self) -> Option<(StreamKey, LiveRecordingRetirement)> {
-        self.schedule.stop(ReconnectStop::Cancelled);
+        if !matches!(self.schedule.status, ReconnectStatus::Stopped(_)) {
+            self.schedule.stop(ReconnectStop::Cancelled);
+        }
         let key = self.schedule.binding.key();
         self.active
             .take()

@@ -22,6 +22,8 @@ type Test = Result<(), Box<dyn Error>>;
 #[derive(Clone, Copy)]
 enum Fixture {
     Complete,
+    Goodbye,
+    ForeignGoodbye,
     Digest,
     WrongRealm,
     Truncated,
@@ -105,9 +107,16 @@ fn serve(listener: TcpListener, fixture: Fixture) -> Result<(), String> {
             if request_text.contains("Authorization:") {
                 return Err("credentials sent without an admitted challenge".into());
             }
-            let first_cseq = request_text.lines().find_map(|line| line.strip_prefix("CSeq: "))
-                .ok_or("missing first CSeq")?.to_owned();
-            let realm = if matches!(fixture, Fixture::WrongRealm) { "unapproved-realm" } else { "fss" };
+            let first_cseq = request_text
+                .lines()
+                .find_map(|line| line.strip_prefix("CSeq: "))
+                .ok_or("missing first CSeq")?
+                .to_owned();
+            let realm = if matches!(fixture, Fixture::WrongRealm) {
+                "unapproved-realm"
+            } else {
+                "fss"
+            };
             stream.write_all(format!("RTSP/1.0 401 Unauthorized\r\nCSeq: {first_cseq}\r\nWWW-Authenticate: Digest realm=\"{realm}\", nonce=\"fixture-nonce\", algorithm=SHA-256, qop=\"auth\"\r\nContent-Length: 0\r\n\r\n").as_bytes())
                 .map_err(|error| error.to_string())?;
             if matches!(fixture, Fixture::WrongRealm) {
@@ -123,7 +132,9 @@ fn serve(listener: TcpListener, fixture: Fixture) -> Result<(), String> {
                 || !request_text.contains("Authorization: Digest ")
                 || !request_text.contains("algorithm=SHA-256")
                 || request_text.contains("fixture-password")
-                || request_text.lines().any(|line| line == format!("CSeq: {first_cseq}"))
+                || request_text
+                    .lines()
+                    .any(|line| line == format!("CSeq: {first_cseq}"))
             {
                 return Err("HEVC Digest response was not correctly scoped".into());
             }
@@ -157,6 +168,32 @@ fn serve(listener: TcpListener, fixture: Fixture) -> Result<(), String> {
                 Err(error) => Err(error.to_string()),
             };
         }
+    }
+    if matches!(fixture, Fixture::Goodbye | Fixture::ForeignGoodbye) {
+        let source = if matches!(fixture, Fixture::Goodbye) {
+            7_u32
+        } else {
+            8
+        };
+        let mut compound = vec![
+            0x80, 201, 0, 1, 0, 0, 0, 7, 0x81, 202, 0, 2, 0, 0, 0, 7, 1, 1, b'x', 0, 0x81, 203, 0,
+            1,
+        ];
+        compound.extend_from_slice(&source.to_be_bytes());
+        let mut wire = vec![b'$', 1];
+        wire.extend_from_slice(&(compound.len() as u16).to_be_bytes());
+        wire.extend(compound);
+        stream.write_all(&wire).map_err(|error| error.to_string())?;
+        if matches!(fixture, Fixture::Goodbye) {
+            // The source-ending receipt must close this still-open transport.
+            let mut byte = [0];
+            return match stream.read(&mut byte) {
+                Ok(0) => Ok(()),
+                Ok(_) => Err("HEVC request after source BYE".into()),
+                Err(error) => Err(error.to_string()),
+            };
+        }
+        return Ok(());
     }
     let mut units = units(source).map_err(|error| error.to_string())?;
     if matches!(fixture, Fixture::RetiredParameters) {
@@ -234,7 +271,10 @@ fn capture(
     let server = thread::spawn(move || serve(listener, fixture));
     let mut driver = NetworkAdapterDriver::new(&manifest.cameras[0]);
     if matches!(fixture, Fixture::Digest | Fixture::WrongRealm) {
-        driver = driver.with_vault_credentials("fixture-user", SecretBytes::from_slice(b"fixture-password")?);
+        driver = driver.with_vault_credentials(
+            "fixture-user",
+            SecretBytes::from_slice(b"fixture-password")?,
+        );
     }
     driver
         .connect(generation)
@@ -282,6 +322,20 @@ impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+#[test]
+fn hevc_bye_disconnects_only_the_bound_source_before_socket_eof() -> Test {
+    let (_, frames, reason) = capture(Fixture::Goodbye, 1)?;
+    assert_eq!(reason, SensorDisconnectReason::SourceEnded);
+    assert!(
+        frames.is_empty(),
+        "BYE cannot publish a final source picture"
+    );
+    let (_, frames, reason) = capture(Fixture::ForeignGoodbye, 1)?;
+    assert_eq!(reason, SensorDisconnectReason::NetworkDrop);
+    assert!(frames.is_empty());
+    Ok(())
 }
 
 #[test]

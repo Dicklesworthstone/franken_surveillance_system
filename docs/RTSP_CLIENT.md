@@ -82,6 +82,24 @@ whole conventional compound, including CNAME, must validate. Malformed RTCP is
 returned with its exact original payload and typed refusal; it does not invent
 a video gap. RTCP clocks remain source assertions, not trusted capture time.
 
+After complete compound validation, a BYE naming the exact bound media source
+terminates the AVC, HEVC, JPEG or metadata client with `ClientError::SourceEnded`.
+The terminal event carries the original BYE datagram and the existing receipts
+for retired pending packets, fragments, pictures, documents and buffered wire.
+An unrelated or zero-source BYE does not terminate the session. BYE cannot select
+an unbound learn-once source, and a malformed suffix refuses the whole compound
+before an earlier BYE can act. Reason bytes remain untrusted source payload;
+they are not copied into diagnostic labels. No final picture, clean EOF or
+verified RTSP TEARDOWN is inferred from BYE.
+
+Native AVC connection and AVC/HEVC recording supervisors report the existing
+`ReconnectStop::SourceEnded` after transferring terminal ownership. This does
+not authorize an automatic retry or seal an unfinished recording. The daemon's
+continuous camera drivers close the current session and report `source_ended`
+through their existing coverage-gap/backoff path. A new daemon generation must
+establish frame continuity again before coverage can become available. Existing
+incomplete-picture refusals remain authoritative.
+
 Each RTP admission returns exact original payload bytes even on probation or
 late arrival. Later AVC outputs retain their original source spans. Loss,
 malformed video, fragment timeouts, and restart propagate through the existing

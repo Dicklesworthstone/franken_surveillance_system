@@ -2153,6 +2153,7 @@
     "crates/fss-reference/src/rtsp/live_avc/automatic.rs": "support",
     "crates/fss-reference/src/rtsp/live_avc/automatic/control.rs": "authority",
     "crates/fss-reference/src/rtsp/live_avc/automatic/reconnect.rs": "support",
+    "crates/fss-reference/src/rtsp/live_avc/automatic/reconnect/bye_tests.rs": "support",
     "crates/fss-reference/src/rtsp/live_avc/automatic/reconnect/hevc.rs": "support",
     "crates/fss-reference/src/rtsp/live_avc/automatic/reconnect/hevc/timing.rs": "support",
     "crates/fss-reference/src/rtsp/live_avc/automatic/reconnect/recording.rs": "support",

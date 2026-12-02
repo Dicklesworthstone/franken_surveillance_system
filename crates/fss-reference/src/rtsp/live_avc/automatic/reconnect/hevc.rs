@@ -21,8 +21,8 @@ use super::{
     ReconnectStatus, ReconnectStop, ReservationLedger, Schedule, retryable_transport,
 };
 use crate::rtsp::authentication::{DigestCredentials, DigestPolicy};
-use crate::rtsp::client::{ClientCommand, ClientConfig, ClientState};
-use crate::rtsp::hevc_client::HevcClientPoll;
+use crate::rtsp::client::{ClientCommand, ClientConfig, ClientError, ClientState};
+use crate::rtsp::hevc_client::{HevcClientError, HevcClientPoll};
 use crate::rtsp::hevc_client::pictures::{HevcPictureClientPoll, HevcPictureWorkReason};
 use crate::rtsp::hevc_recording_capture::live::{
     AutomaticHevcRecordingStep, AutomaticLiveHevcRecording, LiveHevcRecordingConfig,
@@ -34,7 +34,7 @@ use crate::rtsp::hevc_recording_collector::{HevcCollectionSeal, HevcRecordingCol
 use crate::rtsp::live_hevc::{LiveHevcConfig, LiveHevcError, SocketReadiness};
 use crate::rtsp::recording::RecordingScope;
 use crate::rtsp::recording::hevc::HevcRecordingTiming;
-use crate::rtsp::recording_collector::CollectorLimits;
+use crate::rtsp::recording_collector::{CollectionStop, CollectorLimits};
 use crate::rtsp::tcp::{TcpAuthority, TcpBinding, TcpLimits, TcpTotals};
 
 // Deliberately not Debug: source identity, realm and URI are sensitive metadata.
@@ -478,10 +478,21 @@ impl SupervisedHevcRecording {
                         self.schedule.ended(true);
                     }
                 }
-                HevcCapturePoll::Stopped { .. } => {
+                HevcCapturePoll::Stopped { reason, error, retained } => {
                     self.tickets.clear();
                     self.active = None;
-                    self.schedule.ended(false);
+                    // A BYE invalidates unfinished capture; it must not seal a false EOF.
+                    // Preserve the exact stop event and its originals while distinguishing
+                    // source completion from unrelated capture/authority failures.
+                    if self.end.network_retired
+                        && *reason == CollectionStop::InputDiscontinuity
+                        && error.is_none()
+                        && retained.event.as_deref().is_some_and(source_goodbye)
+                    {
+                        self.schedule.stop(ReconnectStop::SourceEnded);
+                    } else {
+                        self.schedule.ended(false);
+                    }
                 }
                 _ => {}
             },
@@ -692,6 +703,13 @@ impl SupervisedHevcRecording {
 fn retryable(reason: &LiveHevcRecordingError) -> bool {
     matches!(reason, LiveHevcRecordingError::Network(LiveHevcError::Transport(error))
         if retryable_transport(error))
+}
+
+fn source_goodbye(event: &HevcPictureClientPoll) -> bool {
+    matches!(event, HevcPictureClientPoll::Client { event, .. }
+        if matches!(event.as_ref(), HevcClientPoll::Fault {
+            reason: HevcClientError::Session(ClientError::SourceEnded), ..
+        }))
 }
 
 #[cfg(test)]

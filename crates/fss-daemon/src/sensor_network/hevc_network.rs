@@ -112,10 +112,14 @@ impl HevcSessionState {
         match event {
             HevcPictureClientPoll::Client { event, work } => {
                 if work.is_some() {
-                    if matches!(event.as_ref(), HevcClientPoll::Fault {
-                        reason: HevcClientError::Authentication(_) | HevcClientError::AuthenticationAtEof,
-                        ..
-                    }) {
+                    if matches!(
+                        event.as_ref(),
+                        HevcClientPoll::Fault {
+                            reason: HevcClientError::Authentication(_)
+                                | HevcClientError::AuthenticationAtEof,
+                            ..
+                        }
+                    ) {
                         return Err(SensorDisconnectReason::AuthFailure);
                     }
                     return Err(driver_error("HEVC protocol retired pending picture work"));
@@ -164,6 +168,9 @@ impl HevcSessionState {
                     }
                     HevcClientPoll::Fault { reason, .. } => {
                         return Err(match reason {
+                            HevcClientError::Session(ClientError::SourceEnded) => {
+                                SensorDisconnectReason::SourceEnded
+                            }
                             HevcClientError::Authentication(_)
                             | HevcClientError::AuthenticationAtEof => {
                                 SensorDisconnectReason::AuthFailure

@@ -5,6 +5,8 @@
 mod hevc_recording_support;
 #[path = "supervised_hevc_recording_contract/keepalive.rs"]
 mod keepalive;
+#[path = "supervised_hevc_recording_contract/goodbye.rs"]
+mod goodbye;
 
 use std::cell::Cell;
 use std::io::{ErrorKind, Read, Write};

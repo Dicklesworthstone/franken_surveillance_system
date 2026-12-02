@@ -52,6 +52,14 @@ fn request(stream: &mut TcpStream) -> Result<String, String> {
 }
 
 fn serve(listener: TcpListener, nals: Vec<(Vec<u8>, bool)>) -> Result<(), String> {
+    serve_ending(listener, nals, None)
+}
+
+fn serve_ending(
+    listener: TcpListener,
+    nals: Vec<(Vec<u8>, bool)>,
+    goodbye_source: Option<u32>,
+) -> Result<(), String> {
     let (mut stream, _) = listener.accept().map_err(|e| e.to_string())?;
     stream
         .set_read_timeout(Some(Duration::from_secs(3)))
@@ -112,6 +120,29 @@ fn serve(listener: TcpListener, nals: Vec<(Vec<u8>, bool)>) -> Result<(), String
         interleaved.extend_from_slice(&(packet.len() as u16).to_be_bytes());
         interleaved.extend(packet);
         stream.write_all(&interleaved).map_err(|e| e.to_string())?;
+    }
+    if let Some(source) = goodbye_source {
+        // Conventional RTCP requires RR + SDES CNAME before BYE. Only the BYE's
+        // exact source list is termination authority, not the report's sender.
+        let mut compound = vec![
+            0x80, 201, 0, 1, 0, 0, 0, 7, 0x81, 202, 0, 2, 0, 0, 0, 7, 1, 1, b'x', 0, 0x81, 203, 0,
+            1,
+        ];
+        compound.extend_from_slice(&source.to_be_bytes());
+        let mut wire = vec![b'$', 1];
+        wire.extend_from_slice(&(compound.len() as u16).to_be_bytes());
+        wire.extend(compound);
+        stream.write_all(&wire).map_err(|e| e.to_string())?;
+        if source == 7 {
+            // Keep TCP open: the client must retire the source without waiting
+            // for a socket EOF, keepalive expiry, or daemon packet-stall timer.
+            let mut byte = [0];
+            return match stream.read(&mut byte) {
+                Ok(0) => Ok(()),
+                Ok(_) => Err("AVC request after source BYE".into()),
+                Err(error) => Err(error.to_string()),
+            };
+        }
     }
     // A clean TCP close must drain accepted RTP, the unmarked tail, and delayed codec output.
     Ok(())
@@ -201,5 +232,40 @@ fn daemon_drains_delayed_eof_frames_and_disconnects_on_incomplete_native_picture
             ));
         }
     }
+    Ok(())
+}
+
+#[test]
+fn avc_bye_disconnects_only_the_bound_source_before_socket_eof() -> Test {
+    for (source, expected) in [
+        (7, SensorDisconnectReason::SourceEnded),
+        (8, SensorDisconnectReason::NetworkDrop),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let camera = entry(listener.local_addr()?)?;
+        let server = thread::spawn(move || serve_ending(listener, Vec::new(), Some(source)));
+        let mut driver = NetworkAdapterDriver::new(&camera);
+        driver.connect(1).map_err(|reason| format!("{reason:?}"))?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut now_ns = 1_000_000_i128;
+        let mut disconnected = None;
+        while Instant::now() < deadline {
+            now_ns += 10_000;
+            match driver.poll_frame(now_ns) {
+                SensorDriverEvent::Frame(_) => return Err("BYE fabricated a source frame".into()),
+                SensorDriverEvent::Disconnected(reason) => {
+                    disconnected = Some(reason);
+                    break;
+                }
+                SensorDriverEvent::Idle => thread::sleep(Duration::from_millis(1)),
+            }
+        }
+        driver.disconnect();
+        server.join().map_err(|_| "RTSP BYE fixture panicked")??;
+        assert_eq!(disconnected, Some(expected));
+        assert_eq!(driver.active_session_count(), 0);
+        assert_eq!(driver.total_connections(), 1);
+    }
+    assert_eq!(SensorDisconnectReason::SourceEnded.as_str(), "source_ended");
     Ok(())
 }

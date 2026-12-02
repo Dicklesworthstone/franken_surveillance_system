@@ -22,7 +22,7 @@ use std::io::ErrorKind;
 
 use super::{AutomaticAvcConnection, AutomaticAvcStep};
 use crate::rtsp::avc_client::AvcClientError;
-use crate::rtsp::client::ClientCommand;
+use crate::rtsp::client::{ClientCommand, ClientError};
 use crate::rtsp::live_avc::{
     DigestAvcPoll, DigestCredentials, LiveAvcConfig, LiveAvcConnectFailure, LiveAvcError,
     LiveAvcRetirement, LiveAvcStep, SocketReadiness,
@@ -63,7 +63,8 @@ pub enum ReconnectStop {
     Denied(TcpDenial),
     /// Non-transient protocol, authentication, configuration or transport fault.
     PermanentFailure,
-    /// Native bitstream end after capture draining; not an outage or permission to retry.
+    /// Native bitstream end or an exact validated source BYE after ownership transfer.
+    /// Neither is an outage, a verified TEARDOWN, or permission to retry.
     SourceEnded,
 }
 
@@ -588,7 +589,11 @@ impl SupervisedAvcConnection {
                 {
                     let retry = terminal_retryable(event, transport.totals.peer_eof);
                     self.active = None;
-                    self.schedule.ended(retry);
+                    if terminal_source_ended(event) {
+                        self.schedule.stop(ReconnectStop::SourceEnded);
+                    } else {
+                        self.schedule.ended(retry);
+                    }
                 }
                 Ok(SupervisedAvcStep::Connection { key, output })
             }
@@ -629,7 +634,9 @@ impl SupervisedAvcConnection {
     /// Sends nothing. Original retirement is returned once with its generation.
     /// Previously reserved capacity is never refunded by cancellation.
     pub fn cancel(&mut self) -> Option<(StreamKey, LiveAvcRetirement)> {
-        self.schedule.stop(ReconnectStop::Cancelled);
+        if !matches!(self.schedule.status, ReconnectStatus::Stopped(_)) {
+            self.schedule.stop(ReconnectStop::Cancelled);
+        }
         let key = self.schedule.binding.key();
         self.active
             .take()
@@ -708,6 +715,16 @@ fn terminal_retryable(event: &DigestAvcPoll, eof: bool) -> bool {
         _ => false,
     }
 }
+
+fn terminal_source_ended(event: &DigestAvcPoll) -> bool {
+    matches!(event, DigestAvcPoll::Client { event, .. }
+        if matches!(event.as_ref(), crate::rtsp::avc_client::AvcClientPoll::Fault {
+            reason: AvcClientError::Session(ClientError::SourceEnded), ..
+        }))
+}
+
+#[cfg(test)]
+mod bye_tests;
 
 #[cfg(test)]
 mod tests {
