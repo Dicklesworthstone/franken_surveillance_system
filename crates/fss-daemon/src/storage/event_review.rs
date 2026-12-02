@@ -134,7 +134,7 @@ pub enum NativeEventReviewError {
 impl NativeEventReviewError {
     /// Stable registered error identity suitable for bounded CLI output.
     #[must_use]
-    pub fn error_id(&self) -> &'static str {
+    pub fn error_id(&self) -> &str {
         match self {
             Self::Review(error) => error.stable_id(),
             Self::Storage(error) => error.error_id(),

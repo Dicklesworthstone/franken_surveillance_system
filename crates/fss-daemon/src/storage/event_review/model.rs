@@ -166,7 +166,7 @@ pub(super) fn review_slot(statement: ContentDigest) -> Result<SlotName, ReviewEr
     let hex = text
         .strip_prefix("sha256:")
         .ok_or(ReviewError::CustodyMismatch)?;
-    SlotName::parse(format!("native-event-review-{hex}")).map_err(|_| ReviewError::CustodyMismatch)
+    SlotName::parse(&format!("native-event-review-{hex}")).map_err(|_| ReviewError::CustodyMismatch)
 }
 
 pub(super) fn review_object(statement: ContentDigest) -> Result<ObjectId, ReviewError> {
