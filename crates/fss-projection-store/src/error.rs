@@ -267,6 +267,14 @@ pub enum CombinerError {
     InvalidConfig(&'static str),
     /// Submitted proposal failed pre-queue validation.
     InvalidProposal(&'static str),
+    /// This exact submission was refused at a phase that has not invoked canonical append.
+    /// This invocation is terminal: no queued task can later append on its behalf.
+    /// The original error is retained; this certifies only this attempt, not storage health,
+    /// whether the same batch committed historically, or permission to repeat a reservation.
+    RejectedBeforeAppend {
+        /// Failure observed before canonical append could begin.
+        source: Box<CombinerError>,
+    },
     /// Bounded pending queue is full; caller must back off and retry.
     QueueFull {
         /// Configured maximum queued proposals.
@@ -314,11 +322,34 @@ pub enum CombinerError {
     LockPoisoned,
 }
 
+impl CombinerError {
+    /// True only when the submission owner certified a refusal before canonical append.
+    /// Raw ledger, projection, pack, lock and sink errors carry no such phase guarantee.
+    #[must_use]
+    pub const fn is_definitely_not_appended(&self) -> bool {
+        matches!(self, Self::RejectedBeforeAppend { .. })
+    }
+
+    /// Used only at known pre-append sites, never to classify an error by its kind.
+    pub(crate) fn rejected_before_append(self) -> Self {
+        if self.is_definitely_not_appended() {
+            self
+        } else {
+            Self::RejectedBeforeAppend {
+                source: Box::new(self),
+            }
+        }
+    }
+}
+
 impl fmt::Display for CombinerError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidConfig(msg) => write!(f, "invalid commit combiner config: {msg}"),
             Self::InvalidProposal(msg) => write!(f, "invalid commit proposal: {msg}"),
+            Self::RejectedBeforeAppend { source } => {
+                write!(f, "exact batch rejected before canonical append: {source}")
+            }
             Self::QueueFull { max_pending } => {
                 write!(f, "commit combiner queue full (capacity {max_pending})")
             }
@@ -363,7 +394,14 @@ impl fmt::Display for CombinerError {
     }
 }
 
-impl std::error::Error for CombinerError {}
+impl std::error::Error for CombinerError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::RejectedBeforeAppend { source } => Some(source.as_ref()),
+            _ => None,
+        }
+    }
+}
 
 impl From<PackError> for CombinerError {
     fn from(err: PackError) -> Self {

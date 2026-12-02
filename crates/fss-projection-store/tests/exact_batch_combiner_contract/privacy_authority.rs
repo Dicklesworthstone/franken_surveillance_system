@@ -100,7 +100,9 @@ fn assert_refused_replacement(
 
     assert!(matches!(
         combiner.submit_exact_batch(offered.clone()),
-        Err(CombinerError::SinkFailure(ref detail)) if detail.contains("invalid payload")
+        Err(CombinerError::RejectedBeforeAppend { ref source })
+            if matches!(source.as_ref(), CombinerError::Projection(_))
+                && source.to_string().contains("invalid payload")
     ));
     assert_eq!(projection.head_anchor(), prior_anchor);
     assert_eq!(

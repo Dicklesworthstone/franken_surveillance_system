@@ -412,7 +412,8 @@ pub trait CommitSink: Send {
     ) -> Result<SinkCommitOutcome, CombinerError> {
         Err(CombinerError::InvalidProposal(
             "this commit sink does not support exact canonical batches",
-        ))
+        )
+        .rejected_before_append())
     }
 
     /// Commits an unchanged exact batch with a call-scoped verified metadata interpretation.
@@ -425,7 +426,8 @@ pub trait CommitSink: Send {
     ) -> Result<SinkCommitOutcome, CombinerError> {
         Err(CombinerError::InvalidProposal(
             "this commit sink does not support exact projection resolvers",
-        ))
+        )
+        .rejected_before_append())
     }
 
     /// Atomically executes one coalesced commit wave: pack append -> ledger append -> projection apply.
@@ -485,11 +487,22 @@ impl LedgerPackProjectionSink {
         batch: EvidenceDeltaBatch,
         pack_fsyncs: u64,
         resolver: Option<&dyn PayloadResolver>,
+        exact: bool,
     ) -> Result<SinkCommitOutcome, CombinerError> {
         let native = PackStorePayloadResolver::new(&self.pack_store);
         let prepared_projection = self
             .projection
-            .prepare_delta_batch(&batch, resolver.unwrap_or(&native))?;
+            .prepare_delta_batch(&batch, resolver.unwrap_or(&native))
+            .map_err(|error| {
+                let error = CombinerError::from(error);
+                if exact {
+                    error.rejected_before_append()
+                } else {
+                    error
+                }
+            })?;
+        // From this call onward a failure may follow physical canonical writes. Never
+        // infer a refusal-before-append from the returned ledger or publication error.
         let (ledger_receipt, checkpoint_failure) = match self.ledger.append_batch(batch) {
             Ok(receipt) => (receipt, None),
             Err(EpochLedgerError::CommittedCheckpointFailed { receipt, source }) => {
@@ -535,19 +548,20 @@ impl LedgerPackProjectionSink {
             || projected.authority_root != canonical.state_root
             || projected.history_root != self.ledger.history_root()
         {
-            return Err(ProjectionError::AnchorMismatch {
+            return Err(CombinerError::Projection(ProjectionError::AnchorMismatch {
                 expected_sequence: canonical.commit_sequence,
                 actual_sequence: projected.commit_sequence,
                 detail: "replay the projection to the canonical head before forwarding another batch",
-            }
-            .into());
+            })
+            .rejected_before_append());
         }
         if batch.children.len() > MAX_ORACLE_CHILDREN_PER_BATCH
             || batch.deltas.len() > MAX_ORACLE_DELTAS_PER_BATCH
         {
             return Err(CombinerError::InvalidProposal(
                 "exact batch exceeds canonical closure bounds",
-            ));
+            )
+            .rejected_before_append());
         }
         // Forwarding carries no object bytes. Verify the declared closure and implicit
         // payload/witness references before publishing authority, including unknown families.
@@ -561,12 +575,15 @@ impl LedgerPackProjectionSink {
         }
         let budget = PackReadBudget::new(DEFAULT_MAX_READ_BYTES);
         for child in children {
-            let _ = self.pack_store.read_verified_with_budget(&child, &budget)?;
+            let _ = self
+                .pack_store
+                .read_verified_with_budget(&child, &budget)
+                .map_err(|error| CombinerError::Pack(error).rejected_before_append())?;
         }
 
         // Native admission checks the exact live basis, successor, generations, state root,
         // identity, and digest. Never reconstruct this batch against a different head.
-        self.commit_and_publish_batch(batch, 0, resolver)
+        self.commit_and_publish_batch(batch, 0, resolver, true)
     }
 
     /// Consumes the sink and returns its component stores.
@@ -806,7 +823,7 @@ impl CommitSink for LedgerPackProjectionSink {
         let pack_fsyncs = pack_fsyncs_after.saturating_sub(pack_fsyncs_before);
 
         let batch = self.ledger.prepare_batch(batch_id, deltas, child_roots)?;
-        self.commit_and_publish_batch(batch, pack_fsyncs, None)
+        self.commit_and_publish_batch(batch, pack_fsyncs, None, false)
     }
 }
 

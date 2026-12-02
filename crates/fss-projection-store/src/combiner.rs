@@ -72,6 +72,15 @@ impl PendingSubmission {
         }
     }
 
+    /// Complete an entry that has not reached the sink's append phase.
+    fn reject_before_append(&self, error: CombinerError) {
+        self.complete(Err(if self.exact_batch.is_some() {
+            error.rejected_before_append()
+        } else {
+            error
+        }));
+    }
+
     fn wait(&self) -> Result<CoalescedCommitReceipt, CombinerError> {
         let mut guard = self
             .outcome
@@ -141,7 +150,9 @@ impl<S: CommitSink> CommitCombiner<S> {
         &self,
         batch: EvidenceDeltaBatch,
     ) -> Result<CoalescedCommitReceipt, CombinerError> {
-        let proposal = self.exact_proposal(&batch)?;
+        let proposal = self
+            .exact_proposal(&batch)
+            .map_err(CombinerError::rejected_before_append)?;
         self.submit_internal(proposal, None, Some(batch), None)
     }
 
@@ -157,9 +168,12 @@ impl<S: CommitSink> CommitCombiner<S> {
         batch: EvidenceDeltaBatch,
         resolver: &dyn PayloadResolver,
     ) -> Result<CoalescedCommitReceipt, CombinerError> {
-        let proposal = self.exact_proposal(&batch)?;
+        let proposal = self
+            .exact_proposal(&batch)
+            .map_err(CombinerError::rejected_before_append)?;
         let projection =
-            ResolvedExactProjection::capture(&batch, resolver, self.config.max_deltas_per_batch)?;
+            ResolvedExactProjection::capture(&batch, resolver, self.config.max_deltas_per_batch)
+                .map_err(CombinerError::rejected_before_append)?;
         self.submit_internal(proposal, None, Some(batch), Some(projection))
     }
 
@@ -358,16 +372,24 @@ impl<S: CommitSink> CommitCombiner<S> {
         exact_batch: Option<EvidenceDeltaBatch>,
         exact_projection: Option<ResolvedExactProjection>,
     ) -> Result<CoalescedCommitReceipt, CombinerError> {
-        proposal.validate()?;
+        let exact = exact_batch.is_some();
+        let before_append = |error: CombinerError| {
+            if exact {
+                error.rejected_before_append()
+            } else {
+                error
+            }
+        };
+        proposal.validate().map_err(&before_append)?;
         if proposal.deltas.len() > self.config.max_deltas_per_batch {
-            return Err(CombinerError::InvalidProposal(
+            return Err(before_append(CombinerError::InvalidProposal(
                 "proposal deltas exceed max_deltas_per_batch",
-            ));
+            )));
         }
         if proposal.objects.len() > self.config.max_objects_per_batch {
-            return Err(CombinerError::InvalidProposal(
+            return Err(before_append(CombinerError::InvalidProposal(
                 "proposal objects exceed max_objects_per_batch",
-            ));
+            )));
         }
 
         let submission = Arc::new(PendingSubmission::new(
@@ -377,14 +399,17 @@ impl<S: CommitSink> CommitCombiner<S> {
             cancel_flag,
         ));
         let became_combiner = {
-            let mut state = self.queue.lock().map_err(|_| CombinerError::LockPoisoned)?;
+            let mut state = self
+                .queue
+                .lock()
+                .map_err(|_| before_append(CombinerError::LockPoisoned))?;
             if state.shutting_down {
-                return Err(CombinerError::Shutdown);
+                return Err(before_append(CombinerError::Shutdown));
             }
             if state.pending.len() >= self.config.max_pending_proposals {
-                return Err(CombinerError::QueueFull {
+                return Err(before_append(CombinerError::QueueFull {
                     max_pending: self.config.max_pending_proposals,
-                });
+                }));
             }
             state.pending.push_back(Arc::clone(&submission));
             if !state.combiner_active {
@@ -419,14 +444,14 @@ impl<S: CommitSink> CommitCombiner<S> {
             let mut active = Vec::with_capacity(drained.len());
             for entry in drained {
                 if entry.is_cancelled() {
-                    entry.complete(Err(CombinerError::Cancelled));
+                    entry.reject_before_append(CombinerError::Cancelled);
                     continue;
                 }
                 let maybe_prop = entry.proposal.lock().ok().and_then(|mut g| g.take());
                 if let Some(prop) = maybe_prop {
                     active.push((entry, prop));
                 } else {
-                    entry.complete(Err(CombinerError::LockPoisoned));
+                    entry.reject_before_append(CombinerError::LockPoisoned);
                 }
             }
 
@@ -451,14 +476,14 @@ impl<S: CommitSink> CommitCombiner<S> {
             let round_outcome = {
                 let Ok(mut sink) = self.sink.lock() else {
                     for (entry, _) in active {
-                        entry.complete(Err(CombinerError::LockPoisoned));
+                        entry.reject_before_append(CombinerError::LockPoisoned);
                     }
                     continue;
                 };
 
                 for (entry, prop) in active {
                     if let Err(err) = validate_proposal_against_sink(&*sink, &prop) {
-                        entry.complete(Err(err));
+                        entry.reject_before_append(err);
                         continue;
                     }
                     let collides = prop
@@ -493,7 +518,8 @@ impl<S: CommitSink> CommitCombiner<S> {
                         }
                         Some(_) => Err(CombinerError::InvalidProposal(
                             "exact batch differs from its prepared projection",
-                        )),
+                        )
+                        .rejected_before_append()),
                         None => sink.commit_exact_batch(batch.clone()),
                     })
                 } else {
@@ -541,7 +567,7 @@ impl<S: CommitSink> CommitCombiner<S> {
                     if stored {
                         state.pending.push_front(entry);
                     } else {
-                        entry.complete(Err(CombinerError::LockPoisoned));
+                        entry.reject_before_append(CombinerError::LockPoisoned);
                     }
                 }
             }
@@ -574,6 +600,13 @@ impl<S: CommitSink> CommitCombiner<S> {
                                     .projection_snapshot_failure
                                     .clone(),
                             }));
+                        }
+                    }
+                    Err(error) if wave.len() == 1 && wave[0].0.exact_batch.is_some() => {
+                        // An exact wave has one owner: preserve its phase evidence and typed
+                        // failure instead of erasing either into a shared diagnostic string.
+                        if let Some((entry, _)) = wave.pop() {
+                            entry.complete(Err(error));
                         }
                     }
                     Err(CombinerError::CommittedProjectionFailed {

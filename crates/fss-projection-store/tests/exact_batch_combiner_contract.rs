@@ -193,7 +193,16 @@ fn exact_batch_requires_children_payloads_and_witnesses_before_publication() -> 
     let projection = Arc::clone(sink.projection());
     let combiner = CommitCombiner::new(sink, CommitCombinerConfig::default())?;
     for batch in [missing_child, missing_witness, missing_payload] {
-        assert!(combiner.submit_exact_batch(batch).is_err());
+        let error = combiner
+            .submit_exact_batch(batch)
+            .err()
+            .ok_or("missing canonical custody was accepted")?;
+        assert!(error.is_definitely_not_appended());
+        assert!(matches!(
+            error,
+            CombinerError::RejectedBeforeAppend { source }
+                if matches!(source.as_ref(), CombinerError::Pack(_))
+        ));
         assert_eq!(projection.head_anchor().commit_sequence, 0);
     }
     assert_eq!(combiner.submit_exact_batch(valid)?.commit_sequence, 1);
@@ -277,7 +286,7 @@ fn queued_exact_batch_rechecks_basis_under_the_commit_lock() -> TestResult {
     let exact_writer = thread::spawn(move || {
         exact_combiner
             .submit_exact_batch(stale)
-            .map_err(|err| err.to_string())
+            .map_err(|err| (err.is_definitely_not_appended(), err.to_string()))
     });
     let deadline = Instant::now() + Duration::from_secs(10);
     while combiner.pending_len()? == 0 {
@@ -295,7 +304,7 @@ fn queued_exact_batch_rechecks_basis_under_the_commit_lock() -> TestResult {
         exact_writer
             .join()
             .map_err(|_| "exact writer panicked")?
-            .is_err()
+            .is_err_and(|(before_append, _)| before_append)
     );
     let combiner = Arc::try_unwrap(combiner).map_err(|_| "combiner still shared")?;
     let sink = combiner.into_sink()?.inner;
@@ -353,7 +362,9 @@ fn exact_batch_refuses_malformed_projection_payload_before_canonical_commit() ->
     let rejected = combiner.submit_exact_batch(offered.clone());
     assert!(matches!(
         rejected,
-        Err(CombinerError::SinkFailure(ref detail)) if detail.contains("invalid payload")
+        Err(CombinerError::RejectedBeforeAppend { ref source })
+            if matches!(source.as_ref(), CombinerError::Projection(_))
+                && source.to_string().contains("invalid payload")
     ));
     assert_eq!(projection.head_anchor().commit_sequence, 0);
     assert!(combiner.receipt_for_exact_head(&offered)?.is_none());
@@ -378,3 +389,6 @@ mod privacy_authority;
 
 #[path = "exact_batch_combiner_contract/projection_resolver.rs"]
 mod projection_resolver;
+
+#[path = "exact_batch_combiner_contract/preappend_refusal.rs"]
+mod preappend_refusal;

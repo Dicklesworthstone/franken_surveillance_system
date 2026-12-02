@@ -486,3 +486,5 @@ fn graceful_restart_after_reference_tombstone_resumes_exact_pending_controls() -
     fixture.storage.shutdown_and_flush()?;
     Ok(())
 }
+
+mod refusal;

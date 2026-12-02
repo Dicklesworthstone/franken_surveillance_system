@@ -318,9 +318,15 @@ impl ForwardBatchWriter for CombinerForwardWriter {
                     receipt
                 }
                 Err(error) => {
-                    // Sink failure can follow durable append. Keep the gate held while
-                    // latching refusal, so live publication cannot race missing denial.
-                    prepared.invalidate_after_uncertain_append();
+                    if error.is_definitely_not_appended() {
+                        // A phase-proven refusal leaves committed deletion authority intact.
+                        // Dropping the prospective token cannot expose any candidate state.
+                        drop(prepared);
+                    } else {
+                        // Every other failure may follow canonical append. Keep the gate
+                        // held while latching refusal, so publication cannot miss denial.
+                        prepared.invalidate_after_uncertain_append();
+                    }
                     return Err(error.into());
                 }
             }

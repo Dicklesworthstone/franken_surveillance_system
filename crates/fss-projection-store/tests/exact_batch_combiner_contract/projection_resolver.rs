@@ -239,12 +239,17 @@ fn scoped_projection_keeps_original_child_witness_and_anchor_checks() -> TestRes
             _ => invalid.new_anchor.state_root = missing,
         }
         invalid.batch_digest = invalid.computed_digest();
-        assert!(
-            combiner
-                .submit_exact_batch_with_resolver(invalid, &resolver)
-                .is_err(),
-            "{mode}"
-        );
+        let error = combiner
+            .submit_exact_batch_with_resolver(invalid, &resolver)
+            .err()
+            .ok_or_else(|| format!("invalid exact projection was accepted: {mode}"))?;
+        if mode != "successor" {
+            assert!(error.is_definitely_not_appended(), "{mode}: {error}");
+        } else {
+            // Successor state validation belongs to append_batch. Its errors intentionally
+            // carry no inferred pre-append guarantee, even when this fixture made no write.
+            assert!(!error.is_definitely_not_appended());
+        }
         assert_eq!(projection.head_anchor(), before);
     }
     combiner.submit_exact_batch_with_resolver(offered.clone(), &resolver)?;
@@ -299,11 +304,11 @@ fn scoped_projection_refuses_absent_and_over_budget_interpretations_before_queue
             inner: &native,
             missing,
         };
-        assert!(
-            combiner
-                .submit_exact_batch_with_resolver(offered.clone(), &resolver)
-                .is_err()
-        );
+        let error = combiner
+            .submit_exact_batch_with_resolver(offered.clone(), &resolver)
+            .err()
+            .ok_or("unavailable or oversized projection was accepted")?;
+        assert!(error.is_definitely_not_appended());
         assert_eq!(projection.head_anchor().commit_sequence, 1);
         assert_eq!(combiner.pending_len()?, 0);
         assert_eq!(combiner.stats()?.rounds_executed, 0);
