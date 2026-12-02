@@ -2432,7 +2432,8 @@
     "crates/fss-projection-store/src/schema_codec.rs": "support",
     "crates/fss-projection-store/src/snapshot/codec.rs": "support",
     "crates/fss-projection-store/src/snapshot/recent_footage_tests.rs": "support",
-    "crates/fss-projection-store/src/store/receipt_publication_tests.rs": "support"
+    "crates/fss-projection-store/src/store/receipt_publication_tests.rs": "support",
+    "crates/fss-reference/tests/migration_v1_to_v2_contract/mixed_native_deletion.rs": "support"
   },
   "types": {
     "SignalKind": {

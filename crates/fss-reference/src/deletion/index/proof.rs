@@ -150,13 +150,12 @@ pub(super) fn read_native<E: From<DeletionError>>(
     batches: &[EvidenceDeltaBatch],
     read: impl FnMut(ContentDigest) -> Result<Vec<u8>, E>,
 ) -> Result<Vec<DeletionEntry>, E> {
-    read_with_basis_inner(
+    read_native_with_basis(
         batches,
         read,
         || Ok(()),
         |_| Ok(()),
         |batch, plan| batch == plan,
-        true,
     )
 }
 
@@ -184,6 +183,19 @@ pub(super) fn read_with_basis<E: From<DeletionError>>(
     matches_basis: impl Fn(&LedgerAnchor, &LedgerAnchor) -> bool,
 ) -> Result<Vec<DeletionEntry>, E> {
     read_with_basis_inner(batches, read, checkpoint, admit_plan, matches_basis, false)
+}
+
+/// The native classifier and independently reconstructed migration bases compose with the
+/// same exact reference proof. A migrated prefix never exempts later native tombstones from
+/// canonical payload checks or lets reserved reference identities bypass their transcript.
+pub(super) fn read_native_with_basis<E: From<DeletionError>>(
+    batches: &[EvidenceDeltaBatch],
+    read: impl FnMut(ContentDigest) -> Result<Vec<u8>, E>,
+    checkpoint: impl FnMut() -> Result<(), E>,
+    admit_plan: impl FnMut(&DeletionPlan) -> Result<(), E>,
+    matches_basis: impl Fn(&LedgerAnchor, &LedgerAnchor) -> bool,
+) -> Result<Vec<DeletionEntry>, E> {
+    read_with_basis_inner(batches, read, checkpoint, admit_plan, matches_basis, true)
 }
 
 fn read_with_basis_inner<E: From<DeletionError>>(

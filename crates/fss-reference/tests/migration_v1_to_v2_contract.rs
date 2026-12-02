@@ -45,6 +45,9 @@ use fss_reference::{
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
+#[path = "migration_v1_to_v2_contract/mixed_native_deletion.rs"]
+mod mixed_native_deletion;
+
 const SITE: &str = "site:migration-v1-v2-contract";
 const PRINCIPAL: &str = "principal:migration-operator";
 

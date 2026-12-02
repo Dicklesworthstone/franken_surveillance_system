@@ -150,6 +150,29 @@ impl DeletionIndex {
             .collect())
     }
 
+    /// Replays a pack-backed history containing migrated reference plans and native FSPP
+    /// tombstones. The caller must reconstruct `bases` from the exact canonical migration
+    /// prefix and verify its receipt commitments before providing them. Later reference
+    /// updates still require their exact v2 basis; native rows keep their canonical classifier.
+    pub(crate) fn deleted_native_objects_with_v1_bases<E: From<DeletionError>>(
+        batches: &[EvidenceDeltaBatch],
+        bases: &BTreeMap<u64, LedgerAnchor>,
+        read: impl FnMut(ContentDigest) -> Result<Vec<u8>, E>,
+        checkpoint: impl FnMut() -> Result<(), E>,
+    ) -> Result<BTreeSet<ContentDigest>, E> {
+        let entries = proof::read_native_with_basis(
+            batches,
+            read,
+            checkpoint,
+            |_| Ok(()),
+            |batch, plan| batch == plan || bases.get(&batch.commit_sequence) == Some(plan),
+        )?;
+        Ok(entries
+            .into_iter()
+            .flat_map(|entry| entry.plan.deleted_set())
+            .collect())
+    }
+
     /// Reads the index of an open deployment.
     pub fn read(deployment: &ReferenceDeployment) -> Result<Self, DeletionError> {
         let batches = deployment.ledger().batches();

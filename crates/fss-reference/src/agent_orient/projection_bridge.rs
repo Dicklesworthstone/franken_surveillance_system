@@ -989,11 +989,28 @@ impl ProjectionBridge {
                             &receipt,
                             cancelled,
                         )?;
-                        deleted_digests = DeletionIndex::deleted_objects_with_v1_bases(
-                            &deletion_batches,
-                            &bases,
-                            &read_deletion_obj,
-                        )
+                        deleted_digests = if reader.is_some() {
+                            DeletionIndex::deleted_native_objects_with_v1_bases(
+                                &deletion_batches,
+                                &bases,
+                                &read_deletion_obj,
+                                || {
+                                    if cancelled() {
+                                        Err(DeletionError::Incomplete {
+                                            detail: "retained read authority cancelled".to_owned(),
+                                        })
+                                    } else {
+                                        Ok(())
+                                    }
+                                },
+                            )
+                        } else {
+                            DeletionIndex::deleted_objects_with_v1_bases(
+                                &deletion_batches,
+                                &bases,
+                                &read_deletion_obj,
+                            )
+                        }
                         .map_err(|err| DeploymentReadError::Corrupt {
                             reason: format!("v2 deletion custody replay failed: {err}"),
                         })?;
