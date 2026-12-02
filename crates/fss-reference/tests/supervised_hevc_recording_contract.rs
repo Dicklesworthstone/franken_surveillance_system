@@ -1335,9 +1335,9 @@ fn reconnect_never_reuses_a_previous_picture_ticket_or_ordinal() -> Test {
 
 #[test]
 fn changed_sdp_payload_after_reconnect_preserves_originals_and_never_retries() -> Test {
-    use fss_reference::rtsp::hevc_recording_capture::CaptureError;
-    use fss_reference::rtsp::hevc_recording_capture::live::LiveHevcRecordingError;
-    use fss_reference::rtsp::recording_collector::CollectorError;
+    use fss_reference::rtsp::client::ClientError;
+    use fss_reference::rtsp::hevc_client::HevcClientError;
+    use fss_reference::rtsp::recording_collector::CollectionStop;
 
     let mut f = Fixture::playing(7, false, 3)?;
     f.record_and_eof()?;
@@ -1360,60 +1360,81 @@ fn changed_sdp_payload_after_reconnect_preserves_originals_and_never_retries() -
         "Content-Type: application/sdp\r\n",
         &sdp().replace("98", "99"),
     );
+    let before = f.raw.len();
     f.peer.write_all(&original)?;
-    let mut refusal = None;
+    let mut network = None;
+    let mut stopped = None;
     for _ in 0..LOOP_BOUND {
         match f
             .driver
-            .poll(ready(), &credentials()?, [0; 16], 111, &f.authority)
+            .poll(ready(), &credentials()?, [0; 16], 111, &f.authority)?
         {
-            Err(failure) => {
-                refusal = Some(failure);
-                break;
-            }
-            Ok(Supervised::Recording {
+            Supervised::Recording {
                 output: Step::Network(LiveHevcStep::Wire(chunk)),
                 ..
-            }) => {
-                f.raw.extend_from_slice(chunk.expose());
-            }
-            Ok(Supervised::Recording {
+            } => f.raw.extend_from_slice(chunk.expose()),
+            Supervised::Recording {
                 output: Step::Network(LiveHevcStep::Pending(_)),
                 ..
-            }) => {
-                std::thread::yield_now();
+            } => std::thread::yield_now(),
+            Supervised::Recording {
+                output:
+                    Step::ProtocolQueued {
+                        transport: Some(transport),
+                    },
+                ..
+            } => {
+                // Explicit PT98 selection refuses the description before SETUP.
+                // Its native source retirement precedes capture invalidation.
+                assert!(network.replace(transport).is_none());
+                assert!(matches!(f.driver.status(), ReconnectStatus::Active(_)));
+            }
+            Supervised::Recording {
+                output:
+                    Step::Capture {
+                        event,
+                        connection: None,
+                    },
+                ..
+            } => {
+                let HevcCapturePoll::Stopped {
+                    reason: CollectionStop::InputDiscontinuity,
+                    error: None,
+                    retained,
+                } = *event
+                else {
+                    return Err("changed payload was not a capture invalidation".into());
+                };
+                assert!(network.is_some(), "capture stopped before network retirement");
+                stopped = Some(retained);
+                break;
             }
             _ => return Err("wrong selection was delivered or scheduled SETUP".into()),
         }
     }
-    let failure = refusal.ok_or("changed payload was not refused")?;
-    assert!(matches!(
-        failure.reason,
-        SupervisedHevcRecordingError::Recording(LiveHevcRecordingError::Capture(
-            CaptureError::Collection(CollectorError::StreamMismatch)
-        ))
-    ));
-    let retired = failure
-        .retirement
-        .ok_or("source-bearing failure lost retirement")?;
-    let Event::Client { event, work: None } =
-        *retired.unoffered_event.ok_or("missing original SDP")?
+    let network = network.ok_or("missing native retirement")?;
+    let retained = stopped.ok_or("changed payload did not retire capture")?;
+    let Event::Client {
+        event,
+        work: Some(_),
+    } = *retained.event.ok_or("missing original SDP")?
     else {
         return Err("wrong source type".into());
     };
-    let HevcClientPoll::Control { source, .. } = *event else {
-        return Err("SDP response not retained".into());
+    let HevcClientPoll::Fault {
+        reason,
+        source: Some(source),
+        ..
+    } = *event
+    else {
+        return Err("SDP refusal did not retain its native source".into());
     };
+    assert_eq!(reason, HevcClientError::Session(ClientError::Description));
     assert_eq!(source.expose_wire(), original);
-    assert_eq!(
-        retired
-            .connection
-            .ok_or("missing native retirement")?
-            .transport
-            .totals
-            .sent_bytes,
-        sent
-    );
+    assert_eq!(&f.raw[before..], original);
+    assert_eq!(network.totals.sent_bytes, sent);
+    assert!(!network.totals.peer_eof);
+    assert!(network.request.is_none(), "rejected SDP queued a SETUP request");
     assert_eq!(
         f.driver.status(),
         ReconnectStatus::Stopped(ReconnectStop::PermanentFailure)

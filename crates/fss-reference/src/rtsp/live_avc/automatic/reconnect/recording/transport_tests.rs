@@ -594,7 +594,7 @@ fn supervised_avc_recording_bye_preserves_unfinished_sources_without_sealing_or_
         return Err("BYE lost its native source retirement".into());
     };
     assert_eq!(reason, AvcClientError::Session(ClientError::SourceEnded));
-    assert_eq!(source.ok_or("BYE source missing")?.payload, payload);
+    assert_eq!(source.ok_or("BYE source missing")?.payload(), payload);
     assert!(
         retirement
             .video

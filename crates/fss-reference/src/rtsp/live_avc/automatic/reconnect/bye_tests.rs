@@ -184,7 +184,7 @@ fn supervised_avc_bye_stops_without_reclassifying_other_faults_or_reconnecting()
                 })
             );
             assert_eq!(
-                source.ok_or("terminal RTCP source was lost")?.payload,
+                source.ok_or("terminal RTCP source was lost")?.payload(),
                 payload
             );
             assert_eq!(original, wire);
