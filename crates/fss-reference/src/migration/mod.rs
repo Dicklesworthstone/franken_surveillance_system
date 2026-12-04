@@ -18,6 +18,7 @@
 //! An atomic `.migrate-incomplete` sentinel guards the destination directory until every
 //! artifact is fsynced and verified.
 
+pub mod basis;
 pub mod receipt;
 pub mod v1_to_v2;
 
@@ -38,6 +39,7 @@ use crate::reference_deployment::{
     validate_site_lineage,
 };
 
+pub use basis::VerifiedMigrationBasis;
 pub use receipt::{
     MIGRATION_RECEIPT_DOMAIN, MIGRATION_RECEIPT_FILENAME, MIGRATION_RECEIPT_SCHEMA,
     MigrationEquivalenceReceipt,

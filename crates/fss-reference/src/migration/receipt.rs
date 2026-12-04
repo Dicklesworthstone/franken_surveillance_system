@@ -89,15 +89,21 @@ pub struct MigrationEquivalenceReceipt {
 
 impl MigrationEquivalenceReceipt {
     /// Loads the canonical receipt without consulting the migrated-from deployment. The caller
-    /// must still check its destination commitment against the current v2 canonical history.
-    pub(crate) fn read_from_root(root: &Path, max_bytes: usize) -> Result<Self, MigrationError> {
+    /// owns authority for this bounded regular-file read and must still verify its destination
+    /// commitment against current v2 canonical history with [`super::VerifiedMigrationBasis`].
+    /// Request readers with shared I/O budgets should read through their owner and call
+    /// [`Self::from_canonical_json`] instead.
+    pub fn read_from_root(root: &Path, max_bytes: usize) -> Result<Self, MigrationError> {
         let bytes = read_bounded_bytes(&root.join(MIGRATION_RECEIPT_FILENAME), max_bytes)?;
         let text = std::str::from_utf8(&bytes)
             .map_err(|_| receipt_error("migration receipt is not UTF-8"))?;
         Self::from_canonical_json(text, max_bytes)
     }
 
-    fn from_canonical_json(text: &str, max_bytes: usize) -> Result<Self, MigrationError> {
+    /// Decodes caller-owned bounded receipt bytes and verifies exact canonical encoding and
+    /// its checksum. This does not prove migration equivalence: readers must also verify the
+    /// retained prefix through [`super::VerifiedMigrationBasis`] before accepting legacy bases.
+    pub fn from_canonical_json(text: &str, max_bytes: usize) -> Result<Self, MigrationError> {
         let value = parse_migration_receipt(text, max_bytes)
             .map_err(|err| receipt_error(format!("invalid receipt JSON: {err}")))?;
         let fields = value

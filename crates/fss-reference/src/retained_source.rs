@@ -263,7 +263,9 @@ impl RetainedSource for ReferenceDeployment {
         let deletions = crate::ingest::retained::file_deletion_index(self)?;
         for digest in digests {
             if self.publisher().is_tombstoned(digest)
-                || deletions.as_ref().is_some_and(|index| index.object(digest).is_some())
+                || deletions
+                    .as_ref()
+                    .is_some_and(|index| index.object(digest).is_some())
             {
                 return Err(FileIngestError::DeletedMediaMember { digest });
             }
@@ -530,6 +532,7 @@ impl<'a> ImmutableRetainedSource<'a> {
         // No caller callback follows the final authority observation.
         if current.has_uncommitted_tail()
             || current.metadata_layout_digest() != self.history.metadata_layout_digest()
+            || current.verified_migration_basis() != self.history.verified_migration_basis()
             || current.site_lineage() != self.history.site_lineage()
             || current.replay_objects_root() != self.history.replay_objects_root()
             || current.head() != self.history.head()

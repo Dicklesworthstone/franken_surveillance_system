@@ -22,8 +22,8 @@ use std::time::Instant;
 use fss_core::{
     CanonicalDecode, CanonicalDecoder, CaptureInterval, ContentDigest, CoverageContinuity,
     CoverageWitness, EffectState, EventHypothesis, EventId, EventState, EvidenceDelta,
-    EvidenceDeltaBatch, LedgerAnchor, ObjectId, ObjectRevision, Obligation, ObligationId,
-    OperationReceipt, SensorId, SensorTamperStatus, StreamId, TimestampNs,
+    EvidenceDeltaBatch, LedgerAnchor, ObjectId, Obligation, ObligationId, OperationReceipt,
+    SensorId, SensorTamperStatus, StreamId, TimestampNs,
 };
 use fss_ledger::{DurableLedgerStatus, MerkleEpochLedger, inspect_durable};
 use fss_object::ObjectManifest;
@@ -58,91 +58,12 @@ use crate::doctor::{DoctorVerdict, inspect_deployment};
 use crate::ingest::privacy_mask::PrivacyMaskPolicy;
 use crate::ingest::recorded_coverage::CoverageRecord;
 use crate::ingest::source_coverage::SourceCoverageRecord;
-use crate::migration::{DeploymentLayoutV2, MigrationEquivalenceReceipt};
+use crate::migration::{
+    DeploymentLayoutV2, MigrationEquivalenceReceipt, MigrationError, VerifiedMigrationBasis,
+};
 use crate::reference_deployment::{
     DEPLOYMENT_LAYOUT_FILENAME, DeploymentLayout, FAMILY_DELETION_RECORD,
 };
-
-/// Recover v1 commitments only at bases used by deletion headers. The recording ledger
-/// already verified these revisions when it opened. No source v1 directory is required.
-fn v1_deletion_bases(
-    ledger: &MerkleEpochLedger,
-    records: &[EvidenceDeltaBatch],
-    receipt: &MigrationEquivalenceReceipt,
-    cancelled: &dyn Fn() -> bool,
-) -> Result<BTreeMap<u64, LedgerAnchor>, DeploymentReadError> {
-    let requested: BTreeSet<_> = records
-        .iter()
-        .filter(|batch| {
-            batch.new_anchor.commit_sequence <= receipt.batches_migrated
-                && batch
-                    .deltas
-                    .iter()
-                    .any(|delta| delta.family == FAMILY_DELETION_RECORD)
-        })
-        .map(|batch| batch.basis_anchor.commit_sequence)
-        .collect();
-    let mut bases = BTreeMap::new();
-    if requested.is_empty() {
-        return Ok(bases);
-    }
-    let mut objects = BTreeMap::new();
-    if requested.contains(&0) {
-        let genesis = LedgerAnchor::genesis(&ledger.genesis_anchor().site_lineage);
-        bases.insert(0, genesis);
-    }
-    let mut previous = ledger.genesis_anchor().clone();
-    let mode = HistoryChainMode::V2MerkleEpoch;
-    let proof_error = |err: ProjectionError| DeploymentReadError::Corrupt {
-        reason: format!("v1 deletion basis reconstruction failed: {err}"),
-    };
-    let mut history = mode.genesis_root(&previous).map_err(proof_error)?;
-    ledger
-        .visit_batches_range(1, receipt.batches_migrated, &mut |batch| {
-            if cancelled() {
-                return Err(ProjectionError::InvalidRequest(
-                    "retained read authority cancelled",
-                ));
-            }
-            if batch.basis_anchor != previous
-                || previous.commit_sequence.checked_add(1) != Some(batch.new_anchor.commit_sequence)
-            {
-                return Err(ProjectionError::InvalidRequest(
-                    "incomplete deletion basis history",
-                ));
-            }
-            for delta in &batch.deltas {
-                objects.insert(delta.object_id.clone(), ObjectRevision::from(delta));
-            }
-            previous = batch.new_anchor.clone();
-            history = mode.successor_root(
-                history,
-                previous.commit_sequence,
-                batch.batch_digest,
-                &previous,
-            )?;
-            if requested.contains(&previous.commit_sequence) {
-                let mut v1 = previous.clone();
-                v1.state_root = fss_core::reference_state_root(&objects);
-                bases.insert(v1.commit_sequence, v1);
-            }
-            Ok(())
-        })
-        .map_err(proof_error)?;
-    let mut v1_head = previous.clone();
-    v1_head.state_root = fss_core::reference_state_root(&objects);
-    if requested.len() != bases.len()
-        || previous != receipt.dest_v2_anchor
-        || history != receipt.dest_v2_history_root
-        || v1_head != receipt.source_v1_anchor
-    {
-        return Err(DeploymentReadError::Corrupt {
-            reason: "canonical deletion history does not match the sealed migration prefix"
-                .to_owned(),
-        });
-    }
-    Ok(bases)
-}
 
 /// Default relative directory under a deployment root storing rebuildable derived MVCC state.
 pub const PROJECTION_SUBDIR: &str = "projections/mvcc";
@@ -983,34 +904,33 @@ impl ProjectionBridge {
                         .map_err(|err| DeploymentReadError::Corrupt {
                             reason: format!("v2 deletion custody replay failed: {err}"),
                         })?;
-                        let bases = v1_deletion_bases(
-                            &epoch_ledger,
+                        let migration =
+                            VerifiedMigrationBasis::verify(&epoch_ledger, &receipt, cancelled)
+                                .map_err(|error| DeploymentReadError::Corrupt {
+                                    reason: match error {
+                                        MigrationError::Cancelled { .. } => {
+                                            "retained read authority cancelled".to_owned()
+                                        }
+                                        error => {
+                                            format!("v2 deletion custody replay failed: {error}")
+                                        }
+                                    },
+                                })?;
+                        deleted_digests = DeletionIndex::from_native_batches_with_migration(
                             &deletion_batches,
-                            &receipt,
-                            cancelled,
-                        )?;
-                        deleted_digests = if reader.is_some() {
-                            DeletionIndex::deleted_native_objects_with_v1_bases(
-                                &deletion_batches,
-                                &bases,
-                                &read_deletion_obj,
-                                || {
-                                    if cancelled() {
-                                        Err(DeletionError::Incomplete {
-                                            detail: "retained read authority cancelled".to_owned(),
-                                        })
-                                    } else {
-                                        Ok(())
-                                    }
-                                },
-                            )
-                        } else {
-                            DeletionIndex::deleted_objects_with_v1_bases(
-                                &deletion_batches,
-                                &bases,
-                                &read_deletion_obj,
-                            )
-                        }
+                            &migration,
+                            &read_deletion_obj,
+                            || {
+                                if cancelled() {
+                                    Err(DeletionError::Incomplete {
+                                        detail: "retained read authority cancelled".to_owned(),
+                                    })
+                                } else {
+                                    Ok(())
+                                }
+                            },
+                        )
+                        .map(|index| index.deleted_objects())
                         .map_err(|err| DeploymentReadError::Corrupt {
                             reason: format!("v2 deletion custody replay failed: {err}"),
                         })?;

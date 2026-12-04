@@ -56,6 +56,7 @@ impl ReferenceDeletionAuthority {
                 denied,
                 usage: self.usage,
                 failure: None,
+                migration: self.migration.clone(),
             };
             next.observe_verified_batch(batch, read, checkpoint)?;
             // Native FSPP admission does not extend the reference transcript. Only a batch

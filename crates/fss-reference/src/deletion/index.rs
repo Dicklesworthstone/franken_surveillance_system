@@ -81,6 +81,24 @@ impl DeletionIndex {
         Ok(Self::from_entries(proof::read_native(batches, read)?))
     }
 
+    /// Reconstructs the same strict native/reference deletion index with exact, independently
+    /// verified legacy basis pairs. Only receipt-named historical headers gain compatibility;
+    /// native tombstones and later reference transactions retain their ordinary validation.
+    pub fn from_native_batches_with_migration<E: From<DeletionError>>(
+        batches: &[EvidenceDeltaBatch],
+        migration: &crate::migration::VerifiedMigrationBasis,
+        read: impl FnMut(ContentDigest) -> Result<Vec<u8>, E>,
+        checkpoint: impl FnMut() -> Result<(), E>,
+    ) -> Result<Self, E> {
+        Ok(Self::from_entries(proof::read_native_with_basis(
+            batches,
+            read,
+            checkpoint,
+            |_| Ok(()),
+            |batch, plan| migration.matches_basis(batch, plan),
+        )?))
+    }
+
     fn from_entries(entries: Vec<DeletionEntry>) -> Self {
         let mut index = Self::default();
         for entry in entries {
@@ -128,49 +146,6 @@ impl DeletionIndex {
                     && tombstone.plane == delta.plane
             })
             .then(|| fss_projection_store::DeletionTarget::Object(delta.object_id.clone()))
-    }
-
-    /// Verifies migrated v1 deletion records against independently reconstructed v1 bases.
-    /// The v2 topology can include native v2 deletions after migration.
-    pub(crate) fn deleted_objects_with_v1_bases(
-        batches: &[EvidenceDeltaBatch],
-        bases: &BTreeMap<u64, LedgerAnchor>,
-        read: impl FnMut(ContentDigest) -> Result<Vec<u8>, DeletionError>,
-    ) -> Result<BTreeSet<ContentDigest>, DeletionError> {
-        let entries = proof::read_with_basis(
-            batches,
-            read,
-            || Ok(()),
-            |_| Ok(()),
-            |batch, plan| batch == plan || bases.get(&batch.commit_sequence) == Some(plan),
-        )?;
-        Ok(entries
-            .into_iter()
-            .flat_map(|entry| entry.plan.deleted_set())
-            .collect())
-    }
-
-    /// Replays a pack-backed history containing migrated reference plans and native FSPP
-    /// tombstones. The caller must reconstruct `bases` from the exact canonical migration
-    /// prefix and verify its receipt commitments before providing them. Later reference
-    /// updates still require their exact v2 basis; native rows keep their canonical classifier.
-    pub(crate) fn deleted_native_objects_with_v1_bases<E: From<DeletionError>>(
-        batches: &[EvidenceDeltaBatch],
-        bases: &BTreeMap<u64, LedgerAnchor>,
-        read: impl FnMut(ContentDigest) -> Result<Vec<u8>, E>,
-        checkpoint: impl FnMut() -> Result<(), E>,
-    ) -> Result<BTreeSet<ContentDigest>, E> {
-        let entries = proof::read_native_with_basis(
-            batches,
-            read,
-            checkpoint,
-            |_| Ok(()),
-            |batch, plan| batch == plan || bases.get(&batch.commit_sequence) == Some(plan),
-        )?;
-        Ok(entries
-            .into_iter()
-            .flat_map(|entry| entry.plan.deleted_set())
-            .collect())
     }
 
     /// Reads the index of an open deployment.

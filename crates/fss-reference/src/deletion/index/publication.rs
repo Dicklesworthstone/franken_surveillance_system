@@ -11,6 +11,7 @@ pub use preparation::PreparedReferenceDeletion;
 
 use std::cell::Cell;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use fss_core::{ContentDigest, EvidenceDelta, EvidenceDeltaBatch};
 use fss_projection_store::ProjectionRecordPayload;
@@ -113,6 +114,7 @@ pub struct ReferenceDeletionAuthority {
     denied: BTreeSet<ContentDigest>,
     usage: DeletionPublicationUsage,
     failure: Option<DeletionPublicationFailure>,
+    migration: Option<Arc<crate::migration::VerifiedMigrationBasis>>,
 }
 
 impl Default for ReferenceDeletionAuthority {
@@ -132,7 +134,41 @@ impl ReferenceDeletionAuthority {
             denied: BTreeSet::new(),
             usage: DeletionPublicationUsage::default(),
             failure: None,
+            migration: None,
         }
+    }
+
+    /// Creates a deletion owner for a receipt-verified migrated prefix. Only exact bases
+    /// reconstructed from that prefix can retain their original v1 commitment. Every
+    /// later deletion still requires its current v2 basis and the ordinary complete proof.
+    #[must_use]
+    pub fn with_migration_basis(
+        limits: DeletionPublicationLimits,
+        migration: Arc<crate::migration::VerifiedMigrationBasis>,
+    ) -> Self {
+        Self { migration: Some(migration), ..Self::new(limits) }
+    }
+
+    /// Whether this exact digest is metadata named by the verified migration prefix.
+    /// This permits its original pack kind to be read; bytes, bounds and deletion custody
+    /// must still be checked by the storage owner. It does not authorize source media.
+    #[must_use]
+    pub fn admits_migrated_metadata(&self, digest: ContentDigest) -> bool {
+        self.migration.as_ref().is_some_and(|basis| basis.admits_metadata(digest))
+    }
+
+    /// Shares the already verified prefix with the caller's bounded metadata read owner.
+    /// Retaining this witness never creates new publication or filesystem authority.
+    #[must_use]
+    pub fn migration_basis(&self) -> Option<&Arc<crate::migration::VerifiedMigrationBasis>> {
+        self.migration.as_ref()
+    }
+
+    /// Digests denied by the admitted reference transcript. A failed owner still refuses
+    /// every availability query; this set is only for replaying explicit deleted placeholders.
+    #[must_use]
+    pub fn deleted_objects(&self) -> &BTreeSet<ContentDigest> {
+        &self.denied
     }
 
     /// Conservative classification before a potentially ambiguous append. Native tombstones
@@ -310,11 +346,13 @@ impl ReferenceDeletionAuthority {
             |u| &mut u.history_bytes,
         )?;
         self.history.push(batch.clone());
-        let recovered = proof::read_controlled::<E>(
+        let recovered = proof::read_with_basis::<E>(
             &self.history,
             |digest| budget.read_record(digest, read),
             || budget.checkpoint(checkpoint),
             |plan| budget.admit_plan(plan),
+            |batch, plan| batch == plan || self.migration.as_ref()
+                .is_some_and(|basis| basis.matches_basis(batch, plan)),
         )?;
         let mut denied = BTreeSet::new();
         for entry in recovered {

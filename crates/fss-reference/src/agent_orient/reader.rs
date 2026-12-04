@@ -13,7 +13,10 @@ use super::types::{
     DeploymentReadError, DeploymentSnapshot, HistoryPosition, OrientLimits, corrupt,
 };
 use crate::doctor::{DoctorVerdict, inspect_deployment, inspect_deployment_cancellable};
-use crate::migration::DeploymentLayoutV2;
+use crate::migration::{
+    DeploymentLayoutV2, MIGRATION_RECEIPT_FILENAME, MigrationEquivalenceReceipt,
+    VerifiedMigrationBasis,
+};
 use crate::reference_deployment::{DEPLOYMENT_LAYOUT_FILENAME, DeploymentLayout};
 
 /// Every committed prefix of one deployment root, read once without writing anything under it.
@@ -48,6 +51,8 @@ pub struct DeploymentHistory {
     pub(super) limits: OrientLimits,
     pub(super) metadata_budget: Option<MetadataReadBudget>,
     pub(super) pack_catalog: Option<ReadonlyPackCatalog>,
+    /// Exact legacy interpretation admitted from a verified canonical migration prefix.
+    pub(super) migration: Option<VerifiedMigrationBasis>,
 }
 
 impl DeploymentHistory {
@@ -436,6 +441,7 @@ impl DeploymentHistory {
             limits: *limits,
             metadata_budget: budget,
             pack_catalog: None,
+            migration: None,
         })
     }
 
@@ -464,6 +470,33 @@ impl DeploymentHistory {
             .admit()
             .map_err(|_| corrupt("retained read authority cancelled"))?;
         let pack_catalog = ReadonlyPackCatalog::scan(&objects_dir);
+
+        // Compatibility is a retained metadata dependency, not a permissive retry after a
+        // native decoder fails. Read it under the same owner/budget as LAYOUT and require
+        // its complete named prefix to match both v2 and original v1 commitments.
+        let migration = reader
+            .read_file(
+                &root.join(MIGRATION_RECEIPT_FILENAME),
+                limits.max_object_bytes,
+            )
+            .map_err(|error| corrupt(format!("migration receipt read failed: {error}")))?
+            .map(|bytes| {
+                let text = std::str::from_utf8(&bytes)
+                    .map_err(|_| corrupt("migration receipt is not UTF-8"))?;
+                let receipt =
+                    MigrationEquivalenceReceipt::from_canonical_json(text, limits.max_object_bytes)
+                        .map_err(|error| {
+                            corrupt(format!("migration receipt failed verification: {error}"))
+                        })?;
+                VerifiedMigrationBasis::verify_batches(
+                    &inspected.genesis_anchor,
+                    &inspected.batches,
+                    &receipt,
+                    &|| cancelled.is_some_and(|probe| probe()),
+                )
+                .map_err(|error| corrupt(format!("migration prefix failed verification: {error}")))
+            })
+            .transpose()?;
 
         let effects_path = root.join(&layout.effects_relpath);
         let effect_file = reader
@@ -517,6 +550,7 @@ impl DeploymentHistory {
             limits: *limits,
             metadata_budget: budget,
             pack_catalog: Some(pack_catalog),
+            migration,
         })
     }
 
@@ -564,6 +598,13 @@ impl DeploymentHistory {
 
     pub(crate) fn has_native_packs(&self) -> bool {
         self.pack_catalog.is_some()
+    }
+
+    /// Exact immutable compatibility admitted from the receipt-named canonical prefix.
+    /// This grants no read or effect authority and never extends to a later native delta.
+    #[must_use]
+    pub fn verified_migration_basis(&self) -> Option<&VerifiedMigrationBasis> {
+        self.migration.as_ref()
     }
 
     /// Native source consumers meter complete pack records before I/O, including framing.

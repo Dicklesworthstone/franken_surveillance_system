@@ -204,7 +204,22 @@ impl DeploymentHistory {
         let deletions = if crate::deletion::has_records(&self.batches) {
             let read = |digest| reader.read_object(objects, digest, limits.max_object_bytes);
             if self.pack_catalog.is_some() {
-                crate::deletion::DeletionIndex::from_native_batches(&self.batches, read)?
+                if let Some(migration) = &self.migration {
+                    crate::deletion::DeletionIndex::from_native_batches_with_migration(
+                        &self.batches,
+                        migration,
+                        read,
+                        || {
+                            if cancelled() {
+                                Err(corrupt("retained read authority cancelled"))
+                            } else {
+                                Ok(())
+                            }
+                        },
+                    )?
+                } else {
+                    crate::deletion::DeletionIndex::from_native_batches(&self.batches, read)?
+                }
             } else {
                 crate::deletion::DeletionIndex::from_batches(&self.batches, read)?
             }
@@ -246,30 +261,37 @@ impl DeploymentHistory {
                     // complete domain-separated revision; migrated roots may still name a
                     // canonical payload or an ObjectManifest. Read that exact custody rather
                     // than inventing probability, uncertainty, evidence or model receipts.
-                    let source = reader.read_object(
-                        objects,
-                        ev_rev.event_root,
-                        limits.max_object_bytes,
-                    )?;
-                    let revision = if let Ok(event) = EventHypothesis::from_revision_bytes(&source) {
+                    let source =
+                        reader.read_object(objects, ev_rev.event_root, limits.max_object_bytes)?;
+                    let revision = if let Ok(event) = EventHypothesis::from_revision_bytes(&source)
+                    {
                         event
                     } else if let Ok(event) = EventHypothesis::from_canonical_bytes(&source) {
                         event
                     } else {
-                        let manifest = ObjectManifest::from_canonical_bytes(&source).map_err(
-                            |error| corrupt(format!("{object_id}: native event root: {error}")),
-                        )?;
-                        let payload = manifest.metadata_digest()
+                        let manifest =
+                            ObjectManifest::from_canonical_bytes(&source).map_err(|error| {
+                                corrupt(format!("{object_id}: native event root: {error}"))
+                            })?;
+                        let payload = manifest
+                            .metadata_digest()
                             .or_else(|| manifest.children().first().copied())
-                            .ok_or_else(|| corrupt(format!("{object_id}: event root names no payload")))?;
+                            .ok_or_else(|| {
+                                corrupt(format!("{object_id}: event root names no payload"))
+                            })?;
                         EventHypothesis::from_canonical_bytes(&reader.read_object(
                             objects,
                             payload,
                             limits.max_object_bytes,
-                        )?).map_err(|error| corrupt(format!("{object_id}: native event revision: {error}")))?
+                        )?)
+                        .map_err(|error| {
+                            corrupt(format!("{object_id}: native event revision: {error}"))
+                        })?
                     };
                     revision.validate().map_err(|error| {
-                        corrupt(format!("{object_id}: invalid native event revision: {error}"))
+                        corrupt(format!(
+                            "{object_id}: invalid native event revision: {error}"
+                        ))
                     })?;
                     let mut zones = revision.zone_ids.clone();
                     zones.sort();
@@ -286,9 +308,14 @@ impl DeploymentHistory {
                         || revision.supersedes != ev_rev.supersedes
                         || zones != indexed_zones
                         || (revision.state == EventState::Corroborated && !ev_rev.corroborated)
-                        || (ev_rev.corroborated && !matches!(revision.state,
-                            EventState::Corroborated | EventState::Adjudicated
-                                | EventState::AlertDelivered | EventState::Resolved))
+                        || (ev_rev.corroborated
+                            && !matches!(
+                                revision.state,
+                                EventState::Corroborated
+                                    | EventState::Adjudicated
+                                    | EventState::AlertDelivered
+                                    | EventState::Resolved
+                            ))
                     {
                         return Err(corrupt(format!(
                             "{object_id}: native event source differs from its committed summary or witness"
