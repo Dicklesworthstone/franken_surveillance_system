@@ -798,26 +798,63 @@ pub fn migrate_v1_to_v2_with_progress(
     Ok(receipt)
 }
 
-/// Content-addressed [`PayloadResolver`] backed exclusively by the v2 [`PackReader`] that
-/// translates every native v1/v2 projected family into canonical `ProjectionRecordPayload` values.
-pub(crate) struct MigrationPayloadResolver {
-    pack_reader: PackReader,
+/// Shared legacy decoder for the migration writer and exact-prefix live replay.
+pub(crate) struct MigrationPayloadResolver<'a> {
+    source: MigrationPayloadSource<'a>,
     deleted_digests: BTreeSet<ContentDigest>,
 }
 
-impl MigrationPayloadResolver {
+enum MigrationPayloadSource<'a> {
+    Pack(PackReader),
+    Retained(&'a dyn PayloadResolver),
+}
+
+impl<'a> MigrationPayloadResolver<'a> {
     pub(crate) fn new(pack_reader: PackReader, deleted_digests: BTreeSet<ContentDigest>) -> Self {
         Self {
-            pack_reader,
+            source: MigrationPayloadSource::Pack(pack_reader),
             deleted_digests,
         }
     }
 
+    /// The caller must admit each delta through its verified migration-prefix witness.
+    pub(crate) fn for_verified_replay(
+        native: &'a dyn PayloadResolver,
+        deleted_digests: BTreeSet<ContentDigest>,
+    ) -> Self {
+        Self {
+            source: MigrationPayloadSource::Retained(native),
+            deleted_digests,
+        }
+    }
+
+    fn strict_live_replay(&self) -> bool {
+        matches!(&self.source, MigrationPayloadSource::Retained(_))
+    }
+
     fn read_pack_object(&self, digest: ContentDigest) -> Result<Option<Vec<u8>>, ProjectionError> {
-        match self.pack_reader.read_verified(&digest) {
-            Ok(bytes) => Ok(Some(bytes)),
-            Err(PackError::MissingObject(_)) => Ok(None),
-            Err(err) => Err(ProjectionError::Pack(err)),
+        if self.strict_live_replay() && self.deleted_digests.contains(&digest) {
+            return Ok(None);
+        }
+        match &self.source {
+            MigrationPayloadSource::Pack(reader) => match reader.read_verified(&digest) {
+                Ok(bytes) => Ok(Some(bytes)),
+                Err(PackError::MissingObject(_)) => Ok(None),
+                Err(err) => Err(ProjectionError::Pack(err)),
+            },
+            MigrationPayloadSource::Retained(native) => {
+                let Some(bytes) = native.resolve(&digest)? else {
+                    return Ok(None);
+                };
+                let actual = ContentDigest::sha256(&bytes);
+                if actual != digest {
+                    return Err(ProjectionError::PayloadDigestMismatch {
+                        expected: digest,
+                        actual,
+                    });
+                }
+                Ok(Some(bytes))
+            }
         }
     }
 
@@ -829,6 +866,7 @@ impl MigrationPayloadResolver {
         let raw_len = raw.len() as u64;
         let (hypothesis, payload_bytes) = if let Ok(hypothesis) =
             EventHypothesis::from_canonical_bytes(&raw)
+                .or_else(|_| EventHypothesis::from_revision_bytes(&raw))
         {
             (hypothesis, raw_len)
         } else {
@@ -1089,6 +1127,24 @@ impl MigrationPayloadResolver {
                     && let Ok(receipt) = OperationReceipt::decode_canonical(&mut dec)
                     && let Ok(obligation_id) = ObligationId::decode_canonical(&mut dec)
                 {
+                    if self.strict_live_replay() {
+                        dec.ensure_finished()
+                            .map_err(|err| ProjectionError::InvalidPayload {
+                                family: delta.family.clone(),
+                                detail: format!(
+                                    "legacy alert receipt has trailing metadata: {err}"
+                                ),
+                            })?;
+                        if delta.operation_id.as_ref().is_some_and(|operation_id| {
+                            operation_id != &receipt.intent.operation_id
+                        }) {
+                            return Err(ProjectionError::InvalidPayload {
+                                family: delta.family.clone(),
+                                detail: "legacy alert receipt operation disagrees with its delta"
+                                    .to_owned(),
+                            });
+                        }
+                    }
                     let total_len = raw_len.saturating_add(meta_bytes.len() as u64);
                     return Ok(Some((
                         ProjectionRecordPayload::EffectOutcome(EffectOutcomePayload {
@@ -1101,6 +1157,12 @@ impl MigrationPayloadResolver {
                     )));
                 }
             }
+        }
+        if self.strict_live_replay() {
+            return Err(ProjectionError::InvalidPayload {
+                family: delta.family.clone(),
+                detail: "legacy effect outcome requires retained receipt metadata".to_owned(),
+            });
         }
         if let Some(op_id) = &delta.operation_id {
             return Ok(Some((
@@ -1149,7 +1211,7 @@ impl MigrationPayloadResolver {
     }
 }
 
-impl PayloadResolver for MigrationPayloadResolver {
+impl PayloadResolver for MigrationPayloadResolver<'_> {
     fn resolve(&self, digest: &ContentDigest) -> Result<Option<Vec<u8>>, ProjectionError> {
         self.read_pack_object(*digest)
     }
@@ -1175,6 +1237,11 @@ impl PayloadResolver for MigrationPayloadResolver {
             FAMILY_EVENT_REVISION => {
                 if let Some(raw) = raw_opt {
                     return self.translate_event_revision(delta.payload_digest, raw);
+                }
+                if self.strict_live_replay()
+                    && !self.deleted_digests.contains(&delta.payload_digest)
+                {
+                    return Ok(None);
                 }
                 if let Some(witness) = delta.witness_digest
                     && let Some(witness_bytes) = self.read_pack_object(witness)?
@@ -1227,12 +1294,21 @@ impl PayloadResolver for MigrationPayloadResolver {
                 Some(raw) => self.translate_sensor_liveness(raw),
                 None => Ok(None),
             },
-            FAMILY_DELETION_TOMBSTONE => Ok(Some((
-                ProjectionRecordPayload::DeletionTombstone(DeletionTombstonePayload {
-                    target: DeletionTarget::Object(delta.object_id.clone()),
-                }),
-                0,
-            ))),
+            FAMILY_DELETION_TOMBSTONE => {
+                if self.strict_live_replay() {
+                    return Err(ProjectionError::InvalidPayload {
+                        family: delta.family.clone(),
+                        detail: "legacy deletion tombstone requires a verified deletion index"
+                            .to_owned(),
+                    });
+                }
+                Ok(Some((
+                    ProjectionRecordPayload::DeletionTombstone(DeletionTombstonePayload {
+                        target: DeletionTarget::Object(delta.object_id.clone()),
+                    }),
+                    0,
+                )))
+            }
             _ => Ok(None),
         }
     }

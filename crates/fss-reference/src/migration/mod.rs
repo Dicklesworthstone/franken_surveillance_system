@@ -19,6 +19,7 @@
 //! artifact is fsynced and verified.
 
 pub mod basis;
+pub mod projection;
 pub mod receipt;
 pub mod v1_to_v2;
 
@@ -40,6 +41,7 @@ use crate::reference_deployment::{
 };
 
 pub use basis::VerifiedMigrationBasis;
+pub use projection::VerifiedMigrationPayloadResolver;
 pub use receipt::{
     MIGRATION_RECEIPT_DOMAIN, MIGRATION_RECEIPT_FILENAME, MIGRATION_RECEIPT_SCHEMA,
     MigrationEquivalenceReceipt,

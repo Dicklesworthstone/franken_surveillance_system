@@ -4,6 +4,12 @@
 //! A receipt checksum alone grants no compatibility. The complete named prefix must
 //! reproduce both the destination history commitment and the source v1 object state.
 //! Legacy interpretation remains scoped to the exact deltas of that verified prefix.
+//!
+//! The receipt's `source_v1_ledger_root` remains provenance, not independently replayed
+//! authority here. V2 batches do not retain their original v1 batch digests; reconstructing
+//! that journal chain would require rehashing the complete flat v1 object map at every
+//! commit. This witness verifies the full destination history and reconstructs original
+//! v1 state only at the final head and the deletion bases that require it.
 
 use std::collections::{BTreeMap, BTreeSet};
 

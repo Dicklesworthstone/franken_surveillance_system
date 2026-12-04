@@ -48,6 +48,9 @@ type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 #[path = "migration_v1_to_v2_contract/mixed_native_deletion.rs"]
 mod mixed_native_deletion;
 
+#[path = "migration_v1_to_v2_contract/projection.rs"]
+mod projection;
+
 #[path = "migration_v1_to_v2_contract/verified_basis.rs"]
 mod verified_basis;
 
