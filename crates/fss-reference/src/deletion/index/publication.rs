@@ -146,7 +146,10 @@ impl ReferenceDeletionAuthority {
         limits: DeletionPublicationLimits,
         migration: Arc<crate::migration::VerifiedMigrationBasis>,
     ) -> Self {
-        Self { migration: Some(migration), ..Self::new(limits) }
+        Self {
+            migration: Some(migration),
+            ..Self::new(limits)
+        }
     }
 
     /// Whether this exact digest is metadata named by the verified migration prefix.
@@ -154,7 +157,9 @@ impl ReferenceDeletionAuthority {
     /// must still be checked by the storage owner. It does not authorize source media.
     #[must_use]
     pub fn admits_migrated_metadata(&self, digest: ContentDigest) -> bool {
-        self.migration.as_ref().is_some_and(|basis| basis.admits_metadata(digest))
+        self.migration
+            .as_ref()
+            .is_some_and(|basis| basis.admits_metadata(digest))
     }
 
     /// Shares the already verified prefix with the caller's bounded metadata read owner.
@@ -351,8 +356,13 @@ impl ReferenceDeletionAuthority {
             |digest| budget.read_record(digest, read),
             || budget.checkpoint(checkpoint),
             |plan| budget.admit_plan(plan),
-            |batch, plan| batch == plan || self.migration.as_ref()
-                .is_some_and(|basis| basis.matches_basis(batch, plan)),
+            |batch, plan| {
+                batch == plan
+                    || self
+                        .migration
+                        .as_ref()
+                        .is_some_and(|basis| basis.matches_basis(batch, plan))
+            },
         )?;
         let mut denied = BTreeSet::new();
         for entry in recovered {

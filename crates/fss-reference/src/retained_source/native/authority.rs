@@ -6,16 +6,16 @@
 use std::collections::BTreeMap;
 
 use fss_core::{ContentDigest, EvidenceDelta, ObjectId, ObjectRevision, Plane, SensorId, StreamId};
+use fss_object::ObjectManifest;
 use fss_pack::VirtualRootRecord;
 use fss_projection_store::{
-    FAMILY_EVENT_REVISION, FAMILY_FOOTAGE_IMPORT, FAMILY_PRIVACY_MASK_POLICY, FootageAdapterKind, FootageImportPayload, HistoryChainMode,
-    InMemoryPayloadResolver, ProjectedFootageImport, ProjectionRecordPayload, ProjectionSnapshot,
-    is_projected_family, replay_from_batches,
+    FAMILY_ALERT_EFFECT_OUTCOME, FAMILY_EFFECT_OUTCOME, FAMILY_EVENT_REVISION,
+    FAMILY_FOOTAGE_IMPORT, FAMILY_PRIVACY_MASK_POLICY, FootageAdapterKind, FootageImportPayload,
+    HistoryChainMode, InMemoryPayloadResolver, ProjectedFootageImport, ProjectionRecordPayload,
+    ProjectionSnapshot, is_projected_family, replay_from_batches,
 };
 
-use super::{
-    ImmutableRetainedSource, MAX_NATIVE_METADATA_BYTES, PACK_KIND_METADATA, RetainedSource, corrupt,
-};
+use super::{ImmutableRetainedSource, MAX_NATIVE_METADATA_BYTES, RetainedSource, corrupt};
 use crate::ingest::privacy_mask::{
     MaskBinding, PrivacyMaskError, PrivacyMaskPolicy, RetainedMaskPolicy,
 };
@@ -84,10 +84,13 @@ pub(super) fn current_projection(
     // whose plans do not yet appear as projected tombstone transitions.
     for entry in owner.snapshot().deletions.entries() {
         for digest in std::iter::once(entry.plan_digest).chain(entry.completion_digest) {
-            owner.read_native_object(
+            owner.read_native_metadata(
                 digest,
-                PACK_KIND_METADATA,
-                owner.limits.snapshot.max_object_bytes.min(crate::deletion::MAX_DELETION_RECORD_BYTES),
+                owner
+                    .limits
+                    .snapshot
+                    .max_object_bytes
+                    .min(crate::deletion::MAX_DELETION_RECORD_BYTES),
             )?;
         }
     }
@@ -99,7 +102,8 @@ pub(super) fn current_projection(
                 // Include every namespace and plane. A later invalid alias cannot inherit
                 // an earlier native declaration with the same immutable payload.
                 event_declarations.insert(
-                    (batch.new_anchor.commit_sequence, delta.payload_digest), delta.clone(),
+                    (batch.new_anchor.commit_sequence, delta.payload_digest),
+                    delta.clone(),
                 );
             }
             if !is_projected_family(&delta.family) {
@@ -107,24 +111,63 @@ pub(super) fn current_projection(
             }
             // Canonical FSPP metadata is permanent replay input even after source retention
             // expires. No source chunks are scanned to reconstruct projection visibility.
-            let reference_tombstone = owner.snapshot().deletions.native_projection_tombstone(delta).is_some();
+            let reference_tombstone = owner
+                .snapshot()
+                .deletions
+                .native_projection_tombstone(delta)
+                .is_some();
+            let migrated = owner
+                .history
+                .verified_migration_basis()
+                .is_some_and(|basis| basis.admits_delta(delta));
             let maximum = if reference_tombstone {
-                owner.limits.snapshot.max_object_bytes.min(crate::deletion::MAX_DELETION_RECORD_BYTES)
+                owner
+                    .limits
+                    .snapshot
+                    .max_object_bytes
+                    .min(crate::deletion::MAX_DELETION_RECORD_BYTES)
+            } else if migrated {
+                owner.limits.snapshot.max_object_bytes
             } else {
                 MAX_NATIVE_METADATA_BYTES
             };
-            let bytes = owner.read_native_object(
-                delta.payload_digest,
-                PACK_KIND_METADATA,
-                maximum,
-            )?;
+            // A completed historical deletion can remove an old source root while retaining
+            // its exact event witness. Never probe deleted source bytes to rebuild a view.
+            if migrated
+                && owner
+                    .snapshot()
+                    .deletions
+                    .object(delta.payload_digest)
+                    .is_some()
+            {
+                if delta.family == FAMILY_EVENT_REVISION
+                    && let Some(witness) = delta.witness_digest
+                {
+                    let bytes = owner.read_migrated_projection_metadata(witness, maximum)?;
+                    retain_migrated_manifest_metadata(owner, delta, &bytes, maximum, &resolver)?;
+                    resolver
+                        .insert(bytes)
+                        .map_err(|_| corrupt("migrated event witness cannot be retained"))?;
+                }
+                continue;
+            }
+            let bytes = owner.read_native_metadata(delta.payload_digest, maximum)?;
+            if migrated {
+                retain_migrated_manifest_metadata(owner, delta, &bytes, maximum, &resolver)?;
+            }
             if delta.family == FAMILY_PRIVACY_MASK_POLICY
                 && let Ok(ProjectionRecordPayload::PrivacyMask(policy)) =
                     ProjectionRecordPayload::decode_bytes(&bytes)
             {
                 // No normal removal operation grants an unmask. Keep the first policy
                 // declaration even if a later deletion retracts the current projection.
-                first_privacy_declarations.entry(policy.sensor_id)
+                first_privacy_declarations
+                    .entry(policy.sensor_id)
+                    .or_insert(batch.new_anchor.commit_sequence);
+            } else if migrated && delta.family == FAMILY_PRIVACY_MASK_POLICY {
+                let policy = PrivacyMaskPolicy::from_bytes(&bytes, delta.payload_digest)?;
+                first_privacy_declarations
+                    .entry(policy.sensor_id().clone())
                     .or_insert(batch.new_anchor.commit_sequence);
             }
             // Index all FSPP footage declarations, including other object namespaces and
@@ -148,12 +191,22 @@ pub(super) fn current_projection(
         }
     }
     owner.admit()?;
-    let deletion_bridge = crate::deletion::ReferenceDeletionPayloadResolver::from_index(
-        &resolver, &owner.snapshot().deletions,
+    let migration_bridge = crate::migration::VerifiedMigrationPayloadResolver::new(
+        &resolver,
+        owner.history.verified_migration_basis(),
+        owner.snapshot().deletions.deleted_objects(),
     );
-    let projection =
-        replay_from_batches(genesis, HistoryChainMode::V2MerkleEpoch, batches, &deletion_bridge)
-            .map_err(|_| corrupt("native canonical projection replay refused"))?;
+    let deletion_bridge = crate::deletion::ReferenceDeletionPayloadResolver::from_index(
+        &migration_bridge,
+        &owner.snapshot().deletions,
+    );
+    let projection = replay_from_batches(
+        genesis,
+        HistoryChainMode::V2MerkleEpoch,
+        batches,
+        &deletion_bridge,
+    )
+    .map_err(|_| corrupt("native canonical projection replay refused"))?;
     owner.admit()?;
     if projection.anchor.commit_sequence != owner.current_anchor().commit_sequence
         || projection.anchor.authority_root != owner.current_anchor().state_root
@@ -198,6 +251,38 @@ pub(super) fn current_projection(
     })
 }
 
+/// Only event/effect metadata is followed, through the original hash-verified manifest.
+/// Media children and arbitrary nearby pack records never enter the replay resolver.
+fn retain_migrated_manifest_metadata(
+    owner: &ImmutableRetainedSource<'_>,
+    delta: &EvidenceDelta,
+    raw: &[u8],
+    maximum: usize,
+    resolver: &InMemoryPayloadResolver,
+) -> Result<(), RecordedDecodeError> {
+    if !matches!(
+        delta.family.as_str(),
+        FAMILY_EVENT_REVISION | FAMILY_ALERT_EFFECT_OUTCOME | FAMILY_EFFECT_OUTCOME
+    ) {
+        return Ok(());
+    }
+    let Ok(manifest) = ObjectManifest::from_canonical_bytes(raw) else {
+        return Ok(());
+    };
+    let metadata = manifest.metadata_digest().or_else(|| {
+        (delta.family == FAMILY_EVENT_REVISION)
+            .then(|| manifest.children().first().copied())
+            .flatten()
+    });
+    if let Some(digest) = metadata {
+        let bytes = owner.read_migrated_projection_metadata(digest, maximum)?;
+        resolver
+            .insert(bytes)
+            .map_err(|_| corrupt("migrated manifest metadata cannot be retained"))?;
+    }
+    Ok(())
+}
+
 pub(super) fn current_import_from_projection(
     owner: &ImmutableRetainedSource<'_>,
     target: ContentDigest,
@@ -235,15 +320,19 @@ pub(super) fn current_mask_from_projection(
     match authority.snapshot.get_privacy_mask(sensor) {
         None => Ok(MaskBinding::NoPolicy),
         Some(current) => {
-            let bytes = owner.read_native_object(
-                current.policy_digest, PACK_KIND_METADATA, MAX_NATIVE_METADATA_BYTES,
-            )?;
+            let bytes =
+                owner.read_native_metadata(current.policy_digest, MAX_NATIVE_METADATA_BYTES)?;
             let policy = PrivacyMaskPolicy::from_bytes(&bytes, current.policy_digest)?;
-            if &current.sensor_id != sensor || policy.sensor_id() != sensor || current.generation == 0 {
+            if &current.sensor_id != sensor
+                || policy.sensor_id() != sensor
+                || current.generation == 0
+            {
                 return Err(PrivacyMaskError::InvalidRecord.into());
             }
             Ok(MaskBinding::Policy(Box::new(RetainedMaskPolicy {
-                policy, digest: current.policy_digest, generation: current.generation,
+                policy,
+                digest: current.policy_digest,
+                generation: current.generation,
             })))
         }
     }
@@ -366,22 +455,30 @@ impl NativeSourceOrder {
 }
 
 fn privacy_was_declared(
-    declarations: &BTreeMap<SensorId, u64>, sensor: &SensorId, at_or_before: u64,
+    declarations: &BTreeMap<SensorId, u64>,
+    sensor: &SensorId,
+    at_or_before: u64,
 ) -> bool {
-    declarations.get(sensor).is_some_and(|first| *first <= at_or_before)
+    declarations
+        .get(sensor)
+        .is_some_and(|first| *first <= at_or_before)
 }
 
 impl CurrentProjection {
     /// A removed/deleted policy cannot silently turn a formerly masked producer into
     /// NoPolicy. This history index is metadata-only and is built during the existing pass.
     pub(super) fn privacy_declared_at_or_before(
-        &self, sensor: &SensorId, at_or_before: u64,
+        &self,
+        sensor: &SensorId,
+        at_or_before: u64,
     ) -> bool {
         privacy_was_declared(&self.first_privacy_declarations, sensor, at_or_before)
     }
 
     pub(super) fn event_declaration(
-        &self, commit_sequence: u64, payload: ContentDigest,
+        &self,
+        commit_sequence: u64,
+        payload: ContentDigest,
     ) -> Option<&EvidenceDelta> {
         self.event_declarations.get(&(commit_sequence, payload))
     }
@@ -648,9 +745,10 @@ mod tests {
         // The index survives current projection removal: deletion does not grant
         // permission to reinterpret original privacy wrappers as bare model hashes.
         let current_binding = MaskBinding::NoPolicy;
-        assert!(matches!(current_binding, MaskBinding::NoPolicy)
-            && privacy_was_declared(&declarations, &sensor, 99));
+        assert!(
+            matches!(current_binding, MaskBinding::NoPolicy)
+                && privacy_was_declared(&declarations, &sensor, 99)
+        );
         Ok(())
     }
-
 }

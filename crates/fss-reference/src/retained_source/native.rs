@@ -30,7 +30,8 @@ use fss_core::{CanonicalEncode, CanonicalEncoder, ClockBasis, ContentDigest, Sen
 use fss_pack::{
     DEFAULT_MAX_OBJECT_BYTES, MEDIA_FRAME_FLAG_CONFIG, MEDIA_FRAME_FLAG_DISCONTINUITY,
     MEDIA_FRAME_FLAG_KEYFRAME, MediaChunkView, MediaCodec, PACK_KIND_MEDIA_CHUNK,
-    PACK_KIND_METADATA, ReadonlyCatalogSnapshot, RootStatus, VirtualRootRecord,
+    PACK_KIND_METADATA, PACK_KIND_OBJECT_MANIFEST, PACK_KIND_RAW_PAYLOAD, ReadonlyCatalogSnapshot,
+    RootStatus, VirtualRootRecord,
 };
 use fss_projection_store::FAMILY_FOOTAGE_IMPORT;
 
@@ -219,7 +220,31 @@ impl ImmutableRetainedSource<'_> {
         kind: u16,
         maximum: usize,
     ) -> Result<Vec<u8>, FileIngestError> {
-        self.read_native_object_inner(digest, kind, maximum, true)
+        self.read_native_object_inner(digest, kind, maximum, true, false)
+    }
+
+    /// Exact metadata named by the verified migration prefix retains its original pack
+    /// kind. Every later object remains subject to the native kind contract.
+    fn read_native_metadata(
+        &self,
+        digest: ContentDigest,
+        maximum: usize,
+    ) -> Result<Vec<u8>, FileIngestError> {
+        let legacy = self
+            .history
+            .verified_migration_basis()
+            .is_some_and(|basis| basis.admits_metadata(digest));
+        self.read_native_object_inner(digest, PACK_KIND_METADATA, maximum, true, legacy)
+    }
+
+    /// The replay adapter calls this only after checking an exact prefix delta and its
+    /// original manifest's metadata pointer. Media kinds remain inadmissible.
+    fn read_migrated_projection_metadata(
+        &self,
+        digest: ContentDigest,
+        maximum: usize,
+    ) -> Result<Vec<u8>, FileIngestError> {
+        self.read_native_object_inner(digest, PACK_KIND_METADATA, maximum, true, true)
     }
 
     fn read_native_object_inner(
@@ -228,6 +253,7 @@ impl ImmutableRetainedSource<'_> {
         kind: u16,
         maximum: usize,
         caller_probe: bool,
+        legacy_metadata: bool,
     ) -> Result<Vec<u8>, FileIngestError> {
         self.check_native_digest_available(digest, caller_probe)?;
         let cancelled = || {
@@ -246,7 +272,14 @@ impl ImmutableRetainedSource<'_> {
                 &cancelled,
             )
             .map_err(|error| read_error(&self.budget, self.cx, self.cancelled, error))?;
-        if actual_kind != kind {
+        if actual_kind != kind
+            && !(legacy_metadata
+                && kind == PACK_KIND_METADATA
+                && matches!(
+                    actual_kind,
+                    PACK_KIND_RAW_PAYLOAD | PACK_KIND_OBJECT_MANIFEST
+                ))
+        {
             self.budget.fail();
             return Err(corrupt(
                 "native pack object kind differs from its source contract",
@@ -264,10 +297,18 @@ impl ImmutableRetainedSource<'_> {
                 })?;
             self.native.media_read_bytes.set(total);
         }
-        self.native
-            .objects
-            .borrow_mut()
-            .insert(digest, (kind, bytes.len()));
+        let observed = (actual_kind, bytes.len());
+        let mut objects = self.native.objects.borrow_mut();
+        if let Some(original) = objects.get(&digest) {
+            if *original != observed {
+                self.budget.fail();
+                return Err(corrupt(
+                    "native metadata kind or length changed during hydration",
+                ));
+            }
+        } else {
+            objects.insert(digest, observed);
+        }
         Ok(bytes)
     }
 
@@ -283,7 +324,7 @@ impl ImmutableRetainedSource<'_> {
         };
         let objects = self.native.objects.borrow().clone();
         for (digest, (kind, length)) in objects {
-            let _ = self.read_native_object_inner(digest, kind, length, false)?;
+            let _ = self.read_native_object_inner(digest, kind, length, false, false)?;
         }
         // Source, catalog and deletion reads occur after the last caller callback.
         // A partial deletion append or any catalog change refuses the complete derivative.
@@ -579,11 +620,9 @@ impl<'owner, 'authority> NativeRetainedImport<'owner, 'authority> {
     /// Its FSPP wrapper and the complete current authority are also revalidated by that owner.
     pub fn revalidate_mask(&self) -> Result<(), RecordedDecodeError> {
         if let MaskBinding::Policy(retained) = &self.mask {
-            let bytes = self.owner.read_native_object(
-                retained.digest,
-                PACK_KIND_METADATA,
-                MAX_NATIVE_METADATA_BYTES,
-            )?;
+            let bytes = self
+                .owner
+                .read_native_metadata(retained.digest, MAX_NATIVE_METADATA_BYTES)?;
             let policy = crate::ingest::privacy_mask::PrivacyMaskPolicy::from_bytes(
                 &bytes,
                 retained.digest,

@@ -6,7 +6,10 @@ use std::collections::BTreeMap;
 use fss_core::{
     CanonicalEncoder, ContentDigest, MAX_SENSOR_REGIONS, RegionTree, SensorId, TimestampNs,
 };
-use fss_pack::{PACK_KIND_METADATA, PACK_RECORD_OVERHEAD_LEN, PackObjectInput, PackReadBudget};
+use fss_pack::{
+    PACK_KIND_METADATA, PACK_KIND_RAW_PAYLOAD, PACK_RECORD_OVERHEAD_LEN, PackObjectInput,
+    PackReadBudget,
+};
 use fss_reference::ingest::privacy_mask::{
     MAX_MASK_POLICY_BYTES, MaskBinding, PrivacyMaskError, PrivacyMaskPolicy, RetainedMaskPolicy,
 };
@@ -65,7 +68,11 @@ impl StorageEngine {
                         .lookup(&retained.policy_digest)
                         .map_err(|_| PrivacyMaskError::InvalidRecord)?
                         .ok_or(PrivacyMaskError::InvalidRecord)?;
-                    if location.object_kind != PACK_KIND_METADATA
+                    if (location.object_kind != PACK_KIND_METADATA
+                        && !(location.object_kind == PACK_KIND_RAW_PAYLOAD
+                            && self.migration_basis.as_ref().is_some_and(|basis| {
+                                basis.admits_metadata(retained.policy_digest)
+                            })))
                         || location.len > MAX_MASK_POLICY_BYTES as u64
                     {
                         return Err(PrivacyMaskError::InvalidRecord.into());

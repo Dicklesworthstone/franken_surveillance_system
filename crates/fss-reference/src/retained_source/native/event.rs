@@ -7,8 +7,10 @@ mod selection;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
-use fss_core::{ContentDigest, DigestAlgorithm, EventHypothesis, EventId, EvidenceDelta, ObjectRevision, Plane};
 use crate::agent_orient::RetainedEvent;
+use fss_core::{
+    ContentDigest, DigestAlgorithm, EventHypothesis, EventId, EvidenceDelta, ObjectRevision, Plane,
+};
 use fss_pack::{MediaChunkView, PACK_KIND_METADATA};
 use fss_projection_store::{
     FAMILY_EVENT_REVISION, FAMILY_EVIDENCE_HOLD, PayloadResolver, ProjectionRecordPayload,
@@ -126,9 +128,9 @@ pub(super) fn admit_native_event<'owner>(
     }
     // The projection's revision_digest is the FSPP payload identity. The request names
     // the canonical EventHypothesis witness; those two identities must not be conflated.
-    let event_delta = authority.event_declaration(
-        summary.committed_sequence, summary.revision_digest,
-    ).ok_or_else(|| corrupt("native event has no exact canonical summary declaration"))?;
+    let event_delta = authority
+        .event_declaration(summary.committed_sequence, summary.revision_digest)
+        .ok_or_else(|| corrupt("native event has no exact canonical summary declaration"))?;
     if !event_delta.object_id.as_str().starts_with("obj:event:")
         || event_delta.plane != Plane::Cognition
         || event_delta.witness_digest != Some(revision)
@@ -141,7 +143,11 @@ pub(super) fn admit_native_event<'owner>(
         return Err(corrupt("native event is not its current witnessed object revision").into());
     }
     let declaration = event_delta.clone();
-    Ok(Some(NativeEventAdmission { retained, authority, declaration }))
+    Ok(Some(NativeEventAdmission {
+        retained,
+        authority,
+        declaration,
+    }))
 }
 
 /// Resolves the exact current event revision through active canonical daemon source pins.
@@ -165,7 +171,9 @@ pub fn event_sources<'owner, 'authority>(
     };
     let retained = admitted.retained;
     let authority = admitted.authority;
-    let summary = authority.snapshot.get_event(event_id)
+    let summary = authority
+        .snapshot
+        .get_event(event_id)
         .ok_or_else(|| corrupt("native event is absent from the current projection"))?;
     let event = &retained.event;
     let scope = format!("{EVENT_HOLD_SCOPE}{}", event_id.as_str());
@@ -184,6 +192,11 @@ pub fn event_sources<'owner, 'authority>(
     }
     // This is a proof lookup only: the canonical projection above owns hold visibility,
     // releases and deletion aliases. Never reconstruct that authority from this map.
+    let hold_resolver = crate::migration::VerifiedMigrationPayloadResolver::new(
+        &authority.resolver,
+        owner.history.verified_migration_basis(),
+        owner.snapshot().deletions.deleted_objects(),
+    );
     let mut hold_proofs = BTreeMap::new();
     for batch in owner.ledger().batches() {
         for delta in &batch.deltas {
@@ -191,15 +204,11 @@ pub fn event_sources<'owner, 'authority>(
             if delta.family != FAMILY_EVIDENCE_HOLD || delta.plane != Plane::Authority {
                 continue;
             }
-            let bytes = authority
-                .resolver
-                .resolve(&delta.payload_digest)
+            let (payload, _) = hold_resolver
+                .resolve_record_for_delta(delta)
                 .map_err(|_| corrupt("native event pin metadata is unavailable"))?
                 .ok_or_else(|| corrupt("native event pin metadata is unavailable"))?;
-            let ProjectionRecordPayload::EvidenceHold(payload) =
-                ProjectionRecordPayload::decode_bytes(&bytes)
-                    .map_err(|_| corrupt("native event pin metadata is invalid"))?
-            else {
+            let ProjectionRecordPayload::EvidenceHold(payload) = payload else {
                 return Err(corrupt("native event pin has the wrong payload family").into());
             };
             let Some(hold) = holds.get(&payload.hold_id) else {

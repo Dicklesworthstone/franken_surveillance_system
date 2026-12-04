@@ -49,7 +49,10 @@ use fss_reference::agent_orient::projection_bridge::PROJECTION_SUBDIR;
 use fss_reference::deletion::{
     DeletionPublicationLimits, ReferenceDeletionAuthority, ReferenceDeletionPayloadResolver,
 };
-use fss_reference::migration::DeploymentLayoutV2;
+use fss_reference::migration::{
+    DeploymentLayoutV2, MIGRATE_INCOMPLETE_FILENAME, VerifiedMigrationBasis,
+    VerifiedMigrationPayloadResolver,
+};
 use fss_reference::reference_deployment::{
     DEPLOYMENT_LAYOUT_FILENAME, DeploymentLayout, DeploymentLimits,
 };
@@ -95,6 +98,9 @@ pub struct StorageEngine {
     // The existing publication gate also owns the verified reference deletion closure.
     // Native pack tombstones remain an independent, mandatory denial authority.
     retention_gate: Arc<Mutex<ReferenceDeletionAuthority>>,
+    // Immutable compatibility is shared separately so privacy reads under the publication
+    // gate never need to relock it merely to verify an original metadata kind.
+    migration_basis: Option<Arc<VerifiedMigrationBasis>>,
     quota_pinned: Arc<AtomicBool>,
     pinned_bytes: Arc<AtomicU64>,
     sensor_pinned_bytes: BTreeMap<String, u64>,
@@ -216,6 +222,20 @@ impl StorageEngine {
             .to_path_buf();
         fs::create_dir_all(&root_dir).map_err(|err| DaemonError::io("create_deploy_root", err))?;
 
+        // Migration activation is root-last. A present sentinel must remain a refusal even
+        // when its interrupted destination already contains a syntactically valid LAYOUT.
+        match fs::symlink_metadata(root_dir.join(MIGRATE_INCOMPLETE_FILENAME)) {
+            Ok(_) => {
+                return Err(DaemonError::InvalidConfig {
+                    detail:
+                        "ERR-DEPLOYMENT-MIGRATE-INCOMPLETE-001: deployment migration is incomplete"
+                            .to_owned(),
+                });
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(DaemonError::io("stat_migration_sentinel", error)),
+        }
+
         let layout_path = root_dir.join(DEPLOYMENT_LAYOUT_FILENAME);
         let needs_layout_write = match fs::symlink_metadata(&layout_path) {
             Ok(meta) => {
@@ -271,8 +291,14 @@ impl StorageEngine {
         // Replay the exact deletion owner over verified historical batches. Current object
         // aliases cannot erase denial. Only deletion metadata is hydrated; source bytes
         // intentionally removed by a plan are neither required nor resurrected.
-        let mut reference_deletions =
-            ReferenceDeletionAuthority::new(DeletionPublicationLimits::default());
+        let migration = reference_deletions::migration_basis(&root_dir, &ledger)?;
+        let mut reference_deletions = match &migration {
+            Some(basis) => ReferenceDeletionAuthority::with_migration_basis(
+                DeletionPublicationLimits::default(),
+                Arc::clone(basis),
+            ),
+            None => ReferenceDeletionAuthority::new(DeletionPublicationLimits::default()),
+        };
         if ledger.head_anchor().commit_sequence > 0 {
             ledger.visit_batches_range(1, ledger.head_anchor().commit_sequence, &mut |batch| {
                 reference_deletions::observe(&mut reference_deletions, batch, &pack_store);
@@ -281,8 +307,13 @@ impl StorageEngine {
         }
 
         let native_resolver = PackStorePayloadResolver::new(&pack_store);
-        let resolver = ReferenceDeletionPayloadResolver::from_authority(
+        let migration_resolver = VerifiedMigrationPayloadResolver::new(
             &native_resolver,
+            migration.as_deref(),
+            reference_deletions.deleted_objects().clone(),
+        );
+        let resolver = ReferenceDeletionPayloadResolver::from_authority(
+            &migration_resolver,
             &reference_deletions,
         );
         let projection = Arc::new(MvccProjectionStore::open_or_rebuild(
@@ -357,6 +388,7 @@ impl StorageEngine {
             forward_requests,
             object_generations: Arc::new(Mutex::new(initial_gens)),
             retention_gate: Arc::new(Mutex::new(reference_deletions)),
+            migration_basis: migration,
             quota_pinned: Arc::new(AtomicBool::new(false)),
             pinned_bytes: Arc::new(AtomicU64::new(0)),
             sensor_pinned_bytes: BTreeMap::new(),

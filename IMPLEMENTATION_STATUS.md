@@ -1,9 +1,62 @@
 # Implementation status
 
-**As of:** 2026-12-01 America/New_York (dated feature sections retain their original verification scope)
+**As of:** 2026-12-03 America/New_York (dated feature sections retain their original verification scope)
 **Project state:** prior retained snapshots are locally qualified on `darwin-arm64` across policy, scale, crash-recovery, daemon soak, lab, media, archive, privacy, model, geometry, threat, agent, adapter-loopback, and macOS parity lanes; multi-target DSR release matrix (`linux-x86_64`, `windows-x86_64`) and physical hardware-tuple field qualification remain open
 **Current change qualification:** each dated section below states its exact verification boundary. Native passes for one component do not qualify other changes, and prior receipts do not qualify new bytes.
 **Release authority:** repository-owned local qualification (`scripts/qualify.sh`) and retained DSR receipts, not hosted CI
+
+## Native recording and retained reads continue across v1 migration — 2026-12-03
+
+Native startup and immutable readers now share a bounded `VerifiedMigrationBasis`.
+It verifies the exact receipt-named v2 history, every Merkle state transition, and the
+reconstructed original v1 state at deletion bases and the migration head. Original
+deletion plans retain their original anchors; later native records retain their
+current contracts. The receipt is a budgeted immutable dependency and is checked
+again before a retained read completes. Its original v1 journal-root field remains
+provenance; this witness does not rehash the entire flat v1 object map at every epoch.
+
+The scoped projection adapter reads original legacy manifest/metadata bytes without
+changing their content identities. It skips denied objects before reading, recognizes
+retained event-revision envelopes, and requires complete original effect receipts.
+Reference tombstones still need independent exact deletion proof. The daemon retains
+the same witness through prospective deletion preparation and reads migrated mask
+policies through their original, verified pack kind.
+
+Native H2/H3 now replay the admitted historical prefix alongside later native events.
+Legacy evidence holds no longer poison native event-pin discovery. Active migrated
+privacy policies remain checked at initial admission and final mask revalidation.
+Each object's first observed kind and length stay pinned across repeated reads, so a
+valid-checksum pack-header substitution cannot replace original custody. A present
+incomplete-migration sentinel or corrupt receipt refuses daemon startup. With a
+missing receipt, ordinary acquisition can retain the existing degraded behavior,
+while protected native reads and reference-deletion-governed publication refuse.
+
+**Verification boundary:** seven migration-witness regressions, four projection-unit
+regressions, one real migrated-projection contract, and three daemon migration
+regressions are authored. The daemon fixture includes a real legacy hold, active
+mask, completed deletion, offline v1 source, actual packaged-model execution, new
+native H2/H3, warm/cold restart, and a real-pack kind substitution. Pinned Rust
+formatting/parsing, whitespace checks and independent source/API review completed.
+These Rust regressions have not executed. Both the initial single-job metadata check
+and the final targeted daemon integration check were killed during unchanged
+`asupersync` compilation, including with debug/incremental disabled and one compiler
+frontend thread. Repeated shared-host restarts also removed build caches. No completed
+changed-code typecheck or runtime qualification is claimed. Native outbound notification
+authority's legacy privacy-wrapper handling remains a separate compatibility gap.
+
+## Camera identities remain distinct across recording and recovery — 2026-12-03
+
+Runtime sensor regions, network/synthetic streams, GOP roots, liveness records and
+coverage objects now bind the complete source identity. Common short names retain
+their existing spelling. Names that formerly collided through colon replacement,
+reserved-prefix ambiguity or truncation use bounded SHA-256 components; coverage
+binds the complete ordered sensor/zone pair. Existing GOP names remain readable
+through exact metadata/source checks and canonical positive ordinals. Current
+retention dependencies avoid another camera's historical alias.
+
+**Verification boundary:** three focused identity regressions and a six-camera
+startup/recording/disconnect/reopen regression are authored. Pinned formatting and
+whitespace checks passed; execution is subject to the build limitation above.
 
 ## Forwarded requests recover from proven refusals without duplicate commits — 2026-12-01
 
@@ -55,9 +108,10 @@ refuse authority.
 The implementation and three real-migration regressions are committed in
 `1b1e4854a632ba1029939f4d3e118fdec9048a94`. Source review and pinned formatting checks
 completed; runtime execution remains pending. This closes ordinary-query compatibility.
-Full migrated native H2/H3 and daemon startup still require a verified legacy basis
-witness, legacy pack-custody translation and original manifest projection adaptation
-together; no broader compatibility claim is made.
+At this checkpoint, migrated native H2/H3 and daemon startup still required a verified
+legacy basis witness, legacy pack-custody translation and original manifest projection
+adaptation together. The 2026-12-03 section records the subsequent implementation and
+its separate verification boundary.
 
 
 ## Running daemon forwards complete reference deletion transactions — 2026-12-01
