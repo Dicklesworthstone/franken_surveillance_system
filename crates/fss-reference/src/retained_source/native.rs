@@ -41,6 +41,54 @@ use crate::ingest::recorded_decode::RecordedDecodeError;
 const MAX_NATIVE_METADATA_BYTES: usize = 64 * 1024;
 const MAX_NATIVE_CATALOG_BYTES: usize = 16 * 1024 * 1024;
 
+/// Bounded component for new daemon source identities, binding the complete sensor ID.
+///
+/// Existing short `sensor:<name>` spellings retain their readable `sensor_<name>`
+/// component. Plain names are also preserved, except the reserved `sensor_` prefix.
+/// Every other name uses the SHA-256 of its complete original bytes. The `exact:`
+/// prefix cannot occur in a legacy component, so a literal name cannot impersonate
+/// the digest namespace. The longest component is 70 bytes, leaving room for both
+/// full-width generation and ordinal in a 128-byte native GOP object identity.
+#[must_use]
+pub fn native_sensor_component(sensor: &SensorId) -> String {
+    let raw = sensor.as_str();
+    if raw.len() <= 48 {
+        if let Some(name) = raw.strip_prefix("sensor:")
+            && !name.contains(':')
+        {
+            return format!("sensor_{name}");
+        }
+        if !raw.contains(':') && !raw.starts_with("sensor_") {
+            return raw.to_owned();
+        }
+    }
+    let digest = ContentDigest::sha256(raw.as_bytes()).to_text();
+    format!("exact:{}", &digest["sha256:".len()..])
+}
+
+/// Validates a native GOP name against its exact sensor and generation and returns
+/// its nonzero canonical decimal ordinal. Historical truncated names remain readable;
+/// their metadata, source identity and dependency closure still require verification.
+#[must_use]
+pub fn native_gop_ordinal(root_id: &str, sensor: &SensorId, generation: u64) -> Option<u64> {
+    if generation == 0 {
+        return None;
+    }
+    let current = format!("gop:{}:{generation}:", native_sensor_component(sensor));
+    let legacy: String = sensor
+        .as_str()
+        .chars()
+        .take(48)
+        .map(|ch| if ch == ':' { '_' } else { ch })
+        .collect();
+    let legacy = format!("gop:{legacy}:{generation}:");
+    let suffix = root_id
+        .strip_prefix(&current)
+        .or_else(|| root_id.strip_prefix(&legacy))?;
+    let ordinal = suffix.parse::<u64>().ok()?;
+    (ordinal > 0 && suffix == ordinal.to_string()).then_some(ordinal)
+}
+
 #[derive(Default)]
 pub(super) struct NativeReadState {
     catalog: RefCell<Option<ReadonlyCatalogSnapshot>>,
@@ -415,24 +463,7 @@ impl<'owner, 'authority> NativeRetainedImport<'owner, 'authority> {
             .and_then(|number| number.parse::<u64>().ok())
             .filter(|number| *number > 0)
             .ok_or_else(|| corrupt("native import has invalid stream generation"))?;
-        let sensor_part: String = import
-            .sensor_id
-            .as_str()
-            .chars()
-            .take(48)
-            .map(|ch| {
-                if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.') {
-                    ch
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        let prefix = format!("gop:{sensor_part}:{generation}:");
-        if !root_id
-            .strip_prefix(&prefix)
-            .and_then(|number| number.parse::<u64>().ok())
-            .is_some_and(|number| number > 0)
+        if native_gop_ordinal(root_id, &import.sensor_id, generation).is_none()
             || !matches!(root.kind.as_str(), "media-gop-v1" | "media-gop-v2")
             || root.root_digest != identity
             || import.import_id != identity
@@ -561,6 +592,109 @@ impl<'owner, 'authority> NativeRetainedImport<'owner, 'authority> {
                 return Err(crate::ingest::privacy_mask::PrivacyMaskError::InvalidRecord.into());
             }
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use std::collections::BTreeSet;
+
+    use super::{native_gop_ordinal, native_sensor_component};
+    use fss_core::{ContractError, ObjectId, SensorId};
+
+    #[test]
+    fn native_source_names_preserve_common_ids_and_separate_valid_aliases()
+    -> Result<(), ContractError> {
+        let ordinary = SensorId::parse("sensor:front-door")?;
+        assert_eq!(native_sensor_component(&ordinary), "sensor_front-door");
+        let plain = SensorId::parse("front-door")?;
+        assert_eq!(native_sensor_component(&plain), "front-door");
+
+        let shared_prefix = "x".repeat(120);
+        let raw_names = [
+            "sensor:front-door".to_owned(),
+            "sensor_front-door".to_owned(),
+            "sensor:a:b".to_owned(),
+            "sensor:a_b".to_owned(),
+            "sensor_a:b".to_owned(),
+            format!("sensor:{shared_prefix}a"),
+            format!("sensor:{shared_prefix}b"),
+            format!("exact:{}", "a".repeat(64)),
+            "exact".to_owned(),
+        ];
+        let mut components = BTreeSet::new();
+        for raw in raw_names {
+            let sensor = SensorId::parse(&raw)?;
+            let component = native_sensor_component(&sensor);
+            assert!(components.insert(component.clone()), "aliased sensor {raw}");
+            assert!(component.len() <= 70);
+            // Keep metadata IDs bounded at the full u64 generation/ordinal widths.
+            ObjectId::parse(format!(
+                "obj:footage:gop:{component}:{}:{}",
+                u64::MAX,
+                u64::MAX
+            ))?;
+        }
+        let hashed = native_sensor_component(&SensorId::parse("sensor:a:b")?);
+        let impostor = SensorId::parse(&hashed)?;
+        assert_ne!(native_sensor_component(&impostor), hashed);
+        Ok(())
+    }
+
+    #[test]
+    fn native_ordinals_accept_current_and_historical_names_without_relaxing_counters()
+    -> Result<(), ContractError> {
+        let sensor = SensorId::parse("sensor:a:b")?;
+        let component = native_sensor_component(&sensor);
+        let current = format!("gop:{component}:7:23");
+        assert_eq!(native_gop_ordinal(&current, &sensor, 7), Some(23));
+        assert_eq!(
+            native_gop_ordinal("gop:sensor_a_b:7:23", &sensor, 7),
+            Some(23)
+        );
+        assert_eq!(native_gop_ordinal(&current, &sensor, 8), None);
+        let alias = SensorId::parse("sensor:a_b")?;
+        assert_eq!(native_gop_ordinal(&current, &alias, 7), None);
+        for suffix in [
+            "0",
+            "00",
+            "01",
+            "+1",
+            "-1",
+            "1:2",
+            "18446744073709551616",
+            "",
+        ] {
+            assert_eq!(
+                native_gop_ordinal(&format!("gop:{component}:7:{suffix}"), &sensor, 7),
+                None,
+                "accepted noncanonical ordinal {suffix}"
+            );
+        }
+        assert_eq!(
+            native_gop_ordinal(&format!("gop:{component}:0:1"), &sensor, 0),
+            None
+        );
+        assert_eq!(
+            native_gop_ordinal(
+                &format!("gop:{component}:{}:{}", u64::MAX, u64::MAX),
+                &sensor,
+                u64::MAX
+            ),
+            Some(u64::MAX)
+        );
+        let long_sensor = SensorId::parse(format!("sensor:{}", "x".repeat(80)))?;
+        let legacy = long_sensor
+            .as_str()
+            .chars()
+            .take(48)
+            .collect::<String>()
+            .replace(':', "_");
+        assert_eq!(
+            native_gop_ordinal(&format!("gop:{legacy}:1:9"), &long_sensor, 1),
+            Some(9)
+        );
         Ok(())
     }
 }

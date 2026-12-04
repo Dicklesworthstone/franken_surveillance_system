@@ -169,16 +169,12 @@ impl StorageEngine {
         tree: &RegionTree,
     ) -> Result<Option<SnapshotSourceReceipt>, DaemonError> {
         check_authority(cx, tree)?;
-        let prefix = format!(
-            "gop:{}:{}:",
-            sanitize_object_part(frame.sensor_id.as_str()),
-            frame.stream_generation
-        );
-        if !root
-            .root_id
-            .strip_prefix(&prefix)
-            .and_then(|sequence| sequence.parse::<u64>().ok())
-            .is_some_and(|n| n > 0)
+        if fss_reference::retained_source::native::native_gop_ordinal(
+            &root.root_id,
+            &frame.sensor_id,
+            frame.stream_generation,
+        )
+        .is_none()
             || !matches!(root.kind.as_str(), "media-gop-v1" | "media-gop-v2")
             || root.root_digest != projected.import_id
             || root.metadata_digest != Some(metadata_digest)

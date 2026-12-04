@@ -16,6 +16,7 @@ use fss_pack::{
 use fss_projection_store::{
     CanonicalBatchSource, CombinerError, FAMILY_FOOTAGE_IMPORT, FootageImportPayload,
 };
+use fss_reference::retained_source::native::{native_gop_ordinal, native_sensor_component};
 
 use crate::manifest::{CameraAdapterKind, DEFAULT_RING_MAX_BYTES};
 use crate::ring::RingMetered;
@@ -258,7 +259,7 @@ impl StorageEngine {
         let chunk_seq = self.alloc_chunk_seq();
         let root_id = format!(
             "gop:{}:{}:{chunk_seq}",
-            sanitize_object_part(sensor_id.as_str()),
+            native_sensor_component(&sensor_id),
             first.stream_generation
         );
         let object_id = ObjectId::parse(format!("obj:footage:{root_id}"))?;
@@ -548,14 +549,7 @@ pub(super) fn recover_unpublished_gops(
             .and_then(|raw| raw.parse::<u64>().ok())
             .filter(|generation| *generation != 0)
             .ok_or_else(invalid)?;
-        let expected_prefix = format!(
-            "gop:{}:{generation}:",
-            sanitize_object_part(import.sensor_id.as_str())
-        );
-        if !root_id
-            .strip_prefix(&expected_prefix)
-            .and_then(|raw| raw.parse::<u64>().ok())
-            .is_some_and(|sequence| sequence != 0)
+        if native_gop_ordinal(&root_id, &import.sensor_id, generation).is_none()
             || !import.completed
             || import.import_id != import.manifest_digest
             || import.capture_interval != revision.validity

@@ -174,6 +174,169 @@ fn wire_synthetic_drivers(manifest: &SiteManifest) -> (DriverMap, ControlMap) {
 }
 
 #[test]
+fn colliding_camera_names_record_independently_and_reopen_without_losing_sources() -> TestResult {
+    use fss_projection_store::FootageQueryFilter;
+    use fss_reference::retained_source::native::native_sensor_component;
+    use std::collections::BTreeSet;
+
+    let dir = TempDirGuard::new("source-id")?;
+    let shared_prefix = "long-camera-name-".repeat(6);
+    let names = [
+        "sensor:front:door".to_owned(),
+        "sensor:front_door".to_owned(),
+        "sensor:garage".to_owned(),
+        "sensor_garage".to_owned(),
+        format!("sensor:{shared_prefix}a"),
+        format!("sensor:{shared_prefix}b"),
+    ];
+    let cameras = names
+        .iter()
+        .map(|name| {
+            format!(
+                r#"{{
+        "sensor_id":"{name}","adapter":"synthetic","endpoint":"synthetic://camera",
+        "zone_id":"yard","dimensions":[32,32],"failure_domains":["power:camera"],
+        "reconnect_min_ms":200,"reconnect_max_ms":2000,"stall_timeout_ms":5000,
+        "ring_max_frames":64,"ring_max_bytes":32768,"gop_frames":4
+    }}"#
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let manifest = SiteManifest::parse_json(&format!(
+        r#"{{
+        "schema":"fss.site_manifest.v1","site_id":"site-source-identities",
+        "deployment_root":"{}","ring_cap_bytes":67108864,"pack_target_bytes":65536,
+        "scrub_budget_bytes_per_tick":1048576,"cameras":[{cameras}]
+    }}"#,
+        dir.path().display()
+    ))?;
+    let (drivers, controls) = wire_synthetic_drivers(&manifest);
+    let t0 = 1_700_000_000_000_000_000_i128;
+    let mut cfg = DaemonStartConfig::new(manifest.clone());
+    cfg.custom_drivers = drivers;
+    cfg.started_at_ns = t0;
+    cfg.enable_ipc = false;
+    let mut supervisor = DaemonSupervisor::start(cfg)?;
+    for tick in 1..=8 {
+        supervisor.step_tick(t0 + tick * 100_000_000)?;
+    }
+
+    let snap = supervisor.storage().projection().snapshot_latest();
+    let recorded = snap.query_footage(&FootageQueryFilter::default(), 512);
+    assert!(!recorded.has_more);
+    let recorded_sensors: BTreeSet<_> = recorded
+        .entries
+        .iter()
+        .map(|i| i.sensor_id.clone())
+        .collect();
+    let recorded_streams: BTreeSet<_> = recorded
+        .entries
+        .iter()
+        .map(|i| i.stream_id.clone())
+        .collect();
+    assert_eq!(recorded_sensors.len(), names.len());
+    assert_eq!(recorded_streams.len(), names.len());
+    let roots = supervisor
+        .storage()
+        .pack_store()
+        .list_live_roots(None, 512)?;
+    assert!(!roots.has_more);
+    for camera in &manifest.cameras {
+        let view = supervisor
+            .camera_views()
+            .remove(&camera.sensor_id)
+            .ok_or("missing source view")?;
+        assert_eq!(view.state, SensorState::Streaming);
+        assert_eq!(view.active_sessions, 1);
+        assert!(view.frames_ingested >= 8);
+        assert!(snap.get_coverage(&camera.sensor_id, "yard").is_some());
+        assert!(snap.get_sensor_liveness(&camera.sensor_id).is_some());
+        let root_prefix = format!(
+            "gop:{}:{}:",
+            native_sensor_component(&camera.sensor_id),
+            view.stream_generation
+        );
+        assert!(
+            roots
+                .entries
+                .iter()
+                .any(|root| root.record.root_id.starts_with(&root_prefix)),
+            "source has no independent retained root"
+        );
+    }
+
+    // The old colon/underscore alias must neither stop nor rewrite its live sibling.
+    let failed = SensorId::parse(&names[0])?;
+    let sibling = SensorId::parse(&names[1])?;
+    let sibling_coverage = snap
+        .get_coverage(&sibling, "yard")
+        .ok_or("missing sibling coverage")?
+        .clone();
+    controls
+        .get(&names[0])
+        .ok_or("missing source control")?
+        .kill_camera(SensorDisconnectReason::NetworkDrop);
+    supervisor.step_tick(t0 + 900_000_000)?;
+    let after_drop = supervisor.storage().projection().snapshot_latest();
+    assert_eq!(
+        after_drop
+            .get_coverage(&failed, "yard")
+            .ok_or("missing gap")?
+            .status,
+        CoverageStatus::NotObservable
+    );
+    assert_eq!(
+        after_drop
+            .get_coverage(&sibling, "yard")
+            .ok_or("missing sibling coverage")?
+            .status,
+        sibling_coverage.status
+    );
+    assert_eq!(
+        supervisor
+            .camera_views()
+            .get(&sibling)
+            .ok_or("missing sibling view")?
+            .state,
+        SensorState::Streaming
+    );
+    let shutdown = supervisor.shutdown_graceful()?;
+    assert_eq!(shutdown.region_proof.active_tasks, 0);
+    assert_eq!(shutdown.region_proof.leaked_obligations, 0);
+    drop(supervisor);
+
+    let mut cfg = DaemonStartConfig::new(manifest.clone());
+    cfg.started_at_ns = t0 + 2_000_000_000;
+    cfg.enable_ipc = false;
+    let mut reopened = DaemonSupervisor::start(cfg)?;
+    let recovered = reopened.storage().projection().snapshot_latest();
+    for import in &recorded.entries {
+        let retained = recovered
+            .get_footage_import(&import.import_id)
+            .ok_or("lost source import after reopen")?;
+        assert_eq!(retained.sensor_id, import.sensor_id);
+        assert_eq!(retained.stream_id, import.stream_id);
+    }
+    for view in reopened.camera_views().values() {
+        assert!(view.stream_generation > 1);
+    }
+    for tick in 1..=4 {
+        reopened.step_tick(t0 + 2_000_000_000 + tick * 100_000_000)?;
+    }
+    let next = reopened
+        .storage()
+        .projection()
+        .snapshot_latest()
+        .query_footage(&FootageQueryFilter::default(), 512);
+    assert!(next.entries.len() > recorded.entries.len());
+    let shutdown = reopened.shutdown_graceful()?;
+    assert_eq!(shutdown.region_proof.active_tasks, 0);
+    assert_eq!(shutdown.region_proof.leaked_obligations, 0);
+    Ok(())
+}
+
+#[test]
 fn multi_camera_supervision_corroboration_shared_domain_and_sub_500ms_ipc() -> TestResult {
     let dir = TempDirGuard::new("multi-cam")?;
     let manifest = SiteManifest::parse_json(&three_camera_manifest_json(
@@ -790,8 +953,10 @@ fn graceful_ipc_stop_executes_request_drain_finalize_and_verifies_ledger() -> Te
                 request_id,
                 camera_id: camera.to_owned(),
             })?;
-            assert!(matches!(health, IpcResponse::Refused { error_id, retryable: false, .. }
-                if error_id.as_str() == fss_ipc::ERR_IPC_CAPABILITY_DENIED_001));
+            assert!(
+                matches!(health, IpcResponse::Refused { error_id, retryable: false, .. }
+                if error_id.as_str() == fss_ipc::ERR_IPC_CAPABILITY_DENIED_001)
+            );
             let request_id = client.next_request_id();
             let response = client.request(&IpcRequest::QueryRetentionForecast {
                 request_id,
@@ -826,10 +991,13 @@ fn graceful_ipc_stop_executes_request_drain_finalize_and_verifies_ledger() -> Te
     );
     let request_id = bad_client.next_request_id();
     let unknown_health = bad_client.request(&IpcRequest::QueryCameraHealth {
-        request_id, camera_id: "sensor:unknown".to_owned(),
+        request_id,
+        camera_id: "sensor:unknown".to_owned(),
     })?;
-    assert!(matches!(unknown_health, IpcResponse::Refused { error_id, .. }
-        if error_id.as_str() == fss_daemon::ERR_DAEMON_UNKNOWN_CAMERA_001));
+    assert!(
+        matches!(unknown_health, IpcResponse::Refused { error_id, .. }
+        if error_id.as_str() == fss_daemon::ERR_DAEMON_UNKNOWN_CAMERA_001)
+    );
     let bad_req = bad_client.next_request_id();
     let bad_resp = bad_client.submit_bounded_control(
         bad_req,

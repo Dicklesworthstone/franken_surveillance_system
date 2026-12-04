@@ -305,26 +305,11 @@ fn native_ordinal(import: &FootageImportPayload, object: &ObjectId) -> Option<u6
     if generation_text != generation.to_string() {
         return None;
     }
-    let sensor_part: String = import
-        .sensor_id
-        .as_str()
-        .chars()
-        .take(48)
-        .map(|ch| {
-            if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.') {
-                ch
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let prefix = format!("obj:footage:gop:{sensor_part}:{generation}:");
-    let ordinal_text = object.as_str().strip_prefix(&prefix)?;
-    let ordinal = ordinal_text
-        .parse::<u64>()
-        .ok()
-        .filter(|value| *value > 0)?;
-    (ordinal_text == ordinal.to_string()).then_some(ordinal)
+    super::native_gop_ordinal(
+        object.as_str().strip_prefix("obj:footage:")?,
+        &import.sensor_id,
+        generation,
+    )
 }
 
 fn admissible_native_declaration(declaration: &ImportDeclaration) -> bool {

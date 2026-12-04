@@ -153,11 +153,12 @@ impl<'a> ClosureScan<'a> {
             .and_then(|value| value.parse::<u64>().ok())
             .filter(|generation| *generation > 0)
             .ok_or_else(missing_chain)?;
-        let expected_group = format!(
-            "gop:{}:{generation}",
-            sanitize_object_part(import.sensor_id.as_str())
-        );
-        if root_order(id)?.0 != expected_group
+        if fss_reference::retained_source::native::native_gop_ordinal(
+            id,
+            &import.sensor_id,
+            generation,
+        )
+        .is_none()
             || !import.completed
             || import.import_id != record.root_digest
             || import.manifest_digest != record.root_digest
@@ -324,38 +325,47 @@ impl<'a> ClosureScan<'a> {
             let Some(frame) = buffer.first_frame() else {
                 continue;
             };
-            let group = format!(
-                "gop:{}:{}",
-                sanitize_object_part(sensor.as_str()),
-                frame.stream_generation
-            );
-            if !affected_groups.contains(&group)
-                || storage.gop_adapters.get(sensor) == Some(&CameraAdapterKind::Synthetic)
+            if storage.gop_adapters.get(sensor) == Some(&CameraAdapterKind::Synthetic)
                 || independent_access_unit(frame.codec, &frame.encoded_payload)
             {
                 continue;
             }
-            let Some(roots) = self.groups.get(&group) else {
-                continue;
-            };
-            let id = roots
-                .last_key_value()
-                .map(|(_, id)| id.clone())
-                .ok_or_else(missing_chain)?;
-            let previous = self.read(storage, &id)?;
-            let adapter = storage.gop_adapters.get(sensor).ok_or_else(missing_chain)?;
-            if previous.adapter != format!("adapter:{}", adapter.as_str())
-                || frame.discontinuity_before
-                || previous.sensor != sensor.as_str()
-                || previous.stream != frame.stream_id.as_str()
-                || previous.codec != frame.codec
-                || previous.generation != frame.stream_generation
-                || previous.last.checked_add(1) != Some(frame.sequence)
-                || ContentDigest::sha256(&frame.encoded_payload) != frame.source_digest
-            {
-                return Err(missing_chain());
+            // Current drivers bind the complete sensor identity in the stream ID.
+            // Only a historical/custom stream may need the old group spelling: a
+            // current source must not pin a different sensor's historical alias.
+            let current = fss_reference::retained_source::native::native_sensor_component(sensor);
+            let current_stream = format!("stream:{current}:g{}", frame.stream_generation);
+            let mut parts = BTreeSet::from([current]);
+            if frame.stream_id.as_str() != current_stream {
+                parts.insert(sanitize_object_part(sensor.as_str()));
             }
-            self.collect(storage, &id, &mut closure)?;
+            let groups: BTreeSet<_> = parts
+                .into_iter()
+                .map(|part| format!("gop:{part}:{}", frame.stream_generation))
+                .collect();
+            for group in groups.intersection(&affected_groups) {
+                let Some(roots) = self.groups.get(group) else {
+                    continue;
+                };
+                let id = roots
+                    .last_key_value()
+                    .map(|(_, id)| id.clone())
+                    .ok_or_else(missing_chain)?;
+                let previous = self.read(storage, &id)?;
+                let adapter = storage.gop_adapters.get(sensor).ok_or_else(missing_chain)?;
+                if previous.adapter != format!("adapter:{}", adapter.as_str())
+                    || frame.discontinuity_before
+                    || previous.sensor != sensor.as_str()
+                    || previous.stream != frame.stream_id.as_str()
+                    || previous.codec != frame.codec
+                    || previous.generation != frame.stream_generation
+                    || previous.last.checked_add(1) != Some(frame.sequence)
+                    || ContentDigest::sha256(&frame.encoded_payload) != frame.source_digest
+                {
+                    return Err(missing_chain());
+                }
+                self.collect(storage, &id, &mut closure)?;
+            }
         }
         Ok(closure.intersection(removing).cloned().collect())
     }

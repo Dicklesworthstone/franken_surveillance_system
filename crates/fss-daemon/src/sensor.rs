@@ -273,22 +273,6 @@ pub fn draw_rect_luma(buf: &mut [u8], dims: [u32; 2], rect: ImageRect, val: u8) 
     }
 }
 
-pub(crate) fn sanitize_stream_segment(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len().min(32));
-    for ch in raw.chars().take(32) {
-        if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.') {
-            out.push(ch);
-        } else {
-            out.push('_');
-        }
-    }
-    if out.is_empty() {
-        "cam".to_owned()
-    } else {
-        out
-    }
-}
-
 pub(crate) fn unreachable_stream_id() -> StreamId {
     loop {
         if let Ok(id) = StreamId::parse("stream:default") {

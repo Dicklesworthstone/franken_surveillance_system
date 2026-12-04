@@ -20,6 +20,7 @@ use fss_core::{
     RegionId, RegionKind, RegionTree, RootAuthoritySpec, RuntimeGrant, SensorId, TaskId,
     TaskOutcome, TimestampNs,
 };
+use fss_reference::retained_source::native::native_sensor_component;
 use fss_runtime::authority::AuthorityCx;
 use fss_runtime::obligation::{ObligationTerminal, new_obligation, tree_report};
 
@@ -305,7 +306,7 @@ impl DaemonRegionTree {
         generation: u64,
         now: TimestampNs,
     ) -> Result<RegionId, DaemonError> {
-        let sanitized = sanitize_id_part(sensor_id.as_str());
+        let sanitized = native_sensor_component(sensor_id);
         if let Some(existing) = self.sensors.get_mut(sensor_id) {
             // Reusing active sensor region after hitting historical MAX_SENSOR_REGIONS ceiling.
             if existing.active_task_id.is_none() {
@@ -824,19 +825,16 @@ fn control_plane_capabilities() -> Vec<String> {
 }
 
 fn sanitize_id_part(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len().min(48));
-    for ch in raw.chars().take(48) {
-        if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.') {
-            out.push(ch);
-        } else {
-            out.push('_');
-        }
+    if !raw.is_empty()
+        && raw.len() <= 48
+        && raw
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+    {
+        return raw.to_owned();
     }
-    if out.is_empty() {
-        "site".to_owned()
-    } else {
-        out
-    }
+    let digest = ContentDigest::sha256(raw.as_bytes()).to_text();
+    format!("exact:{}", &digest["sha256:".len()..])
 }
 
 #[cfg(test)]

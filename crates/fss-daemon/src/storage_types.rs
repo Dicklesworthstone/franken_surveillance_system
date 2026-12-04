@@ -520,3 +520,69 @@ pub(crate) fn sanitize_object_part(raw: &str) -> String {
         out
     }
 }
+
+/// Preserve unambiguous historical coverage names; otherwise bind the full ordered
+/// pair once. Hashing components independently would exceed the stable-ID ceiling
+/// for two long names, while joining raw strings could alias colon-separated pairs.
+pub(crate) fn coverage_object_id(
+    sensor: &fss_core::SensorId,
+    zone: &str,
+) -> Result<ObjectId, fss_core::ContractError> {
+    let sensor_part = fss_reference::retained_source::native::native_sensor_component(sensor);
+    if !sensor_part.contains(':')
+        && !zone.is_empty()
+        && zone.len() <= 48
+        && zone
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+    {
+        return ObjectId::parse(format!("obj:coverage:{sensor_part}:{zone}"));
+    }
+    let mut identity = CanonicalEncoder::new();
+    identity.text(sensor.as_str());
+    identity.text(zone);
+    let digest = ContentDigest::sha256(&identity.finish()).to_text();
+    ObjectId::parse(format!("obj:coverage:exact:{}", &digest["sha256:".len()..]))
+}
+
+#[cfg(test)]
+mod source_identity_tests {
+    use std::collections::BTreeSet;
+
+    use super::coverage_object_id;
+    use fss_core::{ContractError, SensorId};
+
+    #[test]
+    fn coverage_identity_binds_the_complete_sensor_zone_pair_with_bounded_ids()
+    -> Result<(), ContractError> {
+        let ordinary = SensorId::parse("sensor:front-door")?;
+        assert_eq!(
+            coverage_object_id(&ordinary, "yard")?.as_str(),
+            "obj:coverage:sensor_front-door:yard"
+        );
+        let long = "x".repeat(110);
+        let pairs = [
+            ("sensor:a".to_owned(), "b:c".to_owned()),
+            ("sensor:a:b".to_owned(), "c".to_owned()),
+            ("sensor:a".to_owned(), "b_c".to_owned()),
+            ("sensor:a".to_owned(), "b/c".to_owned()),
+            ("sensor:a".to_owned(), "b c".to_owned()),
+            ("sensor:a".to_owned(), "".to_owned()),
+            ("sensor_a".to_owned(), "b:c".to_owned()),
+            (format!("sensor:{long}a"), format!("zone:{long}a")),
+            (format!("sensor:{long}b"), format!("zone:{long}a")),
+            (format!("sensor:{long}a"), format!("zone:{long}b")),
+        ];
+        let mut identities = BTreeSet::new();
+        for (raw_sensor, zone) in pairs {
+            let sensor = SensorId::parse(raw_sensor)?;
+            let id = coverage_object_id(&sensor, &zone)?;
+            assert!(
+                identities.insert(id.as_str().to_owned()),
+                "aliased coverage pair"
+            );
+            assert!(id.as_str().len() <= 128);
+        }
+        Ok(())
+    }
+}

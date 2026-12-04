@@ -24,6 +24,7 @@ use fss_packet::StreamKey;
 use fss_packet::avc::AvcReceiveLimits;
 use fss_reference::ingest::model_pool::FramePixelInput;
 use fss_reference::ingest::recorded_decode::video_rgb::i420_to_rgb;
+use fss_reference::retained_source::native::native_sensor_component;
 use fss_reference::rtsp::authentication::{DigestCredentials, DigestPolicy};
 use fss_reference::rtsp::avc_client::authenticated::DigestAvcPoll;
 use fss_reference::rtsp::avc_client::{AvcClientError, AvcClientPoll};
@@ -36,9 +37,7 @@ use fss_reference::rtsp::tcp::{
 use fss_vault::{SecretBytes, SecretId};
 
 use crate::manifest::{CameraAdapterKind, CameraManifestEntry};
-use crate::sensor::{
-    CameraFrame, SensorDisconnectReason, SensorDriver, SensorDriverEvent, sanitize_stream_segment,
-};
+use crate::sensor::{CameraFrame, SensorDisconnectReason, SensorDriver, SensorDriverEvent};
 
 mod avc_decode;
 use avc_decode::{AvcSourceDecoder, collect_avc_media};
@@ -668,7 +667,7 @@ impl SensorDriver for NetworkAdapterDriver {
         }
         let stream_name = format!(
             "stream:{}:g{generation}",
-            sanitize_stream_segment(self.sensor_id.as_str())
+            native_sensor_component(&self.sensor_id)
         );
         let stream_id = StreamId::parse(stream_name).map_err(|_| {
             SensorDisconnectReason::DriverError(

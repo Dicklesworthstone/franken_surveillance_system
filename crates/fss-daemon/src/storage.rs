@@ -39,11 +39,11 @@ use fss_pack::{
     RetentionPlanOutcome, RetentionRingConfig, ScrubBudget, SensorRetentionPolicy, plan_retention,
 };
 use fss_projection_store::{
-    CanonicalBatchSource, CommitCombiner, CommitCombinerConfig, CommitProposal, CoverageStatus, CoverageWitnessPayload,
-    DoctorScrubReceipt, EventRevisionPayload, FAMILY_COVERAGE_WITNESS, FAMILY_EVENT_REVISION,
-    FAMILY_SENSOR_LIVENESS, LedgerPackProjectionSink, MvccProjectionStore, OwnedPackObject,
-    PackStorePayloadResolver, ProjectionRecordPayload, ProjectionStore, SensorLivenessPayload,
-    SensorLivenessStatus,
+    CanonicalBatchSource, CommitCombiner, CommitCombinerConfig, CommitProposal, CoverageStatus,
+    CoverageWitnessPayload, DoctorScrubReceipt, EventRevisionPayload, FAMILY_COVERAGE_WITNESS,
+    FAMILY_EVENT_REVISION, FAMILY_SENSOR_LIVENESS, LedgerPackProjectionSink, MvccProjectionStore,
+    OwnedPackObject, PackStorePayloadResolver, ProjectionRecordPayload, ProjectionStore,
+    SensorLivenessPayload, SensorLivenessStatus,
 };
 use fss_reference::agent_orient::projection_bridge::PROJECTION_SUBDIR;
 use fss_reference::deletion::{
@@ -722,11 +722,8 @@ impl StorageEngine {
         .encode_bytes()?;
         let live_digest = ContentDigest::sha256(&live_bytes);
 
-        let (s_part, z_part) = (
-            sanitize_object_part(sensor_id.as_str()),
-            sanitize_object_part(zone_id),
-        );
-        let cov_obj = ObjectId::parse(format!("obj:coverage:{s_part}:{z_part}"))?;
+        let s_part = fss_reference::retained_source::native::native_sensor_component(sensor_id);
+        let cov_obj = crate::storage_types::coverage_object_id(sensor_id, zone_id)?;
         let live_obj = ObjectId::parse(format!("obj:liveness:{s_part}"))?;
         let (cov_prior, cov_new) = self.next_object_generation(&cov_obj)?;
         let (live_prior, live_new) = self.next_object_generation(&live_obj)?;
@@ -855,13 +852,15 @@ impl StorageEngine {
         }
         event.validate()?;
         if bindings.is_none()
-            && event.evidence.iter().any(|edge| {
-                edge.failure_domain == "live-corroborate:explanation"
-            })
+            && event
+                .evidence
+                .iter()
+                .any(|edge| edge.failure_domain == "live-corroborate:explanation")
         {
             return Err(fss_projection_store::CombinerError::InvalidProposal(
                 "native live explanations require the checked perception publication owner",
-            ).into());
+            )
+            .into());
         }
         // Pack keys hash the stored bytes. Preserve the domain-separated revision identity
         // already used by ledger witnesses and supersession links.

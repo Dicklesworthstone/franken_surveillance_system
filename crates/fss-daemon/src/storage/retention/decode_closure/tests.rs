@@ -854,9 +854,8 @@ fn interleaved_sanitized_sensor_stream_codec_or_adapter_cannot_hide_a_dependency
     for different in ["sensor", "stream", "codec", "adapter"] {
         let dir = TestDirectory::new()?;
         let mut config = manifest()?;
-        // This fixture exercises retained storage identity, not live sensor admission.
-        // Keep the valid daemon ledger owner: spawning both sanitized actor names would
-        // refuse before the historical source collision reaches storage's decode checks.
+        // Keep one ledger owner while exercising source identity independently from
+        // the live camera drivers. New source names distinguish historical aliases.
         let regions =
             DaemonRegionTree::initialize(&config, "principal:decode-retention", TimestampNs(0))?;
         if different == "sensor" {
@@ -936,11 +935,15 @@ fn interleaved_sanitized_sensor_stream_codec_or_adapter_cannot_hide_a_dependency
             storage.candidate_roots[&foreign].media_digest,
             original_digest
         );
-        assert_eq!(
-            root_order(&original)?.0,
-            root_order(&foreign)?.0,
-            "distinct exact sources must share the sanitized group under test"
-        );
+        if different == "sensor" {
+            assert_ne!(root_order(&original)?.0, root_order(&foreign)?.0);
+        } else {
+            assert_eq!(
+                root_order(&original)?.0,
+                root_order(&foreign)?.0,
+                "one source name cannot hide an incompatible stream, codec or adapter"
+            );
+        }
         ingest(
             &mut storage,
             &regions,

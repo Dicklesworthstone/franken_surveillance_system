@@ -15,7 +15,7 @@ use fss_reference::ingest::osd_mask::ImageRect;
 use crate::manifest::{CameraAdapterKind, CameraManifestEntry};
 use crate::sensor::{
     CameraFrame, SensorDisconnectReason, SensorDriver, SensorDriverEvent, SyntheticDetectionHint,
-    draw_rect_luma, sanitize_stream_segment, unreachable_stream_id,
+    draw_rect_luma, unreachable_stream_id,
 };
 
 /// Scripted action queued into a [`SyntheticCameraControl`] for deterministic fault/motion tests.
@@ -318,7 +318,7 @@ impl SensorDriver for SyntheticCameraDriver {
         let source_digest = ContentDigest::sha256(&encoded_payload);
         let stream_name = format!(
             "stream:{}:g{}",
-            sanitize_stream_segment(self.sensor_id.as_str()),
+            fss_reference::retained_source::native::native_sensor_component(&self.sensor_id),
             self.generation
         );
         let stream_id = StreamId::parse(stream_name).unwrap_or_else(|_| unreachable_stream_id());
