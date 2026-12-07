@@ -9,7 +9,7 @@ cd "$root"
 mode="${1:?mode required: gzip-toolchain | gzip-source-only | xz-toolchain}"
 out="${2:?output directory required}"
 channel="$(sed -n 's/^channel[[:space:]]*=[[:space:]]*"\(.*\)"/\1/p' "$root/rust-toolchain.toml")"
-channel="${channel:-nightly-2026-08-31}"
+channel="${channel:-nightly-2026-12-07}"
 
 mkdir -p "$out"
 

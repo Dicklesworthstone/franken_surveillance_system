@@ -18,10 +18,10 @@ policy = "candidate nightlies are promoted only by local full qualification; rel
 components = ["rustfmt", "clippy", "rust-src"]
 # The accepted pin, single-sourced: rust-toolchain.toml must name this channel and `rustc -Vv` under it
 # must report exactly this release, commit hash and commit date (DEPENDENCY_CONSTITUTION 2.1, DEP-CLASS-F0).
-channel = "nightly-2026-08-31"
-rustc_release = "1.100.0-nightly"
-rustc_commit_hash = "90850177249efe0321573c569aec5d12b257f8d6"
-rustc_commit_date = "2026-08-30"
+channel = "nightly-2026-12-07"
+rustc_release = "1.102.0-nightly"
+rustc_commit_hash = "d25cb07212941b71917f49611ea55e2472ac2f40"
+rustc_commit_date = "2026-12-06"
 
 # Host triples accepted for qualification, each mapped to its native_release platform scope in
 # architecture/release_qualification.json.

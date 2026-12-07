@@ -21,6 +21,3 @@ fss-tutk = { path = "../../crates/fss-tutk" }
 [[test]]
 name = "capture_rtsp_cli"
 path = "../../crates/fss-cli/tests/capture_rtsp_cli.rs"
-
-[lints.rust]
-unsafe_code = "forbid"

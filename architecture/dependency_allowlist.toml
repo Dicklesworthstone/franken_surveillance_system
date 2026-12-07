@@ -130,6 +130,7 @@ crates = [
   "parking_lot_core",
   "pin-project-lite",
   "poly1305",
+  "portable-atomic",
   "ppv-lite86",
   "proc-macro2",
   "quote",
@@ -236,7 +237,7 @@ crates = [
   "wasm-bindgen-futures",
 ]
 # Audited offline build scripts, proc macros, and wasm32-only link metadata inside the pinned
-# asupersync = "=0.5.0" / DEP-FUND-001 closure (ADR-0015). Workspace members and all un-audited
+# asupersync = "=0.7.0" / DEP-FUND-001 closure (ADR-0015). Workspace members and all un-audited
 # external crates remain unconditionally refused.
 audited_custom_build = [
   "anyhow",
@@ -254,6 +255,7 @@ audited_custom_build = [
   "num-traits",
   "objc2",
   "parking_lot_core",
+  "portable-atomic",
   "proc-macro2",
   "quote",
   "rustix",
@@ -291,9 +293,10 @@ audited_target_cfg_links = [
 ]
 
 [asupersync_closure.audited_offline_build_scripts]
-# Exact SHA-256 pins of external build.rs scripts inside the asupersync 0.5.0 closure audited to
-# perform zero network I/O (local git rev-parse/status or error-message string only; ADR-0015).
-"asupersync@0.5.0" = "sha256:ccf2803574e3d76eb8dc2a99641e6e000e3c8c8bde4429c4461fa7bea29a8697"
+# Exact SHA-256 pins of external build.rs scripts inside the asupersync 0.7.0 closure audited to
+# perform zero network I/O (local rustc try_trait probe, local git rev-parse/status, or env/cfg
+# probes only; ADR-0015).
+"asupersync@0.7.0" = "sha256:4bb91fb3fcc0c483cc733ecd1e5696ca71ee1a13f22f33508520532a1cfc26a9"
 "rustversion@1.0.23" = "sha256:4438b108d5b198ca43ef0a78509da89861020674abd05166addd1c3058afbfa6"
 "wasm-bindgen-shared@0.2.128" = "sha256:2ad2b0d08ef35c6a9013b5488bdf568630f0fc517d10b47f3851ad5c6ef10da4"
 

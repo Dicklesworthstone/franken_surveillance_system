@@ -40,7 +40,7 @@ jobs:
       - name: Execute repository-owned Rust lane
         run: bash scripts/qualify.sh --lane rust --receipt-dir "${{ runner.temp }}/qualification-receipt"
       - name: Run native capture, timers, custody, approval and campaign unit tests
-        run: cargo +nightly-2026-08-31 test --locked --offline -p fss-cli --bin fss-capture-rtsp
+        run: cargo +nightly-2026-12-07 test --locked --offline -p fss-cli --bin fss-capture-rtsp
       - name: Run RTSP operator integration regressions
         if: success() || failure()
         run: bash scripts/check_rtsp_capture_regressions.sh

@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
-readonly toolchain=nightly-2026-08-31
+readonly toolchain=nightly-2026-12-07
 cargo +"$toolchain" test --locked --offline --no-fail-fast -p fss-core \
   --test acquisition_lifecycle_contract \
   --test acquisition_recovery_contract \

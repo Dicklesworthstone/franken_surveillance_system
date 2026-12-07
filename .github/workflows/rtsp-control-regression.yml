@@ -54,19 +54,19 @@ jobs:
         run: bash scripts/qualify.sh --lane rust --receipt-dir "${{ runner.temp }}/qualification-receipt"
       - name: Bounded replay protocol and retained original-custody receipts
         if: success() || failure()
-        run: cargo +nightly-2026-08-31 test --no-fail-fast --locked --offline -p fss-reference --test rtsp_replay_contract --test recording_replay_contract
+        run: cargo +nightly-2026-12-07 test --no-fail-fast --locked --offline -p fss-reference --test rtsp_replay_contract --test recording_replay_contract
       - name: Cold replay receipts and existing archive operator behavior
         if: success() || failure()
-        run: cargo +nightly-2026-08-31 test --no-fail-fast --locked --offline -p fss-cli --test archive_replay_process --test archive_operator_process
+        run: cargo +nightly-2026-12-07 test --no-fail-fast --locked --offline -p fss-cli --test archive_replay_process --test archive_operator_process
       - name: Explicit keepalive signatures, approval boundaries and native AVC/HEVC capture
         if: success() || failure()
         run: bash scripts/qualify_rtsp_keepalive.sh
       - name: Automatic sequencing, native negotiation and reconnect boundaries
         if: success() || failure()
-        run: cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --lib rtsp::live_avc::automatic
+        run: cargo +nightly-2026-12-07 test --locked --offline -p fss-reference --lib rtsp::live_avc::automatic
       - name: Real loopback coalescing, partial input, revocation and protected archives
         if: success() || failure()
-        run: cargo +nightly-2026-08-31 test --no-fail-fast --locked --offline -p fss-reference --test automatic_control_backpressure --test automatic_archive_control_backpressure
+        run: cargo +nightly-2026-12-07 test --no-fail-fast --locked --offline -p fss-reference --test automatic_control_backpressure --test automatic_archive_control_backpressure
       - name: Existing protected archives and exact payload selection
         if: success() || failure()
-        run: cargo +nightly-2026-08-31 test --no-fail-fast --locked --offline -p fss-reference --test automatic_live_archive_contract --test rtsp_payload_selection_streaming
+        run: cargo +nightly-2026-12-07 test --no-fail-fast --locked --offline -p fss-reference --test automatic_live_archive_contract --test rtsp_payload_selection_streaming

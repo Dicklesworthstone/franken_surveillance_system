@@ -14,7 +14,7 @@ workspace = true
 [dependencies]
 fss-core = { path = "../fss-core" }
 fss-runtime = { path = "../fss-runtime" }
-asupersync = { version = "=0.5.0", default-features = false }
+asupersync = { version = "=0.7.0", default-features = false }
 
 [dev-dependencies]
 fss-core = { path = "../fss-core", features = ["test-support"] }

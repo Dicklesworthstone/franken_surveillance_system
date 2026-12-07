@@ -77,7 +77,7 @@ jobs:
         run: bash scripts/check_recording_lifecycle.sh review-expiry
       - name: Verify owned runtime and recoverable effect transitions
         if: success() || failure()
-        run: cargo +nightly-2026-08-31 test --no-fail-fast --locked --offline -p fss-runtime --all-targets --all-features
+        run: cargo +nightly-2026-12-07 test --no-fail-fast --locked --offline -p fss-runtime --all-targets --all-features
       - name: Verify retained screened review lifecycle and private delivery
         if: success() || failure()
         run: bash scripts/check_reference_rust.sh review
@@ -89,26 +89,26 @@ jobs:
         run: bash scripts/check_reference_rust.sh activity
       - name: Verify event replay admission and approved recovery rehearsal
         if: success() || failure()
-        run: cargo +nightly-2026-08-31 test --no-fail-fast --locked --offline -p fss-cli --bin fss-event --bin fss-replay-dwell --test agent_rehearsal_contract
+        run: cargo +nightly-2026-12-07 test --no-fail-fast --locked --offline -p fss-cli --bin fss-event --bin fss-replay-dwell --test agent_rehearsal_contract
       - name: Verify owned multipart upload and durable restart recovery
         if: success() || failure()
-        run: cargo +nightly-2026-08-31 test --no-fail-fast --locked --offline -p fss-object --test multipart_family --test uploader_family --test durable_upload_contract --test recovered_upload_authority --test upload_journal_namespace
+        run: cargo +nightly-2026-12-07 test --no-fail-fast --locked --offline -p fss-object --test multipart_family --test uploader_family --test durable_upload_contract --test recovered_upload_authority --test upload_journal_namespace
       - name: Verify read-only upload inspection in a fresh process
         if: success() || failure()
-        run: cargo +nightly-2026-08-31 test --locked --offline -p fss-cli --test archive_upload_journal_cli
+        run: cargo +nightly-2026-12-07 test --locked --offline -p fss-cli --test archive_upload_journal_cli
       - name: Verify original and reviewed event footage export and offline custody
         if: success() || failure()
         run: bash scripts/check_reference_rust.sh export
       - name: Verify deployment status inventory and bounded admission
         run: bash scripts/check_reference_rust.sh status
       - name: Verify exact continuation compatibility
-        run: cargo +nightly-2026-08-31 test --locked --offline -p fss-core --lib continuation::tests
+        run: cargo +nightly-2026-12-07 test --locked --offline -p fss-core --lib continuation::tests
       - name: Verify bounded context expansion bindings
-        run: cargo +nightly-2026-08-31 test --locked --offline -p fss-core --test context_expansion_binding_contract
+        run: cargo +nightly-2026-12-07 test --locked --offline -p fss-core --test context_expansion_binding_contract
       - name: Verify native deployment and agent backup recovery
-        run: cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --test deployment_backup_contract
+        run: cargo +nightly-2026-12-07 test --locked --offline -p fss-reference --test deployment_backup_contract
       - name: Verify backup operator commands and historical inspection
-        run: cargo +nightly-2026-08-31 test --locked --offline -p fss-cli --test deployment_backup_cli
+        run: cargo +nightly-2026-12-07 test --locked --offline -p fss-cli --test deployment_backup_cli
       - name: Verify existing session and restored-effect boundaries
         run: bash scripts/check_reference_rust.sh deployment-session
       - name: Verify exclusive writer lifetimes and recovery
@@ -124,22 +124,22 @@ jobs:
         if: success() || failure()
         run: bash scripts/check_reference_rust.sh dwell
       - name: Verify bounded event queries
-        run: cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --lib agent_query::tests
+        run: cargo +nightly-2026-12-07 test --locked --offline -p fss-reference --lib agent_query::tests
       - name: Verify protected deployment orientation
-        run: cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --lib agent_orient::tests
+        run: cargo +nightly-2026-12-07 test --locked --offline -p fss-reference --lib agent_orient::tests
       - name: Verify bounded follow waits and exact CLI/MCP deltas
         run: bash scripts/check_reference_rust.sh follow
       - name: Verify query CLI, library and MCP parity
         if: success() || failure()
-        run: cargo +nightly-2026-08-31 test --locked --offline -p fss-cli --test query_surface_contract
+        run: cargo +nightly-2026-12-07 test --locked --offline -p fss-cli --test query_surface_contract
       - name: Verify complete RTSP catalog custody and legacy window imports
         if: success() || failure()
-        run: cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --test rtsp_catalog_import_contract --test rtsp_import_contract
+        run: cargo +nightly-2026-12-07 test --locked --offline -p fss-reference --test rtsp_catalog_import_contract --test rtsp_import_contract
       - name: Verify RTSP catalog and window operator commands
         if: success() || failure()
-        run: cargo +nightly-2026-08-31 test --locked --offline -p fss-cli --test rtsp_catalog_import_cli --test rtsp_import_cli --bin fss-import-rtsp
+        run: cargo +nightly-2026-12-07 test --locked --offline -p fss-cli --test rtsp_catalog_import_cli --test rtsp_import_cli --bin fss-import-rtsp
       - name: Compile and execute native reference contracts
-        run: cargo +nightly-2026-08-31 test --locked --offline --workspace --all-targets
+        run: cargo +nightly-2026-12-07 test --locked --offline --workspace --all-targets
       - name: Execute repository-owned Rust qualification lane
         run: bash scripts/qualify.sh --lane rust
       - name: Check bounded follow source formatting
@@ -147,7 +147,7 @@ jobs:
         run: bash scripts/check_reference_rust.sh fmt-follow
       - name: Check formatting of changed reference sources
         if: always()
-        run: rustup run nightly-2026-08-31 rustfmt --check --edition 2024 --config skip_children=true crates/fss-cli/src/bin/fss-backup.rs crates/fss-cli/src/bin/fss-backup/agent_report.rs crates/fss-cli/src/bin/fss-import-rtsp.rs crates/fss-cli/src/bin/fss-import-rtsp/driver.rs crates/fss-cli/src/bin/fss-import-rtsp/plan.rs crates/fss-cli/src/bin/fss-import-rtsp/tests.rs crates/fss-cli/tests/deployment_backup_cli.rs crates/fss-cli/tests/query_surface_contract.rs crates/fss-cli/tests/rtsp_catalog_import_cli.rs crates/fss-core/src/agent_query_plan.rs crates/fss-core/src/continuation.rs crates/fss-reference/examples/fingerprint_lan.rs crates/fss-reference/src/agent_orient.rs crates/fss-reference/src/agent_orient/tests.rs crates/fss-reference/src/agent_query.rs crates/fss-reference/src/agent_query/tests.rs crates/fss-reference/src/agent_session/checkpoint/journal.rs crates/fss-reference/src/agent_session/checkpoint/journal/workspace.rs crates/fss-reference/src/agent_session/workspace.rs crates/fss-reference/src/deployment_backup.rs crates/fss-reference/src/deployment_backup/agent.rs crates/fss-reference/src/deployment_backup/io.rs crates/fss-reference/src/deployment_backup/manifest.rs crates/fss-reference/src/deployment_backup/snapshot.rs crates/fss-reference/src/deployment_backup/transfer.rs crates/fss-reference/src/deployment_session.rs crates/fss-reference/src/ingest/file_adapter.rs crates/fss-reference/src/ingest/retained.rs crates/fss-reference/src/ingest/retained/root_binding.rs crates/fss-reference/src/ingest/rtsp_import.rs crates/fss-reference/src/ingest/rtsp_import/catalog.rs crates/fss-reference/src/ingest/rtsp_import/catalog_provenance.rs crates/fss-reference/src/ingest/rtsp_import/provenance.rs crates/fss-reference/src/ingest/rtsp_import/publication.rs crates/fss-reference/src/rtsp/recording_catalog.rs crates/fss-reference/tests/deployment_backup_contract.rs crates/fss-reference/tests/deployment_backup_contract/agent.rs crates/fss-reference/tests/recording_support/mod.rs crates/fss-reference/tests/rtsp_catalog_import_contract.rs
+        run: rustup run nightly-2026-12-07 rustfmt --check --edition 2024 --config skip_children=true crates/fss-cli/src/bin/fss-backup.rs crates/fss-cli/src/bin/fss-backup/agent_report.rs crates/fss-cli/src/bin/fss-import-rtsp.rs crates/fss-cli/src/bin/fss-import-rtsp/driver.rs crates/fss-cli/src/bin/fss-import-rtsp/plan.rs crates/fss-cli/src/bin/fss-import-rtsp/tests.rs crates/fss-cli/tests/deployment_backup_cli.rs crates/fss-cli/tests/query_surface_contract.rs crates/fss-cli/tests/rtsp_catalog_import_cli.rs crates/fss-core/src/agent_query_plan.rs crates/fss-core/src/continuation.rs crates/fss-reference/examples/fingerprint_lan.rs crates/fss-reference/src/agent_orient.rs crates/fss-reference/src/agent_orient/tests.rs crates/fss-reference/src/agent_query.rs crates/fss-reference/src/agent_query/tests.rs crates/fss-reference/src/agent_session/checkpoint/journal.rs crates/fss-reference/src/agent_session/checkpoint/journal/workspace.rs crates/fss-reference/src/agent_session/workspace.rs crates/fss-reference/src/deployment_backup.rs crates/fss-reference/src/deployment_backup/agent.rs crates/fss-reference/src/deployment_backup/io.rs crates/fss-reference/src/deployment_backup/manifest.rs crates/fss-reference/src/deployment_backup/snapshot.rs crates/fss-reference/src/deployment_backup/transfer.rs crates/fss-reference/src/deployment_session.rs crates/fss-reference/src/ingest/file_adapter.rs crates/fss-reference/src/ingest/retained.rs crates/fss-reference/src/ingest/retained/root_binding.rs crates/fss-reference/src/ingest/rtsp_import.rs crates/fss-reference/src/ingest/rtsp_import/catalog.rs crates/fss-reference/src/ingest/rtsp_import/catalog_provenance.rs crates/fss-reference/src/ingest/rtsp_import/provenance.rs crates/fss-reference/src/ingest/rtsp_import/publication.rs crates/fss-reference/src/rtsp/recording_catalog.rs crates/fss-reference/tests/deployment_backup_contract.rs crates/fss-reference/tests/deployment_backup_contract/agent.rs crates/fss-reference/tests/recording_support/mod.rs crates/fss-reference/tests/rtsp_catalog_import_contract.rs
       - name: Check retained localization source formatting
         if: always()
         run: bash scripts/check_reference_rust.sh fmt-localization

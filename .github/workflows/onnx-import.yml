@@ -56,10 +56,10 @@ jobs:
         if: success() || failure()
         run: bash scripts/qualify.sh --lane rust --receipt-dir "${{ runner.temp }}/qualification-receipt"
       - name: Run complete Model IR contracts including ONNX parser refusals
-        run: cargo +nightly-2026-08-31 test --locked --offline -p fss-model-ir
+        run: cargo +nightly-2026-12-07 test --locked --offline -p fss-model-ir
       - name: Execute converted graphs through the unchanged native kernels
         if: success() || failure()
-        run: cargo +nightly-2026-08-31 test --locked --offline -p fss-reference --test onnx_import_execution
+        run: cargo +nightly-2026-12-07 test --locked --offline -p fss-reference --test onnx_import_execution
       - name: Preserve exact tracked source for reproducible offline debugging
         if: always()
         run: bash scripts/package_native_debug_source.sh gzip-source-only "$RUNNER_TEMP/onnx-source"

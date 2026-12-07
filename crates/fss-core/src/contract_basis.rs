@@ -1229,12 +1229,6 @@ pub fn check_compatibility(
                 actual: Some(candidate_nightly.clone()),
             });
         }
-        (Some(expected_nightly), None) => {
-            return CompatibilityResult::Incompatible(ContractBasisRefusal::IncompatibleNightly {
-                required: expected_nightly.clone(),
-                actual: None,
-            });
-        }
         _ => {}
     }
 

@@ -5,7 +5,7 @@ shopt -s nullglob
 
 cd "$(dirname "$0")/.."
 
-TOOLCHAIN="${FSS_TOOLCHAIN:-+nightly-2026-08-31}"
+TOOLCHAIN="${FSS_TOOLCHAIN:-+nightly-2026-12-07}"
 targets=()
 for source in crates/fss-cli/tests/*rtsp*.rs; do
   targets+=(--test "$(basename "$source" .rs)")

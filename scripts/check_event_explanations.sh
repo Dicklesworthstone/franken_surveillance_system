@@ -6,7 +6,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-TOOLCHAIN="${FSS_TOOLCHAIN:-+nightly-2026-08-31}"
+TOOLCHAIN="${FSS_TOOLCHAIN:-+nightly-2026-12-07}"
 STAGE="${1:-all}"
 
 run_localization_custody() {

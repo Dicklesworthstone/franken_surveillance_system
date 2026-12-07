@@ -6,7 +6,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-TOOLCHAIN_CHANNEL="${FSS_TOOLCHAIN_CHANNEL:-nightly-2026-08-31}"
+TOOLCHAIN_CHANNEL="${FSS_TOOLCHAIN_CHANNEL:-nightly-2026-12-07}"
 TOOLCHAIN="+${TOOLCHAIN_CHANNEL}"
 STAGE="${1:-all}"
 

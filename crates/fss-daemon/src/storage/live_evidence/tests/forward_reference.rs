@@ -4,7 +4,7 @@
 use fss_core::{CanonicalEncode, EvidenceDeltaBatch};
 use fss_ledger::ReceiptProofBudget;
 use fss_object::ObjectManifest;
-use fss_projection_store::{EvidenceHoldPayload, FAMILY_EVIDENCE_HOLD};
+use fss_projection_store::{CanonicalBatchSource, EvidenceHoldPayload, FAMILY_EVIDENCE_HOLD};
 use fss_publication::{
     ROOT_REACHABILITY_FAMILY, ROOT_RETRACTION_FAMILY, SlotName, root_reachability_object_id,
 };

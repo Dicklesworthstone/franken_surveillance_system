@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 //! Owner-pinned retained recording -> native luma -> unactivated camera-pose candidates.
 
+#[path = "localize/native.rs"]
 mod native;
 
 use super::{ParseResult, RunResult, Values, malformed, number, text, value, write_new};
