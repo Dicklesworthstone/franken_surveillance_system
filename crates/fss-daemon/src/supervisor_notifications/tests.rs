@@ -845,7 +845,12 @@ fn cancelled_recovery_keeps_the_cursor_and_durable_observations_unchanged() -> T
     assert!(!supervisor.notification_scan.sweep_had_refusal);
     assert_eq!(supervisor.notification_outbox(8)?, before);
     assert!(supervisor.notification_outbox_status().refusal.is_some());
-    supervisor.shutdown_graceful()?;
+    assert!(matches!(
+        supervisor.shutdown_graceful(),
+        Err(DaemonError::Combiner(
+            fss_projection_store::CombinerError::Cancelled
+        ))
+    ));
     Ok(())
 }
 

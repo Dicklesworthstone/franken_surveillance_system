@@ -652,10 +652,9 @@ impl ControlPlaneShared {
         if let Ok(id) = OperationId::parse(format!("op:ctrl:{}:{seq}", op.as_str())) {
             return id;
         }
-        loop {
-            if let Ok(id) = OperationId::parse("op:ctrl:0") {
-                return id;
-            }
+        match OperationId::parse("op:ctrl:0") {
+            Ok(id) => id,
+            Err(_) => unreachable!("static fallback OperationId 'op:ctrl:0' is valid"),
         }
     }
 }
@@ -1406,9 +1405,8 @@ fn make_refused(request_id: u64, error_id_str: &str, reason: &str, retryable: bo
 }
 
 fn fallback_error_id() -> ErrorId {
-    loop {
-        if let Ok(id) = ErrorId::parse("ERR-DAEMON-IPC-001") {
-            return id;
-        }
+    match ErrorId::parse("ERR-DAEMON-IPC-001") {
+        Ok(id) => id,
+        Err(_) => unreachable!("static fallback ErrorId 'ERR-DAEMON-IPC-001' is valid"),
     }
 }

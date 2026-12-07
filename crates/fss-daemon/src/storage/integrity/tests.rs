@@ -65,7 +65,7 @@ fn fixture(
                 "sensor_id": "sensor:integrity",
                 "adapter": "synthetic",
                 "endpoint": "synthetic://integrity",
-                "secret_id": "secret:integrity",
+                "secret_id": "secret:integrity:cam",
                 "priority_tier": "standard",
                 "zone_id": "test",
                 "dimensions": [32, 32],

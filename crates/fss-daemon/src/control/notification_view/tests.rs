@@ -564,6 +564,7 @@ fn failed_tick_publishes_poisoned_custody_through_the_configured_ipc_override() 
     // No queue contents were changed by the injected unwind; release only this test's fault
     // so the real supervisor can finish its ordinary shutdown and join the IPC workers.
     shared.control_queue.clear_poison();
+    drop(shared);
     drop(client);
     let shutdown = supervisor.shutdown_graceful()?;
     assert_eq!(shutdown.active_tasks, 0);

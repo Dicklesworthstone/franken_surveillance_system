@@ -228,11 +228,14 @@ fn preview_reload(
     }
 }
 
-fn reload_operation_summaries(dir: &TempDir) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+fn reload_operation_summaries(
+    dir: &TempDir,
+    since_commit_seq: u64,
+) -> Result<Vec<String>, Box<dyn std::error::Error>> {
     let mut observer = reload_client(dir)?;
     let request = observer.next_request_id();
     let mut summaries = Vec::new();
-    for item in observer.subscribe_deltas(request, 0, 64)? {
+    for item in observer.subscribe_deltas(request, since_commit_seq, 64)? {
         if let DeltaSubscriptionItem::Event {
             summary_canonical, ..
         } = item?
@@ -673,6 +676,7 @@ fn queued_reload_refusals_are_correlated_and_do_not_stop_camera_ticks() -> TestR
         let IpcResponse::ControlAccepted { operation_id, .. } = response else {
             return Err("reload was not queued".into());
         };
+        let head_before = supervisor.storage.head_snapshot()?.commit_sequence.saturating_sub(1);
         let now = START_NS + (index as i128 + 2) * 100_000_000;
         assert!(supervisor.step_tick(now)?.frames_received >= 2);
         assert_eq!(supervisor.manifest, original);
@@ -688,7 +692,7 @@ fn queued_reload_refusals_are_correlated_and_do_not_stop_camera_ticks() -> TestR
             io_timeout: Duration::from_secs(3),
         })?;
         let request = observer.next_request_id();
-        let subscription = observer.subscribe_deltas(request, 0, 64)?;
+        let subscription = observer.subscribe_deltas(request, head_before, 64)?;
         let operation_marker = format!("operation_id={}", operation_id.as_str());
         let mut found = false;
         for item in subscription {
@@ -826,6 +830,7 @@ fn queued_reload_refuses_candidate_drift_and_exact_retry_survives_missing_source
     };
 
     // The already queued approval must never authorize later replacement content.
+    let head_before = supervisor.storage.head_snapshot()?.commit_sequence.saturating_sub(1);
     fs::write(dir.manifest_path(), text.replace("0,0,4,4", "0,0,16,4"))?;
     supervisor.process_control_commands_step(
         START_NS + 200_000_000,
@@ -846,7 +851,7 @@ fn queued_reload_refuses_candidate_drift_and_exact_retry_survives_missing_source
             .frames_received
             >= 2
     );
-    let summaries = reload_operation_summaries(&dir)?;
+    let summaries = reload_operation_summaries(&dir, head_before)?;
     assert!(summaries.iter().any(
         |summary| summary.contains("reason=approval_generation_mismatch")
             && summary.contains(&format!("operation_id={}", operation_id.as_str()))
@@ -945,6 +950,7 @@ fn queued_reload_revalidates_active_generation_and_publishes_the_applied_candida
         };
         operations.push(operation_id);
     }
+    let head_before = supervisor.storage.head_snapshot()?.commit_sequence.saturating_sub(1);
     assert!(
         supervisor
             .step_tick(START_NS + 200_000_000)?
@@ -953,7 +959,7 @@ fn queued_reload_revalidates_active_generation_and_publishes_the_applied_candida
     );
     assert_eq!(supervisor.manifest, expected);
     assert_eq!(updates.load(Ordering::Relaxed), 1);
-    let summaries = reload_operation_summaries(&dir)?;
+    let summaries = reload_operation_summaries(&dir, head_before)?;
     assert!(
         summaries
             .iter()

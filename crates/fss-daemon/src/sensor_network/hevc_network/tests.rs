@@ -239,13 +239,6 @@ fn serve(listener: TcpListener, fixture: Fixture) -> Result<(), String> {
             .ok_or("fixture VCL")?;
         units[0].nals.insert(position, vec![0x46, 1, 0x10]);
     }
-    if matches!(fixture, Fixture::StandaloneEos) {
-        // The AUD transfers picture zero, leaving EOS standalone. The next source
-        // unit is predictive and must never reuse that terminated decoder epoch.
-        units[0]
-            .nals
-            .extend([vec![0x46, 1, 0x10], vec![0x48, 1, 0x80]]);
-    }
     if matches!(fixture, Fixture::Truncated) {
         units.truncate(1);
         let nal = units[0]
@@ -257,26 +250,38 @@ fn serve(listener: TcpListener, fixture: Fixture) -> Result<(), String> {
     }
     let mut sequence = 0_u16;
     let mut wire = Vec::new();
-    for (index, unit) in units.iter().enumerate() {
-        for (nal_index, nal) in unit.nals.iter().enumerate() {
+    let mut push_rtp = |timestamp: u32, marker: bool, nal: &[u8]| -> Result<(), String> {
+        sequence += 1;
+        // Introduce a real RTP hole after probation, before the first source picture.
+        if matches!(fixture, Fixture::Gap) && sequence == 4 {
             sequence += 1;
-            // Introduce a real RTP hole after probation, before the first source picture.
-            if matches!(fixture, Fixture::Gap) && sequence == 4 {
-                sequence += 1;
-            }
+        }
+        let mut packet = vec![0x80, 96 | (u8::from(marker) << 7)];
+        packet.extend_from_slice(&sequence.to_be_bytes());
+        packet.extend_from_slice(&timestamp.to_be_bytes());
+        packet.extend_from_slice(&7_u32.to_be_bytes());
+        packet.extend_from_slice(nal);
+        wire.extend_from_slice(&[b'$', 0]);
+        wire.extend_from_slice(
+            &u16::try_from(packet.len())
+                .map_err(|_| "fixture packet too large".to_owned())?
+                .to_be_bytes(),
+        );
+        wire.extend(packet);
+        Ok(())
+    };
+    for (index, unit) in units.iter().enumerate() {
+        let ts = 90_000 + index as u32 * 3_000;
+        for (nal_index, nal) in unit.nals.iter().enumerate() {
             let marker = nal_index + 1 == unit.nals.len();
-            let mut packet = vec![0x80, 96 | (u8::from(marker) << 7)];
-            packet.extend_from_slice(&sequence.to_be_bytes());
-            packet.extend_from_slice(&(90_000 + index as u32 * 3_000).to_be_bytes());
-            packet.extend_from_slice(&7_u32.to_be_bytes());
-            packet.extend_from_slice(nal);
-            wire.extend_from_slice(&[b'$', 0]);
-            wire.extend_from_slice(
-                &u16::try_from(packet.len())
-                    .map_err(|_| "fixture packet too large")?
-                    .to_be_bytes(),
-            );
-            wire.extend(packet);
+            push_rtp(ts, marker, nal)?;
+        }
+        if matches!(fixture, Fixture::StandaloneEos) && index == 0 {
+            // Distinct RTP timestamp so the AUD validly ends picture 0 (HEVC assembly
+            // requires timestamp advancement at an access-unit boundary), leaving EOS
+            // standalone before the following predictive picture.
+            push_rtp(ts + 1_500, false, &[0x46, 1, 0x10])?;
+            push_rtp(ts + 1_500, true, &[0x48, 1, 0x80])?;
         }
     }
     stream.write_all(&wire).map_err(|error| error.to_string())?;
@@ -290,7 +295,7 @@ fn manifest(addr: SocketAddr) -> Result<SiteManifest, Box<dyn Error>> {
       "ring_cap_bytes":10485760,"pack_target_bytes":65536,
       "cameras":[{{"sensor_id":"sensor:hevc-test","adapter":"rtsp_hevc",
         "endpoint":"rtsp://{addr}/live","dimensions":[64,64],"zone_id":"entry",
-        "failure_domains":["loopback"],"gop_frames":3}}]
+        "failure_domains":["power:loopback"],"gop_frames":3}}]
     }}"#
     ))?)
 }

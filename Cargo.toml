@@ -45,3 +45,10 @@ dependency_policy = "architecture/dependency_allowlist.toml"
 canonical_history = "EvidenceDeltaBatch"
 release_authority = "local_dsr_receipt"
 foreign_runtime_role = "sealed_laboratory_oracle_only"
+
+[profile.release-edge]
+inherits = "release"
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

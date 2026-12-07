@@ -5,11 +5,12 @@ use std::sync::Arc;
 
 use fss_core::{DeltaPriority, MeaningfulDeltaClass, TimestampNs};
 use fss_pack::PackReadBudget;
-use fss_reference::ingest::privacy_mask::PrivacyMaskError;
+use fss_projection_store::{CoverageStatus, SensorLivenessStatus};
+use fss_reference::ingest::privacy_mask::{MaskBinding, PrivacyMaskError};
 
 use crate::error::{DaemonError, EVENT_HISTORY_BUDGET_ERROR_ID};
 use crate::perception::PerceptionTickOutcome;
-use crate::sensor::CameraFrame;
+use crate::sensor::{CameraFrame, SensorState};
 use crate::storage::privacy::MAX_PRIVACY_READ_BYTES;
 use crate::supervisor::DaemonSupervisor;
 
@@ -81,6 +82,73 @@ impl DaemonSupervisor {
                 self.regions.region_tree(),
             )?;
             self.commit_perception_decisions(&outcome.decisions, &bindings, &evidence)?;
+            let cleared_refusal = self.perception_privacy_refusal.is_some()
+                || self.perception_event_history_refusal.is_some();
+            if cleared_refusal && !forced_probe {
+                let snapshot = self.storage.projection().try_snapshot_latest()?;
+                let recoverable: Vec<_> = self
+                    .sensors
+                    .iter()
+                    .filter_map(|(sid, slot)| {
+                        let unmasked = matches!(bindings.get(sid), Some(MaskBinding::NoPolicy));
+                        let healthy = slot.state == SensorState::Streaming
+                            && slot.active_gaps == 0
+                            && !slot.retention_blocked
+                            && (!slot.has_sender_timestamps() || slot.sender_clock.ready())
+                            && slot
+                                .health
+                                .as_ref()
+                                .is_none_or(|health| health.allows_coverage());
+                        let currently_unobservable = snapshot
+                            .get_coverage(sid, &slot.entry.primary_zone)
+                            .is_some_and(|cov| cov.status == CoverageStatus::NotObservable);
+                        let observed_at = slot
+                            .last_observation
+                            .unwrap_or(TimestampNs(self.last_now_ns));
+                        (unmasked && healthy && currently_unobservable).then(|| {
+                            (
+                                sid.clone(),
+                                slot.entry.primary_zone.clone(),
+                                observed_at,
+                                slot.health
+                                    .as_ref()
+                                    .and_then(|health| health.evidence())
+                                    .map(<[u8]>::to_vec),
+                            )
+                        })
+                    })
+                    .collect();
+                drop(snapshot);
+                for (sid, zone, observed_at, health_evidence) in recoverable {
+                    if let Some(evidence) = health_evidence {
+                        self.storage.commit_health_coverage_and_liveness(
+                            &sid,
+                            &zone,
+                            CoverageStatus::Covered,
+                            SensorLivenessStatus::Online,
+                            0,
+                            0,
+                            observed_at,
+                            observed_at,
+                            &evidence,
+                            self.regions.storage_ledger_cx(),
+                            self.regions.region_tree(),
+                        )?;
+                    } else {
+                        self.storage.commit_coverage_and_liveness(
+                            &sid,
+                            &zone,
+                            CoverageStatus::Covered,
+                            SensorLivenessStatus::Online,
+                            0,
+                            observed_at,
+                            observed_at,
+                            self.regions.storage_ledger_cx(),
+                            self.regions.region_tree(),
+                        )?;
+                    }
+                }
+            }
             self.perception_privacy_refusal = None;
             self.perception_event_history_refusal = None;
             Ok(Some(outcome))

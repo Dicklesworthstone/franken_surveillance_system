@@ -273,10 +273,6 @@ pub fn draw_rect_luma(buf: &mut [u8], dims: [u32; 2], rect: ImageRect, val: u8) 
     }
 }
 
-pub(crate) fn unreachable_stream_id() -> StreamId {
-    loop {
-        if let Ok(id) = StreamId::parse("stream:default") {
-            return id;
-        }
-    }
+pub(crate) fn fallback_stream_id() -> Option<StreamId> {
+    StreamId::parse("stream:default").ok()
 }

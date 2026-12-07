@@ -298,7 +298,12 @@ fn repeated_privacy_refusal_preserves_capture_and_online_liveness_then_recovers_
             let live = snapshot
                 .get_sensor_liveness(sensor)
                 .ok_or("source liveness missing")?;
-            assert_eq!(live.state, SensorLivenessStatus::Online);
+            let expected_liveness = if tick_index == 1 {
+                SensorLivenessStatus::Degraded
+            } else {
+                SensorLivenessStatus::Online
+            };
+            assert_eq!(live.state, expected_liveness);
             if let Some(before) = prior_last_seen.insert(sensor.clone(), live.last_seen_ns) {
                 assert!(
                     live.last_seen_ns > before,

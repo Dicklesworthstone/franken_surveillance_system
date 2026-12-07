@@ -134,7 +134,11 @@ fn event(id: &str, corroborated: bool, tamper: bool) -> TestResult<EventHypothes
             class: EvidenceClass::Derived,
             failure_domain: domain.to_owned(),
             supports: corroborated,
-            relation: EvidenceEdgeRelation::Supports,
+            relation: if corroborated {
+                EvidenceEdgeRelation::Supports
+            } else {
+                EvidenceEdgeRelation::DerivedFrom
+            },
             capsule_digest: None,
             identity_digest: None,
         })
@@ -269,7 +273,14 @@ fn rejection_is_atomic_preserves_evidence_and_holds_then_enables_explicit_releas
     let regions = DaemonRegionTree::initialize(&config, PRINCIPAL, TimestampNs(0))?;
     let mut storage = StorageEngine::open(&config, Some(&dir.0))?;
     ingest(&mut storage, &regions)?;
-    let first = event("event:held", true, true)?;
+    // A Corroborated revision cannot carry SensorTamper directly (SensorIntegrityRisk veto).
+    // Publish a clean Corroborated rev 1 to pin active holds, then supersede with an
+    // Indeterminate rev 2 carrying SensorTamper so rejection verifies both holds and tamper_open.
+    let corroborated = event("event:held", true, false)?;
+    publish(&mut storage, &regions, &corroborated)?;
+    let mut first = event("event:held", false, true)?;
+    first.revision = 2;
+    first.supersedes = Some(corroborated.revision_digest());
     publish(&mut storage, &regions, &first)?;
     let initial_history = storage.review_history()?;
     let (initial_batch, _) = initial_history
@@ -670,7 +681,7 @@ fn same_inode_effect_rollback_blocks_retry_and_new_successor_but_allows_historic
             &OperationId::parse("op:unrelated-review-effect")?,
             EffectState::Failed,
             TimestampNs(21),
-            None,
+            Some(ContentDigest::sha256(b"failed-effect-evidence")),
             Some("ERR-TEST-FAILURE-001".to_owned()),
         )?;
     }

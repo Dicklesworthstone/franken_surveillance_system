@@ -498,10 +498,9 @@ pub(crate) fn scrub_report_to_ipc_status(report: &PackScrubReport) -> ActiveScru
 }
 
 fn unreachable_err_id() -> ErrorId {
-    loop {
-        if let Ok(id) = ErrorId::parse("ERR-STORAGE-001") {
-            return id;
-        }
+    match ErrorId::parse("ERR-STORAGE-001") {
+        Ok(id) => id,
+        Err(_) => unreachable!("static fallback ErrorId 'ERR-STORAGE-001' is valid"),
     }
 }
 

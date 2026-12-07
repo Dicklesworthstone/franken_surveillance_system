@@ -15,7 +15,7 @@ use fss_reference::ingest::osd_mask::ImageRect;
 use crate::manifest::{CameraAdapterKind, CameraManifestEntry};
 use crate::sensor::{
     CameraFrame, SensorDisconnectReason, SensorDriver, SensorDriverEvent, SyntheticDetectionHint,
-    draw_rect_luma, unreachable_stream_id,
+    draw_rect_luma, fallback_stream_id,
 };
 
 /// Scripted action queued into a [`SyntheticCameraControl`] for deterministic fault/motion tests.
@@ -259,12 +259,10 @@ impl SensorDriver for SyntheticCameraDriver {
         if matches!(next_spec, Some(SyntheticFrameSpec::Stall)) {
             return SensorDriverEvent::Idle;
         }
-        if next_spec.is_none() {
-            if self.last_default_tick_ns == Some(now_ns) {
-                return SensorDriverEvent::Idle;
-            }
-            self.last_default_tick_ns = Some(now_ns);
+        if next_spec.is_none() && self.last_default_tick_ns == Some(now_ns) {
+            return SensorDriverEvent::Idle;
         }
+        self.last_default_tick_ns = Some(now_ns);
 
         self.sequence = self.sequence.saturating_add(1);
         let pixel_count = (self.dimensions[0] as usize).saturating_mul(self.dimensions[1] as usize);
@@ -321,7 +319,11 @@ impl SensorDriver for SyntheticCameraDriver {
             fss_reference::retained_source::native::native_sensor_component(&self.sensor_id),
             self.generation
         );
-        let stream_id = StreamId::parse(stream_name).unwrap_or_else(|_| unreachable_stream_id());
+        let Some(stream_id) = StreamId::parse(stream_name).ok().or_else(fallback_stream_id) else {
+            return SensorDriverEvent::Disconnected(SensorDisconnectReason::DriverError(
+                "invalid synthetic stream identifier".to_owned(),
+            ));
+        };
         let discontinuity_before = self.discontinuity_next;
         self.discontinuity_next = false;
 
