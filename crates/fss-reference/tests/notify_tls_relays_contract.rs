@@ -30,7 +30,8 @@ use fss_reference::notify::x509::{
     encode_cert_pem,
 };
 use fss_reference::notify::{
-    DisclosureProfile, ERR_NOTIFY_DISCLOSURE_001, ERR_NOTIFY_INDETERMINATE_001,
+    DisclosureProfile, ERR_NOTIFY_DISCLOSURE_001, ERR_NOTIFY_ESCALATION_001,
+    ERR_NOTIFY_INDETERMINATE_001,
     ERR_NOTIFY_PLAINTEXT_REFUSED_001, ERR_NOTIFY_REDIRECT_REFUSED_001, ERR_NOTIFY_TIMEOUT_001,
     ERR_NOTIFY_TRANSPORT_001, H3VisualAttachment, NotifyDeadlineCx, NotifyEventMetadata,
     NotifyLimits, NotifyPayload, PinnedDnsResolver,
@@ -549,11 +550,18 @@ fn adversarial_tls_cert_san_ca_expiry_redirect_disclosure_and_indeterminate_faul
     );
     assert!(pt_err.is_err_and(|e| e.code == ERR_NOTIFY_PLAINTEXT_REFUSED_001));
 
-    // 5. HTTP 302 redirect refused fail-closed + mid-response socket drop -> Indeterminate + no resend!
+    // Every response arrives after transmission, including 4xx rejections. None proves
+    // that no external effect occurred or authorizes a failed-only fallback.
     for (fault_name, mode) in [
-        ("redirect-302", 1_u8),
-        ("mid-response-drop", 2_u8),
-        ("post-write-timeout", 3_u8),
+        ("redirect-302", 1_u16),
+        ("mid-response-drop", 2_u16),
+        ("post-write-timeout", 3_u16),
+        ("reject-400", 400_u16),
+        ("reject-401", 401_u16),
+        ("reject-403", 403_u16),
+        ("reject-404", 404_u16),
+        ("reject-409", 409_u16),
+        ("reject-429", 429_u16),
     ] {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let addr = listener.local_addr()?;
@@ -569,7 +577,9 @@ fn adversarial_tls_cert_san_ca_expiry_redirect_disclosure_and_indeterminate_faul
         )?;
         let cx = make_secret_cx(target.secret_scope.clone(), now)?;
         vault.store(&cx, &sid, SecretBytes::from_slice(b"fault-hmac-key-0002")?)?;
-        let mut journal = EffectJournal::new();
+        let journal_path = dir.join(format!("{fault_name}.journal"));
+        let mut journal =
+            DurableEffectJournal::open(&journal_path, IncompleteTailPolicy::Reject)?;
         let op_id = OperationId::parse(format!("op:notify:fault:{fault_name}"))?;
         let payload = NotifyPayload {
             operation_id: op_id.clone(),
@@ -623,6 +633,15 @@ fn adversarial_tls_cert_san_ca_expiry_redirect_disclosure_and_indeterminate_faul
                         let _ = tls.write_application_data(b"HTTP/1.1 200 ");
                         drop(tls);
                     }
+                    400..=499 => {
+                        tls.write_application_data(
+                            format!(
+                                "HTTP/1.1 {mode} Rejected\r\nContent-Length: 0\r\n\r\n"
+                            )
+                            .as_bytes(),
+                        )
+                        .map_err(|error| error.to_string())?;
+                    }
                     _ => {
                         // Hold socket open past client deadline so client times out post-write!
                         std::thread::sleep(Duration::from_millis(900));
@@ -659,7 +678,22 @@ fn adversarial_tls_cert_san_ca_expiry_redirect_disclosure_and_indeterminate_faul
         } else {
             assert_eq!(err.code, ERR_NOTIFY_INDETERMINATE_001);
         }
+        assert!(!err.is_pre_send_failure(), "case={fault_name}");
+        assert!(err.dns_receipt.is_some(), "case={fault_name}");
         assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            journal.operation(&op_id).map(|r| r.state),
+            Some(EffectState::Indeterminate)
+        );
+        assert!(journal.obligations().any(|obligation| {
+            obligation.operation_id == op_id
+                && obligation.state == fss_core::ObligationState::Indeterminate
+        }));
+
+        drop(journal);
+        let before_retry = std::fs::read(&journal_path)?;
+        let mut journal =
+            DurableEffectJournal::open(&journal_path, IncompleteTailPolicy::Reject)?;
         assert_eq!(
             journal.operation(&op_id).map(|r| r.state),
             Some(EffectState::Indeterminate)
@@ -682,6 +716,26 @@ fn adversarial_tls_cert_san_ca_expiry_redirect_disclosure_and_indeterminate_faul
         );
         assert!(retry.is_err_and(|e| e.code == ERR_NOTIFY_INDETERMINATE_001));
         assert_eq!(hits.load(Ordering::SeqCst), 1);
+        let failed_only_policy = EscalationPolicy {
+            policy_id: "post-send-failure-is-not-proven".to_owned(),
+            primary_channel: payload.channel.clone(),
+            fallback_channels: vec!["fallback-owner".to_owned()],
+            ack_deadline_ns: 1,
+            escalate_on_failed: true,
+            escalate_on_unacknowledged: false,
+            operator_approval_digest: ContentDigest::sha256(b"failed-only-approval"),
+        };
+        let escalation = prepare_escalation(
+            &mut journal,
+            &failed_only_policy,
+            &op_id,
+            &payload,
+            0,
+            ContentDigest::sha256(b"fallback-route"),
+            TimestampNs(now.0 + 1_000_000),
+        );
+        assert!(escalation.is_err_and(|error| error.code == ERR_NOTIFY_ESCALATION_001));
+        assert_eq!(std::fs::read(&journal_path)?, before_retry);
     }
 
     // 6. Disclosure refusal check: event-metadata-visual-v1 rejects missing visual approval or unredacted H3
@@ -1853,9 +1907,11 @@ fn cancellation_after_tls_request_stays_indeterminate_across_journal_reopen()
             let _ = read_http_request_over_tls(&mut tls)?;
             server_hits.fetch_add(1, Ordering::SeqCst);
             server_cancelled.store(true, Ordering::SeqCst);
-            // Wake a client already blocked in response I/O without supplying a complete ACK.
-            // Keep the socket alive until the client has observed the cooperative cancellation.
-            let _ = tls.write_application_data(b"HTTP/1.1 202 Accepted\r\n");
+            // A full final ACK may be returned by a read that began before cancellation.
+            // It must not bypass the post-read cancellation check and become acceptance.
+            let _ = tls.write_application_data(
+                b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n\r\n",
+            );
             done_rx
                 .recv_timeout(Duration::from_secs(5))
                 .map_err(|e| e.to_string())?;

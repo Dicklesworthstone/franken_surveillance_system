@@ -527,6 +527,11 @@ pub(crate) fn send_tls_http_request(
 
     let (status, resp_headers) = read_http_response(&mut tls, deadline, limits.max_response_bytes)
         .map_err(|e| e.with_dns_receipt(dns_receipt.clone()))?;
+    // A complete response can race cancellation or arrive after the final blocking read's
+    // deadline. Once request bytes may have escaped, that interruption remains uncertain.
+    deadline
+        .remaining(true)
+        .map_err(|e| e.with_dns_receipt(dns_receipt.clone()))?;
     let _ = tls.close_notify();
 
     if (300..400).contains(&status) {
@@ -558,11 +563,11 @@ pub(crate) fn configure_socket_timeouts(
 }
 
 pub(crate) fn map_tls_error(err: Tls13Error, post_write: bool) -> NotifyError {
-    if let Some(code) = err.cert_error_code() {
-        return NotifyError::pre_send(code, err.to_string());
-    }
     if post_write {
         return NotifyError::indeterminate(format!("post-write TLS failure: {err}"));
+    }
+    if let Some(code) = err.cert_error_code() {
+        return NotifyError::pre_send(code, err.to_string());
     }
     NotifyError::pre_send(
         ERR_NOTIFY_TRANSPORT_001,
@@ -699,10 +704,14 @@ pub(crate) fn classify_http_delivery(
         });
     }
     if (400..500).contains(&reply.status) {
-        return Err(NotifyError::pre_send(
-            ERR_NOTIFY_TRANSPORT_001,
-            format!("{relay_kind} rejected HTTP {}", reply.status),
-        )
+        // A receiver's rejection is an observation made AFTER transmitting the request.
+        // It is not proof that the external effect did not happen (including through
+        // a relay or a partially processed request), nor permission for failed-only
+        // escalation. Keep its obligation unresolved until independently reconciled.
+        return Err(NotifyError::indeterminate(format!(
+            "{relay_kind} rejected HTTP {} after request transmission",
+            reply.status
+        ))
         .with_dns_receipt(reply.dns_receipt));
     }
     Err(
