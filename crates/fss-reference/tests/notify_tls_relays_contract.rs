@@ -31,10 +31,10 @@ use fss_reference::notify::x509::{
 };
 use fss_reference::notify::{
     DisclosureProfile, ERR_NOTIFY_DISCLOSURE_001, ERR_NOTIFY_ESCALATION_001,
-    ERR_NOTIFY_INDETERMINATE_001,
-    ERR_NOTIFY_PLAINTEXT_REFUSED_001, ERR_NOTIFY_REDIRECT_REFUSED_001, ERR_NOTIFY_TIMEOUT_001,
-    ERR_NOTIFY_TRANSPORT_001, H3VisualAttachment, NotifyDeadlineCx, NotifyEventMetadata,
-    NotifyLimits, NotifyPayload, PinnedDnsResolver,
+    ERR_NOTIFY_INDETERMINATE_001, ERR_NOTIFY_PLAINTEXT_REFUSED_001,
+    ERR_NOTIFY_REDIRECT_REFUSED_001, ERR_NOTIFY_TIMEOUT_001, ERR_NOTIFY_TRANSPORT_001,
+    H3VisualAttachment, NotifyDeadlineCx, NotifyEventMetadata, NotifyLimits, NotifyPayload,
+    PinnedDnsResolver,
 };
 use fss_vault::{
     CAP_SECRET_READ_001, CAP_SECRET_WRITE_001, CanaryLeakScanner, KdfParams, LabEntropy,
@@ -578,8 +578,7 @@ fn adversarial_tls_cert_san_ca_expiry_redirect_disclosure_and_indeterminate_faul
         let cx = make_secret_cx(target.secret_scope.clone(), now)?;
         vault.store(&cx, &sid, SecretBytes::from_slice(b"fault-hmac-key-0002")?)?;
         let journal_path = dir.join(format!("{fault_name}.journal"));
-        let mut journal =
-            DurableEffectJournal::open(&journal_path, IncompleteTailPolicy::Reject)?;
+        let mut journal = DurableEffectJournal::open(&journal_path, IncompleteTailPolicy::Reject)?;
         let op_id = OperationId::parse(format!("op:notify:fault:{fault_name}"))?;
         let payload = NotifyPayload {
             operation_id: op_id.clone(),
@@ -692,8 +691,7 @@ fn adversarial_tls_cert_san_ca_expiry_redirect_disclosure_and_indeterminate_faul
 
         drop(journal);
         let before_retry = std::fs::read(&journal_path)?;
-        let mut journal =
-            DurableEffectJournal::open(&journal_path, IncompleteTailPolicy::Reject)?;
+        let mut journal = DurableEffectJournal::open(&journal_path, IncompleteTailPolicy::Reject)?;
         assert_eq!(
             journal.operation(&op_id).map(|r| r.state),
             Some(EffectState::Indeterminate)
@@ -730,6 +728,7 @@ fn adversarial_tls_cert_san_ca_expiry_redirect_disclosure_and_indeterminate_faul
             &failed_only_policy,
             &op_id,
             &payload,
+            target.route_digest,
             0,
             ContentDigest::sha256(b"fallback-route"),
             TimestampNs(now.0 + 1_000_000),
@@ -1325,6 +1324,7 @@ fn escalation_policy_primary_failure_escalates_to_distinct_ntfy_child_over_tls13
         &policy,
         &parent_op,
         &parent_payload,
+        wh_target.route_digest,
         0,
         ntfy_target.route_digest,
         TimestampNs(now.0 + 1_000),
@@ -1535,6 +1535,7 @@ fn escalation_policy_ack_deadline_expiry_on_indeterminate_never_resends_parent()
         &policy,
         &parent_op,
         &parent_payload,
+        wh_target.route_digest,
         0,
         ntfy_target.route_digest,
         TimestampNs(now.0 + 10_000),
@@ -1909,9 +1910,8 @@ fn cancellation_after_tls_request_stays_indeterminate_across_journal_reopen()
             server_cancelled.store(true, Ordering::SeqCst);
             // A full final ACK may be returned by a read that began before cancellation.
             // It must not bypass the post-read cancellation check and become acceptance.
-            let _ = tls.write_application_data(
-                b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n\r\n",
-            );
+            let _ =
+                tls.write_application_data(b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n\r\n");
             done_rx
                 .recv_timeout(Duration::from_secs(5))
                 .map_err(|e| e.to_string())?;

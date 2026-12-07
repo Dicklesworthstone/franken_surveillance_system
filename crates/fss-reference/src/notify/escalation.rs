@@ -6,6 +6,7 @@
 //! Verified`. Never resends `Indeterminate` operations; escalation prepares a distinct child
 //! operation with a new `operation_id`, new `idempotency_key`, and explicit parent lineage.
 
+use fss_core::effect::EffectAuthority;
 use fss_core::{
     CanonicalEncode, CanonicalEncoder, ContentDigest, DigestAlgorithm, EffectIntent, EffectJournal,
     EffectState, IdempotencyKey, ObligationId, OperationId, OperationReceipt, TimestampNs,
@@ -606,12 +607,18 @@ pub struct PreparedEscalation {
 
 /// Evaluates `policy` against `parent_operation_id` and prepares a DISTINCT child fallback
 /// operation without mutating or resending the parent operation.
+///
+/// `primary_route_digest` must identify the route of the original prepared request. The
+/// complete parent payload and policy channel must match that immutable request before
+/// any child is written. This legacy preparation path only preserves system-default
+/// authority; parents with a different principal, capability, or lease fence are refused.
 #[allow(clippy::too_many_arguments)]
 pub fn prepare_escalation<S: NotifyEffectStore>(
     store: &mut S,
     policy: &EscalationPolicy,
     parent_operation_id: &OperationId,
     parent_payload: &NotifyPayload,
+    primary_route_digest: ContentDigest,
     fallback_step_index: usize,
     fallback_route_digest: ContentDigest,
     now: TimestampNs,
@@ -633,6 +640,34 @@ pub fn prepare_escalation<S: NotifyEffectStore>(
             NotifyError::pre_send(ERR_NOTIFY_ESCALATION_001, "parent operation not found")
         })?
         .clone();
+
+    if parent.intent.operation_id != *parent_operation_id
+        || parent_payload.operation_id != *parent_operation_id
+        || parent.intent.idempotency_key != parent_payload.idempotency_key
+        || parent.intent.effect_class != NOTIFY_EFFECT_CLASS
+        || parent_payload.channel != policy.primary_channel
+        || parent.intent.request_digest
+            != compute_notification_request_digest(parent_payload, primary_route_digest)
+    {
+        return Err(NotifyError::pre_send(
+            ERR_NOTIFY_ESCALATION_001,
+            "parent payload, route or policy does not match the prepared notification",
+        ));
+    }
+    if parent.authority != EffectAuthority::system_default() {
+        return Err(NotifyError::pre_send(
+            ERR_NOTIFY_ESCALATION_001,
+            "generic escalation cannot preserve explicit parent authority",
+        ));
+    }
+    if let Some(attachment) = &parent_payload.visual_attachment {
+        attachment.verify().map_err(|_| {
+            NotifyError::pre_send(
+                ERR_NOTIFY_ESCALATION_001,
+                "parent visual attachment differs from its bound receipt",
+            )
+        })?;
+    }
 
     let reason = match parent.state {
         EffectState::Verified => {

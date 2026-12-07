@@ -2,6 +2,8 @@
 //! Unit tests for pure-Rust RFC 7748 X25519, RFC 8032 Ed25519, X.509 v3 verification,
 //! RFC 8446 TLS 1.3 handshake/AEAD, webhook HMAC signing, disclosure profiles, and escalation.
 
+mod escalation_binding;
+
 use std::net::{IpAddr, Ipv4Addr, TcpListener, TcpStream};
 use std::time::Duration;
 
@@ -529,6 +531,7 @@ fn escalation_policy_enforces_deadlines_and_distinct_child_lineage()
         &policy,
         &parent_op,
         &parent_payload,
+        route,
         0,
         ContentDigest::sha256(b"route-ntfy"),
         TimestampNs(12_999),
@@ -541,6 +544,7 @@ fn escalation_policy_enforces_deadlines_and_distinct_child_lineage()
         &policy,
         &parent_op,
         &parent_payload,
+        route,
         0,
         ContentDigest::sha256(b"route-ntfy"),
         TimestampNs(13_000),

@@ -5,6 +5,24 @@
 **Current change qualification:** each dated section below states its exact verification boundary. Native passes for one component do not qualify other changes, and prior receipts do not qualify new bytes.
 **Release authority:** repository-owned local qualification (`scripts/qualify.sh`) and retained DSR receipts, not hosted CI
 
+## Fallback preparation binds the exact original notification — 2026-12-06
+
+Generic notification escalation now requires the original primary-route digest and
+recomputes the complete stored request binding before preparing a child. Operation,
+idempotency, effect class, policy primary channel, event references, optional metadata
+and visual receipt must match the parent. Present visual attachments are verified
+against their receipt before any journal write. Parents with explicit principal,
+capability or lease-fence authority refuse because this legacy preparation path
+cannot preserve that authority.
+
+The public `prepare_escalation` signature adds `primary_route_digest` immediately after
+`parent_payload`; all five existing repository call sites are updated. Three new
+regressions cover 15 payload substitutions, route/policy/class/authority mismatches,
+valid child inheritance, unchanged journals on refusal, and exact child retry after
+durable reopen. Pinned formatting, whitespace checks and independent source/API
+review passed. These regressions remain unexecuted under the full-Cargo environment
+limitation below. This does not add an automatic live delivery worker.
+
 ## HTTPS notifications complete bounded informational and chunked responses — 2026-12-06
 
 The shared HTTPS response reader now uses the existing strict HTTP head grammar,
