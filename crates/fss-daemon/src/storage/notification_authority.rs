@@ -7,6 +7,7 @@
 
 mod custody;
 mod history;
+mod migration;
 mod privacy;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -22,6 +23,7 @@ use fss_pack::{PACK_KIND_METADATA, PackReadBudget};
 use fss_projection_store::{
     ProjectionAnchor, ProjectionRecordPayload, ProjectionStore, PublishedCanonicalBatchSet,
 };
+use fss_reference::deletion::ReferenceDeletionAuthority;
 use fss_reference::{ReferencePolicyAction, committed_reference_policy_action};
 use fss_runtime::authority::{AuthorityCx, AuthorityError};
 
@@ -129,13 +131,13 @@ impl StorageEngine {
         tree: &RegionTree,
     ) -> Result<NativeNotificationAuthority, DaemonError> {
         require(cx, tree, event, RuntimeGrant::AlertPrepare)?;
-        let _guard = self
+        let guard = self
             .retention_gate
             .lock()
             .map_err(|_| DaemonError::LockPoisoned {
                 component: "retention_gate",
             })?;
-        self.notification_authority_locked(event, cx, tree, RuntimeGrant::AlertPrepare)
+        self.notification_authority_locked(event, cx, tree, RuntimeGrant::AlertPrepare, &guard)
     }
 
     /// Rebuilds the entire proof under scoped AlertCommit before invoking a bounded effect.
@@ -155,7 +157,7 @@ impl StorageEngine {
         E: From<DaemonError>,
     {
         require(cx, tree, expected.event_id(), RuntimeGrant::AlertCommit)?;
-        let _guard = self
+        let guard = self
             .retention_gate
             .lock()
             .map_err(|_| DaemonError::LockPoisoned {
@@ -166,6 +168,7 @@ impl StorageEngine {
             cx,
             tree,
             RuntimeGrant::AlertCommit,
+            &guard,
         )?;
         if &current != expected {
             return Err(invalid("native notification authority changed since preview").into());
@@ -180,13 +183,25 @@ impl StorageEngine {
         cx: &AuthorityCx,
         tree: &RegionTree,
         grant: RuntimeGrant,
+        deletions: &ReferenceDeletionAuthority,
     ) -> Result<NativeNotificationAuthority, DaemonError> {
         require(cx, tree, event_id, grant)?;
+        if !deletions.is_verified() {
+            return Err(invalid(
+                "native notification deletion authority is unavailable",
+            ));
+        }
         let snapshot = self.projection.try_snapshot_latest()?;
         let head = snapshot
             .get_event(event_id)
             .ok_or_else(|| invalid("native notification event has no current publication"))?;
         let metadata_budget = PackReadBudget::new(MAX_AUTHORITY_METADATA_BYTES);
+        self.require_notification_migration(&metadata_budget)?;
+        if !deletions.is_available(head.event_root) {
+            return Err(invalid(
+                "native notification event has committed deletion authority",
+            ));
+        }
         let event_bytes = self.notification_metadata(head.event_root, &metadata_budget)?;
         let event = EventHypothesis::from_revision_bytes(&event_bytes)?;
         if event.event_id != *event_id
@@ -240,6 +255,7 @@ impl StorageEngine {
             &head.sensor_ids,
             &history,
             &metadata_budget,
+            deletions,
             cx,
             tree,
         )?;
@@ -258,9 +274,11 @@ impl StorageEngine {
             &sources.frames,
             &history,
             &metadata_budget,
+            deletions,
             cx,
             tree,
         )?;
+        self.require_notification_migration(&metadata_budget)?;
         require(cx, tree, event_id, grant)?;
         if self.projection.try_snapshot_latest()?.anchor() != history.anchor {
             return Err(invalid(

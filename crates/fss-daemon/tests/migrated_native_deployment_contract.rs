@@ -48,6 +48,9 @@ mod detector_fixture;
 #[path = "migrated_native_deployment_contract/kind_custody.rs"]
 mod kind_custody;
 
+#[path = "migrated_native_deployment_contract/notifications.rs"]
+mod notifications;
+
 type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
 const SITE: &str = "site-migrated-native-contract";
 const PRINCIPAL: &str = "principal:migrated-native-contract";

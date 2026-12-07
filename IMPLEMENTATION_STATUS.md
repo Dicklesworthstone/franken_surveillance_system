@@ -1,9 +1,43 @@
 # Implementation status
 
-**As of:** 2026-12-03 America/New_York (dated feature sections retain their original verification scope)
+**As of:** 2026-12-06 America/New_York (dated feature sections retain their original verification scope)
 **Project state:** prior retained snapshots are locally qualified on `darwin-arm64` across policy, scale, crash-recovery, daemon soak, lab, media, archive, privacy, model, geometry, threat, agent, adapter-loopback, and macOS parity lanes; multi-target DSR release matrix (`linux-x86_64`, `windows-x86_64`) and physical hardware-tuple field qualification remain open
 **Current change qualification:** each dated section below states its exact verification boundary. Native passes for one component do not qualify other changes, and prior receipts do not qualify new bytes.
 **Release authority:** repository-owned local qualification (`scripts/qualify.sh`) and retained DSR receipts, not hosted CI
+
+## New native alerts retain eligibility after v1 migration — 2026-12-06
+
+Native notification preview and commit now resolve the exact admitted legacy prefix
+through the existing verified migration and reference-deletion owners. Original event
+revisions contribute complete lineage and tamper invalidators; original raw privacy
+policies retain their content identities and current-generation checks. New native
+events still need their real source closure, event-owned retention pins, calibrated
+decision and current privacy derivatives. Historical compatibility does not authorize
+legacy events or relax route approval, effect custody, deletion or restore fences.
+
+The original canonical migration receipt is checked before and after authority
+reconstruction, including commit-time revalidation. Missing or changed receipts,
+incomplete-migration sentinels, corrupt original policy bytes and canonical tamper
+reports refuse before the effect closure is entered.
+
+**Verification boundary:** five real-migration integration regressions cover successful
+warm/cold reconstruction, refusal of legacy targets, receipt/sentinel custody,
+original-policy corruption, valid-checksum pack-kind substitution and cross-event
+tamper. Pinned Rust formatting and
+independent source/API review completed. These daemon regressions have not executed:
+the shared host exhausted its disk while compiling an unchanged dependency and
+subsequent host restarts removed build caches. No changed-code Cargo check or runtime
+qualification is claimed.
+
+## Transmitted notification refusals preserve unresolved delivery — 2026-12-06
+
+The shared HTTPS notification transport now treats HTTP rejection responses and
+post-write TLS errors as indeterminate. It also rechecks cancellation/deadline after
+the final response read. Durable delivery obligations therefore remain unresolved;
+reopening cannot authorize a resend or a failed-only fallback from an uncertain
+transmission. Tests cover six HTTP 4xx statuses alongside disconnect, redirect and
+timeout cases. See `docs/NOTIFICATION_TRANSPORT_OUTCOMES.md` for the exact contract
+and unexecuted full-TLS regression boundary.
 
 ## Native recording and retained reads continue across v1 migration — 2026-12-03
 
@@ -41,8 +75,9 @@ These Rust regressions have not executed. Both the initial single-job metadata c
 and the final targeted daemon integration check were killed during unchanged
 `asupersync` compilation, including with debug/incremental disabled and one compiler
 frontend thread. Repeated shared-host restarts also removed build caches. No completed
-changed-code typecheck or runtime qualification is claimed. Native outbound notification
-authority's legacy privacy-wrapper handling remains a separate compatibility gap.
+changed-code typecheck or runtime qualification is claimed. The 2026-12-06 section
+records the subsequent native outbound notification compatibility implementation;
+its separate execution boundary still applies.
 
 ## Camera identities remain distinct across recording and recovery — 2026-12-03
 

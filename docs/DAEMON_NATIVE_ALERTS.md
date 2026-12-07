@@ -172,6 +172,20 @@ removal/rebinding, corrupt source bytes, released source pins, a terminal event,
 or a restored-deployment authority fence refuse dispatch. A normal recorder stop
 does not by itself invalidate otherwise valid historical source evidence.
 
+An exactly verified v1-to-v2 migration can precede the new native event. Notification
+authority interprets only the receipt-admitted historical deltas through the existing
+migration and deletion owners. Original event revisions still contribute lineage and
+tamper checks, and original raw privacy policies remain active. The target itself must
+meet all native event, source, pin and derivative requirements above. Legacy events
+do not acquire dispatch eligibility through this compatibility path.
+
+The original canonical migration receipt must remain present and match its verified
+prefix at preview and commit. A missing or altered receipt, an incomplete-migration
+sentinel, corrupt policy metadata or a deleted dependency refuses before transport.
+Warm projections cannot replace those retained witnesses. This compatibility change
+has source/API review and regression coverage authored; full native execution remains
+subject to the verification boundary in `IMPLEMENTATION_STATUS.md`.
+
 The exact approval binds deployment, canonical root path digest, principal,
 contract basis, current canonical head, event revision, source closure, current
 privacy proof, destination, HMAC secret handle, SPKI pin, timeout and disclosure.

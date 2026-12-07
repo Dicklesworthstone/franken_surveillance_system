@@ -20,6 +20,7 @@ impl StorageEngine {
         frames: &BTreeMap<(SensorId, ContentDigest), SourceFrame>,
         history: &PublishedCanonicalBatchSet,
         budget: &PackReadBudget,
+        deletions: &ReferenceDeletionAuthority,
         cx: &AuthorityCx,
         tree: &RegionTree,
     ) -> Result<ContentDigest, DaemonError> {
@@ -29,6 +30,15 @@ impl StorageEngine {
             .map(|sensor| (sensor, MaskBinding::NoPolicy))
             .collect::<BTreeMap<_, _>>();
         let mut declared = BTreeSet::new();
+        // Keep the exact current delta, including its witness and original declaration.
+        // ObjectRevision alone cannot grant migration compatibility to a later alias.
+        let current_deltas = history
+            .selection
+            .batches
+            .iter()
+            .flat_map(|(batch, _)| &batch.deltas)
+            .map(|delta| (delta.object_id.clone(), delta))
+            .collect::<BTreeMap<_, _>>();
         // Reusing a policy object's identity for another family/sensor cannot silently
         // turn a previously governed sensor into NoPolicy. There is no native policy
         // removal contract in this path, so such rebinding is an explicit refusal.
@@ -38,8 +48,12 @@ impl StorageEngine {
                 .iter()
                 .filter(|delta| delta.family == FAMILY_PRIVACY_MASK_POLICY)
             {
-                let ProjectionRecordPayload::PrivacyMask(previous) =
-                    self.notification_payload(delta.payload_digest, budget)?
+                if cx.is_cancel_requested(tree)? {
+                    return Err(fss_projection_store::CombinerError::Cancelled.into());
+                }
+                let ProjectionRecordPayload::PrivacyMask(previous) = self
+                    .notification_history_record(delta, budget, deletions)?
+                    .payload
                 else {
                     return Err(invalid(
                         "native notification privacy history has a mismatched payload family",
@@ -48,8 +62,7 @@ impl StorageEngine {
                 if !bindings.contains_key(&previous.sensor_id) {
                     continue;
                 }
-                let current = history
-                    .current_revisions
+                let current = current_deltas
                     .get(&delta.object_id)
                     .filter(|current| {
                         current.family == FAMILY_PRIVACY_MASK_POLICY
@@ -60,8 +73,9 @@ impl StorageEngine {
                             "native notification privacy authority object was removed or rebound",
                         )
                     })?;
-                let ProjectionRecordPayload::PrivacyMask(now) =
-                    self.notification_payload(current.payload_digest, budget)?
+                let ProjectionRecordPayload::PrivacyMask(now) = self
+                    .notification_history_record(current, budget, deletions)?
+                    .payload
                 else {
                     return Err(invalid(
                         "native notification current privacy object has a mismatched payload family",
@@ -76,16 +90,16 @@ impl StorageEngine {
         }
         // A cache miss cannot establish NoPolicy. Consult the complete canonical inventory,
         // including policy objects omitted from an otherwise matching projection snapshot.
-        for current in history
-            .current_revisions
+        for current in current_deltas
             .values()
             .filter(|current| current.family == FAMILY_PRIVACY_MASK_POLICY)
         {
             if cx.is_cancel_requested(tree)? {
                 return Err(fss_projection_store::CombinerError::Cancelled.into());
             }
-            let ProjectionRecordPayload::PrivacyMask(mask) =
-                self.notification_payload(current.payload_digest, budget)?
+            let ProjectionRecordPayload::PrivacyMask(mask) = self
+                .notification_history_record(current, budget, deletions)?
+                .payload
             else {
                 return Err(invalid(
                     "native notification privacy authority has a mismatched payload family",
@@ -95,14 +109,14 @@ impl StorageEngine {
                 continue;
             }
             if current.plane != Plane::Authority
-                || current.generation == 0
+                || current.new_generation == 0
                 || !declared.insert(mask.sensor_id.clone())
             {
                 return Err(invalid(
                     "native notification privacy authority is ambiguous or invalid",
                 ));
             }
-            let bytes = self.notification_metadata(mask.policy_digest, budget)?;
+            let bytes = self.notification_policy_metadata(mask.policy_digest, budget, deletions)?;
             let policy = PrivacyMaskPolicy::from_bytes(&bytes, mask.policy_digest)?;
             if policy.sensor_id() != &mask.sensor_id {
                 return Err(invalid(
@@ -114,7 +128,7 @@ impl StorageEngine {
                 MaskBinding::Policy(Box::new(RetainedMaskPolicy {
                     policy,
                     digest: mask.policy_digest,
-                    generation: current.generation,
+                    generation: current.new_generation,
                 })),
             );
         }

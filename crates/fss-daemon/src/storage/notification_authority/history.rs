@@ -16,12 +16,14 @@ use crate::storage_types::sanitize_object_part;
 const MAX_EVENT_LINEAGES: usize = 4096;
 
 impl StorageEngine {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn check_notification_history(
         &self,
         target: &EventHypothesis,
         sensors: &[SensorId],
         history: &PublishedCanonicalBatchSet,
         budget: &PackReadBudget,
+        deletions: &ReferenceDeletionAuthority,
         cx: &AuthorityCx,
         tree: &RegionTree,
     ) -> Result<BTreeSet<u64>, DaemonError> {
@@ -40,12 +42,14 @@ impl StorageEngine {
                 return Err(fss_projection_store::CombinerError::Cancelled.into());
             }
             for delta in &batch.deltas {
+                if cx.is_cancel_requested(tree)? {
+                    return Err(fss_projection_store::CombinerError::Cancelled.into());
+                }
                 current.insert(delta.object_id.clone(), ObjectRevision::from(delta));
                 match delta.family.as_str() {
                     FAMILY_EVENT_REVISION => {
-                        let ProjectionRecordPayload::EventRevision(payload) =
-                            self.notification_payload(delta.payload_digest, budget)?
-                        else {
+                        let record = self.notification_history_record(delta, budget, deletions)?;
+                        let ProjectionRecordPayload::EventRevision(payload) = record.payload else {
                             return Err(invalid(
                                 "native notification event history has a mismatched payload family",
                             ));
@@ -57,8 +61,13 @@ impl StorageEngine {
                                 "native notification event history exceeds its lineage bound",
                             ));
                         }
-                        let bytes = self.notification_metadata(payload.event_root, budget)?;
-                        let event = EventHypothesis::from_revision_bytes(&bytes)?;
+                        let legacy = record.legacy_event.is_some();
+                        let event = match record.legacy_event {
+                            Some(event) => event,
+                            None => EventHypothesis::from_revision_bytes(
+                                &self.notification_metadata(payload.event_root, budget)?,
+                            )?,
+                        };
                         let chain = chains.entry(payload.event_id.clone()).or_default();
                         if chain.len() >= MAX_LINEAGE_DEPTH
                             || event.revision != chain.len() as u64 + 1
@@ -68,7 +77,11 @@ impl StorageEngine {
                             ));
                         }
                         chain.push(event);
-                        verify_native_revision(delta, &payload, chain)?;
+                        if legacy {
+                            verify_migrated_revision(delta, &payload, chain)?;
+                        } else {
+                            verify_native_revision(delta, &payload, chain)?;
+                        }
                         let event = chain
                             .last()
                             .ok_or_else(|| invalid("native event history is empty"))?;
@@ -85,8 +98,9 @@ impl StorageEngine {
                         }
                     }
                     FAMILY_COVERAGE_WITNESS => {
-                        let ProjectionRecordPayload::CoverageWitness(coverage) =
-                            self.notification_payload(delta.payload_digest, budget)?
+                        let ProjectionRecordPayload::CoverageWitness(coverage) = self
+                            .notification_history_record(delta, budget, deletions)?
+                            .payload
                         else {
                             return Err(invalid(
                                 "native notification health history has a mismatched payload family",
@@ -117,8 +131,9 @@ impl StorageEngine {
                         {
                             continue;
                         }
-                        let ProjectionRecordPayload::SensorTamper(status) =
-                            self.notification_payload(delta.payload_digest, budget)?
+                        let ProjectionRecordPayload::SensorTamper(status) = self
+                            .notification_history_record(delta, budget, deletions)?
+                            .payload
                         else {
                             return Err(invalid(
                                 "native notification tamper status has a mismatched payload family",
@@ -134,8 +149,9 @@ impl StorageEngine {
                         }
                     }
                     FAMILY_DELETION_TOMBSTONE => {
-                        let ProjectionRecordPayload::DeletionTombstone(deletion) =
-                            self.notification_payload(delta.payload_digest, budget)?
+                        let ProjectionRecordPayload::DeletionTombstone(deletion) = self
+                            .notification_history_record(delta, budget, deletions)?
+                            .payload
                         else {
                             return Err(invalid(
                                 "native notification deletion history has a mismatched payload family",
@@ -233,6 +249,58 @@ fn verify_native_revision(
     {
         return Err(invalid(
             "native notification event history differs from its canonical admission contract",
+        ));
+    }
+    Ok(())
+}
+
+fn verify_migrated_revision(
+    delta: &EvidenceDelta,
+    payload: &EventRevisionPayload,
+    chain: &[EventHypothesis],
+) -> Result<(), DaemonError> {
+    let event = chain
+        .last()
+        .ok_or_else(|| invalid("empty migrated notification event chain"))?;
+    let mut sensors = event
+        .evidence
+        .iter()
+        .filter_map(|edge| SensorId::parse(&edge.failure_domain).ok())
+        .collect::<Vec<_>>();
+    sensors.sort();
+    sensors.dedup();
+    let expected = EventRevisionPayload {
+        event_id: event.event_id.clone(),
+        revision: event.revision,
+        state: event.state,
+        kind: event.kind,
+        zones: event.zone_ids.clone(),
+        sensor_ids: sensors,
+        interval: event.interval,
+        event_root: delta.payload_digest,
+        supersedes: event.supersedes,
+        corroborated: matches!(
+            event.state,
+            EventState::Corroborated
+                | EventState::Adjudicated
+                | EventState::AlertDelivered
+                | EventState::Resolved
+        ),
+        // This is the historical projection adapter's summary, never a tamper clearance.
+        // The complete original evidence is applied in ledger order above.
+        tamper_open: false,
+    };
+    if payload != &expected
+        || delta.object_id != ObjectId::parse(format!("object:event:{}", event.event_id))?
+        || delta.plane != Plane::Authority
+        || delta.operation_id.is_some()
+        || delta.witness_digest != Some(event.revision_digest())
+        || delta.validity != event.interval
+        || delta.new_generation != event.revision
+        || delta.prior_generation != (event.revision > 1).then_some(event.revision - 1)
+    {
+        return Err(invalid(
+            "migrated notification event differs from its original admission contract",
         ));
     }
     Ok(())
