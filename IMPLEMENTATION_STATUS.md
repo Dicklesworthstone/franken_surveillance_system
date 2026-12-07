@@ -5,6 +5,24 @@
 **Current change qualification:** each dated section below states its exact verification boundary. Native passes for one component do not qualify other changes, and prior receipts do not qualify new bytes.
 **Release authority:** repository-owned local qualification (`scripts/qualify.sh`) and retained DSR receipts, not hosted CI
 
+## HTTPS notifications complete bounded informational and chunked responses — 2026-12-06
+
+The shared HTTPS response reader now uses the existing strict HTTP head grammar,
+separates informational replies from final receipt headers, and completes declared
+or chunked bodies before acceptance. Conflicting lengths, malformed status/headers,
+truncated chunks, invalid extensions, framing trailers and aggregate-budget exhaustion
+remain indeterminate. Headers, body, chunk framing and trailers share one response
+allowance. Unframed responses retain the documented head-only acceptance contract;
+trailers cannot replace final receipt metadata, and acceptance still does not prove
+delivery or acknowledgement.
+
+**Verification boundary:** all 12 new parser tests passed in an isolated harness with
+the pinned Rust compiler. It used the exact shared parsing functions and production
+decoder/tests, with only `NotifyError` stubbed. Pinned formatting, whitespace checks
+and independent source/API review passed. This is pure parser compilation and behavior
+validation, not Cargo linkage, full-crate or TLS integration validation. The full
+native test limitation below still applies.
+
 ## New native alerts retain eligibility after v1 migration — 2026-12-06
 
 Native notification preview and commit now resolve the exact admitted legacy prefix

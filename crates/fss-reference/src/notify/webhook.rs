@@ -16,6 +16,8 @@ use fss_vault::{
 };
 use zeroize::Zeroizing;
 
+mod response;
+
 use super::tls13::{Tls13Error, Tls13Stream};
 use super::x509::{TlsTrustPolicy, VerifiedPeerCert};
 use super::{
@@ -580,93 +582,23 @@ fn read_http_response(
     deadline: &NotifyDeadlineCx<'_>,
     max_bytes: usize,
 ) -> Result<(u16, Vec<(String, String)>), NotifyError> {
-    let mut raw = Vec::new();
-    let mut buf = [0_u8; 4096];
-    let header_end = loop {
-        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
-            break pos + 4;
-        }
-        if raw.len() >= max_bytes {
-            return Err(NotifyError::indeterminate(
-                "HTTP response headers exceeded limit",
-            ));
-        }
-        let rem = deadline.remaining(true)?;
-        let _ = tls.get_ref().set_read_timeout(Some(rem));
-        let cap = (max_bytes - raw.len()).min(buf.len());
-        match tls.read_application_data(&mut buf[..cap]) {
-            Ok(0) => return Err(NotifyError::indeterminate("socket closed mid-response")),
-            Ok(n) => raw.extend_from_slice(&buf[..n]),
-            Err(Tls13Error::Io(e)) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(err) => {
-                return Err(NotifyError::indeterminate(format!(
-                    "post-write read error: {err}"
-                )));
-            }
-        }
-    };
-    let head = std::str::from_utf8(&raw[..header_end - 4])
-        .map_err(|_| NotifyError::indeterminate("non-UTF-8 HTTP headers"))?;
-    let mut lines = head.split("\r\n");
-    let status_line = lines
-        .next()
-        .ok_or_else(|| NotifyError::indeterminate("missing HTTP status line"))?;
-    let mut parts = status_line.split_whitespace();
-    let ver = parts
-        .next()
-        .ok_or_else(|| NotifyError::indeterminate("malformed HTTP status line"))?;
-    if ver != "HTTP/1.1" && ver != "HTTP/1.0" {
-        return Err(NotifyError::indeterminate("unsupported HTTP version"));
-    }
-    let status = parts
-        .next()
-        .and_then(|s| s.parse::<u16>().ok())
-        .ok_or_else(|| NotifyError::indeterminate("invalid HTTP status"))?;
-
-    let mut headers = Vec::new();
-    let mut content_length: Option<usize> = None;
-    for line in lines {
-        let (k, v) = line
-            .split_once(':')
-            .ok_or_else(|| NotifyError::indeterminate("malformed HTTP header"))?;
-        let key = k.trim().to_ascii_lowercase();
-        let val = v.trim().to_owned();
-        if key == "content-length" {
-            content_length = Some(
-                val.parse::<usize>()
-                    .map_err(|_| NotifyError::indeterminate("bad Content-Length"))?,
-            );
-        }
-        headers.push((key, val));
-    }
-    if let Some(expected) = content_length {
-        if expected > max_bytes {
-            return Err(NotifyError::indeterminate(
-                "HTTP response body exceeds limit",
-            ));
-        }
-        let mut received = raw.len() - header_end;
-        while received < expected {
-            let rem = deadline.remaining(true)?;
-            let _ = tls.get_ref().set_read_timeout(Some(rem));
-            let need = (expected - received).min(buf.len());
-            match tls.read_application_data(&mut buf[..need]) {
-                Ok(0) => {
-                    return Err(NotifyError::indeterminate(
-                        "socket closed before Content-Length completed",
-                    ));
-                }
-                Ok(n) => received += n,
-                Err(Tls13Error::Io(e)) if e.kind() == io::ErrorKind::Interrupted => {}
-                Err(err) => {
+    response::read_response(max_bytes, |buffer| {
+        loop {
+            let remaining = deadline.remaining(true)?;
+            tls.get_ref()
+                .set_read_timeout(Some(remaining))
+                .map_err(|_| NotifyError::indeterminate("post-write read timeout setup failed"))?;
+            match tls.read_application_data(buffer) {
+                Ok(count) => return Ok(count),
+                Err(Tls13Error::Io(error)) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => {
                     return Err(NotifyError::indeterminate(format!(
-                        "HTTP body read error: {err}"
+                        "post-write HTTP read error: {error}"
                     )));
                 }
             }
         }
-    }
-    Ok((status, headers))
+    })
 }
 
 pub(crate) fn classify_http_delivery(

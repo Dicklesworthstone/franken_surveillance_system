@@ -22,6 +22,8 @@ use std::time::Duration;
 
 mod wire;
 
+pub(crate) use wire::{HttpResponseHead, response_field, response_head};
+
 /// Pure, versioned disclosure policies and bounded source-derived representation.
 pub mod profile;
 pub use profile::{WebhookDisclosureProfile, WebhookProfileError};

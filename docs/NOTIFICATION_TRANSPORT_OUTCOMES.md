@@ -20,6 +20,26 @@ A 2xx response still records only adapter acceptance. It does not prove human
 delivery, acknowledgement or a verified terminal obligation. Uncertain outcomes
 require the existing independent reconciliation path.
 
+## Bounded response completion
+
+The HTTPS reader now shares the existing strict HTTP/1.0 and HTTP/1.1 head parser.
+It accepts at most eight informational heads before the final response and exposes
+only final headers as receipt metadata. Heads have a combined 16 KiB limit and
+at most 64 fields each. Invalid status lines, malformed fields, duplicate framing
+headers, conflicting Content-Length/Transfer-Encoding and unsupported transfer
+encodings refuse as indeterminate.
+
+A declared body must finish. A chunked body must reach its zero chunk and complete
+bounded trailer section; chunk sizes, extensions, quoted escapes and delimiters are
+checked. The configured response allowance covers all consumed heads, body bytes,
+chunk framing and trailers together. Trailers are validated and discarded, so they
+cannot replace the final relay request/message identifier or change framing.
+
+Unframed responses retain the existing head-only acceptance contract. That path does
+not wait for a close-delimited body or claim that such a body completed. The separate
+plaintext webhook wrapper retains its original head-only behavior and total-prefix
+16 KiB limit. No response body is interpreted as proof of provider delivery.
+
 ## Verification boundary — 2026-12-06
 
 The existing loopback contract now covers complete HTTP 400, 401, 403, 404, 409
@@ -29,16 +49,27 @@ to resend, refusal of failed-only escalation, and unchanged journal bytes after
 those refused continuations. The cancellation fixture returns a complete 202
 response after requesting cancellation.
 
-These Rust regressions were authored and source-reviewed. Native execution is
-pending: the development build stopped in unchanged `virtue-next` with ENOSPC,
-and the shared execution host subsequently disconnected. No changed-code test
-pass, hardware qualification, provider delivery or release qualification is
-claimed.
+These full-TLS regressions were authored and source-reviewed; their native execution
+is pending. The development build stopped in unchanged `virtue-next` with ENOSPC,
+and the shared execution host repeatedly disconnected and lost temporary build caches.
+The complete-response cancellation fixture can detect cancellation at either read
+checkpoint; it does not deterministically isolate the newly added final checkpoint.
+
+All 12 new pure parser tests passed with pinned `nightly-2026-08-31` in an isolated
+harness: the exact shared head functions plus byte-identical production decoder/test
+files, with only `NotifyError` stubbed. They cover fragmentation widths, every truncated
+prefix of framed responses, interim/final header separation, aggregate limits, larger
+bodies, malformed framing, chunk extensions, binary data, trailers and empty-body
+status rules. Pinned formatting, whitespace checks and independent source/API review
+also completed. This is not full Cargo linkage, TLS integration, hardware, provider
+delivery or release qualification.
 
 Run the affected contract with the repository's pinned toolchain:
 
 ```sh
 cargo test --locked --offline -p fss-reference --test notify_tls_relays_contract
+cargo test --locked --offline -p fss-reference --lib notify::webhook::response
+cargo test --locked --offline -p fss-reference --lib alert::webhook
 ```
 
 This change does not establish a hard wall-clock bound for host DNS or the current
